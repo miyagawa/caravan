@@ -290,9 +290,9 @@ fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
         None
     } else if let Some(spec) = perl {
         let found = perls::resolve(spec)?.ok_or_else(|| anyhow::anyhow!("--perl system: nothing to pin"))?;
-        Some((spec.to_string(), found))
+        Some((perls::pin_name(spec), found))
     } else {
-        perls::installed().into_iter().find(|f| f.source == "bead").map(|f| (f.name.clone(), f.perl))
+        perls::installed().into_iter().find(|f| f.source == "bead").map(|f| (perls::pin_name(&f.name), f.perl))
     };
     std::fs::write(cpanfile, "# Dependencies: `bead add Module` adds them, `bead install` installs them.\n")?;
     println!("Created cpanfile");

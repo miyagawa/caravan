@@ -89,6 +89,22 @@ pub fn find_installed(spec: &str) -> Option<Found> {
     all.into_iter().filter(|f| matches(&f.version, &want)).max_by(|a, b| a.version.cmp(&b.version).then((a.source == "bead").cmp(&(b.source == "bead"))))
 }
 
+/// What to write in .perl-version for a version request: the full version, as plenv names
+/// its versions (`plenv local` writes 5.44.0; plenv can't find "5.44"). A plenv/perlbrew perl
+/// keeps its own name (5.36.0-RC2; perlbrew's perl-5.36.0 as 5.36.0); a bead perl
+/// (relocatable-perl 5.44.0.1, the last number its build) is pinned as the perl's version,
+/// 5.44.0, which bead still resolves to it.
+pub fn pin_name(spec: &str) -> String {
+    if spec == "system" {
+        return spec.to_string();
+    }
+    match find_installed(spec) {
+        Some(f) if f.source == "bead" => f.version.iter().take(3).map(u64::to_string).collect::<Vec<_>>().join("."),
+        Some(f) => f.name.strip_prefix("perl-").unwrap_or(&f.name).to_string(),
+        None => spec.to_string(),
+    }
+}
+
 /// The pin in effect: $BEAD_PERL, else the nearest .perl-version (plenv's format: the
 /// first word), else none. "system" means the perl in PATH.
 pub fn pinned() -> Option<(String, Option<PathBuf>)> {
@@ -415,10 +431,11 @@ pub fn main(args: &[String]) -> Result<()> {
             if spec != "system" && resolve(spec)?.is_none() {
                 bail!("perl {spec} not found");
             }
+            let spec = &pin_name(spec);
             std::fs::write(".perl-version", format!("{spec}\n"))?;
             println!("Pinned perl {spec} in .perl-version");
             // plenv reads .perl-version too, and only knows its own version names
-            let plenv_has = installed().iter().any(|f| f.source == "plenv" && f.name == spec);
+            let plenv_has = installed().iter().any(|f| f.source == "plenv" && f.name == *spec);
             if spec != "system" && !plenv_has && crate::perl::which("plenv").is_some() {
                 eprintln!("! plenv reads .perl-version as well and has no version named {spec}: its `perl` shim fails in this directory.");
                 eprintln!("! `bead carmel exec`/`carton exec` put the pinned perl first in PATH.");

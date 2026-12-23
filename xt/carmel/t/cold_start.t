@@ -14,7 +14,8 @@ my $app = cli(clean => 1);
 
 $app->cmd_ok($bead, "init", "--perl", "5.44");
 like $app->stdout, qr/Pinned perl 5\.44/;
-is $app->dir->child('.perl-version')->slurp, "5.44\n";
+# the full version, as plenv names versions (plenv can't find "5.44")
+like $app->dir->child('.perl-version')->slurp, qr/\A5\.44\.\d+\n\z/;
 ok -e $app->dir->child('cpanfile');
 
 $app->cmd($bead, "init");
