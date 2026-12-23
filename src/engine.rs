@@ -1283,15 +1283,15 @@ impl Engine {
 
             let mut file = None;
             for _try in 0..3 {
-                match self.download_cached(dist, &uri, &dest) {
+                let why = match self.download_cached(dist, &uri, &dest) {
                     Ok(true) => {
                         file = Some(dest.clone());
                         break;
                     }
-                    Ok(false) => {}
-                    Err(e) => job.diag(&format!("ERROR: {}\n", mask_uri_passwords(e.to_string().trim())), true),
-                }
-                job.fail(&mask_uri_passwords(&format!("Download {uri} failed. Retrying ... ")), false);
+                    Ok(false) => "not found (HTTP 404)".to_string(),
+                    Err(e) => mask_uri_passwords(e.to_string().trim()),
+                };
+                job.fail(&mask_uri_passwords(&format!("Download {uri} failed: {why}. Retrying ... ")), false);
             }
             let Some(file) = file else {
                 job.fail(&mask_uri_passwords(&format!("Failed to download {uri}")), false);
