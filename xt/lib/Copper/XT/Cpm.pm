@@ -33,7 +33,8 @@ package Copper::XT::Cpm::Result {
     sub installed ($self) {
         my $log = $self->log;
         if (Copper::XT::is_copper()) {
-            return $log =~ /^Successfully (?:re)?installed (\S+)/mg;
+            # store builds log "Built Dist-1.0"; reused ones "Using prebuilt Dist-1.0"
+            return $log =~ /^(?:Successfully (?:re)?installed|Built|Using prebuilt) ([A-Za-z]\S*-v?\d[^\s|]*)$/mg;
         }
         return $log =~ /^\d+ \d+ +(?:DONE|INFO)? *install +\(?\S*\)? *(\S+)\|? *Successfully installed distribution/mg,
                $log =~ /(\S+)\| Successfully installed distribution/mg;

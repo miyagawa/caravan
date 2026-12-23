@@ -6,6 +6,7 @@
 //!   copper carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
 
 mod carmel;
+mod cpm;
 mod cpanfile;
 mod cpanfile_edit;
 mod dist;
@@ -111,6 +112,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// cpm-compatible interface: `cpm install` and its common options
+    #[command(disable_help_flag = true, disable_version_flag = true)]
+    Cpm {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Carton-compatible interface: install into local/, cpanfile.snapshot, exec
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Carton {
@@ -131,8 +138,8 @@ enum Command {
     },
 }
 
-#[derive(clap::Args)]
-struct InstallArgs {
+#[derive(clap::Args, Default)]
+pub(crate) struct InstallArgs {
     /// Modules (Foo::Bar, Foo@1.2, "Foo~>= 1.0"), PAUSE paths, URLs, tarballs or directories;
     /// none: install the project's cpanfile into the store (like carmel install)
     targets: Vec<String>,
@@ -294,7 +301,25 @@ fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a front end other than copper's own CLI (cpm) adds to an install of modules
+#[derive(Default)]
+pub(crate) struct InstallExtra {
+    /// versions to prefer (cpm: cpanfile.snapshot), falling back to the usual lookups
+    pub pins: Option<index::PackagesIndex>,
+    pub cascade: bool,
+    pub dev: bool,
+    pub pure_perl: bool,
+    pub man_pages: bool,
+    pub configure_timeout: Option<u64>,
+    pub build_timeout: Option<u64>,
+    pub test_timeout: Option<u64>,
+}
+
 fn install_main(a: InstallArgs) -> ExitCode {
+    install_with(a, InstallExtra::default())
+}
+
+pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     // no targets: the project, Carmel-style (store + snapshot), rolled out only with -L
     if a.targets.is_empty() {
         if a.global {
@@ -395,10 +420,31 @@ fn install_main(a: InstallArgs) -> ExitCode {
         verbose: a.verbose,
         quiet: a.quiet,
         argv: a.targets,
+        dev_release: x.dev,
+        pure_perl: x.pure_perl,
+        cascade_search: x.cascade,
         ..Default::default()
     };
+    let mut o = o;
+    if x.man_pages {
+        o.pod2man = true;
+    }
+    if let Some(t) = x.configure_timeout {
+        o.configure_timeout = t;
+    }
+    if let Some(t) = x.build_timeout {
+        o.build_timeout = t;
+    }
+    if let Some(t) = x.test_timeout {
+        o.test_timeout = t;
+    }
     let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl: found_perl }) {
-        Ok(e) => e,
+        Ok(mut e) => {
+            if let Some(idx) = x.pins {
+                e.set_local_index("cpanfile.snapshot", idx);
+            }
+            e
+        }
         Err(e) => {
             eprintln!("! {e:#}");
             return ExitCode::from(1);
@@ -474,6 +520,7 @@ fn real_main() -> ExitCode {
         "cpanm" => return cpanm_main(&argv[1..]),
         "carmel" => return carmel::main(argv[1..].to_vec()),
         "carton" => return carmel::carton::main(argv[1..].to_vec()),
+        "cpm" => return cpm::main(&argv[1..]),
         _ => {}
     }
     let cli = Cli::parse();
@@ -504,6 +551,7 @@ fn real_main() -> ExitCode {
         Command::Cpanm { args } => cpanm_main(&args),
         Command::Carmel { args } => carmel::main(args),
         Command::Carton { args } => carmel::carton::main(args),
+        Command::Cpm { args } => cpm::main(&args),
         Command::Debug { args } => debug_main(&args),
     }
 }

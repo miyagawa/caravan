@@ -1421,6 +1421,12 @@ fn strip_illegal(e: &str) -> String {
     e.split_once(": ").map(|(_, r)| r.to_string()).unwrap_or_else(|| e.to_string())
 }
 
+/// cpanfile.snapshot as a package index (cpm prefers the snapshot's versions)
+pub(crate) fn snapshot_index(path: &Path) -> Result<crate::index::PackagesIndex> {
+    let s = Snapshot::load(path)?;
+    Ok(crate::index::PackagesIndex::parse(&packages_index(&snapshot_packages(&s), "copper")))
+}
+
 fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)> {
     let mut m = BTreeMap::new();
     for d in &s.dists {
