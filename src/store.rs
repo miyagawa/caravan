@@ -636,7 +636,7 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
     } else {
         pairs.iter().try_for_each(copy)?;
     }
-    if cfg!(target_os = "macos") && std::env::var_os("COPPER_NO_RELINK").is_none()
+    if cfg!(target_os = "macos")
         && let Some(store) = artifact_dir.parent().and_then(Path::parent).and_then(Path::parent)
     {
         for (_, to) in &pairs {
@@ -720,7 +720,7 @@ fn relink_macho(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathB
 }
 
 /// `to` relative to the directory `from` (both absolute)
-fn relative_path(from: &Path, to: &Path) -> PathBuf {
+pub(crate) fn relative_path(from: &Path, to: &Path) -> PathBuf {
     let f: Vec<_> = from.components().collect();
     let t: Vec<_> = to.components().collect();
     let common = f.iter().zip(&t).take_while(|(a, b)| a == b).count();

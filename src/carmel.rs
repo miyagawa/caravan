@@ -220,15 +220,7 @@ fn die(e: anyhow::Error) -> ExitCode {
     ExitCode::from(1)
 }
 
-fn copper_home() -> PathBuf {
-    std::env::var_os("COPPER_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(format!(".{}", crate::NAME)))
-}
-
-fn cache_dir() -> PathBuf {
-    std::env::var_os("COPPER_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| copper_home().join("cache"))
-}
+use crate::{cache_dir, copper_home};
 
 fn cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -1407,20 +1399,12 @@ fn strip_pause_prefix(p: &str) -> String {
 
 /// `path` relative to `base`, as "./x" or "../x" (git's <rev>:<path> resolves those against cwd).
 fn relative_to(path: &Path, base: &Path) -> String {
-    let p: Vec<_> = path.components().collect();
-    let b: Vec<_> = base.components().collect();
-    let common = p.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
-    let mut parts: Vec<String> = vec![];
-    for _ in common..b.len() {
-        parts.push("..".into());
+    let r = crate::store::relative_path(base, path).to_string_lossy().into_owned();
+    match r.as_str() {
+        "" => ".".into(),
+        r if r.starts_with("..") => r.to_string(),
+        r => format!("./{r}"),
     }
-    for c in &p[common..] {
-        parts.push(c.as_os_str().to_string_lossy().into_owned());
-    }
-    if parts.first().map(|s| s.as_str()) != Some("..") {
-        parts.insert(0, ".".into());
-    }
-    parts.join("/")
 }
 
 fn parse_snapshot_bytes(b: &[u8]) -> Result<Snapshot> {

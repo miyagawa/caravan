@@ -270,8 +270,8 @@ impl Engine {
             opts.verify = false;
         }
         if opts.artifact_repo.is_some() || opts.store_install {
-            // builds see their dependencies' blibs; COPPER_STAGING=1 for the old staging lib
-            opts.no_staging = !std::env::var_os("COPPER_STAGING").is_some_and(|v| v == "1");
+            // builds see their dependencies' blibs
+            opts.no_staging = true;
         }
         if opts.store_install && opts.artifact_repo.is_none() {
             opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname)));
@@ -285,6 +285,7 @@ impl Engine {
         let home = paths.home;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let base = home.join("work").join(format!("{}.{}", now, std::process::id()));
+        prune_work_dirs(&home.join("work"), opts.auto_cleanup);
         std::fs::create_dir_all(&base)?;
         let log_path = base.join("build.log");
         let log = Logger::new(&log_path, opts.quiet, opts.verbose)?;
@@ -479,7 +480,9 @@ impl Engine {
                 st.want(m, v.as_deref());
             }
         }
-        let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Uninstall && targets.len() > 1 && std::env::var_os("COPPER_SERIAL_ROOTS").is_none();
+        let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Uninstall && targets.len() > 1
+            // a test hook: makes discovery order deterministic (xt/carmel/t/global_merge.t)
+            && std::env::var_os("COPPER_SERIAL_ROOTS").is_none();
         let outcomes: Vec<DepOutcome> = if parallel {
             std::thread::scope(|s| {
                 let hs: Vec<_> = targets.iter().map(|(m, v)| s.spawn(move || self.install_module(m, 0, v.as_deref(), None))).collect();
@@ -662,7 +665,7 @@ impl Engine {
     /// Store installs merge requirements across the whole tree, as Carmel and cpm do (a
     /// module gets one version); cpanm installs resolve each one where it's met
     fn global_merge(&self) -> bool {
-        self.opts.artifact_repo.is_some() && std::env::var_os("COPPER_NO_GLOBAL_MERGE").is_none()
+        self.opts.artifact_repo.is_some()
     }
 
     fn install_module_inner(&self, job: &mut Job, id: TaskId, module: &str, depth: usize, version: Option<&str>, dep: Option<&Dep>) -> DepOutcome {
@@ -742,9 +745,15 @@ impl Engine {
         };
         job.chat(&format!("Entering {}\n", dir.display()));
 
+        // cpanm --look: a shell in the unpacked distribution
         if self.opts.cmd == Cmd::Look {
-            job.diag("--look is not supported yet\n", true);
-            return DepOutcome::Failed;
+            let Ok(shell) = std::env::var("SHELL") else {
+                job.fail("Can't look: SHELL isn't set", true);
+                return DepOutcome::Failed;
+            };
+            job.diag(&format!("Entering {} with {shell}\n", dir.display()), true);
+            let ok = std::process::Command::new(&shell).current_dir(&dir).status().is_ok_and(|s| s.success());
+            return if ok { DepOutcome::Satisfied } else { DepOutcome::Failed };
         }
 
         self.build_stuff(job, id, module, &dist, &dir, depth)
@@ -1434,8 +1443,7 @@ impl Engine {
         let speculate = self.opts.no_staging
             && self.opts.cmd == Cmd::Install
             && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
-            && self.opts.jobs > 1
-            && std::env::var_os("COPPER_NO_SPECULATE").is_none();
+            && self.opts.jobs > 1;
         let meta = if speculate { Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m) } else { None };
         let Some(meta) = meta else {
             return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
@@ -1446,9 +1454,6 @@ impl Engine {
         // nearly always keeps them; what's installed still follows MYMETA. (Speculating on
         // recommends too, for Makefile.PLs that promote them, built 6-24 unneeded dists and
         // made Plack/Dancer2 2x slower.)
-        if meta.dynamic_config != Some(false) && std::env::var_os("COPPER_NO_SPECULATE_DYNAMIC").is_some() {
-            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
-        }
         let mut deps = deps_from_prereqs(&meta.effective_prereqs(&self.features_for(&meta, depth)), phases, &self.opts.install_types);
         self.merge_with_cpanfile(&mut deps, false);
         let early: Vec<Dep> = deps.into_iter().filter(|d| d.is_requirement() && d.module != "perl" && self.should_install(job, &d.module, &d.version)).collect();
@@ -1488,7 +1493,7 @@ impl Engine {
 
         let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
         let static_mode = if self.opts.static_install && !self.opts.pod2man && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) {
-            crate::static_install::mode(dir, &meta, !self.opts.static_heuristic)
+            crate::static_install::mode(dir, &meta)
         } else {
             None
         };
@@ -1510,7 +1515,7 @@ impl Engine {
         // a static install needs no configure deps, but a project's snapshot pins them (as
         // Carmel's does): build them into the store anyway, so the snapshot is the same
         // whether or not this dist happened to install statically
-        let pin_config_deps = static_mode.is_some() && self.opts.artifact_repo.is_some() && std::env::var_os("COPPER_NO_PIN_CONFIGURE").is_none();
+        let pin_config_deps = static_mode.is_some() && self.opts.artifact_repo.is_some();
         if pin_config_deps {
             // nothing here needs them: in the background, unless there's no background
             let bg = self.background.lock().unwrap().clone();
@@ -1715,7 +1720,7 @@ impl Engine {
     /// The hybrid backend applies to builds into the store without tests (nothing is
     /// installed from the build dir, and `make test` would want make's own blib).
     fn makefile_plan(&self, job: &mut Job, dir: &Path) -> Option<crate::static_install::MakefilePlan> {
-        if !self.opts.no_staging || !self.opts.notest || self.opts.pod2man || std::env::var_os("COPPER_NO_HYBRID").is_some() {
+        if !self.opts.no_staging || !self.opts.notest || self.opts.pod2man {
             return None;
         }
         match crate::static_install::makefile_plan(dir) {
@@ -1755,7 +1760,8 @@ impl Engine {
         }
         let Some(base) = &self.local_lib else { return false };
         let _g = self.install_lock.lock().unwrap();
-        match crate::static_install::install(dir, Path::new(base), &self.perl.archname, &meta.name) {
+        let main_module = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta.name.replace('-', "::"));
+        match crate::static_install::install(dir, Path::new(base), &self.perl.archname, &main_module) {
             Ok(()) => true,
             Err(e) => {
                 job.fail(&format!("Static install failed: {e}"), true);
@@ -2020,7 +2026,7 @@ impl Engine {
     /// uses the machine. Not every Makefile is parallel-safe: a failed parallel make is
     /// retried serially.
     fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize) -> bool {
-        if self.opts.jobs > 1 && std::env::var_os("COPPER_NO_PARALLEL_MAKE").is_none() {
+        if self.opts.jobs > 1 {
             // the step's own slot first, then the free ones on top; the step doesn't take a
             // slot again (taking the extras first could leave none for it: a hang)
             let own = self.work_sem.acquire();
@@ -2379,5 +2385,23 @@ mod tests {
         assert_eq!(pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
         assert_eq!(pause_path("Plack"), None);
         assert_eq!(pause_path("JV/Getopt-Long-2.39.tar.gz").as_deref(), Some("JV/Getopt-Long-2.39.tar.gz"));
+    }
+}
+
+/// cpanm's --auto-cleanup: remove work directories (`<epoch>.<pid>`) older than `days`;
+/// 0 keeps them all
+fn prune_work_dirs(work: &Path, days: u64) {
+    if days == 0 {
+        return;
+    }
+    let Some(cutoff) = std::time::SystemTime::now().checked_sub(Duration::from_secs(days * 86400)) else { return };
+    let Ok(rd) = std::fs::read_dir(work) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let named_like_run = name.to_str().and_then(|n| n.split_once('.')).is_some_and(|(a, b)| a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit()));
+        let old = e.metadata().ok().filter(|m| m.is_dir()).and_then(|m| m.modified().ok()).is_some_and(|t| t < cutoff);
+        if named_like_run && old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }

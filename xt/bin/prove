@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run the ported integration tests.
-#   xt/bin/prove [cpanm|carmel|cpm ...] [-- prove args]
+#   xt/bin/prove [cpanm|carmel|carton|cpm ...] [-- prove args]
 #   COPPER_XT_IMPL=orig xt/bin/prove carton      # check the tests against the real tool
 # Each suite runs from its own root (xt/<suite>), which is laid out like the original repo.
 set -e
@@ -8,7 +8,8 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 suites=""
 while [ $# -gt 0 ] && [ "$1" != "--" ]; do suites="$suites $1"; shift; done
 [ "$1" = "--" ] && shift
-[ -n "$suites" ] || suites="cpanm carmel cpm"
+# cpm: no copper cpm front end yet (PER-15), so not a default
+[ -n "$suites" ] || suites="cpanm carmel carton"
 [ -d "$here/.deps" ] || "$here/bin/setup-deps"
 export PERL5LIB="$here/lib:$here/.deps/lib/perl5${PERL5LIB:+:$PERL5LIB}"
 status=0

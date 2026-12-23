@@ -19,14 +19,14 @@ pub enum Mode {
 }
 
 /// Should this dist be installed statically, and how?
-pub fn mode(dir: &Path, meta: &Meta, opt_in_only: bool) -> Option<Mode> {
+pub fn mode(dir: &Path, meta: &Meta) -> Option<Mode> {
     if !dir.join("META.json").is_file() {
         return None;
     }
     if meta.x_static_install == Some(1) {
         return Some(Mode::Spec);
     }
-    if opt_in_only || meta.x_static_install == Some(0) {
+    if meta.x_static_install == Some(0) {
         return None;
     }
     if !dir.join("lib").is_dir() || has_dynamic_files(dir) {
@@ -165,7 +165,7 @@ fn strip_strings(l: &str) -> String {
 /// Why a dist isn't installed statically (for `copper debug static DIR`).
 pub fn explain(dir: &Path) -> String {
     let meta = crate::meta::Meta::load(&dir.join("META.json")).unwrap_or_default();
-    if let Some(m) = mode(dir, &meta, false) {
+    if let Some(m) = mode(dir, &meta) {
         return format!("static: {m:?}");
     }
     if !dir.join("META.json").is_file() {
@@ -390,11 +390,12 @@ pub fn test_files(dir: &Path, mode: Mode) -> Vec<String> {
     out
 }
 
-/// The `install` step: copy blib into the install base and write the .packlist.
-pub fn install(dir: &Path, base: &Path, archname: &str, dist_name: &str) -> anyhow::Result<()> {
+/// The `install` step: copy blib into the install base and write the .packlist, under the
+/// main module's path as EUMM does (auto/LWP/.packlist for libwww-perl)
+pub fn install(dir: &Path, base: &Path, archname: &str, main_module: &str) -> anyhow::Result<()> {
     let mut installed = vec![];
     crate::store::rollout(dir, base, archname, |f| installed.push(f.display().to_string()))?;
-    let module_path = dist_name.replace('-', "/");
+    let module_path = main_module.replace("::", "/");
     let packlist = base.join("lib/perl5").join(archname).join("auto").join(module_path).join(".packlist");
     if let Some(p) = packlist.parent() {
         std::fs::create_dir_all(p)?;

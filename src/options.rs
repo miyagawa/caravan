@@ -51,7 +51,6 @@ pub struct Options {
     /// an explicit lookup order (`copper install --resolver`); empty: cpanm's
     pub resolvers: Vec<crate::engine::Lookup>,
     /// Static install for dists that don't opt in but look safe (copper's opt-out mode).
-    pub static_heuristic: bool,
     pub perl: Option<String>,
     pub local_lib: Option<String>,
     pub self_contained: bool,
@@ -69,6 +68,8 @@ pub struct Options {
     pub with_configure: bool,
     pub showdeps: bool,
     pub scandeps: bool,
+    /// work directories older than this many days are removed (cpanm --auto-cleanup)
+    pub auto_cleanup: u64,
     /// the caller reports what was installed (copper's own commands)
     pub no_summary: bool,
     /// --format for --scandeps: tree (default), dists, json, yaml
@@ -84,7 +85,6 @@ pub struct Options {
     pub cpanfile_path: String,
     pub argv: Vec<String>,
     pub jobs: usize,
-    pub prompt: bool,
 }
 
 impl Default for Options {
@@ -112,7 +112,6 @@ impl Default for Options {
             store_install: false,
             no_staging: false,
             resolvers: vec![],
-            static_heuristic: std::env::var("COPPER_STATIC_INSTALL").map(|v| v != "optin").unwrap_or(true),
             perl: None,
             local_lib: None,
             self_contained: false,
@@ -130,6 +129,7 @@ impl Default for Options {
             with_configure: false,
             showdeps: false,
             scandeps: false,
+            auto_cleanup: 7,
             no_summary: false,
             format: "tree".into(),
             save_dists: None,
@@ -143,7 +143,6 @@ impl Default for Options {
             cpanfile_path: "cpanfile".into(),
             argv: vec![],
             jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
-            prompt: false,
         }
     }
 }
@@ -312,7 +311,7 @@ impl Options {
             }
             "U" | "uninstall" => self.cmd = Cmd::Uninstall,
             "self-upgrade" => self.action = Some(Action::SelfUpgrade),
-            "auto-cleanup" => {}
+            "auto-cleanup" => self.auto_cleanup = v().parse().unwrap_or(7),
             "format" => self.format = v(),
             "scandeps" => self.scandeps = true,
             "showdeps" => {
@@ -372,7 +371,8 @@ impl Options {
             "exclude-vendor" => self.exclude_vendor = b,
             "mirror-only" => self.mirror_only = b,
             "cascade-search" => self.cascade_search = b,
-            "prompt" => self.prompt = b,
+            // accepted for compatibility, nothing to do: copper doesn't prompt
+            "prompt" => {}
             "skip-installed" => self.skip_installed = b,
             "skip-satisfied" => self.skip_satisfied = b,
             "interactive" => self.interactive = b,
