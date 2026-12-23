@@ -206,6 +206,9 @@ pub struct Engine {
     /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
     scan_nodes: Mutex<Vec<ScanNode>>,
     integrity: OnceLock<HashMap<String, String>>,
+    /// builds nothing waits for (configure deps pinned for the snapshot): run in the
+    /// background of execute(), which waits for them before returning
+    background: Mutex<Option<std::sync::mpsc::Sender<Dep>>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     fetch_sem: Semaphore,
     install_lock: Mutex<()>,
@@ -281,6 +284,7 @@ impl Engine {
             work_sem: Semaphore::new(opts.jobs),
             scan_nodes: Mutex::new(vec![]),
             integrity: OnceLock::new(),
+            background: Mutex::new(None),
             task_parents: Mutex::new(HashMap::new()),
             fetch_sem: Semaphore::new(16),
             opts,
@@ -412,21 +416,59 @@ impl Engine {
 
     pub fn execute(&self) -> BuildReport {
         crate::trace::mark(|| "engine run".into());
-        let mut roots = vec![];
-        for arg in &self.opts.argv {
-            let mut module = arg.clone();
-            if module.to_ascii_lowercase().ends_with(".pm") && !Path::new(&module).exists() {
-                module.truncate(module.len() - 3);
-                module = module.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
-            }
-            let (module, version) = parse_module_args(&module);
-            let outcome = if self.opts.cmd == Cmd::Uninstall {
-                if self.uninstall_module(&module) { DepOutcome::Satisfied } else { DepOutcome::Failed }
-            } else {
-                self.install_module(&module, 0, version.as_deref(), None)
-            };
-            roots.push((module, outcome));
-        }
+        std::thread::scope(|s| {
+            let (tx, rx) = std::sync::mpsc::channel::<Dep>();
+            *self.background.lock().unwrap() = Some(tx);
+            s.spawn(move || {
+                for dep in rx {
+                    s.spawn(move || {
+                        self.install_dep(&dep.module, 1, Some(&dep.version), None, Some(&dep));
+                    });
+                }
+            });
+            let report = self.execute_roots();
+            // closes the channel: the worker ends once the queue is drained, and the scope
+            // waits for the builds still running
+            *self.background.lock().unwrap() = None;
+            report
+        })
+    }
+
+    fn execute_roots(&self) -> BuildReport {
+        let targets: Vec<(String, Option<String>)> = self
+            .opts
+            .argv
+            .iter()
+            .map(|arg| {
+                let mut module = arg.clone();
+                if module.to_ascii_lowercase().ends_with(".pm") && !Path::new(&module).exists() {
+                    module.truncate(module.len() - 3);
+                    module = module.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+                }
+                parse_module_args(&module)
+            })
+            .collect();
+        // the targets' trees build in parallel, like dependencies do (they were one after
+        // another: a cpanfile's requires waited for each other); results in argument order
+        let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Uninstall && targets.len() > 1 && std::env::var_os("COPPER_SERIAL_ROOTS").is_none();
+        let outcomes: Vec<DepOutcome> = if parallel {
+            std::thread::scope(|s| {
+                let hs: Vec<_> = targets.iter().map(|(m, v)| s.spawn(move || self.install_module(m, 0, v.as_deref(), None))).collect();
+                hs.into_iter().map(|h| h.join().unwrap_or(DepOutcome::Failed)).collect()
+            })
+        } else {
+            targets
+                .iter()
+                .map(|(module, version)| {
+                    if self.opts.cmd == Cmd::Uninstall {
+                        if self.uninstall_module(module) { DepOutcome::Satisfied } else { DepOutcome::Failed }
+                    } else {
+                        self.install_module(module, 0, version.as_deref(), None)
+                    }
+                })
+                .collect()
+        };
+        let roots: Vec<(String, DepOutcome)> = targets.into_iter().map(|(m, _)| m).zip(outcomes).collect();
         if self.opts.scandeps {
             self.dump_scandeps();
         }
@@ -1406,6 +1448,26 @@ impl Engine {
 
         let no_dynamic = meta.dynamic_config == Some(false);
         let skip_configure = self.opts.skip_configure || static_mode.is_some() || (no_dynamic && self.deps_only(depth));
+        // a static install needs no configure deps, but a project's snapshot pins them (as
+        // Carmel's does): build them into the store anyway, so the snapshot is the same
+        // whether or not this dist happened to install statically
+        let pin_config_deps = static_mode.is_some() && self.opts.artifact_repo.is_some() && std::env::var_os("COPPER_NO_PIN_CONFIGURE").is_none();
+        if pin_config_deps {
+            // nothing here needs them: in the background, unless there's no background
+            let bg = self.background.lock().unwrap().clone();
+            match bg {
+                Some(tx) => {
+                    for d in config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl" && self.should_install(job, &d.module, &d.version)) {
+                        let _ = tx.send(d.clone());
+                    }
+                }
+                None => {
+                    if !self.install_deps_bailout(job, id, &target, depth, &config_deps) {
+                        return DepOutcome::Failed;
+                    }
+                }
+            }
+        }
         if !skip_configure && !self.install_deps_bailout(job, id, &target, depth, &config_deps) {
             return DepOutcome::Failed;
         }
