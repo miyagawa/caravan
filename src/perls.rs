@@ -212,13 +212,6 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
         eprintln!("perl {} is already installed in {}", rel.tag, dest.display());
         return Ok(found(&dest));
     }
-    if rel.sha256.is_none() && verify {
-        bail!(
-            "the release {} has no published checksum (relocatable-perl releases before 5.42.0 don't), so its download can't be verified; `copper perl install --no-verify {spec}` installs it anyway",
-            rel.tag
-        );
-    }
-
     eprintln!("---> Downloading perl {} ({})", rel.tag, rel.url);
     let tmp = perls_dir().join(format!(".tmp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -228,13 +221,27 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
         bail!("couldn't download {}", rel.url);
     }
     let got = sha256_file(&tarball)?;
-    match &rel.sha256 {
-        Some(sha) if !got.eq_ignore_ascii_case(sha) => {
-            let _ = std::fs::remove_dir_all(&tmp);
-            bail!("checksum mismatch for {}: expected sha256 {sha}, got {got}", rel.url);
+    // the published digest, else the one recorded the first time this download was seen
+    let mut known = KnownHashes::load();
+    let expected = rel.sha256.clone().map(|s| (s, "published")).or_else(|| known.get(&rel.url).map(|s| (s, "recorded on first use")));
+    match expected {
+        Some((sha, what)) if !got.eq_ignore_ascii_case(&sha) => {
+            if verify || what == "published" {
+                let _ = std::fs::remove_dir_all(&tmp);
+                bail!(
+                    "checksum mismatch for {}: expected sha256 {sha} ({what}), got {got}{}",
+                    rel.url,
+                    if what == "published" { String::new() } else { format!("; `copper perl install --no-verify {spec}` accepts the new one") }
+                );
+            }
+            eprintln!("! Checksum changed ({what} {sha}), accepting sha256 {got} (--no-verify)");
+            known.set(&rel.url, &got);
         }
         Some(_) => {}
-        None => eprintln!("! Not verified (no published checksum): sha256 {got}"),
+        None => {
+            eprintln!("! {} has no published checksum: trusting it on first use (sha256 {got})", rel.tag);
+            known.set(&rel.url, &got);
+        }
     }
     let unpacked = tmp.join("perl");
     std::fs::create_dir_all(&unpacked)?;
@@ -267,6 +274,33 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
     let _ = std::fs::remove_dir_all(&tmp);
     eprintln!("---> Installed perl {} into {}", rel.tag, dest.display());
     Ok(found(&dest))
+}
+
+/// sha256s of downloads without a published digest, recorded the first time they're
+/// installed (trust on first use): $COPPER_HOME/perls/known-sha256.json, { url: sha256 }.
+struct KnownHashes {
+    path: PathBuf,
+    map: serde_json::Map<String, serde_json::Value>,
+}
+
+impl KnownHashes {
+    fn load() -> KnownHashes {
+        let path = perls_dir().join("known-sha256.json");
+        let map = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        KnownHashes { path, map }
+    }
+
+    fn get(&self, url: &str) -> Option<String> {
+        self.map.get(url).and_then(|v| v.as_str()).map(String::from)
+    }
+
+    fn set(&mut self, url: &str, sha: &str) {
+        self.map.insert(url.to_string(), serde_json::Value::String(sha.to_string()));
+        let tmp = self.path.with_extension(format!("tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, serde_json::to_string_pretty(&self.map).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.path);
+        }
+    }
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -355,7 +389,7 @@ pub fn main(args: &[String]) -> Result<()> {
                 "Usage: copper perl <command>\n\n\
                  \x20 list [--available]     installed perls (copper, plenv, perlbrew, PATH) and the pin\n\
                  \x20 install [VERSION]      download a prebuilt relocatable perl (default: the pin, or latest)\n\
-                 \x20                        --no-verify: allow releases without a published checksum (before 5.42)\n\
+                 \x20                        --no-verify: accept a download whose hash changed since first use\n\
                  \x20 find [VERSION]         print the perl binary a version (or the pin) resolves to\n\
                  \x20 pin VERSION            write .perl-version (plenv-compatible; \"system\" for PATH)\n\
                  \x20 uninstall VERSION      remove a copper-managed perl\n\n\

@@ -355,8 +355,10 @@ Fixed in the shared resolver along the way (Carmel benefits too):
 - `copper perl install [VERSION]` downloads a prebuilt
   [relocatable-perl](https://github.com/skaji/relocatable-perl) `.tar.gz` for the host
   (darwin/linux, amd64/arm64) into `$COPPER_HOME/perls/<release>`.
-  - The download is checked against the sha256 digest GitHub publishes for each asset. Releases
-    before 5.42.0 have none, so they are refused unless you pass `--no-verify`.
+  - The download is checked against the sha256 digest GitHub publishes for each asset.
+  - Releases before 5.42.0 have no published digest, so they are trusted on first use: the hash of
+    the first download is recorded in `perls/known-sha256.json`, and a later download that differs
+    is refused unless you pass `--no-verify`. A mismatch with a published digest always fails.
   - The release list is cached for an hour, because unauthenticated GitHub API calls are
     rate limited.
 - `copper perl list` shows copper's perls and the ones plenv (`~/.plenv/versions`) and
