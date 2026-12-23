@@ -319,6 +319,9 @@ pub(crate) struct InstallExtra {
     pub perl_req: Option<String>,
     pub no_static_install: bool,
     pub keep_satisfying_targets: options::KeepSatisfying,
+    /// install every artifact built or reused, not just the targets' runtime closure (cpm --final-install=all)
+    pub final_install_all: bool,
+    pub dev_modules: Vec<String>,
 }
 
 fn install_main(a: InstallArgs) -> ExitCode {
@@ -445,6 +448,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         o.test_timeout = t;
     }
     o.keep_satisfying_targets = x.keep_satisfying_targets;
+    o.dev_modules = x.dev_modules;
     if x.no_static_install {
         o.static_install = false;
     }
@@ -488,10 +492,10 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     let roots: Vec<&store::Artifact> = loaded.iter().filter(|a| targets.contains(&a.path)).collect();
     let pool: Vec<&store::Artifact> = loaded.iter().collect();
     let (wanted, all_features) = (a.features.clone(), a.all_features);
-    let closure = store::runtime_closure_with(&roots, &pool, &rels, |root| {
+    let closure = if x.final_install_all { pool.clone() } else { store::runtime_closure_with(&roots, &pool, &rels, |root| {
         let names = root.meta().map(|m| m.features.iter().map(|f| f.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
         names.into_iter().filter(|n| all_features || wanted.contains(n)).collect()
-    });
+    }) };
     let layout = if a.global { layout } else { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) };
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);

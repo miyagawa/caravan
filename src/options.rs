@@ -92,6 +92,8 @@ pub struct Options {
     pub skip_configure: bool,
     pub verify: bool,
     pub dev_release: bool,
+    /// modules whose dev releases count (cpm's `Module@dev`, a cpanfile's `dev => 1`)
+    pub dev_modules: Vec<String>,
     pub metacpan: bool,
     pub build_args: BTreeMap<String, String>,
     pub features: BTreeMap<String, bool>,
@@ -151,6 +153,7 @@ impl Default for Options {
             skip_configure: false,
             verify: false,
             dev_release: false,
+            dev_modules: vec![],
             metacpan: false,
             build_args: BTreeMap::new(),
             features: BTreeMap::new(),

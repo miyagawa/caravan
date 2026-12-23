@@ -1423,8 +1423,13 @@ fn strip_illegal(e: &str) -> String {
 
 /// cpanfile.snapshot as a package index (cpm prefers the snapshot's versions)
 pub(crate) fn snapshot_index(path: &Path) -> Result<crate::index::PackagesIndex> {
+    Ok(crate::index::PackagesIndex::parse(&snapshot_packages_text(path)?))
+}
+
+/// cpanfile.snapshot as a 02packages.details.txt
+pub(crate) fn snapshot_packages_text(path: &Path) -> Result<String> {
     let s = Snapshot::load(path)?;
-    Ok(crate::index::PackagesIndex::parse(&packages_index(&snapshot_packages(&s), "copper")))
+    Ok(packages_index(&snapshot_packages(&s), "copper"))
 }
 
 fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)> {

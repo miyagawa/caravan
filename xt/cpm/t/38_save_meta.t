@@ -23,9 +23,9 @@ with_same_home {
         is $res->exit, 0;
 
         if ($times == 1) {
-            unlike $res->err, qr/prebuilt/;
+            unlike $res->log, qr/^Using prebuilt /m; # ported: cpm says so on stderr
         } elsif ($times == 2) {
-            like $res->err, qr/prebuilt/;
+            like $res->log, qr/^Using prebuilt /m; # ported: cpm says so on stderr
         }
 
         my $local = $res->local;

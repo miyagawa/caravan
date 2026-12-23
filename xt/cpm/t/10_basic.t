@@ -14,15 +14,15 @@ subtest no_meta => sub () {
 subtest test => sub () {
     # Test::Requires only in test requires
     my $r = cpm_install "Data::Section::Simple";
-    unlike $r->err, qr/Test-Requires/;
+    ok !$r->installed_like(qr/^Test-Requires-/); # ported: was a match on cpm's output
 
     $r = cpm_install "--no-test", "Data::Section::Simple";
-    unlike $r->err, qr/Test-Requires/;
+    ok !$r->installed_like(qr/^Test-Requires-/); # ported: was a match on cpm's output
 
     with_same_local {
         cpm_install "ExtUtils::MakeMaker"; # no test for ExtUtils-MakeMaker
         $r = cpm_install "--test", "Data::Section::Simple";
-        like $r->err, qr/Test-Requires/;
+        ok $r->installed_like(qr/^Test-Requires-/); # ported: was a match on cpm's output
     };
 };
 
@@ -45,6 +45,7 @@ subtest distfile => sub () {
 };
 
 subtest use_install_command => sub () {
+    plan skip_all => "copper installs from its artifact store, never with make install (--use-install-command)";
     my $r = cpm_install "--use-install-command", "ExtUtils::Config\@0.008";
     is $r->exit, 0;
     like $r->log, qr/ExtUtils-Config-0\.008\| Executing .+(?:g?make(?:\.EXE)?|nmake(?:\.exe)?) install/i;
@@ -65,7 +66,7 @@ subtest configure => sub () {
 subtest core => sub () {
     my $r = cpm_install "strict";
     is $r->exit, 0;
-    like $r->err, qr/DONE install strict is a core module/;
+    is_deeply [$r->installed], [], 'nothing to install'; # ported: was cpm's DONE line
 };
 
 done_testing;

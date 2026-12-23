@@ -5,4 +5,5 @@ set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 cpanm=${COPPER_XT_SETUP_CPANM:-cpanm}
 "$cpanm" --notest --quiet -L "$here/.deps" \
-  Capture::Tiny Path::Tiny File::pushd Test::Requires JSON local::lib Module::Metadata
+  Capture::Tiny Path::Tiny File::pushd Test::Requires JSON local::lib Module::Metadata \
+  CPAN::Mirror::Tiny HTTP::Tinyish CPAN::Meta::YAML

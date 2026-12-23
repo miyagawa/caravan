@@ -75,14 +75,27 @@ installed are found too.
 
 ## Compatibility commands
 
-`copper cpanm`, `copper carmel` and `copper carton` take those tools' own options and
-commands. Linking `copper` to `cpanm`, `carmel` or `carton` and running it under that
-name does the same. They run against the original tools' test suites in `xt/`.
+`copper cpanm`, `copper carmel`, `copper carton` and `copper cpm` take those tools' own
+options and commands. Linking `copper` to `cpanm`, `carmel`, `carton` or `cpm` and running
+it under that name does the same. They run against the original tools' test suites in `xt/`.
+
+`copper cpm` covers `cpm install` and its common options. cpm.yml, `--target-perl` and
+`--sudo` aren't supported, nor are custom resolver or builder plugins.
 
 Some behaviours were changed on purpose:
 
 * Tests don't run by default in project installs.
 * `carton install` builds into the shared store and copies from there into `local/`.
+* cpm refuses runtime-only circular dependencies; copper installs them.
+
+### Git sources
+
+A cpanfile `git` requirement (or a `.git` URL target) is cloned and built as if it were a
+release tarball, so the ref must contain a buildable dist: a Makefile.PL or Build.PL, and
+ideally META.json. copper doesn't run the author's release tool, so a Dist::Zilla
+repository with only `dist.ini` won't build. Point `ref` at a branch or tag that holds the
+built dist. Minilla repositories usually commit Build.PL and META.json and work as they are.
+A git dependency's version isn't known before it's built, so it's built again on each install.
 
 See [docs/DESIGN.md](docs/DESIGN.md).
 

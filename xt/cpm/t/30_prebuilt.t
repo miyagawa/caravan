@@ -10,7 +10,7 @@ use Copper::XT::Cpm;
 with_same_home {
     my $r = cpm_install "--prebuilt", "App::ChangeShebang", "File::pushd";
     is $r->exit, 0;
-    my ($builds) = glob $r->home . "/builds/$Config{version}-$Config{archname}-*";
+    my ($builds) = glob $r->home . "/builds/$Config{version}-$Config{archname}"; # ported: cpm adds a suffix
     my @File_pushd = glob "$builds/DAGOLDEN/File-pushd-*";
     my @ChangeShebang = glob "$builds/SKAJI/App-ChangeShebang-*";
     is @File_pushd, 1;
@@ -61,8 +61,7 @@ with_same_home {
         "https://github.com/skaji/CPAN-Test-Dummy-Perl5-SleepSteps.git",
         "File::pushd";
     isnt $r->exit, 0;
-    like $r->err, qr/DONE fetch File-pushd-[^\s]+ \(using prebuilt\)/;
-    like $r->log, qr/File-pushd-[^\|]+\| Using prebuilt /;
+    like $r->log, qr/^Using prebuilt File-pushd-/m; # ported: was cpm's DONE line
     ok $r->installed_like(qr/^File-pushd-[^\|]+$/); # ported: was a cpm log match
 };
 

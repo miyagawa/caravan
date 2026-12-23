@@ -98,6 +98,8 @@ pub enum Lookup {
     Index(String),
     /// a local 02packages file, and the mirror its paths are fetched from
     IndexFile(PathBuf, String),
+    /// cpm's `Fixed,Module@version,...`: these modules at exactly these versions
+    Fixed(Vec<(String, String)>),
 }
 
 impl Lookup {
@@ -114,7 +116,19 @@ impl Lookup {
                 if Path::new(file).is_file() {
                     return Ok(Lookup::IndexFile(PathBuf::from(file), mirror.unwrap_or(default_mirror).trim_end_matches('/').to_string()));
                 }
+                // a mirror directory given as a plain path
+                if Path::new(arg).is_dir() {
+                    let abs = std::path::absolute(arg).unwrap_or_else(|_| PathBuf::from(arg));
+                    return Ok(Lookup::Index(format!("file://{}", abs.display()).trim_end_matches('/').to_string()));
+                }
                 Ok(Lookup::Index(arg.trim_end_matches('/').to_string()))
+            }
+            "Fixed" | "fixed" => {
+                let pins: Option<Vec<(String, String)>> = spec.split(',').skip(1).map(|p| p.split_once('@').map(|(m, v)| (m.to_string(), v.to_string()))).collect();
+                match pins {
+                    Some(p) if !p.is_empty() => Ok(Lookup::Fixed(p)),
+                    _ => Err(format!("{spec}: use Fixed,Module@version[,...]")),
+                }
             }
             "metadb" => Ok(Lookup::MetaDB),
             "metacpan" => Ok(Lookup::MetaCPAN),
@@ -282,8 +296,17 @@ impl Engine {
             // builds see their dependencies' blibs
             opts.no_staging = true;
         }
+        // copper sets PERL_MM_OPT/PERL_MB_OPT itself, so a pure-Perl request in the user's
+        // (PUREPERL_ONLY=1 / --pureperl-only) becomes --pp, which reaches every build
+        if std::env::var("PERL_MM_OPT").is_ok_and(|o| o.split_whitespace().any(|w| w == "PUREPERL_ONLY=1"))
+            || std::env::var("PERL_MB_OPT").is_ok_and(|o| o.split_whitespace().any(|w| w == "--pureperl-only"))
+        {
+            opts.pure_perl = true;
+        }
         if opts.store_install && opts.artifact_repo.is_none() {
-            opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname)));
+            // pure-Perl builds of XS dists differ from the default ones: a store of their own
+            let pp = if opts.pure_perl { "-pp" } else { "" };
+            opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}{pp}", perl.cfg("version"), perl.archname)));
         }
         if opts.mirrors.is_empty() {
             opts.mirrors.push("https://www.cpan.org/".into());
@@ -876,6 +899,13 @@ impl Engine {
                 None => None,
             },
         };
+        // a module whose dev releases count is looked up on MetaCPAN, which knows them
+        if !self.opts.dev_release
+            && (self.opts.dev_modules.iter().any(|m| m == module) || self.cpanfile_global.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dev))
+            && let Some(d) = self.search_metacpan_dev(job, module, version, true)
+        {
+            return Some(d);
+        }
         // cpanfile options
         if let Some(dep) = dep {
             if let Some(git) = &dep.git {
@@ -1055,6 +1085,13 @@ impl Engine {
                     }
                     job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror {mirror} failed.")), false);
                 }
+                Lookup::Fixed(pins) => {
+                    if let Some((_, v)) = pins.iter().find(|(m, _)| m == module)
+                        && let Some(d) = self.search_metacpan(job, module, Some(&format!("== {v}")))
+                    {
+                        return Some(d);
+                    }
+                }
                 Lookup::IndexFile(file, mirror) => {
                     job.chat(&format!("Searching {module} in {} ...\n", file.display()));
                     let found = self.file_index(&file).and_then(|i| i.lookup(module));
@@ -1079,7 +1116,10 @@ impl Engine {
         }
         if !self.opts.resolvers.is_empty() {
             v.extend(self.opts.resolvers.iter().cloned());
-            return v;
+            // Fixed pins some modules; everything else is looked up as usual
+            if !self.opts.resolvers.iter().all(|r| matches!(r, Lookup::Fixed(_))) {
+                return v;
+            }
         }
         if self.opts.mirror_first
             && let Some(m) = self.mirrors.first()
@@ -1156,11 +1196,15 @@ impl Engine {
     }
 
     fn search_metacpan(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
+        self.search_metacpan_dev(job, module, version, self.opts.dev_release)
+    }
+
+    fn search_metacpan_dev(&self, job: &mut Job, module: &str, version: Option<&str>, dev: bool) -> Option<Dist> {
         let vs = version.unwrap_or("");
         job.chat(&format!("Searching {module} ({vs}) on metacpan ...\n"));
         let found = {
             let _g = self.fetch_sem.acquire();
-            index::search_metacpan(&self.http, module, version.filter(|v| !v.is_empty() && *v != "0"), self.opts.dev_release).ok().flatten()
+            index::search_metacpan(&self.http, module, version.filter(|v| !v.is_empty() && *v != "0"), dev).ok().flatten()
         };
         if let Some(d) = self.search_common(job, found, version) {
             return Some(d);
@@ -1718,7 +1762,14 @@ impl Engine {
             let why = if state.configured && !state.configured_ok {
                 format!("Configure failed for {distname}.")
             } else {
-                "The distribution doesn't have a proper Makefile.PL/Build.PL".to_string()
+                if dir.join(".git").exists() {
+                    // copper builds a git checkout as it would a release tarball; it doesn't run
+                    // the author's release tool
+                    let tool = if dir.join("dist.ini").exists() { " (it looks like a Dist::Zilla repository)" } else if dir.join("minil.toml").exists() { " (it looks like a Minilla repository)" } else { "" };
+                    format!("This git checkout has no Makefile.PL or Build.PL{tool}. copper builds git sources as released dists: point `ref` at a branch or tag with the built dist.")
+                } else {
+                    "The distribution doesn't have a proper Makefile.PL/Build.PL".to_string()
+                }
             };
             job.fail(&format!("{} See {} for details.", why, self.log.path.display()), true);
             return DepOutcome::Failed;
@@ -1931,7 +1982,10 @@ impl Engine {
                 }
             }
         }
-        job.fail("No MYMETA file is found after configure. Your toolchain is too old?", false);
+        // (with no build script at all, the caller says that instead)
+        if dir.join("Makefile.PL").exists() || dir.join("Build.PL").exists() {
+            job.fail("No MYMETA file is found after configure. Your toolchain is too old?", false);
+        }
         vec![]
     }
 

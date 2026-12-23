@@ -17,6 +17,8 @@ pub struct ModuleOptions {
     pub url: Option<String>,
     pub git: Option<String>,
     pub git_ref: Option<String>,
+    /// `dev => 1`: dev (TRIAL) releases count when looking it up
+    pub dev: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -362,6 +364,7 @@ impl Parser {
                 "url" => opts.url = Some(v),
                 "git" => opts.git = Some(v),
                 "ref" => opts.git_ref = Some(v),
+                "dev" => opts.dev = !v.is_empty() && v != "0",
                 _ => {}
             }
         }
@@ -474,6 +477,7 @@ our($phase, $feature) = ('runtime', undef);
 sub _add {
     my($ph, $rel, $mod, @rest) = @_;
     my $ver = @rest % 2 ? shift(@rest) : 0;
+    $ver = sprintf "v%vd", $ver if ref \$ver eq 'VSTRING';   # requires 'A', v1.45.0
     my %opt = @rest;
     my $t = $feature ? $feature->{prereqs} : $r{prereqs};
     my $cur = $t->{$ph}{$rel}{$mod};
@@ -551,7 +555,7 @@ fn eval_with_perl(path: &Path, perl: &Path) -> Result<CpanFile> {
     }
     for (m, o) in v["options"].as_object().into_iter().flatten() {
         let s = |k: &str| o.get(k).and_then(|x| x.as_str()).map(String::from);
-        cf.options.insert(m.clone(), ModuleOptions { dist: s("dist"), mirror: s("mirror"), url: s("url"), git: s("git"), git_ref: s("ref") });
+        cf.options.insert(m.clone(), ModuleOptions { dist: s("dist"), mirror: s("mirror"), url: s("url"), git: s("git"), git_ref: s("ref"), dev: o.get("dev").is_some_and(|x| x.as_str().map_or(x.as_i64().unwrap_or(0) != 0, |s| !s.is_empty() && s != "0")) });
     }
     cf.mirrors = v["mirrors"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
     Ok(cf)

@@ -8,6 +8,8 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use crate::cpanfile::CpanFile;
+use crate::meta::Prereqs;
 use crate::options::KeepSatisfying;
 use crate::{InstallArgs, InstallExtra};
 
@@ -18,11 +20,14 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (copper's cpm-co
   -w, --workers N                 parallel jobs (default: CPU count)
       --test / --no-test          run tests (default: no)
       --cpanfile FILE             the cpanfile to install from (default: cpanfile)
+      --final-install runtime|all  install the targets' runtime closure (default) or all built
+      --metafile FILE             or a META.json (default: a static META.json, Build.PL, Makefile.PL)
       --snapshot FILE             versions to prefer (default: cpanfile.snapshot)
   -r, --resolver SPEC             02packages[,URL], metadb, metacpan
       --mirror URL, --mirror-only, --dev, --reinstall, --pp, --man-pages
-      --with-{requires,recommends,suggests,configure,build,test,runtime,develop}
-      --without-..., --with-all, --feature NAME, --show-build-log-on-failure, -v
+      --top-level-phase P,...      configure,build,test,runtime,develop (default: all)
+      --top-level-relationship R,...  requires,recommends,suggests (default: requires)
+      --with-X / --without-X (deprecated), --feature NAME, --show-build-log-on-failure, -v
       --configure-timeout/--build-timeout/--test-timeout SECS
   Accepted and ignored: --home, --prebuilt, --retry, --color, --show-progress, --exclude-vendor
   Not supported: --target-perl, --cpmfile, --sudo
@@ -51,10 +56,16 @@ fn install(args: &[String]) -> ExitCode {
     let mut x = InstallExtra { cascade: true, ..Default::default() };
     let mut local = "local".to_string();
     let mut cpanfile: Option<String> = None;
+    let mut metafile: Option<String> = None;
+    let mut snapshot_resolver = false;
+    let mut snapshot_file: Option<std::path::PathBuf> = None;
     let mut snapshot = "cpanfile.snapshot".to_string();
     // phases and relationships, cpm's defaults
+    // the top level's phases and relationships (cpm: all phases, requires only); they
+    // don't change what dependencies pull in
     let mut with: std::collections::BTreeMap<&str, bool> =
-        [("requires", true), ("recommends", false), ("suggests", false), ("configure", false), ("build", true), ("test", true), ("runtime", true), ("develop", false)].into_iter().collect();
+        [("requires", true), ("recommends", false), ("suggests", false), ("configure", true), ("build", true), ("test", true), ("runtime", true), ("develop", true)].into_iter().collect();
+    let (mut phase_set, mut rel_set) = (false, false);
     let mut it = args.iter().peekable();
     while let Some(arg) = it.next() {
         let (k, inline) = match arg.split_once('=') {
@@ -77,8 +88,22 @@ fn install(args: &[String]) -> ExitCode {
             "--test" => a.test = true,
             "--no-test" => a.test = false,
             "--cpanfile" => cpanfile = Some(need!()),
+            "--metafile" => metafile = Some(need!()),
+            "--final-install" => match need!().as_str() {
+                "all" => x.final_install_all = true,
+                "runtime" => x.final_install_all = false,
+                v => return usage(&format!("--final-install: use runtime or all, not {v}")),
+            },
             "--snapshot" => snapshot = need!(),
-            "-r" | "--resolver" => a.resolver.push(need!()),
+            "-r" | "--resolver" => {
+                let spec = need!();
+                // `snapshot`: cpanfile.snapshot as a 02packages file
+                if spec.eq_ignore_ascii_case("snapshot") {
+                    snapshot_resolver = true;
+                } else {
+                    a.resolver.push(spec);
+                }
+            }
             "--mirror" => a.mirror.push(need!()),
             "--mirror-only" => a.mirror_only = true,
             "--dev" => x.dev = true,
@@ -92,6 +117,21 @@ fn install(args: &[String]) -> ExitCode {
             "--build-timeout" => x.build_timeout = need!().parse().ok(),
             "--test-timeout" => x.test_timeout = need!().parse().ok(),
             "--with-all" => with.values_mut().for_each(|v| *v = true),
+            "--top-level-phase" | "--top-level-relationship" => {
+                let phases = k == "--top-level-phase";
+                let known: &[&str] = if phases { &["configure", "build", "test", "runtime", "develop"] } else { &["requires", "recommends", "suggests"] };
+                let set = if phases { &mut phase_set } else { &mut rel_set };
+                if !*set {
+                    known.iter().for_each(|n| *with.get_mut(n).unwrap() = false);
+                    *set = true;
+                }
+                for n in need!().split(',').map(str::trim) {
+                    match with.get_mut(n).filter(|_| known.contains(&n)) {
+                        Some(v) => *v = true,
+                        None => return usage(&format!("{k}: unknown {}: {n}", if phases { "phase" } else { "relationship" })),
+                    }
+                }
+            }
             "--home" => {
                 need!();
             }
@@ -110,13 +150,39 @@ fn install(args: &[String]) -> ExitCode {
                 let on = k.starts_with("--with-");
                 let name = k.trim_start_matches("--with-").trim_start_matches("--without-");
                 match with.get_mut(name) {
-                    Some(v) => *v = on,
+                    Some(v) => {
+                        eprintln!("{k} is deprecated; use --top-level-phase and/or --top-level-relationship instead.");
+                        *v = on
+                    }
                     None => return usage(&format!("Unknown option: {}", k.trim_start_matches('-'))),
                 }
             }
             k if k.starts_with('-') && k != "-" => return usage(&format!("Unknown option: {}", k.trim_start_matches('-'))),
-            _ => a.targets.push(arg.clone()),
+            // `Module@dev`: that module's dev releases count
+            _ => match arg.strip_suffix("@dev") {
+                Some(m) if !m.contains('/') => {
+                    x.dev_modules.push(m.to_string());
+                    a.targets.push(m.to_string());
+                }
+                _ => a.targets.push(arg.clone()),
+            },
         }
+    }
+    if snapshot_resolver {
+        let idx = match crate::carmel::snapshot_packages_text(Path::new(&snapshot)) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("{e:#}");
+                return ExitCode::from(1);
+            }
+        };
+        let file = crate::copper_home().join("tmp").join(format!("cpm-snapshot-{}.txt", std::process::id()));
+        if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(&file, idx)) {
+            eprintln!("! {}: {e}", file.display());
+            return ExitCode::from(1);
+        }
+        a.resolver.push(format!("02packages,{}", file.display()));
+        snapshot_file = Some(file);
     }
     // --reinstall installs a target even if what's there satisfies it
     let from_cpanfile = a.targets.is_empty();
@@ -125,22 +191,19 @@ fn install(args: &[String]) -> ExitCode {
         (false, true) => KeepSatisfying::All,
         (false, false) => KeepSatisfying::Ranged,
     };
-    a.with_recommends = with["recommends"];
-    a.with_suggests = with["suggests"];
     if !a.global {
         a.local_lib = Some(local);
     }
+
     if a.targets.is_empty() {
-        // the cpanfile's requirements become the targets
-        let path = cpanfile.unwrap_or_else(|| "cpanfile".into());
-        let cf = match crate::cpanfile::CpanFile::load(Path::new(&path), None) {
-            Ok(c) => c,
+        // the project's requirements become the targets
+        let (path, prereqs, cf) = match dependency_file(cpanfile, metafile, &a) {
+            Ok(r) => r,
             Err(e) => {
                 eprintln!("{e:#}");
                 return ExitCode::from(1);
             }
         };
-        let prereqs = cf.prereqs_with(&a.features);
         let mut reqs = crate::requirements::Requirements::default();
         for phase in ["configure", "build", "test", "runtime", "develop"].into_iter().filter(|p| with[p]) {
             for rel in ["requires", "recommends", "suggests"].into_iter().filter(|r| with[r]) {
@@ -150,10 +213,12 @@ fn install(args: &[String]) -> ExitCode {
             }
         }
         x.perl_req = reqs.map.get("perl").filter(|v| !v.is_empty() && *v != "0").cloned();
-        if a.mirror.is_empty() {
+        if a.mirror.is_empty()
+            && let Some(cf) = &cf
+        {
             a.mirror = cf.mirrors.clone();
         }
-        x.cpanfile = Some(cf.clone());
+        x.cpanfile = cf;
         a.targets = reqs.map.iter().filter(|(m, _)| *m != "perl").map(|(m, v)| if v.is_empty() || v == "0" { m.clone() } else { format!("{m}~{v}") }).collect();
         if a.targets.is_empty() {
             eprintln!("There are no dependencies to install in {path}.");
@@ -170,7 +235,62 @@ fn install(args: &[String]) -> ExitCode {
             }
         }
     }
-    crate::install_with(a, x)
+    // cpm's default mirror, which keeps every release (a snapshot can pin deleted ones)
+    if a.mirror.is_empty() {
+        a.mirror.push("https://cpan.metacpan.org/".into());
+    }
+    let code = crate::install_with(a, x);
+    if let Some(f) = snapshot_file {
+        let _ = std::fs::remove_file(f);
+    }
+    code
+}
+
+/// Where a project's requirements come from, as cpm looks: --cpanfile / --metafile, else
+/// ./cpanfile, a static ./META.json, or Build.PL / Makefile.PL run in place (MYMETA.json).
+fn dependency_file(cpanfile: Option<String>, metafile: Option<String>, a: &InstallArgs) -> anyhow::Result<(String, Prereqs, Option<CpanFile>)> {
+    let perl = a.perl.as_ref().map(std::path::PathBuf::from).or_else(|| crate::perl::which("perl"));
+    let from_cpanfile = |path: String| -> anyhow::Result<_> {
+        let cf = CpanFile::load(Path::new(&path), perl.as_deref())?;
+        Ok((path, cf.prereqs_with(&a.features), Some(cf)))
+    };
+    let from_meta = |path: &str, meta: crate::meta::Meta| {
+        let mut p = meta.prereqs.clone();
+        for f in meta.features.iter().filter(|f| a.all_features || a.features.contains(&f.name)) {
+            for ((phase, rel), reqs) in &f.prereqs.map {
+                for (m, v) in reqs {
+                    p.add(phase, rel, m, v);
+                }
+            }
+        }
+        (path.to_string(), p, None)
+    };
+    if let Some(path) = cpanfile {
+        return from_cpanfile(path);
+    }
+    if let Some(path) = metafile {
+        return Ok(from_meta(&path, crate::meta::Meta::load(Path::new(&path))?));
+    }
+    if Path::new("cpanfile").is_file() {
+        return from_cpanfile("cpanfile".into());
+    }
+    if let Ok(meta) = crate::meta::Meta::load(Path::new("META.json"))
+        && meta.dynamic_config == Some(false)
+    {
+        return Ok(from_meta("META.json", meta));
+    }
+    for script in ["Build.PL", "Makefile.PL"] {
+        if Path::new(script).is_file() {
+            let perl = perl.clone().ok_or_else(|| anyhow::anyhow!("Running {script} needs perl"))?;
+            eprintln!("Executing {script}");
+            let ok = std::process::Command::new(&perl).arg(script).env("PERL_MM_USE_DEFAULT", "1").stdout(std::process::Stdio::null()).status()?.success();
+            if !ok {
+                anyhow::bail!("{script} failed");
+            }
+            return Ok(from_meta("MYMETA.json", crate::meta::Meta::load(Path::new("MYMETA.json"))?));
+        }
+    }
+    anyhow::bail!("There's no cpanfile here (or a static META.json, Build.PL or Makefile.PL) to install from")
 }
 
 fn usage(msg: &str) -> ExitCode {

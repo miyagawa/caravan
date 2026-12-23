@@ -19,8 +19,8 @@ subtest env => sub () {
     my $r = cpm_install 'Scalar::Induce';
     is $r->exit, 0;
     unlike $r->log, qr{cc.*Scalar.Induce\.o};
-    like $r->log, qr/ExtUtils::MakeMaker options: PUREPERL_ONLY=1/;
-    like $r->log, qr/Module::Build options: --pureperl-only/;
+    # ported: cpm logs the options it passes; copper turns them into --pp
+    ok glob($r->home . "/builds/*-pp/*/Scalar-Induce-*"), "built into the pure-Perl store";
     note $r->log;
 };
 

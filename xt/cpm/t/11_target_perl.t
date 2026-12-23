@@ -3,6 +3,7 @@ use warnings;
 use experimental qw(lexical_subs signatures);
 
 use Test::More;
+plan skip_all => "copper's cpm doesn't support --target-perl (PER-15)";
 use Copper::XT::Cpm;
 use File::pushd 'tempd';
 use Path::Tiny;

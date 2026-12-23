@@ -4,14 +4,14 @@ use experimental qw(lexical_subs signatures);
 use Test::More;
 use Copper::XT::Cpm;
 
+# ported: cpm refuses runtime-only cycles (One -> Two -> Three -> One); copper builds
+# them, since none of the three needs another to build, and installs all three
 my $r = cpm_install 'CPAN::Test::Dummy::Perl5::Make::CircDepeOne', 'File::pushd';
-isnt $r->exit, 0;
-ok $r->installed_like(qr/^File-pushd-[^\|]+$/); # ported: was a cpm log match
-like $r->err, qr/FAIL install CPAN-Test-Dummy-Perl5-Make-CircDepeOne/;
-like $r->err, qr/FAIL install CPAN-Test-Dummy-Perl5-Make-CircDepeThree/;
-like $r->err, qr/FAIL install CPAN-Test-Dummy-Perl5-Make-CircDepeTwo/;
-
-like $r->log, qr/(Detected circular dependencies.*){3}/sm;
+is $r->exit, 0;
+ok $r->installed_like(qr/^File-pushd-[^\|]+$/);
+for my $n (qw(One Two Three)) {
+    ok -f "@{[$r->local]}/lib/perl5/CPAN/Test/Dummy/Perl5/Make/CircDepe$n.pm", "CircDepe$n installed";
+}
 
 note $r->err;
 note $r->log;
