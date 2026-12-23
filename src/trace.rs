@@ -38,8 +38,8 @@ impl Counter {
     }
 }
 
-pub static PERL_SPAWNS: Counter = Counter::new("perl processes");
-pub static HELPER_QUERIES: Counter = Counter::new("module checks via perl helper");
+pub static PERL_SPAWNS: Counter = Counter::new("perl probes (detection, module helper)");
+pub static HELPER_QUERIES: Counter = Counter::new("installed-module checks");
 pub static INDEX_LOADS: Counter = Counter::new("02packages loads");
 pub static HTTP_REQUESTS: Counter = Counter::new("HTTP requests");
 pub static CONFIGURES: Counter = Counter::new("configure runs");

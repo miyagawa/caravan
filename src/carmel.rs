@@ -812,7 +812,7 @@ impl App {
         // @INC gets only what's needed at run time; the snapshot pins everything
         let runtime = self.runtime_set(&arts)?;
         self.dump_bootstrap(&runtime)?;
-        crate::trace::mark(|| "MySetup written".into());
+        crate::trace::mark(|| if native() { ".copper/env.json written".into() } else { "MySetup written".into() });
         let before: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
         if self.frozen.get() {
             // the lock is the input; check it, don't rewrite it

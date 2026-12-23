@@ -638,6 +638,7 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
         std::fs::create_dir_all(d)?;
     }
     let copy = |(from, to): &(PathBuf, PathBuf)| -> Result<()> {
+        crate::trace::FILES_COPIED.add(1);
         let _ = std::fs::remove_file(to);
         if from.is_symlink() {
             return std::os::unix::fs::symlink(std::fs::read_link(from)?, to).with_context(|| format!("installing {}", to.display()));

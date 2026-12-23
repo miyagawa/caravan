@@ -89,6 +89,17 @@ pub fn shell_quote(s: &str) -> String {
 
 pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path) -> Outcome {
     crate::trace::mark(|| format!("start {}", spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    let words: Vec<&str> = match &spec.argv {
+        Argv::List(v) => v.iter().map(String::as_str).collect(),
+        Argv::Shell(s) => s.split_whitespace().collect(),
+    };
+    if words.iter().any(|w| w.ends_with("Makefile.PL") || w.ends_with("Build.PL")) {
+        crate::trace::CONFIGURES.add(1);
+    } else if words.last() == Some(&"install") {
+        crate::trace::INSTALLS.add(1);
+    } else {
+        crate::trace::BUILDS.add(1);
+    }
     let mut cmd = match &spec.argv {
         Argv::List(v) => {
             let mut c = Command::new(&v[0]);
