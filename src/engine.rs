@@ -1733,6 +1733,24 @@ impl Engine {
             self.scan_nodes.lock().unwrap().push((id, parent, name, dist.pathname.clone()));
         }
 
+        // a store build without tests needs only its build requires to run make; the runtime
+        // ones install alongside the build and must be done before the artifact is saved
+        // (PER-53: Moose's make waited ~400ms on Class::Load::XS's chain it doesn't use)
+        let split = self.opts.no_staging
+            && self.opts.notest
+            && self.opts.jobs > 1
+            && state.cpanfile.is_none()
+            && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
+            && std::env::var_os("COPPER_NO_SPLIT_DEPS").is_none();
+        let (deps, later): (Vec<Dep>, Vec<Dep>) = if split {
+            let mut build = self.find_prereqs(job, dir, &meta, &features, &["build"]);
+            self.merge_with_cpanfile(&mut build, false);
+            let names: HashSet<String> = build.iter().map(|d| d.module.clone()).collect();
+            let (now, later): (Vec<Dep>, Vec<Dep>) = deps.into_iter().partition(|d| names.contains(&d.module) || d.module == "perl");
+            (now, later)
+        } else {
+            (deps, vec![])
+        };
         if !self.install_deps_bailout(job, id, &distname, depth, &deps) {
             return DepOutcome::Failed;
         }
@@ -1756,7 +1774,8 @@ impl Engine {
 
         let perl = self.perl.path.to_string_lossy().into_owned();
         let building = format!("Building {}{}", if self.opts.notest { "" } else { "and testing " }, distname);
-        let installed = if let Some(mode) = static_mode {
+        let run_build = |job: &mut Job| -> Option<bool> {
+        Some(if let Some(mode) = static_mode {
             job.progress(&building);
             self.static_build(job, dir, &meta, mode, &distname, depth)
         } else if state.use_module_build && dir.join("Build").is_file() {
@@ -1798,7 +1817,46 @@ impl Engine {
                 }
             };
             job.fail(&format!("{} See {} for details.", why, self.log.path.display()), true);
-            return DepOutcome::Failed;
+            return None;
+        })
+        };
+        let installed = if later.is_empty() {
+            match run_build(job) {
+                Some(ok) => ok,
+                None => return DepOutcome::Failed,
+            }
+        } else {
+            let (built, (later_ok, rj_closure, rj_providers)) = std::thread::scope(|s| {
+                let h = s.spawn(|| {
+                    let mut rj = Job::new(&self.log);
+                    let ok = self.install_deps_bailout(&mut rj, id, &distname, depth, &later);
+                    (ok, rj.closure, rj.providers)
+                });
+                let built = run_build(job);
+                (built, h.join().unwrap_or((false, vec![], vec![])))
+            });
+            for p in rj_closure {
+                if !job.closure.contains(&p) {
+                    job.closure.push(p);
+                }
+            }
+            job.providers.extend(rj_providers);
+            if !later_ok {
+                return DepOutcome::Failed;
+            }
+            match built {
+                None => return DepOutcome::Failed,
+                Some(true) => true,
+                // it may have needed a runtime requirement it didn't declare for the build:
+                // once more, with all of them there
+                Some(false) => {
+                    self.log.log("-> building again with the runtime requirements on @INC\n");
+                    match run_build(job) {
+                        Some(ok) => ok,
+                        None => return DepOutcome::Failed,
+                    }
+                }
+            }
         };
 
         if installed && self.opts.test_only {
