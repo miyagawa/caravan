@@ -17,6 +17,62 @@ pub struct Artifact {
     pub path: PathBuf,
     pub install: Value,
     meta: OnceLock<Option<Meta>>,
+    files: OnceLock<Manifest>,
+}
+
+/// The files of an artifact's blib, by blib subdirectory (lib, arch, script, bin, libdoc,
+/// bindoc), relative to it: `blib/meta/copper-files.json`, written at import, so nothing
+/// walks blib trees afterwards. Older artifacts get one on first use.
+#[derive(Debug, Default, Clone)]
+pub struct Manifest {
+    pub dirs: BTreeMap<String, Vec<String>>,
+}
+
+const MANIFEST: &str = "blib/meta/copper-files.json";
+const BLIB_DIRS: [&str; 6] = ["lib", "arch", "script", "bin", "libdoc", "bindoc"];
+
+impl Manifest {
+    fn scan(dir: &Path) -> Manifest {
+        let mut m = Manifest::default();
+        for d in BLIB_DIRS {
+            let root = dir.join("blib").join(d);
+            let mut files = vec![];
+            walk_files(&root, &mut files);
+            let rel: Vec<String> = files
+                .iter()
+                .filter(|f| f.file_name().is_none_or(|n| n != ".exists"))
+                .filter_map(|f| f.strip_prefix(&root).ok().map(|r| r.to_string_lossy().into_owned()))
+                .collect();
+            if !rel.is_empty() {
+                m.dirs.insert(d.to_string(), rel);
+            }
+        }
+        m
+    }
+
+    fn to_json(&self) -> String {
+        serde_json::json!({ "version": 1, "files": self.dirs }).to_string()
+    }
+
+    fn read(dir: &Path) -> Option<Manifest> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(MANIFEST)).ok()?).ok()?;
+        let files = v["files"].as_object()?;
+        let dirs = files.iter().map(|(k, v)| (k.clone(), v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default())).collect();
+        Some(Manifest { dirs })
+    }
+
+    /// Write it into `dir` (an artifact or an import in progress), atomically.
+    pub fn write(&self, dir: &Path) -> Result<()> {
+        let f = dir.join(MANIFEST);
+        let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
+        std::fs::write(&tmp, self.to_json())?;
+        std::fs::rename(&tmp, &f)?;
+        Ok(())
+    }
+
+    pub fn files(&self, d: &str) -> &[String] {
+        self.dirs.get(d).map(|v| v.as_slice()).unwrap_or(&[])
+    }
 }
 
 impl Artifact {
@@ -28,7 +84,7 @@ impl Artifact {
         if std::env::var_os("PERL_CARMEL_NO_DEFAULT_PATCHES").is_none() {
             patch(&name, &mut install);
         }
-        Ok(Artifact { path: dir.to_path_buf(), install, meta: OnceLock::new() })
+        Ok(Artifact { path: dir.to_path_buf(), install, meta: OnceLock::new(), files: OnceLock::new() })
     }
 
     pub fn distname(&self) -> String {
@@ -118,30 +174,49 @@ impl Artifact {
         self.path.join("blib")
     }
 
-    pub fn libs(&self) -> Vec<PathBuf> {
-        vec![self.blib().join("arch"), self.blib().join("lib")]
+    /// The blib file list (from the manifest; scanned and saved if there's none yet).
+    pub fn manifest(&self) -> &Manifest {
+        self.files.get_or_init(|| {
+            Manifest::read(&self.path).unwrap_or_else(|| {
+                let m = Manifest::scan(&self.path);
+                let _ = m.write(&self.path);
+                m
+            })
+        })
     }
 
-    pub fn paths(&self) -> Vec<PathBuf> {
-        vec![self.blib().join("script"), self.blib().join("bin")]
+    fn nonempty(&self, dirs: &[&str]) -> Vec<PathBuf> {
+        dirs.iter().filter(|d| !self.manifest().files(d).is_empty()).map(|d| self.blib().join(d)).collect()
     }
 
     pub fn nonempty_libs(&self) -> Vec<PathBuf> {
-        self.libs().into_iter().filter(|d| nonempty(d)).collect()
+        self.nonempty(&["arch", "lib"])
     }
 
     pub fn nonempty_paths(&self) -> Vec<PathBuf> {
-        self.paths().into_iter().filter(|d| nonempty(d)).collect()
+        self.nonempty(&["script", "bin"])
     }
 
-    /// "Foo/Bar.pm" => ".../blib/lib/Foo/Bar.pm"
+    fn files_in(&self, dirs: &[&str], want: impl Fn(&str) -> bool) -> BTreeMap<String, PathBuf> {
+        let mut found = BTreeMap::new();
+        for d in dirs {
+            for rel in self.manifest().files(d) {
+                if want(rel) {
+                    found.insert(rel.clone(), self.blib().join(d).join(rel));
+                }
+            }
+        }
+        found
+    }
+
+    /// "Foo/Bar.pm" => ".../blib/lib/Foo/Bar.pm" (as Carmel: lib wins over arch)
     pub fn module_files(&self) -> BTreeMap<String, PathBuf> {
-        find_files(&self.libs(), |p| p.extension().map(|e| e == "pm").unwrap_or(false))
+        self.files_in(&["arch", "lib"], |f| f.ends_with(".pm"))
     }
 
     /// "cpanm" => ".../blib/script/cpanm"
     pub fn executables(&self) -> BTreeMap<String, PathBuf> {
-        find_files(&self.paths(), |p| !p.to_string_lossy().ends_with(".exists"))
+        self.files_in(&["script", "bin"], |_| true)
     }
 }
 
@@ -181,27 +256,6 @@ fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
             _ => {}
         }
     }
-}
-
-fn nonempty(dir: &Path) -> bool {
-    let mut files = vec![];
-    walk_files(dir, &mut files);
-    files.iter().any(|f| !f.to_string_lossy().ends_with(".exists"))
-}
-
-fn find_files(dirs: &[PathBuf], want: impl Fn(&Path) -> bool) -> BTreeMap<String, PathBuf> {
-    let mut found = BTreeMap::new();
-    for d in dirs {
-        let mut files = vec![];
-        walk_files(d, &mut files);
-        for f in files {
-            if want(&f)
-                && let Ok(rel) = f.strip_prefix(d) {
-                    found.insert(rel.to_string_lossy().into_owned(), f.clone());
-                }
-        }
-    }
-    found
 }
 
 /// All artifacts in a store directory. Loading only lists the directories; an artifact's
@@ -358,18 +412,55 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     } else {
         copy_tree(build_dir, &tmp)?;
     }
-    if dest.exists() {
-        let old = store.join(format!(".{}.old-{}", distvname, std::process::id()));
-        std::fs::rename(&dest, &old)?;
-        std::fs::rename(&tmp, &dest)?;
-        let _ = std::fs::remove_dir_all(&old);
-    } else {
-        std::fs::rename(&tmp, &dest)?;
+    Manifest::scan(&tmp).write(&tmp)?;
+    // publish with one rename into a free name; a rebuild swaps atomically with the old one
+    if std::fs::rename(&tmp, &dest).is_err() {
+        if swap(&tmp, &dest).is_ok() {
+            // tmp now holds the old artifact
+        } else {
+            let old = store.join(format!(".{}.old-{}", distvname, std::process::id()));
+            std::fs::rename(&dest, &old)?;
+            std::fs::rename(&tmp, &dest)?;
+            let _ = std::fs::remove_dir_all(&old);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
     Ok(dest)
 }
 
 /// Recursive copy, keeping permissions and symlinks.
+/// Exchange two paths atomically (macOS renamex_np RENAME_SWAP, Linux RENAME_EXCHANGE).
+fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let ca = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let cb = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    #[cfg(target_os = "macos")]
+    // SAFETY: two valid NUL-terminated paths.
+    let r = unsafe { libc::renamex_np(ca.as_ptr(), cb.as_ptr(), libc::RENAME_SWAP) };
+    #[cfg(target_os = "linux")]
+    // SAFETY: two valid NUL-terminated paths, relative to the cwd.
+    let r = unsafe { libc::renameat2(libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_EXCHANGE) };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let r = -1;
+    if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// Copy a file, as a copy-on-write clone where the filesystem can (APFS; std::fs::copy
+/// already uses copy_file_range, which reflinks on Linux filesystems that support it).
+fn clone_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let cf = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+        let ct = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: two valid NUL-terminated paths; `to` doesn't exist.
+        if unsafe { libc::clonefile(cf.as_ptr(), ct.as_ptr(), 0) } == 0 {
+            return Ok(());
+        }
+    }
+    std::fs::copy(from, to).map(|_| ())
+}
+
 pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -394,30 +485,46 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 pub fn rollout(artifact_dir: &Path, base: &Path, archname: &str, mut each: impl FnMut(&Path)) -> Result<()> {
     let blib = artifact_dir.join("blib");
     let lib = base.join("lib/perl5");
-    let map: Vec<(PathBuf, PathBuf)> = vec![
-        (blib.join("lib"), lib.clone()),
-        (blib.join("arch"), lib.join(archname)),
-        (blib.join("script"), base.join("bin")),
-        (blib.join("bin"), base.join("bin")),
-        (blib.join("libdoc"), base.join("man/man3")),
-        (blib.join("bindoc"), base.join("man/man1")),
-    ];
-    for (from, to) in map {
-        let mut files = vec![];
-        walk_files(&from, &mut files);
-        for f in files {
-            if f.file_name().map(|n| n == ".exists").unwrap_or(false) {
-                continue;
-            }
-            let rel = f.strip_prefix(&from).map_err(|e| anyhow!("{e}"))?;
-            let dest = to.join(rel);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let _ = std::fs::remove_file(&dest);
-            std::fs::copy(&f, &dest).with_context(|| format!("installing {}", dest.display()))?;
-            each(&dest);
+    let to_dir = |d: &str| match d {
+        "lib" => lib.clone(),
+        "arch" => lib.join(archname),
+        "script" | "bin" => base.join("bin"),
+        "libdoc" => base.join("man/man3"),
+        _ => base.join("man/man1"),
+    };
+    let manifest = Manifest::read(artifact_dir).unwrap_or_else(|| Manifest::scan(artifact_dir));
+    let mut pairs: Vec<(PathBuf, PathBuf)> = vec![];
+    for d in BLIB_DIRS {
+        for rel in manifest.files(d) {
+            pairs.push((blib.join(d).join(rel), to_dir(d).join(rel)));
         }
+    }
+    let mut dirs: Vec<&Path> = pairs.iter().filter_map(|(_, t)| t.parent()).collect();
+    dirs.sort();
+    dirs.dedup();
+    for d in dirs {
+        std::fs::create_dir_all(d)?;
+    }
+    let copy = |(from, to): &(PathBuf, PathBuf)| -> Result<()> {
+        let _ = std::fs::remove_file(to);
+        clone_file(from, to).with_context(|| format!("installing {}", to.display()))
+    };
+    // big dists (hundreds of files) copy in parallel
+    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    if pairs.len() >= 64 && n > 1 {
+        let chunk = pairs.len().div_ceil(n);
+        std::thread::scope(|s| -> Result<()> {
+            let hs: Vec<_> = pairs.chunks(chunk).map(|c| s.spawn(move || c.iter().try_for_each(copy))).collect();
+            for h in hs {
+                h.join().map_err(|_| anyhow!("copy thread panicked"))??;
+            }
+            Ok(())
+        })?;
+    } else {
+        pairs.iter().try_for_each(copy)?;
+    }
+    for (_, to) in &pairs {
+        each(to);
     }
     Ok(())
 }
