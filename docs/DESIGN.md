@@ -4,7 +4,7 @@ copper is a Rust port of cpanm, Carton and Carmel in one fast binary: "uv for Pe
 It installs CPAN distributions, manages a project's cpanfile and cpanfile.snapshot,
 and runs code against the project's pinned dependencies.
 
-Status: draft for review. Nothing past scaffolding gets built until this is approved.
+Status: approved to implement (phase 1 in progress). Updated with the user's later decisions below.
 
 ## Decisions so far (from the user)
 
@@ -14,9 +14,16 @@ Status: draft for review. Nothing past scaffolding gets built until this is appr
   `Build.PL`, `make` / `./Build`, and the tests.
 - **Zero dependency:** one statically linked binary with no runtime dependencies (no libssl,
   libcurl or perl modules; TLS through rustls). Well-known crates are fine at build time.
-- **CLI:** one multicall binary. `copper <subcommand>` works like uv/Carmel. Invoked as
-  `cpanm` (through a symlink, checked from argv[0]) or as `copper cpanm ...`, it takes cpanm's
-  flags verbatim so it can drop in for cpanm. A `carton` alias maps Carton's commands the same way.
+- **CLI:** copper's own CLI (`copper <subcommand>`) does not have to be compatible with
+  cpanm. Compatibility wrappers are nice to have: `copper cpanm ...` (or a `cpanm` symlink)
+  takes cpanm's flags, and `copper carton|carmel|cpm ...` do the same for those tools. The
+  UX gets designed properly once feature parity is reached.
+- **Logs and output** don't have to match the originals. The ported tests check behavior.
+- **Scope:** cpanm, Carton, Carmel **and cpm** (App::cpm): their functionality and their
+  integration tests (all four suites are in xt/).
+- **Artifact store (Carmel/cpm style) is the core model.** Dists are built once into a
+  store and not installed; `exec`/`run` put the right artifacts into @INC dynamically, and
+  `rollout`/`vendor` materialize them into a directory on demand. See "Artifact store".
 - **Perl management** (`copper perl install`, `.perl-version` pin) is phase 4. The code keeps
   room for it: every perl-specific value is reached through a `Perl` handle (path, version,
   archname, Config values), never a global.
@@ -68,6 +75,34 @@ backend, bzip2-rs or a pure-Rust bzip2, tar, zip, serde + serde_json, a pure-Rus
 (yaml-rust2/saphyr) for META.yml, sha2, crossbeam-channel, anyhow/thiserror. No tokio: the work
 is mostly subprocesses and a bounded number of downloads, so plain threads are simpler and fast
 enough. Release builds use `x86_64/aarch64-unknown-linux-musl` and macOS targets, statically linked.
+
+## Artifact store
+
+Carmel keeps built distributions in `~/.carmel/<perl-version>-<archname>/builds/<Dist-1.0>/`
+and cpm keeps prebuilt ones in `~/.perl-cpm/builds/`. copper does the same, and makes it
+the default way of working:
+
+- `~/.copper/builds/<perl-version>-<archname>/<Dist-Version>[-<hash>]/` holds the dist's
+  `blib/` (lib, arch, script, man), its MYMETA.json, and copper's metadata (provides with
+  versions, resolved requirements, source pathname, build flags). The hash covers whatever
+  changes the build output (configure args, PUREPERL_ONLY, and for XS the perl binary's id).
+- Several versions of a dist live side by side. A build is immutable once written, so it can
+  be shared by every project that uses that perl.
+- **Resolution against the store:** a requirement that a stored artifact satisfies (by its
+  provides) needs no fetch or build. Only missing dists are fetched and built.
+- **`copper exec cmd` / `copper run`**: resolve the project's snapshot to artifacts and run
+  cmd with PERL5LIB = their blib/lib + blib/arch dirs and PATH = their blib/script dirs.
+  Nothing is copied. A `Carmel::Preload`-compatible module can load them all up front.
+- **`copper rollout [dir]`** (Carmel's rollout, Carton's local/) and **`copper vendor`**
+  (bundle the artifacts or tarballs for offline/deploy) materialize on demand, with
+  hardlinks where possible.
+- **Builds against the store:** a dist being built gets its deps' blib dirs in PERL5LIB, not
+  an installed tree. That is also what makes the scheduler fast: a dependent can configure
+  and build as soon as its deps are *built*. Their tests can still be running, and a dep
+  whose tests fail fails its dependents before anything is committed to the store or rolled
+  out.
+- The cpanm wrapper keeps real installs (`make install` into -L/-l/site), because that is
+  what cpanm users expect. It can still take its builds from the store.
 
 ## Resolution
 

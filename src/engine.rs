@@ -1228,10 +1228,81 @@ impl Engine {
 
     fn uninstall_module(&self, module: &str) -> bool {
         let mut job = Job::new(&self.log);
-        job.fail("--uninstall is not supported yet", true);
-        let _ = module;
-        false
+        let inc: Vec<String> = match &self.local_lib {
+            Some(ll) => vec![format!("{}/lib/perl5/{}", ll, self.perl.archname), format!("{}/lib/perl5", ll)],
+            None => vec![self.perl.cfg("installsitearch").to_string(), self.perl.cfg("installsitelib").to_string()],
+        };
+        let found = self.checker.find(module, &inc, &self.perl_lib_dirs).ok().flatten();
+        let packlist = found.as_ref().and_then(|f| find_packlist(&inc, &f.file));
+        let (Some(found), Some(packlist)) = (found, packlist) else {
+            job.fail(
+                &format!(
+                    "{} is not found in the following directories and can't be uninstalled.\n\n{}\n\n",
+                    module,
+                    inc.iter().map(|d| format!("  {}", d)).collect::<Vec<_>>().join("  \n")
+                ),
+                true,
+            );
+            return false;
+        };
+        let files = read_packlist(&packlist);
+        let shadow = self.perl.inc.iter().filter(|d| self.checker.find(module, &[d.to_string()], &[]).ok().flatten().is_some()).count() >= 2;
+        let _ = found;
+        let files: Vec<String> = if shadow || self.local_lib.is_some() {
+            files.into_iter().filter(|f| self.should_unlink(f)).collect()
+        } else {
+            files
+        };
+        job.diag(&format!("{} contains the following files:\n\n", module), false);
+        for f in &files {
+            job.diag(&format!("  {}\n", f), false);
+        }
+        job.diag("\n", false);
+        job.diag("\n", false);
+        for f in files.iter().chain(std::iter::once(&packlist.to_string_lossy().into_owned())) {
+            job.diag(&format!("Unlink: {}\n", f), false);
+            if let Err(e) = std::fs::remove_file(f) {
+                job.fail(&format!("{}: {}", e, f), false);
+            }
+        }
+        job.diag("\n", false);
+        job.diag(&format!("Successfully uninstalled {}\n", module), true);
+        true
     }
+
+    fn should_unlink(&self, file: &str) -> bool {
+        if let Some(ll) = &self.local_lib {
+            file.starts_with(ll.as_str())
+        } else {
+            !["installbin", "installscript", "installman1dir", "installman3dir"]
+                .iter()
+                .map(|k| self.perl.cfg(k))
+                .any(|d| !d.is_empty() && file.starts_with(d))
+        }
+    }
+}
+
+fn read_packlist(p: &Path) -> Vec<String> {
+    std::fs::read_to_string(p).map(|t| t.lines().map(String::from).collect()).unwrap_or_default()
+}
+
+fn find_packlist(inc: &[String], module_file: &str) -> Option<PathBuf> {
+    fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.file_name().map(|n| n == ".packlist").unwrap_or(false) {
+                out.push(p);
+            }
+        }
+    }
+    let mut packlists = vec![];
+    for d in inc {
+        walk(&Path::new(d).join("auto"), &mut packlists);
+    }
+    packlists.into_iter().find(|p| read_packlist(p).iter().any(|l| l == module_file))
 }
 
 #[derive(Default)]

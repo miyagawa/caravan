@@ -22,7 +22,7 @@ pub struct Perl {
 const CONFIG_KEYS: &[&str] = &[
     "archname", "version", "path_sep", "installsitelib", "installsitebin", "installsitearch",
     "installsitescript", "archlibexp", "privlibexp", "vendorarch", "vendorlibexp", "sitelibexp",
-    "sitearchexp", "make", "perlpath", "startperl", "osname",
+    "sitearchexp", "installbin", "installscript", "installman1dir", "installman3dir", "make", "perlpath", "startperl", "osname",
 ];
 
 impl Perl {
