@@ -1,0 +1,244 @@
+//! copper: a fast CPAN installer and project manager ("uv for Perl").
+//!
+//! Front ends:
+//!   copper <subcommand> ...      native CLI
+//!   copper cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
+//!   copper carton / carmel ...   Carton / Carmel-compatible wrappers (phase 2)
+
+mod dist;
+mod engine;
+mod http;
+mod index;
+mod log;
+mod meta;
+mod options;
+mod perl;
+mod pmfile;
+mod requirements;
+mod runner;
+mod sync;
+mod unpack;
+mod version;
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// The program name, in one place so a rename is cheap (the Cargo package/binary name).
+pub const NAME: &str = env!("CARGO_BIN_NAME");
+
+#[derive(Parser)]
+#[command(name = NAME, version, about = "Fast CPAN installer and Perl project manager")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Install modules, distributions, URLs or local directories into a local lib
+    Install(InstallArgs),
+    /// cpanm-compatible interface: takes cpanm's options verbatim
+    #[command(disable_help_flag = true, disable_version_flag = true)]
+    Cpanm {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Carton-compatible interface (not implemented yet)
+    #[command(disable_help_flag = true, disable_version_flag = true)]
+    Carton {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Carmel-compatible interface (not implemented yet)
+    #[command(disable_help_flag = true, disable_version_flag = true)]
+    Carmel {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Internal hooks used by the test suite
+    #[command(hide = true)]
+    Debug {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+#[derive(clap::Args)]
+struct InstallArgs {
+    /// Modules (Foo::Bar, Foo@1.2, "Foo~>= 1.0"), PAUSE paths, URLs, tarballs or directories
+    #[arg(required = true)]
+    targets: Vec<String>,
+    /// Library directory to install into (self-contained, like cpanm -L)
+    #[arg(short = 'L', long = "local-lib", default_value = "local")]
+    local_lib: String,
+    /// Skip tests
+    #[arg(long = "no-test", short = 'n')]
+    no_test: bool,
+    /// Number of parallel build jobs (default: CPU count)
+    #[arg(short = 'j', long)]
+    jobs: Option<usize>,
+    /// Reinstall even if the module is already up to date
+    #[arg(long)]
+    reinstall: bool,
+    /// Install even if tests fail
+    #[arg(short = 'f', long)]
+    force: bool,
+    /// CPAN mirror URL (repeatable)
+    #[arg(long)]
+    mirror: Vec<String>,
+    /// Only use the mirror(s), not cpanmetadb/MetaCPAN
+    #[arg(long)]
+    mirror_only: bool,
+    /// perl to build with (default: perl in PATH)
+    #[arg(long)]
+    perl: Option<String>,
+    #[arg(short, long)]
+    verbose: bool,
+    #[arg(short, long)]
+    quiet: bool,
+}
+
+fn home_dir() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+}
+
+fn copper_home() -> PathBuf {
+    std::env::var_os("COPPER_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{}", NAME)))
+}
+
+fn cache_dir() -> PathBuf {
+    std::env::var_os("COPPER_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| copper_home().join("cache"))
+}
+
+fn run_engine(opts: options::Options, home: PathBuf) -> ExitCode {
+    let engine = match engine::Engine::new(opts, engine::Paths { home, cache_dir: cache_dir() }) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(1);
+        }
+    };
+    if engine.run() { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+fn cpanm_main(args: &[String]) -> ExitCode {
+    let opts = match options::Options::parse(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{}", e);
+            eprintln!("Usage: cpanm [options] Module [...]\n\nTry `cpanm --help` for more options.");
+            return ExitCode::from(1);
+        }
+    };
+    match opts.action {
+        Some(options::Action::Version) => {
+            println!("cpanm ({}) version {}", NAME, env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some(options::Action::Help) => {
+            print!("{}", CPANM_HELP);
+            return ExitCode::SUCCESS;
+        }
+        Some(options::Action::SelfUpgrade) => {
+            eprintln!("--self-upgrade is not supported by {}", NAME);
+            return ExitCode::from(1);
+        }
+        None => {}
+    }
+    if opts.argv.is_empty() && !opts.installdeps {
+        print!("{}", CPANM_USAGE);
+        return ExitCode::from(1);
+    }
+    let home = std::env::var_os("PERL_CPANM_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".cpanm"));
+    run_engine(opts, home)
+}
+
+fn install_main(a: InstallArgs) -> ExitCode {
+    let mut o = options::Options::default();
+    o.local_lib = Some(std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib));
+    o.self_contained = true;
+    o.pod2man = false;
+    o.notest = a.no_test;
+    o.force = a.force;
+    if a.force || a.reinstall {
+        o.skip_installed = false;
+    }
+    if let Some(j) = a.jobs {
+        o.jobs = j.max(1);
+    }
+    o.mirrors = a.mirror;
+    o.mirror_only = a.mirror_only;
+    o.perl = a.perl;
+    o.verbose = a.verbose;
+    o.quiet = a.quiet;
+    o.argv = a.targets;
+    run_engine(o, copper_home())
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().collect();
+    let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
+    if prog == "cpanm" {
+        return cpanm_main(&argv[1..]);
+    }
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Install(a) => install_main(a),
+        Command::Cpanm { args } => cpanm_main(&args),
+        Command::Carton { .. } | Command::Carmel { .. } => {
+            eprintln!("{}: the carton/carmel interfaces are not implemented yet (phase 2)", NAME);
+            ExitCode::from(255)
+        }
+        Command::Debug { .. } => {
+            eprintln!("{}: debug hooks are not implemented yet", NAME);
+            ExitCode::from(1)
+        }
+    }
+}
+
+const CPANM_USAGE: &str = "Usage: cpanm [options] Module [...]\n\nTry `cpanm --help` or `man cpanm` for more options.\n";
+
+const CPANM_HELP: &str = r#"Usage: cpanm [options] Module [...]
+
+Options:
+  -v,--verbose              Turns on chatty output
+  -q,--quiet                Turns off the most output
+  --interactive             Turns on interactive configure (required for Task:: modules)
+  -f,--force                force install
+  -n,--notest               Do not run unit tests
+  --test-only               Run tests only, do not install
+  -S,--sudo                 sudo to run install commands
+  --installdeps             Only install dependencies
+  --showdeps                Only display direct dependencies
+  --reinstall               Reinstall the distribution even if you already have the latest version installed
+  --mirror                  Specify the base URL for the mirror (e.g. http://cpan.cpantesters.org/)
+  --mirror-only             Use the mirror's index file instead of the CPAN Meta DB
+  -M,--from                 Use only this mirror base URL and its index file
+  --prompt                  Prompt when configure/build/test fails
+  -l,--local-lib            Specify the install base to install modules
+  -L,--local-lib-contained  Specify the install base to install all non-core modules
+  --self-contained          Install all non-core modules, even if they're already installed.
+  --auto-cleanup            Number of days that cpanm's work directories expire in. Defaults to 7
+  -j,--jobs                 Number of parallel build jobs (copper extension)
+
+Commands:
+  --self-upgrade            upgrades itself
+  --info                    Displays distribution info on CPAN
+  --look                    Opens the distribution with your SHELL
+  -U,--uninstall            Uninstalls the modules (EXPERIMENTAL)
+  -V,--version              Displays software version
+
+Examples:
+
+  cpanm Test::More                                          # install Test::More
+  cpanm MIYAGAWA/Plack-0.99_05.tar.gz                       # full distribution path
+  cpanm http://example.org/LDS/CGI.pm-3.20.tar.gz           # install from URL
+  cpanm ~/dists/MyCompany-Enterprise-1.00.tar.gz            # install from a local file
+  cpanm --interactive Task::Kensho                          # Configure interactively
+  cpanm .                                                   # install from local directory
+  cpanm --installdeps .                                     # install all the deps for the current directory
+  cpanm -L extlib Plack                                     # install Plack and all non-core deps into extlib
+  cpanm --mirror http://cpan.cpantesters.org/ DBI           # use the fast-syncing mirror
+  cpanm --from https://cpan.metacpan.org/ Plack             # use only the HTTPS mirror
+"#;

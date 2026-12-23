@@ -1,0 +1,130 @@
+//! Running build commands (perl Makefile.PL, make, ./Build ...) with a controlled
+//! environment, output captured into build.log, and a timeout that kills the whole
+//! process group.
+
+use crate::log::Logger;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub enum Argv {
+    List(Vec<String>),
+    Shell(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Spec {
+    pub argv: Argv,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
+}
+
+pub enum Outcome {
+    Ok,
+    Failed,
+    TimedOut,
+}
+
+pub fn shell_quote(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:+,@%".contains(c)) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path) -> Outcome {
+    let mut cmd = match &spec.argv {
+        Argv::List(v) => {
+            let mut c = Command::new(&v[0]);
+            c.args(&v[1..]);
+            c
+        }
+        Argv::Shell(s) => {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(s);
+            c
+        }
+    };
+    cmd.current_dir(&spec.cwd);
+    for k in &spec.env_remove {
+        cmd.env_remove(k);
+    }
+    for (k, v) in &spec.env {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::null());
+    cmd.process_group(0);
+
+    // capture into a temp file so that output order (stdout/stderr) is preserved
+    let capture_path = tmp_dir.join(format!(".out.{}.{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+    let verbose = log.verbose;
+    let capture = if verbose {
+        None
+    } else {
+        match std::fs::File::create(&capture_path) {
+            Ok(f) => {
+                let f2 = f.try_clone().ok();
+                cmd.stdout(Stdio::from(f));
+                if let Some(f2) = f2 {
+                    cmd.stderr(Stdio::from(f2));
+                }
+                Some(())
+            }
+            Err(_) => None,
+        }
+    };
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            log.log(&format!("! Couldn't run {:?}: {}\n", spec.argv, e));
+            return Outcome::Failed;
+        }
+    };
+    let pid = child.id() as i32;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if let Some(t) = timeout {
+                    if start.elapsed() > t {
+                        unsafe {
+                            libc::kill(-pid, libc::SIGTERM);
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                        unsafe {
+                            libc::kill(-pid, libc::SIGKILL);
+                        }
+                        let _ = child.wait();
+                        break None;
+                    }
+                }
+                let waited = start.elapsed();
+                let nap = if waited < Duration::from_millis(100) { 2 } else if waited < Duration::from_secs(2) { 10 } else { 50 };
+                std::thread::sleep(Duration::from_millis(nap));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    if capture.is_some() {
+        if let Ok(mut f) = std::fs::File::open(&capture_path) {
+            let mut buf = vec![];
+            let _ = f.read_to_end(&mut buf);
+            log.log_bytes(&buf);
+        }
+        let _ = std::fs::remove_file(&capture_path);
+    }
+
+    match status {
+        Some(st) if st.success() => Outcome::Ok,
+        Some(_) => Outcome::Failed,
+        None => Outcome::TimedOut,
+    }
+}

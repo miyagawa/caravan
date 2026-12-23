@@ -1,0 +1,208 @@
+package Copper::XT::CLI;
+# Port of Carton's and Carmel's xt/CLI.pm. The originals ran Carton::CLI / Carmel::App
+# in-process; this runs the tool as a subprocess (`copper carton|carmel ...` or the real
+# script), so stdout, stderr and the exit code are what a user sees.
+#
+#   use Copper::XT::CLI 'carmel';   # or 'carton'
+use strict;
+use warnings;
+use Copper::XT;
+use Path::Tiny ();
+
+our $TOOL;
+
+sub import {
+    my($class, $tool) = @_;
+    $TOOL = $tool or die "use Copper::XT::CLI 'carton'|'carmel'";
+    my $caller = caller;
+    no strict 'refs';
+    *{"$caller\::cli"} = \&cli;
+}
+
+sub cli {
+    my $cli = Copper::XT::TestCLI->new(tool => $TOOL, clean => $ENV{TEST_CLEAN}, @_);
+    $cli->dir( Path::Tiny->tempdir(CLEANUP => !$ENV{NO_CLEANUP}) );
+    warn "Temp directory: ", $cli->dir, "\n" if $ENV{NO_CLEANUP};
+    $cli;
+}
+
+package Copper::XT::TestCLI;
+use strict;
+use warnings;
+use Capture::Tiny qw(capture);
+use File::pushd ();
+use Path::Tiny ();
+use Test::More;
+use Copper::XT::Snapshot;
+
+# The suite root (the cwd the tests run from), like $TestCLI::DEV in Carmel's harness.
+our $DEV = Path::Tiny->new(".")->absolute;
+{ no warnings 'once'; *TestCLI::DEV = \$DEV; }
+
+sub new {
+    my($class, %args) = @_;
+    bless { %args }, $class;
+}
+
+for my $attr (qw(tool stdout stderr exit_code clean)) {
+    no strict 'refs';
+    *$attr = sub { my $self = shift; $self->{$attr} = shift if @_; $self->{$attr} };
+}
+
+sub dir {
+    my $self = shift;
+    $self->{dir} = shift if @_;
+    $self->{dir};
+}
+
+sub write_file {
+    my($self, $file, @args) = @_;
+    $self->dir->child($file)->spew(@args);
+}
+
+sub write_cpanfile {
+    my($self, @args) = @_;
+    $self->write_file(cpanfile => @args);
+}
+
+sub path {
+    my($self, @args) = @_;
+    my $path = $self->dir->child(@args);
+    $path->parent->mkpath unless $path->parent->exists;
+    $path;
+}
+
+sub snapshot {
+    my $self = shift;
+    Copper::XT::Snapshot->load($self->dir->child("cpanfile.snapshot"));
+}
+
+sub clean_local {
+    my $self = shift;
+    $self->dir->child("local")->remove_tree({ safe => 0 });
+}
+
+# Isolated state: Carmel's repo / copper's build cache, and cpanm's work dir. Shared by
+# the test files of one run (xt/.tmp) for speed, or per test with TEST_CLEAN, as Carmel's
+# own harness does.
+sub _env {
+    my $self = shift;
+    my %env;
+    my $state = $self->{clean} ? $self->dir->child(".state")->stringify : Copper::XT::state_dir($self->tool);
+    $env{PERL_CARMEL_REPO} = "$state/carmel-repo";
+    $env{COPPER_HOME}      = "$state/copper-home";
+    $env{PERL_CPANM_HOME}  = "$state/cpanm-home";
+    $env{PERL5LIB}         = Copper::XT::clean_perl5lib();
+    %env;
+}
+
+sub _system {
+    my($self, @cmd) = @_;
+    my %env = $self->_env;
+    local @ENV{keys %env} = values %env;
+    my $pushd = File::pushd::pushd $self->dir;
+    my @capture = capture {
+        system @cmd;
+        my $code = $? == -1 ? 255 : ($? & 127) ? 128 + ($? & 127) : $? >> 8;
+        $self->exit_code($code);
+    };
+    $self->stdout($capture[0]);
+    $self->stderr($capture[1]);
+}
+
+sub run {
+    my($self, @args) = @_;
+    $self->_system(Copper::XT::tool_cmd($self->tool), @args);
+}
+
+sub run_in_dir {
+    my($self, $dir, @args) = @_;
+    local $self->{dir} = $self->dir->child($dir);
+    $self->run(@args);
+}
+
+sub run_ok {
+    my($self, @args) = @_;
+    $self->run(@args);
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+    is $self->exit_code, 0, $self->tool . " @args succeeded"
+      or diag $self->stderr;
+}
+
+sub run_fails {
+    my($self, @args) = @_;
+    $self->run(@args);
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+    isnt $self->exit_code, 0, $self->tool . " @args failed"
+      or diag $self->stderr;
+}
+
+# Run an arbitrary command (not the tool) in the test dir, in the same isolated env.
+sub cmd {
+    my($self, @args) = @_;
+    $self->_system(@args);
+}
+
+sub cmd_ok {
+    my($self, @args) = @_;
+    $self->cmd(@args);
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+    is $self->exit_code, 0, "@args succeeded"
+      or diag $self->stderr;
+}
+
+sub cmd_in_dir {
+    my($self, $dir, @args) = @_;
+    local $self->{dir} = $self->dir->child($dir);
+    $self->cmd(@args);
+}
+
+sub run_any {
+    my($self, @args) = @_;
+    $self->_system(@args);
+}
+
+# Carmel's build repo: ->find($module, $requirement) returns an object with ->path, the
+# artifact's directory (so a test can delete it), or undef.
+sub repo {
+    my $self = shift;
+    Copper::XT::Repo->new(cli => $self);
+}
+
+package Copper::XT::Repo;
+use strict;
+use warnings;
+use Path::Tiny ();
+
+sub new { my($class, %args) = @_; bless { %args }, $class }
+
+sub find {
+    my($self, $module, $req) = @_;
+    my $cli = $self->{cli};
+    my %env = $cli->_env;
+    local @ENV{keys %env} = values %env;
+    my $pushd = File::pushd::pushd $cli->dir;
+
+    my $path;
+    if (Copper::XT::is_copper()) {
+        # copper's test hook: prints the build-cache dir of the newest build matching.
+        chomp($path = `"@{[Copper::XT::copper_bin()]}" debug find-build "$module" "$req"`);
+    } else {
+        my @cmd = Copper::XT::tool_cmd('carmel');
+        my @inc = grep /^-I/, @cmd;
+        local $ENV{COPPER_XT_M} = $module;
+        local $ENV{COPPER_XT_R} = $req;
+        open my $fh, "-|", $^X, @inc, "-MCarmel::Environment", "-e",
+          'my $a = Carmel::Environment->new->repo->find($ENV{COPPER_XT_M}, $ENV{COPPER_XT_R}); print $a->path if $a'
+          or die $!;
+        $path = join '', <$fh>;
+    }
+    return unless defined $path && length $path;
+    Copper::XT::Artifact->new(path => Path::Tiny->new($path));
+}
+
+package Copper::XT::Artifact;
+sub new { my($class, %args) = @_; bless { %args }, $class }
+sub path { $_[0]{path} }
+
+1;

@@ -1,0 +1,1352 @@
+//! The installer: a port of cpanm's (Menlo::CLI::Compat) install logic, with the
+//! dependencies of a distribution installed in parallel.
+//!
+//! Each distribution is processed by its own thread, following cpanm's flow
+//! (resolve -> fetch -> configure deps -> configure -> deps -> build -> test -> install).
+//! Dependencies of one distribution are started at the same time; a request for a module
+//! or distribution already in progress waits for it, unless that would wait on itself (a
+//! dependency cycle), in which case it is skipped as cpanm does ("Already tried").
+//! CPU-heavy steps (configure, build, test) are limited by a semaphore (`--jobs`), and
+//! installs into the target are serialized.
+
+use crate::dist::{Dist, Source};
+use crate::http::Http;
+use crate::index::{self, Found, PackagesIndex};
+use crate::log::{mask_uri_passwords, Job, Logger};
+use crate::meta::{Meta, Prereqs};
+use crate::options::{Cmd, Options};
+use crate::perl::{ModuleChecker, Perl};
+use crate::requirements::{Requirement, Requirements};
+use crate::runner::{self, Argv, Outcome, Spec};
+use crate::sync::Semaphore;
+use crate::version::Version;
+use anyhow::Result;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub struct Dep {
+    pub module: String,
+    pub version: String,
+    pub original_version: Option<String>,
+    pub typ: String, // requires / recommends / suggests
+}
+
+impl Dep {
+    fn new(module: &str, version: &str, typ: &str) -> Dep {
+        Dep { module: module.into(), version: version.into(), original_version: None, typ: typ.into() }
+    }
+    fn is_requirement(&self) -> bool {
+        self.typ == "requires"
+    }
+    fn requires_version(&self) -> &str {
+        self.original_version.as_deref().unwrap_or(&self.version)
+    }
+    fn merge_with(&mut self, reqs: &mut Requirements) {
+        self.original_version = Some(self.version.clone());
+        reqs.add(&self.module, &self.version);
+        self.version = reqs.map.get(&self.module).cloned().unwrap_or_else(|| self.version.clone());
+    }
+}
+
+fn deps_from_prereqs(prereqs: &Prereqs, phases: &[&str], types: &[String]) -> Vec<Dep> {
+    let mut deps = vec![];
+    for typ in types {
+        let mut merged = Requirements::default();
+        for phase in phases {
+            if let Some(m) = prereqs.get(phase, typ) {
+                for (module, ver) in m {
+                    merged.add(module, ver);
+                }
+            }
+        }
+        for (module, ver) in merged.map {
+            deps.push(Dep::new(&module, &ver, typ));
+        }
+    }
+    deps
+}
+
+type TaskId = usize;
+
+#[derive(Default)]
+struct State {
+    next_id: TaskId,
+    /// module name -> task
+    modules: HashMap<String, TaskId>,
+    /// distvname -> task
+    dists: HashMap<String, TaskId>,
+    done: HashMap<TaskId, bool>,
+    /// task -> tasks it is waiting for
+    waits: HashMap<TaskId, HashSet<TaskId>>,
+}
+
+impl State {
+    fn new_task(&mut self) -> TaskId {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// Would `me` waiting on `other` close a cycle?
+    fn reaches(&self, from: TaskId, target: TaskId) -> bool {
+        let mut stack = vec![from];
+        let mut seen = HashSet::new();
+        while let Some(t) = stack.pop() {
+            if t == target {
+                return true;
+            }
+            if !seen.insert(t) {
+                continue;
+            }
+            if let Some(ws) = self.waits.get(&t) {
+                stack.extend(ws.iter().copied());
+            }
+        }
+        false
+    }
+}
+
+pub struct Engine {
+    pub opts: Options,
+    pub perl: Perl,
+    checker: ModuleChecker,
+    http: Http,
+    pub log: Logger,
+    pub base: PathBuf,
+    cache_dir: PathBuf,
+    mirrors: Vec<String>,
+    search_inc: Vec<String>,
+    perl_lib_dirs: Vec<String>,
+    /// env for all build subprocesses (local::lib etc.)
+    env: Vec<(String, String)>,
+    local_lib: Option<String>,
+    make: String,
+    state: Mutex<State>,
+    cv: Condvar,
+    work_sem: Semaphore,
+    fetch_sem: Semaphore,
+    install_lock: Mutex<()>,
+    installed_dists: AtomicUsize,
+    local_versions: Mutex<HashMap<String, Option<String>>>,
+    mirror_indexes: Mutex<HashMap<String, Arc<OnceLock<Option<Arc<PackagesIndex>>>>>>,
+    local_index: OnceLock<Option<PackagesIndex>>,
+}
+
+pub struct Paths {
+    pub home: PathBuf,
+    pub cache_dir: PathBuf,
+}
+
+fn path_sep() -> &'static str {
+    ":"
+}
+
+impl Engine {
+    pub fn new(mut opts: Options, paths: Paths) -> Result<Engine> {
+        let perl = Perl::find(opts.perl.as_deref())?;
+        if opts.mirrors.is_empty() {
+            opts.mirrors.push("https://www.cpan.org/".into());
+        }
+        let mirrors: Vec<String> = opts.mirrors.iter().map(|m| m.trim_end_matches('/').to_string()).collect();
+
+        // work directory and build.log, laid out like ~/.cpanm
+        let home = paths.home;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let base = home.join("work").join(format!("{}.{}", now, std::process::id()));
+        std::fs::create_dir_all(&base)?;
+        let log_path = base.join("build.log");
+        let log = Logger::new(&log_path, opts.quiet, opts.verbose)?;
+        let latest = home.join("latest-build");
+        let _ = std::fs::remove_file(&latest);
+        let _ = std::os::unix::fs::symlink(&base, &latest);
+        let final_log = home.join("build.log");
+        let _ = std::fs::remove_file(&final_log);
+        let _ = std::os::unix::fs::symlink(&log_path, &final_log);
+
+        let checker = ModuleChecker::spawn(&perl)?;
+        let make = {
+            let m = perl.make();
+            if crate::perl::which(&m).is_some() { m } else { "make".into() }
+        };
+
+        let mut e = Engine {
+            work_sem: Semaphore::new(opts.jobs),
+            fetch_sem: Semaphore::new(16),
+            opts,
+            perl,
+            checker,
+            http: Http::new(),
+            log,
+            base,
+            cache_dir: paths.cache_dir,
+            mirrors,
+            search_inc: vec![],
+            perl_lib_dirs: vec![],
+            env: vec![],
+            local_lib: None,
+            make,
+            state: Mutex::new(State::default()),
+            cv: Condvar::new(),
+            install_lock: Mutex::new(()),
+            installed_dists: AtomicUsize::new(0),
+            local_versions: Mutex::new(HashMap::new()),
+            mirror_indexes: Mutex::new(HashMap::new()),
+            local_index: OnceLock::new(),
+        };
+        e.log.chat(&format!(
+            "copper ({}) {} on perl {} built for {}\nWork directory is {}\n",
+            crate::NAME,
+            env!("CARGO_PKG_VERSION"),
+            e.perl.version,
+            e.perl.archname,
+            e.base.display()
+        ));
+        e.bootstrap_local_lib();
+        Ok(e)
+    }
+
+    // ---- local::lib -------------------------------------------------------------
+
+    fn bootstrap_local_lib(&mut self) {
+        let mut perl_lib = vec![self.perl.cfg("archlibexp").to_string(), self.perl.cfg("privlibexp").to_string()];
+        if self.opts.self_contained && !self.opts.exclude_vendor {
+            perl_lib.insert(0, self.perl.cfg("vendorlibexp").to_string());
+            perl_lib.insert(0, self.perl.cfg("vendorarch").to_string());
+        }
+        self.perl_lib_dirs = perl_lib.into_iter().filter(|s| !s.is_empty()).collect();
+
+        if let Some(ll) = self.opts.local_lib.clone() {
+            self.setup_local_lib(&ll, false);
+            return;
+        }
+        if let (Ok(root), Ok(_)) = (std::env::var("PERL_LOCAL_LIB_ROOT"), std::env::var("PERL_MM_OPT")) {
+            if let Some(first) = root.split(path_sep()).find(|s| !s.is_empty()) {
+                self.setup_local_lib(first, true);
+                return;
+            }
+        }
+        self.search_inc = self.perl.inc.clone();
+        let writable = |p: &str| {
+            let p = Path::new(p);
+            p.is_dir() && std::fs::metadata(p).map(|m| !m.permissions().readonly()).unwrap_or(false) && access_w(p)
+        };
+        if self.opts.sudo || (writable(self.perl.cfg("installsitelib")) && writable(self.perl.cfg("installsitebin"))) {
+            return;
+        }
+        if std::env::var("PERL_MM_OPT").is_ok() && (std::env::var("MODULEBUILDRC").is_ok() || std::env::var("PERL_MB_OPT").is_ok()) {
+            return;
+        }
+        let home = std::env::var("HOME").unwrap_or_default();
+        self.setup_local_lib(&format!("{}/perl5", home), false);
+        self.log.diag(
+            &format!(
+                "!\n! Can't write to {} and {}: Installing modules to {}/perl5\n! To turn off this warning, you have to do one of the following:\n!   - run me as a root or with --sudo option (to install to {} and {})\n!   - Configure local::lib in your existing shell to set PERL_MM_OPT etc.\n!   - Install local::lib by running the following commands\n!\n!         cpanm --local-lib=~/perl5 local::lib && eval $(perl -I ~/perl5/lib/perl5/ -Mlocal::lib)\n!\n",
+                self.perl.cfg("installsitelib"),
+                self.perl.cfg("installsitebin"),
+                home,
+                self.perl.cfg("installsitelib"),
+                self.perl.cfg("installsitebin")
+            ),
+            true,
+        );
+    }
+
+    fn setup_local_lib(&mut self, base: &str, no_env: bool) {
+        let base = crate::options::expand_tilde(if base == "_" { "~/perl5" } else { base });
+        let base = std::path::absolute(&base).map(|p| p.to_string_lossy().into_owned()).unwrap_or(base);
+        let lib = format!("{}/lib/perl5", base);
+        let arch = format!("{}/{}", lib, self.perl.archname);
+        if self.opts.self_contained {
+            let mut inc = vec![arch, lib.clone()];
+            inc.extend(self.perl_lib_dirs.iter().cloned());
+            self.search_inc = inc;
+        } else {
+            let mut inc = vec![arch, lib.clone()];
+            inc.extend(self.perl.inc.iter().cloned());
+            self.search_inc = inc;
+        }
+        if !no_env {
+            let join = |new: String, var: &str| match std::env::var(var) {
+                Ok(old) if !old.is_empty() => format!("{}{}{}", new, path_sep(), old),
+                _ => new,
+            };
+            self.env.push(("PERL_MM_OPT".into(), format!("INSTALL_BASE={}", base)));
+            self.env.push(("PERL_MB_OPT".into(), format!("--install_base \"{}\"", base)));
+            self.env.push(("PERL5LIB".into(), join(lib, "PERL5LIB")));
+            self.env.push(("PATH".into(), join(format!("{}/bin", base), "PATH")));
+            self.env.push(("PERL_LOCAL_LIB_ROOT".into(), join(base.clone(), "PERL_LOCAL_LIB_ROOT")));
+        }
+        self.local_lib = Some(base);
+    }
+
+    fn env_get(&self, key: &str) -> Option<String> {
+        self.env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| std::env::var(key).ok())
+    }
+
+    // ---- top level --------------------------------------------------------------
+
+    /// Run cpanm's main loop over the targets. Returns true if all succeeded.
+    pub fn run(&self) -> bool {
+        let mut fail = vec![];
+        for arg in &self.opts.argv {
+            let mut module = arg.clone();
+            if module.to_ascii_lowercase().ends_with(".pm") && !Path::new(&module).exists() {
+                module.truncate(module.len() - 3);
+                module = module.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+            }
+            let (module, version) = parse_module_args(&module);
+            let ok = if self.opts.cmd == Cmd::Uninstall {
+                self.uninstall_module(&module)
+            } else {
+                self.install_module(&module, 0, version.as_deref(), None)
+            };
+            if !ok {
+                fail.push(module);
+            }
+        }
+        let n = self.installed_dists.load(Ordering::SeqCst);
+        if n > 0 {
+            self.log.diag(&format!("{} {} installed\n", n, if n > 1 { "distributions" } else { "distribution" }), true);
+        }
+        fail.is_empty()
+    }
+
+    // ---- task bookkeeping -------------------------------------------------------
+
+    fn finish(&self, id: TaskId, ok: bool) {
+        let mut st = self.state.lock().unwrap();
+        st.done.insert(id, ok);
+        st.waits.remove(&id);
+        drop(st);
+        self.cv.notify_all();
+    }
+
+    /// Wait for `other` on behalf of `me`. Returns false (without waiting) if that
+    /// would be a cycle.
+    fn wait_for(&self, me: Option<TaskId>, other: TaskId) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if st.done.contains_key(&other) {
+            return true;
+        }
+        if let Some(me) = me {
+            if me == other || st.reaches(other, me) {
+                return false;
+            }
+            st.waits.entry(me).or_default().insert(other);
+        }
+        while !st.done.contains_key(&other) {
+            st = self.cv.wait(st).unwrap();
+        }
+        if let Some(me) = me {
+            if let Some(w) = st.waits.get_mut(&me) {
+                w.remove(&other);
+            }
+        }
+        true
+    }
+
+    // ---- install_module ---------------------------------------------------------
+
+    fn install_module(&self, module: &str, depth: usize, version: Option<&str>, parent: Option<TaskId>) -> bool {
+        let mut job = Job::new(&self.log);
+
+        // seen: wait for the job already working on it (cpanm: "Already tried")
+        let id = {
+            let mut st = self.state.lock().unwrap();
+            if let Some(&other) = st.modules.get(module) {
+                drop(st);
+                job.chat(&format!("Already tried {}. Skipping.\n", module));
+                self.wait_for(parent, other);
+                return true;
+            }
+            let id = st.new_task();
+            st.modules.insert(module.to_string(), id);
+            if let Some(p) = parent {
+                st.waits.entry(p).or_default().insert(id);
+            }
+            id
+        };
+        let ok = self.install_module_inner(&mut job, id, module, depth, version);
+        self.finish(id, ok);
+        ok
+    }
+
+    fn install_module_inner(&self, job: &mut Job, id: TaskId, module: &str, depth: usize, version: Option<&str>) -> bool {
+        if self.opts.skip_satisfied {
+            let (ok, local) = self.check_module(module, version.unwrap_or("0"));
+            if ok {
+                job.diag(&format!("You have {} ({})\n", module, local.unwrap_or_default()), true);
+                return true;
+            }
+        }
+
+        let Some(mut dist) = self.resolve_name(job, module, version) else {
+            let what = match version {
+                Some(v) => format!("{} ({})", module, v),
+                None => module.to_string(),
+            };
+            job.fail(&format!("Couldn't find module or a distribution {}", what), true);
+            return false;
+        };
+
+        if !dist.distvname.is_empty() {
+            let mut st = self.state.lock().unwrap();
+            if let Some(&other) = st.dists.get(&dist.distvname) {
+                drop(st);
+                job.chat(&format!("Already tried {}. Skipping.\n", dist.distvname));
+                self.wait_for(Some(id), other);
+                return true;
+            }
+            st.dists.insert(dist.distvname.clone(), id);
+        }
+
+        if self.opts.cmd == Cmd::Info {
+            println!("{}/{}", dist.cpanid, dist.filename);
+            return true;
+        }
+
+        if let Some(dmod) = dist.module.clone() {
+            let mv = dist.module_version.clone().unwrap_or_default();
+            if !satisfy_version(&mv, version.unwrap_or("0")) {
+                job.diag(&format!("Found {} {} which doesn't satisfy {}.\n", dmod, mv, version.unwrap_or("")), true);
+                return false;
+            }
+            let requirement = match &dist.module_version {
+                Some(v) if !v.is_empty() => format!("{}{}", if version.is_some() { "==" } else { "" }, v),
+                _ => "0".into(),
+            };
+            let (ok, local) = self.check_module(&dmod, &requirement);
+            if self.opts.skip_installed && ok {
+                job.diag(&format!("{} is up to date. ({})\n", dmod, local.unwrap_or_default()), true);
+                return true;
+            }
+        }
+
+        if dist.dist == "perl" {
+            job.diag(&format!("skipping {}\n", dist.pathname.clone().unwrap_or_default()), false);
+            return true;
+        }
+
+        job.diag(&format!("--> Working on {}\n", module), false);
+
+        let dir = match dist.dir.clone() {
+            Some(d) => Some(d),
+            None => self.fetch_module(job, &mut dist),
+        };
+        let Some(dir) = dir else {
+            job.fail(&format!("Failed to fetch distribution {}", dist.distvname), true);
+            return false;
+        };
+        job.chat(&format!("Entering {}\n", dir.display()));
+
+        if self.opts.cmd == Cmd::Look {
+            job.diag("--look is not supported yet\n", true);
+            return false;
+        }
+
+        self.build_stuff(job, id, module, &dist, &dir, depth)
+    }
+
+    // ---- resolution -------------------------------------------------------------
+
+    fn resolve_name(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
+        // git
+        if module.starts_with("git:") || module.contains(".git@") || module.ends_with(".git") {
+            job.fail("git targets are not supported yet", true);
+            return None;
+        }
+        // URL
+        if module.starts_with("http://") || module.starts_with("https://") || module.starts_with("ftp://") || module.starts_with("file:") {
+            if let Some(i) = module.find("authors/id/") {
+                return Some(Dist::cpan(&module[i + "authors/id/".len()..], Some(module.to_string()), &self.mirrors));
+            }
+            let mut d = Dist::empty(Source::Cpan);
+            d.uris = vec![module.to_string()];
+            return Some(d);
+        }
+        // directory
+        let p = Path::new(module);
+        if (module.starts_with('.') || module.starts_with('/')) && p.is_dir() {
+            let mut d = Dist::empty(Source::Local);
+            d.dir = Some(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+            return Some(d);
+        }
+        // file
+        if p.is_file() {
+            let mut d = Dist::empty(Source::Local);
+            let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            d.uris = vec![format!("file://{}", abs.display())];
+            return Some(d);
+        }
+        if let Some(rest) = module.strip_prefix("cpan:///distfile/") {
+            return Some(Dist::cpan(rest, None, &self.mirrors));
+        }
+        // PAUSEID/foo or P/PA/PAUSEID/foo
+        if let Some(path) = pause_path(module) {
+            return Some(Dist::cpan(&path, None, &self.mirrors));
+        }
+        self.search_module(job, module, version)
+    }
+
+    fn search_common(&self, job: &mut Job, found: Option<Found>, want: Option<&str>) -> Option<Dist> {
+        let found = found?;
+        if self.opts.cascade_search {
+            let v = found.version.clone().unwrap_or_default();
+            if !satisfy_version(&v, want.unwrap_or("0")) {
+                job.chat(&format!("Found {} {} which doesn't satisfy {}.\n", found.package, v, want.unwrap_or("")));
+                return None;
+            }
+        }
+        Some(self.cpan_module_common(&found))
+    }
+
+    fn cpan_module_common(&self, found: &Found) -> Dist {
+        let mirrors = match &found.download_uri {
+            Some(u) => vec![u[..u.find("/authors/id/").unwrap_or(u.len())].to_string()],
+            None => self.mirrors.clone(),
+        };
+        let mut d = Dist::cpan(&found.distfile, None, &mirrors);
+        d.module = Some(found.package.clone());
+        if let Some(v) = &found.version {
+            if v != "undef" {
+                d.module_version = Some(v.clone());
+            }
+        }
+        d
+    }
+
+    fn search_module(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
+        let vs = version.unwrap_or("");
+        if let Some(idx) = &self.opts.mirror_index {
+            job.chat(&mask_uri_passwords(&format!("Searching {} on mirror index {} ...\n", module, idx)));
+            let index = self.local_index.get_or_init(|| PackagesIndex::load_file(Path::new(idx)).ok());
+            let found = index.as_ref().and_then(|i| i.lookup(module));
+            if let Some(d) = self.search_common(job, found, version) {
+                return Some(d);
+            }
+            if !self.opts.cascade_search {
+                job.fail(&mask_uri_passwords(&format!("Finding {} ({}) on mirror index {} failed.", module, vs, idx)), false);
+                return None;
+            }
+        }
+
+        if !self.opts.mirror_only {
+            if let Some(d) = self.search_database(job, module, version) {
+                return Some(d);
+            }
+        }
+
+        for mirror in &self.mirrors {
+            job.chat(&mask_uri_passwords(&format!("Searching {} on mirror {} ...\n", module, mirror)));
+            let found = self.mirror_index(mirror).and_then(|i| i.lookup(module));
+            if let Some(d) = self.search_common(job, found, version) {
+                return Some(d);
+            }
+            job.fail(&mask_uri_passwords(&format!("Finding {} ({}) on mirror {} failed.", module, vs, mirror)), false);
+        }
+        None
+    }
+
+    fn mirror_index(&self, mirror: &str) -> Option<Arc<PackagesIndex>> {
+        let cell = {
+            let mut m = self.mirror_indexes.lock().unwrap();
+            m.entry(mirror.to_string()).or_insert_with(|| Arc::new(OnceLock::new())).clone()
+        };
+        cell.get_or_init(|| {
+            let _g = self.fetch_sem.acquire();
+            match index::mirror_index(&self.http, &self.cache_dir, mirror, Duration::from_secs(3600)) {
+                Ok(i) => Some(Arc::new(i)),
+                Err(e) => {
+                    self.log.chat(&format!("! {}\n", mask_uri_passwords(&e.to_string())));
+                    None
+                }
+            }
+        })
+        .clone()
+    }
+
+    fn search_database(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
+        if self.opts.dev_release || self.opts.metacpan {
+            self.search_metacpan(job, module, version).or_else(|| self.search_cpanmetadb(job, module, version))
+        } else {
+            self.search_cpanmetadb(job, module, version).or_else(|| self.search_metacpan(job, module, version))
+        }
+    }
+
+    fn search_cpanmetadb(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
+        let vs = version.unwrap_or("");
+        let ranged = with_version_range(version);
+        // Fast path: a plain lookup is answered from the mirror's cached 02packages
+        // index, which is the data cpanmetadb serves.
+        if !ranged && !self.opts.dev_release {
+            if let Some(mirror) = self.mirrors.first() {
+                if let Some(idx) = self.mirror_index(mirror) {
+                    job.chat(&format!("Searching {} ({}) on packages index ...\n", module, vs));
+                    if let Some(found) = idx.lookup(module) {
+                        return self.search_common(job, Some(found), version);
+                    }
+                }
+            }
+        }
+        job.chat(&format!("Searching {} ({}) on cpanmetadb ...\n", module, vs));
+        let found = {
+            let _g = self.fetch_sem.acquire();
+            index::search_cpanmetadb(&self.http, &self.opts.cpanmetadb, module, if ranged { version } else { None }).ok().flatten()
+        };
+        if let Some(d) = self.search_common(job, found, version) {
+            return Some(d);
+        }
+        job.fail(&format!("Finding {} on cpanmetadb failed.", module), false);
+        None
+    }
+
+    fn search_metacpan(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
+        let vs = version.unwrap_or("");
+        job.chat(&format!("Searching {} ({}) on metacpan ...\n", module, vs));
+        let found = {
+            let _g = self.fetch_sem.acquire();
+            index::search_metacpan(&self.http, module, version.filter(|v| !v.is_empty() && *v != "0"), self.opts.dev_release).ok().flatten()
+        };
+        if let Some(d) = self.search_common(job, found, version) {
+            return Some(d);
+        }
+        job.fail(&format!("Finding {} ({}) on metacpan failed.", module, vs), false);
+        None
+    }
+
+    // ---- fetch ------------------------------------------------------------------
+
+    fn fetch_module(&self, job: &mut Job, dist: &mut Dist) -> Option<PathBuf> {
+        let uris = dist.uris.clone();
+        for uri in uris {
+            job.progress(&mask_uri_passwords(&format!("Fetching {}", uri)));
+            let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.clone() };
+            let name = fname.rsplit('/').next().unwrap_or(&fname).to_string();
+            let dest = self.base.join(&name);
+
+            let mut file = None;
+            for _try in 0..3 {
+                match self.download_cached(dist, &uri, &dest) {
+                    Ok(true) => {
+                        file = Some(dest.clone());
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(e) => job.diag(&format!("ERROR: {}\n", mask_uri_passwords(e.to_string().trim())), true),
+                }
+                job.fail(&mask_uri_passwords(&format!("Download {} failed. Retrying ... ", uri)), false);
+            }
+            let Some(file) = file else {
+                job.fail(&mask_uri_passwords(&format!("Failed to download {}", uri)), false);
+                continue;
+            };
+            job.ok("");
+
+            job.chat(&format!("Unpacking {}\n", name));
+            let dir = {
+                // each dist unpacks into its own dir to avoid clashes between parallel jobs
+                let udir = self.base.join(format!(".unpack-{}", sanitize(&name)));
+                let _ = std::fs::create_dir_all(&udir);
+                match crate::unpack::unpack(&file, &udir) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        job.fail(&format!("Failed to unpack {}: {}", name, e), false);
+                        continue;
+                    }
+                }
+            };
+
+            if let Some(save) = &self.opts.save_dists {
+                let path = match &dist.pathname {
+                    Some(p) => format!("{}/authors/id/{}", save, p),
+                    None => format!("{}/vendor/{}", save, name),
+                };
+                job.chat(&format!("Copying {} to {}\n", name, path));
+                if let Some(parent) = Path::new(&path).parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::copy(&file, &path);
+            }
+
+            // dist name/version from the directory if we didn't know it (URL / file)
+            if dist.distvname.is_empty() {
+                let d = crate::dist::DistnameInfo::new(&name);
+                dist.distvname = d.distvname;
+                dist.dist = d.dist;
+                dist.version = d.version;
+            }
+            return Some(dir);
+        }
+        None
+    }
+
+    /// Download through the content cache: PAUSE paths are immutable, so a cached
+    /// tarball is reused across runs.
+    fn download_cached(&self, dist: &Dist, uri: &str, dest: &Path) -> Result<bool> {
+        let cached = dist.pathname.as_ref().filter(|_| !uri.starts_with("file:")).map(|p| self.cache_dir.join("authors/id").join(p));
+        if let Some(c) = &cached {
+            if c.is_file() {
+                if std::fs::hard_link(c, dest).is_err() {
+                    std::fs::copy(c, dest)?;
+                }
+                return Ok(true);
+            }
+        }
+        let ok = {
+            let _g = self.fetch_sem.acquire();
+            self.http.download(uri, dest)?
+        };
+        if ok {
+            if let Some(c) = &cached {
+                if let Some(parent) = c.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let tmp = c.with_extension(format!("tmp.{}", std::process::id()));
+                if std::fs::copy(dest, &tmp).is_ok() {
+                    let _ = std::fs::rename(&tmp, c);
+                }
+            }
+        }
+        Ok(ok)
+    }
+
+    // ---- module checks ----------------------------------------------------------
+
+    /// cpanm's check_module: (satisfied?, installed version)
+    fn check_module(&self, module: &str, want: &str) -> (bool, Option<String>) {
+        let found = match self.checker.find(module, &self.search_inc, &self.perl_lib_dirs) {
+            Ok(Some(f)) => f,
+            _ => return (false, None),
+        };
+        let mut version = found.version.clone();
+        if self.opts.self_contained && found.from_perl_lib {
+            match &found.core_version {
+                None => return (false, None),
+                Some(v) => version = v.clone(),
+            }
+        }
+        self.local_versions.lock().unwrap().insert(module.to_string(), version.clone());
+        let vstr = version.clone().unwrap_or_else(|| "undef".into());
+        if found.deprecated && found.from_perl_lib {
+            return (false, Some(vstr));
+        }
+        if satisfy_version(version.as_deref().unwrap_or("0"), want) {
+            (true, Some(vstr))
+        } else {
+            (false, version)
+        }
+    }
+
+    fn should_install(&self, job: &mut Job, module: &str, ver: &str) -> bool {
+        let (ok, local) = self.check_module(module, ver);
+        let how = if ok {
+            format!("Yes ({})", local.unwrap_or_default())
+        } else if let Some(l) = local {
+            format!("No ({})", unsatisfy_how(&l, ver))
+        } else {
+            "No".into()
+        };
+        job.chat(&format!("Checking if you have {} {} ... {}\n", module, ver, how));
+        !ok
+    }
+
+    fn check_perl_version(&self, want: &str) -> bool {
+        satisfy_version(&self.perl.version, want)
+    }
+
+    /// CPAN::Meta::Check::check_requirements over the requires-type deps.
+    fn unsatisfied_deps(&self, deps: &[Dep]) -> Vec<String> {
+        let mut reqs = Requirements::default();
+        for d in deps.iter().filter(|d| d.is_requirement()) {
+            reqs.add(&d.module, if d.requires_version().is_empty() { "0" } else { d.requires_version() });
+        }
+        let mut fail = vec![];
+        for (module, want) in &reqs.map {
+            if module == "perl" {
+                if !satisfy_version(&self.perl.version, want) {
+                    fail.push(format!("Your Perl ({}) is not in the range '{}'", self.perl.version, want));
+                }
+                continue;
+            }
+            match self.checker.find(module, &self.search_inc, &self.perl_lib_dirs) {
+                Ok(Some(f)) => {
+                    let v = f.version.clone().unwrap_or_else(|| "0".into());
+                    if !satisfy_version(&v, want) {
+                        fail.push(format!("Installed version ({}) of {} is not in range '{}'", f.version.unwrap_or_else(|| "undef".into()), module, want));
+                    }
+                }
+                _ => fail.push(format!("Module '{}' is not installed", module)),
+            }
+        }
+        fail
+    }
+
+    // ---- dependencies -----------------------------------------------------------
+
+    fn install_deps(&self, job: &mut Job, id: TaskId, depth: usize, deps: &[Dep]) -> (bool, Vec<String>) {
+        let mut install: Vec<Dep> = vec![];
+        let mut seen = HashSet::new();
+        let mut fail = vec![];
+        for dep in deps {
+            if seen.contains(&dep.module) {
+                continue;
+            }
+            if dep.module == "perl" {
+                if dep.is_requirement() && !self.check_perl_version(&dep.version) {
+                    job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl.version), false);
+                    fail.push("perl".to_string());
+                }
+            } else if self.should_install(job, &dep.module, &dep.version) {
+                install.push(dep.clone());
+                seen.insert(dep.module.clone());
+            }
+        }
+
+        if !install.is_empty() {
+            job.diag(&format!("==> Found dependencies: {}\n", install.iter().map(|d| d.module.as_str()).collect::<Vec<_>>().join(", ")), false);
+        }
+
+        if install.len() == 1 || self.opts.jobs == 1 {
+            for dep in &install {
+                self.install_module(&dep.module, depth + 1, Some(&dep.version), Some(id));
+            }
+        } else {
+            std::thread::scope(|s| {
+                for dep in &install {
+                    s.spawn(move || {
+                        self.install_module(&dep.module, depth + 1, Some(&dep.version), Some(id));
+                    });
+                }
+            });
+        }
+
+        if self.opts.scandeps {
+            return (true, vec![]);
+        }
+        let mut not_ok = self.unsatisfied_deps(deps);
+        if !fail.is_empty() && not_ok.is_empty() {
+            not_ok = fail;
+        }
+        (not_ok.is_empty(), not_ok)
+    }
+
+    fn install_deps_bailout(&self, job: &mut Job, id: TaskId, target: &str, depth: usize, deps: &[Dep]) -> bool {
+        let (ok, fail) = self.install_deps(job, id, depth, deps);
+        if !ok {
+            job.fail(&format!("Installing the dependencies failed: {}", fail.join(", ")), true);
+            job.fail(&format!("Bailing out the installation for {}.", target), true);
+            return false;
+        }
+        true
+    }
+
+    // ---- build ------------------------------------------------------------------
+
+    fn features_for(&self, meta: &Meta, depth: usize) -> Vec<String> {
+        meta.features
+            .iter()
+            .filter(|f| {
+                if depth == 0 {
+                    if let Some(v) = self.opts.features.get(&f.name) {
+                        return *v;
+                    }
+                    if self.opts.features.get("__all").copied().unwrap_or(false) {
+                        return true;
+                    }
+                }
+                false
+            })
+            .map(|f| f.name.clone())
+            .collect()
+    }
+
+    fn deps_only(&self, depth: usize) -> bool {
+        (self.opts.installdeps && depth == 0) || self.opts.showdeps || self.opts.scandeps
+    }
+
+    fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> bool {
+        let (meta, has_meta) = match Meta::load_first(dir, &["META.json", "META.yml"]) {
+            Some((file, m)) => {
+                job.chat(&format!("Checking configure dependencies from {}\n", file));
+                (m, true)
+            }
+            None => {
+                let mut m = Meta::default();
+                if !dist.dist.is_empty() && !dist.version.is_empty() {
+                    job.chat("META.yml/json not found. Creating skeleton for it.\n");
+                    m.name = dist.dist.clone();
+                    m.version = dist.version.clone();
+                }
+                (m, false)
+            }
+        };
+
+        let features = self.features_for(&meta, depth);
+        let mut config_deps = if has_meta {
+            deps_from_prereqs(&meta.effective_prereqs(&features), &["configure"], &self.opts.install_types)
+        } else {
+            vec![]
+        };
+        if dir.join("Build.PL").exists() && config_deps.is_empty() {
+            config_deps.push(Dep::new("Module::Build", "0.38", "requires"));
+        }
+        upgrade_toolchain(&mut config_deps);
+
+        let target = if !meta.name.is_empty() { format!("{}-{}", meta.name, meta.version) } else { dir.display().to_string() };
+
+        let no_dynamic = meta.dynamic_config == Some(false);
+        let skip_configure = self.opts.skip_configure || (no_dynamic && self.deps_only(depth));
+        if !skip_configure && !self.install_deps_bailout(job, id, &target, depth, &config_deps) {
+            return false;
+        }
+
+        job.progress(&format!("Configuring {}", target));
+        let state = self.configure_this(job, dist, dir, &meta, depth);
+        job.ok(if state.configured_ok { "OK" } else { "N/A" });
+
+        let mut want_phases: Vec<&str> = if self.opts.notest && !self.deps_only(depth) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
+        if self.opts.with_develop && depth == 0 {
+            want_phases.push("develop");
+        }
+        if self.opts.with_configure && depth == 0 {
+            want_phases.push("configure");
+        }
+
+        let deps = self.find_prereqs(job, dir, &meta, &features, &want_phases);
+        let mut meta_name = meta.name.clone();
+        let mut meta_version = meta.version.clone();
+        if let Some((_, m)) = Meta::load_first(dir, &["MYMETA.json", "MYMETA.yml"]) {
+            if !m.name.is_empty() {
+                meta_name = m.name;
+                meta_version = m.version;
+            }
+        }
+
+        if self.opts.showdeps {
+            for dep in config_deps.iter().chain(deps.iter()) {
+                let v = if dep.version.is_empty() || dep.version == "0" { String::new() } else { format!("~{}", dep.version) };
+                println!("{}{}", dep.module, v);
+            }
+            return true;
+        }
+
+        let distname = if !meta_name.is_empty() { format!("{}-{}", meta_name, meta_version) } else { stuff.to_string() };
+
+        if !self.install_deps_bailout(job, id, &distname, depth, &deps) {
+            return false;
+        }
+
+        if self.opts.installdeps && depth == 0 {
+            if state.configured_ok {
+                job.diag(&format!("<== Installed dependencies for {}. Finishing.\n", stuff), false);
+                return true;
+            } else {
+                job.diag(&format!("! Configuring {} failed. See {} for details.\n", distname, self.log.path.display()), true);
+                return false;
+            }
+        }
+
+        let perl = self.perl.path.to_string_lossy().into_owned();
+        let building = format!("Building {}{}", if self.opts.notest { "" } else { "and testing " }, distname);
+        let installed = if state.use_module_build && dir.join("Build").is_file() {
+            job.progress(&building);
+            self.build(job, dir, &meta, vec![perl.clone(), "./Build".into()], depth)
+                && self.test(job, dir, &meta, vec![perl.clone(), "./Build".into(), "test".into()], &distname, depth)
+                && self.install(job, dir, &meta, vec![perl.clone(), "./Build".into(), "install".into()], &["--uninst", "1"], depth)
+        } else if dir.join("Makefile").exists() {
+            job.progress(&building);
+            self.build(job, dir, &meta, vec![self.make.clone()], depth)
+                && self.test(job, dir, &meta, vec![self.make.clone(), "test".into()], &distname, depth)
+                && self.install(job, dir, &meta, vec![self.make.clone(), "install".into()], &["UNINST=1"], depth)
+        } else {
+            let why = if state.configured && !state.configured_ok {
+                format!("Configure failed for {}.", distname)
+            } else {
+                "The distribution doesn't have a proper Makefile.PL/Build.PL".to_string()
+            };
+            job.fail(&format!("{} See {} for details.", why, self.log.path.display()), true);
+            return false;
+        };
+
+        if installed && self.opts.test_only {
+            job.ok("");
+            job.diag(&format!("Successfully tested {}\n", distname), true);
+            true
+        } else if installed {
+            let local = dist.module.as_ref().and_then(|m| self.local_versions.lock().unwrap().get(m).cloned().flatten());
+            let version = dist.module_version.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| if !meta_version.is_empty() { meta_version.clone() } else { dist.version.clone() });
+            let how = match &local {
+                Some(l) if l == &version => format!("reinstalled {}", distname),
+                Some(l) => {
+                    let downgrade = Version::parse(&version).zip(Version::parse(l)).map(|(a, b)| a < b).unwrap_or(false);
+                    format!("installed {} ({} from {})", distname, if downgrade { "downgraded" } else { "upgraded" }, l)
+                }
+                None => format!("installed {}", distname),
+            };
+            job.ok("");
+            job.diag(&format!("Successfully {}\n", how), true);
+            self.installed_dists.fetch_add(1, Ordering::SeqCst);
+            let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
+            self.save_meta(stuff, dist, dir, &meta, &module_name);
+            true
+        } else {
+            let what = if self.opts.test_only { "Testing" } else { "Installing" };
+            job.fail(&format!("{} {} failed. See {} for details. Retry with --force to force install it.", what, stuff, self.log.path.display()), true);
+            false
+        }
+    }
+
+    /// cpanm's save_meta: lib/perl5/$archname/.meta/$distvname/{install.json,MYMETA.json}
+    fn save_meta(&self, target: &str, dist: &Dist, dir: &Path, meta: &Meta, module_name: &str) {
+        if dist.distvname.is_empty() || dist.source != Source::Cpan {
+            return;
+        }
+        let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
+            Some(ib) => format!("{}/lib/perl5", ib),
+            None => self.perl.cfg("sitelibexp").to_string(),
+        };
+        let provides: std::collections::BTreeMap<String, crate::pmfile::Provided> = if !meta.provides.is_empty() {
+            meta.provides.iter().map(|(k, (f, v))| (k.clone(), crate::pmfile::Provided { file: f.clone(), version: v.clone() })).collect()
+        } else {
+            crate::pmfile::extract_packages(dir, meta, &self.perl.path)
+        };
+        let mut prov = serde_json::Map::new();
+        for (pkg, p) in &provides {
+            let mut o = serde_json::Map::new();
+            o.insert("file".into(), p.file.clone().into());
+            if let Some(v) = &p.version {
+                o.insert("version".into(), v.clone().into());
+            }
+            prov.insert(pkg.clone(), serde_json::Value::Object(o));
+        }
+        let version = provides.get(module_name).and_then(|p| p.version.clone()).unwrap_or_else(|| dist.version.clone());
+        let json = serde_json::json!({
+            "name": module_name,
+            "target": target,
+            "version": version,
+            "dist": dist.distvname,
+            "pathname": dist.pathname,
+            "provides": prov,
+        });
+        let dest = Path::new(&base).join(&self.perl.archname).join(".meta").join(&dist.distvname);
+        let _g = self.install_lock.lock().unwrap();
+        if std::fs::create_dir_all(&dest).is_ok() {
+            let _ = std::fs::write(dest.join("install.json"), json.to_string());
+            let _ = std::fs::copy(dir.join("MYMETA.json"), dest.join("MYMETA.json"));
+        }
+    }
+
+    fn find_prereqs(&self, job: &mut Job, dir: &Path, meta: &Meta, features: &[String], phases: &[&str]) -> Vec<Dep> {
+        let mut names = vec!["MYMETA.json", "MYMETA.yml"];
+        if meta.dynamic_config == Some(false) {
+            names.extend(["META.json", "META.yml"]);
+        }
+        for n in names {
+            let p = dir.join(n);
+            if p.is_file() {
+                job.chat(&format!("Checking dependencies from {} ...\n", n));
+                if let Ok(mymeta) = Meta::load(&p) {
+                    let feats: Vec<String> = mymeta.features.iter().filter(|f| features.contains(&f.name)).map(|f| f.name.clone()).collect();
+                    let mut prereqs = mymeta.effective_prereqs(&feats);
+                    // Module::Install 1.04 bogus EUMM build requirement (cpanm #463)
+                    if dir.join("inc/Module/Install.pm").exists() {
+                        for phase in ["build", "test", "runtime"] {
+                            if let Some(m) = prereqs.map.get_mut(&(phase.to_string(), "requires".to_string())) {
+                                if m.contains_key("ExtUtils::MakeMaker") {
+                                    m.insert("ExtUtils::MakeMaker".into(), "0".into());
+                                }
+                            }
+                        }
+                    }
+                    return deps_from_prereqs(&prereqs, phases, &self.opts.install_types);
+                }
+            }
+        }
+        job.fail("No MYMETA file is found after configure. Your toolchain is too old?", false);
+        vec![]
+    }
+
+    fn use_unsafe_inc(&self, job: &mut Job, meta: &Meta) -> String {
+        if let Ok(v) = std::env::var("PERL_USE_UNSAFE_INC") {
+            return v;
+        }
+        if let Some(v) = &meta.x_use_unsafe_inc {
+            job.chat(&format!("Distribution opts in x_use_unsafe_inc: {}\n", v));
+            return v.clone();
+        }
+        "1".into()
+    }
+
+    fn spec(&self, dir: &Path, argv: Vec<String>, extra_env: Vec<(String, String)>, args: Option<&String>) -> Spec {
+        let mut env = self.env.clone();
+        // the target perl first in PATH, so `perl` in Makefiles and tests is the same perl
+        if let Some(bin) = self.perl.path.parent() {
+            let path = self.env_get("PATH").unwrap_or_default();
+            env.push(("PATH".into(), format!("{}:{}", bin.display(), path)));
+        }
+        env.extend(extra_env);
+        let argv = match args {
+            Some(a) if !a.is_empty() => Argv::Shell(format!("{} {}", argv.iter().map(|s| runner::shell_quote(s)).collect::<Vec<_>>().join(" "), a)),
+            _ => Argv::List(argv),
+        };
+        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![] }
+    }
+
+    fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
+        let _g = self.work_sem.acquire();
+        let t = if timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(timeout)) } else { None };
+        runner::run(&self.log, spec, t, &self.base)
+    }
+
+    fn configure_this(&self, job: &mut Job, _dist: &Dist, dir: &Path, meta: &Meta, depth: usize) -> ConfigureState {
+        if self.opts.skip_configure {
+            let eumm = dir.join("Makefile").exists();
+            let mb = dir.join("Build").is_file();
+            return ConfigureState { configured: true, configured_ok: eumm || mb, use_module_build: mb };
+        }
+        if self.deps_only(depth) && meta.dynamic_config == Some(false) {
+            return ConfigureState { configured: true, configured_ok: !meta.prereqs.map.is_empty(), use_module_build: false };
+        }
+        let mut st = ConfigureState::default();
+        let pid = std::process::id().to_string();
+        let mut mm_opt = self.env_get("PERL_MM_OPT").unwrap_or_default();
+        let mut mb_opt = self.env_get("PERL_MB_OPT").unwrap_or_default();
+        if !self.opts.pod2man {
+            mm_opt.push_str(" INSTALLMAN1DIR=none INSTALLMAN3DIR=none");
+            mb_opt.push_str(" --config installman1dir= --config installsiteman1dir= --config installman3dir= --config installsiteman3dir=");
+        }
+        if self.opts.pure_perl {
+            mm_opt.push_str(" PUREPERL_ONLY=1");
+            mb_opt.push_str(" --pureperl-only");
+        }
+        let unsafe_inc = self.use_unsafe_inc(job, meta);
+        let env = vec![
+            ("PERL5_CPAN_IS_RUNNING".to_string(), pid.clone()),
+            ("PERL5_CPANPLUS_IS_RUNNING".to_string(), pid.clone()),
+            ("PERL5_CPANM_IS_RUNNING".to_string(), pid),
+            ("PERL_MM_USE_DEFAULT".to_string(), if self.opts.interactive { "".into() } else { "1".into() }),
+            ("PERL_MM_OPT".to_string(), mm_opt),
+            ("PERL_MB_OPT".to_string(), mb_opt),
+            ("PERL_USE_UNSAFE_INC".to_string(), unsafe_inc),
+        ];
+        let args = if depth == 0 { self.opts.build_args.get("configure") } else { None };
+        let perl = self.perl.path.to_string_lossy().into_owned();
+
+        if dir.join("Build.PL").exists() {
+            job.chat("Running Build.PL\n");
+            let spec = self.spec(dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args);
+            if matches!(self.run_step(&spec, self.opts.configure_timeout), Outcome::Ok) {
+                st.configured_ok = dir.join("Build").is_file();
+            }
+            st.use_module_build = true;
+            st.configured = true;
+        }
+        if !st.configured_ok && dir.join("Makefile.PL").exists() {
+            job.chat("Running Makefile.PL\n");
+            let spec = self.spec(dir, vec![perl, "Makefile.PL".into()], env, args);
+            if matches!(self.run_step(&spec, self.opts.configure_timeout), Outcome::Ok) {
+                st.configured_ok = dir.join("Makefile").exists();
+            }
+            if st.configured_ok {
+                st.use_module_build = false;
+            }
+            st.configured = true;
+        }
+        st
+    }
+
+    fn base_env(&self, job: &mut Job, meta: &Meta, test: bool) -> Vec<(String, String)> {
+        let mut env = vec![
+            ("PERL_MM_USE_DEFAULT".to_string(), if self.opts.interactive { "".into() } else { "1".into() }),
+            ("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta)),
+        ];
+        if test {
+            env.push(("NONINTERACTIVE_TESTING".into(), if self.opts.interactive { "".into() } else { "1".into() }));
+        }
+        env
+    }
+
+    fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
+        let env = self.base_env(job, meta, false);
+        let args = if depth == 0 { self.opts.build_args.get("build") } else { None };
+        let spec = self.spec(dir, cmd, env, args);
+        match self.run_step(&spec, self.opts.build_timeout) {
+            Outcome::Ok => true,
+            Outcome::TimedOut => {
+                job.fail(&format!("Timed out (> {}s). Use --verbose to retry.", self.opts.build_timeout), false);
+                false
+            }
+            Outcome::Failed => false,
+        }
+    }
+
+    fn test(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, distname: &str, depth: usize) -> bool {
+        if self.opts.notest {
+            return true;
+        }
+        let env = self.base_env(job, meta, true);
+        let args = if depth == 0 { self.opts.build_args.get("test") } else { None };
+        let spec = self.spec(dir, cmd, env, args);
+        match self.run_step(&spec, self.opts.test_timeout) {
+            Outcome::Ok => true,
+            other => {
+                if matches!(other, Outcome::TimedOut) {
+                    job.fail(&format!("Timed out (> {}s). Use --verbose to retry.", self.opts.test_timeout), false);
+                }
+                if self.opts.force {
+                    job.fail(&format!("Testing {} failed but installing it anyway.", distname), false);
+                    true
+                } else {
+                    job.fail("", false);
+                    false
+                }
+            }
+        }
+    }
+
+    fn install(&self, job: &mut Job, dir: &Path, meta: &Meta, mut cmd: Vec<String>, uninst: &[&str], depth: usize) -> bool {
+        if depth == 0 && self.opts.test_only {
+            return true;
+        }
+        let env = vec![("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta))];
+        if self.opts.sudo {
+            cmd.insert(0, "sudo".into());
+        }
+        if self.opts.uninstall_shadows && self.env_get("PERL_MM_OPT").is_none() {
+            cmd.extend(uninst.iter().map(|s| s.to_string()));
+        }
+        let args = if depth == 0 { self.opts.build_args.get("install") } else { None };
+        let spec = self.spec(dir, cmd, env, args);
+        let _g = self.install_lock.lock().unwrap();
+        matches!(runner::run(&self.log, &spec, None, &self.base), Outcome::Ok)
+    }
+
+    // ---- uninstall ----------------------------------------------------------------
+
+    fn uninstall_module(&self, module: &str) -> bool {
+        let mut job = Job::new(&self.log);
+        job.fail("--uninstall is not supported yet", true);
+        let _ = module;
+        false
+    }
+}
+
+#[derive(Default)]
+struct ConfigureState {
+    configured: bool,
+    configured_ok: bool,
+    use_module_build: bool,
+}
+
+fn access_w(p: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    match CString::new(p.as_os_str().as_bytes()) {
+        Ok(c) => unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 },
+        Err(_) => false,
+    }
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+/// "Plack@1.2" -> ("Plack", "== 1.2"); "DBI~>= 1.0" -> ("DBI", ">= 1.0")
+pub fn parse_module_args(arg: &str) -> (String, Option<String>) {
+    let mut m = arg.to_string();
+    if let Some((name, ver)) = arg.split_once('@') {
+        if !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+            && !ver.is_empty()
+            && ver.chars().all(|c| c.is_ascii_digit() || c == 'v' || c == '.' || c == '_')
+        {
+            m = format!("{}~== {}", name, ver);
+        }
+    }
+    if let Some(i) = m.find('~') {
+        let ver = &m[i + 1..];
+        if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || "v._,!<>= ".contains(c)) {
+            return (m[..i].to_string(), Some(ver.to_string()));
+        }
+    }
+    (m, None)
+}
+
+fn pause_path(s: &str) -> Option<String> {
+    // ^(?:[A-Z]/[A-Z]{2}/)?([A-Z]{2}[\-A-Z0-9]*/.*)$
+    let rest = {
+        let b = s.as_bytes();
+        if b.len() > 5 && b[0].is_ascii_uppercase() && b[1] == b'/' && b[2].is_ascii_uppercase() && b[3].is_ascii_uppercase() && b[4] == b'/' {
+            &s[5..]
+        } else {
+            s
+        }
+    };
+    let (id, tail) = rest.split_once('/')?;
+    if id.len() >= 2 && id.as_bytes()[0].is_ascii_uppercase() && id.as_bytes()[1].is_ascii_uppercase() && id.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-') && !tail.is_empty() {
+        Some(format!("{}/{}", id, tail))
+    } else {
+        None
+    }
+}
+
+pub fn satisfy_version(version: &str, want: &str) -> bool {
+    let want = if want.is_empty() { "0" } else { want };
+    match Requirement::parse(want) {
+        Ok(r) => r.accepts_str(if version.is_empty() { "0" } else { version }),
+        Err(_) => false,
+    }
+}
+
+fn unsatisfy_how(ver: &str, want: &str) -> String {
+    if want.chars().all(|c| c.is_ascii_digit() || c == 'v' || c == '.' || c == '_') {
+        format!("{} < {}", ver, want)
+    } else {
+        format!("{} doesn't satisfy {}", ver, want)
+    }
+}
+
+fn with_version_range(v: Option<&str>) -> bool {
+    v.map(|v| v.contains('<') || v.contains("!=") || v.contains("==")).unwrap_or(false)
+}
+
+/// M::B 0.38 and EUMM 6.58 for MYMETA, EU::Install 1.46 for local::lib
+fn upgrade_toolchain(deps: &mut Vec<Dep>) {
+    let mut reqs = Requirements::default();
+    reqs.add("Module::Build", "0.38");
+    reqs.add("ExtUtils::MakeMaker", "6.58");
+    reqs.add("ExtUtils::Install", "1.46");
+    if let Some(d) = deps.iter_mut().find(|d| d.module == "ExtUtils::MakeMaker") {
+        d.merge_with(&mut reqs);
+    } else if deps.iter().any(|d| d.module == "Module::Build") {
+        if let Some(d) = deps.iter_mut().find(|d| d.module == "Module::Build") {
+            d.merge_with(&mut reqs);
+        }
+        if !deps.iter().any(|d| d.module == "ExtUtils::Install") {
+            deps.push(Dep::new("ExtUtils::Install", "0", "requires"));
+        }
+        if let Some(d) = deps.iter_mut().find(|d| d.module == "ExtUtils::Install") {
+            d.merge_with(&mut reqs);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_args() {
+        assert_eq!(parse_module_args("Plack@1.2"), ("Plack".into(), Some("== 1.2".into())));
+        assert_eq!(parse_module_args("DBI~> 1.0, <= 2.0"), ("DBI".into(), Some("> 1.0, <= 2.0".into())));
+        assert_eq!(parse_module_args("Foo"), ("Foo".into(), None));
+        assert_eq!(parse_module_args("git://x/y.git@abc").1, None);
+        assert_eq!(pause_path("MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
+        assert_eq!(pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
+        assert_eq!(pause_path("Plack"), None);
+        assert_eq!(pause_path("JV/Getopt-Long-2.39.tar.gz").as_deref(), Some("JV/Getopt-Long-2.39.tar.gz"));
+    }
+}

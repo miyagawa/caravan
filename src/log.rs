@@ -1,0 +1,146 @@
+//! Output: cpanm-style progress lines on the terminal, and the full build.log.
+//!
+//! Jobs run in parallel, so each job keeps its own "in progress" line and prints it
+//! whole ("Configuring Foo-1.0 ... OK") when the step ends. Command output goes into
+//! build.log one command at a time, so a command's output is never interleaved.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub struct Logger {
+    pub path: PathBuf,
+    file: Mutex<File>,
+    pub quiet: bool,
+    pub verbose: bool,
+    term: Mutex<()>,
+}
+
+impl Logger {
+    pub fn new(path: &Path, quiet: bool, verbose: bool) -> std::io::Result<Logger> {
+        let file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
+        Ok(Logger { path: path.to_path_buf(), file: Mutex::new(file), quiet, verbose, term: Mutex::new(()) })
+    }
+
+    pub fn log(&self, msg: &str) {
+        let mut f = self.file.lock().unwrap();
+        let _ = f.write_all(msg.as_bytes());
+    }
+
+    pub fn log_bytes(&self, b: &[u8]) {
+        let mut f = self.file.lock().unwrap();
+        let _ = f.write_all(b);
+    }
+
+    fn out(&self, msg: &str, always: bool, error: bool) {
+        if always || self.verbose || !self.quiet {
+            let _g = self.term.lock().unwrap();
+            if error {
+                let mut e = std::io::stderr();
+                let _ = e.write_all(msg.as_bytes());
+                let _ = e.flush();
+            } else {
+                let mut o = std::io::stdout();
+                let _ = o.write_all(msg.as_bytes());
+                let _ = o.flush();
+            }
+        }
+    }
+
+    pub fn diag(&self, msg: &str, always: bool) {
+        self.out(msg, always, false);
+        self.log(msg);
+    }
+
+    pub fn chat(&self, msg: &str) {
+        if self.verbose {
+            self.out(msg, true, true);
+        }
+        self.log(msg);
+    }
+}
+
+/// Per-job progress state, so a job's "Doing X ... OK" line stays together.
+pub struct Job<'a> {
+    pub log: &'a Logger,
+    progress: Option<String>,
+}
+
+impl<'a> Job<'a> {
+    pub fn new(log: &'a Logger) -> Job<'a> {
+        Job { log, progress: None }
+    }
+
+    pub fn diag(&mut self, msg: &str, always: bool) {
+        self.log.diag(msg, always);
+    }
+
+    pub fn chat(&mut self, msg: &str) {
+        self.log.chat(msg);
+    }
+
+    pub fn progress(&mut self, msg: &str) {
+        let msg = msg.trim_end_matches('\n');
+        self.log.log(&format!("{}\n", msg));
+        if self.log.verbose {
+            self.log.out(&format!("{} ... ", msg), false, false);
+            self.progress = Some(String::new());
+        } else {
+            self.progress = Some(msg.to_string());
+        }
+    }
+
+    pub fn ok(&mut self, msg: &str) {
+        let msg = if msg.is_empty() { "OK" } else { msg.trim_end_matches('\n') };
+        if let Some(p) = self.progress.take() {
+            if p.is_empty() {
+                self.log.out(&format!("{}\n", msg), false, false);
+            } else {
+                self.log.out(&format!("{} ... {}\n", p, msg), false, false);
+            }
+        }
+        self.log.log(&format!("-> {}\n", msg));
+    }
+
+    pub fn fail(&mut self, msg: &str, always: bool) {
+        if let Some(p) = self.progress.take() {
+            if p.is_empty() {
+                self.log.out("FAIL\n", false, false);
+            } else {
+                self.log.out(&format!("{} ... FAIL\n", p), false, false);
+            }
+        }
+        let msg = msg.trim_end_matches('\n');
+        if !msg.is_empty() {
+            self.log.out(&format!("! {}\n", msg), always, true);
+            self.log.log(&format!("-> FAIL {}\n", msg));
+        }
+    }
+}
+
+/// Hide passwords in URLs: http://user:secret@host -> http://user:*****@host
+pub fn mask_uri_passwords(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        out.push_str(&rest[..i + 3]);
+        rest = &rest[i + 3..];
+        let end = rest.find(|c: char| c == '/' || c.is_whitespace()).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        if let Some(at) = authority.rfind('@') {
+            let userinfo = &authority[..at];
+            if let Some(colon) = userinfo.find(':') {
+                out.push_str(&userinfo[..colon + 1]);
+                out.push_str("*****");
+                out.push_str(&authority[at..]);
+                rest = &rest[end..];
+                continue;
+            }
+        }
+        out.push_str(authority);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}

@@ -1,0 +1,398 @@
+//! cpanm's command line (Getopt::Long with bundling), parsed into Options.
+
+use anyhow::{bail, Result};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    Install,
+    Info,
+    Look,
+    Uninstall,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Help,
+    Version,
+    SelfUpgrade,
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub cmd: Cmd,
+    pub action: Option<Action>,
+    pub notest: bool,
+    pub test_only: bool,
+    pub installdeps: bool,
+    pub force: bool,
+    pub sudo: bool,
+    pub verbose: bool,
+    pub quiet: bool,
+    pub interactive: bool,
+    pub mirrors: Vec<String>,
+    pub mirror_only: bool,
+    pub mirror_index: Option<String>,
+    pub cpanmetadb: String,
+    pub cascade_search: bool,
+    pub perl: Option<String>,
+    pub local_lib: Option<String>,
+    pub self_contained: bool,
+    pub exclude_vendor: bool,
+    pub configure_timeout: u64,
+    pub build_timeout: u64,
+    pub test_timeout: u64,
+    pub uninstall_shadows: bool,
+    pub skip_installed: bool,
+    pub skip_satisfied: bool,
+    pub static_install: bool,
+    pub pod2man: bool,
+    pub install_types: Vec<String>,
+    pub with_develop: bool,
+    pub with_configure: bool,
+    pub showdeps: bool,
+    pub scandeps: bool,
+    pub save_dists: Option<String>,
+    pub skip_configure: bool,
+    pub verify: bool,
+    pub dev_release: bool,
+    pub metacpan: bool,
+    pub build_args: BTreeMap<String, String>,
+    pub features: BTreeMap<String, bool>,
+    pub pure_perl: bool,
+    pub cpanfile_path: String,
+    pub argv: Vec<String>,
+    pub jobs: usize,
+    pub prompt: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            cmd: Cmd::Install,
+            action: None,
+            notest: false,
+            test_only: false,
+            installdeps: false,
+            force: false,
+            sudo: false,
+            verbose: false,
+            quiet: false,
+            interactive: false,
+            mirrors: vec![],
+            mirror_only: false,
+            mirror_index: None,
+            cpanmetadb: "http://cpanmetadb.plackperl.org/v1.0/".into(),
+            cascade_search: false,
+            perl: None,
+            local_lib: None,
+            self_contained: false,
+            exclude_vendor: false,
+            configure_timeout: 60,
+            build_timeout: 3600,
+            test_timeout: 1800,
+            uninstall_shadows: false, // only default on perl < 5.12
+            skip_installed: true,
+            skip_satisfied: false,
+            static_install: true,
+            pod2man: true,
+            install_types: vec!["requires".into()],
+            with_develop: false,
+            with_configure: false,
+            showdeps: false,
+            scandeps: false,
+            save_dists: None,
+            skip_configure: false,
+            verify: false,
+            dev_release: false,
+            metacpan: false,
+            build_args: BTreeMap::new(),
+            features: BTreeMap::new(),
+            pure_perl: false,
+            cpanfile_path: "cpanfile".into(),
+            argv: vec![],
+            jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
+            prompt: false,
+        }
+    }
+}
+
+fn maybe_abs(p: &str) -> String {
+    if p == "_" || p.starts_with('/') || p.starts_with('~') {
+        return expand_tilde(p);
+    }
+    std::env::current_dir().map(|d| d.join(p).to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string())
+}
+
+pub fn expand_tilde(p: &str) -> String {
+    if let Some(rest) = p.strip_prefix("~/") {
+        if let Ok(h) = std::env::var("HOME") {
+            return format!("{}/{}", h, rest);
+        }
+    } else if p == "~" {
+        if let Ok(h) = std::env::var("HOME") {
+            return h;
+        }
+    }
+    p.to_string()
+}
+
+/// Options that take a value: long names (and short aliases).
+const WITH_VALUE: &[&str] = &[
+    "perl", "local-lib", "l", "local-lib-contained", "L", "mirror", "mirror-index", "from", "M",
+    "cpanmetadb", "auto-cleanup", "format", "save-dists", "configure-timeout", "build-timeout",
+    "test-timeout", "with-feature", "without-feature", "cpanfile", "configure-args", "build-args",
+    "test-args", "install-args", "jobs", "j",
+];
+
+fn short_to_long(c: char) -> Option<&'static str> {
+    Some(match c {
+        'f' => "force",
+        'n' => "notest",
+        'S' => "sudo",
+        'v' => "verbose",
+        'q' => "quiet",
+        'h' => "help",
+        'V' => "version",
+        'l' => "local-lib",
+        'L' => "local-lib-contained",
+        'M' => "from",
+        'i' => "install",
+        'U' => "uninstall",
+        'j' => "jobs",
+        _ => return None,
+    })
+}
+
+impl Options {
+    pub fn parse(args: &[String]) -> Result<Options> {
+        Options::parse_with_env(args, std::env::var("PERL_CPANM_OPT").ok().as_deref())
+    }
+
+    /// cpanm puts PERL_CPANM_OPT before the command line, so the command line wins.
+    pub fn parse_with_env(args: &[String], env_opt: Option<&str>) -> Result<Options> {
+        let mut o = Options::default();
+        let mut all: Vec<String> = env_opt.unwrap_or("").split_whitespace().map(String::from).collect();
+        all.extend(args.iter().cloned());
+        let mut i = 0;
+        let mut rest = vec![];
+        while i < all.len() {
+            let a = all[i].clone();
+            i += 1;
+            if a == "--" {
+                rest.extend(all[i..].iter().cloned());
+                break;
+            }
+            if let Some(long) = a.strip_prefix("--") {
+                let (name, inline) = match long.split_once('=') {
+                    Some((n, v)) => (n.to_string(), Some(v.to_string())),
+                    None => (long.to_string(), None),
+                };
+                let val = if WITH_VALUE.contains(&name.as_str()) {
+                    match inline {
+                        Some(v) => Some(v),
+                        None => {
+                            if i >= all.len() {
+                                bail!("Option {} requires an argument", name);
+                            }
+                            i += 1;
+                            Some(all[i - 1].clone())
+                        }
+                    }
+                } else {
+                    None
+                };
+                o.apply(&name, val)?;
+            } else if a.len() > 1 && a.starts_with('-') {
+                let chars: Vec<char> = a[1..].chars().collect();
+                let mut j = 0;
+                while j < chars.len() {
+                    let c = chars[j];
+                    j += 1;
+                    let Some(long) = short_to_long(c) else { bail!("Unknown option: {}", c) };
+                    if WITH_VALUE.contains(&long) {
+                        let v: String = if j < chars.len() {
+                            let v = chars[j..].iter().collect();
+                            j = chars.len();
+                            v
+                        } else {
+                            if i >= all.len() {
+                                bail!("Option {} requires an argument", c);
+                            }
+                            i += 1;
+                            all[i - 1].clone()
+                        };
+                        o.apply(long, Some(v))?;
+                    } else {
+                        o.apply(long, None)?;
+                    }
+                }
+            } else {
+                rest.push(a);
+            }
+        }
+        o.argv = rest;
+        Ok(o)
+    }
+
+    fn apply(&mut self, name: &str, val: Option<String>) -> Result<()> {
+        let v = || val.clone().unwrap_or_default();
+        // negatable boolean options: --foo / --no-foo / --nofoo
+        if NEGATABLE.contains(&name) {
+            return self.set_bool(name, true);
+        }
+        let negated = name.strip_prefix("no-").or_else(|| name.strip_prefix("no"));
+        if let Some(base) = negated {
+            if NEGATABLE.contains(&base) {
+                return self.set_bool(base, false);
+            }
+        }
+        match name {
+            "f" | "force" => {
+                self.skip_installed = false;
+                self.force = true;
+            }
+            "test-only" => {
+                self.notest = false;
+                self.skip_installed = false;
+                self.test_only = true;
+            }
+            "h" | "help" => self.action = Some(Action::Help),
+            "V" | "version" => self.action = Some(Action::Version),
+            "perl" => self.perl = Some(v()),
+            "l" | "local-lib" => self.local_lib = Some(maybe_abs(&v())),
+            "L" | "local-lib-contained" => {
+                self.local_lib = Some(maybe_abs(&v()));
+                self.self_contained = true;
+                self.pod2man = false;
+            }
+            "mirror" => self.mirrors.push(v()),
+            "mirror-index" => self.mirror_index = Some(maybe_abs(&v())),
+            "M" | "from" => {
+                self.mirrors = vec![v()];
+                self.mirror_only = true;
+            }
+            "cpanmetadb" => self.cpanmetadb = v(),
+            "installdeps" => self.installdeps = true,
+            "reinstall" => self.skip_installed = false,
+            "i" | "install" => self.cmd = Cmd::Install,
+            "info" => self.cmd = Cmd::Info,
+            "look" => {
+                self.cmd = Cmd::Look;
+                self.skip_installed = false;
+            }
+            "U" | "uninstall" => self.cmd = Cmd::Uninstall,
+            "self-upgrade" => self.action = Some(Action::SelfUpgrade),
+            "auto-cleanup" | "format" => {}
+            "scandeps" => self.scandeps = true,
+            "showdeps" => {
+                self.showdeps = true;
+                self.skip_installed = false;
+            }
+            "save-dists" => self.save_dists = Some(maybe_abs(&v())),
+            "configure-timeout" => self.configure_timeout = v().parse().unwrap_or(60),
+            "build-timeout" => self.build_timeout = v().parse().unwrap_or(3600),
+            "test-timeout" => self.test_timeout = v().parse().unwrap_or(1800),
+            "with-develop" => self.with_develop = true,
+            "without-develop" => self.with_develop = false,
+            "with-configure" => self.with_configure = true,
+            "without-configure" => self.with_configure = false,
+            "with-feature" => {
+                self.features.insert(v(), true);
+            }
+            "without-feature" => {
+                self.features.insert(v(), false);
+            }
+            "with-all-features" => {
+                self.features.insert("__all".into(), true);
+            }
+            "cpanfile" => self.cpanfile_path = v(),
+            "with-recommends" | "with-suggests" => {
+                let t = name.trim_start_matches("with-").to_string();
+                if !self.install_types.contains(&t) {
+                    self.install_types.push(t);
+                }
+            }
+            "without-recommends" | "without-suggests" => {
+                let t = name.trim_start_matches("without-");
+                self.install_types.retain(|x| x != t);
+            }
+            "configure-args" | "build-args" | "test-args" | "install-args" => {
+                self.build_args.insert(name.trim_end_matches("-args").to_string(), v());
+            }
+            "j" | "jobs" => self.jobs = v().parse().unwrap_or(self.jobs).max(1),
+            other => {
+                if NEGATABLE.contains(&other) {
+                    return self.set_bool(other, true);
+                }
+                bail!("Unknown option: {}", other);
+            }
+        }
+        Ok(())
+    }
+
+    fn set_bool(&mut self, name: &str, b: bool) -> Result<()> {
+        match name {
+            "n" | "notest" => self.notest = b,
+            "S" | "sudo" => self.sudo = b,
+            "v" | "verbose" => self.verbose = b,
+            "verify" => self.verify = b,
+            "q" | "quiet" => self.quiet = b,
+            "self-contained" => self.self_contained = b,
+            "exclude-vendor" => self.exclude_vendor = b,
+            "mirror-only" => self.mirror_only = b,
+            "cascade-search" => self.cascade_search = b,
+            "prompt" => self.prompt = b,
+            "skip-installed" => self.skip_installed = b,
+            "skip-satisfied" => self.skip_satisfied = b,
+            "interactive" => self.interactive = b,
+            "uninst-shadows" => self.uninstall_shadows = b,
+            "lwp" | "wget" | "curl" => {}
+            "man-pages" => self.pod2man = b,
+            "skip-configure" => self.skip_configure = b,
+            "static-install" => self.static_install = b,
+            "dev" => self.dev_release = b,
+            "metacpan" => self.metacpan = b,
+            "report-perl-version" => {}
+            "pp" | "pureperl" => self.pure_perl = b,
+            _ => bail!("Unknown option: {}", name),
+        }
+        Ok(())
+    }
+}
+
+const NEGATABLE: &[&str] = &[
+    "notest", "n", "sudo", "S", "verbose", "verify", "quiet", "q", "self-contained", "exclude-vendor",
+    "mirror-only", "cascade-search", "prompt", "skip-installed", "skip-satisfied", "interactive",
+    "uninst-shadows", "lwp", "wget", "curl", "man-pages", "skip-configure", "static-install", "dev",
+    "metacpan", "report-perl-version", "pp", "pureperl",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(a: &[&str]) -> Options {
+        Options::parse_with_env(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), None).unwrap()
+    }
+
+    #[test]
+    fn parse() {
+        let o = p(&["-nq", "-L", "/tmp/x", "--mirror", "http://m/", "Foo", "--no-notest", "--reinstall"]);
+        assert!(!o.notest);
+        assert!(o.quiet);
+        assert!(o.self_contained);
+        assert_eq!(o.local_lib.as_deref(), Some("/tmp/x"));
+        assert_eq!(o.mirrors, vec!["http://m/"]);
+        assert_eq!(o.argv, vec!["Foo"]);
+        assert!(!o.skip_installed);
+        let o = p(&["-Uf", "Foo", "--with-feature=x", "--test-args=-j1"]);
+        assert_eq!(o.cmd, Cmd::Uninstall);
+        assert!(o.force);
+        assert_eq!(o.features.get("x"), Some(&true));
+        assert_eq!(o.build_args.get("test").map(|s| s.as_str()), Some("-j1"));
+        assert!(Options::parse_with_env(&["--unknown-option".to_string()], None).is_err());
+        let o = Options::parse_with_env(&["--no-notest".to_string()], Some("-q --notest")).unwrap();
+        assert!(!o.notest && o.quiet);
+    }
+}

@@ -1,0 +1,198 @@
+# copper — design
+
+copper is a Rust port of cpanm, Carton and Carmel in one fast binary: "uv for Perl".
+It installs CPAN distributions, manages a project's cpanfile and cpanfile.snapshot,
+and runs code against the project's pinned dependencies.
+
+Status: draft for review. Nothing past scaffolding gets built until this is approved.
+
+## Decisions so far (from the user)
+
+- **Perl at runtime:** any perl on PATH, or `--perl`. copper needs no CPAN modules and no
+  cpanm/local::lib/CPAN::Meta installed. It resolves, fetches, unpacks, parses META, sets up
+  the lib paths and schedules everything itself. It calls perl only to run `Makefile.PL` /
+  `Build.PL`, `make` / `./Build`, and the tests.
+- **Zero dependency:** one statically linked binary with no runtime dependencies (no libssl,
+  libcurl or perl modules; TLS through rustls). Well-known crates are fine at build time.
+- **CLI:** one multicall binary. `copper <subcommand>` works like uv/Carmel. Invoked as
+  `cpanm` (through a symlink, checked from argv[0]) or as `copper cpanm ...`, it takes cpanm's
+  flags verbatim so it can drop in for cpanm. A `carton` alias maps Carton's commands the same way.
+- **Perl management** (`copper perl install`, `.perl-version` pin) is phase 4. The code keeps
+  room for it: every perl-specific value is reached through a `Perl` handle (path, version,
+  archname, Config values), never a global.
+- **Compatibility, a hard requirement:** copper reads and writes **cpanfile** (full
+  Module::CPANfile syntax) and **cpanfile.snapshot** (Carton/Carmel format, byte-for-byte where
+  the order is defined). A project can switch between copper, carton and carmel in either
+  direction without regenerating anything.
+
+## Commands
+
+| copper | Perl original | notes |
+|---|---|---|
+| `install [targets]` | cpanm / carmel install | no targets: install the cpanfile from the snapshot, resolving whatever is missing |
+| `sync` | carton install --deployment | install exactly what the snapshot pins; fail if the snapshot is out of date |
+| `lock` | carmel (snapshot write) | resolve the cpanfile and write cpanfile.snapshot, installing nothing |
+| `add Foo [~ '>= 1.2']` / `remove` | (new, uv style) | edit cpanfile, then lock and install |
+| `update [Foo]` | carmel update / carton update | |
+| `pin Foo@1.23` | carmel pin | |
+| `list` / `tree` / `show Foo` / `diff` | carmel list/tree/show/diff | |
+| `exec cmd` / `run cmd` | carmel exec / carton exec | PERL5LIB/PATH set to the project's resolved deps |
+| `bundle` / `vendor` | carton bundle / carmel package | tarballs into vendor/cache; `install --cached` offline |
+| `rollout` | carmel rollout | materialize into `local/` for deployment |
+| `cpanm [cpanm flags]` | cpanm | -L, -l, --notest, --installdeps ., --reinstall, --mirror, --mirror-only, -n, -v, -q, --uninstall, --look, --info, URL/tarball/git/path targets, Foo@ver, Foo~">= 1, < 2" |
+
+## Architecture
+
+One crate at first with internal modules; split into a workspace if build times hurt.
+
+```
+cli/        clap subcommands, plus the cpanm/carton argv[0] front ends mapped to one Request type
+perl/       find perl, read %Config once (perl -V:... / -MConfig), cache it per perl binary
+version/    Perl version semantics (version.pm: decimal, dotted v-strings, _ alpha), ranges, CPAN::Meta::Requirements merging
+cpanfile/   parser + writer (see below)
+snapshot/   cpanfile.snapshot reader + writer
+meta/       META.json / META.yml / MYMETA.* parsing, prereqs by phase/relationship, provides
+index/      resolvers: 02packages (local mirror or CPAN), MetaCPAN API (version ranges, history), cpanmetadb, snapshot, darkpan
+fetch/      HTTP (ureq + rustls), conditional GET, tarball/zip/git/file sources, content-addressed download cache
+unpack/     tar.gz / tar.bz2 / zip, path sanitising (no absolute paths, no ..)
+build/      configure, build, test, staged install; runs perl subprocesses with a controlled env
+scheduler/  DAG of dist jobs over a worker pool (below)
+store/      the build cache (below), local::lib layout, install/uninstall, packlists
+ui/         cpanm-style log lines, ~/.copper/work/<ts>/build.log, progress output
+```
+
+### Crates
+
+clap (CLI), ureq + rustls + webpki-roots (HTTP, no OpenSSL), flate2 with the miniz_oxide
+backend, bzip2-rs or a pure-Rust bzip2, tar, zip, serde + serde_json, a pure-Rust YAML parser
+(yaml-rust2/saphyr) for META.yml, sha2, crossbeam-channel, anyhow/thiserror. No tokio: the work
+is mostly subprocesses and a bounded number of downloads, so plain threads are simpler and fast
+enough. Release builds use `x86_64/aarch64-unknown-linux-musl` and macOS targets, statically linked.
+
+## Resolution
+
+- **Index.** By default copper downloads 02packages.details.txt.gz (about 3 MB) from the
+  mirror with If-Modified-Since, parses it once into a compact sorted binary index under
+  `~/.copper/index/<mirror-hash>/`, and memory-maps it on later runs. Lookups are then local
+  and instant, which removes cpanm's per-module cpanmetadb round trips. `--mirror-only` and
+  darkpans work the same way. MetaCPAN is used only when an exact or ranged version needs a
+  release that is not the latest (as cpanm 1.7 does), and for `Foo@1.23`.
+- **Requirements** merge per CPAN::Meta::Requirements (>=, <=, ==, !=, <, > and ranges).
+  Core modules come from the target perl itself (`Module::CoreList` is not assumed; copper
+  asks the perl what is installed in its core/site libs and at what version, then caches it).
+- **Snapshot first.** With a cpanfile.snapshot, a requirement that the pinned dist satisfies
+  resolves to that dist with no network lookup, as in Carmel.
+- **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or
+  META is missing), the configure step runs and MYMETA is the truth, the same as cpanm. The
+  scheduler cannot know those edges until the dist is configured, so the DAG grows while it runs.
+
+## Parallel scheduling
+
+Each distribution is a job that moves through these states:
+
+```
+resolve → fetch → unpack → [configure_requires ready] → configure → (read MYMETA, add edges)
+        → [build + runtime requires ready] → build → [test requires ready] → test → stage → done
+```
+
+- One scheduler thread owns the graph; N worker threads run steps (N = `-j`, default the
+  number of CPUs). Fetch and unpack go through their own I/O pool (default 16) so they never
+  wait behind builds.
+- Fetching starts as soon as a dist is known, and it is prefetched speculatively from static
+  META prereqs while other dists configure, so downloads are rarely on the critical path.
+- A step becomes ready when its dependencies have reached `stage`. Independent dists
+  configure, build and test at the same time. The critical path, not the dist count, decides
+  the wall time.
+- Failure: a failing dist marks its dependents as failed (cpanm's "Bailing out" behavior), and
+  unrelated branches carry on. Output is buffered per job and shown cpanm-style, one line per
+  event, with the full log in build.log.
+- Cycles (rare, e.g. test-requires loops) are broken as cpanm does: a test-phase edge that would
+  close a cycle is deferred until after install.
+
+### Build cache and staged installs (what makes parallel safe and fast)
+
+Parallel `make install` into one local::lib is not safe (perllocal.pod, packlists, shared dirs),
+and rebuilding the same dist for every project is slow. copper takes Carmel's approach:
+
+- Every dist builds in its own work dir, and its result (blib/lib, blib/arch, blib/script, man,
+  plus a .packlist and the MYMETA) is stored in `~/.copper/builds/<perl-archname>-<perl-version>/<Dist-Version>-<hash>/`.
+  The key includes the perl binary's version and archname, and the resolved versions of its XS deps.
+- Dependents are configured, built and tested against their deps' blib dirs (PERL5LIB built
+  from the store). Nothing is written into the target until the end.
+- **Install** links (hardlink, falling back to copy) the needed builds into the target
+  (`local/`, `-L dir`, or site_perl), updating packlists in one place. Install never races.
+- A second project, or `copper install` after `rm -rf local`, gets instant installs from the
+  cache with no fetch, configure or build. That is the "uv sync" experience.
+- `cpanm` mode without -L/-l installs into the perl's site lib. It then runs the dist's real
+  `make install` / `./Build install` serially, at the end, for exact cpanm behavior (sudo,
+  INSTALL_BASE, custom install hooks). `--copper-install=link|make` switches the strategy.
+
+## cpanfile
+
+cpanfile is Perl code. copper parses the declarative DSL directly in Rust: `requires`,
+`recommends`, `suggests`, `conflicts`, `on 'phase' => sub {}`, `configure_requires`,
+`build_requires`, `test_requires`, `author_requires`, `feature 'x', 'desc' => sub {}`,
+`osname`, version ranges, and `dist`/`mirror`/`url`/`git`/`ref` options (Carmel/Carton
+extensions). When a file uses Perl the parser does not understand (variables, loops, `if
+($^O ...)`), copper evaluates it with the target perl through a small embedded pure-Perl shim
+that implements the DSL and prints JSON. No CPAN modules are needed. The writer (used by
+`add`/`remove`) edits the text in place and keeps comments and formatting.
+
+## cpanfile.snapshot
+
+Reads and writes the Carton/Carmel format (`# carton snapshot format: version 1.0`,
+`DISTRIBUTIONS`, then per dist `pathname`, `provides`, `requirements`), with Carton's
+ordering: dists sorted by name, provides and requirements sorted. copper writes no fields the
+others would not understand. If extra data is needed (hashes for integrity, the resolved
+mirror), it goes in a separate optional file, not in the snapshot, until we decide otherwise.
+
+## Parity
+
+"Parity" means: for the same inputs, copper installs the same set of dists at the same
+versions, into the same paths, with the same exit status, as cpanm 1.7046 (and Carton 1.0.35 /
+Carmel 0.9.2 for their commands); and the cpanm flags listed above behave the same. cpanm's
+output text is matched in spirit (`--> Working on`, `Successfully installed`, `N distributions
+installed`), not byte for byte. Known intentional differences go in docs/DIFFERENCES.md.
+
+## Phases
+
+1. **MVP:** `copper install Foo` and `cpanm Foo -L dir` from CPAN with recursive deps,
+   configure_requires first, MakeMaker and Module::Build, test, install. Parallel scheduler and
+   build cache from the start, because retrofitting them is harder than starting with them.
+2. **Project workflow:** cpanfile, snapshot, `install`, `sync`, `lock`, `update`, `pin`,
+   `add`/`remove`, `list`/`tree`/`show`, `exec`, `bundle`/`rollout`.
+3. **cpanm parity:** the full flag set, URL/git/tarball/path targets, uninstall, `--look`,
+   `--installdeps .`, mirrors and darkpans, `--self-contained`, `--scandeps` where reasonable.
+4. **Perl management:** `copper perl install 5.40`, `.perl-version`, projects pinned to a perl.
+
+## Test strategy
+
+- **Unit tests:** version parsing and comparison (against cases taken from version.pm's
+  test suite), requirement merging, cpanfile parsing (corpus of real cpanfiles), snapshot
+  round-trips, 02packages parsing, META/MYMETA parsing.
+- **Hermetic integration:** a fixture mini-CPAN (a handful of tiny dists with configure/build/test
+  deps, an XS dist, a Module::Build dist, a dynamic_config dist, a dep cycle, a failing test),
+  served from a local directory through `--mirror file://`. These run in CI without network.
+- **Comparison against the real tools** (`xtask compare`, needs network): for a list of popular
+  dists (Moose, Mojolicious, Plack, DBIx::Class, Dancer2, Catalyst::Runtime, DateTime, JSON::XS,
+  LWP, Test2::Suite), install with real cpanm and with copper into separate temp local::libs
+  and diff the installed module set, versions and file trees.
+- **Snapshot compatibility:** for sample projects, generate cpanfile.snapshot with carton and
+  carmel, check copper reads it and produces the same install; generate with copper, check
+  `carton install --deployment` and `carmel install` accept it; check that a lock with no changes
+  leaves the file byte-identical.
+- **Benchmarks** (hyperfine): cold and warm cache, `cpanm -L` vs `copper install -L` for the
+  dist list above, and `carton install` vs `copper sync` for sample projects, at -j1 and -jN.
+  Results go in docs/BENCHMARKS.md.
+- **Safety:** every test installs into a temp dir. No test may write to the system perl or the
+  user's perl library paths. The test harness sets `PERL5LIB`, `PERL_MM_OPT` and `PERL_MB_OPT` and
+  refuses to run if the target dir is outside its temp root.
+
+## Open questions
+
+- Integrity hashes in the snapshot: Carton's format has none. Keep a sidecar file, or add a
+  field (and check that carton/carmel ignore unknown fields)?
+- Default `-j`: number of CPUs, or capped (tests of some dists are heavy and flaky in parallel)?
+- `copper install Foo` with no project: cpanm behavior (site lib) or uv behavior (refuse
+  unless `-L`/`--global`)? Proposed: cpanm mode does cpanm behavior; `copper install` with no
+  cpanfile and no `-L` installs into `~/.copper/global` like `uv tool`, and prints how to use it.

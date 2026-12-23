@@ -1,0 +1,126 @@
+package Copper::XT;
+# Shared harness for the integration tests ported from cpanminus, Carton and Carmel.
+#
+# The same .t files run against copper (COPPER_XT_IMPL=copper, the default) or against
+# the original Perl tools (COPPER_XT_IMPL=orig), so every assertion is checked against
+# the behavior we are porting.
+#
+# Safety: nothing here ever installs into the perl running the tests or into the user's
+# perl library paths. Installs go into temp dirs (-L, local/, Carmel repos), or into a
+# throwaway "scratch perl" that the test suite owns (see site_perl_required).
+use strict;
+use warnings;
+use Config;
+use Cwd ();
+use File::Basename ();
+use File::Spec;
+use File::Temp ();
+use Test::More ();
+
+our $ROOT = Cwd::abs_path(File::Spec->catdir(File::Basename::dirname(__FILE__), ('..') x 3));
+our $XT   = "$ROOT/xt";
+
+sub impl {
+    my $impl = $ENV{COPPER_XT_IMPL} || 'copper';
+    $impl =~ /^(copper|orig)$/ or die "COPPER_XT_IMPL must be 'copper' or 'orig', not '$impl'\n";
+    $impl;
+}
+
+sub is_copper { impl() eq 'copper' }
+
+sub copper_bin {
+    return $ENV{COPPER_BIN} if $ENV{COPPER_BIN};
+    for my $p ("$ROOT/target/release/copper", "$ROOT/target/debug/copper") {
+        return $p if -x $p;
+    }
+    die "copper binary not found: run `cargo build` or set COPPER_BIN\n";
+}
+
+sub which {
+    my $name = shift;
+    for my $dir (File::Spec->path) {
+        my $p = "$dir/$name";
+        return $p if -x $p && !-d _;
+    }
+    return;
+}
+
+# Command prefix that runs $tool (cpanm, carton or carmel) under the implementation tested.
+sub tool_cmd {
+    my($tool, %opt) = @_;
+    my $perl = $opt{perl} || $^X;
+
+    if (is_copper()) {
+        return (copper_bin(), $tool);
+    }
+
+    my $env = "COPPER_XT_" . uc($tool);
+    my $script = $ENV{$env};
+    if (!$script && $tool eq 'cpanm') {
+        my $dev = "$ENV{HOME}/dev/cpanminus/App-cpanminus/cpanm";   # fatpacked, the version these tests target
+        $script = $dev if -e $dev;
+    }
+    $script ||= which($tool) or die "$tool not found: set $env\n";
+    my @lib = $ENV{"${env}_LIB"} ? ("-I" . $ENV{"${env}_LIB"}) : ();
+    return ($perl, @lib, $script);
+}
+
+# PERL5LIB for subprocesses: the harness's own lib dirs must not leak into the tool
+# under test, or modules installed only for the test suite would look installed.
+sub clean_perl5lib {
+    my $lib = shift // $ENV{PERL5LIB} // '';
+    join $Config{path_sep}, grep { length && !m{\Q$XT\E/(?:lib|\.deps)} } split /\Q$Config{path_sep}\E/, $lib;
+}
+
+sub tempdir {
+    my $base = $ENV{COPPER_XT_TMPDIR} || File::Spec->tmpdir;
+    my $dir = File::Temp::tempdir("copper-xt-XXXXXX", DIR => $base, CLEANUP => !$ENV{NO_CLEANUP});
+    Cwd::abs_path($dir);
+}
+
+# A per-run state dir shared by test files (Carmel repo, copper cache) unless TEST_CLEAN.
+sub state_dir {
+    my $name = shift;
+    my $dir = "$XT/.tmp/$name";
+    require File::Path;
+    File::Path::make_path($dir);
+    $dir;
+}
+
+# --- scratch perl -----------------------------------------------------------------
+#
+# cpanm tests that install without -L install into the perl's site lib. They only run
+# under a throwaway perl owned by the test suite: COPPER_XT_SCRATCH_PERL, or
+# xt/.scratch-perl/bin/perl (made by xt/bin/build-scratch-perl). The test file re-execs
+# itself under that perl so in-process checks (Module::Metadata etc.) see its site lib.
+
+sub scratch_perl {
+    my $perl = $ENV{COPPER_XT_SCRATCH_PERL} || "$XT/.scratch-perl/bin/perl";
+    return unless -x $perl;
+    $perl = Cwd::abs_path($perl);
+    my $root = Cwd::abs_path(File::Basename::dirname(File::Basename::dirname($perl)));
+
+    chomp(my $sitelib = `$perl -MConfig -e 'print \$Config{installsitelib}'`);
+    my $runner = Cwd::abs_path($^X);
+    die "scratch perl $perl is the perl running the tests; refusing\n"
+      if $runner eq $perl && !$ENV{COPPER_XT_IN_SCRATCH};
+    die "scratch perl's site lib ($sitelib) is outside its root ($root); refusing\n"
+      unless index($sitelib, "$root/") == 0;
+    die "scratch perl root $root is not marked as a scratch perl (missing $root/.copper-scratch)\n"
+      unless -e "$root/.copper-scratch";
+    $perl;
+}
+
+sub site_perl_required {
+    return if $ENV{COPPER_XT_IN_SCRATCH};
+    my $perl = eval { scratch_perl() };
+    if (!$perl) {
+        Test::More::plan(skip_all => $@ ? "scratch perl: $@" :
+            "installs into site_perl: needs a scratch perl (xt/bin/build-scratch-perl or COPPER_XT_SCRATCH_PERL)");
+    }
+    local $ENV{COPPER_XT_IN_SCRATCH} = 1;
+    exec $perl, (map "-I$_", "$XT/lib", "$XT/.deps/lib/perl5"), $0, @ARGV;
+    die "exec $perl: $!";
+}
+
+1;

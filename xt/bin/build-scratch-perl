@@ -1,0 +1,11 @@
+#!/bin/sh
+# Build a throwaway perl into xt/.scratch-perl for the cpanm tests that install into
+# site_perl. Never point COPPER_XT_SCRATCH_PERL at a perl you use.
+set -e
+here=$(cd "$(dirname "$0")/.." && pwd)
+version=${1:-5.36.0}
+dest="$here/.scratch-perl"
+[ -e "$dest/bin/perl" ] && { echo "$dest already exists"; exit 0; }
+PLENV_VERSION=${PLENV_VERSION:-5.32.1} perl-build --noman -j "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" "$version" "$dest"
+touch "$dest/.copper-scratch"
+echo "scratch perl: $dest/bin/perl"
