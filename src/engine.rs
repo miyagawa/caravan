@@ -2021,26 +2021,40 @@ impl Engine {
     /// retried serially.
     fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize) -> bool {
         if self.opts.jobs > 1 && std::env::var_os("COPPER_NO_PARALLEL_MAKE").is_none() {
+            // the step's own slot first, then the free ones on top; the step doesn't take a
+            // slot again (taking the extras first could leave none for it: a hang)
+            let own = self.work_sem.acquire();
             let extra = self.work_sem.try_acquire_up_to(7);
             if !extra.is_empty() {
                 let j = extra.len() + 1;
-                if self.build(job, dir, meta, vec![self.make.clone(), format!("-j{j}")], depth) {
+                let ok = self.build_held(job, dir, meta, vec![self.make.clone(), format!("-j{j}")], depth);
+                drop(extra);
+                drop(own);
+                if ok {
                     return true;
                 }
-                drop(extra);
                 let _ = crate::runner::take_last_failure();
                 job.chat("Parallel make failed; retrying with plain make\n");
                 self.log.log("-> parallel make failed; retrying with plain make\n");
+            } else {
+                drop(own);
             }
         }
         self.build(job, dir, meta, vec![self.make.clone()], depth)
     }
 
     fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
+        let _g = self.work_sem.acquire();
+        self.build_held(job, dir, meta, cmd, depth)
+    }
+
+    /// `build` with the caller holding the step's slot(s)
+    fn build_held(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
         let env = self.base_env(job, meta, false);
         let args = if depth == 0 { self.opts.build_args.get("build") } else { None };
         let spec = self.spec(job, dir, cmd, env, args);
-        match self.run_step(&spec, self.opts.build_timeout) {
+        let t = if self.opts.build_timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(self.opts.build_timeout)) } else { None };
+        match runner::run(&self.log, &spec, t, &self.base) {
             Outcome::Ok => true,
             Outcome::TimedOut => {
                 job.fail(&format!("Timed out (> {}s). Use --verbose to retry.", self.opts.build_timeout), false);

@@ -393,7 +393,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, why: Default::default() }
+        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, why: Default::default(), frozen: self.frozen.get() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -595,8 +595,10 @@ impl App {
         let req = Requirement::parse(req).unwrap_or_default();
         let latest = mirror
             .and_then(|m| crate::index::mirror_index(&self.http, &cache_dir(), m.trim_end_matches('/'), std::time::Duration::from_secs(3600)).ok().and_then(|i| i.lookup(module)))
-            .or_else(|| self.cpan_index()?.lookup(module));
+            // --cached: vendor/cache is the only source; explaining must not go online
+            .or_else(|| if cached() { None } else { self.cpan_index()?.lookup(module) });
         match latest {
+            None if cached() => format!("error: {module} isn't in vendor/cache (copper install --cached)\n"),
             None => format!("error: {module} isn't on CPAN{}\n", if mirror.is_some() { " or the project's mirror" } else { "" }),
             Some(f) => {
                 let v = f.version.clone().filter(|v| v != "undef").unwrap_or_else(|| "0".into());
@@ -809,7 +811,12 @@ impl App {
         self.dump_bootstrap(&runtime)?;
         crate::trace::mark(|| "MySetup written".into());
         let before: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
-        self.save_snapshot(&arts)?;
+        if self.frozen.get() {
+            // the lock is the input; check it, don't rewrite it
+            self.check_integrity_only(&arts)?;
+        } else {
+            self.save_snapshot(&arts)?;
+        }
         if native() {
             let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
             let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
@@ -1005,6 +1012,14 @@ impl App {
         let text: String = new.iter().map(|(p, h)| format!("{h}  {p}\n")).collect();
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
             std::fs::write(&path, text)?;
+        }
+        Ok(())
+    }
+
+    /// --frozen: the artifacts must match the lock's hashes; nothing is written
+    fn check_integrity_only(&self, artifacts: &[&Artifact]) -> Result<()> {
+        if integrity_enabled() {
+            self.locked_hashes(artifacts)?;
         }
         Ok(())
     }
@@ -1643,6 +1658,9 @@ struct Resolver<'a> {
     /// module -> each requirement merged into it and who asked (a dist, or the cpanfile),
     /// to explain a conflict
     why: std::cell::RefCell<HashMap<String, Vec<(String, String)>>>,
+    /// install --frozen: every module comes from the snapshot, never from whatever else is
+    /// in the store (a new requirement already built for another project got in)
+    frozen: bool,
 }
 
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
@@ -1672,6 +1690,11 @@ impl<'a> Resolver<'a> {
                 continue;
             }
             let pin = self.pins.get(module);
+            if self.frozen && dist.is_none() && self.snapshot.is_some() {
+                let src = self.why.borrow().get(module).and_then(|w| w.last().map(|(_, who)| who.clone())).unwrap_or_else(|| "cpanfile".into());
+                let by = if src == "cpanfile" { "the cpanfile".to_string() } else { src };
+                bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
+            }
             let artifact = match dist {
                 Some(d) => self.repo.find_dist(module, &d.name),
                 None if pin.is_some() => self.repo.find_match(module, |a| Some(&a.distname()) == pin),

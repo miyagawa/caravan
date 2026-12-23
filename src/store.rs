@@ -121,12 +121,14 @@ impl Artifact {
     }
 
     pub fn provides_pkg(&self, pkg: &str) -> bool {
-        self.install["provides"].get(pkg).is_some()
+        // the cleaned names, as provides() gives them (`Foo::Bar.pm` in a stale META is Foo::Bar)
+        self.install["provides"].get(pkg).is_some() && valid_package(pkg) || self.install["provides"].get(format!("{pkg}.pm")).is_some()
     }
 
     /// The version of `pkg` as a string (Carmel prints version->parse($v || 0)).
     pub fn version_str_for(&self, pkg: &str) -> String {
-        match self.install["provides"].get(pkg).and_then(|p| p.get("version")).and_then(value_str) {
+        let p = &self.install["provides"];
+        match p.get(pkg).or_else(|| p.get(format!("{pkg}.pm"))).and_then(|p| p.get("version")).and_then(value_str) {
             Some(v) if !v.is_empty() && v != "0" => v,
             _ => "0".into(),
         }
