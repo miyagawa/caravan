@@ -521,6 +521,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         return ExitCode::from(1);
     }
     let report = engine.execute();
+    trace::mark(|| "engine done".into());
     let ok = report.ok();
     if ok && !a.show_build_log_on_failure {
         // the targets installed: a failure on the way didn't matter (a speculative build of a
@@ -547,16 +548,20 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         let names = root.meta().map(|m| m.features.iter().map(|f| f.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
         names.into_iter().filter(|n| all_features || wanted.contains(n)).collect()
     }) };
+    trace::mark(|| format!("closure: {} of {} dists", closure.len(), loaded.len()));
     let layout = if a.global { layout } else { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) };
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
-    let mut failed = false;
-    for a in &closure {
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let _ = store::par_each(&closure, |a| {
         if let Err(e) = store::install(a, &layout) {
             eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
-            failed = true;
+            failed.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-    }
+        Ok(())
+    });
+    let failed = failed.into_inner();
+    trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
     if !closure.is_empty() {
         let n = closure.len();

@@ -643,7 +643,16 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
         if from.is_symlink() {
             return std::os::unix::fs::symlink(std::fs::read_link(from)?, to).with_context(|| format!("installing {}", to.display()));
         }
-        clone_file(from, to).with_context(|| format!("installing {}", to.display()))
+        match clone_file(from, to) {
+            // another dist rolling out in parallel ships the same file: the last one wins, as
+            // when they install one after another
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(to);
+                clone_file(from, to)
+            }
+            r => r,
+        }
+        .with_context(|| format!("installing {}", to.display()))
     };
     // big dists (hundreds of files) copy in parallel
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
@@ -662,7 +671,7 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
     if cfg!(target_os = "macos")
         && let Some(store) = artifact_dir.parent().and_then(Path::parent).and_then(Path::parent)
     {
-        for (_, to) in &pairs {
+        for (_, to) in pairs.iter().filter(|(_, to)| may_be_macho(to)) {
             relink_macho(to, store, &to_dir);
         }
     }
@@ -670,6 +679,41 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
         each(to);
     }
     Ok(())
+}
+
+/// Files that can't be Mach-O binaries, by extension, so the rollout doesn't open each one.
+fn may_be_macho(file: &Path) -> bool {
+    !matches!(
+        file.extension().and_then(|e| e.to_str()),
+        Some("pm" | "pod" | "pl" | "PL" | "pmc" | "h" | "json" | "yml" | "yaml" | "txt" | "packlist" | "ix" | "al" | "t" | "html" | "css" | "js" | "xml" | "tt" | "3pm" | "1" | "3")
+    )
+}
+
+/// Run `f` on each item on up to 8 threads; the first error is returned (the rest still run).
+pub fn par_each<T: Sync>(items: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
+    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8).min(items.len());
+    if n <= 1 {
+        return items.iter().try_for_each(f);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let first_err: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
+    std::thread::scope(|s| {
+        for _ in 0..n {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    if let Err(e) = f(item) {
+                        first_err.lock().unwrap().get_or_insert(e);
+                    }
+                }
+            });
+        }
+    });
+    match first_err.into_inner().unwrap() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// A rolled-out XS module can point into the store for a shared library another dist

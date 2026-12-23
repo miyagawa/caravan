@@ -1234,16 +1234,20 @@ impl App {
         let tmp = base.with_file_name(format!(".local.tmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let archname = self.perl().archname.clone();
-        for p in arts {
-            let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if (self.carton.is_none() && !native()) || self.verbose {
+        let announce = (self.carton.is_none() && !native()) || self.verbose;
+        if announce {
+            // one dist after another, so the lines come in order
+            for p in arts {
+                let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 println!("Installing {} to {}", name, base.display());
+                crate::store::rollout(p, &tmp, &archname, |f| {
+                    if self.verbose {
+                        println!("Installing {}", base.join(f.strip_prefix(&tmp).unwrap_or(f)).display());
+                    }
+                })?;
             }
-            crate::store::rollout(p, &tmp, &archname, |f| {
-                if self.verbose {
-                    println!("Installing {}", base.join(f.strip_prefix(&tmp).unwrap_or(f)).display());
-                }
-            })?;
+        } else {
+            crate::store::par_each(arts, |p| crate::store::rollout(p, &tmp, &archname, |_| {}))?;
         }
         std::fs::create_dir_all(&tmp)?;
         if self.carton.is_none() && !native() {
