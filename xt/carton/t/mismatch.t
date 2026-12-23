@@ -12,6 +12,7 @@ requires 'Test::Differences' => '== 0.61';
 EOF
 
     $app->run("install");
+    diag $app->stderr if $app->exit_code;
     $app->run("list");
 
     like $app->stdout, qr/Data-Dumper-2\.139/;

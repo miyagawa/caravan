@@ -248,14 +248,14 @@ subtest '02packages_file' => sub () {
         utime $yesterday, $yesterday, "$base/modules/02packages.details.txt.gz";
 
         my $r = cpm_install "-v", "--resolver", "02packages,file://$base", "App::ChangeShebang";
-        is $r->exit, 0;
+        is $r->exit, 0 or diag $r->err;
         ok $r->installed_like(qr/^App-ChangeShebang-0\.06$/); # ported: was a cpm log match
 
         $cpan->inject('cpan:Parallel::Pipes@0.001');
         $cpan->write_index(compress => 1);
 
         $r = cpm_install "-v", "--resolver", "02packages,file://$base", "Parallel::Pipes";
-        is $r->exit, 0;
+        is $r->exit, 0 or diag $r->err;
         ok $r->installed_like(qr/^Parallel-Pipes-0\.001$/); # ported: was a cpm log match
     };
 };

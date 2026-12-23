@@ -42,6 +42,16 @@ jobs:
         with:
           path: xt/.deps
           key: xt-deps-${{ matrix.os }}-${{ hashFiles('xt/bin/setup-deps') }}
+      - name: system libraries some CPAN dists need (DB_File)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y libdb-dev
       - run: cargo build --release
       - name: xt/bin/prove ${{ matrix.suite }}
         run: xt/bin/prove ${{ matrix.suite }} -- -j4 -r t
+      - name: build logs of failed installs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ matrix.suite }}-${{ matrix.os }}
+          path: xt/.tmp/**/build.log
+          if-no-files-found: ignore

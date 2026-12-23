@@ -283,7 +283,15 @@ fn dependency_file(cpanfile: Option<String>, metafile: Option<String>, a: &Insta
         if Path::new(script).is_file() {
             let perl = perl.clone().ok_or_else(|| anyhow::anyhow!("Running {script} needs perl"))?;
             eprintln!("Executing {script}");
-            let ok = std::process::Command::new(&perl).arg(script).env("PERL_MM_USE_DEFAULT", "1").stdout(std::process::Stdio::null()).status()?.success();
+            let mut cmd = std::process::Command::new(&perl);
+            cmd.arg(script).env("PERL_MM_USE_DEFAULT", "1").stdout(std::process::Stdio::null());
+            // like cpm: what's already in -L DIR (Module::Build, say) is there for the script
+            if let Some(lib) = &a.local_lib {
+                let dir = format!("{}/lib/perl5", std::path::absolute(lib).unwrap_or_else(|_| lib.into()).display());
+                let old = std::env::var("PERL5LIB").unwrap_or_default();
+                cmd.env("PERL5LIB", if old.is_empty() { dir } else { format!("{dir}:{old}") });
+            }
+            let ok = cmd.status()?.success();
             if !ok {
                 anyhow::bail!("{script} failed");
             }

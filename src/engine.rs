@@ -391,6 +391,8 @@ impl Engine {
     /// configure steps get Bead::HasCompiler, which answers ExtUtils::HasCompiler's plain
     /// question without compiling again (~200ms each for Moose, Package-Stash, ...).
     fn start_cc_probe(&self, cache_dir: &Path) {
+        const CC_PROBE: &str = "my $ok = ExtUtils::CBuilder->new(quiet => 1)->have_compiler ? 1 : 0; \
+            open my $f, '>', $ARGV[0] or exit 2; print $f $ok; close $f; rename $ARGV[0], $ARGV[1]; exit !$ok";
         if !self.opts.no_staging || self.opts.pure_perl || std::env::var_os("BEAD_NO_CC_CACHE").is_some() {
             return;
         }
@@ -405,21 +407,22 @@ impl Engine {
             let _ = cell.set(if v.trim() == "1" { runtime() } else { None });
             return;
         }
+        if let Some(d) = cache.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        // the probe writes the cache itself, so a bead that's done first (one small dist)
+        // still leaves the answer for the next run
+        let tmp = cache.with_extension(format!("tmp-{}", std::process::id()));
+        let child = std::process::Command::new(&perl)
+            .args(["-MExtUtils::CBuilder", "-e", CC_PROBE])
+            .arg(&tmp)
+            .arg(&cache)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
         std::thread::spawn(move || {
-            let ok = std::process::Command::new(&perl)
-                .args(["-MExtUtils::CBuilder", "-e", "exit(ExtUtils::CBuilder->new(quiet => 1)->have_compiler ? 0 : 1)"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            if let Some(d) = cache.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            let tmp = cache.with_extension(format!("tmp-{}", std::process::id()));
-            if std::fs::write(&tmp, if ok { "1" } else { "0" }).is_ok() {
-                let _ = std::fs::rename(&tmp, &cache);
-            }
+            let ok = child.and_then(|mut c| c.wait()).is_ok_and(|s| s.success());
             crate::trace::mark(|| format!("compiler probe: {ok}"));
             let _ = cell.set(if ok { runtime() } else { None });
         });

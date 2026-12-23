@@ -1,5 +1,6 @@
 use strict;
 use Test::More;
+use Path::Tiny;
 use Bead::XT::CLI 'carmel';
 
 # https://github.com/miyagawa/Carmel/issues/89
@@ -22,9 +23,10 @@ subtest 'Proc::PID::File::Fcntl' => sub {
 requires 'Proc::PID::File::Fcntl';
 EOF
 
-    # bead: the dist's lockdefs.c calls `fprinf` (a typo); clang 16+ makes implicit
-    # function declarations an error, so it doesn't build with cpanm either (PER-21)
-    local $TODO = "Proc-PID-File-Fcntl 1.01 doesn't compile with clang 16+" if `cc --version 2>&1` =~ /clang/;
+    # bead: the dist's lockdefs.c calls `fprinf` (a typo); compilers that make implicit
+    # function declarations an error (clang 16+, gcc 14+) can't build it, with cpanm either (PER-21)
+    local $TODO = "Proc-PID-File-Fcntl 1.01 doesn't compile where implicit declarations are errors"
+      unless implicit_decl_ok();
     $app->run_ok('install');
 };
 
@@ -44,5 +46,11 @@ EOF
     like $snapshot, qr/^      Net::SNMP::Util::OID /m;
     $app->run_ok('install');
 };
+
+sub implicit_decl_ok {
+    my $dir = Path::Tiny->tempdir;
+    $dir->child("t.c")->spew("int main(void) { foo(); return 0; }\n");
+    system("cd $dir && cc -c t.c >/dev/null 2>&1") == 0;
+}
 
 done_testing;
