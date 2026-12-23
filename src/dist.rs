@@ -60,15 +60,6 @@ impl Dist {
         d
     }
 
-    pub fn name_for_display(&self) -> String {
-        if !self.distvname.is_empty() {
-            self.distvname.clone()
-        } else if let Some(d) = &self.dir {
-            d.display().to_string()
-        } else {
-            self.uris.first().cloned().unwrap_or_default()
-        }
-    }
 }
 
 /// "MIYAGAWA/Foo-1.0.tar.gz" -> "M/MI/MIYAGAWA/Foo-1.0.tar.gz"

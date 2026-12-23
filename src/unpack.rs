@@ -41,10 +41,10 @@ pub fn unpack(file: &Path, dest_dir: &Path) -> Result<PathBuf> {
     };
     match roots.len() {
         1 => Ok(dest_dir.join(&roots[0])),
-        0 => Err(anyhow!("Failed to unpack {}: no directory", name)),
+        0 => Err(anyhow!("Failed to unpack {name}: no directory")),
         _ => {
             // multiple top-level entries: move them under a dir named after the archive
-            bail!("Bad archive: {} (no single root directory)", name)
+            bail!("Bad archive: {name} (no single root directory)")
         }
     }
 }
@@ -66,13 +66,11 @@ fn untar(reader: Box<dyn Read>, dest: &Path) -> Result<Vec<String>> {
         if rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with("._")) || rel.starts_with("PaxHeader") {
             continue;
         }
-        if ty.is_symlink() || ty.is_hard_link() {
-            if let Ok(Some(target)) = entry.link_name() {
-                if target.is_absolute() || target.components().any(|c| matches!(c, Component::ParentDir)) {
+        if (ty.is_symlink() || ty.is_hard_link())
+            && let Ok(Some(target)) = entry.link_name()
+                && (target.is_absolute() || target.components().any(|c| matches!(c, Component::ParentDir))) {
                     continue;
                 }
-            }
-        }
         let root = rel.components().next().unwrap().as_os_str().to_string_lossy().into_owned();
         let is_root_file = rel.components().count() == 1 && !ty.is_dir();
         if !is_root_file && !roots.contains(&root) {
@@ -87,15 +85,14 @@ fn untar(reader: Box<dyn Read>, dest: &Path) -> Result<Vec<String>> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if let Ok(m) = std::fs::symlink_metadata(&out) {
-                if !m.file_type().is_symlink() {
+            if let Ok(m) = std::fs::symlink_metadata(&out)
+                && !m.file_type().is_symlink() {
                     let mode = m.permissions().mode();
                     let want = mode | if m.is_dir() { 0o700 } else { 0o600 };
                     if want != mode {
                         let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(want));
                     }
                 }
-            }
         }
     }
     Ok(roots)

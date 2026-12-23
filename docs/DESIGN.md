@@ -274,3 +274,17 @@ the same. Output and logs are not part of parity. Known intentional differences 
   The native parser matches Module::CPANfile on 409 real cpanfiles. Since the perl fallback
   has to exist anyway, should copper always evaluate with perl? That costs one perl start
   (~20 ms) but gives exact semantics (`requires 'X' if $] < ...`). Decide later.
+
+## Carmel issue tracker (github.com/miyagawa/Carmel, open as of 2026-12-23)
+
+- Solved by design: #81 (prebuilt artifacts satisfy deps), #6/#67 (atomic artifact import,
+  signal forwarding), #75 (download cache namespaced per mirror), #84 (artifact dirs named
+  from the PAUSE path's distvname), #80 (static builds write blib in place).
+- Next: #93 (re-rollout after install/update), #91 (relative file:// mirror), #63/#62
+  (bundle/vendor aliases), #57 (`install --frozen`), #12 (exec warns on a stale MySetup),
+  #72/#96 (keep cpanfile dist/url/mirror options and local targets in the Carmel path).
+- Need a decision: #55 / PR #92 (mirror + CPAN fallback), #60 (PAUSE ID in artifact path),
+  #65 (reuse a cached artifact only if it's CPAN's latest).
+- Later: #86/#83/PR #103/PR #85 (code diff, changes), #104 (rollout --install), #78 (help),
+  #61 (Alien relocation: skip artifacts for Alien-based dists), #109 (Net::SNMP::Util
+  provides). PR #97 (JSON::MaybeXS) doesn't apply.

@@ -166,7 +166,7 @@ fn strip_strings(l: &str) -> String {
 pub fn explain(dir: &Path) -> String {
     let meta = crate::meta::Meta::load(&dir.join("META.json")).unwrap_or_default();
     if let Some(m) = mode(dir, &meta, false) {
-        return format!("static: {:?}", m);
+        return format!("static: {m:?}");
     }
     if !dir.join("META.json").is_file() {
         return "no META.json".into();
@@ -254,7 +254,7 @@ fn eumm_exe_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
     if chunk.contains("glob") {
         for d in ["script", "bin"] {
-            if chunk.contains(&format!("{}/", d)) {
+            if chunk.contains(&format!("{d}/")) {
                 walk_files(&dir.join(d), &mut out);
             }
         }
@@ -281,8 +281,8 @@ fn eumm_exe_files(dir: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    if out.is_empty() {
-        if let Some(s) = chunk.find("qw") {
+    if out.is_empty()
+        && let Some(s) = chunk.find("qw") {
             let body: String = chunk[s + 2..].chars().skip(1).take_while(|c| !matches!(c, ')' | ']' | '}' | '/' | '|')).collect();
             for w in body.split_whitespace() {
                 let p = dir.join(w);
@@ -291,7 +291,6 @@ fn eumm_exe_files(dir: &Path) -> Vec<PathBuf> {
                 }
             }
         }
-    }
     out
 }
 
@@ -312,7 +311,7 @@ fn install_script(from: &Path, to: &Path, perl: &Path) -> std::io::Result<()> {
         Some(nl) if data.starts_with(b"#!") && String::from_utf8_lossy(&data[..nl]).contains("perl") => {
             let first = String::from_utf8_lossy(&data[2..nl]).into_owned();
             let args = first.trim().split_once(char::is_whitespace).map(|(_, a)| a.trim().to_string()).unwrap_or_default();
-            let mut out = format!("#!{}{}\n", perl.display(), if args.is_empty() { String::new() } else { format!(" {}", args) }).into_bytes();
+            let mut out = format!("#!{}{}\n", perl.display(), if args.is_empty() { String::new() } else { format!(" {args}") }).into_bytes();
             out.extend_from_slice(&data[nl + 1..]);
             out
         }

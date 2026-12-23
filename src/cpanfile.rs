@@ -226,7 +226,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>> {
                     out.push(Tok::Word(w));
                 }
             }
-            other => bail!("unsupported syntax near '{}'", other),
+            other => bail!("unsupported syntax near '{other}'"),
         }
     }
     Ok(out)
@@ -261,7 +261,7 @@ impl Parser {
     fn expect(&mut self, t: Tok) -> Result<()> {
         match self.next() {
             Some(x) if x == t => Ok(()),
-            other => bail!("expected {:?}, got {:?}", t, other),
+            other => bail!("expected {t:?}, got {other:?}"),
         }
     }
 
@@ -313,16 +313,15 @@ impl Parser {
                 Ok(())
             }
             Some(Tok::RBrace) | None => Ok(()),
-            other => bail!("expected ';', got {:?}", other),
+            other => bail!("expected ';', got {other:?}"),
         }
     }
 
     fn block(&mut self, phase: Option<&str>, feature: Option<usize>) -> Result<()> {
-        if let Some(Tok::Word(w)) = self.peek() {
-            if w == "sub" {
+        if let Some(Tok::Word(w)) = self.peek()
+            && w == "sub" {
                 self.pos += 1;
             }
-        }
         self.expect(Tok::LBrace)?;
         while !matches!(self.peek(), Some(Tok::RBrace)) {
             if self.peek().is_none() {
@@ -335,7 +334,7 @@ impl Parser {
     }
 
     fn add_req(&mut self, phase: &str, rel: &str, args: Vec<String>, feature: Option<usize>) -> Result<()> {
-        let Some(module) = args.first().cloned() else { bail!("{} without a module name", rel) };
+        let Some(module) = args.first().cloned() else { bail!("{rel} without a module name") };
         let mut rest = &args[1..];
         let version = if rest.len() % 2 == 1 {
             let v = rest[0].clone();
@@ -396,7 +395,7 @@ impl Parser {
             "on" => {
                 let ph = match self.next() {
                     Some(Tok::Str(s)) | Some(Tok::Word(s)) => s,
-                    other => bail!("on: expected a phase, got {:?}", other),
+                    other => bail!("on: expected a phase, got {other:?}"),
                 };
                 // like CPAN::Meta::Prereqs, only the known phases (and x_*) count
                 // (Module::CPANfile drops the rest: parse the block and throw it away)
@@ -437,7 +436,7 @@ impl Parser {
                 self.cf.mirrors.extend(args);
                 self.end_statement()?;
             }
-            other => bail!("unsupported statement '{}'", other),
+            other => bail!("unsupported statement '{other}'"),
         }
         Ok(())
     }

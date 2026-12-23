@@ -82,9 +82,9 @@ impl<'a> Job<'a> {
 
     pub fn progress(&mut self, msg: &str) {
         let msg = msg.trim_end_matches('\n');
-        self.log.log(&format!("{}\n", msg));
+        self.log.log(&format!("{msg}\n"));
         if self.log.verbose {
-            self.log.out(&format!("{} ... ", msg), false, false);
+            self.log.out(&format!("{msg} ... "), false, false);
             self.progress = Some(String::new());
         } else {
             self.progress = Some(msg.to_string());
@@ -95,12 +95,12 @@ impl<'a> Job<'a> {
         let msg = if msg.is_empty() { "OK" } else { msg.trim_end_matches('\n') };
         if let Some(p) = self.progress.take() {
             if p.is_empty() {
-                self.log.out(&format!("{}\n", msg), false, false);
+                self.log.out(&format!("{msg}\n"), false, false);
             } else {
-                self.log.out(&format!("{} ... {}\n", p, msg), false, false);
+                self.log.out(&format!("{p} ... {msg}\n"), false, false);
             }
         }
-        self.log.log(&format!("-> {}\n", msg));
+        self.log.log(&format!("-> {msg}\n"));
     }
 
     pub fn fail(&mut self, msg: &str, always: bool) {
@@ -108,13 +108,13 @@ impl<'a> Job<'a> {
             if p.is_empty() {
                 self.log.out("FAIL\n", false, false);
             } else {
-                self.log.out(&format!("{} ... FAIL\n", p), false, false);
+                self.log.out(&format!("{p} ... FAIL\n"), false, false);
             }
         }
         let msg = msg.trim_end_matches('\n');
         if !msg.is_empty() {
-            self.log.out(&format!("! {}\n", msg), always, true);
-            self.log.log(&format!("-> FAIL {}\n", msg));
+            self.log.out(&format!("! {msg}\n"), always, true);
+            self.log.log(&format!("-> FAIL {msg}\n"));
         }
     }
 }

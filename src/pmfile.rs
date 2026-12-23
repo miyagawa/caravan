@@ -82,8 +82,8 @@ pub fn parse_file(path: &Path, perl: &Path) -> Vec<(String, Option<String>)> {
             break;
         }
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("package") {
-            if rest.starts_with(char::is_whitespace) {
+        if let Some(rest) = t.strip_prefix("package")
+            && rest.starts_with(char::is_whitespace) {
                 let rest = rest.trim_start();
                 let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':' || *c == '\'').collect();
                 if !name.is_empty() && is_indexable(&name) {
@@ -100,7 +100,6 @@ pub fn parse_file(path: &Path, perl: &Path) -> Vec<(String, Option<String>)> {
                 }
                 continue;
             }
-        }
         if file_version.is_none() && is_version_line(line) {
             file_version = Some(simple_version(line).or_else(|| eval_version(path, perl)));
         }
@@ -179,7 +178,7 @@ fn perl_number(lit: &str) -> Option<String> {
     if frac.len() > 15 {
         return None; // beyond double precision: let perl do it
     }
-    Some(if frac.is_empty() { int.to_string() } else { format!("{}.{}", int, frac) })
+    Some(if frac.is_empty() { int.to_string() } else { format!("{int}.{frac}") })
 }
 
 /// Parse::PMFile::_normalize_version: dev versions stay, dotted versions are numified.
@@ -197,7 +196,7 @@ pub fn normalize_version(v: &str) -> String {
     if parts.len() > 1 {
         out.push('.');
         for p in &parts[1..] {
-            out.push_str(&format!("{:03}", p));
+            out.push_str(&format!("{p:03}"));
         }
     } else {
         out.push_str(".000");
@@ -237,12 +236,11 @@ pub fn find_module_name(dir: &Path) -> Option<String> {
             }
         }
     }
-    if let Ok(text) = std::fs::read_to_string(dir.join("_build/build_params")) {
-        if let Some(i) = text.find("'module_name' => '") {
+    if let Ok(text) = std::fs::read_to_string(dir.join("_build/build_params"))
+        && let Some(i) = text.find("'module_name' => '") {
             let rest = &text[i + "'module_name' => '".len()..];
             return rest.split('\'').next().map(String::from);
         }
-    }
     None
 }
 

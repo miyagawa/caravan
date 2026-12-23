@@ -89,11 +89,10 @@ pub fn which(name: &str) -> Option<PathBuf> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if let Ok(m) = p.metadata() {
-                    if m.permissions().mode() & 0o111 == 0 {
+                if let Ok(m) = p.metadata()
+                    && m.permissions().mode() & 0o111 == 0 {
                         continue;
                     }
-                }
             }
             return Some(p);
         }

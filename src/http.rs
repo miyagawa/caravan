@@ -40,7 +40,7 @@ impl Http {
             }
             Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(None),
             Err(ureq::Error::Status(code, r)) => bail!("{} {}", code, r.status_text()),
-            Err(e) => Err(anyhow!("{}", e)),
+            Err(e) => Err(anyhow!("{e}")),
         }
     }
 
@@ -58,7 +58,7 @@ impl Http {
             if !Path::new(p).exists() {
                 return Ok(false);
             }
-            std::fs::copy(p, &tmp).with_context(|| format!("copying {}", p))?;
+            std::fs::copy(p, &tmp).with_context(|| format!("copying {p}"))?;
         } else {
             match self.agent.get(url).call() {
                 Ok(resp) => {
@@ -67,7 +67,7 @@ impl Http {
                 }
                 Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => return Ok(false),
                 Err(ureq::Error::Status(code, r)) => bail!("{} {}", code, r.status_text()),
-                Err(e) => return Err(anyhow!("{}", e)),
+                Err(e) => return Err(anyhow!("{e}")),
             }
         }
         std::fs::rename(&tmp, dest)?;
@@ -96,7 +96,7 @@ impl Http {
             }
             Err(ureq::Error::Status(404, _)) => Ok(false),
             Err(ureq::Error::Status(code, r)) => bail!("{} {}", code, r.status_text()),
-            Err(e) => Err(anyhow!("{}", e)),
+            Err(e) => Err(anyhow!("{e}")),
         }
     }
 }
@@ -134,7 +134,7 @@ pub fn uri_escape(s: &str) -> String {
         if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.' {
             out.push(b as char);
         } else {
-            out.push_str(&format!("%{:02X}", b));
+            out.push_str(&format!("%{b:02X}"));
         }
     }
     out

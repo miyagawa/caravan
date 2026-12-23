@@ -16,9 +16,6 @@ pub struct Requirement {
 }
 
 impl Requirement {
-    pub fn any() -> Requirement {
-        Requirement::default()
-    }
 
     /// Parse a requirement string. "" / "0" / undef mean any version.
     pub fn parse(s: &str) -> Result<Requirement, String> {
@@ -74,7 +71,7 @@ impl Requirement {
 
     pub fn add_minimum(&mut self, v: Version) -> Result<(), String> {
         if let Some(e) = &self.exact {
-            return if &v <= e { Ok(()) } else { Err(format!("illegal requirements: minimum {} exceeds exact specification {}", v, e)) };
+            return if &v <= e { Ok(()) } else { Err(format!("illegal requirements: minimum {v} exceeds exact specification {e}")) };
         }
         match &self.minimum {
             Some(m) if m >= &v => {}
@@ -85,7 +82,7 @@ impl Requirement {
 
     pub fn add_maximum(&mut self, v: Version) -> Result<(), String> {
         if let Some(e) = &self.exact {
-            return if &v >= e { Ok(()) } else { Err(format!("illegal requirements: maximum {} below exact specification {}", v, e)) };
+            return if &v >= e { Ok(()) } else { Err(format!("illegal requirements: maximum {v} below exact specification {e}")) };
         }
         match &self.maximum {
             Some(m) if m <= &v => {}
@@ -96,7 +93,7 @@ impl Requirement {
 
     pub fn add_exclusion(&mut self, v: Version) -> Result<(), String> {
         if let Some(e) = &self.exact {
-            return if &v != e { Ok(()) } else { Err(format!("illegal requirements: excluded exact specification {}", e)) };
+            return if &v != e { Ok(()) } else { Err(format!("illegal requirements: excluded exact specification {e}")) };
         }
         if !self.exclusions.contains(&v) {
             self.exclusions.push(v);
@@ -107,7 +104,7 @@ impl Requirement {
 
     pub fn add_exact(&mut self, v: Version) -> Result<(), String> {
         if let Some(e) = &self.exact {
-            return if &v == e { Ok(()) } else { Err(format!("illegal requirements: can't be exactly {} when exact requirement is already {}", v, e)) };
+            return if &v == e { Ok(()) } else { Err(format!("illegal requirements: can't be exactly {v} when exact requirement is already {e}")) };
         }
         if !self.accepts(&v) {
             return Err(format!("illegal requirements: exact specification {} outside of range '{}'", v, self.as_string()));
@@ -117,38 +114,27 @@ impl Requirement {
     }
 
     fn simplify(&mut self) -> Result<(), String> {
-        if let (Some(min), Some(max)) = (&self.minimum, &self.maximum) {
-            if min > max {
-                return Err(format!("illegal requirements: minimum {} exceeds maximum {}", min, max));
+        if let (Some(min), Some(max)) = (&self.minimum, &self.maximum)
+            && min > max {
+                return Err(format!("illegal requirements: minimum {min} exceeds maximum {max}"));
             }
-        }
         let (min, max) = (self.minimum.clone(), self.maximum.clone());
         self.exclusions.retain(|e| min.as_ref().map(|m| e >= m).unwrap_or(true) && max.as_ref().map(|m| e <= m).unwrap_or(true));
-        if let (Some(min), Some(max)) = (&self.minimum, &self.maximum) {
-            if min == max {
+        if let (Some(min), Some(max)) = (&self.minimum, &self.maximum)
+            && min == max {
                 if self.exclusions.contains(min) {
-                    return Err(format!("illegal requirements: excluded all values ({})", min));
+                    return Err(format!("illegal requirements: excluded all values ({min})"));
                 }
                 self.exact = Some(min.clone());
                 self.minimum = None;
                 self.maximum = None;
                 self.exclusions.clear();
             }
-        }
         Ok(())
     }
 
     pub fn is_any(&self) -> bool {
         self.exact.is_none() && self.maximum.is_none() && self.exclusions.is_empty() && self.minimum.as_ref().map(|m| m.is_zero()).unwrap_or(true)
-    }
-
-    /// Is this a plain minimum (or no) requirement, i.e. "1.2" or "0"?
-    pub fn is_simple(&self) -> bool {
-        self.exact.is_none() && self.maximum.is_none() && self.exclusions.is_empty()
-    }
-
-    pub fn exact(&self) -> Option<&Version> {
-        self.exact.as_ref()
     }
 
     pub fn accepts(&self, v: &Version) -> bool {
@@ -213,7 +199,7 @@ impl Requirement {
         if parts.len() == 1 && parts[0].0 == ">=" {
             return parts[0].1.clone();
         }
-        parts.iter().map(|(op, v)| format!("{} {}", op, v)).collect::<Vec<_>>().join(", ")
+        parts.iter().map(|(op, v)| format!("{op} {v}")).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -305,6 +291,6 @@ pub fn merge_strings(a: &str, b: &str) -> String {
             x.merge(&y);
             x.as_string()
         }
-        _ => format!("{}, {}", a, b),
+        _ => format!("{a}, {b}"),
     }
 }

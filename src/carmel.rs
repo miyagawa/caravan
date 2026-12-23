@@ -82,7 +82,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         "diff" => app.cmd_diff(),
         "test-deps" => app.cmd_test_deps(&args),
         "difftool" => app.cmd_difftool(&args),
-        other => Err(anyhow!("Can't find command '{}': run `carmel help` to see the list of commands.\n", other)),
+        other => Err(anyhow!("Can't find command '{other}': run `carmel help` to see the list of commands.\n")),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -93,9 +93,9 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
 fn die(e: anyhow::Error) -> ExitCode {
     let msg = e.to_string();
     if msg.ends_with('\n') {
-        eprint!("{}", msg);
+        eprint!("{msg}");
     } else {
-        eprintln!("{}", msg);
+        eprintln!("{msg}");
     }
     ExitCode::from(1)
 }
@@ -133,7 +133,7 @@ impl App {
         self.perl.get_or_init(|| match Perl::find(None) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("{}", e);
+                eprintln!("{e}");
                 std::process::exit(1);
             }
         })
@@ -206,7 +206,7 @@ impl App {
         for phase in ["runtime", "test", "develop"] {
             if let Some(m) = cf.prereqs.get(phase, "requires") {
                 for (module, req) in m {
-                    reqs.try_add(module, req).map_err(|e| anyhow!("{}: {}\n", module, e))?;
+                    reqs.try_add(module, req).map_err(|e| anyhow!("{module}: {e}\n"))?;
                 }
             }
         }
@@ -248,8 +248,7 @@ impl App {
         self.resolver(&repo, snapshot.as_ref()).resolve(&mut root, &mut |a, d| found(a, d), &mut |m, v, _| {
             if missing_err.is_none() {
                 missing_err = Some(format!(
-                    "Can't find an artifact for {} => {}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n",
-                    m, v
+                    "Can't find an artifact for {m} => {v}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n"
                 ));
             }
         })?;
@@ -297,7 +296,7 @@ impl App {
             if module == "perl" {
                 continue;
             }
-            args.push(if req == "0" || req.is_empty() { module.clone() } else { format!("{}~{}", module, req) });
+            args.push(if req == "0" || req.is_empty() { module.clone() } else { format!("{module}~{req}") });
         }
 
         let mut opts = crate::options::Options::parse_with_env(&args, None)?;
@@ -354,15 +353,15 @@ impl App {
     fn update_or_install(&self, snapshot: Option<&Snapshot>, args: &[String]) -> Result<()> {
         let mut requirements = self.requirements()?;
 
-        let mut check = |requirements: &mut Requirements, module: &str, in_args: bool, version: Option<String>| -> Result<()> {
+        let check = |requirements: &mut Requirements, module: &str, in_args: bool, version: Option<String>| -> Result<()> {
             if module == "perl" {
                 return Ok(());
             }
             let Some((distvname, dist_version)) = self.search_module(module, version.as_deref()) else {
                 if let Some(v) = version {
-                    bail!("Can't find {} ({}) on CPAN\n", module, v);
+                    bail!("Can't find {module} ({v}) on CPAN\n");
                 }
-                eprintln!("Can't find {} on CPAN", module);
+                eprintln!("Can't find {module} on CPAN");
                 return Ok(());
             };
             if is_perl_dist(&distvname) {
@@ -374,11 +373,10 @@ impl App {
                     anyhow!("Requested version for {} '{}' conflicts with version required in cpanfile '{}': {}\n", module, v, old, strip_illegal(&e))
                 })?,
                 None => {
-                    if let Err(e) = requirements.try_add(module, &dist_version) {
-                        if in_args {
+                    if let Err(e) = requirements.try_add(module, &dist_version)
+                        && in_args {
                             bail!("The update for {} '{}' conflicts with version required in cpanfile '{}' {}\n", module, dist_version, old, strip_illegal(&e));
                         }
-                    }
                 }
             }
             Ok(())
@@ -387,14 +385,14 @@ impl App {
         if !args.is_empty() {
             for arg in args {
                 let (module, version) = match arg.split_once('@') {
-                    Some((m, v)) => (m.to_string(), Some(format!("== {}", v))),
+                    Some((m, v)) => (m.to_string(), Some(format!("== {v}"))),
                     None => (arg.clone(), None),
                 };
                 let in_snapshot = snapshot.and_then(|s| s.find_module(&module)).is_some();
                 if in_snapshot || requirements.get(&module).is_some() {
                     check(&mut requirements, &module, true, version)?;
                 } else {
-                    bail!("{} is not found in cpanfile or cpanfile.snapshot\n", module);
+                    bail!("{module} is not found in cpanfile or cpanfile.snapshot\n");
                 }
             }
         } else {
@@ -462,8 +460,7 @@ impl App {
             if prev.as_ref() == Some(&keys) {
                 let list = missing.map.iter().map(|(m, v)| format!("{} => {}", m, if v.is_empty() { "0" } else { v })).collect::<Vec<_>>().join(", ");
                 bail!(
-                    "Can't find an artifact for {}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n",
-                    list
+                    "Can't find an artifact for {list}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n"
                 );
             }
             println!("---> Installing new dependencies: {}", keys.join(", "));
@@ -476,10 +473,10 @@ impl App {
         let mut reqs = Requirements::default();
         for arg in args {
             let (m, v) = match arg.split_once('@') {
-                Some((m, v)) => (m, format!("== {}", v)),
+                Some((m, v)) => (m, format!("== {v}")),
                 None => (arg.as_str(), "0".into()),
             };
-            reqs.try_add(m, &v).map_err(|e| anyhow!("{}\n", e))?;
+            reqs.try_add(m, &v).map_err(|e| anyhow!("{e}\n"))?;
         }
         let built = self.build(&reqs, None, None, false)?;
         let arts: Vec<Artifact> = built.iter().filter_map(|p| Artifact::load(p).ok()).collect();
@@ -489,7 +486,7 @@ impl App {
                 if a.provides_pkg(module) {
                     let v = a.version_str_for(module);
                     if !reqs.accepts_module(module, &v) {
-                        bail!("Installed version for {} ({}) doesn't satisfy the requirement: {}\n", module, v, want);
+                        bail!("Installed version for {module} ({v}) doesn't satisfy the requirement: {want}\n");
                     }
                     continue 'module;
                 }
@@ -510,7 +507,7 @@ impl App {
             if let Some(d) = snapshot.find_module(m) {
                 reqs.add(m, d.provides.get(m).cloned().flatten().as_deref().unwrap_or("0"));
             } else if !args.is_empty() {
-                bail!("{} is not found in cpanfile.snapshot\n", m);
+                bail!("{m} is not found in cpanfile.snapshot\n");
             }
         }
         self.build(&reqs, Some(&snapshot), self.mirror(), true)?;
@@ -610,7 +607,7 @@ impl App {
 
     fn cmd_help(&self) -> Result<()> {
         println!("Carmel version v{} ({})\n", env!("CARGO_PKG_VERSION"), crate::NAME);
-        print!("{}", HELP);
+        print!("{HELP}");
         Ok(())
     }
 
@@ -641,7 +638,7 @@ impl App {
                 found = Some(a.path.clone());
             }
         })?;
-        found.ok_or_else(|| anyhow!("Can't find a module named '{}' in the cpanfile dependencies.\n", module))
+        found.ok_or_else(|| anyhow!("Can't find a module named '{module}' in the cpanfile dependencies.\n"))
     }
 
     fn cmd_show(&self, module: Option<&str>) -> Result<()> {
@@ -719,7 +716,7 @@ impl App {
                 .into_iter()
                 .flatten()
                 .flatten()
-                .map(|e| e.path().join(&pathname))
+                .map(|e| e.path().join(pathname))
                 .find(|p| p.is_file())
                 .ok_or_else(|| {
                     anyhow!(
@@ -732,7 +729,7 @@ impl App {
             copies.push((pathname.clone(), source));
         }
         for (pathname, source) in &copies {
-            println!("Copying {}", pathname);
+            println!("Copying {pathname}");
             let dest = target.join("authors/id").join(pathname);
             std::fs::create_dir_all(dest.parent().unwrap())?;
             std::fs::copy(source, &dest)?;
@@ -752,7 +749,7 @@ impl App {
     fn cmd_diff(&self) -> Result<()> {
         let p = self.snapshot_path();
         let rel = relative_to(&p, &cwd());
-        let out = std::process::Command::new("git").arg("show").arg(format!("HEAD:{}", rel)).stderr(std::process::Stdio::null()).output()?;
+        let out = std::process::Command::new("git").arg("show").arg(format!("HEAD:{rel}")).stderr(std::process::Stdio::null()).output()?;
         if !out.status.success() || out.stdout.is_empty() {
             bail!("Can't retrieve snapshot content (not in git repository?)\n");
         }
@@ -772,18 +769,19 @@ impl App {
         if self.verbose {
             return self.text_diff(old, new);
         }
-        let mut dists: BTreeMap<String, [Option<(String, String, String)>; 2]> = BTreeMap::new();
+        // dist name => [old, new] as (distvname, version)
+        let mut dists: BTreeMap<String, [Option<(String, String)>; 2]> = BTreeMap::new();
         for (i, s) in [old, new].iter().enumerate() {
             for d in &s.dists {
                 let info = crate::dist::DistnameInfo::new(&d.pathname);
-                dists.entry(info.dist.clone()).or_default()[i] = Some((info.distvname, info.version, d.pathname.clone()));
+                dists.entry(info.dist.clone()).or_default()[i] = Some((info.distvname, info.version));
             }
         }
         let mut keys: Vec<&String> = dists.keys().collect();
         keys.sort_by_key(|k| k.to_lowercase());
         let color = |code: u8, t: &str| {
             if std::io::IsTerminal::is_terminal(&std::io::stdout()) && std::env::var_os("NO_COLOR").is_none() {
-                format!("\x1b[{}m{}\x1b[0m", code, t)
+                format!("\x1b[{code}m{t}\x1b[0m")
             } else {
                 t.to_string()
             }
@@ -817,7 +815,7 @@ impl App {
         for k in keys {
             for i in 0..2 {
                 if let Some(p) = &dists[k][i] {
-                    text[i].push_str(&format!("{}\n  {}\n", k, p));
+                    text[i].push_str(&format!("{k}\n  {p}\n"));
                 }
             }
         }
@@ -913,7 +911,7 @@ fn packages_index(pkgs: &BTreeMap<String, (Option<String>, String)>, generator: 
             one = (one + 8).saturating_sub(v.len());
             two = v.len();
         }
-        out.push_str(&format!("{:<one$} {:>two$}  {}\n", name, v, path, one = one, two = two));
+        out.push_str(&format!("{name:<one$} {v:>two$}  {path}\n"));
     }
     out
 }
@@ -930,7 +928,7 @@ impl App {
             if a == "-j" || a == "--jobs" {
                 jobs = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("-j needs a number\n"))?;
             } else if let Some(v) = a.strip_prefix("-j") {
-                jobs = v.parse().map_err(|_| anyhow!("bad -j {}\n", v))?;
+                jobs = v.parse().map_err(|_| anyhow!("bad -j {v}\n"))?;
             } else {
                 only.push(a.clone());
             }
@@ -944,15 +942,13 @@ impl App {
         {
             let repo = self.repo();
             for p in &main {
-                if let Some(a) = repo.artifacts.iter().find(|a| &a.path == p) {
-                    if let Some(meta) = a.meta() {
-                        if let Some(m) = meta.effective_prereqs(&[]).get("test", "requires") {
+                if let Some(a) = repo.artifacts.iter().find(|a| &a.path == p)
+                    && let Some(meta) = a.meta()
+                        && let Some(m) = meta.effective_prereqs(&[]).get("test", "requires") {
                             for (module, r) in m {
                                 test_reqs.add(module, r);
                             }
                         }
-                    }
-                }
             }
         }
         let test_arts = self.resolve_extra(test_reqs, snapshot.as_ref())?;
@@ -977,7 +973,7 @@ impl App {
 
         let targets: Vec<&Artifact> = main
             .iter()
-            .filter_map(|p| find(p))
+            .filter_map(find)
             .filter(|a| only.is_empty() || only.iter().any(|o| a.provides_pkg(o) || &a.distname() == o))
             .filter(|a| a.path.join("t").is_dir())
             .collect();
@@ -992,7 +988,7 @@ impl App {
         println!("---> Testing {} distributions ({} jobs), logs in {}", targets.len(), jobs, logdir.display());
 
         let perl = self.perl().path.clone();
-        let env_path = format!("{}{}", path.iter().map(|p| format!("{}:", p)).collect::<String>(), std::env::var("PATH").unwrap_or_default());
+        let env_path = format!("{}{}", path.iter().map(|p| format!("{p}:")).collect::<String>(), std::env::var("PATH").unwrap_or_default());
         let perl5lib = inc.join(":");
         let queue = std::sync::Mutex::new(targets.iter().map(|a| (a.distname(), a.path.clone())).collect::<Vec<_>>());
         let failed = std::sync::Mutex::new(vec![]);
@@ -1005,12 +1001,12 @@ impl App {
                     if files.is_empty() {
                         continue;
                     }
-                    let log = logdir.join(format!("{}.log", name));
+                    let log = logdir.join(format!("{name}.log"));
                     let start = std::time::Instant::now();
                     let ok = run_tests(&perl, &dir, &files, &perl5lib, &env_path, &log);
                     let secs = start.elapsed().as_secs_f64();
                     if ok {
-                        println!("Testing {} ... OK ({:.1}s)", name, secs);
+                        println!("Testing {name} ... OK ({secs:.1}s)");
                     } else {
                         println!("Testing {} ... FAIL ({:.1}s) see {}", name, secs, log.display());
                         failed.lock().unwrap().push(name);
@@ -1175,7 +1171,7 @@ impl Runner {
         let path = std::env::var("PERL_CARMEL_PATH").unwrap_or_else(|_| ".".into());
         let pm = Path::new(&path).join(".carmel/MySetup.pm");
         if !pm.exists() {
-            bail!("Can't locate .carmel/MySetup.pm in '{}'. You need to run `carmel install` first.\n", path);
+            bail!("Can't locate .carmel/MySetup.pm in '{path}'. You need to run `carmel install` first.\n");
         }
         let json = std::fs::read_to_string(Path::new(&path).join(".carmel/MySetup.json"))
             .ok()
@@ -1200,17 +1196,16 @@ impl Runner {
                 (lines.next().unwrap_or_else(|| ".".into()), lines.collect())
             }
         };
-        let local = Path::new(&path).join("local/.carmel").exists().then(|| format!("{}/local", base));
+        let local = Path::new(&path).join("local/.carmel").exists().then(|| format!("{base}/local"));
         Ok(Runner { base, path: paths, local, runtime: runtime_lib()? })
     }
 
     fn env(&self) -> Vec<(String, String)> {
         let join = |sep: &str, var: &str, mut list: Vec<String>| {
-            if let Ok(v) = std::env::var(var) {
-                if !v.is_empty() {
+            if let Ok(v) = std::env::var(var)
+                && !v.is_empty() {
                     list.push(v);
                 }
-            }
             list.join(sep)
         };
         let path = match &self.local {
@@ -1228,10 +1223,10 @@ impl Runner {
         let mut env = self.env();
         env.sort();
         if export {
-            println!("export {}", env.iter().map(|(k, v)| format!("{}=\"{}\"", k, v)).collect::<Vec<_>>().join(" "));
+            println!("export {}", env.iter().map(|(k, v)| format!("{k}=\"{v}\"")).collect::<Vec<_>>().join(" "));
         } else {
             for (k, v) in env {
-                println!("{}={}", k, v);
+                println!("{k}={v}");
             }
         }
     }
@@ -1268,7 +1263,7 @@ impl Runner {
         match c.status() {
             Ok(st) => Ok(st.code().map(|c| c as u8).unwrap_or(1)),
             Err(e) => {
-                eprintln!("Can't exec: {}", e);
+                eprintln!("Can't exec: {e}");
                 Ok(255)
             }
         }

@@ -184,11 +184,10 @@ fn find_files(dirs: &[PathBuf], want: impl Fn(&Path) -> bool) -> BTreeMap<String
         let mut files = vec![];
         walk_files(d, &mut files);
         for f in files {
-            if want(&f) {
-                if let Ok(rel) = f.strip_prefix(d) {
+            if want(&f)
+                && let Ok(rel) = f.strip_prefix(d) {
                     found.insert(rel.to_string_lossy().into_owned(), f.clone());
                 }
-            }
         }
     }
     found
@@ -196,7 +195,6 @@ fn find_files(dirs: &[PathBuf], want: impl Fn(&Path) -> bool) -> BTreeMap<String
 
 /// All artifacts in a store directory, indexed by package.
 pub struct Repository {
-    pub path: PathBuf,
     pub artifacts: Vec<Artifact>,
     packages: HashMap<String, Vec<usize>>,
     by_dist: HashMap<String, usize>,
@@ -204,16 +202,15 @@ pub struct Repository {
 
 impl Repository {
     pub fn load(path: &Path) -> Repository {
-        let mut repo = Repository { path: path.to_path_buf(), artifacts: vec![], packages: HashMap::new(), by_dist: HashMap::new() };
+        let mut repo = Repository { artifacts: vec![], packages: HashMap::new(), by_dist: HashMap::new() };
         if let Ok(rd) = std::fs::read_dir(path) {
             let mut ents: Vec<_> = rd.flatten().map(|e| e.path()).collect();
             ents.sort();
             for p in ents {
-                if p.join("blib").is_dir() {
-                    if let Ok(a) = Artifact::load(&p) {
+                if p.join("blib").is_dir()
+                    && let Ok(a) = Artifact::load(&p) {
                         repo.add(a);
                     }
-                }
             }
         }
         repo
@@ -314,7 +311,7 @@ pub fn rollout(artifact_dir: &Path, base: &Path, archname: &str, mut each: impl 
             if f.file_name().map(|n| n == ".exists").unwrap_or(false) {
                 continue;
             }
-            let rel = f.strip_prefix(&from).map_err(|e| anyhow!("{}", e))?;
+            let rel = f.strip_prefix(&from).map_err(|e| anyhow!("{e}"))?;
             let dest = to.join(rel);
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;

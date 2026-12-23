@@ -57,15 +57,11 @@ impl Version {
         Version { original: "0".into(), parts: vec![0] }
     }
 
-    pub fn as_str(&self) -> &str {
-        &self.original
-    }
-
     /// The form CPAN::Meta::Requirements prints: dotted versions get a leading 'v'.
     pub fn canonical(&self) -> String {
         let o = self.original.as_str();
         if !o.starts_with('v') && o.matches('.').count() >= 2 {
-            format!("v{}", o)
+            format!("v{o}")
         } else {
             o.to_string()
         }
@@ -108,13 +104,6 @@ impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.original)
     }
-}
-
-/// Compare two version strings; unparsable strings compare as 0.
-pub fn cmp_str(a: &str, b: &str) -> Ordering {
-    let a = Version::parse(a).unwrap_or_else(Version::zero);
-    let b = Version::parse(b).unwrap_or_else(Version::zero);
-    a.cmp(&b)
 }
 
 #[cfg(test)]

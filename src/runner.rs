@@ -132,8 +132,8 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
             Ok(None) => {
-                if let Some(t) = timeout {
-                    if start.elapsed() > t {
+                if let Some(t) = timeout
+                    && start.elapsed() > t {
                         unsafe {
                             libc::kill(-pid, libc::SIGTERM);
                         }
@@ -144,7 +144,6 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
                         let _ = child.wait();
                         break None;
                     }
-                }
                 let waited = start.elapsed();
                 let nap = if waited < Duration::from_millis(100) { 2 } else if waited < Duration::from_secs(2) { 10 } else { 50 };
                 std::thread::sleep(Duration::from_millis(nap));

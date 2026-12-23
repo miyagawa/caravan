@@ -136,13 +136,12 @@ fn maybe_abs(p: &str) -> String {
 pub fn expand_tilde(p: &str) -> String {
     if let Some(rest) = p.strip_prefix("~/") {
         if let Ok(h) = std::env::var("HOME") {
-            return format!("{}/{}", h, rest);
+            return format!("{h}/{rest}");
         }
-    } else if p == "~" {
-        if let Ok(h) = std::env::var("HOME") {
+    } else if p == "~"
+        && let Ok(h) = std::env::var("HOME") {
             return h;
         }
-    }
     p.to_string()
 }
 
@@ -202,7 +201,7 @@ impl Options {
                         Some(v) => Some(v),
                         None => {
                             if i >= all.len() {
-                                bail!("Option {} requires an argument", name);
+                                bail!("Option {name} requires an argument");
                             }
                             i += 1;
                             Some(all[i - 1].clone())
@@ -218,7 +217,7 @@ impl Options {
                 while j < chars.len() {
                     let c = chars[j];
                     j += 1;
-                    let Some(long) = short_to_long(c) else { bail!("Unknown option: {}", c) };
+                    let Some(long) = short_to_long(c) else { bail!("Unknown option: {c}") };
                     if WITH_VALUE.contains(&long) {
                         let v: String = if j < chars.len() {
                             let v = chars[j..].iter().collect();
@@ -226,7 +225,7 @@ impl Options {
                             v
                         } else {
                             if i >= all.len() {
-                                bail!("Option {} requires an argument", c);
+                                bail!("Option {c} requires an argument");
                             }
                             i += 1;
                             all[i - 1].clone()
@@ -251,11 +250,10 @@ impl Options {
             return self.set_bool(name, true);
         }
         let negated = name.strip_prefix("no-").or_else(|| name.strip_prefix("no"));
-        if let Some(base) = negated {
-            if NEGATABLE.contains(&base) {
+        if let Some(base) = negated
+            && NEGATABLE.contains(&base) {
                 return self.set_bool(base, false);
             }
-        }
         match name {
             "f" | "force" => {
                 self.skip_installed = false;
@@ -334,7 +332,7 @@ impl Options {
                 if NEGATABLE.contains(&other) {
                     return self.set_bool(other, true);
                 }
-                bail!("Unknown option: {}", other);
+                bail!("Unknown option: {other}");
             }
         }
         Ok(())
@@ -364,7 +362,7 @@ impl Options {
             "metacpan" => self.metacpan = b,
             "report-perl-version" => {}
             "pp" | "pureperl" => self.pure_perl = b,
-            _ => bail!("Unknown option: {}", name),
+            _ => bail!("Unknown option: {name}"),
         }
         Ok(())
     }

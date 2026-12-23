@@ -16,13 +16,7 @@ pub struct SnapshotDist {
 }
 
 impl SnapshotDist {
-    pub fn version(&self) -> Option<String> {
-        Some(crate::dist::split_distvname(&self.name).1).filter(|v| !v.is_empty())
-    }
 
-    pub fn provides_module(&self, module: &str) -> bool {
-        self.provides.contains_key(module)
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,10 +39,6 @@ impl Snapshot {
         std::fs::write(&tmp, self.emit())?;
         std::fs::rename(&tmp, path)?;
         Ok(())
-    }
-
-    pub fn find(&self, dist_name: &str) -> Option<&SnapshotDist> {
-        self.dists.iter().find(|d| d.name == dist_name)
     }
 
     /// The distribution that provides `module`.
@@ -109,10 +99,10 @@ pub fn parse(data: &str) -> Result<Snapshot> {
             match st {
                 St::Init => {
                     let Some(v) = line.strip_prefix("# carton snapshot format: version ") else {
-                        bail!("Could not parse snapshot file: {}", line);
+                        bail!("Could not parse snapshot file: {line}");
                     };
                     if !v.starts_with("1.0") {
-                        bail!("unsupported snapshot format version {}", v);
+                        bail!("unsupported snapshot format version {v}");
                     }
                     snap.version = "1.0".into();
                     st = St::Section;
@@ -123,7 +113,7 @@ pub fn parse(data: &str) -> Result<Snapshot> {
                     } else if line == "__EOF__" {
                         return Ok(snap);
                     } else {
-                        bail!("Could not parse snapshot file: {}", line);
+                        bail!("Could not parse snapshot file: {line}");
                     }
                 }
                 St::Dists => {
@@ -134,7 +124,7 @@ pub fn parse(data: &str) -> Result<Snapshot> {
                         st = St::Section;
                         continue;
                     } else {
-                        bail!("Could not parse snapshot file: {}", line);
+                        bail!("Could not parse snapshot file: {line}");
                     }
                 }
                 St::DistMeta => {
@@ -153,7 +143,7 @@ pub fn parse(data: &str) -> Result<Snapshot> {
                         st = St::Dists;
                         continue;
                     } else {
-                        bail!("Could not parse snapshot file: {}", line);
+                        bail!("Could not parse snapshot file: {line}");
                     }
                 }
                 St::Props => {
@@ -178,7 +168,7 @@ pub fn parse(data: &str) -> Result<Snapshot> {
                         st = St::DistMeta;
                         continue;
                     } else {
-                        bail!("Could not parse snapshot file: {}", line);
+                        bail!("Could not parse snapshot file: {line}");
                     }
                 }
             }

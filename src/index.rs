@@ -65,9 +65,6 @@ impl PackagesIndex {
         })
     }
 
-    pub fn len(&self) -> usize {
-        self.map.len()
-    }
 }
 
 /// Cached index of a mirror's 02packages, refreshed at most every `max_age`.
@@ -81,7 +78,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
     if !fresh {
         let url = format!("{}/modules/02packages.details.txt.gz", mirror.trim_end_matches('/'));
         if !http.mirror(&url, &local)? {
-            anyhow::bail!("Cannot fetch {}", url);
+            anyhow::bail!("Cannot fetch {url}");
         }
     }
     PackagesIndex::load_file(&local)
@@ -108,16 +105,15 @@ fn strip_leading(distfile: &str) -> String {
 pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str>) -> Result<Option<Found>> {
     let base = format!("{}/", base.trim_end_matches('/'));
     if let Some(range) = range {
-        let Some(text) = http.get_string(&format!("{}history/{}", base, package))? else { return Ok(None) };
+        let Some(text) = http.get_string(&format!("{base}history/{package}"))? else { return Ok(None) };
         let req = Requirement::parse(range).unwrap_or_default();
         let mut found: Vec<(Version, String, String)> = vec![];
         for line in text.lines() {
             let mut it = line.split_whitespace();
-            if let (Some(p), Some(v), Some(f), None) = (it.next(), it.next(), it.next(), it.next()) {
-                if p == package {
+            if let (Some(p), Some(v), Some(f), None) = (it.next(), it.next(), it.next(), it.next())
+                && p == package {
                     found.push((Version::parse(v).unwrap_or_else(Version::zero), v.to_string(), f.to_string()));
                 }
-            }
         }
         let latest = found.last().map(|x| x.2.clone());
         let mut sorted = found.clone();
@@ -128,14 +124,14 @@ pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&
                 return Ok(Some(Found {
                     package: package.to_string(),
                     version: Some(v),
-                    download_uri: if is_latest { None } else { Some(format!("http://backpan.perl.org/authors/id/{}", f)) },
+                    download_uri: if is_latest { None } else { Some(format!("http://backpan.perl.org/authors/id/{f}")) },
                     distfile: strip_leading(&f),
                 }));
             }
         }
         Ok(None)
     } else {
-        let Some(text) = http.get_string(&format!("{}package/{}", base, package))? else { return Ok(None) };
+        let Some(text) = http.get_string(&format!("{base}package/{package}"))? else { return Ok(None) };
         let mut distfile = None;
         let mut version = None;
         for line in text.lines() {
@@ -178,7 +174,7 @@ pub fn search_metacpan(http: &Http, package: &str, range: Option<&str>, dev: boo
     Ok(Some(Found {
         package: package.to_string(),
         version,
-        download_uri: Some(format!("http://cpan.metacpan.org/authors/id/{}", distfile)),
+        download_uri: Some(format!("http://cpan.metacpan.org/authors/id/{distfile}")),
         distfile,
     }))
 }

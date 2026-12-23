@@ -64,6 +64,7 @@ impl Prereqs {
 #[derive(Clone, Debug)]
 pub struct Feature {
     pub name: String,
+    #[allow(dead_code)] // for the UI (feature prompts, `copper info`)
     pub description: String,
     pub prereqs: Prereqs,
 }
@@ -106,11 +107,10 @@ impl Meta {
     pub fn load_first(dir: &Path, names: &[&str]) -> Option<(String, Meta)> {
         for n in names {
             let p = dir.join(n);
-            if p.is_file() {
-                if let Ok(m) = Meta::load(&p) {
+            if p.is_file()
+                && let Ok(m) = Meta::load(&p) {
                     return Some((n.to_string(), m));
                 }
-            }
         }
         None
     }
@@ -221,7 +221,7 @@ impl Meta {
 /// Convert YAML (META.yml) to a JSON value. Scalars stay strings, as CPAN::Meta::YAML does.
 pub fn yaml_to_json(text: &str) -> Result<Value> {
     use yaml_rust2::{Yaml, YamlLoader};
-    let docs = YamlLoader::load_from_str(text).map_err(|e| anyhow!("YAML: {}", e))?;
+    let docs = YamlLoader::load_from_str(text).map_err(|e| anyhow!("YAML: {e}"))?;
     fn conv(y: &Yaml) -> Value {
         match y {
             Yaml::Real(s) | Yaml::String(s) => Value::String(s.clone()),
@@ -234,7 +234,7 @@ pub fn yaml_to_json(text: &str) -> Result<Value> {
                     let key = match k {
                         Yaml::String(s) | Yaml::Real(s) => s.clone(),
                         Yaml::Integer(i) => i.to_string(),
-                        other => format!("{:?}", other),
+                        other => format!("{other:?}"),
                     };
                     m.insert(key, conv(v));
                 }

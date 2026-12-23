@@ -106,7 +106,7 @@ fn home_dir() -> PathBuf {
 }
 
 fn copper_home() -> PathBuf {
-    std::env::var_os("COPPER_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{}", NAME)))
+    std::env::var_os("COPPER_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{NAME}")))
 }
 
 fn cache_dir() -> PathBuf {
@@ -117,7 +117,7 @@ fn run_engine(opts: options::Options, home: PathBuf) -> ExitCode {
     let engine = match engine::Engine::new(opts, engine::Paths { home, cache_dir: cache_dir() }) {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("{}", e);
+            eprintln!("{e}");
             return ExitCode::from(1);
         }
     };
@@ -128,7 +128,7 @@ fn cpanm_main(args: &[String]) -> ExitCode {
     let opts = match options::Options::parse(args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{}", e);
+            eprintln!("{e}");
             eprintln!("Usage: cpanm [options] Module [...]\n\nTry `cpanm --help` for more options.");
             return ExitCode::from(1);
         }
@@ -139,17 +139,17 @@ fn cpanm_main(args: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some(options::Action::Help) => {
-            print!("{}", CPANM_HELP);
+            print!("{CPANM_HELP}");
             return ExitCode::SUCCESS;
         }
         Some(options::Action::SelfUpgrade) => {
-            eprintln!("--self-upgrade is not supported by {}", NAME);
+            eprintln!("--self-upgrade is not supported by {NAME}");
             return ExitCode::from(1);
         }
         None => {}
     }
     if opts.argv.is_empty() && !opts.installdeps {
-        print!("{}", CPANM_USAGE);
+        print!("{CPANM_USAGE}");
         return ExitCode::from(1);
     }
     let home = std::env::var_os("PERL_CPANM_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".cpanm"));
@@ -157,24 +157,22 @@ fn cpanm_main(args: &[String]) -> ExitCode {
 }
 
 fn install_main(a: InstallArgs) -> ExitCode {
-    let mut o = options::Options::default();
-    o.local_lib = Some(std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib));
-    o.self_contained = true;
-    o.pod2man = false;
-    o.notest = a.no_test || !a.test;
-    o.force = a.force;
-    if a.force || a.reinstall {
-        o.skip_installed = false;
-    }
-    if let Some(j) = a.jobs {
-        o.jobs = j.max(1);
-    }
-    o.mirrors = a.mirror;
-    o.mirror_only = a.mirror_only;
-    o.perl = a.perl;
-    o.verbose = a.verbose;
-    o.quiet = a.quiet;
-    o.argv = a.targets;
+    let o = options::Options {
+        local_lib: Some(std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib)),
+        self_contained: true,
+        pod2man: false,
+        notest: a.no_test || !a.test,
+        force: a.force,
+        skip_installed: !(a.force || a.reinstall),
+        jobs: a.jobs.map(|j| j.max(1)).unwrap_or_else(|| options::Options::default().jobs),
+        mirrors: a.mirror,
+        mirror_only: a.mirror_only,
+        perl: a.perl,
+        verbose: a.verbose,
+        quiet: a.quiet,
+        argv: a.targets,
+        ..Default::default()
+    };
     run_engine(o, copper_home())
 }
 
@@ -218,7 +216,7 @@ fn debug_main(args: &[String]) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{}", e);
+                    eprintln!("{e}");
                     ExitCode::from(1)
                 }
             }
@@ -246,13 +244,13 @@ fn debug_main(args: &[String]) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{}", e);
+                    eprintln!("{e}");
                     ExitCode::from(1)
                 }
             }
         }
         _ => {
-            eprintln!("{}: unknown debug hook", NAME);
+            eprintln!("{NAME}: unknown debug hook");
             ExitCode::from(1)
         }
     }
