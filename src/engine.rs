@@ -237,6 +237,13 @@ impl Engine {
             _ => Perl::find(opts.perl.as_deref())?,
         };
         opts.store_install |= opts.final_lib.is_some();
+        // cpanm's --verify checked archives against CHECKSUMS from the same mirror, which
+        // can't catch a malicious mirror (and its CHECKSUMS signature check was CVE-2020-16154).
+        // Accepted for compatibility; it checks nothing.
+        if opts.verify {
+            eprintln!("! --verify is ignored: CHECKSUMS come from the same mirror as the archives, so they can't detect a tampered mirror.");
+            opts.verify = false;
+        }
         if opts.artifact_repo.is_some() || opts.store_install {
             // builds see their dependencies' blibs; COPPER_STAGING=1 for the old staging lib
             opts.no_staging = !std::env::var_os("COPPER_STAGING").is_some_and(|v| v == "1");
