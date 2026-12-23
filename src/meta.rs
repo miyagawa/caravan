@@ -23,7 +23,8 @@ impl Prereqs {
         let m = self.map.entry((phase.to_string(), rel.to_string())).or_default();
         match m.get_mut(module) {
             None => {
-                m.insert(module.to_string(), req.to_string());
+                let canon = crate::requirements::Requirement::parse(req).map(|r| r.as_string()).unwrap_or_else(|_| req.to_string());
+                m.insert(module.to_string(), canon);
             }
             Some(existing) => {
                 let mut a = crate::requirements::Requirement::parse(existing).unwrap_or_default();

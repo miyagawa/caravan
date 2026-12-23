@@ -118,7 +118,7 @@ impl Requirement {
             return "0".into();
         }
         if self.constraints.len() == 1 && self.constraints[0].op == Op::Ge {
-            return self.constraints[0].version.to_string();
+            return self.constraints[0].version.canonical();
         }
         self.constraints
             .iter()
@@ -131,7 +131,7 @@ impl Requirement {
                     Op::Eq => "==",
                     Op::Ne => "!=",
                 };
-                format!("{} {}", op, c.version)
+                format!("{} {}", op, c.version.canonical())
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -184,5 +184,8 @@ mod tests {
         assert_eq!(r.as_string(), "1.5");
         r.merge(&Requirement::parse("< 2").unwrap());
         assert_eq!(r.as_string(), ">= 1.5, < 2");
+        assert_eq!(Requirement::parse(">=1.44").unwrap().as_string(), "1.44");
+        assert_eq!(Requirement::parse("==0.45").unwrap().as_string(), "== 0.45");
+        assert_eq!(Requirement::parse("2.2.2").unwrap().as_string(), "v2.2.2");
     }
 }

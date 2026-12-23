@@ -61,6 +61,16 @@ impl Version {
         &self.original
     }
 
+    /// The form CPAN::Meta::Requirements prints: dotted versions get a leading 'v'.
+    pub fn canonical(&self) -> String {
+        let o = self.original.as_str();
+        if !o.starts_with('v') && o.matches('.').count() >= 2 {
+            format!("v{}", o)
+        } else {
+            o.to_string()
+        }
+    }
+
     pub fn is_zero(&self) -> bool {
         self.parts.iter().all(|p| *p == 0)
     }

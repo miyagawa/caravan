@@ -5,6 +5,7 @@
 //!   copper cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
 //!   copper carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
 
+mod cpanfile;
 mod dist;
 mod engine;
 mod http;
@@ -185,8 +186,41 @@ fn main() -> ExitCode {
             eprintln!("{}: the carmel interface is not implemented yet (phase 2)", NAME);
             ExitCode::from(255)
         }
-        Command::Debug { .. } => {
-            eprintln!("{}: debug hooks are not implemented yet", NAME);
+        Command::Debug { args } => debug_main(&args),
+    }
+}
+
+fn debug_main(args: &[String]) -> ExitCode {
+    match args.first().map(|s| s.as_str()) {
+        // copper debug cpanfile FILE [--native]: parse and dump as JSON
+        Some("cpanfile") => {
+            let Some(file) = args.get(1) else { return ExitCode::from(2) };
+            let native = args.iter().any(|a| a == "--native");
+            let res = if native {
+                std::fs::read_to_string(file).map_err(anyhow::Error::from).and_then(|t| cpanfile::parse(&t))
+            } else {
+                let perl = perl::Perl::find(None).ok();
+                cpanfile::CpanFile::load(std::path::Path::new(file), perl.as_ref().map(|p| p.path.as_path()))
+            };
+            match res {
+                Ok(cf) => {
+                    let mut prereqs = serde_json::Map::new();
+                    for ((phase, rel), mods) in &cf.prereqs.map {
+                        let e = prereqs.entry(phase.clone()).or_insert_with(|| serde_json::json!({}));
+                        e[rel.as_str()] = serde_json::to_value(mods).unwrap();
+                    }
+                    let feats: Vec<_> = cf.features.iter().map(|f| f.name.clone()).collect();
+                    println!("{}", serde_json::json!({"prereqs": prereqs, "features": feats, "mirrors": cf.mirrors}));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    ExitCode::from(1)
+                }
+            }
+        }
+        _ => {
+            eprintln!("{}: unknown debug hook", NAME);
             ExitCode::from(1)
         }
     }

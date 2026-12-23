@@ -157,6 +157,16 @@ fn simple_version(line: &str) -> Option<String> {
     }
 }
 
+/// An unquoted version literal in Perl source: v-strings and dotted stay as written,
+/// decimal numbers are perl numbers.
+pub fn perl_literal(lit: &str) -> String {
+    if lit.starts_with('v') || lit.matches('.').count() >= 2 {
+        lit.to_string()
+    } else {
+        perl_number(lit).unwrap_or_else(|| lit.to_string())
+    }
+}
+
 /// Stringify a decimal numeric literal the way perl does.
 fn perl_number(lit: &str) -> Option<String> {
     let s = lit.replace('_', "");
