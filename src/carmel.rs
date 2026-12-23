@@ -864,6 +864,13 @@ impl App {
     }
 
     fn try_install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
+        self.resolve_and_build(root, snapshot, false)
+    }
+
+    /// Resolve `root` against the snapshot and the store; when that falls short, the engine
+    /// resolves (and builds) all of it, and its choice is the answer. `test_deps`: the extra
+    /// requirements `carmel test-deps` puts on @INC (no "latest" floor, no Using lines).
+    fn resolve_and_build(&self, root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<Vec<PathBuf>> {
         let mut prev: Option<Vec<String>> = None;
         let mirror = self.mirror();
         // what the engine chose, once it ran (PER-52): the next pass resolves against those
@@ -878,7 +885,7 @@ impl App {
                 // new requirements (all of them, without a snapshot) resolve to the latest (Carmel #65)
                 let mut resolver = self.resolver(&repo, snapshot);
                 resolver.allowed = allowed;
-                if self.prefer_latest.get() && !self.frozen.get() {
+                if self.prefer_latest.get() && !self.frozen.get() && !test_deps {
                     let mirror = mirror.clone();
                     resolver.latest = Some(Box::new(move || self.latest_index(mirror.as_deref())));
                 }
@@ -900,7 +907,7 @@ impl App {
                 (artifacts, missing, using) = pass(None)?;
             }
             if missing.map.is_empty() {
-                if !native() {
+                if !native() && !test_deps {
                     for l in &using {
                         println!("{l}");
                     }
@@ -908,7 +915,12 @@ impl App {
                 return Ok(artifacts);
             }
             let keys: Vec<String> = missing.map.keys().cloned().collect();
-            if self.frozen.get()
+            if test_deps {
+                if prev.as_ref() == Some(&keys) {
+                    bail!("! Couldn't build test dependencies: {}\n", keys.join(", "));
+                }
+                println!("---> Building test dependencies: {}", keys.join(", "));
+            } else if self.frozen.get()
                 && let Some(s) = snapshot
             {
                 let new: Vec<&str> = keys.iter().map(String::as_str).filter(|m| s.find_module(m).is_none()).collect();
@@ -916,14 +928,14 @@ impl App {
                     bail!("{} not in cpanfile.snapshot (install --frozen). Run `carmel install` to update the snapshot.\n", new.join(", "));
                 }
             }
-            if prev.as_ref() == Some(&keys) && native() {
+            if !test_deps && prev.as_ref() == Some(&keys) && native() {
                 let mut out = String::new();
                 for (m, v) in &missing.map {
                     out.push_str(&self.explain_missing(m, v, mirror.as_deref()));
                 }
                 bail!("{out}");
             }
-            if prev.as_ref() == Some(&keys) {
+            if !test_deps && prev.as_ref() == Some(&keys) {
                 let list = missing.map.iter().map(|(m, v)| format!("{} => {}", m, if v.is_empty() { "0" } else { v })).collect::<Vec<_>>().join(", ");
                 if let Some(log) = self.build_failure.borrow().as_ref() {
                     bail!("Can't find an artifact for {list}\nInstalling them failed. See {} for details.\n", log.display());
@@ -932,7 +944,7 @@ impl App {
                     "Can't find an artifact for {list}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n"
                 );
             }
-            if !native() {
+            if !native() && !test_deps {
                 println!("---> Installing new dependencies: {}", keys.join(", "));
             }
             prev = Some(keys);
@@ -1601,7 +1613,7 @@ impl App {
                         }
             }
         }
-        let test_arts = self.resolve_extra(test_reqs, snapshot.as_ref())?;
+        let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), true)?;
 
         let repo = self.repo();
         let find = |p: &PathBuf| repo.by_path(p);
@@ -1682,29 +1694,6 @@ impl App {
             Ok(())
         } else {
             bail!("---> {} of {} distributions failed: {}\n", failed.len(), targets.len(), failed.join(", "));
-        }
-    }
-
-    /// Resolve extra requirements (e.g. tests') against the store, building what's missing.
-    fn resolve_extra(&self, mut root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
-        let mut prev: Option<Vec<String>> = None;
-        loop {
-            let mut missing = Requirements::default();
-            let mut found = vec![];
-            {
-                let repo = self.repo();
-                self.resolver(&repo, snapshot).resolve(&mut root, &mut |a, _| found.push(a.path.clone()), &mut |m, v, _| missing.add(m, v))?;
-            }
-            let keys: Vec<String> = missing.map.keys().cloned().collect();
-            if keys.is_empty() {
-                return Ok(found);
-            }
-            if prev.as_ref() == Some(&keys) {
-                bail!("! Couldn't build test dependencies: {}\n", keys.join(", "));
-            }
-            println!("---> Building test dependencies: {}", keys.join(", "));
-            prev = Some(keys);
-            self.build(&missing, snapshot, self.mirror(), false)?;
         }
     }
 }
