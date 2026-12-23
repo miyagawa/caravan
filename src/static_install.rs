@@ -29,6 +29,11 @@ pub fn mode(dir: &Path, meta: &Meta) -> Option<Mode> {
     if meta.x_static_install == Some(0) {
         return None;
     }
+    // bead's own guess: only where the author's toolchain declared the prereqs final
+    // (MakeMaker writes dynamic_config 1 unless told otherwise; Dist::Zilla writes 0)
+    if meta.dynamic_config != Some(false) {
+        return None;
+    }
     if !dir.join("lib").is_dir() || has_dynamic_files(dir) {
         return None;
     }
