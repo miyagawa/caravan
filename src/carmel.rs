@@ -1284,9 +1284,10 @@ impl App {
                 .find(|p| p.is_file())
                 .ok_or_else(|| {
                     anyhow!(
-                        "{} not found in {}.\nRun `carmel install` to fix this. If that didn't resolve the issue, try removing {}\n",
+                        "{} not found in {}.\nRun `{}` to fix this. If that didn't resolve the issue, try removing {}\n",
                         pathname,
                         cache.display(),
+                        if native() { "copper install" } else { "carmel install" },
                         cache.display()
                     )
                 })?;
