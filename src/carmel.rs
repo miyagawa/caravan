@@ -1657,8 +1657,7 @@ impl App {
             for _ in 0..jobs.max(1) {
                 s.spawn(|| loop {
                     let Some((name, dir)) = queue.lock().unwrap().pop() else { break };
-                    let mode = if dir.join("Build.PL").exists() { crate::static_install::Mode::Spec } else { crate::static_install::Mode::MakeMaker };
-                    let files = crate::static_install::test_files(&dir, mode);
+                    let files = crate::static_install::test_files(&dir, dir.join("Build.PL").exists());
                     if files.is_empty() {
                         continue;
                     }

@@ -1660,11 +1660,7 @@ impl Engine {
         let features = self.features_for(&meta, depth);
 
         let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
-        let static_mode = if self.opts.static_install && !crate::disabled("static") && !self.opts.pod2man && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) {
-            crate::static_install::mode(dir, &meta)
-        } else {
-            None
-        };
+        let static_install = self.opts.static_install && !crate::disabled("static") && !self.opts.pod2man && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
             deps_from_prereqs(&meta.effective_prereqs(&features), &["configure"], &self.opts.install_types)
         } else {
@@ -1679,11 +1675,11 @@ impl Engine {
         let target = if !meta.name.is_empty() { format!("{}-{}", meta.name, meta.version) } else { dir.display().to_string() };
 
         let no_dynamic = meta.dynamic_config == Some(false);
-        let skip_configure = self.opts.skip_configure || static_mode.is_some() || (no_dynamic && self.deps_only(depth));
+        let skip_configure = self.opts.skip_configure || static_install || (no_dynamic && self.deps_only(depth));
         // a static install needs no configure deps, but a project's snapshot pins them (as
         // Carmel's does): build them into the store anyway, so the snapshot is the same
         // whether or not this dist happened to install statically
-        let pin_config_deps = static_mode.is_some() && self.opts.pin_configure_deps;
+        let pin_config_deps = static_install && self.opts.pin_configure_deps;
         if pin_config_deps {
             // nothing here needs them: in the background, unless there's no background
             let bg = self.background.lock().unwrap().clone();
@@ -1704,12 +1700,8 @@ impl Engine {
             return DepOutcome::Failed;
         }
 
-        let state = if static_mode.is_some() {
-            if meta.x_static_install == Some(1) {
-                job.chat("Distribution opts in x_static_install: 1\n");
-            } else {
-                job.chat("Installing statically: pure Perl with a plain Makefile.PL/Build.PL\n");
-            }
+        let state = if static_install {
+            job.chat("Distribution opts in x_static_install: 1\n");
             job.progress(&format!("Configuring {target}"));
             let ok = std::fs::copy(dir.join("META.json"), dir.join("MYMETA.json")).is_ok();
             job.ok(if ok { "OK" } else { "N/A" });
@@ -1754,7 +1746,7 @@ impl Engine {
             deps.extend(bundle_deps(dir, stuff));
         }
         self.merge_with_cpanfile(&mut deps, state.cpanfile.is_some());
-        if static_mode.is_some() && !self.opts.notest {
+        if static_install && !self.opts.notest {
             // the static test runner uses TAP::Harness (cpanm adds this dependency too)
             deps.push(Dep::new("TAP::Harness::Env", "0", "requires"));
         }
@@ -1825,29 +1817,14 @@ impl Engine {
         let perl = self.perl.path.to_string_lossy().into_owned();
         let building = format!("Building {}{}", if self.opts.notest { "" } else { "and testing " }, distname);
         let run_build = |job: &mut Job| -> Option<bool> {
-        Some(if let Some(mode) = static_mode {
+        Some(if static_install {
             job.progress(&building);
-            self.static_build(job, dir, &meta, mode, &distname, depth)
+            self.static_build(job, dir, &meta, &distname, depth)
         } else if state.use_module_build && dir.join("Build").is_file() {
             job.progress(&building);
             self.build(job, dir, &meta, vec![perl.clone(), "./Build".into()], depth)
                 && self.test(job, dir, &meta, vec![perl.clone(), "./Build".into(), "test".into()], &distname, depth)
                 && self.install(job, dir, &meta, vec![perl.clone(), "./Build".into(), "install".into()], &["--uninst", "1"], depth)
-        } else if dir.join("Makefile").exists()
-            && let Some(plan) = self.makefile_plan(job, dir)
-            && match crate::static_install::build_from_plan(dir, &plan, &self.perl.path) {
-                Ok(()) => true,
-                Err(e) => {
-                    // fall back to make, from a clean blib
-                    job.chat(&format!("Building blib without make failed ({e}); using make\n"));
-                    let _ = std::fs::remove_dir_all(dir.join("blib"));
-                    false
-                }
-            }
-        {
-            job.progress(&building);
-            self.log.log("Built blib from the Makefile's pm_to_blib map (no make)\n");
-            true
         } else if dir.join("Makefile").exists() {
             job.progress(&building);
             self.make_build(job, dir, &meta, depth)
@@ -1953,26 +1930,13 @@ impl Engine {
 
     /// The hybrid backend applies to builds into the store without tests (nothing is
     /// installed from the build dir, and `make test` would want make's own blib).
-    fn makefile_plan(&self, job: &mut Job, dir: &Path) -> Option<crate::static_install::MakefilePlan> {
-        if !self.opts.no_staging || !self.opts.notest || self.opts.pod2man || crate::disabled("makeplan") {
-            return None;
-        }
-        match crate::static_install::makefile_plan(dir) {
-            Ok(p) => Some(p),
-            Err(why) => {
-                job.chat(&format!("Building with make: {why}\n"));
-                None
-            }
-        }
-    }
-
-    fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, mode: crate::static_install::Mode, distname: &str, depth: usize) -> bool {
-        if let Err(e) = crate::static_install::build(dir, meta, mode, &self.perl.path) {
+    fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str, depth: usize) -> bool {
+        if let Err(e) = crate::static_install::build(dir, meta, &self.perl.path) {
             job.fail(&format!("Static build failed: {e}"), true);
             return false;
         }
-        self.log.log(&format!("Built blib statically ({mode:?})\n"));
-        let files = crate::static_install::test_files(dir, mode);
+        self.log.log("Built blib statically\n");
+        let files = crate::static_install::test_files(dir, true);
         if !files.is_empty() {
             let mut cmd = vec![
                 self.perl.path.to_string_lossy().into_owned(),

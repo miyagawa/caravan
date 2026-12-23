@@ -123,18 +123,19 @@ Where the time goes, and the order of attack (from the user):
 | Parallel downloads and unpacking | done (fetch pool of 16, pure-Rust unpack) |
 | Tree-based parallel dependency resolution | done (each dist resolves its deps concurrently) |
 | Don't run tests while installing (user: a mis-feature). `bead install` skips them by default (`--test` opts in); the cpanm wrapper keeps cpanm's default | done |
-| Skip building (`x_static_install`) and testing (`--no-test`) | `--no-test` done; static install planned |
-| Skip `make install` (static install copies files; artifacts need no install at all) | planned |
+| Skip building (`x_static_install: 1`) and testing (`--no-test`) | done |
+| Skip `make install` (artifacts are copied from the store, not installed) | done |
 | Build once into blib and load from there (Carmel/cpm artifacts) | in progress |
 
-Static install is opt-out, not opt-in (`x_static_install` is rare in the wild, but most
-pure-Perl dists can be installed that way): bead builds blib itself (copy `lib/`, `script/`,
-`bin/`, no make) unless the dist has XS/C sources, `*.PL` file generators, a custom
-Build.PL subclass, or a Makefile.PL that does more than call WriteMakefile with stock
-arguments; `dynamic_config: 0` (or a configure step whose MYMETA matches META) is required.
-Anything unsure takes the normal configure/build path, and a failed static build retries
-the normal way. It's validated by comparing static vs real blib trees across a large corpus,
-and `--no-static-install` turns it off.
+Static install is opt-in, as in cpm and `cpanm --static-install`: only a dist whose META.json
+says `x_static_install: 1` has its blib built from `lib/`, `script/` and `share/` without
+Build.PL/Makefile.PL or make. Every other dist runs its own build tool. bead used to guess
+(install pure-Perl dists with a plain Makefile.PL statically, and skip `make` for Makefiles
+that only copy files); a differential test against cpanm on the top 2,000 dists found those
+guesses dropping scripts and files, and they gave only 1.3-1.4x on Plack, Moose and
+Dist::Zilla, so they were removed (PER-69). bead's speed comes from scheduling instead:
+parallel builds and `make -j`, starting a build while its runtime prereqs install, and
+copying finished builds from the store.
 
 Plack with tests, cold cache: bead 1:23 vs cpanm 2:50; tests dominate (a few suites sleep
 for 15-40s on the dependency chain). That is not worth optimizing: tests at install time are
