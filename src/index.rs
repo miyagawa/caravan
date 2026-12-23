@@ -75,13 +75,26 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
         .and_then(|m| m.modified())
         .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() < max_age)
         .unwrap_or(false);
-    if !fresh {
-        let url = format!("{}/modules/02packages.details.txt.gz", mirror.trim_end_matches('/'));
-        if !http.mirror(&url, &local)? {
-            anyhow::bail!("Cannot fetch {url}");
+    let url = format!("{}/modules/02packages.details.txt.gz", mirror.trim_end_matches('/'));
+    if !fresh && !http.mirror(&url, &local)? {
+        anyhow::bail!("Cannot fetch {url}");
+    }
+    match PackagesIndex::load_file(&local) {
+        Ok(idx) if !idx.map.is_empty() => Ok(idx),
+        // a truncated or empty cached copy: drop it and fetch it once more
+        _ => {
+            let _ = std::fs::remove_file(&local);
+            if !http.download(&url, &local)? {
+                anyhow::bail!("Cannot fetch {url}");
+            }
+            let idx = PackagesIndex::load_file(&local)?;
+            if idx.map.is_empty() {
+                let _ = std::fs::remove_file(&local);
+                anyhow::bail!("{url} has no packages");
+            }
+            Ok(idx)
         }
     }
-    PackagesIndex::load_file(&local)
 }
 
 pub fn cache_path_for(cache_dir: &Path, mirror: &str) -> PathBuf {

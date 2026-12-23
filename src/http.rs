@@ -53,7 +53,7 @@ impl Http {
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = dest.with_extension(format!("part.{}", std::process::id()));
+        let tmp = temp_path(dest);
         if let Some(p) = file_url_path(url) {
             if !Path::new(p).exists() {
                 return Ok(false);
@@ -83,7 +83,7 @@ impl Http {
         let since = httpdate(mtime);
         match self.agent.get(url).set("If-Modified-Since", &since).call() {
             Ok(resp) => {
-                let tmp = dest.with_extension(format!("part.{}", std::process::id()));
+                let tmp = temp_path(dest);
                 let mut f = std::fs::File::create(&tmp)?;
                 std::io::copy(&mut resp.into_reader(), &mut f)?;
                 std::fs::rename(&tmp, dest)?;
@@ -147,4 +147,11 @@ mod tests {
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(784111777);
         assert_eq!(super::httpdate(t), "Sun, 06 Nov 1994 08:49:37 GMT");
     }
+}
+
+/// A temp file next to `dest`, unique per process and per call (threads share the pid).
+fn temp_path(dest: &Path) -> std::path::PathBuf {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dest.with_extension(format!("part.{}.{}", std::process::id(), n))
 }

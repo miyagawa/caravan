@@ -221,6 +221,15 @@ impl Repository {
             v
         };
         for author in list(path) {
+            // a pre-PAUSE-ID store had <Dist-Version>/blib right here: move it under its author
+            if author.join("blib/meta/install.json").is_file() {
+                if let Some(moved) = migrate_flat(path, &author)
+                    && let Ok(a) = Artifact::load(&moved)
+                {
+                    repo.add(a);
+                }
+                continue;
+            }
             for p in list(&author) {
                 if p.join("blib").is_dir()
                     && let Ok(a) = Artifact::load(&p)
@@ -267,6 +276,24 @@ impl Repository {
     pub fn find_match(&self, pkg: &str, cb: impl Fn(&Artifact) -> bool) -> Option<&Artifact> {
         self.list(pkg).into_iter().find(|a| cb(a))
     }
+}
+
+/// Move an artifact from the old flat layout (<store>/<Dist-Version>) to
+/// <store>/<PAUSEID>/<Dist-Version>, using its install.json pathname.
+fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join("blib/meta/install.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let pathname = v["pathname"].as_str().unwrap_or("");
+    let cpanid = pathname.split('/').nth(2).filter(|_| pathname.split('/').count() > 3).unwrap_or("");
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    let dest = artifact_dir(store, cpanid, &name);
+    if dest.exists() {
+        let _ = std::fs::remove_dir_all(dir);
+        return Some(dest);
+    }
+    std::fs::create_dir_all(dest.parent()?).ok()?;
+    std::fs::rename(dir, &dest).ok()?;
+    Some(dest)
 }
 
 /// Where a distribution's artifact lives: <store>/<PAUSEID>/<Dist-Version>.

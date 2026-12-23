@@ -540,6 +540,10 @@ impl Engine {
         self.targets.lock().unwrap().clone()
     }
 
+    pub fn log_path(&self) -> PathBuf {
+        self.log.path.clone()
+    }
+
     pub fn perl(&self) -> &Perl {
         &self.perl
     }
@@ -1274,9 +1278,11 @@ impl Engine {
         });
         // blib/meta in the build dir (what makes it an artifact), then into the lib's .meta
         let blib_meta = dir.join("blib/meta");
-        if std::fs::create_dir_all(&blib_meta).is_ok() {
-            let _ = std::fs::write(blib_meta.join("install.json"), json.to_string());
-            let _ = std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json"));
+        let artifact_ok = std::fs::create_dir_all(&blib_meta)
+            .and_then(|_| std::fs::write(blib_meta.join("install.json"), json.to_string()))
+            .and_then(|_| std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json")).map(|_| ()));
+        if let Err(e) = &artifact_ok {
+            self.log.diag(&format!("! Couldn't write the artifact metadata for {}: {}\n", dist.distvname, e), true);
         }
         let dest = Path::new(&base).join(&self.perl.archname).join(".meta").join(&dist.distvname);
         let _g = self.install_lock.lock().unwrap();
@@ -1285,7 +1291,9 @@ impl Engine {
             let _ = std::fs::copy(dir.join("MYMETA.json"), dest.join("MYMETA.json"));
         }
         drop(_g);
-        if let Some(repo) = &self.opts.artifact_repo {
+        if let Some(repo) = &self.opts.artifact_repo
+            && artifact_ok.is_ok()
+        {
             match crate::store::import(dir, repo, &dist.cpanid, &dist.distvname) {
                 Ok(p) => {
                     if depth == 0 {

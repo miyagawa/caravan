@@ -123,6 +123,8 @@ struct App {
     /// `install`: a requirement new to the snapshot resolves to CPAN's latest (Carmel #65);
     /// `update` pins and reuses as before
     prefer_latest: std::cell::Cell<bool>,
+    /// build.log of the last build that failed
+    build_failure: std::cell::RefCell<Option<PathBuf>>,
     perl: OnceLock<Perl>,
     repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
     core: OnceLock<HashMap<String, String>>,
@@ -131,7 +133,7 @@ struct App {
 
 impl App {
     fn new(verbose: bool) -> App {
-        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), http: Http::new() }
+        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), http: Http::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -366,11 +368,14 @@ impl App {
         if let Some(cf) = cf {
             engine.set_cpanfile_options(cf);
         }
-        engine.run();
+        let ok = engine.run();
         let artifacts = engine.artifacts();
+        let log = engine.log_path();
         drop(engine);
         let _ = std::fs::remove_dir_all(&tmp);
         self.reload_repo();
+        // remembered so that a resulting "Can't find an artifact" points at the real failure
+        *self.build_failure.borrow_mut() = (!ok).then_some(log);
         Ok(artifacts)
     }
 
@@ -565,6 +570,9 @@ impl App {
             }
             if prev.as_ref() == Some(&keys) {
                 let list = missing.map.iter().map(|(m, v)| format!("{} => {}", m, if v.is_empty() { "0" } else { v })).collect::<Vec<_>>().join(", ");
+                if let Some(log) = self.build_failure.borrow().as_ref() {
+                    bail!("Can't find an artifact for {list}\nInstalling them failed. See {} for details.\n", log.display());
+                }
                 bail!(
                     "Can't find an artifact for {list}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n"
                 );
