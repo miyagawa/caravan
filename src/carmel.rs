@@ -131,6 +131,8 @@ struct App {
     perl: OnceLock<Perl>,
     repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
     core: OnceLock<HashMap<String, String>>,
+    /// the cpanfile, parsed once per run
+    cpanfile: OnceLock<std::result::Result<CpanFile, String>>,
     http: Http,
     /// running as `carton`: its settings and conventions
     carton: Option<carton::Settings>,
@@ -138,7 +140,7 @@ struct App {
 
 impl App {
     fn new(verbose: bool) -> App {
-        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), http: Http::new(), carton: None }
+        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
     }
 
     fn perl(&self) -> &Perl {
@@ -196,11 +198,16 @@ impl App {
     }
 
     fn cpanfile(&self) -> Result<CpanFile> {
-        let path = self.cpanfile_path();
-        if !path.exists() {
-            bail!("Can't locate 'cpanfile' to load module list.\n");
-        }
-        CpanFile::load(&path, Some(&self.perl().path))
+        self.cpanfile
+            .get_or_init(|| {
+                let path = self.cpanfile_path();
+                if !path.exists() {
+                    return Err("Can't locate 'cpanfile' to load module list.\n".into());
+                }
+                CpanFile::load(&path, Some(&self.perl().path)).map_err(|e| e.to_string())
+            })
+            .clone()
+            .map_err(|e| anyhow!(e))
     }
 
     fn snapshot_path(&self) -> PathBuf {
@@ -412,13 +419,10 @@ impl App {
             None => args.extend(["--mirror".into(), DEFAULT_MIRROR.into()]),
         }
         args.extend(["--notest".into(), "-L".into(), lib.to_string_lossy().into_owned()]);
-        if let Some(s) = snapshot {
-            let idx = tmp.join("snapshot-index.txt");
-            std::fs::write(&idx, packages_index(&snapshot_packages(s), "Carmel"))?;
-            args.extend(["--mirror-index".into(), idx.to_string_lossy().into_owned()]);
-            if !self.frozen.get() {
-                args.push("--cascade-search".into());
-            }
+        // the snapshot's pins are searched first (handed over in memory below); past them,
+        // the mirrors, unless frozen
+        if snapshot.is_some() && !self.frozen.get() {
+            args.push("--cascade-search".into());
         }
         // cpanfile dist/url options (Carmel #72, #96): build those from where the cpanfile says
         let cf = self.cpanfile().ok();
@@ -440,7 +444,10 @@ impl App {
         opts.artifact_repo = Some(self.builds_dir());
         opts.rebuild = rebuild;
         opts.mirror_first = mirror.is_some() && !mirror_only;
-        let engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir() })?;
+        let mut engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: Some(self.perl().clone()) })?;
+        if let Some(s) = snapshot {
+            engine.set_local_index("cpanfile.snapshot", crate::index::PackagesIndex::parse(&packages_index(&snapshot_packages(s), "Carmel")));
+        }
         if let Some(cf) = cf {
             engine.set_cpanfile_options(cf);
         }

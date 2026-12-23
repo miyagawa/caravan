@@ -185,6 +185,8 @@ pub struct Engine {
 pub struct Paths {
     pub home: PathBuf,
     pub cache_dir: PathBuf,
+    /// the perl the caller already detected (else `--perl` or the one on PATH)
+    pub perl: Option<Perl>,
 }
 
 fn path_sep() -> &'static str {
@@ -193,7 +195,10 @@ fn path_sep() -> &'static str {
 
 impl Engine {
     pub fn new(mut opts: Options, paths: Paths) -> Result<Engine> {
-        let perl = Perl::find(opts.perl.as_deref())?;
+        let perl = match paths.perl {
+            Some(p) if opts.perl.is_none() => p,
+            _ => Perl::find(opts.perl.as_deref())?,
+        };
         if opts.artifact_repo.is_some() || opts.final_lib.is_some() {
             // builds see their dependencies' blibs; COPPER_STAGING=1 for the old staging lib
             opts.no_staging = !std::env::var_os("COPPER_STAGING").is_some_and(|v| v == "1");
@@ -569,6 +574,13 @@ impl Engine {
             c.extend(job.closure.iter().filter(|p| p.as_path() != artifact).cloned());
             self.closures.lock().unwrap().insert(artifact.to_path_buf(), c);
         }
+    }
+
+    /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
+    /// `name` is what the log calls it.
+    pub fn set_local_index(&mut self, name: &str, index: PackagesIndex) {
+        self.opts.mirror_index = Some(name.to_string());
+        let _ = self.local_index.set(Some(index));
     }
 
     /// The project cpanfile's per-module options (dist/url/mirror) for every dependency.

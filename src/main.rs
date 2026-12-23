@@ -121,7 +121,7 @@ pub(crate) fn cache_dir() -> PathBuf {
 }
 
 fn run_engine(opts: options::Options, home: PathBuf) -> ExitCode {
-    let engine = match engine::Engine::new(opts, engine::Paths { home, cache_dir: cache_dir() }) {
+    let engine = match engine::Engine::new(opts, engine::Paths { home, cache_dir: cache_dir(), perl: None }) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("{e}");
@@ -189,7 +189,7 @@ fn install_main(a: InstallArgs) -> ExitCode {
         argv: a.targets,
         ..Default::default()
     };
-    let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir() }) {
+    let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl: None }) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("{e}");
