@@ -160,11 +160,17 @@ impl Artifact {
     }
 
     /// What it needs at run time (what goes on @INC or into local/ with it).
-    pub fn runtime_requirements(&self) -> Requirements {
+    /// Runtime prerequisites of the given relationships, with optional features enabled.
+    pub fn runtime_prereqs(&self, rels: &[&str], features: &[String]) -> Requirements {
         let mut reqs = Requirements::default();
-        if let Some(m) = self.meta().and_then(|meta| meta.effective_prereqs(&[]).get("runtime", "requires").cloned()) {
-            for (module, req) in &m {
-                reqs.add(module, req);
+        if let Some(meta) = self.meta() {
+            let p = meta.effective_prereqs(features);
+            for rel in rels {
+                if let Some(m) = p.get("runtime", rel) {
+                    for (module, req) in m {
+                        reqs.add(module, req);
+                    }
+                }
             }
         }
         reqs
@@ -534,6 +540,12 @@ pub fn rollout(artifact_dir: &Path, base: &Path, archname: &str, mut each: impl 
 /// out. A requirement no artifact in the pool provides is satisfied elsewhere (core, or
 /// already installed) and is not followed.
 pub fn runtime_closure<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact]) -> Vec<&'a Artifact> {
+    runtime_closure_with(roots, pool, &["requires"], |_| vec![])
+}
+
+/// The runtime closure following `rels` (requires, recommends, suggests) everywhere and
+/// `root_features(root)` on the roots (cpanm applies --with-feature to the targets only).
+pub fn runtime_closure_with<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact], rels: &[&str], root_features: impl Fn(&Artifact) -> Vec<String>) -> Vec<&'a Artifact> {
     let mut by_pkg: HashMap<&str, &'a Artifact> = HashMap::new();
     let provides: Vec<(String, &'a Artifact)> = pool.iter().flat_map(|a| a.provides().into_keys().map(move |k| (k, *a))).collect();
     for (k, a) in &provides {
@@ -541,15 +553,16 @@ pub fn runtime_closure<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact]) -> Vec
     }
     let mut seen: std::collections::HashSet<&Path> = Default::default();
     let mut out = vec![];
-    let mut todo: Vec<&'a Artifact> = roots.to_vec();
-    while let Some(a) = todo.pop() {
+    let mut todo: Vec<(&'a Artifact, bool)> = roots.iter().map(|a| (*a, true)).collect();
+    while let Some((a, root)) = todo.pop() {
         if !seen.insert(a.path.as_path()) {
             continue;
         }
         out.push(a);
-        for module in a.runtime_requirements().map.keys() {
+        let features = if root { root_features(a) } else { vec![] };
+        for module in a.runtime_prereqs(rels, &features).map.keys() {
             if let Some(dep) = by_pkg.get(module.as_str()) {
-                todo.push(dep);
+                todo.push((dep, false));
             }
         }
     }

@@ -106,6 +106,18 @@ struct InstallArgs {
     /// perl to build with (default: perl in PATH)
     #[arg(long)]
     perl: Option<String>,
+    /// Also install the targets' and dependencies' recommended modules
+    #[arg(long)]
+    with_recommends: bool,
+    /// Also install suggested modules
+    #[arg(long)]
+    with_suggests: bool,
+    /// Enable an optional feature of the targets (repeatable)
+    #[arg(long = "feature", value_name = "NAME")]
+    features: Vec<String>,
+    /// Enable all optional features of the targets
+    #[arg(long)]
+    all_features: bool,
     /// Print the failing steps' build log tails (default when stderr isn't a terminal)
     #[arg(long, overrides_with = "no_show_build_log_on_failure")]
     show_build_log_on_failure: bool,
@@ -189,6 +201,13 @@ fn install_main(a: InstallArgs) -> ExitCode {
             }
         }
     }
+    let mut rels = vec!["requires"];
+    if a.with_recommends {
+        rels.push("recommends");
+    }
+    if a.with_suggests {
+        rels.push("suggests");
+    }
     let home = copper_home();
     let staging = home.join("tmp").join(format!("install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
@@ -205,6 +224,8 @@ fn install_main(a: InstallArgs) -> ExitCode {
         mirrors: a.mirror,
         mirror_only: a.mirror_only,
         resolvers,
+        install_types: rels.iter().map(|r| r.to_string()).collect(),
+        features: a.features.iter().map(|f| (f.clone(), true)).chain(a.all_features.then(|| ("__all".to_string(), true))).collect(),
         perl: a.perl,
         verbose: a.verbose,
         quiet: a.quiet,
@@ -236,7 +257,11 @@ fn install_main(a: InstallArgs) -> ExitCode {
     let targets = report.root_artifacts();
     let roots: Vec<&store::Artifact> = loaded.iter().filter(|a| targets.contains(&a.path)).collect();
     let pool: Vec<&store::Artifact> = loaded.iter().collect();
-    let closure = store::runtime_closure(&roots, &pool);
+    let (wanted, all_features) = (a.features.clone(), a.all_features);
+    let closure = store::runtime_closure_with(&roots, &pool, &rels, |root| {
+        let names = root.meta().map(|m| m.features.iter().map(|f| f.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        names.into_iter().filter(|n| all_features || wanted.contains(n)).collect()
+    });
     let archname = engine.perl().archname.clone();
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
