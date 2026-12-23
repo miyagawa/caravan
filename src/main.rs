@@ -206,9 +206,14 @@ fn install_main(a: InstallArgs) -> ExitCode {
         }
     }
     let kept = loaded.len().saturating_sub(closure.len());
-    if !closure.is_empty() || kept > 0 {
-        let extra = if kept > 0 { format!(" ({kept} build-only dependencies kept in the artifact store)") } else { String::new() };
-        eprintln!("{} distributions installed into {}{}", closure.len(), final_lib, extra);
+    if !closure.is_empty() {
+        let n = closure.len();
+        let extra = match kept {
+            0 => String::new(),
+            1 => " (1 build-only dependency stays in the artifact store)".into(),
+            k => format!(" ({k} build-only dependencies stay in the artifact store)"),
+        };
+        eprintln!("---> Installed {} {} into {}{}", n, if n == 1 { "distribution" } else { "distributions" }, final_lib, extra);
     }
     if ok && !failed { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }

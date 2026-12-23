@@ -281,7 +281,13 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str) -> 
     let dest = store.join(distvname);
     let tmp = store.join(format!(".{}.tmp-{}", distvname, std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    copy_tree(build_dir, &tmp)?;
+    // the build dir is disposable: move it (same filesystem under COPPER_HOME) and leave a
+    // symlink behind so the work dir still shows it; copy across filesystems
+    if std::fs::rename(build_dir, &tmp).is_ok() {
+        let _ = std::os::unix::fs::symlink(&dest, build_dir);
+    } else {
+        copy_tree(build_dir, &tmp)?;
+    }
     if dest.exists() {
         let old = store.join(format!(".{}.old-{}", distvname, std::process::id()));
         std::fs::rename(&dest, &old)?;

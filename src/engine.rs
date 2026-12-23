@@ -336,7 +336,8 @@ impl Engine {
             }
         }
         let n = self.installed_dists.load(Ordering::SeqCst);
-        if n > 0 {
+        // with a final lib the caller reports what was installed into it
+        if n > 0 && self.opts.final_lib.is_none() {
             self.log.diag(&format!("{} {} installed\n", n, if n > 1 { "distributions" } else { "distribution" }), true);
         }
         fail.is_empty()
@@ -511,7 +512,12 @@ impl Engine {
                 return false;
             }
         }
-        job.diag(&format!("Successfully installed {} (prebuilt)\n", dist.distvname), true);
+        let msg = if self.opts.final_lib.is_some() {
+            format!("Using prebuilt {}\n", dist.distvname)
+        } else {
+            format!("Successfully installed {} (prebuilt)\n", dist.distvname)
+        };
+        job.diag(&msg, true);
         self.artifacts.lock().unwrap().push(dir.to_path_buf());
         if depth == 0 {
             self.targets.lock().unwrap().push(dir.to_path_buf());
@@ -1178,7 +1184,11 @@ impl Engine {
                 None => format!("installed {distname}"),
             };
             job.ok("");
-            job.diag(&format!("Successfully {how}\n"), true);
+            if self.opts.final_lib.is_some() {
+                job.diag(&format!("Built {distname}\n"), true);
+            } else {
+                job.diag(&format!("Successfully {how}\n"), true);
+            }
             self.installed_dists.fetch_add(1, Ordering::SeqCst);
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
             self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, depth);
