@@ -13,6 +13,39 @@ pub fn file_url_path(url: &str) -> Option<&str> {
     url.strip_prefix("file://")
 }
 
+enum Fail {
+    /// worth another try: the connection, a 5xx or 429, a body cut short
+    Retry(std::io::Error),
+    Fatal(anyhow::Error),
+}
+
+impl From<ureq::Error> for Fail {
+    fn from(e: ureq::Error) -> Fail {
+        match e {
+            ureq::Error::Status(code, r) if code >= 500 || code == 429 => Fail::Retry(std::io::Error::other(format!("{code} {}", r.status_text()))),
+            ureq::Error::Status(code, r) => Fail::Fatal(anyhow!("{code} {}", r.status_text())),
+            e @ ureq::Error::Transport(_) => Fail::Retry(std::io::Error::other(e.to_string())),
+        }
+    }
+}
+
+/// Run a fetch, trying twice more (after 1s, then 3s) when it failed in a way that can pass.
+fn retrying<T>(url: &str, mut f: impl FnMut() -> Result<T, Fail>) -> Result<T> {
+    let mut wait = 1;
+    loop {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(Fail::Fatal(e)) => return Err(e),
+            Err(Fail::Retry(e)) if wait > 3 => return Err(anyhow!("{e}")),
+            Err(Fail::Retry(e)) => {
+                crate::trace::mark(|| format!("retrying {url} in {wait}s: {e}"));
+                std::thread::sleep(Duration::from_secs(wait));
+                wait *= 3;
+            }
+        }
+    }
+}
+
 impl Http {
     pub fn new() -> Http {
         let agent = ureq::AgentBuilder::new()
@@ -32,16 +65,27 @@ impl Http {
                 Err(e) => Err(e.into()),
             };
         }
-        match self.agent.get(url).call() {
+        retrying(url, || match self.request(url).call() {
             Ok(resp) => {
                 let mut buf = vec![];
-                resp.into_reader().read_to_end(&mut buf)?;
+                resp.into_reader().read_to_end(&mut buf).map_err(Fail::Retry)?;
                 Ok(Some(buf))
             }
             Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(None),
-            Err(ureq::Error::Status(code, r)) => bail!("{} {}", code, r.status_text()),
-            Err(e) => Err(anyhow!("{e}")),
+            Err(e) => Err(Fail::from(e)),
+        })
+    }
+
+    /// A GET; api.github.com gets $GITHUB_TOKEN / $GH_TOKEN when set (its unauthenticated
+    /// rate limit is 60 an hour per IP, which shared CI runners run out of).
+    fn request(&self, url: &str) -> ureq::Request {
+        let mut req = self.agent.get(url);
+        if url.starts_with("https://api.github.com/")
+            && let Some(token) = ["GITHUB_TOKEN", "GH_TOKEN"].iter().find_map(|v| std::env::var(v).ok().filter(|t| !t.is_empty()))
+        {
+            req = req.set("Authorization", &format!("Bearer {token}"));
         }
+        req
     }
 
     pub fn get_string(&self, url: &str) -> Result<Option<String>> {
@@ -62,14 +106,17 @@ impl Http {
             }
             std::fs::copy(p, &tmp).with_context(|| format!("copying {p}"))?;
         } else {
-            match self.agent.get(url).call() {
+            let found = retrying(url, || match self.request(url).call() {
                 Ok(resp) => {
-                    let mut f = std::fs::File::create(&tmp)?;
-                    std::io::copy(&mut resp.into_reader(), &mut f)?;
+                    let mut f = std::fs::File::create(&tmp).map_err(|e| Fail::Fatal(e.into()))?;
+                    std::io::copy(&mut resp.into_reader(), &mut f).map_err(Fail::Retry)?;
+                    Ok(true)
                 }
-                Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => return Ok(false),
-                Err(ureq::Error::Status(code, r)) => bail!("{} {}", code, r.status_text()),
-                Err(e) => return Err(anyhow!("{e}")),
+                Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
+                Err(e) => Err(Fail::from(e)),
+            })?;
+            if !found {
+                return Ok(false);
             }
         }
         std::fs::rename(&tmp, dest)?;

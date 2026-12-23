@@ -48,6 +48,9 @@ jobs:
       - run: cargo build --release
       - name: xt/bin/prove ${{ matrix.suite }}
         run: xt/bin/prove ${{ matrix.suite }} -- -j4 -r t
+        env:
+          # bead perl install asks GitHub's API for relocatable-perl releases
+          GITHUB_TOKEN: ${{ github.token }}
       - name: build logs of failed installs
         if: failure()
         uses: actions/upload-artifact@v4
