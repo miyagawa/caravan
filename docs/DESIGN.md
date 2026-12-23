@@ -94,7 +94,12 @@ the default way of working:
 - Several versions of a dist live side by side. A build is immutable once written, so it can
   be shared by every project that uses that perl.
 - **Resolution against the store:** a requirement that a stored artifact satisfies (by its
-  provides) needs no fetch or build. Only missing dists are fetched and built.
+  provides) needs no fetch or build. Only missing dists are fetched and built. When the
+  snapshot and the store don't already satisfy the cpanfile, the engine resolves the whole
+  project in one pass (the snapshot's pins first, then the index; store builds it reuses
+  count as its choice), and the project's set is what it chose, not whatever else in the
+  store also satisfies a requirement. `copper install -L DIR Foo` uses the same engine, so
+  both pick the same versions (PER-52 phase 1).
 - **`copper exec cmd`**: run cmd with PERL5LIB = the resolved artifacts' blib/lib + blib/arch
   dirs and PATH = their blib/script dirs, from `.copper/env.json`. Nothing is copied.
   (`copper carmel exec` also offers Carmel::Preload, to load them all up front.)

@@ -388,7 +388,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, why: Default::default(), frozen: self.frozen.get() }
+        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, why: Default::default(), frozen: self.frozen.get(), allowed: None }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -863,16 +863,21 @@ impl App {
         Ok(artifacts)
     }
 
-    fn try_install(&self, mut root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
+    fn try_install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
         let mut prev: Option<Vec<String>> = None;
         let mirror = self.mirror();
+        // what the engine chose, once it ran (PER-52): the next pass resolves against those
+        let mut chosen: Option<HashSet<PathBuf>> = None;
         loop {
-            let mut missing = Requirements::default();
-            let mut artifacts = vec![];
-            {
+            let pass = |allowed: Option<&HashSet<PathBuf>>| -> Result<(Vec<PathBuf>, Requirements, Vec<String>)> {
+                let mut root = root.clone();
+                let mut missing = Requirements::default();
+                let mut artifacts = vec![];
+                let mut using = vec![];
                 let repo = self.repo();
                 // new requirements (all of them, without a snapshot) resolve to the latest (Carmel #65)
                 let mut resolver = self.resolver(&repo, snapshot);
+                resolver.allowed = allowed;
                 if self.prefer_latest.get() && !self.frozen.get() {
                     let mirror = mirror.clone();
                     resolver.latest = Some(Box::new(move || self.latest_index(mirror.as_deref())));
@@ -880,15 +885,26 @@ impl App {
                 resolver.resolve(
                     &mut root,
                     &mut |a, _| {
-                        if !native() {
-                            println!("Using {} ({})", a.package(), a.version_str());
-                        }
+                        using.push(format!("Using {} ({})", a.package(), a.version_str()));
                         artifacts.push(a.path.clone());
                     },
                     &mut |m, v, _| missing.add(m, v),
                 )?;
+                Ok((artifacts, missing, using))
+            };
+            let (mut artifacts, mut missing, mut using) = pass(chosen.as_ref())?;
+            if chosen.is_some() && !missing.map.is_empty() {
+                // the engine counted something as satisfied that this resolver doesn't (a core
+                // module, say): what else in the store satisfies it
+                crate::trace::mark(|| format!("resolver and engine disagree on {:?}", missing.map.keys().collect::<Vec<_>>()));
+                (artifacts, missing, using) = pass(None)?;
             }
             if missing.map.is_empty() {
+                if !native() {
+                    for l in &using {
+                        println!("{l}");
+                    }
+                }
                 return Ok(artifacts);
             }
             let keys: Vec<String> = missing.map.keys().cloned().collect();
@@ -920,7 +936,14 @@ impl App {
                 println!("---> Installing new dependencies: {}", keys.join(", "));
             }
             prev = Some(keys);
-            self.build(&missing, snapshot, mirror.clone(), false)?;
+            // the engine resolves the whole project, not just what's missing, so one resolver
+            // decides every version (the snapshot's pins first, then the index); store builds
+            // it reuses come back as its choice too
+            let mut all = root.clone();
+            for (m, v) in &missing.map {
+                all.add(m, v);
+            }
+            chosen = Some(self.build(&all, snapshot, mirror.clone(), false)?.into_iter().collect());
         }
     }
 
@@ -1725,6 +1748,9 @@ struct Resolver<'a> {
     /// install --frozen: every module comes from the snapshot, never from whatever else is
     /// in the store (a new requirement already built for another project got in)
     frozen: bool,
+    /// after the engine resolved the project: only the artifacts it chose, so its choice is
+    /// the answer, not whichever other build in the store also satisfies a requirement
+    allowed: Option<&'a HashSet<PathBuf>>,
 }
 
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
@@ -1759,9 +1785,10 @@ impl<'a> Resolver<'a> {
                 let by = if src == "cpanfile" { "the cpanfile".to_string() } else { src };
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
             }
+            let ok = |a: &Artifact| self.allowed.is_none_or(|s| s.contains(&a.path));
             let artifact = match dist {
-                Some(d) => self.repo.find_dist(module, &d.name),
-                None if pin.is_some() => self.repo.find_match(module, |a| Some(&a.distname()) == pin),
+                Some(d) => self.repo.find_match(module, |a| a.distname() == d.name && ok(a)).or_else(|| self.repo.find_dist(module, &d.name).filter(|a| ok(a))),
+                None if pin.is_some() => self.repo.find_match(module, |a| Some(&a.distname()) == pin && ok(a)),
                 None => {
                     let floor = self
                         .latest()
@@ -1770,7 +1797,7 @@ impl<'a> Resolver<'a> {
                         .filter(|v| v != "undef" && root.accepts_module(module, v))
                         .and_then(|v| Version::parse(&v));
                     self.repo.find_match(module, |a| {
-                        accepts_all(root, a.provides()) && floor.as_ref().is_none_or(|f| &a.version_for(module) == f)
+                        ok(a) && accepts_all(root, a.provides()) && floor.as_ref().is_none_or(|f| &a.version_for(module) == f)
                     })
                 }
             };
