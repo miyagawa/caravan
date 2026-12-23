@@ -409,10 +409,21 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Install a script into blib/script with its shebang pointing at `perl` (fixin).
+/// `#!` line (without `#!`) whose interpreter is perl: `/usr/bin/perl -w`, `perl5.36`, not
+/// `/usr/bin/env perl` (MakeMaker: the command's basename matches ^perl(\z|[^a-z])).
+fn shebang_is_perl(line: &str) -> bool {
+    let cmd = line.split_whitespace().next().unwrap_or("");
+    let base = cmd.rsplit('/').next().unwrap_or("");
+    base.strip_prefix("perl").is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase()))
+}
+
 fn install_script(from: &Path, to: &Path, perl: &Path) -> std::io::Result<()> {
     let data = std::fs::read(from)?;
+    // as ExtUtils::MakeMaker's fixin (and ExtUtils::Helpers for Module::Build::Tiny): only an
+    // interpreter that is perl is replaced, its arguments kept; `#!/usr/bin/env perl` and
+    // `#!/bin/sh` stay as they are
     let fixed = match data.iter().position(|&b| b == b'\n') {
-        Some(nl) if data.starts_with(b"#!") && String::from_utf8_lossy(&data[..nl]).contains("perl") => {
+        Some(nl) if data.starts_with(b"#!") && shebang_is_perl(&String::from_utf8_lossy(&data[2..nl])) => {
             let first = String::from_utf8_lossy(&data[2..nl]).into_owned();
             let args = first.trim().split_once(char::is_whitespace).map(|(_, a)| a.trim().to_string()).unwrap_or_default();
             let mut out = format!("#!{}{}\n", perl.display(), if args.is_empty() { String::new() } else { format!(" {args}") }).into_bytes();
@@ -567,6 +578,16 @@ delete $WriteMakefileArgs{CONFIGURE_REQUIRES}
 
 WriteMakefile(%WriteMakefileArgs);
 "#;
+
+    #[test]
+    fn shebang_perl() {
+        for l in ["/usr/bin/perl", " /usr/local/bin/perl -w", "perl", "/opt/perl5.36.0", "/usr/bin/perl5.34.1 -T"] {
+            assert!(shebang_is_perl(l), "{l}");
+        }
+        for l in ["/usr/bin/env perl", "/bin/sh", "/usr/bin/env -S perl -w", "/usr/bin/perlbrew", ""] {
+            assert!(!shebang_is_perl(l), "{l}");
+        }
+    }
 
     #[test]
     fn dzil_makemaker_template() {
