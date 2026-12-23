@@ -68,6 +68,38 @@ fn read_integrity(path: &Path) -> HashMap<String, String> {
         .collect()
 }
 
+/// The native commands (copper install/add/remove) share Carmel's machinery but not its
+/// output: no "Using X" per module, a summary and the snapshot's changes at the end.
+static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
+static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn native() -> bool {
+    NATIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// carmel::main for copper's own commands
+pub fn main_native(args: Vec<String>) -> ExitCode {
+    NATIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = STARTED.set(std::time::Instant::now());
+    main(args)
+}
+
+/// `+ Plack 1.0057` / `- Foo 1.0` for what changed in the snapshot
+fn print_changes(old: &[String], new: &[String]) {
+    let split = |d: &str| match d.rsplit_once('-') {
+        Some((n, v)) if v.starts_with(|c: char| c.is_ascii_digit() || c == 'v') => format!("{n} {v}"),
+        _ => d.to_string(),
+    };
+    let olds: HashSet<&String> = old.iter().collect();
+    let news: HashSet<&String> = new.iter().collect();
+    let mut lines: Vec<(String, char)> = old.iter().filter(|d| !news.contains(d)).map(|d| (split(d), '-')).chain(new.iter().filter(|d| !olds.contains(d)).map(|d| (split(d), '+'))).collect();
+    lines.sort();
+    for (d, c) in lines {
+        println!(" {c} {d}");
+    }
+}
+
 pub fn main(mut args: Vec<String>) -> ExitCode {
     let mut verbose = false;
     if args.first().map(|a| a.as_str()) == Some("exec") {
@@ -462,6 +494,7 @@ impl App {
         let mut opts = crate::options::Options::parse_with_env(&args, None)?;
         opts.artifact_repo = Some(self.builds_dir());
         opts.rebuild = rebuild;
+        opts.no_summary = native();
         opts.mirror_first = mirror.is_some() && !mirror_only;
         let mut engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: Some(self.perl().clone()) })?;
         if let Some(s) = snapshot {
@@ -474,6 +507,7 @@ impl App {
             engine.set_integrity(read_integrity(&self.integrity_path()));
         }
         let ok = engine.run();
+        BUILT.fetch_add(engine.built_count(), std::sync::atomic::Ordering::Relaxed);
         if !ok {
             crate::log::print_failures(None);
         }
@@ -538,7 +572,9 @@ impl App {
         match self.snapshot()? {
             Some(s) => self.update_dependencies(self.requirements()?, Some(&s)),
             None => {
-                println!("---> Installing modules...");
+                if !native() {
+                    println!("---> Installing modules...");
+                }
                 self.update_or_install(None, &[])
             }
         }
@@ -571,7 +607,11 @@ impl App {
         for s in &specs {
             text = crate::cpanfile_edit::add(&text, s, &phase);
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
-            println!("---> Adding {}{v} to {}", s.module, path.display());
+            if native() {
+                println!("Adding {}{v} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
+            } else {
+                println!("---> Adding {}{v} to {}", s.module, path.display());
+            }
         }
         self.edit_and_install(&path, old, &text)
     }
@@ -586,7 +626,11 @@ impl App {
         let mut text = old.clone();
         for m in args {
             text = crate::cpanfile_edit::remove(&text, m).ok_or_else(|| anyhow!("{m} isn't in {}\n", path.display()))?;
-            println!("---> Removing {m} from {}", path.display());
+            if native() {
+                println!("Removing {m} from {}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
+            } else {
+                println!("---> Removing {m} from {}", path.display());
+            }
         }
         self.edit_and_install(&path, Some(old), &text)
     }
@@ -700,9 +744,22 @@ impl App {
             return self.cmd_rollout();
         }
         // @INC gets only what's needed at run time; the snapshot pins everything
-        self.dump_bootstrap(&self.runtime_set(&arts)?)?;
+        let runtime = self.runtime_set(&arts)?;
+        self.dump_bootstrap(&runtime)?;
         crate::trace::mark(|| "MySetup written".into());
+        let before: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
         self.save_snapshot(&arts)?;
+        if native() {
+            let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
+            let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
+            let built = if built > 0 { format!(", built {built}") } else { String::new() };
+            let n = arts.len();
+            let took = if secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
+            println!("Resolved {n} {} ({} needed at run time){built} in {took}", if n == 1 { "dist" } else { "dists" }, runtime.len());
+            let mut after: Vec<String> = arts.iter().map(|a| a.distname()).collect();
+            after.sort();
+            print_changes(&before, &after);
+        }
         crate::trace::mark(|| "snapshot written".into());
         // local/ was rolled out before: keep it in sync (Carmel #93)
         if Path::new("local/.carmel").exists() {
@@ -722,7 +779,7 @@ impl App {
             self.locked_hashes(&arts)?;
         }
         let n = self.requirements()?.map.keys().filter(|m| m.as_str() != "perl").count();
-        if self.carton.is_none() {
+        if self.carton.is_none() && !native() {
             println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, artifacts.len());
         }
         Ok(artifacts)
@@ -745,7 +802,9 @@ impl App {
                 resolver.resolve(
                     &mut root,
                     &mut |a, _| {
-                        println!("Using {} ({})", a.package(), a.version_str());
+                        if !native() {
+                            println!("Using {} ({})", a.package(), a.version_str());
+                        }
                         artifacts.push(a.path.clone());
                     },
                     &mut |m, v, _| missing.add(m, v),
@@ -772,7 +831,9 @@ impl App {
                     "Can't find an artifact for {list}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n"
                 );
             }
-            println!("---> Installing new dependencies: {}", keys.join(", "));
+            if !native() {
+                println!("---> Installing new dependencies: {}", keys.join(", "));
+            }
             prev = Some(keys);
             self.build(&missing, snapshot, mirror.clone(), false)?;
         }

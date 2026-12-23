@@ -69,6 +69,8 @@ pub struct Options {
     pub with_configure: bool,
     pub showdeps: bool,
     pub scandeps: bool,
+    /// the caller reports what was installed (copper's own commands)
+    pub no_summary: bool,
     /// --format for --scandeps: tree (default), dists, json, yaml
     pub format: String,
     pub save_dists: Option<String>,
@@ -128,6 +130,7 @@ impl Default for Options {
             with_configure: false,
             showdeps: false,
             scandeps: false,
+            no_summary: false,
             format: "tree".into(),
             save_dists: None,
             skip_configure: false,

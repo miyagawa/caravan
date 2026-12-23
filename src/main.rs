@@ -299,7 +299,7 @@ fn install_main(a: InstallArgs) -> ExitCode {
         if a.frozen {
             args.push("--frozen".into());
         }
-        let code = carmel::main(args);
+        let code = carmel::main_native(args);
         return match (&a.local_lib, code == ExitCode::SUCCESS) {
             (Some(dir), true) => carmel::main(vec!["rollout".into(), "--path".into(), dir.clone()]),
             _ => code,
@@ -470,8 +470,8 @@ fn real_main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Command::Add { args } => carmel::main(std::iter::once("add".to_string()).chain(args).collect()),
-        Command::Remove { args } => carmel::main(std::iter::once("remove".to_string()).chain(args).collect()),
+        Command::Add { args } => carmel::main_native(std::iter::once("add".to_string()).chain(args).collect()),
+        Command::Remove { args } => carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect()),
         Command::Exec { args } => carmel::main(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),
         Command::Run { args } => carmel::main(std::iter::once("run".to_string()).chain(args).collect()),
         Command::Perl { args } => match perls::main(&args) {

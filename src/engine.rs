@@ -474,7 +474,7 @@ impl Engine {
         }
         let n = self.installed_dists.load(Ordering::SeqCst);
         // with a final lib the caller reports what was installed into it
-        if n > 0 && !self.opts.store_install {
+        if n > 0 && !self.opts.store_install && !self.opts.no_summary {
             self.log.diag(&format!("{} {} installed\n", n, if n > 1 { "distributions" } else { "distribution" }), true);
         }
         BuildReport { roots }
@@ -755,6 +755,11 @@ impl Engine {
     /// Archive hashes a download must match (cpanfile.snapshot.sha256): pathname => sha256
     pub fn set_integrity(&self, hashes: HashMap<String, String>) {
         let _ = self.integrity.set(hashes);
+    }
+
+    /// Distributions built (not reused) in this run
+    pub fn built_count(&self) -> usize {
+        self.installed_dists.load(Ordering::SeqCst)
     }
 
     pub fn set_cpanfile_options(&self, cf: CpanFile) {
