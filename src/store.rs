@@ -695,7 +695,7 @@ fn may_be_macho(file: &Path) -> bool {
 
 /// Run `f` on each item on up to 8 threads; the first error is returned (the rest still run).
 pub fn par_each<T: Sync>(items: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
-    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8).min(items.len());
+    let n = if crate::disabled("par-rollout") { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8).min(items.len()) };
     if n <= 1 {
         return items.iter().try_for_each(f);
     }

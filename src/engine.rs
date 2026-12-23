@@ -393,7 +393,7 @@ impl Engine {
     fn start_cc_probe(&self, cache_dir: &Path) {
         const CC_PROBE: &str = "my $ok = ExtUtils::CBuilder->new(quiet => 1)->have_compiler ? 1 : 0; \
             open my $f, '>', $ARGV[0] or exit 2; print $f $ok; close $f; rename $ARGV[0], $ARGV[1]; exit !$ok";
-        if !self.opts.no_staging || self.opts.pure_perl || std::env::var_os("BEAD_NO_CC_CACHE").is_some() {
+        if !self.opts.no_staging || self.opts.pure_perl || std::env::var_os("BEAD_NO_CC_CACHE").is_some() || crate::disabled("cc-probe") {
             return;
         }
         let cell = self.cc_ok.clone();
@@ -1595,6 +1595,7 @@ impl Engine {
     /// dependency step then finds them already done or in progress ("Already tried").
     fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
         let speculate = self.opts.no_staging
+            && !crate::disabled("speculate")
             && self.opts.cmd == Cmd::Install
             && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
             && self.opts.jobs > 1;
@@ -1613,6 +1614,7 @@ impl Engine {
         // Cpanel::JSON::XS) are worth starting now: they're often the longest build in the tree
         if meta.dynamic_config != Some(false)
             && !self.opts.pure_perl
+            && !crate::disabled("xs-promote")
             && let Ok(pl) = std::fs::read_to_string(dir.join("Makefile.PL"))
         {
             for m in crate::static_install::xs_promotions(&pl) {
@@ -1658,7 +1660,7 @@ impl Engine {
         let features = self.features_for(&meta, depth);
 
         let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
-        let static_mode = if self.opts.static_install && !self.opts.pod2man && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) {
+        let static_mode = if self.opts.static_install && !crate::disabled("static") && !self.opts.pod2man && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) {
             crate::static_install::mode(dir, &meta)
         } else {
             None
@@ -1788,7 +1790,8 @@ impl Engine {
             && self.opts.jobs > 1
             && state.cpanfile.is_none()
             && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
-            && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none();
+            && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none()
+            && !crate::disabled("split-deps");
         let (deps, later): (Vec<Dep>, Vec<Dep>) = if split {
             let mut build = self.find_prereqs(job, dir, &meta, &features, &["build"]);
             self.merge_with_cpanfile(&mut build, false);
@@ -1951,7 +1954,7 @@ impl Engine {
     /// The hybrid backend applies to builds into the store without tests (nothing is
     /// installed from the build dir, and `make test` would want make's own blib).
     fn makefile_plan(&self, job: &mut Job, dir: &Path) -> Option<crate::static_install::MakefilePlan> {
-        if !self.opts.no_staging || !self.opts.notest || self.opts.pod2man {
+        if !self.opts.no_staging || !self.opts.notest || self.opts.pod2man || crate::disabled("makeplan") {
             return None;
         }
         match crate::static_install::makefile_plan(dir) {
@@ -2269,7 +2272,7 @@ impl Engine {
     /// uses the machine. Not every Makefile is parallel-safe: a failed parallel make is
     /// retried serially.
     fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize) -> bool {
-        if self.opts.jobs > 1 {
+        if self.opts.jobs > 1 && !crate::disabled("make-j") {
             // the step's own slot first, then the free ones on top; the step doesn't take a
             // slot again (taking the extras first could leave none for it: a hang)
             let own = self.work_sem.acquire();

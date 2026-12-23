@@ -58,3 +58,4 @@ jobs:
           name: build-logs-${{ matrix.suite }}-${{ matrix.os }}
           path: xt/.tmp/**/build.log
           if-no-files-found: ignore
+          include-hidden-files: true
