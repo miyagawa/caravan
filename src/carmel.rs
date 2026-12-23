@@ -32,7 +32,8 @@ cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
 
   Foo            requires 'Foo';
   Foo@1.2        requires 'Foo', '== 1.2';
-  \"Foo~>= 1.0\"   requires 'Foo', '>= 1.0';
+  'Foo>=1.0'      requires 'Foo', '>= 1.0';
+  'Foo>=1.0,<2'  requires 'Foo', '>= 1.0, < 2';
 
 A module already in the cpanfile has its version range replaced.
 ",
@@ -702,8 +703,12 @@ impl App {
     }
 
     fn cmd_update(&self, args: &[String]) -> Result<()> {
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n"))?;
-        println!("---> Checking updates...");
+        let snapshot = self.snapshot()?.ok_or_else(|| {
+            if native() { anyhow!("There's no cpanfile.snapshot to update yet: run `copper install` first.\n") } else { anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n") }
+        })?;
+        if !native() {
+            println!("---> Checking updates...");
+        }
         self.update_or_install(Some(&snapshot), args)
     }
 
@@ -714,9 +719,10 @@ impl App {
             if module == "perl" {
                 return Ok(());
             }
-            // carton: an update stays within the cpanfile's range rather than conflicting with it
-            let range = match (&version, &self.carton) {
-                (None, Some(_)) => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
+            // carton and copper: an update stays within the cpanfile's range rather than
+            // conflicting with it (carmel goes to the latest)
+            let range = match &version {
+                None if self.carton.is_some() || native() => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
                 _ => None,
             };
             let Some((distvname, dist_version)) = self.search_module(module, version.as_deref().or(range.as_deref())) else {

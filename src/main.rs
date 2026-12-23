@@ -47,6 +47,7 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
   copper exec -- plackup      run with exactly the cpanfile's modules
   copper install              on a checkout: install what cpanfile.snapshot says
   copper install -L local     ... and copy the modules into local/ (for deployment)
+  copper update [Plack]       newest versions the cpanfile allows, into cpanfile.snapshot
 
 Modules outside a project:
   copper install -L DIR Foo   into DIR (a local::lib layout)
@@ -73,7 +74,7 @@ enum Command {
     },
     /// Install the project (cpanfile -> store + cpanfile.snapshot), or modules into -L DIR / -g
     Install(InstallArgs),
-    /// Add modules to the cpanfile (Foo, Foo@1.2, "Foo~>= 1.0") and install
+    /// Add modules to the cpanfile (Foo, Foo@1.2, 'Foo>=1.0,<2') and install
     #[command(disable_help_flag = true)]
     Add {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -82,6 +83,13 @@ enum Command {
     /// Remove modules from the cpanfile and install
     #[command(disable_help_flag = true)]
     Remove {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Update modules in cpanfile.snapshot (all, or the ones named) to the newest versions
+    /// the cpanfile allows, and install
+    #[command(disable_help_flag = true)]
+    Update {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -140,7 +148,7 @@ enum Command {
 
 #[derive(clap::Args, Default)]
 pub(crate) struct InstallArgs {
-    /// Modules (Foo::Bar, Foo@1.2, "Foo~>= 1.0"), PAUSE paths, URLs, tarballs or directories;
+    /// Modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs, tarballs or directories;
     /// none: install the project's cpanfile into the store (like carmel install)
     targets: Vec<String>,
     /// Library directory to install into (self-contained, like cpanm -L); with no targets,
@@ -324,7 +332,17 @@ pub(crate) struct InstallExtra {
     pub dev_modules: Vec<String>,
 }
 
-fn install_main(a: InstallArgs) -> ExitCode {
+fn install_main(mut a: InstallArgs) -> ExitCode {
+    // copper's target syntax (Foo>=1.0) into the engine's (cpanm's Foo~>= 1.0)
+    for t in a.targets.iter_mut() {
+        match cpanfile_edit::engine_target(t) {
+            Ok(e) => *t = e,
+            Err(e) => {
+                eprintln!("! {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     install_with(a, InstallExtra::default())
 }
 
@@ -562,6 +580,7 @@ fn real_main() -> ExitCode {
         Command::Package => carmel::main_native(vec!["package".into()]),
         Command::Add { args } => carmel::main_native(std::iter::once("add".to_string()).chain(args).collect()),
         Command::Remove { args } => carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect()),
+        Command::Update { args } => carmel::main_native(std::iter::once("update".to_string()).chain(args).collect()),
         Command::Exec { args } => carmel::main(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),
         Command::Run { args } => carmel::main(std::iter::once("run".to_string()).chain(args).collect()),
         Command::Perl { args } => match perls::main(&args) {

@@ -3,7 +3,8 @@
 
 use anyhow::{bail, Result};
 
-/// A requirement from the command line: `Foo`, `Foo@1.2` (exactly), `Foo~>= 1.0, < 2` (a range).
+/// A requirement from the command line: `Foo`, `Foo@1.2` (exactly), `Foo>=1.0,<2` (a range,
+/// CPAN::Meta's operators straight after the name, as uv and pip write them).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spec {
     pub module: String,
@@ -11,20 +12,62 @@ pub struct Spec {
 }
 
 pub fn parse_spec(s: &str) -> Result<Spec> {
-    let (module, version) = if let Some((m, v)) = s.split_once('~') {
-        (m, Some(v.trim().to_string()))
+    let s = s.trim();
+    if let Some((m, v)) = s.split_once('~')
+        && valid_module(m)
+    {
+        let r = v.trim().replace(' ', "");
+        let r = if r.starts_with(['<', '>', '=', '!']) { r } else { format!(">={r}") };
+        bail!("write the range right after the name: '{m}{r}' (cpanm's {m}~RANGE is for copper cpanm)");
+    }
+    let (module, version) = if let Some(i) = s.find(['<', '>', '=', '!']) {
+        (s[..i].trim_end(), Some(normalize_range(&s[i..])?))
     } else if let Some((m, v)) = s.split_once('@') {
         (m, Some(format!("== {}", v.trim())))
     } else {
         (s, None)
     };
-    let valid = !module.is_empty()
-        && module.split("::").all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-        && !module.starts_with(|c: char| c.is_ascii_digit());
-    if !valid {
+    if !valid_module(module) {
         bail!("not a module name: {module}");
     }
     Ok(Spec { module: module.to_string(), version: version.filter(|v| !v.is_empty() && v != "0") })
+}
+
+fn valid_module(m: &str) -> bool {
+    !m.is_empty() && m.split("::").all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) && !m.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// `>=1.0,<2` -> `>= 1.0, < 2`, CPAN::Meta's spelling
+fn normalize_range(r: &str) -> Result<String> {
+    let mut parts = vec![];
+    for p in r.split(',').map(str::trim) {
+        let i = p.find(|c: char| !matches!(c, '<' | '>' | '=' | '!')).unwrap_or(p.len());
+        let (op, v) = (&p[..i], p[i..].trim());
+        if !matches!(op, ">=" | "<=" | ">" | "<" | "==" | "!=") || v.is_empty() {
+            bail!("not a version range: {r} (use >=, <=, >, <, == or !=, joined by commas)");
+        }
+        parts.push(format!("{op} {v}"));
+    }
+    // a lone minimum is written the usual cpanfile way: requires 'Foo', '1.0';
+    if let [p] = parts.as_slice()
+        && let Some(v) = p.strip_prefix(">= ")
+    {
+        return Ok(v.to_string());
+    }
+    Ok(parts.join(", "))
+}
+
+/// A `copper install -L DIR` target in copper's syntax, as the engine (cpanm's syntax) takes
+/// it: `Foo>=1.0,<2` -> `Foo~>= 1.0, < 2`. Paths, URLs and `Foo@1.2` pass through.
+pub fn engine_target(s: &str) -> Result<String> {
+    if s.contains('/') || s.contains(".tar") || s.contains(".zip") || s == "." {
+        return Ok(s.to_string());
+    }
+    let spec = parse_spec(s)?;
+    Ok(match spec.version {
+        Some(v) if !s.contains('@') => format!("{}~{}", spec.module, v),
+        _ => s.to_string(),
+    })
 }
 
 fn quote(s: &str) -> String {
@@ -140,7 +183,16 @@ mod tests {
     fn specs() {
         assert_eq!(spec("Plack"), Spec { module: "Plack".into(), version: None });
         assert_eq!(spec("Plack@1.0047").version.as_deref(), Some("== 1.0047"));
-        assert_eq!(spec("Plack~>= 1.0, < 2").version.as_deref(), Some(">= 1.0, < 2"));
+        assert_eq!(spec("Plack>=1.0,<2").version.as_deref(), Some(">= 1.0, < 2"));
+        assert_eq!(spec("Plack >= 1.0, < 2").version.as_deref(), Some(">= 1.0, < 2"));
+        assert_eq!(spec("Plack==1.0047").version.as_deref(), Some("== 1.0047"));
+        assert!(parse_spec("Plack~>= 1.0").unwrap_err().to_string().contains("'Plack>=1.0'"));
+        assert!(parse_spec("Plack~>1.0").is_err());
+        assert!(parse_spec("Plack=>1.0").is_err());
+        assert_eq!(engine_target("Plack>=1.0,<2").unwrap(), "Plack~>= 1.0, < 2");
+        assert_eq!(spec("Plack>=1.0").version.as_deref(), Some("1.0"));
+        assert_eq!(engine_target("Plack@1.0047").unwrap(), "Plack@1.0047");
+        assert_eq!(engine_target("MIYAGAWA/Plack-1.0047.tar.gz").unwrap(), "MIYAGAWA/Plack-1.0047.tar.gz");
         assert!(parse_spec("Foo-Bar").is_err());
         assert!(parse_spec("1Foo").is_err());
     }
@@ -157,7 +209,7 @@ mod tests {
     fn add_phase() {
         let cf = "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n";
         assert_eq!(add(cf, &spec("Test::Deep"), "test"), "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More';\n    requires 'Test::Deep';\n};\n");
-        assert_eq!(add(cf, &spec("Test::More~0.98"), "test"), "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More', '0.98';\n};\n");
+        assert_eq!(add(cf, &spec("Test::More>=0.98"), "test"), "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More', '0.98';\n};\n");
         assert_eq!(add("requires 'Moo';\n", &spec("Perl::Tidy"), "develop"), "requires 'Moo';\n\non 'develop' => sub {\n    requires 'Perl::Tidy';\n};\n");
         // a test requirement with the same name doesn't count as the runtime one
         assert_eq!(add(cf, &spec("Test::More"), "runtime"), "requires 'Moo';\nrequires 'Test::More';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n");

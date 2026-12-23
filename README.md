@@ -43,8 +43,9 @@ cpm v1.0.1 on the same machine:
 | command | what it does |
 |---|---|
 | `copper init [--perl VER]` | writes a cpanfile, pins a perl in `.perl-version`, adds `local/` to `.gitignore` |
-| `copper add Foo Foo@1.2 "Foo~>= 1.0"` | adds requirements (`--test`, `--develop`, ... for other phases) and installs |
+| `copper add Foo Foo@1.2 'Foo>=1.0,<2'` | adds requirements (`--test`, `--develop`, ... for other phases) and installs |
 | `copper remove Foo` | removes a requirement and installs |
+| `copper update [Foo]` | moves the snapshot to the newest versions the cpanfile allows (all modules, or the ones named), and installs |
 | `copper install` | installs the project; `--frozen` installs exactly the snapshot |
 | `copper install -L local` | ... and copies the modules into `local/`, for deploying without copper |
 | `copper package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
