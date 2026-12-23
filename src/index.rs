@@ -160,7 +160,10 @@ impl PackagesIndex {
 /// Cached index of a mirror's 02packages, refreshed at most every `max_age`.
 pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Duration) -> Result<PackagesIndex> {
     let local = cache_path_for(cache_dir, mirror).join("02packages.details.txt.gz");
-    let fresh = local
+    // a file:// mirror is read again each time: it's local, and it may have just changed (a
+    // copy's mtime is the copy's on Linux, so the age check would keep a stale one for an hour)
+    let fresh = crate::http::file_url_path(mirror).is_none()
+        && local
         .metadata()
         .and_then(|m| m.modified())
         .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() < max_age)
