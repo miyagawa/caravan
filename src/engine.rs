@@ -176,6 +176,8 @@ pub struct Engine {
     mirror_indexes: Mutex<HashMap<String, IndexCell>>,
     local_index: OnceLock<Option<PackagesIndex>>,
     artifacts: Mutex<Vec<PathBuf>>,
+    /// artifact -> the artifacts it needs at build/run time, itself first (no-staging mode)
+    closures: Mutex<HashMap<PathBuf, Vec<PathBuf>>>,
     cpanfile_global: OnceLock<CpanFile>,
     cpanfile_requirements: Mutex<Option<Requirements>>,
 }
@@ -192,6 +194,10 @@ fn path_sep() -> &'static str {
 impl Engine {
     pub fn new(mut opts: Options, paths: Paths) -> Result<Engine> {
         let perl = Perl::find(opts.perl.as_deref())?;
+        if opts.artifact_repo.is_some() || opts.final_lib.is_some() {
+            // builds see their dependencies' blibs; COPPER_STAGING=1 for the old staging lib
+            opts.no_staging = !std::env::var_os("COPPER_STAGING").is_some_and(|v| v == "1");
+        }
         if opts.final_lib.is_some() && opts.artifact_repo.is_none() {
             opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname)));
         }
@@ -244,6 +250,7 @@ impl Engine {
             mirror_indexes: Mutex::new(HashMap::new()),
             local_index: OnceLock::new(),
             artifacts: Mutex::new(vec![]),
+            closures: Mutex::new(HashMap::new()),
             cpanfile_global: OnceLock::new(),
             cpanfile_requirements: Mutex::new(None),
         };
@@ -535,7 +542,9 @@ impl Engine {
         if !self.install_deps_bailout(job, id, &dist.distvname, depth, &deps) {
             return DepOutcome::Failed;
         }
-        if let Some(base) = &self.local_lib {
+        if let Some(base) = &self.local_lib
+            && !self.opts.no_staging
+        {
             let _g = self.install_lock.lock().unwrap();
             if let Err(e) = crate::store::rollout(dir, Path::new(base), &self.perl.archname, |_| {}) {
                 job.fail(&format!("Installing the artifact {} failed: {}", dist.distvname, e), true);
@@ -549,7 +558,16 @@ impl Engine {
         };
         job.diag(&msg, true);
         self.artifacts.lock().unwrap().push(dir.to_path_buf());
+        self.record_closure(dir, job);
         DepOutcome::Artifact(dir.to_path_buf())
+    }
+
+    fn record_closure(&self, artifact: &Path, job: &Job) {
+        if self.opts.no_staging {
+            let mut c = vec![artifact.to_path_buf()];
+            c.extend(job.closure.iter().filter(|p| p.as_path() != artifact).cloned());
+            self.closures.lock().unwrap().insert(artifact.to_path_buf(), c);
+        }
     }
 
     /// The project cpanfile's per-module options (dist/url/mirror) for every dependency.
@@ -953,22 +971,37 @@ impl Engine {
             job.diag(&format!("==> Found dependencies: {}\n", install.iter().map(|d| d.module.as_str()).collect::<Vec<_>>().join(", ")), false);
         }
 
-        if install.len() == 1 || self.opts.jobs == 1 {
-            for dep in &install {
-                self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
-            }
+        let outcomes: Vec<DepOutcome> = if install.len() == 1 || self.opts.jobs == 1 {
+            install.iter().map(|dep| self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))).collect()
         } else {
             std::thread::scope(|s| {
-                for dep in &install {
-                    s.spawn(move || {
-                        self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
-                    });
-                }
-            });
-        }
+                let hs: Vec<_> = install.iter().map(|dep| s.spawn(move || self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep)))).collect();
+                hs.into_iter().map(|h| h.join().unwrap_or(DepOutcome::Failed)).collect()
+            })
+        };
 
         if self.opts.scandeps {
             return (true, vec![]);
+        }
+        if self.opts.no_staging {
+            // nothing was installed anywhere: the outcomes are the answer
+            let closures = self.closures.lock().unwrap();
+            for o in &outcomes {
+                if let DepOutcome::Artifact(p) = o {
+                    for a in closures.get(p).map(|c| c.as_slice()).unwrap_or(std::slice::from_ref(p)) {
+                        if !job.closure.contains(a) {
+                            job.closure.push(a.clone());
+                        }
+                    }
+                }
+            }
+            drop(closures);
+            for (dep, o) in install.iter().zip(&outcomes) {
+                if dep.is_requirement() && !o.ok() {
+                    fail.push(format!("{} failed", dep.module));
+                }
+            }
+            return (fail.is_empty(), fail);
         }
         let mut not_ok = self.unsatisfied_deps(deps);
         if !fail.is_empty() && not_ok.is_empty() {
@@ -1218,7 +1251,10 @@ impl Engine {
             self.installed_dists.fetch_add(1, Ordering::SeqCst);
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
             match self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version) {
-                Ok(Some(artifact)) => DepOutcome::Artifact(artifact),
+                Ok(Some(artifact)) => {
+                    self.record_closure(&artifact, job);
+                    DepOutcome::Artifact(artifact)
+                }
                 Ok(None) => DepOutcome::Satisfied,
                 Err(e) => {
                     job.fail(&format!("Saving the artifact for {distname} failed: {e}"), true);
@@ -1253,6 +1289,9 @@ impl Engine {
             }
         }
         if depth == 0 && self.opts.test_only {
+            return true;
+        }
+        if self.opts.no_staging {
             return true;
         }
         let Some(base) = &self.local_lib else { return false };
@@ -1388,11 +1427,33 @@ impl Engine {
         "1".into()
     }
 
-    fn spec(&self, dir: &Path, argv: Vec<String>, extra_env: Vec<(String, String)>, args: Option<&String>) -> Spec {
+    fn spec(&self, job: &Job, dir: &Path, argv: Vec<String>, extra_env: Vec<(String, String)>, args: Option<&String>) -> Spec {
         let mut env = self.env.clone();
+        if !job.closure.is_empty() {
+            // the dependencies' blibs first, then whatever PERL5LIB/PATH the lib setup gave
+            let mut libs = vec![];
+            let mut bins = vec![];
+            for a in &job.closure {
+                libs.push(a.join("blib/arch").display().to_string());
+                libs.push(a.join("blib/lib").display().to_string());
+                if a.join("blib/script").is_dir() {
+                    bins.push(a.join("blib/script").display().to_string());
+                }
+            }
+            if let Some(old) = self.env_get("PERL5LIB").filter(|s| !s.is_empty()) {
+                libs.push(old);
+            }
+            env.push(("PERL5LIB".into(), libs.join(path_sep())));
+            if !bins.is_empty() {
+                if let Some(old) = self.env_get("PATH") {
+                    bins.push(old);
+                }
+                env.push(("PATH".into(), bins.join(path_sep())));
+            }
+        }
         // the target perl first in PATH, so `perl` in Makefiles and tests is the same perl
         if let Some(bin) = self.perl.path.parent() {
-            let path = self.env_get("PATH").unwrap_or_default();
+            let path = env.iter().rev().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).or_else(|| self.env_get("PATH")).unwrap_or_default();
             env.push(("PATH".into(), format!("{}:{}", bin.display(), path)));
         }
         env.extend(extra_env);
@@ -1458,7 +1519,7 @@ impl Engine {
 
         if dir.join("Build.PL").exists() {
             job.chat("Running Build.PL\n");
-            let spec = self.spec(dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args);
+            let spec = self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args);
             if matches!(self.run_step(&spec, self.opts.configure_timeout), Outcome::Ok) {
                 st.configured_ok = dir.join("Build").is_file();
             }
@@ -1467,7 +1528,7 @@ impl Engine {
         }
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
             job.chat("Running Makefile.PL\n");
-            let spec = self.spec(dir, vec![perl, "Makefile.PL".into()], env, args);
+            let spec = self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args);
             if matches!(self.run_step(&spec, self.opts.configure_timeout), Outcome::Ok) {
                 st.configured_ok = dir.join("Makefile").exists();
             }
@@ -1493,7 +1554,7 @@ impl Engine {
     fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
         let env = self.base_env(job, meta, false);
         let args = if depth == 0 { self.opts.build_args.get("build") } else { None };
-        let spec = self.spec(dir, cmd, env, args);
+        let spec = self.spec(job, dir, cmd, env, args);
         match self.run_step(&spec, self.opts.build_timeout) {
             Outcome::Ok => true,
             Outcome::TimedOut => {
@@ -1510,7 +1571,7 @@ impl Engine {
         }
         let env = self.base_env(job, meta, true);
         let args = if depth == 0 { self.opts.build_args.get("test") } else { None };
-        let spec = self.spec(dir, cmd, env, args);
+        let spec = self.spec(job, dir, cmd, env, args);
         match self.run_step(&spec, self.opts.test_timeout) {
             Outcome::Ok => true,
             other => {
@@ -1529,7 +1590,7 @@ impl Engine {
     }
 
     fn install(&self, job: &mut Job, dir: &Path, meta: &Meta, mut cmd: Vec<String>, uninst: &[&str], depth: usize) -> bool {
-        if depth == 0 && self.opts.test_only {
+        if (depth == 0 && self.opts.test_only) || self.opts.no_staging {
             return true;
         }
         let env = vec![("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta))];
@@ -1540,7 +1601,7 @@ impl Engine {
             cmd.extend(uninst.iter().map(|s| s.to_string()));
         }
         let args = if depth == 0 { self.opts.build_args.get("install") } else { None };
-        let spec = self.spec(dir, cmd, env, args);
+        let spec = self.spec(job, dir, cmd, env, args);
         let _g = self.install_lock.lock().unwrap();
         matches!(runner::run(&self.log, &spec, None, &self.base), Outcome::Ok)
     }

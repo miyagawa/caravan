@@ -65,11 +65,13 @@ impl Logger {
 pub struct Job<'a> {
     pub log: &'a Logger,
     progress: Option<String>,
+    /// artifacts this job's build sees (its dependencies' closures), without a staging lib
+    pub closure: Vec<std::path::PathBuf>,
 }
 
 impl<'a> Job<'a> {
     pub fn new(log: &'a Logger) -> Job<'a> {
-        Job { log, progress: None }
+        Job { log, progress: None, closure: vec![] }
     }
 
     pub fn diag(&mut self, msg: &str, always: bool) {

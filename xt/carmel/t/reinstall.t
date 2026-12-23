@@ -19,8 +19,11 @@ EOF
     # HTTP::Tiny is only installed when CPAN has a newer version than core
     my $installs_http_tiny = $app->stdout =~ /installed HTTP-Tiny-/;
 
+    # copper: the store is <state>/copper-home/builds/<perl>-<arch>/<PAUSEID>/<dist>
+    my $artifact = sub { (glob($app->dir->child(".state/copper-home/builds/*/*/Try-Tiny-0.30")))[0] // "" };
+
     if ($ENV{TEST_CLEAN}) {
-        $app->dir->child(".carmel/builds/Try-Tiny-0.30/blib/lib/Try/Tiny.pm")->spew("die");
+        Path::Tiny::path($artifact->(), "blib/lib/Try/Tiny.pm")->spew("die");
         $app->run_fails("exec", "perl", "-e", 'use Try::Tiny; warn $INC{"Try/Tiny.pm"}');
         like $app->stderr, qr/Died at/;
     }
@@ -32,7 +35,7 @@ EOF
     like $app->stdout, qr/installed Try-Tiny-0\.30/;
 
     if ($ENV{TEST_CLEAN}) {
-        ok $app->dir->child(".carmel/builds/Try-Tiny-0.30/blib/lib/Try/Tiny.pm")->exists;
+        ok Path::Tiny::path($artifact->(), "blib/lib/Try/Tiny.pm")->exists;
     }
 
     $app->run_ok("exec", "perl", "-e", 'use Try::Tiny; print $INC{"Try/Tiny.pm"}');

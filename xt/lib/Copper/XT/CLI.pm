@@ -92,7 +92,7 @@ sub _env {
     $env{PERL_CARMEL_REPO} = "$state/carmel-repo";
     $env{COPPER_HOME}      = "$state/copper-home";
     $env{PERL_CPANM_HOME}  = "$state/cpanm-home";
-    $env{COPPER_CACHE_DIR} = $ENV{COPPER_CACHE_DIR} || Copper::XT::state_dir("cache");
+    $env{COPPER_CACHE_DIR} = $self->{clean} ? "$state/cache" : ($ENV{COPPER_CACHE_DIR} || Copper::XT::state_dir("cache"));
     $env{PERL5LIB}         = Copper::XT::clean_perl5lib();
     %env;
 }

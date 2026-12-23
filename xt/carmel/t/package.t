@@ -29,7 +29,8 @@ EOF
     $app->run_ok("install");
 
     if ($ENV{TEST_CLEAN}) {
-        $app->dir->child('.carmel/cache')->remove_tree({ safe => 0 });
+        # copper: the source cache of an isolated (TEST_CLEAN) run is <state>/cache
+        $app->dir->child('.state/cache')->remove_tree({ safe => 0 });
 
         $app->run_fails("package");
         like $app->stderr, qr/not found in/;

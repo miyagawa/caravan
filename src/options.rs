@@ -44,6 +44,8 @@ pub struct Options {
     /// Build into the artifact store through a staging lib, then roll out only the targets'
     /// runtime closure into this lib (like `carmel rollout`; cpm's --final-install=runtime).
     pub final_lib: Option<String>,
+    /// build against dependencies' blibs instead of installing them into a staging lib
+    pub no_staging: bool,
     /// Static install for dists that don't opt in but look safe (copper's opt-out mode).
     pub static_heuristic: bool,
     pub perl: Option<String>,
@@ -99,6 +101,7 @@ impl Default for Options {
             rebuild: false,
             mirror_first: false,
             final_lib: None,
+            no_staging: false,
             static_heuristic: std::env::var("COPPER_STATIC_INSTALL").map(|v| v != "optin").unwrap_or(true),
             perl: None,
             local_lib: None,
