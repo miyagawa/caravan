@@ -679,7 +679,8 @@ impl Engine {
                 Some(v) => format!("{module} ({v})"),
                 None => module.to_string(),
             };
-            job.fail(&format!("Couldn't find module or a distribution {what}"), true);
+            // copper's own commands explain a missing module themselves
+            job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
             return DepOutcome::Failed;
         };
         if self.global_merge()
@@ -706,7 +707,7 @@ impl Engine {
         if let Some(dmod) = dist.module.clone() {
             let mv = dist.module_version.clone().unwrap_or_default();
             if !satisfy_version(&mv, version.unwrap_or("0")) {
-                job.diag(&format!("Found {} {} which doesn't satisfy {}.\n", dmod, mv, version.unwrap_or("")), true);
+                job.diag(&format!("Found {} {} which doesn't satisfy {}.\n", dmod, mv, version.unwrap_or("")), !self.opts.no_summary);
                 return DepOutcome::Failed;
             }
             let requirement = match &dist.module_version {

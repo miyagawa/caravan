@@ -96,6 +96,26 @@ pub fn main_native(args: Vec<String>) -> ExitCode {
     main(args)
 }
 
+/// A requirement as a person reads it: `>= 0.07`, `< 5`, `any version`
+fn show_req(r: &str) -> String {
+    match r.trim() {
+        "" | "0" => "any version".into(),
+        r if r.starts_with(|c: char| c.is_ascii_digit() || c == 'v') => format!(">= {r}"),
+        r => r.to_string(),
+    }
+}
+
+/// copper's own commands: which requirements on `module` can't all hold, and who asked
+fn conflict_message(module: &str, lines: &[(String, String)]) -> String {
+    let lines: Vec<&(String, String)> = lines.iter().filter(|(r, _)| !matches!(r.trim(), "" | "0")).collect();
+    let w = lines.iter().map(|(r, _)| show_req(r).len()).max().unwrap_or(0);
+    let mut out = format!("error: no version of {module} satisfies every requirement on it:\n");
+    for (r, who) in lines {
+        out.push_str(&format!("  {:<w$}  {}\n", show_req(r), if who == "cpanfile" { "the cpanfile".to_string() } else { format!("required by {who}") }));
+    }
+    out
+}
+
 /// `+ Plack 1.0057` / `- Foo 1.0` for what changed in the snapshot
 fn print_changes(old: &[String], new: &[String]) {
     let split = |d: &str| match d.rsplit_once('-') {
@@ -373,7 +393,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins }
+        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, why: Default::default() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -570,6 +590,30 @@ impl App {
         Some((info.distvname, found.version.unwrap_or_else(|| "0".into())))
     }
 
+    /// copper's own commands: why `module` (wanted as `req`) has no artifact after a build
+    fn explain_missing(&self, module: &str, req: &str, mirror: Option<&str>) -> String {
+        let req = Requirement::parse(req).unwrap_or_default();
+        let latest = mirror
+            .and_then(|m| crate::index::mirror_index(&self.http, &cache_dir(), m.trim_end_matches('/'), std::time::Duration::from_secs(3600)).ok().and_then(|i| i.lookup(module)))
+            .or_else(|| self.cpan_index()?.lookup(module));
+        match latest {
+            None => format!("error: {module} isn't on CPAN{}\n", if mirror.is_some() { " or the project's mirror" } else { "" }),
+            Some(f) => {
+                let v = f.version.clone().filter(|v| v != "undef").unwrap_or_else(|| "0".into());
+                if req.accepts_str(&v) || req.is_any() {
+                    let path = crate::dist::expand_pause_path(&f.distfile);
+                    let name = crate::dist::DistnameInfo::new(&path).distvname;
+                    match self.build_failure.borrow().as_ref() {
+                        Some(log) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", log.display()),
+                        None => format!("error: {name} (for {module}) didn't install\n"),
+                    }
+                } else {
+                    format!("error: no release of {module} satisfies {} (the latest is {v})\n", show_req(&req.as_string()))
+                }
+            }
+        }
+    }
+
     // ---- install / update -----------------------------------------------------------
 
     fn cmd_install(&self, args: &[String]) -> Result<()> {
@@ -685,7 +729,9 @@ impl App {
                 if let Some(v) = version {
                     bail!("Can't find {module} ({v}) on CPAN\n");
                 }
-                eprintln!("Can't find {module} on CPAN");
+                if !native() {
+                    eprintln!("Can't find {module} on CPAN");
+                }
                 return Ok(());
             };
             if is_perl_dist(&distvname) {
@@ -836,6 +882,13 @@ impl App {
                 if !new.is_empty() {
                     bail!("{} not in cpanfile.snapshot (install --frozen). Run `carmel install` to update the snapshot.\n", new.join(", "));
                 }
+            }
+            if prev.as_ref() == Some(&keys) && native() {
+                let mut out = String::new();
+                for (m, v) in &missing.map {
+                    out.push_str(&self.explain_missing(m, v, mirror.as_deref()));
+                }
+                bail!("{out}");
             }
             if prev.as_ref() == Some(&keys) {
                 let list = missing.map.iter().map(|(m, v)| format!("{} => {}", m, if v.is_empty() { "0" } else { v })).collect::<Vec<_>>().join(", ");
@@ -1587,6 +1640,9 @@ struct Resolver<'a> {
     latest_index: OnceLock<Option<std::sync::Arc<crate::index::PackagesIndex>>>,
     /// module -> the distribution the cpanfile pins it to (`dist => 'AUTHOR/Dist-1.0.tar.gz'`)
     pins: HashMap<String, String>,
+    /// module -> each requirement merged into it and who asked (a dist, or the cpanfile),
+    /// to explain a conflict
+    why: std::cell::RefCell<HashMap<String, Vec<(String, String)>>>,
 }
 
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
@@ -1595,6 +1651,12 @@ type MissingCb<'b> = dyn FnMut(&str, &str, usize) + 'b;
 impl<'a> Resolver<'a> {
     fn resolve(&self, root: &mut Requirements, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
         let clone = root.clone();
+        {
+            let mut why = self.why.borrow_mut();
+            for (m, v) in &root.map {
+                why.entry(m.clone()).or_default().push((v.clone(), "cpanfile".into()));
+            }
+        }
         let mut seen = HashSet::new();
         self.recurse(&clone, root, &mut seen, 0, found, missing)
     }
@@ -1635,8 +1697,14 @@ impl<'a> Resolver<'a> {
                     for (m, new) in &areqs.map {
                         let old = root.get(m).unwrap_or("0").to_string();
                         root.try_add(m, new).map_err(|e| {
+                            if native() {
+                                let mut lines = self.why.borrow().get(m).cloned().unwrap_or_default();
+                                lines.push((new.clone(), a.distname()));
+                                return anyhow!("{}", conflict_message(m, &lines));
+                            }
                             anyhow!("Found conflicting requirement for {}: '{}' <=> '{}' ({}): {}\n", m, old, new, a.distname(), strip_illegal(&e))
                         })?;
+                        self.why.borrow_mut().entry(m.clone()).or_default().push((new.clone(), a.distname()));
                     }
                     self.recurse(&areqs, root, seen, depth + 1, found, missing)?;
                 }
