@@ -540,15 +540,16 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
             }
         }
     }
+    let edges = engine.edges();
     let targets = report.root_artifacts();
     let roots: Vec<&store::Artifact> = loaded.iter().filter(|a| targets.contains(&a.path)).collect();
     let pool: Vec<&store::Artifact> = loaded.iter().collect();
     let (wanted, all_features) = (a.features.clone(), a.all_features);
-    let closure = if x.final_install_all { pool.clone() } else { store::runtime_closure_with(&roots, &pool, &rels, |root| {
+    let closure = if x.final_install_all { pool.clone() } else { store::runtime_closure_with(&roots, &pool, &rels, Some(&edges), |root| {
         let names = root.meta().map(|m| m.features.iter().map(|f| f.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
         names.into_iter().filter(|n| all_features || wanted.contains(n)).collect()
     }) };
-    trace::mark(|| format!("closure: {} of {} dists", closure.len(), loaded.len()));
+    trace::mark(|| format!("closure: {} of {} dists ({} with edges)", closure.len(), loaded.len(), edges.values().filter(|e| !e.is_empty()).count()));
     let layout = if a.global { layout } else { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) };
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);

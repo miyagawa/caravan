@@ -95,11 +95,13 @@ pub struct Job<'a> {
     progress: Option<String>,
     /// artifacts this job's build sees (its dependencies' closures), without a staging lib
     pub closure: Vec<std::path::PathBuf>,
+    /// module -> the artifact this job's dependency on it resolved to (the graph's edges)
+    pub providers: Vec<(String, std::path::PathBuf)>,
 }
 
 impl<'a> Job<'a> {
     pub fn new(log: &'a Logger) -> Job<'a> {
-        Job { log, progress: None, closure: vec![] }
+        Job { log, progress: None, closure: vec![], providers: vec![] }
     }
 
     pub fn diag(&mut self, msg: &str, always: bool) {

@@ -806,12 +806,22 @@ pub(crate) fn relative_path(from: &Path, to: &Path) -> PathBuf {
 /// out. A requirement no artifact in the pool provides is satisfied elsewhere (core, or
 /// already installed) and is not followed.
 pub fn runtime_closure<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact]) -> Vec<&'a Artifact> {
-    runtime_closure_with(roots, pool, &["requires"], |_| vec![])
+    runtime_closure_with(roots, pool, &["requires"], None, |_| vec![])
 }
 
 /// The runtime closure following `rels` (requires, recommends, suggests) everywhere and
 /// `root_features(root)` on the roots (cpanm applies --with-feature to the targets only).
-pub fn runtime_closure_with<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact], rels: &[&str], root_features: impl Fn(&Artifact) -> Vec<String>) -> Vec<&'a Artifact> {
+/// `edges`: the engine's graph (artifact -> module -> the artifact that dependency resolved
+/// to), followed first; a module it doesn't name goes to the first artifact in `pool` that
+/// provides it.
+pub fn runtime_closure_with<'a>(
+    roots: &[&'a Artifact],
+    pool: &[&'a Artifact],
+    rels: &[&str],
+    edges: Option<&HashMap<PathBuf, HashMap<String, PathBuf>>>,
+    root_features: impl Fn(&Artifact) -> Vec<String>,
+) -> Vec<&'a Artifact> {
+    let by_path: HashMap<&Path, &'a Artifact> = pool.iter().map(|a| (a.path.as_path(), *a)).collect();
     let mut by_pkg: HashMap<&str, &'a Artifact> = HashMap::new();
     let provides: Vec<(String, &'a Artifact)> = pool.iter().flat_map(|a| a.provides().keys().map(move |k| (k.clone(), *a))).collect();
     for (k, a) in &provides {
@@ -826,8 +836,10 @@ pub fn runtime_closure_with<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact], r
         }
         out.push(a);
         let features = if root { root_features(a) } else { vec![] };
+        let resolved = edges.and_then(|e| e.get(&a.path));
         for module in a.runtime_prereqs(rels, &features).map.keys() {
-            if let Some(dep) = by_pkg.get(module.as_str()) {
+            let edge = resolved.and_then(|r| r.get(module)).and_then(|p| by_path.get(p.as_path()));
+            if let Some(dep) = edge.or_else(|| by_pkg.get(module.as_str())) {
                 todo.push((dep, false));
             }
         }

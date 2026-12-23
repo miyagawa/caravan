@@ -263,6 +263,8 @@ pub struct Engine {
     artifacts: Mutex<Vec<PathBuf>>,
     /// artifact -> the artifacts it needs at build/run time, itself first (no-staging mode)
     closures: Mutex<HashMap<PathBuf, Vec<PathBuf>>>,
+    /// artifact -> module -> the artifact its dependency on that module resolved to
+    edges: Mutex<HashMap<PathBuf, HashMap<String, PathBuf>>>,
     cpanfile_global: OnceLock<CpanFile>,
     cpanfile_requirements: Mutex<Option<Requirements>>,
 }
@@ -363,6 +365,7 @@ impl Engine {
             local_index: OnceLock::new(),
             artifacts: Mutex::new(vec![]),
             closures: Mutex::new(HashMap::new()),
+            edges: Mutex::new(HashMap::new()),
             cpanfile_global: OnceLock::new(),
             cpanfile_requirements: Mutex::new(None),
         };
@@ -843,7 +846,15 @@ impl Engine {
             let mut c = vec![artifact.to_path_buf()];
             c.extend(job.closure.iter().filter(|p| p.as_path() != artifact).cloned());
             self.closures.lock().unwrap().insert(artifact.to_path_buf(), c);
+            let e = job.providers.iter().filter(|(_, p)| p.as_path() != artifact).cloned().collect();
+            self.edges.lock().unwrap().insert(artifact.to_path_buf(), e);
         }
+    }
+
+    /// The resolved graph's edges: for each artifact, which artifact each module it
+    /// depended on resolved to (no-staging builds only).
+    pub fn edges(&self) -> HashMap<PathBuf, HashMap<String, PathBuf>> {
+        self.edges.lock().unwrap().clone()
     }
 
     /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
@@ -1447,6 +1458,9 @@ impl Engine {
             }
             drop(closures);
             for (dep, o) in install.iter().zip(&outcomes) {
+                if let DepOutcome::Artifact(p) = o {
+                    job.providers.push((dep.module.clone(), p.clone()));
+                }
                 if dep.is_requirement() && !o.ok() {
                     fail.push(format!("{} failed", dep.module));
                 }
