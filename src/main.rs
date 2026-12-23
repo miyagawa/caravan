@@ -103,12 +103,6 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Run a script with the project's modules: `copper run script.pl` (like carmel run)
-    #[command(disable_help_flag = true)]
-    Run {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
     /// cpanm-compatible interface: takes cpanm's options verbatim
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Cpanm {
@@ -300,11 +294,15 @@ fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
     }
     if std::path::Path::new(".git").exists() {
         let gi = std::path::Path::new(".gitignore");
-        let text = std::fs::read_to_string(gi).unwrap_or_default();
-        if !text.lines().any(|l| l.trim() == "local/" || l.trim() == "/local/") {
-            let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-            std::fs::write(gi, format!("{text}{sep}local/\n"))?;
-            println!("Added local/ to .gitignore");
+        let mut text = std::fs::read_to_string(gi).unwrap_or_default();
+        // .copper/env.json holds this machine's store paths
+        for dir in ["local/", ".copper/"] {
+            if !text.lines().any(|l| l.trim() == dir || l.trim() == format!("/{dir}")) {
+                let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+                text = format!("{text}{sep}{dir}\n");
+                std::fs::write(gi, &text)?;
+                println!("Added {dir} to .gitignore");
+            }
         }
     }
     println!("Next: copper add Plack, then copper exec -- plackup");
@@ -612,8 +610,7 @@ fn real_main() -> ExitCode {
         Command::Add { args } => carmel::main_native(std::iter::once("add".to_string()).chain(args).collect()),
         Command::Remove { args } => carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect()),
         Command::Update { args } => carmel::main_native(std::iter::once("update".to_string()).chain(args).collect()),
-        Command::Exec { args } => carmel::main(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),
-        Command::Run { args } => carmel::main(std::iter::once("run".to_string()).chain(args).collect()),
+        Command::Exec { args } => carmel::main_native(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

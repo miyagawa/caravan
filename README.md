@@ -42,7 +42,7 @@ cpm v1.0.1 on the same machine:
 
 | command | what it does |
 |---|---|
-| `copper init [--perl VER]` | writes a cpanfile, pins a perl in `.perl-version`, adds `local/` to `.gitignore` |
+| `copper init [--perl VER]` | writes a cpanfile, pins a perl in `.perl-version`, adds `local/` and `.copper/` to `.gitignore` |
 | `copper add Foo Foo@1.2 'Foo>=1.0,<2'` | adds requirements (`--test`, `--develop`, ... for other phases) and installs |
 | `copper remove Foo` | removes a requirement and installs |
 | `copper update [Foo]` | moves the snapshot to the newest versions the cpanfile allows (all modules, or the ones named), and installs |
@@ -52,7 +52,6 @@ cpm v1.0.1 on the same machine:
 | `copper package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
 | `copper install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
 | `copper exec -- CMD` | runs CMD with the project's modules and perl |
-| `copper run script.pl` | `copper exec perl script.pl` |
 | `copper install -L DIR Foo` | outside a project: installs modules into DIR, local::lib layout (in a project: `copper cpm install -L DIR Foo`) |
 | `copper install -g Foo` | installs into the perl's site library, or `~/perl5` if that isn't writable (never edits a cpanfile) |
 | `copper perl list / install / pin / find / uninstall` | manages perls |

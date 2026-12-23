@@ -1,4 +1,4 @@
-//! `copper cpm` (or copper run as `cpm`): cpm's `install` command on copper's native install.
+//! `copper cpm` (or copper invoked as `cpm`): cpm's `install` command on copper's native install.
 //!
 //! A thin shim: cpm's options are mapped onto `copper install -L DIR` / `-g`. With no
 //! modules it installs the cpanfile's requirements (runtime, build and test by default, as

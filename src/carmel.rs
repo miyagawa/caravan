@@ -837,7 +837,7 @@ impl App {
         if let Some(dir) = ROLLOUT_TO.get() {
             check_rollout_target(dir)?;
             self.rollout_into(dir.clone(), &runtime, false)?;
-        } else if Path::new("local/.carmel").exists() {
+        } else if Path::new("local/.carmel").exists() || native() && Path::new("local").join(ROLLOUT_MARK).exists() {
             // local/ was rolled out before: keep it in sync (Carmel #93)
             if !native() {
                 println!("---> Updating the rolled out local/");
@@ -1050,6 +1050,18 @@ impl App {
     fn dump_bootstrap(&self, artifacts: &[&Artifact]) -> Result<()> {
         let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
         let path: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_paths()).map(|p| p.display().to_string()).collect();
+        if native() {
+            // copper exec/run: PERL5LIB, PATH, and the site dirs Copper::Isolate hides
+            let perl = self.perl();
+            let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
+            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide});
+            std::fs::create_dir_all(NATIVE_DIR)?;
+            let f = Path::new(NATIVE_DIR).join("env.json");
+            let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
+            std::fs::write(&tmp, json.to_string())?;
+            std::fs::rename(&tmp, &f)?;
+            return Ok(());
+        }
         let mut execs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         let mut modules: BTreeMap<String, String> = BTreeMap::new();
         for a in artifacts {
@@ -1233,7 +1245,7 @@ impl App {
             })?;
         }
         std::fs::create_dir_all(&tmp)?;
-        if self.carton.is_none() {
+        if self.carton.is_none() && !native() {
             std::fs::write(tmp.join(".carmel"), "")?;
         }
         std::fs::write(tmp.join(ROLLOUT_MARK), &mark)?;
@@ -1824,16 +1836,25 @@ fn accepts_all(reqs: &Requirements, provides: &BTreeMap<String, Option<String>>)
 
 // ---- runner (Carmel::Runner) --------------------------------------------------------
 
+/// Where native projects keep what `copper exec` needs (`env.json`); `copper carmel` keeps
+/// Carmel's `.carmel/MySetup.pm`.
+const NATIVE_DIR: &str = ".copper";
+
 struct Runner {
     base: String,
     path: Vec<String>,
     inc: Vec<String>,
     local: Option<String>,
     runtime: PathBuf,
+    /// native: the site dirs Copper::Isolate takes off @INC; None: Carmel::Setup
+    hide_inc: Option<Vec<String>>,
 }
 
 impl Runner {
     fn new() -> Result<Runner> {
+        if native() {
+            return Self::new_native();
+        }
         let path = std::env::var("PERL_CARMEL_PATH").unwrap_or_else(|_| ".".into());
         let pm = Path::new(&path).join(".carmel/MySetup.pm");
         if !pm.exists() {
@@ -1869,7 +1890,23 @@ impl Runner {
         {
             eprintln!("! cpanfile has changed since the last `carmel install`; run it to pick up the changes.");
         }
-        Ok(Runner { base, path: paths, inc, local, runtime: runtime_lib()? })
+        Ok(Runner { base, path: paths, inc, local, runtime: runtime_lib("carmel", CARMEL_RUNTIME)?, hide_inc: None })
+    }
+
+    fn new_native() -> Result<Runner> {
+        let env = Path::new(NATIVE_DIR).join("env.json");
+        let text = std::fs::read_to_string(&env).map_err(|_| anyhow!("No {} here: run `copper install` first.\n", env.display()))?;
+        let j: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow!("reading {}: {e}\n", env.display()))?;
+        let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
+        let base = j["base"].as_str().unwrap_or(".").to_string();
+        let local = Path::new("local").join(ROLLOUT_MARK).exists().then(|| format!("{base}/local"));
+        let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        if let (Some(cf), Some(e)) = (mtime(Path::new("cpanfile")), mtime(&env))
+            && cf > e
+        {
+            eprintln!("! cpanfile has changed since the last `copper install`; run it to pick up the changes.");
+        }
+        Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: runtime_lib("copper", COPPER_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])) })
     }
 
     fn env(&self) -> Vec<(String, String)> {
@@ -1888,12 +1925,21 @@ impl Runner {
         if let Some(bin) = crate::perls::pinned_bin() {
             path.push(bin.display().to_string());
         }
-        // PERL5LIB too: perl runs PERL5OPT's -MCarmel::Setup after the command line's own -M
-        // switches, so `copper exec perl -MPlack -e ...` needs the closure on @INC without it
+        // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
+        // `copper exec perl -MPlack -e ...` needs the closure on @INC without it
         let lib = match &self.local {
             Some(l) => vec![format!("{l}/lib/perl5")],
             None => self.inc.clone(),
         };
+        if let Some(hide) = &self.hide_inc {
+            return vec![
+                ("PATH".into(), join(":", "PATH", path)),
+                ("PERL5LIB".into(), join(":", "PERL5LIB", lib)),
+                // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
+                ("PERL5OPT".into(), join(" ", "PERL5OPT", vec![format!("-I{}", self.runtime.display()), "-MCopper::Isolate".into()])),
+                ("COPPER_HIDE_INC".into(), hide.join(":")),
+            ];
+        }
         vec![
             ("PATH".into(), join(":", "PATH", path)),
             ("PERL5LIB".into(), join(":", "PERL5LIB", lib)),
@@ -1955,21 +2001,27 @@ impl Runner {
 
 // ---- perl runtime (Carmel::Setup, Carmel::Runtime, Carmel::Preload) ------------------
 
-const RUNTIME: &[(&str, &str)] = &[
+/// Carmel's runtime, for `copper carmel exec` (Carmel::Setup reads .carmel/MySetup.pm)
+const CARMEL_RUNTIME: &[(&str, &str)] = &[
     ("Carmel.pm", include_str!("runtime/Carmel.pm")),
     ("Carmel/Setup.pm", include_str!("runtime/Carmel/Setup.pm")),
     ("Carmel/Runtime.pm", include_str!("runtime/Carmel/Runtime.pm")),
     ("Carmel/Preload.pm", include_str!("runtime/Carmel/Preload.pm")),
 ];
 
-/// Write the perl side of the runtime (once per copper version) and return its lib dir.
-fn runtime_lib() -> Result<PathBuf> {
-    let dir = copper_home().join("runtime").join(env!("CARGO_PKG_VERSION")).join("lib");
+/// copper's own, for native `copper exec`: in a directory of its own, so only it is on @INC
+const COPPER_RUNTIME: &[(&str, &str)] = &[("Copper/Isolate.pm", include_str!("runtime/Copper/Isolate.pm"))];
+
+/// Write a runtime's perl files once (per copper version and contents) and return the dir.
+fn runtime_lib(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
+    // FNV-1a over the files, so changed contents get a new directory even within a version
+    let hash = files.iter().flat_map(|(n, b)| n.bytes().chain(b.bytes())).fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
+    let dir = copper_home().join("runtime").join(format!("{}-{name}-{:08x}", env!("CARGO_PKG_VERSION"), hash as u32));
     if dir.join(".complete").exists() {
         return Ok(dir);
     }
     let tmp = dir.with_extension(format!("tmp-{}", std::process::id()));
-    for (name, body) in RUNTIME {
+    for (name, body) in files {
         let p = tmp.join(name);
         std::fs::create_dir_all(p.parent().unwrap())?;
         std::fs::write(p, body)?;

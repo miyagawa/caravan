@@ -95,9 +95,9 @@ the default way of working:
   be shared by every project that uses that perl.
 - **Resolution against the store:** a requirement that a stored artifact satisfies (by its
   provides) needs no fetch or build. Only missing dists are fetched and built.
-- **`copper exec cmd` / `copper run`**: resolve the project's snapshot to artifacts and run
-  cmd with PERL5LIB = their blib/lib + blib/arch dirs and PATH = their blib/script dirs.
-  Nothing is copied. A `Carmel::Preload`-compatible module can load them all up front.
+- **`copper exec cmd`**: run cmd with PERL5LIB = the resolved artifacts' blib/lib + blib/arch
+  dirs and PATH = their blib/script dirs, from `.copper/env.json`. Nothing is copied.
+  (`copper carmel exec` also offers Carmel::Preload, to load them all up front.)
 - **`copper install -L local`** (Carmel's rollout, Carton's local/) copies the runtime
   artifacts into a lib on demand (clonefile/hardlinks where possible), and
   **`copper package`** puts the archives into vendor/cache for offline installs.
@@ -405,16 +405,23 @@ cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless
   no `local/`. `--frozen` (alias `--deployment`) installs only what the snapshot has.
 - `copper install -L DIR` with no targets does the same, then rolls the project out into DIR.
   DIR is replaced as a whole, so it must be new, empty, or made by an earlier rollout (it has a
-  `.carmel` marker).
-- `copper add Foo Foo@1.2 'Foo~>= 1.0'` adds requirements to the cpanfile, the way `uv add`
+  `.copper-rollout` file listing its artifacts; an install that would write the same list
+  leaves DIR alone).
+- `copper add Foo Foo@1.2 'Foo>=1.0,<2'` adds requirements to the cpanfile, the way `uv add`
   does. It creates the cpanfile if there is none and updates a `requires` line that already
   exists.
   - `--test`, `--develop`, `--build`, `--configure` or `--phase P` writes into
     `on 'P' => sub { ... }`.
   - The project is installed afterwards. If that fails, the cpanfile is restored.
 - `copper remove Foo` drops `Foo`'s requires lines and installs.
-- `copper exec CMD` and `copper run SCRIPT` run against the store, with the project's perl.
-- With module targets, `copper install` needs `-L DIR` (a self-contained lib, like cpm) or
-  `-g` (the perl's site lib). Without either, it points you to `copper add`.
+- `copper exec CMD` runs against the store, with the project's perl (there is no native
+  `run`; `copper carmel run` keeps Carmel's).
+  `install` writes `.copper/env.json` (the artifacts' lib and script dirs, and the perl's
+  site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MCopper::Isolate`, an
+  eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.
+  `copper carmel` keeps Carmel's `.carmel/MySetup.pm`, Carmel::Setup (with its
+  module map) and Carmel::Preload.
+- In a project, `copper install Foo` is `copper add Foo`. Outside one, module targets need
+  `-L DIR` (a self-contained lib, like cpm) or `-g` (the perl's site lib).
 - `carmel add`, `carmel remove` and `carmel rollout --path DIR` are available through the
   Carmel interface too.
