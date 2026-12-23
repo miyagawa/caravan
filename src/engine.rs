@@ -1320,6 +1320,20 @@ impl Engine {
             self.build(job, dir, &meta, vec![perl.clone(), "./Build".into()], depth)
                 && self.test(job, dir, &meta, vec![perl.clone(), "./Build".into(), "test".into()], &distname, depth)
                 && self.install(job, dir, &meta, vec![perl.clone(), "./Build".into(), "install".into()], &["--uninst", "1"], depth)
+        } else if dir.join("Makefile").exists()
+            && let Some(plan) = self.makefile_plan(job, dir)
+        {
+            job.progress(&building);
+            match crate::static_install::build_from_plan(dir, &plan, &self.perl.path) {
+                Ok(()) => {
+                    self.log.log("Built blib from the Makefile's pm_to_blib map (no make)\n");
+                    true
+                }
+                Err(e) => {
+                    job.fail(&format!("Building blib failed: {e}"), true);
+                    false
+                }
+            }
         } else if dir.join("Makefile").exists() {
             job.progress(&building);
             self.build(job, dir, &meta, vec![self.make.clone()], depth)
@@ -1373,6 +1387,21 @@ impl Engine {
             let what = if self.opts.test_only { "Testing" } else { "Installing" };
             job.fail(&format!("{} {} failed. See {} for details. Retry with --force to force install it.", what, stuff, self.log.path.display()), true);
             DepOutcome::Failed
+        }
+    }
+
+    /// The hybrid backend applies to builds into the store without tests (nothing is
+    /// installed from the build dir, and `make test` would want make's own blib).
+    fn makefile_plan(&self, job: &mut Job, dir: &Path) -> Option<crate::static_install::MakefilePlan> {
+        if !self.opts.no_staging || !self.opts.notest || self.opts.pod2man || std::env::var_os("COPPER_NO_HYBRID").is_some() {
+            return None;
+        }
+        match crate::static_install::makefile_plan(dir) {
+            Ok(p) => Some(p),
+            Err(why) => {
+                job.chat(&format!("Building with make: {why}\n"));
+                None
+            }
         }
     }
 

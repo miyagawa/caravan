@@ -429,3 +429,147 @@ mod tests {
         assert!(!is_plain_mbt("use Module::Build;\nModule::Build->new(module_name => 'X')->create_build_script;\n"));
     }
 }
+
+/// R10's hybrid backend: after Makefile.PL has run (so dynamic configuration and MYMETA
+/// are honored), a Makefile that only copies Perl files is "built" natively from its own
+/// pm_to_blib map and EXE_FILES, without make (which costs ~100ms per dist, mostly the
+/// perl it starts for pm_to_blib). None, with the reason, when make is needed.
+pub struct MakefilePlan {
+    pub pm: Vec<(String, String)>,
+    pub exe: Vec<String>,
+}
+
+pub fn makefile_plan(dir: &Path) -> Result<MakefilePlan, String> {
+    let mk = std::fs::read_to_string(dir.join("Makefile")).map_err(|e| e.to_string())?;
+    if let Ok(pl) = std::fs::read_to_string(dir.join("Makefile.PL"))
+        && (pl.contains("MY::") || pl.contains("package MY"))
+    {
+        return Err("Makefile.PL overrides MakeMaker sections".into());
+    }
+    let var = |name: &str| -> Option<String> {
+        let mut lines = mk.lines();
+        while let Some(l) = lines.next() {
+            if let Some(rest) = l.strip_prefix(name).and_then(|r| r.trim_start().strip_prefix('=')) {
+                let mut v = rest.trim().to_string();
+                while v.ends_with('\\') {
+                    v.pop();
+                    v.push(' ');
+                    v.push_str(lines.next().unwrap_or("").trim());
+                }
+                return Some(v.trim().to_string());
+            }
+        }
+        None
+    };
+    for v in ["XS_FILES", "C_FILES", "O_FILES", "H_FILES", "PM_FILTER", "MYEXTLIB", "OBJECT"] {
+        if var(v).is_some_and(|x| !x.is_empty()) {
+            return Err(format!("{v} is set"));
+        }
+    }
+    if var("INST_LIB").as_deref() != Some("blib/lib") {
+        return Err("INST_LIB isn't blib/lib".into());
+    }
+    // sections that run code at make time must be empty
+    for section in ["postamble", "processPL", "subdirs"] {
+        let marker = format!("# --- MakeMaker {section} section:");
+        if let Some(i) = mk.find(&marker) {
+            let body = &mk[i + marker.len()..];
+            let end = [body.find("# --- MakeMaker"), body.find("\n# End.")].into_iter().flatten().min().unwrap_or(body.len());
+            let body = &body[..end];
+            if body.lines().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+                return Err(format!("the {section} section isn't empty"));
+            }
+        }
+    }
+    // pm_to_blib({@ARGV}, ...) -- 'src' 'dst' \ ...
+    let start = mk.find("pm_to_blib({@ARGV}").ok_or("no pm_to_blib rule")?;
+    let after = &mk[start..];
+    let args_at = after.find(" -- ").ok_or("unexpected pm_to_blib rule")?;
+    let mut words = vec![];
+    for line in after[args_at + 4..].lines() {
+        let cont = line.trim_end().ends_with('\\');
+        let l = line.trim().trim_end_matches('\\');
+        for w in l.split_whitespace() {
+            words.push(w.trim_matches('\'').to_string());
+        }
+        if !cont {
+            break;
+        }
+    }
+    if words.len() % 2 != 0 {
+        return Err("odd pm_to_blib map".into());
+    }
+    let mut pm = vec![];
+    for pair in words.chunks(2) {
+        let dst = pair[1].replace("$(INST_LIB)", "blib/lib").replace("$(INST_ARCHLIB)", "blib/arch");
+        if pair[0].contains("$(") || dst.contains("$(") || !dst.starts_with("blib/") || pair[0].contains("..") {
+            return Err(format!("can't follow {} -> {}", pair[0], pair[1]));
+        }
+        pm.push((pair[0].clone(), dst));
+    }
+    let exe: Vec<String> = var("EXE_FILES").unwrap_or_default().split_whitespace().map(String::from).collect();
+    if exe.iter().any(|e| e.contains("$(") || e.contains("..")) {
+        return Err("EXE_FILES uses variables".into());
+    }
+    Ok(MakefilePlan { pm, exe })
+}
+
+/// Build blib from a plan: what `make` (pure_all) would produce for these dists.
+pub fn build_from_plan(dir: &Path, plan: &MakefilePlan, perl: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for (src, dst) in &plan.pm {
+        let (src, dst) = (dir.join(src), dir.join(dst));
+        copy_file(&src, &dst)?;
+        // as ExtUtils::Install::pm_to_blib: read-only, executable if the source was
+        let x = std::fs::metadata(&src)?.permissions().mode() & 0o111;
+        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o444 | if x != 0 { 0o111 } else { 0 }))?;
+    }
+    for e in &plan.exe {
+        let src = dir.join(e);
+        let name = src.file_name().ok_or_else(|| std::io::Error::other("bad EXE_FILES entry"))?;
+        install_script(&src, &dir.join("blib/script").join(name), perl)?;
+    }
+    for d in ["blib/lib", "blib/arch", "blib/script"] {
+        std::fs::create_dir_all(dir.join(d))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod makefile_plan_tests {
+    use super::*;
+
+    const PURE: &str = "INST_LIB = blib/lib\nOBJECT = \nLDFROM = $(OBJECT)\nXS_FILES = \nEXE_FILES = bin/foo\n\
+# --- MakeMaker postamble section:\n\n\n# End.\n\
+pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
+\t$(NOECHO) $(ABSPERLRUN) -MExtUtils::Install -e 'pm_to_blib({@ARGV}, '\\''$(INST_LIB)/auto'\\'', q[$(PM_FILTER)], '\\''$(PERM_DIR)'\\'')' -- \\\n\
+\t  'lib/Foo.pm' 'blib/lib/Foo.pm' \\\n\
+\t  'lib/Foo/Bar.pm' '$(INST_LIB)/Foo/Bar.pm' \n\
+\t$(NOECHO) $(TOUCH) pm_to_blib\n";
+
+    fn plan(makefile: &str) -> Result<MakefilePlan, String> {
+        let d = std::env::temp_dir().join(format!("copper-mkplan-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("Makefile"), makefile).unwrap();
+        let p = makefile_plan(&d);
+        let _ = std::fs::remove_dir_all(&d);
+        p
+    }
+
+    #[test]
+    fn pure_perl_makefile() {
+        let p = plan(PURE).unwrap();
+        assert_eq!(p.pm, vec![("lib/Foo.pm".into(), "blib/lib/Foo.pm".into()), ("lib/Foo/Bar.pm".into(), "blib/lib/Foo/Bar.pm".into())]);
+        assert_eq!(p.exe, vec!["bin/foo".to_string()]);
+    }
+
+    #[test]
+    fn refuses_what_needs_make() {
+        assert!(plan(&PURE.replace("XS_FILES = ", "XS_FILES = Foo.xs")).is_err());
+        assert!(plan(&PURE.replace("OBJECT = ", "OBJECT = $(BASEEXT)$(OBJ_EXT)")).is_err());
+        assert!(plan(&PURE.replace("postamble section:\n\n", "postamble section:\nfoo ::\n\techo hi\n")).is_err());
+        assert!(plan(&format!("{PURE}# --- MakeMaker subdirs section:\nsubdirs ::\n\tcd xs && $(MAKE) all\n")).is_err());
+        assert!(plan(&PURE.replace("'lib/Foo.pm' 'blib/lib/Foo.pm'", "'lib/Foo.pm' '$(INST_FOO)/Foo.pm'")).is_err());
+    }
+}
