@@ -1639,7 +1639,8 @@ impl Engine {
             }
             self.installed_dists.fetch_add(1, Ordering::SeqCst);
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
-            match self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version) {
+            let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(if d.version.is_empty() { "0" } else { d.version.as_str() }))).collect();
+            match self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version, configure) {
                 Ok(Some(artifact)) => {
                     self.record_closure(&artifact, job);
                     DepOutcome::Artifact(artifact)
@@ -1733,6 +1734,7 @@ impl Engine {
         module_name: &str,
         meta_name: &str,
         meta_version: &str,
+        configure: serde_json::Map<String, serde_json::Value>,
     ) -> Result<Option<PathBuf>> {
         let from_cpan = !dist.distvname.is_empty() && dist.source == Source::Cpan;
         if !from_cpan && self.opts.artifact_repo.is_none() {
@@ -1763,6 +1765,9 @@ impl Engine {
             "dist": distvname,
             "pathname": dist.pathname,
             "sha256": dist.sha256,
+            // the configure deps this build used, implicit ones too (Module::Build for a
+            // Build.PL that declares none): the snapshot pins them for offline installs
+            "configure_requires": configure,
             "provides": prov,
         });
         if from_cpan {

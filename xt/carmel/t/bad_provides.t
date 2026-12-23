@@ -28,4 +28,21 @@ EOF
     $app->run_ok('install');
 };
 
+# https://github.com/miyagawa/Carmel/issues/109
+# copper: a stale META.yml lists Net::SNMP::Util::OID.pm as a package; the snapshot must
+# still be readable (by copper and by Carton) for the next install
+subtest 'Net::SNMP::Util' => sub {
+    my $app = cli();
+
+    $app->write_cpanfile(<<'EOF');
+requires 'Net::SNMP::Util';
+EOF
+
+    $app->run_ok('install');
+    my $snapshot = $app->dir->child('cpanfile.snapshot')->slurp;
+    unlike $snapshot, qr/\.pm /, "no file names as packages";
+    like $snapshot, qr/^      Net::SNMP::Util::OID /m;
+    $app->run_ok('install');
+};
+
 done_testing;

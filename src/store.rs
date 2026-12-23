@@ -108,7 +108,13 @@ impl Artifact {
         let mut out = BTreeMap::new();
         if let Some(p) = self.install["provides"].as_object() {
             for (k, v) in p {
-                out.insert(k.clone(), v.get("version").and_then(value_str));
+                // a stale META can list files as packages ("Net::SNMP::Util::OID.pm",
+                // Carmel #109); neither Carton's snapshot parser nor ours reads those
+                let k = k.strip_suffix(".pm").unwrap_or(k);
+                if !valid_package(k) {
+                    continue;
+                }
+                out.entry(k.to_string()).or_insert_with(|| v.get("version").and_then(value_str));
             }
         }
         out
@@ -159,6 +165,11 @@ impl Artifact {
                         reqs.add(module, req);
                     }
                 }
+            }
+        }
+        if let Some(c) = self.install["configure_requires"].as_object() {
+            for (module, req) in c {
+                reqs.add(module, req.as_str().unwrap_or("0"));
             }
         }
         reqs
@@ -405,6 +416,12 @@ fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
 }
 
 /// Where a distribution's artifact lives: <store>/<PAUSEID>/<Dist-Version>.
+/// A Perl package name: Foo, Foo::Bar, Foo::Bar_2 (what a snapshot's provides may hold)
+pub fn valid_package(s: &str) -> bool {
+    !s.is_empty()
+        && s.split("::").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !part.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
     store.join(if cpanid.is_empty() { "_" } else { cpanid }).join(distvname)
 }
