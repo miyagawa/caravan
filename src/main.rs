@@ -36,7 +36,24 @@ use std::process::ExitCode;
 pub const NAME: &str = env!("CARGO_BIN_NAME");
 
 #[derive(Parser)]
-#[command(name = NAME, version, about = "Fast CPAN installer and Perl project manager")]
+#[command(
+    name = NAME,
+    version,
+    about = "Fast CPAN installer and Perl project manager",
+    after_help = "A project:
+  copper init --perl 5.44     cpanfile + .perl-version (downloads the perl if needed)
+  copper add Plack            add to the cpanfile, build, write cpanfile.snapshot
+  copper exec -- plackup      run with exactly the cpanfile's modules
+  copper install              on a checkout: install what cpanfile.snapshot says
+  copper install -L local     ... and copy the modules into local/ (for deployment)
+
+Modules outside a project:
+  copper install -L DIR Foo   into DIR (a local::lib layout)
+  copper install -g Foo       into the perl's site library (or ~/perl5)
+
+The cpanm, carmel and carton commands (also as argv0: link copper to cpanm, carmel or
+carton) take those tools' options, for scripts and habits that use them."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -44,8 +61,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Install the project (cpanfile -> store + cpanfile.snapshot), or modules into -L DIR / -g
-    Install(InstallArgs),
     /// Start a project here: a cpanfile, and a perl pin (.perl-version)
     Init {
         /// perl to pin (a version like 5.44, installed if needed); default: the newest copper-managed perl
@@ -55,6 +70,8 @@ enum Command {
         #[arg(long)]
         no_pin: bool,
     },
+    /// Install the project (cpanfile -> store + cpanfile.snapshot), or modules into -L DIR / -g
+    Install(InstallArgs),
     /// Add modules to the cpanfile (Foo, Foo@1.2, "Foo~>= 1.0") and install
     #[command(disable_help_flag = true)]
     Add {
