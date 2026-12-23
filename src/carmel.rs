@@ -80,6 +80,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         "package" => app.cmd_package(),
         "index" => app.cmd_index(),
         "diff" => app.cmd_diff(),
+        "test-deps" => app.cmd_test_deps(&args),
         "difftool" => app.cmd_difftool(&args),
         other => Err(anyhow!("Can't find command '{}': run `carmel help` to see the list of commands.\n", other)),
     };
@@ -917,6 +918,166 @@ fn packages_index(pkgs: &BTreeMap<String, (Option<String>, String)>, generator: 
     out
 }
 
+// ---- test-deps ----------------------------------------------------------------------
+
+impl App {
+    /// Run the test suites of the resolved dependency set against exactly that set.
+    fn cmd_test_deps(&self, args: &[String]) -> Result<()> {
+        let mut jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let mut only: Vec<String> = vec![];
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if a == "-j" || a == "--jobs" {
+                jobs = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("-j needs a number\n"))?;
+            } else if let Some(v) = a.strip_prefix("-j") {
+                jobs = v.parse().map_err(|_| anyhow!("bad -j {}\n", v))?;
+            } else {
+                only.push(a.clone());
+            }
+        }
+
+        let main = self.resolved()?;
+        let snapshot = self.snapshot()?;
+
+        // test requirements of the whole set, resolved against the store (built if missing)
+        let mut test_reqs = Requirements::default();
+        {
+            let repo = self.repo();
+            for p in &main {
+                if let Some(a) = repo.artifacts.iter().find(|a| &a.path == p) {
+                    if let Some(meta) = a.meta() {
+                        if let Some(m) = meta.effective_prereqs(&[]).get("test", "requires") {
+                            for (module, r) in m {
+                                test_reqs.add(module, r);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let test_arts = self.resolve_extra(test_reqs, snapshot.as_ref())?;
+
+        let repo = self.repo();
+        let find = |p: &PathBuf| repo.artifacts.iter().find(|a| &a.path == p);
+        let mut inc: Vec<String> = vec![];
+        let mut path: Vec<String> = vec![];
+        for p in main.iter().chain(test_arts.iter()) {
+            if let Some(a) = find(p) {
+                for l in a.nonempty_libs() {
+                    let l = l.display().to_string();
+                    if !inc.contains(&l) {
+                        inc.push(l);
+                    }
+                }
+                for b in a.nonempty_paths() {
+                    path.push(b.display().to_string());
+                }
+            }
+        }
+
+        let targets: Vec<&Artifact> = main
+            .iter()
+            .filter_map(|p| find(p))
+            .filter(|a| only.is_empty() || only.iter().any(|o| a.provides_pkg(o) || &a.distname() == o))
+            .filter(|a| a.path.join("t").is_dir())
+            .collect();
+        if targets.is_empty() {
+            println!("No test suites to run.");
+            return Ok(());
+        }
+
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let logdir = copper_home().join("work").join(format!("test-deps-{}.{}", now, std::process::id()));
+        std::fs::create_dir_all(&logdir)?;
+        println!("---> Testing {} distributions ({} jobs), logs in {}", targets.len(), jobs, logdir.display());
+
+        let perl = self.perl().path.clone();
+        let env_path = format!("{}{}", path.iter().map(|p| format!("{}:", p)).collect::<String>(), std::env::var("PATH").unwrap_or_default());
+        let perl5lib = inc.join(":");
+        let queue = std::sync::Mutex::new(targets.iter().map(|a| (a.distname(), a.path.clone())).collect::<Vec<_>>());
+        let failed = std::sync::Mutex::new(vec![]);
+        std::thread::scope(|s| {
+            for _ in 0..jobs.max(1) {
+                s.spawn(|| loop {
+                    let Some((name, dir)) = queue.lock().unwrap().pop() else { break };
+                    let mode = if dir.join("Build.PL").exists() { crate::static_install::Mode::Spec } else { crate::static_install::Mode::MakeMaker };
+                    let files = crate::static_install::test_files(&dir, mode);
+                    if files.is_empty() {
+                        continue;
+                    }
+                    let log = logdir.join(format!("{}.log", name));
+                    let start = std::time::Instant::now();
+                    let ok = run_tests(&perl, &dir, &files, &perl5lib, &env_path, &log);
+                    let secs = start.elapsed().as_secs_f64();
+                    if ok {
+                        println!("Testing {} ... OK ({:.1}s)", name, secs);
+                    } else {
+                        println!("Testing {} ... FAIL ({:.1}s) see {}", name, secs, log.display());
+                        failed.lock().unwrap().push(name);
+                    }
+                });
+            }
+        });
+        let failed = failed.into_inner().unwrap();
+        if failed.is_empty() {
+            println!("---> All {} distributions passed.", targets.len());
+            Ok(())
+        } else {
+            bail!("---> {} of {} distributions failed: {}\n", failed.len(), targets.len(), failed.join(", "));
+        }
+    }
+
+    /// Resolve extra requirements (e.g. tests') against the store, building what's missing.
+    fn resolve_extra(&self, mut root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
+        let mut prev: Option<Vec<String>> = None;
+        loop {
+            let mut missing = Requirements::default();
+            let mut found = vec![];
+            {
+                let repo = self.repo();
+                self.resolver(&repo, snapshot).resolve(&mut root, &mut |a, _| found.push(a.path.clone()), &mut |m, v, _| missing.add(m, v))?;
+            }
+            let keys: Vec<String> = missing.map.keys().cloned().collect();
+            if keys.is_empty() {
+                return Ok(found);
+            }
+            if prev.as_ref() == Some(&keys) {
+                eprintln!("! Couldn't build test dependencies: {}", keys.join(", "));
+                return Ok(found);
+            }
+            println!("---> Building test dependencies: {}", keys.join(", "));
+            prev = Some(keys);
+            self.build(&missing, snapshot, self.mirror(), false)?;
+        }
+    }
+}
+
+fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, log: &Path) -> bool {
+    use std::os::unix::process::CommandExt;
+    let Ok(out) = std::fs::File::create(log) else { return false };
+    let Ok(err) = out.try_clone() else { return false };
+    let status = std::process::Command::new(perl)
+        .arg("-MExtUtils::Command::MM")
+        .arg("-MTest::Harness")
+        .arg("-e")
+        .arg("undef *Test::Harness::Switches; test_harness(0, 'blib/lib', 'blib/arch')")
+        .args(files)
+        .current_dir(dir)
+        .env("PERL5LIB", perl5lib)
+        .env("PATH", path)
+        .env("PERL_DL_NONLAZY", "1")
+        .env("PERL_USE_UNSAFE_INC", "1")
+        .env("NONINTERACTIVE_TESTING", "1")
+        .env("PERL_MM_USE_DEFAULT", "1")
+        .env_remove("PERL5OPT")
+        .stdin(std::process::Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .process_group(0)
+        .status();
+    matches!(status, Ok(s) if s.success())
+}
+
 // ---- resolver (Carmel::Resolver) ----------------------------------------------------
 
 struct Resolver<'a> {
@@ -1189,6 +1350,9 @@ const HELP: &str = "Usage:
 
   # find a module in a repository
   carmel find DBI
+
+  # run the test suites of all resolved dependencies against the resolved set
+  carmel test-deps [-j N] [Module ...]
 
   # find a module matching the version query
   carmel find Plack \">= 1.0000, < 1.1000\"

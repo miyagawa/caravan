@@ -71,8 +71,11 @@ struct InstallArgs {
     /// Library directory to install into (self-contained, like cpanm -L)
     #[arg(short = 'L', long = "local-lib", default_value = "local")]
     local_lib: String,
-    /// Skip tests
-    #[arg(long = "no-test", short = 'n')]
+    /// Run each distribution's tests while installing (off by default; see `carmel test-deps`)
+    #[arg(long = "test", short = 't')]
+    test: bool,
+    /// Don't run tests (the default; kept for compatibility)
+    #[arg(long = "no-test", short = 'n', hide = true)]
     no_test: bool,
     /// Number of parallel build jobs (default: CPU count)
     #[arg(short = 'j', long)]
@@ -158,7 +161,7 @@ fn install_main(a: InstallArgs) -> ExitCode {
     o.local_lib = Some(std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib));
     o.self_contained = true;
     o.pod2man = false;
-    o.notest = a.no_test;
+    o.notest = a.no_test || !a.test;
     o.force = a.force;
     if a.force || a.reinstall {
         o.skip_installed = false;

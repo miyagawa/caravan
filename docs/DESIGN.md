@@ -114,7 +114,7 @@ Where the time goes, and the order of attack (from the user):
 | Cache file downloads (by PAUSE path, per mirror namespace) | done |
 | Parallel downloads and unpacking | done (fetch pool of 16, pure-Rust unpack) |
 | Tree-based parallel dependency resolution | done (each dist resolves its deps concurrently) |
-| Don't install test dependencies: build them as artifacts and put their blib on @INC only while running the tests | planned (needs the artifact store) |
+| Don't run tests while installing (user: a mis-feature). `copper install` skips them by default (`--test` opts in); the cpanm wrapper keeps cpanm's default | done |
 | Skip building (`x_static_install`) and testing (`--no-test`) | `--no-test` done; static install planned |
 | Skip `make install` (static install copies files; artifacts need no install at all) | planned |
 | Build once into blib and load from there (Carmel/cpm artifacts) | in progress |
@@ -128,9 +128,21 @@ Anything unsure takes the normal configure/build path, and a failed static build
 the normal way. It's validated by comparing static vs real blib trees across a large corpus,
 and `--no-static-install` turns it off.
 
-Plack with tests, cold cache: copper 1:23 vs cpanm 2:50. Tests dominate the critical path,
-so the remaining levers above (test deps as artifacts, overlapping tests with dependents'
-builds) matter more than more raw parallelism.
+Plack with tests, cold cache: copper 1:23 vs cpanm 2:50; tests dominate (a few suites sleep
+for 15-40s on the dependency chain). That is not worth optimizing: tests at install time are
+a mis-feature. Testing belongs to a Carmel-managed project instead:
+
+### Testing the dependency set (`copper carmel test-deps`, working name)
+
+Once cpanfile + snapshot determine the exact set of artifacts, `test-deps` runs the test
+suite of every one of them against exactly that set: each dist's tests see the resolved
+artifacts' blibs on @INC (as `exec` does) plus its own blib. Test-only requirements are
+resolved against the store (built if missing) and put on @INC for the tests only; they never
+enter the snapshot or MySetup. Suites run in parallel (`-j`); the output is one line per
+dist and a summary, with each dist's output in a log, and the exit code says whether all
+passed. This answers "does my locked dependency set work on this perl/platform?" in one
+command, which per-install testing never did (it tests each dist against whatever happened
+to be installed at that moment).
 
 ## Resolution
 
