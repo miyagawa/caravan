@@ -7,6 +7,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
@@ -21,6 +22,44 @@ pub struct Spec {
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     pub env_remove: Vec<String>,
+}
+
+// Build commands run in their own process groups (so a timeout can kill everything they
+// started). That also keeps them from getting the terminal's Ctrl-C, so copper forwards
+// SIGINT/SIGTERM/SIGHUP to every running group, then dies of the same signal.
+const SLOTS: usize = 512;
+static RUNNING: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
+
+extern "C" fn forward_signal(sig: libc::c_int) {
+    for slot in RUNNING.iter() {
+        let pid = slot.load(AtomicOrdering::SeqCst);
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+            }
+        }
+    }
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+pub fn install_signal_handlers() {
+    unsafe {
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            libc::signal(sig, forward_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
+    }
+}
+
+fn register(pid: i32) -> Option<usize> {
+    for (i, slot) in RUNNING.iter().enumerate() {
+        if slot.compare_exchange(0, pid, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst).is_ok() {
+            return Some(i);
+        }
+    }
+    None
 }
 
 pub enum Outcome {
@@ -87,6 +126,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
         }
     };
     let pid = child.id() as i32;
+    let slot = register(pid);
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -112,6 +152,10 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
             Err(_) => break None,
         }
     };
+
+    if let Some(i) = slot {
+        RUNNING[i].store(0, AtomicOrdering::SeqCst);
+    }
 
     if capture.is_some() {
         if let Ok(mut f) = std::fs::File::open(&capture_path) {

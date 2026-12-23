@@ -171,6 +171,7 @@ fn install_main(a: InstallArgs) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    runner::install_signal_handlers();
     let argv: Vec<String> = std::env::args().collect();
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
     if prog == "cpanm" {
