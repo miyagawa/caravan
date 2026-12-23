@@ -1121,9 +1121,13 @@ impl App {
     fn cmd_test_deps(&self, args: &[String]) -> Result<()> {
         let mut jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let mut only: Vec<String> = vec![];
+        let mut timeout = std::time::Duration::from_secs(30 * 60);
         let mut it = args.iter();
         while let Some(a) = it.next() {
-            if a == "-j" || a == "--jobs" {
+            if a == "--timeout" {
+                let secs: u64 = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("--timeout needs seconds\n"))?;
+                timeout = std::time::Duration::from_secs(secs.max(1));
+            } else if a == "-j" || a == "--jobs" {
                 jobs = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("-j needs a number\n"))?;
             } else if let Some(v) = a.strip_prefix("-j") {
                 jobs = v.parse().map_err(|_| anyhow!("bad -j {v}\n"))?;
@@ -1134,13 +1138,15 @@ impl App {
 
         let main = self.resolved()?;
         let snapshot = self.snapshot()?;
+        let selected = |a: &Artifact| (only.is_empty() || only.iter().any(|o| a.provides_pkg(o) || &a.distname() == o)) && a.path.join("t").is_dir();
 
-        // test requirements of the whole set, resolved against the store (built if missing)
+        // test requirements of the suites to run, resolved against the store (built if missing)
         let mut test_reqs = Requirements::default();
         {
             let repo = self.repo();
             for p in &main {
                 if let Some(a) = repo.by_path(p)
+                    && selected(a)
                     && let Some(meta) = a.meta()
                         && let Some(m) = meta.effective_prereqs(&[]).get("test", "requires") {
                             for (module, r) in m {
@@ -1172,8 +1178,7 @@ impl App {
         let targets: Vec<&Artifact> = main
             .iter()
             .filter_map(find)
-            .filter(|a| only.is_empty() || only.iter().any(|o| a.provides_pkg(o) || &a.distname() == o))
-            .filter(|a| a.path.join("t").is_dir())
+            .filter(|a| selected(a))
             .collect();
         if targets.is_empty() {
             println!("No test suites to run.");
@@ -1201,13 +1206,26 @@ impl App {
                     }
                     let log = logdir.join(format!("{name}.log"));
                     let start = std::time::Instant::now();
-                    let ok = run_tests(&perl, &dir, &files, &perl5lib, &env_path, &log);
+                    // a disposable copy: suites write into their dist dir, and artifacts are immutable
+                    let ws = logdir.join(&name);
+                    let outcome = match crate::store::copy_tree(&dir, &ws) {
+                        Ok(()) => run_tests(&perl, &ws, &files, &perl5lib, &env_path, &log, timeout),
+                        Err(e) => {
+                            let _ = std::fs::write(&log, format!("! Couldn't copy {} to a workspace: {e:#}\n", dir.display()));
+                            crate::runner::Outcome::Failed
+                        }
+                    };
                     let secs = start.elapsed().as_secs_f64();
-                    if ok {
-                        println!("Testing {name} ... OK ({secs:.1}s)");
-                    } else {
-                        println!("Testing {} ... FAIL ({:.1}s) see {}", name, secs, log.display());
-                        failed.lock().unwrap().push(name);
+                    match outcome {
+                        crate::runner::Outcome::Ok => {
+                            let _ = std::fs::remove_dir_all(&ws);
+                            println!("Testing {name} ... OK ({secs:.1}s)");
+                        }
+                        o => {
+                            let how = if matches!(o, crate::runner::Outcome::TimedOut) { "TIMEOUT" } else { "FAIL" };
+                            println!("Testing {} ... {} ({:.1}s) see {}", name, how, secs, log.display());
+                            failed.lock().unwrap().push(name);
+                        }
                     }
                 });
             }
@@ -1236,8 +1254,7 @@ impl App {
                 return Ok(found);
             }
             if prev.as_ref() == Some(&keys) {
-                eprintln!("! Couldn't build test dependencies: {}", keys.join(", "));
-                return Ok(found);
+                bail!("! Couldn't build test dependencies: {}\n", keys.join(", "));
             }
             println!("---> Building test dependencies: {}", keys.join(", "));
             prev = Some(keys);
@@ -1246,30 +1263,24 @@ impl App {
     }
 }
 
-fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, log: &Path) -> bool {
-    use std::os::unix::process::CommandExt;
-    let Ok(out) = std::fs::File::create(log) else { return false };
-    let Ok(err) = out.try_clone() else { return false };
-    let status = std::process::Command::new(perl)
-        .arg("-MExtUtils::Command::MM")
-        .arg("-MTest::Harness")
-        .arg("-e")
-        .arg("undef *Test::Harness::Switches; test_harness(0, 'blib/lib', 'blib/arch')")
-        .args(files)
-        .current_dir(dir)
-        .env("PERL5LIB", perl5lib)
-        .env("PATH", path)
-        .env("PERL_DL_NONLAZY", "1")
-        .env("PERL_USE_UNSAFE_INC", "1")
-        .env("NONINTERACTIVE_TESTING", "1")
-        .env("PERL_MM_USE_DEFAULT", "1")
-        .env_remove("PERL5OPT")
-        .stdin(std::process::Stdio::null())
-        .stdout(out)
-        .stderr(err)
-        .process_group(0)
-        .status();
-    matches!(status, Ok(s) if s.success())
+fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, log: &Path, timeout: std::time::Duration) -> crate::runner::Outcome {
+    let Ok(logger) = crate::log::Logger::new(log, true, false) else { return crate::runner::Outcome::Failed };
+    let mut argv = vec![
+        perl.display().to_string(),
+        "-MExtUtils::Command::MM".into(),
+        "-MTest::Harness".into(),
+        "-e".into(),
+        "undef *Test::Harness::Switches; test_harness(0, 'blib/lib', 'blib/arch')".into(),
+    ];
+    argv.extend(files.iter().cloned());
+    let env = [("PERL5LIB", perl5lib), ("PATH", path), ("PERL_DL_NONLAZY", "1"), ("PERL_USE_UNSAFE_INC", "1"), ("NONINTERACTIVE_TESTING", "1"), ("PERL_MM_USE_DEFAULT", "1")];
+    let spec = crate::runner::Spec {
+        argv: crate::runner::Argv::List(argv),
+        cwd: dir.to_path_buf(),
+        env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        env_remove: vec!["PERL5OPT".into()],
+    };
+    crate::runner::run(&logger, &spec, Some(timeout), log.parent().unwrap_or(dir))
 }
 
 // ---- resolver (Carmel::Resolver) ----------------------------------------------------
