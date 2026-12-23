@@ -204,55 +204,94 @@ fn find_files(dirs: &[PathBuf], want: impl Fn(&Path) -> bool) -> BTreeMap<String
     found
 }
 
-/// All artifacts in a store directory, indexed by package.
+/// All artifacts in a store directory. Loading only lists the directories; an artifact's
+/// install.json is read when it's asked for, and the package index is built the first
+/// time a lookup by package needs it, so resolving a pinned snapshot reads only the
+/// pinned artifacts however big the store is.
 pub struct Repository {
-    pub artifacts: Vec<Artifact>,
-    packages: HashMap<String, Vec<usize>>,
-    by_dist: HashMap<String, usize>,
+    entries: Vec<Entry>,
+    /// directory name (Dist-Version) -> entries
+    by_name: HashMap<String, Vec<usize>>,
+    by_path: HashMap<PathBuf, usize>,
+    /// package -> entries providing it
+    packages: OnceLock<HashMap<String, Vec<usize>>>,
+}
+
+struct Entry {
+    path: PathBuf,
+    artifact: OnceLock<Option<Artifact>>,
 }
 
 impl Repository {
     pub fn load(path: &Path) -> Repository {
-        let mut repo = Repository { artifacts: vec![], packages: HashMap::new(), by_dist: HashMap::new() };
+        let mut repo = Repository { entries: vec![], by_name: HashMap::new(), by_path: HashMap::new(), packages: OnceLock::new() };
         // <store>/<PAUSEID>/<Dist-Version>/blib
         let list = |d: &Path| -> Vec<PathBuf> {
-            let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            let mut v: Vec<PathBuf> = std::fs::read_dir(d)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                .map(|e| e.path())
+                .collect();
             v.sort();
             v
         };
         for author in list(path) {
             // a pre-PAUSE-ID store had <Dist-Version>/blib right here: move it under its author
             if author.join("blib/meta/install.json").is_file() {
-                if let Some(moved) = migrate_flat(path, &author)
-                    && let Ok(a) = Artifact::load(&moved)
-                {
-                    repo.add(a);
+                if let Some(moved) = migrate_flat(path, &author) {
+                    repo.add(moved);
                 }
                 continue;
             }
             for p in list(&author) {
-                if p.join("blib").is_dir()
-                    && let Ok(a) = Artifact::load(&p)
-                {
-                    repo.add(a);
+                // `<dist>.tmp-*` and the like are half-written imports; blib/meta marks a done one
+                if p.join("blib/meta").is_dir() {
+                    repo.add(p);
                 }
             }
         }
         repo
     }
 
-    fn add(&mut self, a: Artifact) {
-        let idx = self.artifacts.len();
-        for pkg in a.provides().keys() {
-            self.packages.entry(pkg.clone()).or_default().push(idx);
+    fn add(&mut self, path: PathBuf) {
+        let idx = self.entries.len();
+        if let Some(name) = path.file_name() {
+            self.by_name.entry(name.to_string_lossy().into_owned()).or_default().push(idx);
         }
-        self.by_dist.insert(a.distname(), idx);
-        self.artifacts.push(a);
+        self.by_path.insert(path.clone(), idx);
+        self.entries.push(Entry { path, artifact: OnceLock::new() });
+    }
+
+    fn get(&self, i: usize) -> Option<&Artifact> {
+        let e = &self.entries[i];
+        e.artifact.get_or_init(|| Artifact::load(&e.path).ok()).as_ref()
+    }
+
+    /// The artifact in this directory.
+    pub fn by_path(&self, path: &Path) -> Option<&Artifact> {
+        self.by_path.get(path).and_then(|&i| self.get(i))
+    }
+
+    fn packages(&self) -> &HashMap<String, Vec<usize>> {
+        self.packages.get_or_init(|| {
+            crate::trace::mark(|| format!("indexing {} artifacts", self.entries.len()));
+            let mut m: HashMap<String, Vec<usize>> = HashMap::new();
+            for i in 0..self.entries.len() {
+                if let Some(a) = self.get(i) {
+                    for pkg in a.provides().keys() {
+                        m.entry(pkg.clone()).or_default().push(i);
+                    }
+                }
+            }
+            m
+        })
     }
 
     /// Artifacts providing `pkg`, highest version of it first, then highest main version.
     pub fn list(&self, pkg: &str) -> Vec<&Artifact> {
-        let mut v: Vec<&Artifact> = self.packages.get(pkg).map(|ix| ix.iter().map(|&i| &self.artifacts[i]).collect()).unwrap_or_default();
+        let mut v: Vec<&Artifact> = self.packages().get(pkg).map(|ix| ix.iter().filter_map(|&i| self.get(i)).collect()).unwrap_or_default();
         v.sort_by(|a, b| b.version_for(pkg).cmp(&a.version_for(pkg)).then_with(|| b.version().cmp(&a.version())));
         v
     }
@@ -266,9 +305,13 @@ impl Repository {
         self.list(pkg).into_iter().filter(|a| req.accepts(&a.version_for(pkg))).collect()
     }
 
+    /// The artifact of `distname` (as a snapshot names it) providing `pkg`: looked up by
+    /// its directory first, without reading the rest of the store.
     pub fn find_dist(&self, pkg: &str, distname: &str) -> Option<&Artifact> {
-        if let Some(&i) = self.by_dist.get(distname) {
-            return Some(&self.artifacts[i]);
+        if let Some(ix) = self.by_name.get(distname)
+            && let Some(a) = ix.iter().filter_map(|&i| self.get(i)).find(|a| a.distname() == distname)
+        {
+            return Some(a);
         }
         self.list(pkg).into_iter().find(|a| a.distname() == distname)
     }

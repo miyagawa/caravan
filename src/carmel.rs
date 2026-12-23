@@ -163,7 +163,9 @@ impl App {
     fn repo(&self) -> std::rc::Rc<Repository> {
         let mut r = self.repo.borrow_mut();
         if r.is_none() {
+            crate::trace::mark(|| "loading the store".into());
             *r = Some(std::rc::Rc::new(Repository::load(&self.builds_dir())));
+            crate::trace::mark(|| "store loaded".into());
         }
         r.as_ref().unwrap().clone()
     }
@@ -245,19 +247,43 @@ impl App {
         Ok(reqs)
     }
 
+    /// Module::CoreList's view of this perl's core modules, cached per perl (it never changes).
     fn core(&self) -> &HashMap<String, String> {
         self.core.get_or_init(|| {
-            let out = std::process::Command::new(&self.perl().path)
+            let perl = self.perl();
+            let mut h = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname), &mut h);
+            let file = cache_dir().join("perl").join(format!("corelist-{:016x}.json", std::hash::Hasher::finish(&h)));
+            if let Ok(text) = std::fs::read_to_string(&file)
+                && let Ok(m) = serde_json::from_str::<HashMap<String, String>>(&text)
+                && !m.is_empty()
+            {
+                return m;
+            }
+            crate::trace::mark(|| "core module list".into());
+            crate::trace::PERL_SPAWNS.add(1);
+            let out = std::process::Command::new(&perl.path)
                 .arg("-MModule::CoreList")
                 .arg("-e")
                 .arg(r#"my $h = $Module::CoreList::version{$]+0} || {}; print "$_\t", (defined $h->{$_} ? $h->{$_} : ''), "\n" for keys %$h"#)
                 .output();
             let mut m = HashMap::new();
-            if let Ok(o) = out {
+            if let Ok(o) = out
+                && o.status.success()
+            {
                 for line in String::from_utf8_lossy(&o.stdout).lines() {
                     if let Some((k, v)) = line.split_once('\t') {
                         m.insert(k.to_string(), v.to_string());
                     }
+                }
+            }
+            if !m.is_empty()
+                && let Some(dir) = file.parent()
+                && std::fs::create_dir_all(dir).is_ok()
+            {
+                let tmp = file.with_extension(format!("tmp.{}", std::process::id()));
+                if std::fs::write(&tmp, serde_json::to_string(&m).unwrap_or_default()).is_ok() {
+                    let _ = std::fs::rename(&tmp, &file);
                 }
             }
             m
@@ -278,7 +304,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), latest: None, pins }
+        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -345,7 +371,7 @@ impl App {
     fn resolved_runtime(&self) -> Result<Vec<PathBuf>> {
         let paths = self.resolved()?;
         let repo = self.repo();
-        let arts: Vec<&Artifact> = paths.iter().filter_map(|p| repo.artifacts.iter().find(|a| &a.path == p)).collect();
+        let arts: Vec<&Artifact> = paths.iter().filter_map(|p| repo.by_path(p)).collect();
         Ok(self.runtime_set(&arts)?.iter().map(|a| a.path.clone()).collect())
     }
 
@@ -570,8 +596,9 @@ impl App {
 
     fn update_dependencies(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<()> {
         let artifacts = self.install(root, snapshot)?;
+        crate::trace::mark(|| "resolved".into());
         let repo = self.repo();
-        let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.artifacts.iter().find(|a| &a.path == p)).collect();
+        let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.by_path(p)).collect();
         if self.carton.is_some() {
             // carton: no .carmel/; the snapshot (unless deploying) and local/
             if !self.frozen.get() {
@@ -582,7 +609,9 @@ impl App {
         }
         // @INC gets only what's needed at run time; the snapshot pins everything
         self.dump_bootstrap(&self.runtime_set(&arts)?)?;
+        crate::trace::mark(|| "MySetup written".into());
         self.save_snapshot(&arts)?;
+        crate::trace::mark(|| "snapshot written".into());
         // local/ was rolled out before: keep it in sync (Carmel #93)
         if Path::new("local/.carmel").exists() {
             println!("---> Updating the rolled out local/");
@@ -610,9 +639,11 @@ impl App {
             {
                 let repo = self.repo();
                 // new requirements (all of them, without a snapshot) resolve to the latest (Carmel #65)
-                let latest = if self.prefer_latest.get() && !self.frozen.get() { self.latest_index(mirror.as_deref()) } else { None };
                 let mut resolver = self.resolver(&repo, snapshot);
-                resolver.latest = latest.as_deref();
+                if self.prefer_latest.get() && !self.frozen.get() {
+                    let mirror = mirror.clone();
+                    resolver.latest = Some(Box::new(move || self.latest_index(mirror.as_deref())));
+                }
                 resolver.resolve(
                     &mut root,
                     &mut |a, _| {
@@ -799,7 +830,7 @@ impl App {
     fn cmd_list(&self) -> Result<()> {
         let repo = self.repo();
         let mut arts: Vec<PathBuf> = self.resolved()?;
-        let mut list: Vec<&Artifact> = arts.drain(..).filter_map(|p| repo.artifacts.iter().find(|a| a.path == p)).collect();
+        let mut list: Vec<&Artifact> = arts.drain(..).filter_map(|p| repo.by_path(&p)).collect();
         list.sort_by(|a, b| a.package().cmp(b.package()));
         for a in list {
             println!("{} ({})", a.package(), a.version_str());
@@ -1137,7 +1168,7 @@ impl App {
         {
             let repo = self.repo();
             for p in &main {
-                if let Some(a) = repo.artifacts.iter().find(|a| &a.path == p)
+                if let Some(a) = repo.by_path(p)
                     && let Some(meta) = a.meta()
                         && let Some(m) = meta.effective_prereqs(&[]).get("test", "requires") {
                             for (module, r) in m {
@@ -1149,7 +1180,7 @@ impl App {
         let test_arts = self.resolve_extra(test_reqs, snapshot.as_ref())?;
 
         let repo = self.repo();
-        let find = |p: &PathBuf| repo.artifacts.iter().find(|a| &a.path == p);
+        let find = |p: &PathBuf| repo.by_path(p);
         let mut inc: Vec<String> = vec![];
         let mut path: Vec<String> = vec![];
         for p in main.iter().chain(test_arts.iter()) {
@@ -1277,7 +1308,9 @@ struct Resolver<'a> {
     core: &'a HashMap<String, String>,
     /// when set, a requirement not in the snapshot is satisfied only by an artifact at the
     /// index's version (CPAN's, or the project mirror's), unless the requirement rules it out
-    latest: Option<&'a crate::index::PackagesIndex>,
+    /// loads that index, only when an unpinned requirement needs it
+    latest: Option<Box<dyn Fn() -> Option<std::sync::Arc<crate::index::PackagesIndex>> + 'a>>,
+    latest_index: OnceLock<Option<std::sync::Arc<crate::index::PackagesIndex>>>,
     /// module -> the distribution the cpanfile pins it to (`dist => 'AUTHOR/Dist-1.0.tar.gz'`)
     pins: HashMap<String, String>,
 }
@@ -1308,7 +1341,7 @@ impl<'a> Resolver<'a> {
                 None if pin.is_some() => self.repo.find_match(module, |a| Some(&a.distname()) == pin),
                 None => {
                     let floor = self
-                        .latest
+                        .latest()
                         .and_then(|i| i.lookup(module))
                         .and_then(|f| f.version)
                         .filter(|v| v != "undef" && root.accepts_module(module, v))
@@ -1342,6 +1375,11 @@ impl<'a> Resolver<'a> {
             }
         }
         Ok(())
+    }
+
+    fn latest(&self) -> Option<&crate::index::PackagesIndex> {
+        let load = self.latest.as_ref()?;
+        self.latest_index.get_or_init(load).as_deref()
     }
 
     fn should_handle(&self, module: &str, want: &str, dist: Option<&SnapshotDist>) -> bool {

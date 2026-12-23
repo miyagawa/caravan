@@ -538,7 +538,8 @@ impl Engine {
     fn install_prebuilt(&self, job: &mut Job, id: TaskId, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
         job.chat(&format!("Using the prebuilt artifact {}\n", dir.display()));
         let meta = Meta::load_first(dir, &["blib/meta/MYMETA.json", "MYMETA.json"]).map(|(_, m)| m).unwrap_or_default();
-        let deps = deps_from_prereqs(&meta.effective_prereqs(&[]), &["build", "runtime"], &self.opts.install_types);
+        // it's built: what its users need is its runtime dependencies, not its build ones
+        let deps = deps_from_prereqs(&meta.effective_prereqs(&[]), &["runtime"], &self.opts.install_types);
         if !self.install_deps_bailout(job, id, &dist.distvname, depth, &deps) {
             return DepOutcome::Failed;
         }
