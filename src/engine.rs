@@ -1548,6 +1548,18 @@ impl Engine {
         // recommends too, for Makefile.PLs that promote them, built 6-24 unneeded dists and
         // made Plack/Dancer2 2x slower.)
         let mut deps = deps_from_prereqs(&meta.effective_prereqs(&self.features_for(&meta, depth)), phases, &self.opts.install_types);
+        // ...but the `::XS` modules a Makefile.PL promotes when it can compile (JSON::MaybeXS ->
+        // Cpanel::JSON::XS) are worth starting now: they're often the longest build in the tree
+        if meta.dynamic_config != Some(false)
+            && !self.opts.pure_perl
+            && let Ok(pl) = std::fs::read_to_string(dir.join("Makefile.PL"))
+        {
+            for m in crate::static_install::xs_promotions(&pl) {
+                if !deps.iter().any(|d| d.module == m) {
+                    deps.push(Dep::new(&m, "0", "requires"));
+                }
+            }
+        }
         self.merge_with_cpanfile(&mut deps, false);
         let early: Vec<Dep> = deps.into_iter().filter(|d| d.is_requirement() && d.module != "perl" && self.should_install(job, &d.module, &d.version)).collect();
         if early.is_empty() {
@@ -1608,7 +1620,7 @@ impl Engine {
         // a static install needs no configure deps, but a project's snapshot pins them (as
         // Carmel's does): build them into the store anyway, so the snapshot is the same
         // whether or not this dist happened to install statically
-        let pin_config_deps = static_mode.is_some() && self.opts.artifact_repo.is_some();
+        let pin_config_deps = static_mode.is_some() && self.opts.pin_configure_deps;
         if pin_config_deps {
             // nothing here needs them: in the background, unless there's no background
             let bg = self.background.lock().unwrap().clone();

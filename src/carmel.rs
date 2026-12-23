@@ -528,6 +528,7 @@ impl App {
 
         let mut opts = crate::options::Options::parse_with_env(&args, None)?;
         opts.artifact_repo = Some(self.builds_dir());
+        opts.pin_configure_deps = true;
         opts.rebuild = rebuild;
         opts.no_summary = native();
         opts.mirror_first = mirror.is_some() && !mirror_only;

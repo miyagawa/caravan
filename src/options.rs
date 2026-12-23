@@ -51,6 +51,9 @@ pub struct Options {
     pub artifact_repo: Option<std::path::PathBuf>,
     /// Build again even when the artifact store has the distribution.
     pub rebuild: bool,
+    /// A snapshot will pin every dist's configure deps (carmel, carton, project installs):
+    /// build them even for dists that install statically and so don't need them.
+    pub pin_configure_deps: bool,
     /// Search the first mirror's index before CPAN MetaDB (a project mirror with CPAN fallback).
     pub mirror_first: bool,
     /// Build into the artifact store through a staging lib, then roll out only the targets'
@@ -123,6 +126,7 @@ impl Default for Options {
             cascade_search: false,
             artifact_repo: None,
             rebuild: false,
+            pin_configure_deps: false,
             mirror_first: false,
             final_lib: None,
             store_install: false,

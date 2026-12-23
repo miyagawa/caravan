@@ -42,6 +42,37 @@ pub fn mode(dir: &Path, meta: &Meta) -> Option<Mode> {
     is_plain_eumm(&text).then_some(Mode::MakeMaker)
 }
 
+/// `::XS` modules a dynamic Makefile.PL adds to its prereqs when it can build XS:
+/// `requires('Foo::XS'`, `runtime_requires('Foo::XS'` (Module::Install style helpers) and
+/// `{PREREQ_PM}{'Foo::XS'}` (JSON::MaybeXS, Package::Stash, Ref::Util). A guess, for starting
+/// them early: what gets installed still follows MYMETA.
+pub fn xs_promotions(makefile_pl: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for line in code_lines(makefile_pl) {
+        let mut rest = line;
+        while let Some(i) = rest.find(['\'', '"']) {
+            let q = rest.as_bytes()[i] as char;
+            let before = rest[..i].trim_end();
+            let after = &rest[i + 1..];
+            let Some(end) = after.find(q) else { break };
+            let name = &after[..end];
+            rest = &after[end + 1..];
+            // requires / runtime_requires, not test_requires / build_requires
+            let word = before.trim_end_matches(['(', ' ']).rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+            let call = word == "requires" || word == "runtime_requires";
+            let prereq_pm = before.ends_with("{PREREQ_PM}{");
+            if (call || prereq_pm)
+                && name.ends_with("::XS")
+                && name.split("::").all(|p| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                && !out.iter().any(|m| m == name)
+            {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
 fn code_lines(text: &str) -> Vec<&str> {
     let mut out = vec![];
     let mut pod = false;
@@ -69,7 +100,15 @@ fn is_plain_mbt(text: &str) -> bool {
     let lines = code_lines(text);
     lines.iter().all(|l| {
         let l = l.trim_end_matches(';').trim();
-        l.starts_with("use ") && (l.contains("Module::Build::Tiny") || l == "use strict" || l == "use warnings" || l.starts_with("use 5") || l.starts_with("use v5"))
+        l.starts_with("use ")
+            && (l.contains("Module::Build::Tiny")
+                || l == "use strict"
+                || l == "use warnings"
+                || l.starts_with("use 5")
+                || l.starts_with("use v5")
+                // Module-Build-Tiny's own Build.PL loads itself from lib/
+                || l == "use lib 'lib'"
+                || l == "use lib \"lib\"")
             || l == "Build_PL()"
             || l == "Build_PL"
     }) && lines.iter().any(|l| l.contains("Build_PL"))
@@ -466,6 +505,7 @@ mod tests {
     #[test]
     fn plain_build_pl() {
         assert!(is_plain_mbt("use 5.008001;\nuse strict;\nuse Module::Build::Tiny 0.035;\nBuild_PL();\n"));
+        assert!(is_plain_mbt("use strict;\nuse lib 'lib';\nuse Module::Build::Tiny 0.034;\nBuild_PL();\n"));
         assert!(!is_plain_mbt("use Module::Build;\nModule::Build->new(module_name => 'X')->create_build_script;\n"));
     }
 }
@@ -572,10 +612,13 @@ const HARMLESS_MY_OVERRIDES: &[&str] = &[
 /// Subs a Makefile.PL defines as MY::name or inside `package MY`.
 fn my_overrides(pl: &str) -> Vec<String> {
     let mut out = vec![];
-    let mut in_my = false;
+    // the brace depth `package MY` was declared at: it lasts until that block closes (a
+    // `{ package MY; ... }` block, or to the end of the file at the top level)
+    let mut in_my: Option<i32> = None;
+    let mut depth = 0i32;
     for line in code_lines(pl) {
         if let Some(p) = line.strip_prefix("package ") {
-            in_my = p.trim_end_matches([';', '{', ' ']).trim() == "MY";
+            in_my = (p.trim_end_matches([';', '{', ' ']).trim() == "MY").then_some(depth);
         }
         let name = |rest: &str| rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("").to_string();
         if let Some(i) = line.find("MY::") {
@@ -583,8 +626,26 @@ fn my_overrides(pl: &str) -> Vec<String> {
             if !n.is_empty() && (line.contains("sub ") || line.contains('*')) {
                 out.push(n);
             }
-        } else if in_my && let Some(rest) = line.strip_prefix("sub ") {
-            out.push(name(rest.trim()));
+        } else if in_my.is_some() {
+            if let Some(rest) = line.strip_prefix("sub ") {
+                out.push(name(rest.trim()));
+            } else if let Some(rest) = line.strip_prefix('*')
+                && rest.contains("= sub")
+            {
+                out.push(name(rest));
+            }
+        }
+        for c in line.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if in_my.is_some_and(|d| depth < d) {
+                        in_my = None;
+                    }
+                }
+                _ => {}
+            }
         }
     }
     out
@@ -658,10 +719,19 @@ pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
     }
 
     #[test]
+    fn xs_promotions_parse() {
+        let pl = "  $MM_ARGS{PREREQ_PM}{'Cpanel::JSON::XS'} = '2.3310';\nrequires('Package::Stash::XS', '0.26') if can_xs();\n    runtime_requires('Ref::Util::XS');\n    test_requires('Test::XS');\nrecommends => { 'Foo::XS' => 1 },\n# requires('Commented::XS');\nrequires 'Bare::XS';\n";
+        assert_eq!(xs_promotions(pl), vec!["Cpanel::JSON::XS", "Package::Stash::XS", "Ref::Util::XS", "Bare::XS"]);
+    }
+
+    #[test]
     fn my_overrides_parse() {
         assert_eq!(my_overrides("package MY;\nsub test_via_harness {\n}\nsub postamble { 1 }\n"), vec!["test_via_harness", "postamble"]);
         assert_eq!(my_overrides("sub MY::postamble { '' }\n*MY::pm_to_blib = sub {};\n"), vec!["postamble", "pm_to_blib"]);
         assert!(my_overrides("use ExtUtils::MakeMaker;\nWriteMakefile(NAME => 'X');\n").is_empty());
+        // a `package MY` inside a block ends with the block (Ref-Util)
+        let pl = "if (1) {\n  package MY;\n  no warnings;\n  *install = sub {\n  };\n}\nsub _add_prereq {\n}\n";
+        assert_eq!(my_overrides(pl), vec!["install"]);
     }
 
     #[test]
