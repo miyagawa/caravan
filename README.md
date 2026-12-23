@@ -48,12 +48,13 @@ cpm v1.0.1 on the same machine:
 | `copper update [Foo]` | moves the snapshot to the newest versions the cpanfile allows (all modules, or the ones named), and installs |
 | `copper install` | installs the project; `--frozen` installs exactly the snapshot |
 | `copper install -L local` | ... and copies the modules into `local/`, for deploying without copper |
+| `copper install Foo` | in a project: `copper add Foo` (as `npm install foo` adds to package.json); with `-L local`, also copies into `local/` |
 | `copper package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
 | `copper install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
 | `copper exec -- CMD` | runs CMD with the project's modules and perl |
 | `copper run script.pl` | `copper exec perl script.pl` |
-| `copper install -L DIR Foo` | installs modules (not a project) into DIR, local::lib layout |
-| `copper install -g Foo` | installs into the perl's site library, or `~/perl5` if that isn't writable |
+| `copper install -L DIR Foo` | outside a project: installs modules into DIR, local::lib layout (in a project: `copper cpm install -L DIR Foo`) |
+| `copper install -g Foo` | installs into the perl's site library, or `~/perl5` if that isn't writable (never edits a cpanfile) |
 | `copper perl list / install / pin / find / uninstall` | manages perls |
 
 ### Perls

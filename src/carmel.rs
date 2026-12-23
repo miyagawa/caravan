@@ -306,17 +306,7 @@ impl App {
         } else if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE") {
             return PathBuf::from(p);
         }
-        let mut cur = cwd();
-        loop {
-            let try_ = cur.join("cpanfile");
-            if try_.is_file() {
-                return try_;
-            }
-            if !cur.pop() {
-                break;
-            }
-        }
-        PathBuf::from("cpanfile")
+        project_cpanfile().unwrap_or_else(|| PathBuf::from("cpanfile"))
     }
 
     fn cpanfile(&self) -> Result<CpanFile> {
@@ -1232,7 +1222,7 @@ impl App {
         let archname = self.perl().archname.clone();
         for p in arts {
             let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            if self.carton.is_none() || self.verbose {
+            if (self.carton.is_none() && !native()) || self.verbose {
                 println!("Installing {} to {}", name, base.display());
             }
             crate::store::rollout(p, &tmp, &archname, |f| {
@@ -1246,6 +1236,9 @@ impl App {
             std::fs::write(tmp.join(".carmel"), "")?;
         }
         std::fs::write(tmp.join(ROLLOUT_MARK), &mark)?;
+        if native() && !self.verbose {
+            println!("Copied {} {} into {}", arts.len(), if arts.len() == 1 { "dist" } else { "dists" }, base.display());
+        }
         if base.exists() {
             let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
             std::fs::rename(&base, &old)?;
@@ -1471,6 +1464,23 @@ fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)>
         }
     }
     m
+}
+
+/// The project's cpanfile: here or in a parent directory (what `copper add` edits)
+pub fn project_cpanfile() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE") {
+        return Some(PathBuf::from(p));
+    }
+    let mut cur = cwd();
+    loop {
+        let f = cur.join("cpanfile");
+        if f.is_file() {
+            return Some(f);
+        }
+        if !cur.pop() {
+            return None;
+        }
+    }
 }
 
 /// A lib a rollout may replace: empty, or made by one
