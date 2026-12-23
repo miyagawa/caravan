@@ -106,6 +106,12 @@ struct InstallArgs {
     /// perl to build with (default: perl in PATH)
     #[arg(long)]
     perl: Option<String>,
+    /// Print the failing steps' build log tails (default when stderr isn't a terminal)
+    #[arg(long, overrides_with = "no_show_build_log_on_failure")]
+    show_build_log_on_failure: bool,
+    /// Don't print build log tails on failure
+    #[arg(long)]
+    no_show_build_log_on_failure: bool,
     #[arg(short, long)]
     verbose: bool,
     #[arg(short, long)]
@@ -214,6 +220,9 @@ fn install_main(a: InstallArgs) -> ExitCode {
     };
     let report = engine.execute();
     let ok = report.ok();
+    if !a.verbose {
+        log::print_failures(if a.show_build_log_on_failure { Some(true) } else if a.no_show_build_log_on_failure { Some(false) } else { None });
+    }
     let mut loaded = vec![];
     for p in engine.artifacts() {
         match store::Artifact::load(&p) {

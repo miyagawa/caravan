@@ -9,6 +9,34 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+static FAILURES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// The failed steps so far: (what was being done, command and output tail).
+pub fn take_failures() -> Vec<(String, String)> {
+    std::mem::take(&mut *FAILURES.lock().unwrap())
+}
+
+/// Print the failed steps' log tails to stderr: when COPPER_BUILD_LOG_ON_FAILURE is 1, or
+/// by default when stderr isn't a terminal (CI) and it isn't 0. `force` overrides both.
+pub fn print_failures(force: Option<bool>) {
+    let env = std::env::var("COPPER_BUILD_LOG_ON_FAILURE").ok();
+    let show = force.unwrap_or_else(|| match env.as_deref() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => !std::io::IsTerminal::is_terminal(&std::io::stderr()),
+    });
+    let failures = take_failures();
+    if !show {
+        return;
+    }
+    for (step, tail) in failures {
+        eprintln!("---> {step} failed. The end of its build log:");
+        for l in tail.lines() {
+            eprintln!("  | {l}");
+        }
+    }
+}
+
 pub struct Logger {
     pub path: PathBuf,
     file: Mutex<File>,
@@ -106,6 +134,10 @@ impl<'a> Job<'a> {
     }
 
     pub fn fail(&mut self, msg: &str, always: bool) {
+        if let Some(tail) = crate::runner::take_last_failure() {
+            let step = self.progress.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| msg.trim_end().to_string());
+            FAILURES.lock().unwrap().push((step, tail));
+        }
         if let Some(p) = self.progress.take() {
             if p.is_empty() {
                 self.log.out("FAIL\n", false, false);

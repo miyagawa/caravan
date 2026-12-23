@@ -62,6 +62,17 @@ fn register(pid: i32) -> Option<usize> {
     None
 }
 
+const TAIL_LINES: usize = 30;
+
+thread_local! {
+    static LAST_FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The command and output tail of the last step that failed on this thread, if any.
+pub fn take_last_failure() -> Option<String> {
+    LAST_FAILURE.with(|l| l.borrow_mut().take())
+}
+
 pub enum Outcome {
     Ok,
     Failed,
@@ -155,11 +166,22 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
         RUNNING[i].store(0, AtomicOrdering::SeqCst);
     }
 
+    let failed = !matches!(status, Some(st) if st.success());
     if capture.is_some() {
         if let Ok(mut f) = std::fs::File::open(&capture_path) {
             let mut buf = vec![];
             let _ = f.read_to_end(&mut buf);
             log.log_bytes(&buf);
+            if failed {
+                let text = String::from_utf8_lossy(&buf);
+                let lines: Vec<&str> = text.lines().collect();
+                let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
+                let cmd = match &spec.argv {
+                    Argv::List(v) => v.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "),
+                    Argv::Shell(s) => s.clone(),
+                };
+                LAST_FAILURE.with(|l| *l.borrow_mut() = Some(format!("$ {cmd}\n{tail}")));
+            }
         }
         let _ = std::fs::remove_file(&capture_path);
     }

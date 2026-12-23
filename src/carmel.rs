@@ -417,6 +417,9 @@ impl App {
             engine.set_cpanfile_options(cf);
         }
         let ok = engine.run();
+        if !ok {
+            crate::log::print_failures(None);
+        }
         let artifacts = engine.artifacts();
         let log = engine.log_path();
         drop(engine);
