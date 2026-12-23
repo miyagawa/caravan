@@ -155,9 +155,30 @@ struct State {
     done: HashMap<TaskId, DepOutcome>,
     /// task -> tasks it is waiting for
     waits: HashMap<TaskId, HashSet<TaskId>>,
+    /// global merge (store installs): every requirement on a module seen so far, merged
+    wanted: HashMap<String, crate::requirements::Requirement>,
+    /// global merge: the module version each module's task resolved to
+    chosen: HashMap<String, String>,
 }
 
 impl State {
+    /// Merge `version` into what's wanted of `module`; true if that narrowed it. A
+    /// conflicting requirement isn't merged: the resolver reports it with its source.
+    fn want(&mut self, module: &str, version: Option<&str>) -> bool {
+        let Some(r) = version.and_then(|v| crate::requirements::Requirement::parse(v).ok()) else {
+            self.wanted.entry(module.to_string()).or_default();
+            return false;
+        };
+        let cur = self.wanted.entry(module.to_string()).or_default();
+        let before = cur.as_string();
+        let mut next = cur.clone();
+        if next.try_merge(&r).is_err() {
+            return false;
+        }
+        *cur = next;
+        cur.as_string() != before
+    }
+
     fn new_task(&mut self) -> TaskId {
         self.next_id += 1;
         self.next_id
@@ -450,6 +471,14 @@ impl Engine {
             .collect();
         // the targets' trees build in parallel, like dependencies do (they were one after
         // another: a cpanfile's requires waited for each other); results in argument order
+        // every target's requirement is known before any lookup (Try::Tiny '< 0.30' in the
+        // cpanfile bounds Plack's Try::Tiny too)
+        if self.global_merge() {
+            let mut st = self.state.lock().unwrap();
+            for (m, v) in &targets {
+                st.want(m, v.as_deref());
+            }
+        }
         let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Uninstall && targets.len() > 1 && std::env::var_os("COPPER_SERIAL_ROOTS").is_none();
         let outcomes: Vec<DepOutcome> = if parallel {
             std::thread::scope(|s| {
@@ -594,11 +623,18 @@ impl Engine {
         // seen: wait for the job already working on it (cpanm: "Already tried")
         let id = {
             let mut st = self.state.lock().unwrap();
+            let narrowed = self.global_merge() && st.want(module, version);
             if let Some(&other) = st.modules.get(module) {
-                drop(st);
-                job.chat(&format!("Already tried {module}. Skipping.\n"));
-                // a cycle: proceed as cpanm does (the dependency check afterwards decides)
-                return self.wait_for(parent, other).unwrap_or(DepOutcome::Satisfied);
+                // a requirement that rules out what the module resolved to: resolve it again
+                // (the resolver picks the artifact that satisfies everything)
+                let stale = narrowed && st.chosen.get(module).is_some_and(|v| !st.wanted[module].accepts_str(v));
+                if !stale {
+                    drop(st);
+                    job.chat(&format!("Already tried {module}. Skipping.\n"));
+                    // a cycle: proceed as cpanm does (the dependency check afterwards decides)
+                    return self.wait_for(parent, other).unwrap_or(DepOutcome::Satisfied);
+                }
+                st.chosen.remove(module);
             }
             let id = st.new_task();
             st.modules.insert(module.to_string(), id);
@@ -612,9 +648,21 @@ impl Engine {
         {
             self.task_parents.lock().unwrap().insert(id, p);
         }
+        // look up what every requirement seen so far allows, not just this one's
+        let merged = self.global_merge().then(|| self.state.lock().unwrap().wanted.get(module).map(|r| r.as_string())).flatten();
+        let version = match &merged {
+            Some(m) if !m.is_empty() && m != "0" => Some(m.as_str()),
+            _ => version,
+        };
         let outcome = self.install_module_inner(&mut job, id, module, depth, version, dep);
         self.finish(id, outcome.clone());
         outcome
+    }
+
+    /// Store installs merge requirements across the whole tree, as Carmel and cpm do (a
+    /// module gets one version); cpanm installs resolve each one where it's met
+    fn global_merge(&self) -> bool {
+        self.opts.artifact_repo.is_some() && std::env::var_os("COPPER_NO_GLOBAL_MERGE").is_none()
     }
 
     fn install_module_inner(&self, job: &mut Job, id: TaskId, module: &str, depth: usize, version: Option<&str>, dep: Option<&Dep>) -> DepOutcome {
@@ -634,6 +682,11 @@ impl Engine {
             job.fail(&format!("Couldn't find module or a distribution {what}"), true);
             return DepOutcome::Failed;
         };
+        if self.global_merge()
+            && let Some(v) = dist.module_version.clone().or_else(|| (!dist.version.is_empty()).then(|| dist.version.clone()))
+        {
+            self.state.lock().unwrap().chosen.insert(module.to_string(), v);
+        }
 
         if !dist.distvname.is_empty() {
             let mut st = self.state.lock().unwrap();
