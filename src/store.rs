@@ -1,0 +1,328 @@
+//! The artifact store (Carmel/cpm style): each distribution is built once into
+//! `<COPPER_HOME>/builds/<perl version>-<archname>/<Dist-Version>/` (the build directory,
+//! with `blib/` and `blib/meta/{install.json,MYMETA.json}`). Projects resolve against the
+//! store and load modules straight from the blib directories, or roll them out into a lib.
+
+use crate::meta::Meta;
+use crate::requirements::Requirements;
+use crate::version::Version;
+use anyhow::{anyhow, Context, Result};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+#[derive(Debug)]
+pub struct Artifact {
+    pub path: PathBuf,
+    pub install: Value,
+    meta: OnceLock<Option<Meta>>,
+}
+
+impl Artifact {
+    pub fn load(dir: &Path) -> Result<Artifact> {
+        let file = dir.join("blib/meta/install.json");
+        let text = std::fs::read_to_string(&file).with_context(|| format!("Can't read build artifact from {}", dir.display()))?;
+        let mut install: Value = serde_json::from_str(&text)?;
+        let name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if std::env::var_os("PERL_CARMEL_NO_DEFAULT_PATCHES").is_none() {
+            patch(&name, &mut install);
+        }
+        Ok(Artifact { path: dir.to_path_buf(), install, meta: OnceLock::new() })
+    }
+
+    pub fn distname(&self) -> String {
+        self.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    pub fn package(&self) -> &str {
+        self.install["name"].as_str().unwrap_or("")
+    }
+
+    pub fn pathname(&self) -> &str {
+        self.install["pathname"].as_str().unwrap_or("")
+    }
+
+    pub fn provides(&self) -> BTreeMap<String, Option<String>> {
+        let mut out = BTreeMap::new();
+        if let Some(p) = self.install["provides"].as_object() {
+            for (k, v) in p {
+                out.insert(k.clone(), v.get("version").and_then(value_str));
+            }
+        }
+        out
+    }
+
+    pub fn provides_pkg(&self, pkg: &str) -> bool {
+        self.install["provides"].get(pkg).is_some()
+    }
+
+    /// The version of `pkg` as a string (Carmel prints version->parse($v || 0)).
+    pub fn version_str_for(&self, pkg: &str) -> String {
+        match self.install["provides"].get(pkg).and_then(|p| p.get("version")).and_then(value_str) {
+            Some(v) if !v.is_empty() && v != "0" => v,
+            _ => "0".into(),
+        }
+    }
+
+    pub fn version_for(&self, pkg: &str) -> Version {
+        Version::parse(&self.version_str_for(pkg)).unwrap_or_else(Version::zero)
+    }
+
+    pub fn version(&self) -> Version {
+        self.version_for(self.package())
+    }
+
+    pub fn version_str(&self) -> String {
+        self.version_str_for(self.package())
+    }
+
+    pub fn meta(&self) -> Option<&Meta> {
+        self.meta
+            .get_or_init(|| {
+                let p = self.path.join("blib/meta/MYMETA.json");
+                let p = if p.exists() { p } else { self.path.join("MYMETA.json") };
+                Meta::load(&p).ok()
+            })
+            .as_ref()
+    }
+
+    /// configure + build + runtime requires, merged (Carmel's requirements / snapshot's).
+    pub fn requirements(&self) -> Requirements {
+        let mut reqs = Requirements::default();
+        if let Some(meta) = self.meta() {
+            let prereqs = meta.effective_prereqs(&[]);
+            for phase in ["configure", "build", "runtime"] {
+                if let Some(m) = prereqs.get(phase, "requires") {
+                    for (module, req) in m {
+                        reqs.add(module, req);
+                    }
+                }
+            }
+        }
+        reqs
+    }
+
+    pub fn blib(&self) -> PathBuf {
+        self.path.join("blib")
+    }
+
+    pub fn libs(&self) -> Vec<PathBuf> {
+        vec![self.blib().join("arch"), self.blib().join("lib")]
+    }
+
+    pub fn paths(&self) -> Vec<PathBuf> {
+        vec![self.blib().join("script"), self.blib().join("bin")]
+    }
+
+    pub fn nonempty_libs(&self) -> Vec<PathBuf> {
+        self.libs().into_iter().filter(|d| nonempty(d)).collect()
+    }
+
+    pub fn nonempty_paths(&self) -> Vec<PathBuf> {
+        self.paths().into_iter().filter(|d| nonempty(d)).collect()
+    }
+
+    /// "Foo/Bar.pm" => ".../blib/lib/Foo/Bar.pm"
+    pub fn module_files(&self) -> BTreeMap<String, PathBuf> {
+        find_files(&self.libs(), |p| p.extension().map(|e| e == "pm").unwrap_or(false))
+    }
+
+    /// "cpanm" => ".../blib/script/cpanm"
+    pub fn executables(&self) -> BTreeMap<String, PathBuf> {
+        find_files(&self.paths(), |p| !p.to_string_lossy().ends_with(".exists"))
+    }
+}
+
+/// Carmel::DefaultPatches: fix up the metadata of known-broken distributions.
+fn patch(distname: &str, install: &mut Value) {
+    match distname {
+        // declares `package Time::Piece` (with its own version) inside MySQL.pm
+        "Time-Piece-MySQL-0.06" => {
+            if let Some(p) = install["provides"].as_object_mut() {
+                p.remove("Time::Piece");
+            }
+        }
+        "Proc-PID-File-Fcntl-1.01" => {
+            install["provides"]["Proc::PID::File::Fcntl"]["version"] = Value::String("1.01".into());
+        }
+        _ => {}
+    }
+}
+
+fn value_str(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Null => None,
+        other => Some(other.to_string()),
+    }
+}
+
+fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut ents: Vec<_> = rd.flatten().collect();
+    ents.sort_by_key(|e| e.file_name());
+    for e in ents {
+        let p = e.path();
+        match e.file_type() {
+            Ok(t) if t.is_dir() => walk_files(&p, out),
+            Ok(t) if t.is_file() => out.push(p),
+            _ => {}
+        }
+    }
+}
+
+fn nonempty(dir: &Path) -> bool {
+    let mut files = vec![];
+    walk_files(dir, &mut files);
+    files.iter().any(|f| !f.to_string_lossy().ends_with(".exists"))
+}
+
+fn find_files(dirs: &[PathBuf], want: impl Fn(&Path) -> bool) -> BTreeMap<String, PathBuf> {
+    let mut found = BTreeMap::new();
+    for d in dirs {
+        let mut files = vec![];
+        walk_files(d, &mut files);
+        for f in files {
+            if want(&f) {
+                if let Ok(rel) = f.strip_prefix(d) {
+                    found.insert(rel.to_string_lossy().into_owned(), f.clone());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// All artifacts in a store directory, indexed by package.
+pub struct Repository {
+    pub path: PathBuf,
+    pub artifacts: Vec<Artifact>,
+    packages: HashMap<String, Vec<usize>>,
+    by_dist: HashMap<String, usize>,
+}
+
+impl Repository {
+    pub fn load(path: &Path) -> Repository {
+        let mut repo = Repository { path: path.to_path_buf(), artifacts: vec![], packages: HashMap::new(), by_dist: HashMap::new() };
+        if let Ok(rd) = std::fs::read_dir(path) {
+            let mut ents: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            ents.sort();
+            for p in ents {
+                if p.join("blib").is_dir() {
+                    if let Ok(a) = Artifact::load(&p) {
+                        repo.add(a);
+                    }
+                }
+            }
+        }
+        repo
+    }
+
+    fn add(&mut self, a: Artifact) {
+        let idx = self.artifacts.len();
+        for pkg in a.provides().keys() {
+            self.packages.entry(pkg.clone()).or_default().push(idx);
+        }
+        self.by_dist.insert(a.distname(), idx);
+        self.artifacts.push(a);
+    }
+
+    /// Artifacts providing `pkg`, highest version of it first, then highest main version.
+    pub fn list(&self, pkg: &str) -> Vec<&Artifact> {
+        let mut v: Vec<&Artifact> = self.packages.get(pkg).map(|ix| ix.iter().map(|&i| &self.artifacts[i]).collect()).unwrap_or_default();
+        v.sort_by(|a, b| b.version_for(pkg).cmp(&a.version_for(pkg)).then_with(|| b.version().cmp(&a.version())));
+        v
+    }
+
+    pub fn find(&self, pkg: &str, want: &str) -> Option<&Artifact> {
+        self.find_all(pkg, want).into_iter().next()
+    }
+
+    pub fn find_all(&self, pkg: &str, want: &str) -> Vec<&Artifact> {
+        let req = crate::requirements::Requirement::parse(want).unwrap_or_default();
+        self.list(pkg).into_iter().filter(|a| req.accepts(&a.version_for(pkg))).collect()
+    }
+
+    pub fn find_dist(&self, pkg: &str, distname: &str) -> Option<&Artifact> {
+        if let Some(&i) = self.by_dist.get(distname) {
+            return Some(&self.artifacts[i]);
+        }
+        self.list(pkg).into_iter().find(|a| a.distname() == distname)
+    }
+
+    pub fn find_match(&self, pkg: &str, cb: impl Fn(&Artifact) -> bool) -> Option<&Artifact> {
+        self.list(pkg).into_iter().find(|a| cb(a))
+    }
+}
+
+/// Copy a build directory into the store, replacing what's there (atomically, by rename).
+pub fn import(build_dir: &Path, store: &Path, distvname: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(store)?;
+    let dest = store.join(distvname);
+    let tmp = store.join(format!(".{}.tmp-{}", distvname, std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy_tree(build_dir, &tmp)?;
+    if dest.exists() {
+        let old = store.join(format!(".{}.old-{}", distvname, std::process::id()));
+        std::fs::rename(&dest, &old)?;
+        std::fs::rename(&tmp, &dest)?;
+        let _ = std::fs::remove_dir_all(&old);
+    } else {
+        std::fs::rename(&tmp, &dest)?;
+    }
+    Ok(dest)
+}
+
+/// Recursive copy, keeping permissions and symlinks.
+pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let src = e.path();
+        let dst = to.join(e.file_name());
+        let t = e.file_type()?;
+        if t.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else if t.is_symlink() {
+            let target = std::fs::read_link(&src)?;
+            let _ = std::os::unix::fs::symlink(target, &dst);
+        } else {
+            std::fs::copy(&src, &dst).with_context(|| format!("copying {}", src.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Install an artifact's blib into an install base, the way ExtUtils::Install does with
+/// ExtUtils::InstallPaths' install_map for install_base. Calls `each` with every target.
+pub fn rollout(artifact_dir: &Path, base: &Path, archname: &str, mut each: impl FnMut(&Path)) -> Result<()> {
+    let blib = artifact_dir.join("blib");
+    let lib = base.join("lib/perl5");
+    let map: Vec<(PathBuf, PathBuf)> = vec![
+        (blib.join("lib"), lib.clone()),
+        (blib.join("arch"), lib.join(archname)),
+        (blib.join("script"), base.join("bin")),
+        (blib.join("bin"), base.join("bin")),
+        (blib.join("libdoc"), base.join("man/man3")),
+        (blib.join("bindoc"), base.join("man/man1")),
+    ];
+    for (from, to) in map {
+        let mut files = vec![];
+        walk_files(&from, &mut files);
+        for f in files {
+            if f.file_name().map(|n| n == ".exists").unwrap_or(false) {
+                continue;
+            }
+            let rel = f.strip_prefix(&from).map_err(|e| anyhow!("{}", e))?;
+            let dest = to.join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let _ = std::fs::remove_file(&dest);
+            std::fs::copy(&f, &dest).with_context(|| format!("installing {}", dest.display()))?;
+            each(&dest);
+        }
+    }
+    Ok(())
+}

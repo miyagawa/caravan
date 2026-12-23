@@ -5,6 +5,7 @@
 //!   copper cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
 //!   copper carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
 
+mod carmel;
 mod cpanfile;
 mod dist;
 mod engine;
@@ -47,7 +48,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Carmel-compatible interface (not implemented yet)
+    /// Carmel-compatible interface: artifact store, cpanfile.snapshot, exec/rollout
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Carmel {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -184,10 +185,7 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Install(a) => install_main(a),
         Command::Cpanm { args } => cpanm_main(&args),
-        Command::Carmel { .. } => {
-            eprintln!("{}: the carmel interface is not implemented yet (phase 2)", NAME);
-            ExitCode::from(255)
-        }
+        Command::Carmel { args } => carmel::main(args),
         Command::Debug { args } => debug_main(&args),
     }
 }
@@ -220,6 +218,14 @@ fn debug_main(args: &[String]) -> ExitCode {
                     ExitCode::from(1)
                 }
             }
+        }
+        Some("find-build") => {
+            let module = args.get(1).map(|s| s.as_str()).unwrap_or("");
+            let req = args.get(2).map(|s| s.as_str()).unwrap_or("0");
+            if let Some(p) = carmel::find_build(module, req) {
+                println!("{}", p.display());
+            }
+            ExitCode::SUCCESS
         }
         // copper debug snapshot FILE: parse and re-emit (round-trip check)
         Some("snapshot") => {

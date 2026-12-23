@@ -249,7 +249,8 @@ impl Requirements {
     pub fn add(&mut self, module: &str, req: &str) {
         match self.map.get_mut(module) {
             None => {
-                self.map.insert(module.to_string(), req.to_string());
+                let canon = Requirement::parse(req).map(|r| r.as_string()).unwrap_or_else(|_| req.to_string());
+                self.map.insert(module.to_string(), canon);
             }
             Some(existing) => {
                 let mut a = Requirement::parse(existing).unwrap_or_default();

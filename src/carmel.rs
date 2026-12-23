@@ -1,0 +1,1202 @@
+//! `copper carmel`: a port of Carmel (CPAN Artifact Repository Manager).
+//!
+//! Distributions are built into the artifact store and never installed; a project's
+//! cpanfile + cpanfile.snapshot select artifacts, `.carmel/MySetup.pm` records them, and
+//! `exec` puts their blib directories into @INC (via Carmel::Setup) at runtime.
+
+use crate::cpanfile::CpanFile;
+use crate::http::Http;
+use crate::perl::Perl;
+use crate::requirements::{Requirement, Requirements};
+use crate::snapshot::{Snapshot, SnapshotDist};
+use crate::store::{Artifact, Repository};
+use crate::version::Version;
+use anyhow::{anyhow, bail, Result};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::OnceLock;
+
+const DEFAULT_MIRROR: &str = "https://cpan.metacpan.org/";
+
+pub fn main(mut args: Vec<String>) -> ExitCode {
+    let mut verbose = false;
+    if args.first().map(|a| a.as_str()) == Some("exec") {
+        return match Runner::new().and_then(|r| r.execute(&args[1..])) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => die(e),
+        };
+    }
+    // Getopt::Long pass_through, permute: these are taken from anywhere
+    let mut cmd_override = None;
+    args.retain(|a| match a.as_str() {
+        "-h" | "--help" => {
+            cmd_override = Some("help");
+            false
+        }
+        "--version" => {
+            cmd_override = Some("version");
+            false
+        }
+        "-v" | "--verbose" => {
+            verbose = true;
+            false
+        }
+        "--no-verbose" | "--noverbose" => {
+            verbose = false;
+            false
+        }
+        _ => true,
+    });
+    if let Some(c) = cmd_override {
+        args.insert(0, c.to_string());
+    }
+    let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
+    let app = App::new(verbose);
+
+    if cmd == "run" {
+        return match Runner::new().and_then(|r| r.run(&args)) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => die(e),
+        };
+    }
+
+    let res = match cmd.as_str() {
+        "help" => app.cmd_help(),
+        "version" => app.cmd_version(),
+        "install" => app.cmd_install(&args),
+        "update" => app.cmd_update(&args),
+        "pin" => Err(anyhow!("carmel pin is deprecated. Use `carmel update {}` instead\n", args.join(" "))),
+        "inject" => app.cmd_inject(&args),
+        "reinstall" => app.cmd_reinstall(&args),
+        "list" => app.cmd_list(),
+        "tree" => app.cmd_tree(),
+        "show" | "info" => app.cmd_show(args.first().map(|s| s.as_str())),
+        "find" => app.cmd_find(args.first().map(|s| s.as_str()), args.get(1).map(|s| s.as_str())),
+        "look" => app.cmd_look(args.first().map(|s| s.as_str())),
+        "env" => Runner::new().map(|r| r.print_env(false)),
+        "export" => Runner::new().map(|r| r.print_env(true)),
+        "rollout" => app.cmd_rollout(),
+        "package" => app.cmd_package(),
+        "index" => app.cmd_index(),
+        "diff" => app.cmd_diff(),
+        "difftool" => app.cmd_difftool(&args),
+        other => Err(anyhow!("Can't find command '{}': run `carmel help` to see the list of commands.\n", other)),
+    };
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => die(e),
+    }
+}
+
+fn die(e: anyhow::Error) -> ExitCode {
+    let msg = e.to_string();
+    if msg.ends_with('\n') {
+        eprint!("{}", msg);
+    } else {
+        eprintln!("{}", msg);
+    }
+    ExitCode::from(1)
+}
+
+fn copper_home() -> PathBuf {
+    std::env::var_os("COPPER_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(format!(".{}", crate::NAME)))
+}
+
+fn cache_dir() -> PathBuf {
+    std::env::var_os("COPPER_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| copper_home().join("cache"))
+}
+
+fn cwd() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+// ---- environment ------------------------------------------------------------------
+
+struct App {
+    verbose: bool,
+    perl: OnceLock<Perl>,
+    repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
+    core: OnceLock<HashMap<String, String>>,
+    http: Http,
+}
+
+impl App {
+    fn new(verbose: bool) -> App {
+        App { verbose, perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), http: Http::new() }
+    }
+
+    fn perl(&self) -> &Perl {
+        self.perl.get_or_init(|| match Perl::find(None) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{}", e);
+                std::process::exit(1);
+            }
+        })
+    }
+
+    fn perl_arch(&self) -> String {
+        format!("{}-{}", self.perl().cfg("version"), self.perl().archname)
+    }
+
+    /// <COPPER_HOME>/builds/<perl version>-<archname>
+    fn builds_dir(&self) -> PathBuf {
+        copper_home().join("builds").join(self.perl_arch())
+    }
+
+    fn repo(&self) -> std::rc::Rc<Repository> {
+        let mut r = self.repo.borrow_mut();
+        if r.is_none() {
+            *r = Some(std::rc::Rc::new(Repository::load(&self.builds_dir())));
+        }
+        r.as_ref().unwrap().clone()
+    }
+
+    fn reload_repo(&self) {
+        *self.repo.borrow_mut() = None;
+    }
+
+    fn cpanfile_path(&self) -> PathBuf {
+        if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE") {
+            return PathBuf::from(p);
+        }
+        let mut cur = cwd();
+        loop {
+            let try_ = cur.join("cpanfile");
+            if try_.is_file() {
+                return try_;
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+        PathBuf::from("cpanfile")
+    }
+
+    fn cpanfile(&self) -> Result<CpanFile> {
+        let path = self.cpanfile_path();
+        if !path.exists() {
+            bail!("Can't locate 'cpanfile' to load module list.\n");
+        }
+        CpanFile::load(&path, Some(&self.perl().path))
+    }
+
+    fn snapshot_path(&self) -> PathBuf {
+        let p = std::path::absolute(self.cpanfile_path()).unwrap_or_else(|_| self.cpanfile_path());
+        PathBuf::from(format!("{}.snapshot", p.display()))
+    }
+
+    fn snapshot(&self) -> Result<Option<Snapshot>> {
+        let p = self.snapshot_path();
+        if p.exists() {
+            Ok(Some(Snapshot::load(&p).map_err(|e| anyhow!("{}: {}", p.display(), e))?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// cpanfile requires for runtime, test and develop, merged.
+    fn requirements(&self) -> Result<Requirements> {
+        let cf = self.cpanfile()?;
+        let mut reqs = Requirements::default();
+        for phase in ["runtime", "test", "develop"] {
+            if let Some(m) = cf.prereqs.get(phase, "requires") {
+                for (module, req) in m {
+                    reqs.try_add(module, req).map_err(|e| anyhow!("{}: {}\n", module, e))?;
+                }
+            }
+        }
+        Ok(reqs)
+    }
+
+    fn core(&self) -> &HashMap<String, String> {
+        self.core.get_or_init(|| {
+            let out = std::process::Command::new(&self.perl().path)
+                .arg("-MModule::CoreList")
+                .arg("-e")
+                .arg(r#"my $h = $Module::CoreList::version{$]+0} || {}; print "$_\t", (defined $h->{$_} ? $h->{$_} : ''), "\n" for keys %$h"#)
+                .output();
+            let mut m = HashMap::new();
+            if let Ok(o) = out {
+                for line in String::from_utf8_lossy(&o.stdout).lines() {
+                    if let Some((k, v)) = line.split_once('\t') {
+                        m.insert(k.to_string(), v.to_string());
+                    }
+                }
+            }
+            m
+        })
+    }
+
+    // ---- resolution -----------------------------------------------------------------
+
+    fn resolver<'a>(&'a self, repo: &'a Repository, snapshot: Option<&'a Snapshot>) -> Resolver<'a> {
+        Resolver { repo, snapshot, core: self.core() }
+    }
+
+    /// Resolve the cpanfile against the store; calls `found` for each artifact. A missing
+    /// artifact is an error (you need to run install first).
+    fn resolve(&self, mut found: impl FnMut(&Artifact, usize)) -> Result<()> {
+        let repo = self.repo();
+        let snapshot = self.snapshot()?;
+        let mut root = self.requirements()?;
+        let mut missing_err = None;
+        self.resolver(&repo, snapshot.as_ref()).resolve(&mut root, &mut |a, d| found(a, d), &mut |m, v, _| {
+            if missing_err.is_none() {
+                missing_err = Some(format!(
+                    "Can't find an artifact for {} => {}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n",
+                    m, v
+                ));
+            }
+        })?;
+        if let Some(e) = missing_err {
+            bail!(e);
+        }
+        Ok(())
+    }
+
+    fn resolved(&self) -> Result<Vec<PathBuf>> {
+        let mut v = vec![];
+        self.resolve(|a, _| v.push(a.path.clone()))?;
+        Ok(v)
+    }
+
+    // ---- building -------------------------------------------------------------------
+
+    fn mirror(&self) -> Option<String> {
+        self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())
+    }
+
+    /// Build what's missing into the artifact store (Carmel::Builder->install).
+    fn build(&self, reqs: &Requirements, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool) -> Result<Vec<PathBuf>> {
+        let home = copper_home();
+        let tmp = home.join("tmp").join(format!("carmel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
+        let lib = tmp.join("perl5");
+
+        let mut args: Vec<String> = vec![];
+        if !self.verbose {
+            args.push("--quiet".into());
+        }
+        match &mirror {
+            Some(m) => args.extend(["--mirror".into(), m.clone(), "--mirror-only".into()]),
+            None => args.extend(["--mirror".into(), DEFAULT_MIRROR.into()]),
+        }
+        args.extend(["--notest".into(), "-L".into(), lib.to_string_lossy().into_owned()]);
+        if let Some(s) = snapshot {
+            let idx = tmp.join("snapshot-index.txt");
+            std::fs::write(&idx, packages_index(&snapshot_packages(s), "Carmel"))?;
+            args.extend(["--mirror-index".into(), idx.to_string_lossy().into_owned(), "--cascade-search".into()]);
+        }
+        for (module, req) in &reqs.map {
+            if module == "perl" {
+                continue;
+            }
+            args.push(if req == "0" || req.is_empty() { module.clone() } else { format!("{}~{}", module, req) });
+        }
+
+        let mut opts = crate::options::Options::parse_with_env(&args, None)?;
+        opts.artifact_repo = Some(self.builds_dir());
+        opts.rebuild = rebuild;
+        let engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir() })?;
+        engine.run();
+        let artifacts = engine.artifacts();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&tmp);
+        self.reload_repo();
+        Ok(artifacts)
+    }
+
+    /// The distribution on CPAN for a module (latest, or matching `version`).
+    fn search_module(&self, module: &str, version: Option<&str>) -> Option<(String, String)> {
+        let found = match version {
+            Some(v) => crate::index::search_cpanmetadb(&self.http, "http://cpanmetadb.plackperl.org/v1.0/", module, Some(v))
+                .ok()
+                .flatten()
+                .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()),
+            None => {
+                let mirror = self.mirror().unwrap_or_else(|| DEFAULT_MIRROR.into());
+                let idx = crate::index::mirror_index(&self.http, &cache_dir(), mirror.trim_end_matches('/'), std::time::Duration::from_secs(3600)).ok()?;
+                idx.lookup(module)
+            }
+        }?;
+        let path = crate::dist::expand_pause_path(&found.distfile);
+        let info = crate::dist::DistnameInfo::new(&path);
+        Some((info.distvname, found.version.unwrap_or_else(|| "0".into())))
+    }
+
+    // ---- install / update -----------------------------------------------------------
+
+    fn cmd_install(&self, args: &[String]) -> Result<()> {
+        if !args.is_empty() {
+            bail!("Usage: carmel install\n");
+        }
+        match self.snapshot()? {
+            Some(s) => self.update_dependencies(self.requirements()?, Some(&s)),
+            None => {
+                println!("---> Installing modules...");
+                self.update_or_install(None, &[])
+            }
+        }
+    }
+
+    fn cmd_update(&self, args: &[String]) -> Result<()> {
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n"))?;
+        println!("---> Checking updates...");
+        self.update_or_install(Some(&snapshot), args)
+    }
+
+    fn update_or_install(&self, snapshot: Option<&Snapshot>, args: &[String]) -> Result<()> {
+        let mut requirements = self.requirements()?;
+
+        let mut check = |requirements: &mut Requirements, module: &str, in_args: bool, version: Option<String>| -> Result<()> {
+            if module == "perl" {
+                return Ok(());
+            }
+            let Some((distvname, dist_version)) = self.search_module(module, version.as_deref()) else {
+                if let Some(v) = version {
+                    bail!("Can't find {} ({}) on CPAN\n", module, v);
+                }
+                eprintln!("Can't find {} on CPAN", module);
+                return Ok(());
+            };
+            if is_perl_dist(&distvname) {
+                return Ok(());
+            }
+            let old = requirements.get(module).unwrap_or("0").to_string();
+            match version {
+                Some(v) => requirements.try_add(module, &v).map_err(|e| {
+                    anyhow!("Requested version for {} '{}' conflicts with version required in cpanfile '{}': {}\n", module, v, old, strip_illegal(&e))
+                })?,
+                None => {
+                    if let Err(e) = requirements.try_add(module, &dist_version) {
+                        if in_args {
+                            bail!("The update for {} '{}' conflicts with version required in cpanfile '{}' {}\n", module, dist_version, old, strip_illegal(&e));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+
+        if !args.is_empty() {
+            for arg in args {
+                let (module, version) = match arg.split_once('@') {
+                    Some((m, v)) => (m.to_string(), Some(format!("== {}", v))),
+                    None => (arg.clone(), None),
+                };
+                let in_snapshot = snapshot.and_then(|s| s.find_module(&module)).is_some();
+                if in_snapshot || requirements.get(&module).is_some() {
+                    check(&mut requirements, &module, true, version)?;
+                } else {
+                    bail!("{} is not found in cpanfile or cpanfile.snapshot\n", module);
+                }
+            }
+        } else {
+            let missing = std::cell::RefCell::new(requirements.clone());
+            let mut checks: Vec<String> = vec![];
+            let repo = self.repo();
+            let mut root = requirements.clone();
+            self.resolver(&repo, snapshot).resolve(
+                &mut root,
+                &mut |a, _| {
+                    for pkg in a.provides().keys() {
+                        missing.borrow_mut().map.remove(pkg);
+                    }
+                    checks.push(a.package().to_string());
+                },
+                &mut |m, v, _| missing.borrow_mut().add(m, v),
+            )?;
+            for m in missing.borrow().map.keys() {
+                checks.push(m.clone());
+            }
+            for m in checks {
+                check(&mut requirements, &m, false, None)?;
+            }
+        }
+
+        self.update_dependencies(requirements, snapshot)
+    }
+
+    fn update_dependencies(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<()> {
+        let artifacts = self.install(root, snapshot)?;
+        let repo = self.repo();
+        let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.artifacts.iter().find(|a| &a.path == p)).collect();
+        self.dump_bootstrap(&arts)?;
+        self.save_snapshot(&arts)
+    }
+
+    fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
+        let artifacts = self.try_install(root, snapshot)?;
+        let n = self.requirements()?.map.keys().filter(|m| m.as_str() != "perl").count();
+        println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, artifacts.len());
+        Ok(artifacts)
+    }
+
+    fn try_install(&self, mut root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
+        let mut prev: Option<Vec<String>> = None;
+        let mirror = self.mirror();
+        loop {
+            let mut missing = Requirements::default();
+            let mut artifacts = vec![];
+            {
+                let repo = self.repo();
+                self.resolver(&repo, snapshot).resolve(
+                    &mut root,
+                    &mut |a, _| {
+                        println!("Using {} ({})", a.package(), a.version_str());
+                        artifacts.push(a.path.clone());
+                    },
+                    &mut |m, v, _| missing.add(m, v),
+                )?;
+            }
+            if missing.map.is_empty() {
+                return Ok(artifacts);
+            }
+            let keys: Vec<String> = missing.map.keys().cloned().collect();
+            if prev.as_ref() == Some(&keys) {
+                let list = missing.map.iter().map(|(m, v)| format!("{} => {}", m, if v.is_empty() { "0" } else { v })).collect::<Vec<_>>().join(", ");
+                bail!(
+                    "Can't find an artifact for {}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n",
+                    list
+                );
+            }
+            println!("---> Installing new dependencies: {}", keys.join(", "));
+            prev = Some(keys);
+            self.build(&missing, snapshot, mirror.clone(), false)?;
+        }
+    }
+
+    fn cmd_inject(&self, args: &[String]) -> Result<()> {
+        let mut reqs = Requirements::default();
+        for arg in args {
+            let (m, v) = match arg.split_once('@') {
+                Some((m, v)) => (m, format!("== {}", v)),
+                None => (arg.as_str(), "0".into()),
+            };
+            reqs.try_add(m, &v).map_err(|e| anyhow!("{}\n", e))?;
+        }
+        let built = self.build(&reqs, None, None, false)?;
+        let arts: Vec<Artifact> = built.iter().filter_map(|p| Artifact::load(p).ok()).collect();
+        let mut failed = vec![];
+        'module: for (module, want) in &reqs.map {
+            for a in &arts {
+                if a.provides_pkg(module) {
+                    let v = a.version_str_for(module);
+                    if !reqs.accepts_module(module, &v) {
+                        bail!("Installed version for {} ({}) doesn't satisfy the requirement: {}\n", module, v, want);
+                    }
+                    continue 'module;
+                }
+            }
+            failed.push(module.clone());
+        }
+        if !failed.is_empty() {
+            bail!("Couldn't install module(s): {}\n", failed.join(", "));
+        }
+        Ok(())
+    }
+
+    fn cmd_reinstall(&self, args: &[String]) -> Result<()> {
+        let modules: Vec<String> = if args.is_empty() { self.requirements()?.map.keys().cloned().collect() } else { args.to_vec() };
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("Can't run carmel reinstall without snapshot. Run `carmel install` first.\n"))?;
+        let mut reqs = Requirements::default();
+        for m in &modules {
+            if let Some(d) = snapshot.find_module(m) {
+                reqs.add(m, d.provides.get(m).cloned().flatten().as_deref().unwrap_or("0"));
+            } else if !args.is_empty() {
+                bail!("{} is not found in cpanfile.snapshot\n", m);
+            }
+        }
+        self.build(&reqs, Some(&snapshot), self.mirror(), true)?;
+        self.cmd_install(&[])
+    }
+
+    // ---- outputs --------------------------------------------------------------------
+
+    fn save_snapshot(&self, artifacts: &[&Artifact]) -> Result<()> {
+        let mut snap = Snapshot::new();
+        for a in artifacts {
+            snap.add(SnapshotDist {
+                name: a.distname(),
+                pathname: a.pathname().to_string(),
+                provides: a.provides(),
+                requirements: a.requirements().map,
+            });
+        }
+        snap.save(&self.snapshot_path())
+    }
+
+    fn dump_bootstrap(&self, artifacts: &[&Artifact]) -> Result<()> {
+        let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
+        let path: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_paths()).map(|p| p.display().to_string()).collect();
+        let mut execs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        let mut modules: BTreeMap<String, String> = BTreeMap::new();
+        for a in artifacts {
+            let bins = a.executables();
+            if !bins.is_empty() {
+                execs.insert(a.package().to_string(), bins.into_iter().map(|(k, v)| (k, v.display().to_string())).collect());
+            }
+            for (k, v) in a.module_files() {
+                modules.insert(k, v.display().to_string());
+            }
+        }
+        let cf = self.cpanfile()?;
+        let mut prereqs: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>> = BTreeMap::new();
+        for ((phase, rel), mods) in &cf.prereqs.map {
+            prereqs.entry(phase.clone()).or_default().insert(rel.clone(), mods.clone());
+        }
+        let base = cwd().display().to_string();
+
+        let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
+        let list = |v: &[String]| {
+            if v.is_empty() {
+                "[]".to_string()
+            } else {
+                format!("[\n{}\n  ]", v.iter().map(|s| format!("    {}", q(s))).collect::<Vec<_>>().join(",\n"))
+            }
+        };
+        let hash = |m: &BTreeMap<String, String>, indent: usize| {
+            let pad = " ".repeat(indent);
+            if m.is_empty() {
+                "{}".to_string()
+            } else {
+                format!("{{\n{}\n{}}}", m.iter().map(|(k, v)| format!("{}  {} => {}", pad, q(k), q(v))).collect::<Vec<_>>().join(",\n"), pad)
+            }
+        };
+        let execs_s = if execs.is_empty() {
+            "{}".to_string()
+        } else {
+            format!("{{\n{}\n  }}", execs.iter().map(|(k, v)| format!("    {} => {}", q(k), hash(v, 4))).collect::<Vec<_>>().join(",\n"))
+        };
+        let prereqs_s = if prereqs.is_empty() {
+            "{}".to_string()
+        } else {
+            format!(
+                "{{\n{}\n  }}",
+                prereqs
+                    .iter()
+                    .map(|(ph, rels)| format!(
+                        "    {} => {{\n{}\n    }}",
+                        q(ph),
+                        rels.iter().map(|(rel, mods)| format!("      {} => {}", q(rel), hash(mods, 6))).collect::<Vec<_>>().join(",\n")
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",\n")
+            )
+        };
+        let pm = format!(
+            "# DO NOT EDIT! Auto-generated via carmel install.\npackage Carmel::MySetup;\n\nour %environment = (\n  'inc' => {},\n  'path' => {},\n  'execs' => {},\n  'base' => {},\n  'modules' => {},\n  'prereqs' => {},\n);\n\n1;\n",
+            list(&inc),
+            list(&path),
+            execs_s,
+            q(&base),
+            hash(&modules, 2),
+            prereqs_s
+        );
+        let dir = PathBuf::from(".carmel");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("MySetup.pm"), pm)?;
+        // the same, for copper's own exec/env (no perl start needed)
+        let json = serde_json::json!({"inc": inc, "path": path, "base": base});
+        std::fs::write(dir.join("MySetup.json"), json.to_string())?;
+        Ok(())
+    }
+
+    fn cmd_help(&self) -> Result<()> {
+        println!("Carmel version v{} ({})\n", env!("CARGO_PKG_VERSION"), crate::NAME);
+        print!("{}", HELP);
+        Ok(())
+    }
+
+    fn cmd_version(&self) -> Result<()> {
+        println!("Carmel version v{}", env!("CARGO_PKG_VERSION"));
+        Ok(())
+    }
+
+    fn cmd_list(&self) -> Result<()> {
+        let repo = self.repo();
+        let mut arts: Vec<PathBuf> = self.resolved()?;
+        let mut list: Vec<&Artifact> = arts.drain(..).filter_map(|p| repo.artifacts.iter().find(|a| a.path == p)).collect();
+        list.sort_by(|a, b| a.package().cmp(b.package()));
+        for a in list {
+            println!("{} ({})", a.package(), a.version_str());
+        }
+        Ok(())
+    }
+
+    fn cmd_tree(&self) -> Result<()> {
+        self.resolve(|a, depth| println!("{}{} ({})", " ".repeat(depth), a.package(), a.version_str()))
+    }
+
+    fn artifact_for(&self, module: &str) -> Result<PathBuf> {
+        let mut found = None;
+        self.resolve(|a, _| {
+            if found.is_none() && a.provides_pkg(module) {
+                found = Some(a.path.clone());
+            }
+        })?;
+        found.ok_or_else(|| anyhow!("Can't find a module named '{}' in the cpanfile dependencies.\n", module))
+    }
+
+    fn cmd_show(&self, module: Option<&str>) -> Result<()> {
+        let module = module.ok_or_else(|| anyhow!("Usage: carmel show Module\n"))?;
+        let a = Artifact::load(&self.artifact_for(module)?)?;
+        println!("{} ({}) in {}", a.package(), a.version_str(), a.path.display());
+        Ok(())
+    }
+
+    fn cmd_find(&self, module: Option<&str>, req: Option<&str>) -> Result<()> {
+        let module = module.unwrap_or("");
+        let repo = self.repo();
+        for a in repo.find_all(module, req.unwrap_or("0")) {
+            println!("{} ({}) in {}", a.package(), a.version_str(), a.path.display());
+        }
+        Ok(())
+    }
+
+    fn cmd_look(&self, module: Option<&str>) -> Result<()> {
+        let module = module.ok_or_else(|| anyhow!("Usage: carmel look Module\n"))?;
+        let shell = std::env::var("SHELL").map_err(|_| anyhow!("Can't determine shell from SHELL variable\n"))?;
+        let dir = self.artifact_for(module)?;
+        std::process::Command::new(shell).current_dir(dir).status()?;
+        Ok(())
+    }
+
+    fn cmd_rollout(&self) -> Result<()> {
+        let arts = self.resolved()?;
+        let base = std::path::absolute("local")?;
+        if base.exists() {
+            std::fs::remove_dir_all(&base)?;
+        }
+        let archname = self.perl().archname.clone();
+        for p in &arts {
+            let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            println!("Installing {} to {}", name, base.display());
+            crate::store::rollout(p, &base, &archname, |f| {
+                if self.verbose {
+                    println!("Installing {}", f.display());
+                }
+            })?;
+        }
+        std::fs::create_dir_all(&base)?;
+        std::fs::write(base.join(".carmel"), "")?;
+        Ok(())
+    }
+
+    /// package => (version, pathname), from the resolved artifacts.
+    fn index_packages(&self) -> Result<BTreeMap<String, (Option<String>, String)>> {
+        let mut pkgs = BTreeMap::new();
+        self.resolve(|a, _| {
+            for (pkg, v) in a.provides() {
+                pkgs.insert(pkg, (v, a.pathname().to_string()));
+            }
+        })?;
+        Ok(pkgs)
+    }
+
+    fn cmd_index(&self) -> Result<()> {
+        print!("{}", packages_index(&self.index_packages()?, &format!("Carmel v{}", env!("CARGO_PKG_VERSION"))));
+        Ok(())
+    }
+
+    fn cmd_package(&self) -> Result<()> {
+        let pkgs = self.index_packages()?;
+        let cache = cache_dir().join("dists");
+        let target = PathBuf::from("vendor/cache");
+        let mut done = HashSet::new();
+        let mut copies = vec![];
+        for (_, (_, pathname)) in sorted_ci(&pkgs) {
+            if !done.insert(pathname.clone()) {
+                continue;
+            }
+            let source = std::fs::read_dir(&cache)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path().join(&pathname))
+                .find(|p| p.is_file())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "{} not found in {}.\nRun `carmel install` to fix this. If that didn't resolve the issue, try removing {}\n",
+                        pathname,
+                        cache.display(),
+                        cache.display()
+                    )
+                })?;
+            copies.push((pathname.clone(), source));
+        }
+        for (pathname, source) in &copies {
+            println!("Copying {}", pathname);
+            let dest = target.join("authors/id").join(pathname);
+            std::fs::create_dir_all(dest.parent().unwrap())?;
+            std::fs::copy(source, &dest)?;
+        }
+        let index_file = target.join("modules/02packages.details.txt.gz");
+        std::fs::create_dir_all(index_file.parent().unwrap())?;
+        eprintln!("Writing {}", index_file.display());
+        let text = packages_index(&pkgs, &format!("Carmel v{}", env!("CARGO_PKG_VERSION")));
+        let f = std::fs::File::create(&index_file)?;
+        let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, text.as_bytes())?;
+        gz.finish()?;
+        println!("---> Complete! {} distributions are packaged in vendor/cache", copies.len());
+        Ok(())
+    }
+
+    fn cmd_diff(&self) -> Result<()> {
+        let p = self.snapshot_path();
+        let rel = relative_to(&p, &cwd());
+        let out = std::process::Command::new("git").arg("show").arg(format!("HEAD:{}", rel)).stderr(std::process::Stdio::null()).output()?;
+        if !out.status.success() || out.stdout.is_empty() {
+            bail!("Can't retrieve snapshot content (not in git repository?)\n");
+        }
+        let old = parse_snapshot_bytes(&out.stdout)?;
+        let new = Snapshot::load(&p)?;
+        self.diff(&old, &new);
+        Ok(())
+    }
+
+    fn cmd_difftool(&self, args: &[String]) -> Result<()> {
+        let (Some(a), Some(b)) = (args.first(), args.get(1)) else { bail!("Usage: carmel difftool LOCAL REMOTE\n") };
+        self.diff(&Snapshot::load(Path::new(a))?, &Snapshot::load(Path::new(b))?);
+        Ok(())
+    }
+
+    fn diff(&self, old: &Snapshot, new: &Snapshot) {
+        if self.verbose {
+            return self.text_diff(old, new);
+        }
+        let mut dists: BTreeMap<String, [Option<(String, String, String)>; 2]> = BTreeMap::new();
+        for (i, s) in [old, new].iter().enumerate() {
+            for d in &s.dists {
+                let info = crate::dist::DistnameInfo::new(&d.pathname);
+                dists.entry(info.dist.clone()).or_default()[i] = Some((info.distvname, info.version, d.pathname.clone()));
+            }
+        }
+        let mut keys: Vec<&String> = dists.keys().collect();
+        keys.sort_by_key(|k| k.to_lowercase());
+        let color = |code: u8, t: &str| {
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) && std::env::var_os("NO_COLOR").is_none() {
+                format!("\x1b[{}m{}\x1b[0m", code, t)
+            } else {
+                t.to_string()
+            }
+        };
+        for k in keys {
+            match &dists[k] {
+                [Some(o), Some(n)] if o.0 == n.0 => {}
+                [None, Some(n)] => println!("{} {} ({})", color(33, "A"), k, color(32, &n.1)),
+                [Some(o), None] => println!("{} {} ({})", color(33, "D"), k, color(31, &o.1)),
+                [Some(o), Some(n)] => println!("{} {} ({} -> {})", color(32, "M"), k, color(31, &o.1), color(32, &n.1)),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl App {
+    /// `diff -v`: a git diff of "Dist\n  AUTHOR/Dist-1.0.tar.gz" listings.
+    fn text_diff(&self, old: &Snapshot, new: &Snapshot) {
+        let mut dists: BTreeMap<String, [Option<String>; 2]> = BTreeMap::new();
+        for (i, s) in [old, new].iter().enumerate() {
+            for d in &s.dists {
+                let path = strip_pause_prefix(&d.pathname);
+                let info = crate::dist::DistnameInfo::new(&d.pathname);
+                dists.entry(info.dist).or_default()[i] = Some(path);
+            }
+        }
+        let mut keys: Vec<&String> = dists.keys().collect();
+        keys.sort_by_key(|k| k.to_lowercase());
+        let mut text = [String::new(), String::new()];
+        for k in keys {
+            for i in 0..2 {
+                if let Some(p) = &dists[k][i] {
+                    text[i].push_str(&format!("{}\n  {}\n", k, p));
+                }
+            }
+        }
+        let tmp = copper_home().join("tmp");
+        let _ = std::fs::create_dir_all(&tmp);
+        let files: Vec<PathBuf> = (0..2).map(|i| tmp.join(format!("difftool-{}-{}", std::process::id(), i))).collect();
+        for i in 0..2 {
+            let _ = std::fs::write(&files[i], &text[i]);
+        }
+        let mut c = std::process::Command::new("git");
+        c.arg("diff").arg("--no-index");
+        if std::io::IsTerminal::is_terminal(&std::io::stdout()) && std::env::var_os("NO_COLOR").is_none() {
+            c.arg("--color");
+        }
+        if let Ok(out) = c.arg(&files[0]).arg(&files[1]).output() {
+            print!("{}", String::from_utf8_lossy(&out.stdout));
+        }
+        for f in files {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+fn strip_pause_prefix(p: &str) -> String {
+    let b = p.as_bytes();
+    if b.len() > 5 && b[0].is_ascii_uppercase() && b[1] == b'/' && b[2].is_ascii_uppercase() && b[3].is_ascii_uppercase() && b[4] == b'/' {
+        p[5..].to_string()
+    } else {
+        p.to_string()
+    }
+}
+
+/// `path` relative to `base`, as "./x" or "../x" (git's <rev>:<path> resolves those against cwd).
+fn relative_to(path: &Path, base: &Path) -> String {
+    let p: Vec<_> = path.components().collect();
+    let b: Vec<_> = base.components().collect();
+    let common = p.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<String> = vec![];
+    for _ in common..b.len() {
+        parts.push("..".into());
+    }
+    for c in &p[common..] {
+        parts.push(c.as_os_str().to_string_lossy().into_owned());
+    }
+    if parts.first().map(|s| s.as_str()) != Some("..") {
+        parts.insert(0, ".".into());
+    }
+    parts.join("/")
+}
+
+fn parse_snapshot_bytes(b: &[u8]) -> Result<Snapshot> {
+    crate::snapshot::parse(&String::from_utf8_lossy(b))
+}
+
+fn is_perl_dist(distvname: &str) -> bool {
+    let Some(rest) = distvname.strip_prefix("perl-5.") else { return false };
+    let parts: Vec<&str> = rest.split('.').collect();
+    parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn strip_illegal(e: &str) -> String {
+    e.split_once(": ").map(|(_, r)| r.to_string()).unwrap_or_else(|| e.to_string())
+}
+
+fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)> {
+    let mut m = BTreeMap::new();
+    for d in &s.dists {
+        for (p, v) in &d.provides {
+            m.insert(p.clone(), (v.clone(), d.pathname.clone()));
+        }
+    }
+    m
+}
+
+fn sorted_ci(m: &BTreeMap<String, (Option<String>, String)>) -> Vec<(&String, &(Option<String>, String))> {
+    let mut v: Vec<_> = m.iter().collect();
+    v.sort_by_key(|(k, _)| k.to_lowercase());
+    v
+}
+
+/// A 02packages.details.txt as Carton::Index writes it.
+fn packages_index(pkgs: &BTreeMap<String, (Option<String>, String)>, generator: &str) -> String {
+    let mut out = format!(
+        "File:         02packages.details.txt\nURL:          http://www.perl.com/CPAN/modules/02packages.details.txt\nDescription:  Package names found in cpanfile.snapshot\nColumns:      package name, version, path\nIntended-For: Automated fetch routines, namespace documentation.\nWritten-By:   {}\nLine-Count:   {}\nLast-Updated: {}\n\n",
+        generator,
+        pkgs.len(),
+        crate::http::httpdate(std::time::SystemTime::now())
+    );
+    for (name, (v, path)) in sorted_ci(pkgs) {
+        let v = v.clone().unwrap_or_else(|| "undef".into());
+        let (mut one, mut two) = (30usize, 8usize);
+        if name.len() > one {
+            one = (one + 8).saturating_sub(v.len());
+            two = v.len();
+        }
+        out.push_str(&format!("{:<one$} {:>two$}  {}\n", name, v, path, one = one, two = two));
+    }
+    out
+}
+
+// ---- resolver (Carmel::Resolver) ----------------------------------------------------
+
+struct Resolver<'a> {
+    repo: &'a Repository,
+    snapshot: Option<&'a Snapshot>,
+    core: &'a HashMap<String, String>,
+}
+
+type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
+type MissingCb<'b> = dyn FnMut(&str, &str, usize) + 'b;
+
+impl<'a> Resolver<'a> {
+    fn resolve(&self, root: &mut Requirements, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
+        let clone = root.clone();
+        let mut seen = HashSet::new();
+        self.recurse(&clone, root, &mut seen, 0, found, missing)
+    }
+
+    fn recurse(&self, reqs: &Requirements, root: &mut Requirements, seen: &mut HashSet<PathBuf>, depth: usize, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
+        for module in reqs.map.keys() {
+            if module == "perl" {
+                continue;
+            }
+            let mut want = root.get(module).unwrap_or("0").to_string();
+            let dist = self.find_in_snapshot(module, root);
+            if !self.should_handle(module, &want, dist) {
+                continue;
+            }
+            let artifact = match dist {
+                Some(d) => self.repo.find_dist(module, &d.name),
+                None => self.repo.find_match(module, |a| accepts_all(root, &a.provides())),
+            };
+            match artifact {
+                Some(a) => {
+                    if !seen.insert(a.path.clone()) {
+                        continue;
+                    }
+                    found(a, depth);
+                    let areqs = a.requirements();
+                    for (m, new) in &areqs.map {
+                        let old = root.get(m).unwrap_or("0").to_string();
+                        root.try_add(m, new).map_err(|e| {
+                            anyhow!("Found conflicting requirement for {}: '{}' <=> '{}' ({}): {}\n", m, old, new, a.distname(), strip_illegal(&e))
+                        })?;
+                    }
+                    self.recurse(&areqs, root, seen, depth + 1, found, missing)?;
+                }
+                None => {
+                    if let Some(d) = dist {
+                        want = d.provides.get(module).cloned().flatten().unwrap_or_else(|| "0".into());
+                    }
+                    missing(module, &want, depth);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn should_handle(&self, module: &str, want: &str, dist: Option<&SnapshotDist>) -> bool {
+        let Some(core_v) = self.core.get(module) else { return true };
+        let core_v = if core_v.is_empty() { "0" } else { core_v };
+        if !Requirement::parse(want).map(|r| r.accepts_str(core_v)).unwrap_or(false) {
+            return true;
+        }
+        match dist {
+            Some(d) => {
+                let dv = d.provides.get(module).cloned().flatten().unwrap_or_else(|| "0".into());
+                Version::parse(&dv).unwrap_or_else(Version::zero) > Version::parse(core_v).unwrap_or_else(Version::zero)
+            }
+            None => false,
+        }
+    }
+
+    fn find_in_snapshot(&self, module: &str, root: &Requirements) -> Option<&'a SnapshotDist> {
+        let d = self.snapshot?.find_module(module)?;
+        accepts_all(root, &d.provides).then_some(d)
+    }
+}
+
+fn accepts_all(reqs: &Requirements, provides: &BTreeMap<String, Option<String>>) -> bool {
+    provides.iter().all(|(pkg, v)| reqs.accepts_module(pkg, v.as_deref().filter(|s| !s.is_empty()).unwrap_or("0")))
+}
+
+// ---- runner (Carmel::Runner) --------------------------------------------------------
+
+struct Runner {
+    base: String,
+    path: Vec<String>,
+    local: Option<String>,
+    runtime: PathBuf,
+}
+
+impl Runner {
+    fn new() -> Result<Runner> {
+        let path = std::env::var("PERL_CARMEL_PATH").unwrap_or_else(|_| ".".into());
+        let pm = Path::new(&path).join(".carmel/MySetup.pm");
+        if !pm.exists() {
+            bail!("Can't locate .carmel/MySetup.pm in '{}'. You need to run `carmel install` first.\n", path);
+        }
+        let json = std::fs::read_to_string(Path::new(&path).join(".carmel/MySetup.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let (base, paths) = match json {
+            Some(j) => (
+                j["base"].as_str().unwrap_or(".").to_string(),
+                j["path"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect(),
+            ),
+            None => {
+                // a MySetup.pm written by Carmel itself: ask perl
+                let out = std::process::Command::new("perl")
+                    .arg("-e")
+                    .arg(r#"require $ARGV[0]; my $e = \%Carmel::MySetup::environment; print join("\n", $e->{base}, @{$e->{path} || []}), "\n""#)
+                    .arg(&pm)
+                    .output()?;
+                if !out.status.success() {
+                    bail!("{}", String::from_utf8_lossy(&out.stderr));
+                }
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                let mut lines = text.lines().map(String::from);
+                (lines.next().unwrap_or_else(|| ".".into()), lines.collect())
+            }
+        };
+        let local = Path::new(&path).join("local/.carmel").exists().then(|| format!("{}/local", base));
+        Ok(Runner { base, path: paths, local, runtime: runtime_lib()? })
+    }
+
+    fn env(&self) -> Vec<(String, String)> {
+        let join = |sep: &str, var: &str, mut list: Vec<String>| {
+            if let Ok(v) = std::env::var(var) {
+                if !v.is_empty() {
+                    list.push(v);
+                }
+            }
+            list.join(sep)
+        };
+        let path = match &self.local {
+            Some(l) => vec![format!("{}/bin", l)],
+            None => self.path.clone(),
+        };
+        vec![
+            ("PATH".into(), join(":", "PATH", path)),
+            ("PERL5OPT".into(), join(" ", "PERL5OPT", vec![format!("-Mlib={}", self.runtime.display()), "-MCarmel::Setup".into()])),
+            ("PERL_CARMEL_PATH".into(), self.base.clone()),
+        ]
+    }
+
+    fn print_env(&self, export: bool) {
+        let mut env = self.env();
+        env.sort();
+        if export {
+            println!("export {}", env.iter().map(|(k, v)| format!("{}=\"{}\"", k, v)).collect::<Vec<_>>().join(" "));
+        } else {
+            for (k, v) in env {
+                println!("{}={}", k, v);
+            }
+        }
+    }
+
+    fn command(&self, cmd: &[String]) -> Option<std::process::Command> {
+        let cmd = if cmd.first().map(|s| s.as_str()) == Some("--") { &cmd[1..] } else { cmd };
+        let (prog, rest) = cmd.split_first()?;
+        // perl's exec/system with a single string goes through the shell if it has metachars
+        let mut c = if rest.is_empty() && prog.contains(|c: char| c.is_whitespace() || "$&*(){}[]'\";\\|?<>~`\n".contains(c)) {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.arg("-c").arg(prog);
+            c
+        } else {
+            let mut c = std::process::Command::new(prog);
+            c.args(rest);
+            c
+        };
+        for (k, v) in self.env() {
+            c.env(k, v);
+        }
+        Some(c)
+    }
+
+    fn execute(&self, cmd: &[String]) -> Result<u8> {
+        use std::os::unix::process::CommandExt;
+        let Some(mut c) = self.command(cmd) else { return Ok(127) };
+        let err = c.exec();
+        eprintln!("Can't exec \"{}\": {}", cmd.iter().find(|s| s.as_str() != "--").cloned().unwrap_or_default(), err);
+        Ok(127)
+    }
+
+    fn run(&self, cmd: &[String]) -> Result<u8> {
+        let Some(mut c) = self.command(cmd) else { return Ok(0) };
+        match c.status() {
+            Ok(st) => Ok(st.code().map(|c| c as u8).unwrap_or(1)),
+            Err(e) => {
+                eprintln!("Can't exec: {}", e);
+                Ok(255)
+            }
+        }
+    }
+}
+
+// ---- perl runtime (Carmel::Setup, Carmel::Runtime, Carmel::Preload) ------------------
+
+const RUNTIME: &[(&str, &str)] = &[
+    ("Carmel.pm", include_str!("runtime/Carmel.pm")),
+    ("Carmel/Setup.pm", include_str!("runtime/Carmel/Setup.pm")),
+    ("Carmel/Runtime.pm", include_str!("runtime/Carmel/Runtime.pm")),
+    ("Carmel/Preload.pm", include_str!("runtime/Carmel/Preload.pm")),
+];
+
+/// Write the perl side of the runtime (once per copper version) and return its lib dir.
+fn runtime_lib() -> Result<PathBuf> {
+    let dir = copper_home().join("runtime").join(env!("CARGO_PKG_VERSION")).join("lib");
+    if dir.join(".complete").exists() {
+        return Ok(dir);
+    }
+    let tmp = dir.with_extension(format!("tmp-{}", std::process::id()));
+    for (name, body) in RUNTIME {
+        let p = tmp.join(name);
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        std::fs::write(p, body)?;
+    }
+    std::fs::write(tmp.join(".complete"), "")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.parent().unwrap())?;
+    if std::fs::rename(&tmp, &dir).is_err() {
+        let _ = std::fs::remove_dir_all(&tmp); // someone else won the race
+    }
+    Ok(dir)
+}
+
+const HELP: &str = "Usage:
+  # Run with a directory with cpanfile or cpanfile.snapshot
+  carmel install
+
+  # list all the modules to be loaded
+  carmel list
+
+  # list all the modules in a tree
+  carmel tree
+
+  # show a location where a module is installed
+  carmel show Plack
+
+  # update Plack to the latest
+  carmel update Plack
+
+  # update all the modules in the snapshot
+  carmel update
+
+  # pin modules to specific versions
+  carmel update DBI@1.633 Plack@1.0000
+
+  # show diffs for cpanfile.snapshot in a nice way
+  carmel diff
+
+  # Runs your perl script with modules from artifacts
+  carmel exec perl ...
+
+  # Requires all your modules in cpanfile in one shot
+  carmel exec perl -e 'use Carmel::Preload;'
+
+  # Roll out the currently selected modules into ./local
+  carmel rollout
+
+  # package modules tarballs and index into ./vendor/cache
+  carmel package
+
+  # use Carmel packages inside a script (without carmel exec)
+  perl -e 'use Carmel::Setup; ...'
+
+  # prints export PATH=... etc for shell scripting
+  carmel export
+
+  # find a module in a repository
+  carmel find DBI
+
+  # find a module matching the version query
+  carmel find Plack \">= 1.0000, < 1.1000\"
+";
+
+/// `copper debug find-build MODULE REQ`: the store path of the best matching artifact.
+pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
+    let app = App::new(false);
+    let repo = app.repo();
+    repo.find(module, req).map(|a| a.path.clone())
+}
