@@ -1487,6 +1487,7 @@ fn accepts_all(reqs: &Requirements, provides: &BTreeMap<String, Option<String>>)
 struct Runner {
     base: String,
     path: Vec<String>,
+    inc: Vec<String>,
     local: Option<String>,
     runtime: PathBuf,
 }
@@ -1501,11 +1502,10 @@ impl Runner {
         let json = std::fs::read_to_string(Path::new(&path).join(".carmel/MySetup.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
+        let inc = json.as_ref().map(|j| strs(&j["inc"])).unwrap_or_default();
         let (base, paths) = match json {
-            Some(j) => (
-                j["base"].as_str().unwrap_or(".").to_string(),
-                j["path"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect(),
-            ),
+            Some(j) => (j["base"].as_str().unwrap_or(".").to_string(), strs(&j["path"])),
             None => {
                 // a MySetup.pm written by Carmel itself: ask perl
                 let out = std::process::Command::new("perl")
@@ -1529,7 +1529,7 @@ impl Runner {
         {
             eprintln!("! cpanfile has changed since the last `carmel install`; run it to pick up the changes.");
         }
-        Ok(Runner { base, path: paths, local, runtime: runtime_lib()? })
+        Ok(Runner { base, path: paths, inc, local, runtime: runtime_lib()? })
     }
 
     fn env(&self) -> Vec<(String, String)> {
@@ -1548,8 +1548,15 @@ impl Runner {
         if let Some(bin) = crate::perls::pinned_bin() {
             path.push(bin.display().to_string());
         }
+        // PERL5LIB too: perl runs PERL5OPT's -MCarmel::Setup after the command line's own -M
+        // switches, so `copper exec perl -MPlack -e ...` needs the closure on @INC without it
+        let lib = match &self.local {
+            Some(l) => vec![format!("{l}/lib/perl5")],
+            None => self.inc.clone(),
+        };
         vec![
             ("PATH".into(), join(":", "PATH", path)),
+            ("PERL5LIB".into(), join(":", "PERL5LIB", lib)),
             ("PERL5OPT".into(), join(" ", "PERL5OPT", vec![format!("-Mlib={}", self.runtime.display()), "-MCarmel::Setup".into()])),
             ("PERL_CARMEL_PATH".into(), self.base.clone()),
         ]

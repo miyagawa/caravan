@@ -46,6 +46,15 @@ struct Cli {
 enum Command {
     /// Install the project (cpanfile -> store + cpanfile.snapshot), or modules into -L DIR / -g
     Install(InstallArgs),
+    /// Start a project here: a cpanfile, and a perl pin (.perl-version)
+    Init {
+        /// perl to pin (a version like 5.44, installed if needed); default: the newest copper-managed perl
+        #[arg(long)]
+        perl: Option<String>,
+        /// Don't pin a perl
+        #[arg(long)]
+        no_pin: bool,
+    },
     /// Add modules to the cpanfile (Foo, Foo@1.2, "Foo~>= 1.0") and install
     #[command(disable_help_flag = true)]
     Add {
@@ -224,6 +233,44 @@ fn cpanm_main(args: &[String]) -> ExitCode {
     run_engine(opts, home)
 }
 
+fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
+    let cpanfile = std::path::Path::new("cpanfile");
+    if cpanfile.exists() {
+        anyhow::bail!("there's a cpanfile here already");
+    }
+    let pin = if no_pin {
+        None
+    } else if let Some(spec) = perl {
+        let found = perls::resolve(spec)?.ok_or_else(|| anyhow::anyhow!("--perl system: nothing to pin"))?;
+        Some((spec.to_string(), found))
+    } else {
+        perls::installed().into_iter().find(|f| f.source == "copper").map(|f| (f.name.clone(), f.perl))
+    };
+    std::fs::write(cpanfile, "# Dependencies: `copper add Module` adds them, `copper install` installs them.\n")?;
+    println!("Created cpanfile");
+    match pin {
+        Some((name, path)) => {
+            if !std::path::Path::new(".perl-version").exists() {
+                std::fs::write(".perl-version", format!("{name}\n"))?;
+                println!("Pinned perl {name} ({}) in .perl-version", path.display());
+            }
+        }
+        None if !no_pin => println!("No perl pinned: `copper perl install` gets one, `copper perl pin VERSION` pins it."),
+        None => {}
+    }
+    if std::path::Path::new(".git").exists() {
+        let gi = std::path::Path::new(".gitignore");
+        let text = std::fs::read_to_string(gi).unwrap_or_default();
+        if !text.lines().any(|l| l.trim() == "local/" || l.trim() == "/local/") {
+            let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+            std::fs::write(gi, format!("{text}{sep}local/\n"))?;
+            println!("Added local/ to .gitignore");
+        }
+    }
+    println!("Next: copper add Plack, then copper exec -- plackup");
+    Ok(())
+}
+
 fn install_main(a: InstallArgs) -> ExitCode {
     // no targets: the project, Carmel-style (store + snapshot), rolled out only with -L
     if a.targets.is_empty() {
@@ -399,6 +446,13 @@ fn real_main() -> ExitCode {
     }
     match cli.command {
         Command::Install(a) => install_main(a),
+        Command::Init { perl, no_pin } => match init_main(perl.as_deref(), no_pin) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("! {e:#}");
+                ExitCode::from(1)
+            }
+        },
         Command::Add { args } => carmel::main(std::iter::once("add".to_string()).chain(args).collect()),
         Command::Remove { args } => carmel::main(std::iter::once("remove".to_string()).chain(args).collect()),
         Command::Exec { args } => carmel::main(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),
