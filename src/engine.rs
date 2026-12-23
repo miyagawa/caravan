@@ -203,6 +203,9 @@ pub struct Engine {
     state: Mutex<State>,
     cv: Condvar,
     work_sem: Semaphore,
+    /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
+    scan_nodes: Mutex<Vec<ScanNode>>,
+    task_parents: Mutex<HashMap<TaskId, TaskId>>,
     fetch_sem: Semaphore,
     install_lock: Mutex<()>,
     installed_dists: AtomicUsize,
@@ -268,6 +271,8 @@ impl Engine {
 
         let mut e = Engine {
             work_sem: Semaphore::new(opts.jobs),
+            scan_nodes: Mutex::new(vec![]),
+            task_parents: Mutex::new(HashMap::new()),
             fetch_sem: Semaphore::new(16),
             opts,
             perl,
@@ -413,12 +418,84 @@ impl Engine {
             };
             roots.push((module, outcome));
         }
+        if self.opts.scandeps {
+            self.dump_scandeps();
+        }
         let n = self.installed_dists.load(Ordering::SeqCst);
         // with a final lib the caller reports what was installed into it
         if n > 0 && !self.opts.store_install {
             self.log.diag(&format!("{} {} installed\n", n, if n > 1 { "distributions" } else { "distribution" }), true);
         }
         BuildReport { roots }
+    }
+
+    /// cpanm's dump_scandeps. A dist's parent is the nearest dist that asked for it; siblings
+    /// are in name order (they're scanned in parallel, so arrival order isn't stable).
+    fn dump_scandeps(&self) {
+        let nodes = self.scan_nodes.lock().unwrap().clone();
+        let parents = self.task_parents.lock().unwrap().clone();
+        let ids: std::collections::HashSet<TaskId> = nodes.iter().map(|n| n.0).collect();
+        // a parent task that made no node (it was satisfied) can't be one; walk up past it
+        let node_parent = |mut p: Option<TaskId>| {
+            while let Some(t) = p {
+                if ids.contains(&t) {
+                    return Some(t);
+                }
+                p = parents.get(&t).copied();
+            }
+            None
+        };
+        let mut children: HashMap<Option<TaskId>, Vec<usize>> = HashMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            children.entry(node_parent(n.1)).or_default().push(i);
+        }
+        for v in children.values_mut() {
+            v.sort_by(|a, b| nodes[*a].2.cmp(&nodes[*b].2));
+        }
+        // roots stay in command-line order
+        if let Some(r) = children.get_mut(&None) {
+            r.sort();
+        }
+        fn walk(i: usize, depth: usize, nodes: &[ScanNode], children: &HashMap<Option<TaskId>, Vec<usize>>, out: &mut dyn FnMut(usize, usize, bool)) {
+            out(i, depth, true);
+            for &c in children.get(&Some(nodes[i].0)).map(|v| v.as_slice()).unwrap_or(&[]) {
+                walk(c, depth + 1, nodes, children, out);
+            }
+            out(i, depth, false);
+        }
+        let roots = children.get(&None).cloned().unwrap_or_default();
+        match self.opts.format.as_str() {
+            "tree" => {
+                for &r in &roots {
+                    walk(r, 0, &nodes, &children, &mut |i, d, pre| {
+                        if pre {
+                            if d == 0 { println!("{}", nodes[i].2) } else { println!("{}\\_ {}", " ".repeat(d - 1), nodes[i].2) }
+                        }
+                    });
+                }
+            }
+            "dist" | "dists" => {
+                for &r in &roots {
+                    walk(r, 0, &nodes, &children, &mut |i, _, pre| {
+                        if !pre {
+                            println!("{}", nodes[i].3.as_ref().map(|p| p.trim_start_matches("authors/id/").to_string()).unwrap_or_else(|| nodes[i].2.clone()));
+                        }
+                    });
+                }
+            }
+            "json" | "yaml" => {
+                fn tree(i: usize, nodes: &[ScanNode], children: &HashMap<Option<TaskId>, Vec<usize>>) -> serde_json::Value {
+                    let kids: Vec<_> = children.get(&Some(nodes[i].0)).map(|v| v.iter().map(|&c| tree(c, nodes, children)).collect()).unwrap_or_default();
+                    serde_json::json!([{ "distvname": nodes[i].2, "pathname": nodes[i].3 }, kids])
+                }
+                let v: Vec<_> = roots.iter().map(|&r| tree(r, &nodes, &children)).collect();
+                if self.opts.format == "yaml" {
+                    self.log.diag("--format yaml isn't supported; printing JSON\n", true);
+                }
+                print!("{}", serde_json::Value::Array(v));
+            }
+            f => self.log.diag(&format!("Unknown format: {f}\n"), true),
+        }
     }
 
     // ---- task bookkeeping -------------------------------------------------------
@@ -479,6 +556,11 @@ impl Engine {
             }
             id
         };
+        if self.opts.scandeps
+            && let Some(p) = parent
+        {
+            self.task_parents.lock().unwrap().insert(id, p);
+        }
         let outcome = self.install_module_inner(&mut job, id, module, depth, version, dep);
         self.finish(id, outcome.clone());
         outcome
@@ -1346,6 +1428,9 @@ impl Engine {
             }
             None => self.find_prereqs(job, dir, &meta, &features, &want_phases),
         };
+        if stuff.len() > 8 && stuff[..8].eq_ignore_ascii_case("Bundle::") {
+            deps.extend(bundle_deps(dir, stuff));
+        }
         self.merge_with_cpanfile(&mut deps, state.cpanfile.is_some());
         if static_mode.is_some() && !self.opts.notest {
             // the static test runner uses TAP::Harness (cpanm adds this dependency too)
@@ -1369,8 +1454,21 @@ impl Engine {
 
         let distname = if !meta_name.is_empty() { format!("{meta_name}-{meta_version}") } else { stuff.to_string() };
 
+        if self.opts.scandeps {
+            let name = if dist.distvname.is_empty() { distname.clone() } else { dist.distvname.clone() };
+            let parent = self.task_parents.lock().unwrap().get(&id).copied();
+            self.scan_nodes.lock().unwrap().push((id, parent, name, dist.pathname.clone()));
+        }
+
         if !self.install_deps_bailout(job, id, &distname, depth, &deps) {
             return DepOutcome::Failed;
+        }
+
+        if self.opts.scandeps {
+            if !state.configured_ok && !skip_configure {
+                job.diag(&format!("!\n! Configuring {distname} failed. See {} for details.\n! You might have to install the following modules first to get --scandeps working correctly.\n!\n", self.log.path.display()), true);
+            }
+            return DepOutcome::Satisfied;
         }
 
         if self.opts.installdeps && depth == 0 {
@@ -1972,6 +2070,54 @@ pub fn parse_module_args(arg: &str) -> (String, Option<String>) {
         }
     }
     (m, None)
+}
+
+/// --scandeps: (task, parent task, distvname, pathname)
+type ScanNode = (TaskId, Option<TaskId>, String, Option<String>);
+
+/// cpanm's bundle_deps: the modules listed in the `=head1 CONTENTS` POD of the bundle's .pm
+/// (`Module [version] [- comment]` lines).
+fn bundle_deps(dir: &Path, module: &str) -> Vec<Dep> {
+    fn pms(d: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if !p.file_name().is_some_and(|n| n == "blib" || n.to_string_lossy().starts_with('.')) {
+                    pms(&p, out);
+                }
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pm")) {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = vec![];
+    pms(dir, &mut files);
+    files.sort();
+    let mut deps = vec![];
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        // Module::Metadata's name: the first package statement
+        let name = text.lines().find_map(|l| l.trim_start().strip_prefix("package ").map(|r| r.trim().trim_end_matches(';').split_whitespace().next().unwrap_or("").to_string()));
+        if name.as_deref() != Some(module) {
+            continue;
+        }
+        let mut in_contents = false;
+        for line in text.lines() {
+            if line.starts_with("=head") && line[5..].trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().starts_with("CONTENTS") {
+                in_contents = true;
+            } else if line.starts_with('=') {
+                in_contents = false;
+            } else if in_contents {
+                let mut w = line.split_whitespace();
+                if let Some(m) = w.next() {
+                    let v = w.next().filter(|v| v.starts_with(|c: char| c.is_ascii_digit()) || (v.starts_with('.') && v[1..].starts_with(|c: char| c.is_ascii_digit())));
+                    deps.push(Dep::new(m, v.unwrap_or("0"), "requires"));
+                }
+            }
+        }
+    }
+    deps
 }
 
 /// `git://host/x.git`, `https://host/x.git@REF`, `git@host:x.git`, `ssh://...`: the URL and the ref

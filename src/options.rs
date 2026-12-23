@@ -69,6 +69,8 @@ pub struct Options {
     pub with_configure: bool,
     pub showdeps: bool,
     pub scandeps: bool,
+    /// --format for --scandeps: tree (default), dists, json, yaml
+    pub format: String,
     pub save_dists: Option<String>,
     pub skip_configure: bool,
     pub verify: bool,
@@ -126,6 +128,7 @@ impl Default for Options {
             with_configure: false,
             showdeps: false,
             scandeps: false,
+            format: "tree".into(),
             save_dists: None,
             skip_configure: false,
             verify: false,
@@ -306,7 +309,8 @@ impl Options {
             }
             "U" | "uninstall" => self.cmd = Cmd::Uninstall,
             "self-upgrade" => self.action = Some(Action::SelfUpgrade),
-            "auto-cleanup" | "format" => {}
+            "auto-cleanup" => {}
+            "format" => self.format = v(),
             "scandeps" => self.scandeps = true,
             "showdeps" => {
                 self.showdeps = true;
