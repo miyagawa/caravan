@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  rust:
+    name: build, clippy, unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - run: cargo clippy --release -- -D warnings
+      - run: cargo test --release
+
+  xt:
+    name: xt ${{ matrix.suite }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        suite: [cpanm, carmel, carton, cpm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: "5.34"
+      - uses: actions/cache@v4
+        with:
+          path: xt/.deps
+          key: xt-deps-${{ matrix.os }}-${{ hashFiles('xt/bin/setup-deps') }}
+      - run: cargo build --release
+      - name: xt/bin/prove ${{ matrix.suite }}
+        run: xt/bin/prove ${{ matrix.suite }} -- -j4 -r t
