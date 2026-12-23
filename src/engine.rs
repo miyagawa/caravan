@@ -994,6 +994,13 @@ impl Engine {
         };
 
         let features = self.features_for(&meta, depth);
+
+        let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
+        let static_mode = if self.opts.static_install && !self.opts.pod2man && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) {
+            crate::static_install::mode(dir, &meta, !self.opts.static_heuristic)
+        } else {
+            None
+        };
         let mut config_deps = if has_meta {
             deps_from_prereqs(&meta.effective_prereqs(&features), &["configure"], &self.opts.install_types)
         } else {
@@ -1008,14 +1015,27 @@ impl Engine {
         let target = if !meta.name.is_empty() { format!("{}-{}", meta.name, meta.version) } else { dir.display().to_string() };
 
         let no_dynamic = meta.dynamic_config == Some(false);
-        let skip_configure = self.opts.skip_configure || (no_dynamic && self.deps_only(depth));
+        let skip_configure = self.opts.skip_configure || static_mode.is_some() || (no_dynamic && self.deps_only(depth));
         if !skip_configure && !self.install_deps_bailout(job, id, &target, depth, &config_deps) {
             return false;
         }
 
-        job.progress(&format!("Configuring {}", target));
-        let state = self.configure_this(job, dist, dir, &meta, depth);
-        job.ok(if state.configured_ok { "OK" } else { "N/A" });
+        let state = if static_mode.is_some() {
+            if meta.x_static_install == Some(1) {
+                job.chat("Distribution opts in x_static_install: 1\n");
+            } else {
+                job.chat("Installing statically: pure Perl with a plain Makefile.PL/Build.PL\n");
+            }
+            job.progress(&format!("Configuring {}", target));
+            let ok = std::fs::copy(dir.join("META.json"), dir.join("MYMETA.json")).is_ok();
+            job.ok(if ok { "OK" } else { "N/A" });
+            ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None }
+        } else {
+            job.progress(&format!("Configuring {}", target));
+            let st = self.configure_this(job, dist, dir, &meta, depth);
+            job.ok(if st.configured_ok { "OK" } else { "N/A" });
+            st
+        };
 
         // provides, as cpanm does it: after configure, before the build generates files
         let provides = if (has_meta || has_skeleton) && dist.source == Source::Cpan { Some(self.provides_for(dir, &meta)) } else { None };
@@ -1046,6 +1066,10 @@ impl Engine {
             None => self.find_prereqs(job, dir, &meta, &features, &want_phases),
         };
         self.merge_with_cpanfile(&mut deps, state.cpanfile.is_some());
+        if static_mode.is_some() && !self.opts.notest {
+            // the static test runner uses TAP::Harness (cpanm adds this dependency too)
+            deps.push(Dep::new("TAP::Harness::Env", "0", "requires"));
+        }
         let mut meta_name = meta.name.clone();
         let mut meta_version = meta.version.clone();
         if let Some((_, m)) = Meta::load_first(dir, &["MYMETA.json", "MYMETA.yml"]) {
@@ -1081,7 +1105,10 @@ impl Engine {
 
         let perl = self.perl.path.to_string_lossy().into_owned();
         let building = format!("Building {}{}", if self.opts.notest { "" } else { "and testing " }, distname);
-        let installed = if state.use_module_build && dir.join("Build").is_file() {
+        let installed = if let Some(mode) = static_mode {
+            job.progress(&building);
+            self.static_build(job, dir, &meta, mode, &distname, depth)
+        } else if state.use_module_build && dir.join("Build").is_file() {
             job.progress(&building);
             self.build(job, dir, &meta, vec![perl.clone(), "./Build".into()], depth)
                 && self.test(job, dir, &meta, vec![perl.clone(), "./Build".into(), "test".into()], &distname, depth)
@@ -1126,6 +1153,40 @@ impl Engine {
             let what = if self.opts.test_only { "Testing" } else { "Installing" };
             job.fail(&format!("{} {} failed. See {} for details. Retry with --force to force install it.", what, stuff, self.log.path.display()), true);
             false
+        }
+    }
+
+    fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, mode: crate::static_install::Mode, distname: &str, depth: usize) -> bool {
+        if let Err(e) = crate::static_install::build(dir, meta, mode, &self.perl.path) {
+            job.fail(&format!("Static build failed: {}", e), true);
+            return false;
+        }
+        self.log.log(&format!("Built blib statically ({:?})\n", mode));
+        let files = crate::static_install::test_files(dir, mode);
+        if !files.is_empty() {
+            let mut cmd = vec![
+                self.perl.path.to_string_lossy().into_owned(),
+                "-MExtUtils::Command::MM".into(),
+                "-MTest::Harness".into(),
+                "-e".into(),
+                "undef *Test::Harness::Switches; test_harness(0, 'blib/lib', 'blib/arch')".into(),
+            ];
+            cmd.extend(files);
+            if !self.test(job, dir, meta, cmd, distname, depth) {
+                return false;
+            }
+        }
+        if depth == 0 && self.opts.test_only {
+            return true;
+        }
+        let Some(base) = &self.local_lib else { return false };
+        let _g = self.install_lock.lock().unwrap();
+        match crate::static_install::install(dir, Path::new(base), &self.perl.archname, &meta.name) {
+            Ok(()) => true,
+            Err(e) => {
+                job.fail(&format!("Static install failed: {}", e), true);
+                false
+            }
         }
     }
 

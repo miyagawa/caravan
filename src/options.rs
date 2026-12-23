@@ -39,6 +39,8 @@ pub struct Options {
     pub artifact_repo: Option<std::path::PathBuf>,
     /// Build again even when the artifact store has the distribution.
     pub rebuild: bool,
+    /// Static install for dists that don't opt in but look safe (copper's opt-out mode).
+    pub static_heuristic: bool,
     pub perl: Option<String>,
     pub local_lib: Option<String>,
     pub self_contained: bool,
@@ -90,6 +92,7 @@ impl Default for Options {
             cascade_search: false,
             artifact_repo: None,
             rebuild: false,
+            static_heuristic: std::env::var("COPPER_STATIC_INSTALL").map(|v| v != "optin").unwrap_or(true),
             perl: None,
             local_lib: None,
             self_contained: false,

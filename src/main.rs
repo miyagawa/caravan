@@ -19,6 +19,7 @@ mod pmfile;
 mod requirements;
 mod runner;
 mod snapshot;
+mod static_install;
 mod store;
 mod sync;
 mod unpack;
@@ -224,6 +225,12 @@ fn debug_main(args: &[String]) -> ExitCode {
             let req = args.get(2).map(|s| s.as_str()).unwrap_or("0");
             if let Some(p) = carmel::find_build(module, req) {
                 println!("{}", p.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Some("static") => {
+            for d in &args[1..] {
+                println!("{}\t{}", d, static_install::explain(std::path::Path::new(d)));
             }
             ExitCode::SUCCESS
         }
