@@ -1150,7 +1150,39 @@ impl Engine {
         (self.opts.installdeps && depth == 0) || self.opts.showdeps || self.opts.scandeps
     }
 
+    /// `build_stuff`, starting the dependencies a static META declares right away, so
+    /// they build while this dist configures (R9's "expand from static META"). Only for
+    /// `dynamic_config: 0`, where META's prereqs are exactly what MYMETA will say; the
+    /// dependency step then finds them already done or in progress ("Already tried").
     fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
+        let speculate = self.opts.no_staging
+            && self.opts.cmd == Cmd::Install
+            && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
+            && self.opts.jobs > 1
+            && std::env::var_os("COPPER_NO_SPECULATE").is_none();
+        let meta = if speculate { Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m).filter(|m| m.dynamic_config == Some(false)) } else { None };
+        let Some(meta) = meta else {
+            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
+        };
+        // not configure: a static install skips those, and the configure step asks for them first anyway
+        let phases: &[&str] = if self.opts.notest { &["build", "runtime"] } else { &["build", "test", "runtime"] };
+        let mut deps = deps_from_prereqs(&meta.effective_prereqs(&self.features_for(&meta, depth)), phases, &self.opts.install_types);
+        self.merge_with_cpanfile(&mut deps, false);
+        let early: Vec<Dep> = deps.into_iter().filter(|d| d.is_requirement() && d.module != "perl" && self.should_install(job, &d.module, &d.version)).collect();
+        if early.is_empty() {
+            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
+        }
+        std::thread::scope(|s| {
+            for dep in &early {
+                s.spawn(move || {
+                    self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
+                });
+            }
+            self.build_stuff_inner(job, id, stuff, dist, dir, depth)
+        })
+    }
+
+    fn build_stuff_inner(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
         let mut has_skeleton = false;
         let (meta, has_meta) = match Meta::load_first(dir, &["META.json", "META.yml"]) {
             Some((file, m)) => {
