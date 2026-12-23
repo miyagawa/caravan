@@ -102,7 +102,7 @@ pub fn parse(data: &str) -> Result<Snapshot> {
                         bail!("Could not parse snapshot file: {line}");
                     };
                     if !v.starts_with("1.0") {
-                        bail!("unsupported snapshot format version {v}");
+                        bail!("Could not parse snapshot file: unsupported format version {v}");
                     }
                     snap.version = "1.0".into();
                     st = St::Section;

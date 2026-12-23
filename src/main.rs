@@ -56,6 +56,12 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Carton-compatible interface: install into local/, cpanfile.snapshot, exec
+    #[command(disable_help_flag = true, disable_version_flag = true)]
+    Carton {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Internal hooks used by the test suite
     #[command(hide = true)]
     Debug {
@@ -241,14 +247,18 @@ fn real_main() -> ExitCode {
     runner::install_signal_handlers();
     let argv: Vec<String> = std::env::args().collect();
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
-    if prog == "cpanm" {
-        return cpanm_main(&argv[1..]);
+    match prog.as_str() {
+        "cpanm" => return cpanm_main(&argv[1..]),
+        "carmel" => return carmel::main(argv[1..].to_vec()),
+        "carton" => return carmel::carton::main(argv[1..].to_vec()),
+        _ => {}
     }
     let cli = Cli::parse();
     match cli.command {
         Command::Install(a) => install_main(a),
         Command::Cpanm { args } => cpanm_main(&args),
         Command::Carmel { args } => carmel::main(args),
+        Command::Carton { args } => carmel::carton::main(args),
         Command::Debug { args } => debug_main(&args),
     }
 }

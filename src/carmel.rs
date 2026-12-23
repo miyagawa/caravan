@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
+#[path = "carton.rs"]
+pub mod carton;
+
 const DEFAULT_MIRROR: &str = "https://cpan.metacpan.org/";
 
 pub fn main(mut args: Vec<String>) -> ExitCode {
@@ -129,11 +132,13 @@ struct App {
     repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
     core: OnceLock<HashMap<String, String>>,
     http: Http,
+    /// running as `carton`: its settings and conventions
+    carton: Option<carton::Settings>,
 }
 
 impl App {
     fn new(verbose: bool) -> App {
-        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), http: Http::new() }
+        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), http: Http::new(), carton: None }
     }
 
     fn perl(&self) -> &Perl {
@@ -168,7 +173,11 @@ impl App {
     }
 
     fn cpanfile_path(&self) -> PathBuf {
-        if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE") {
+        if let Some(c) = &self.carton {
+            if let Some(p) = &c.cpanfile {
+                return p.clone();
+            }
+        } else if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE") {
             return PathBuf::from(p);
         }
         let mut cur = cwd();
@@ -206,12 +215,28 @@ impl App {
         }
     }
 
-    /// cpanfile requires for runtime, test and develop, merged.
+    /// cpanfile requires for runtime, test and develop, merged (as `carton`, with every
+    /// feature's too: the snapshot pins all of them).
     fn requirements(&self) -> Result<Requirements> {
+        self.requirements_without(&[])
+    }
+
+    /// `requirements`, leaving out the given phases and features (`carton install --without`).
+    fn requirements_without(&self, without: &[String]) -> Result<Requirements> {
         let cf = self.cpanfile()?;
+        let prereqs = match &self.carton {
+            Some(_) => {
+                let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !without.contains(n)).collect();
+                cf.prereqs_with(&feats)
+            }
+            None => cf.prereqs.clone(),
+        };
         let mut reqs = Requirements::default();
         for phase in ["runtime", "test", "develop"] {
-            if let Some(m) = cf.prereqs.get(phase, "requires") {
+            if without.iter().any(|w| w == phase) {
+                continue;
+            }
+            if let Some(m) = prereqs.get(phase, "requires") {
                 for (module, req) in m {
                     reqs.try_add(module, req).map_err(|e| anyhow!("{module}: {e}\n"))?;
                 }
@@ -242,7 +267,18 @@ impl App {
     // ---- resolution -----------------------------------------------------------------
 
     fn resolver<'a>(&'a self, repo: &'a Repository, snapshot: Option<&'a Snapshot>) -> Resolver<'a> {
-        Resolver { repo, snapshot, core: self.core(), latest: None }
+        // cpanfile `dist` options pin a module to one distribution, whatever else satisfies it
+        let pins = self
+            .cpanfile()
+            .ok()
+            .map(|cf| {
+                cf.options
+                    .iter()
+                    .filter_map(|(m, o)| o.dist.as_ref().map(|d| (m.clone(), crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(d)).distvname)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Resolver { repo, snapshot, core: self.core(), latest: None, pins }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -256,6 +292,14 @@ impl App {
                     .map(std::sync::Arc::new)
             })
             .clone()
+    }
+
+    /// The index that says what "latest" is: the project's mirror if it has one, else CPAN.
+    fn latest_index(&self, mirror: Option<&str>) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
+        match mirror {
+            Some(m) => crate::index::mirror_index(&self.http, &cache_dir(), m.trim_end_matches('/'), std::time::Duration::from_secs(3600)).ok().map(std::sync::Arc::new),
+            None => self.cpan_index(),
+        }
     }
 
     /// Resolve the cpanfile against the store; calls `found` for each artifact. A missing
@@ -288,7 +332,10 @@ impl App {
     /// @INC and into local/. Configure/build-only dependencies (and test modules some dists
     /// declare as build requires) are left out; they're in the store and the snapshot only.
     fn runtime_set<'a>(&self, arts: &[&'a Artifact]) -> Result<Vec<&'a Artifact>> {
-        let reqs = self.requirements()?;
+        let reqs = match &self.carton {
+            Some(c) => self.requirements_without(&c.without)?,
+            None => self.requirements()?,
+        };
         let roots: Vec<&Artifact> = arts.iter().copied().filter(|a| reqs.map.keys().any(|m| a.provides_pkg(m))).collect();
         let set = crate::store::runtime_closure(&roots, arts);
         // keep the resolver's order
@@ -305,6 +352,9 @@ impl App {
     // ---- building -------------------------------------------------------------------
 
     fn mirror(&self) -> Option<String> {
+        if let Some(m) = self.carton.as_ref().and_then(|c| c.mirror.clone()) {
+            return Some(m);
+        }
         let m = self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())?;
         // a relative file:// mirror is relative to the cpanfile (Carmel #91)
         if let Some(rest) = m.strip_prefix("file://")
@@ -328,7 +378,7 @@ impl App {
         if !self.verbose {
             args.push("--quiet".into());
         }
-        let mirror_only = std::env::var_os("COPPER_MIRROR_ONLY").is_some();
+        let mirror_only = std::env::var_os("COPPER_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only);
         match &mirror {
             // the project mirror first, then CPAN (Carmel #55); COPPER_MIRROR_ONLY=1 for DarkPAN-only
             Some(m) if mirror_only => args.extend(["--mirror".into(), m.clone(), "--mirror-only".into()]),
@@ -449,7 +499,12 @@ impl App {
             if module == "perl" {
                 return Ok(());
             }
-            let Some((distvname, dist_version)) = self.search_module(module, version.as_deref()) else {
+            // carton: an update stays within the cpanfile's range rather than conflicting with it
+            let range = match (&version, &self.carton) {
+                (None, Some(_)) => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
+                _ => None,
+            };
+            let Some((distvname, dist_version)) = self.search_module(module, version.as_deref().or(range.as_deref())) else {
                 if let Some(v) = version {
                     bail!("Can't find {module} ({v}) on CPAN\n");
                 }
@@ -517,6 +572,14 @@ impl App {
         let artifacts = self.install(root, snapshot)?;
         let repo = self.repo();
         let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.artifacts.iter().find(|a| &a.path == p)).collect();
+        if self.carton.is_some() {
+            // carton: no .carmel/; the snapshot (unless deploying) and local/
+            if !self.frozen.get() {
+                self.save_snapshot(&arts)?;
+            }
+            drop(repo);
+            return self.cmd_rollout();
+        }
         // @INC gets only what's needed at run time; the snapshot pins everything
         self.dump_bootstrap(&self.runtime_set(&arts)?)?;
         self.save_snapshot(&arts)?;
@@ -532,7 +595,9 @@ impl App {
     fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
         let artifacts = self.try_install(root, snapshot)?;
         let n = self.requirements()?.map.keys().filter(|m| m.as_str() != "perl").count();
-        println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, artifacts.len());
+        if self.carton.is_none() {
+            println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, artifacts.len());
+        }
         Ok(artifacts)
     }
 
@@ -544,7 +609,8 @@ impl App {
             let mut artifacts = vec![];
             {
                 let repo = self.repo();
-                let latest = if snapshot.is_some() && self.prefer_latest.get() && !self.frozen.get() { self.cpan_index() } else { None };
+                // new requirements (all of them, without a snapshot) resolve to the latest (Carmel #65)
+                let latest = if self.prefer_latest.get() && !self.frozen.get() { self.latest_index(mirror.as_deref()) } else { None };
                 let mut resolver = self.resolver(&repo, snapshot);
                 resolver.latest = latest.as_deref();
                 resolver.resolve(
@@ -781,14 +847,19 @@ impl App {
 
     fn cmd_rollout(&self) -> Result<()> {
         let arts = self.resolved_runtime()?;
-        let base = std::path::absolute("local")?;
+        let base = match &self.carton {
+            Some(c) => c.install_path.clone(),
+            None => std::path::absolute("local")?,
+        };
         // build next to it and swap in with renames, so local/ is never half-written (Carmel #67)
         let tmp = base.with_file_name(format!(".local.tmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let archname = self.perl().archname.clone();
         for p in &arts {
             let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            println!("Installing {} to {}", name, base.display());
+            if self.carton.is_none() || self.verbose {
+                println!("Installing {} to {}", name, base.display());
+            }
             crate::store::rollout(p, &tmp, &archname, |f| {
                 if self.verbose {
                     println!("Installing {}", base.join(f.strip_prefix(&tmp).unwrap_or(f)).display());
@@ -796,7 +867,9 @@ impl App {
             })?;
         }
         std::fs::create_dir_all(&tmp)?;
-        std::fs::write(tmp.join(".carmel"), "")?;
+        if self.carton.is_none() {
+            std::fs::write(tmp.join(".carmel"), "")?;
+        }
         if base.exists() {
             let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
             std::fs::rename(&base, &old)?;
@@ -1202,9 +1275,11 @@ struct Resolver<'a> {
     repo: &'a Repository,
     snapshot: Option<&'a Snapshot>,
     core: &'a HashMap<String, String>,
-    /// when set, a requirement not in the snapshot is satisfied by an artifact only at
-    /// CPAN's latest version (unless the requirement itself rules that version out)
+    /// when set, a requirement not in the snapshot is satisfied only by an artifact at the
+    /// index's version (CPAN's, or the project mirror's), unless the requirement rules it out
     latest: Option<&'a crate::index::PackagesIndex>,
+    /// module -> the distribution the cpanfile pins it to (`dist => 'AUTHOR/Dist-1.0.tar.gz'`)
+    pins: HashMap<String, String>,
 }
 
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
@@ -1227,8 +1302,10 @@ impl<'a> Resolver<'a> {
             if !self.should_handle(module, &want, dist) {
                 continue;
             }
+            let pin = self.pins.get(module);
             let artifact = match dist {
                 Some(d) => self.repo.find_dist(module, &d.name),
+                None if pin.is_some() => self.repo.find_match(module, |a| Some(&a.distname()) == pin),
                 None => {
                     let floor = self
                         .latest
@@ -1237,7 +1314,7 @@ impl<'a> Resolver<'a> {
                         .filter(|v| v != "undef" && root.accepts_module(module, v))
                         .and_then(|v| Version::parse(&v));
                     self.repo.find_match(module, |a| {
-                        accepts_all(root, &a.provides()) && floor.as_ref().is_none_or(|f| &a.version_for(module) >= f)
+                        accepts_all(root, &a.provides()) && floor.as_ref().is_none_or(|f| &a.version_for(module) == f)
                     })
                 }
             };
@@ -1284,6 +1361,9 @@ impl<'a> Resolver<'a> {
 
     fn find_in_snapshot(&self, module: &str, root: &Requirements) -> Option<&'a SnapshotDist> {
         let d = self.snapshot?.find_module(module)?;
+        if self.pins.get(module).is_some_and(|p| p != &d.name) {
+            return None;
+        }
         accepts_all(root, &d.provides).then_some(d)
     }
 }

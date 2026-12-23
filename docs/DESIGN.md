@@ -312,3 +312,38 @@ installed. Only the runtime closure of the targets goes into the lib:
 
 This also drops test modules that dists misdeclare as build requires (HTTP-MultiPartParser
 lists Test::Deep there). cpm has no heuristic for that; it falls out of the same rule.
+
+## Carton
+
+`copper carton ...` (or `copper` installed as `carton`) runs Carton's commands on Carmel's
+machinery: the artifact store, the resolver and cpanfile.snapshot. Carton's behaviour
+was largely an accident of its cpanm-based implementation, so this keeps its command
+surface and files and fixes the rest.
+
+- `install` builds into the store and always materializes `local/`, next to the cpanfile
+  (or `--path` / PERL_CARTON_PATH). Only the runtime closure of the selected cpanfile
+  requirements goes in, as with `carmel rollout`. It writes no `.carmel/`.
+- `--without develop,feature` decides what goes into local/. The snapshot always pins the
+  whole cpanfile, including every feature, so a `--without` install never leaves it
+  incomplete.
+- `--deployment` installs exactly what the snapshot says and never writes it.
+  `--cached` installs from vendor/cache only (`carton bundle` writes it).
+- PERL_CARTON_CPANFILE / `--cpanfile` select the cpanfile, and its snapshot is
+  `<cpanfile>.snapshot`. PERL_CARTON_MIRROR takes a URL or a plain directory, and CPAN
+  is the fallback.
+- `update [Module...]` moves to the latest version within the cpanfile's range. Carmel
+  takes CPAN's latest and reports a conflict.
+- `install` and `update` print what changed in the snapshot (Added, Upgraded A -> B,
+  Downgraded, Removed) instead of cpanm's install log.
+- `list`, `tree`, `show` and `check` read the snapshot, so they work on a fresh checkout
+  with no builds.
+- `exec` puts local/lib/perl5 on PERL5LIB and local/bin on PATH, and exits 255 on errors
+  as Carton did.
+- Dropped: `fatpack`, `exec -Ilib cmd` (use `exec perl -Ilib`), and `perldoc`-based help.
+
+Fixed in the shared resolver along the way (Carmel benefits too):
+- A cpanfile `dist => 'AUTHOR/Dist-1.0.tar.gz'` pins the module to that distribution,
+  even when the store has a newer one that satisfies the version.
+- Requirements new to the snapshot (all of them, without a snapshot) resolve to the
+  index's version exactly. The index is the project mirror's if there is one, else
+  CPAN's. Before, it was CPAN's only, and as a minimum.
