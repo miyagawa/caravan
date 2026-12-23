@@ -9,6 +9,7 @@
 //! CPU-heavy steps (configure, build, test) are limited by a semaphore (`--jobs`), and
 //! installs into the target are serialized.
 
+use crate::cpanfile::CpanFile;
 use crate::dist::{Dist, Source};
 use crate::http::Http;
 use crate::index::{self, Found, PackagesIndex};
@@ -33,11 +34,15 @@ pub struct Dep {
     pub version: String,
     pub original_version: Option<String>,
     pub typ: String, // requires / recommends / suggests
+    /// cpanfile options: where to get it from
+    pub dist: Option<String>,
+    pub mirror: Option<String>,
+    pub url: Option<String>,
 }
 
 impl Dep {
     fn new(module: &str, version: &str, typ: &str) -> Dep {
-        Dep { module: module.into(), version: version.into(), original_version: None, typ: typ.into() }
+        Dep { module: module.into(), version: version.into(), original_version: None, typ: typ.into(), dist: None, mirror: None, url: None }
     }
     fn is_requirement(&self) -> bool {
         self.typ == "requires"
@@ -47,7 +52,10 @@ impl Dep {
     }
     fn merge_with(&mut self, reqs: &mut Requirements) {
         self.original_version = Some(self.version.clone());
-        reqs.add(&self.module, &self.version);
+        if reqs.try_add(&self.module, &self.version).is_err() {
+            // a warning; CPAN::Meta::Check reports the real error later
+            eprintln!("Can't merge requirements for {}: '{}' and '{}'", self.module, self.version, reqs.get(&self.module).unwrap_or("0"));
+        }
         self.version = reqs.map.get(&self.module).cloned().unwrap_or_else(|| self.version.clone());
     }
 }
@@ -134,6 +142,8 @@ pub struct Engine {
     mirror_indexes: Mutex<HashMap<String, Arc<OnceLock<Option<Arc<PackagesIndex>>>>>>,
     local_index: OnceLock<Option<PackagesIndex>>,
     artifacts: Mutex<Vec<PathBuf>>,
+    cpanfile_global: OnceLock<CpanFile>,
+    cpanfile_requirements: Mutex<Option<Requirements>>,
 }
 
 pub struct Paths {
@@ -197,6 +207,8 @@ impl Engine {
             mirror_indexes: Mutex::new(HashMap::new()),
             local_index: OnceLock::new(),
             artifacts: Mutex::new(vec![]),
+            cpanfile_global: OnceLock::new(),
+            cpanfile_requirements: Mutex::new(None),
         };
         e.log.chat(&format!(
             "copper ({}) {} on perl {} built for {}\nWork directory is {}\n",
@@ -353,6 +365,10 @@ impl Engine {
     // ---- install_module ---------------------------------------------------------
 
     fn install_module(&self, module: &str, depth: usize, version: Option<&str>, parent: Option<TaskId>) -> bool {
+        self.install_dep(module, depth, version, parent, None)
+    }
+
+    fn install_dep(&self, module: &str, depth: usize, version: Option<&str>, parent: Option<TaskId>, dep: Option<&Dep>) -> bool {
         let mut job = Job::new(&self.log);
 
         // seen: wait for the job already working on it (cpanm: "Already tried")
@@ -371,12 +387,12 @@ impl Engine {
             }
             id
         };
-        let ok = self.install_module_inner(&mut job, id, module, depth, version);
+        let ok = self.install_module_inner(&mut job, id, module, depth, version, dep);
         self.finish(id, ok);
         ok
     }
 
-    fn install_module_inner(&self, job: &mut Job, id: TaskId, module: &str, depth: usize, version: Option<&str>) -> bool {
+    fn install_module_inner(&self, job: &mut Job, id: TaskId, module: &str, depth: usize, version: Option<&str>, dep: Option<&Dep>) -> bool {
         if self.opts.skip_satisfied {
             let (ok, local) = self.check_module(module, version.unwrap_or("0"));
             if ok {
@@ -385,7 +401,7 @@ impl Engine {
             }
         }
 
-        let Some(mut dist) = self.resolve_name(job, module, version) else {
+        let Some(mut dist) = self.resolve_name(job, module, version, dep) else {
             let what = match version {
                 Some(v) => format!("{} ({})", module, v),
                 None => module.to_string(),
@@ -494,7 +510,25 @@ impl Engine {
 
     // ---- resolution -------------------------------------------------------------
 
-    fn resolve_name(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
+    fn resolve_name(&self, job: &mut Job, module: &str, version: Option<&str>, dep: Option<&Dep>) -> Option<Dist> {
+        // cpanfile options
+        if let Some(dep) = dep {
+            if let Some(url) = &dep.url {
+                if let Some(i) = url.find("authors/id/") {
+                    return Some(Dist::cpan(&url[i + "authors/id/".len()..], Some(url.clone()), &self.mirrors));
+                }
+                let mut d = Dist::empty(Source::Cpan);
+                d.uris = vec![url.clone()];
+                return Some(d);
+            }
+            if let Some(dist) = &dep.dist {
+                let mirrors = match &dep.mirror {
+                    Some(m) => vec![m.trim_end_matches('/').to_string()],
+                    None => self.mirrors.clone(),
+                };
+                return Some(Dist::cpan(dist, None, &mirrors));
+            }
+        }
         // git
         if module.starts_with("git:") || module.contains(".git@") || module.ends_with(".git") {
             job.fail("git targets are not supported yet", true);
@@ -853,13 +887,13 @@ impl Engine {
 
         if install.len() == 1 || self.opts.jobs == 1 {
             for dep in &install {
-                self.install_module(&dep.module, depth + 1, Some(&dep.version), Some(id));
+                self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
             }
         } else {
             std::thread::scope(|s| {
                 for dep in &install {
                     s.spawn(move || {
-                        self.install_module(&dep.module, depth + 1, Some(&dep.version), Some(id));
+                        self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
                     });
                 }
             });
@@ -888,7 +922,11 @@ impl Engine {
     // ---- build ------------------------------------------------------------------
 
     fn features_for(&self, meta: &Meta, depth: usize) -> Vec<String> {
-        meta.features
+        self.features_from(&meta.features, depth)
+    }
+
+    fn features_from(&self, features: &[crate::meta::Feature], depth: usize) -> Vec<String> {
+        features
             .iter()
             .filter(|f| {
                 if depth == 0 {
@@ -903,6 +941,33 @@ impl Engine {
             })
             .map(|f| f.name.clone())
             .collect()
+    }
+
+    /// Menlo's merge_with_cpanfile: the root cpanfile's requirements and options apply to
+    /// every dependency found later.
+    fn merge_with_cpanfile(&self, deps: &mut [Dep], is_cpanfile: bool) {
+        if !is_cpanfile {
+            if let Some(reqs) = self.cpanfile_requirements.lock().unwrap().as_mut() {
+                for d in deps.iter_mut() {
+                    d.merge_with(reqs);
+                }
+            }
+        }
+        if let Some(cf) = self.cpanfile_global.get() {
+            for d in deps.iter_mut() {
+                if let Some(o) = cf.options_for(&d.module) {
+                    if o.dist.is_some() {
+                        d.dist = o.dist.clone();
+                    }
+                    if o.mirror.is_some() {
+                        d.mirror = o.mirror.clone();
+                    }
+                    if o.url.is_some() {
+                        d.url = o.url.clone();
+                    }
+                }
+            }
+        }
     }
 
     fn deps_only(&self, depth: usize) -> bool {
@@ -937,6 +1002,7 @@ impl Engine {
         if dir.join("Build.PL").exists() && config_deps.is_empty() {
             config_deps.push(Dep::new("Module::Build", "0.38", "requires"));
         }
+        self.merge_with_cpanfile(&mut config_deps, false);
         upgrade_toolchain(&mut config_deps);
 
         let target = if !meta.name.is_empty() { format!("{}-{}", meta.name, meta.version) } else { dir.display().to_string() };
@@ -962,7 +1028,24 @@ impl Engine {
             want_phases.push("configure");
         }
 
-        let deps = self.find_prereqs(job, dir, &meta, &features, &want_phases);
+        let mut deps = match &state.cpanfile {
+            Some(cf) => {
+                let feats = self.features_from(&cf.features, depth);
+                let prereqs = cf.prereqs_with(&feats);
+                let mut reqs = Requirements::default();
+                for phase in &want_phases {
+                    if let Some(m) = prereqs.get(phase, "requires") {
+                        for (module, r) in m {
+                            reqs.add(module, r);
+                        }
+                    }
+                }
+                *self.cpanfile_requirements.lock().unwrap() = Some(reqs);
+                deps_from_prereqs(&prereqs, &want_phases, &self.opts.install_types)
+            }
+            None => self.find_prereqs(job, dir, &meta, &features, &want_phases),
+        };
+        self.merge_with_cpanfile(&mut deps, state.cpanfile.is_some());
         let mut meta_name = meta.name.clone();
         let mut meta_version = meta.version.clone();
         if let Some((_, m)) = Meta::load_first(dir, &["MYMETA.json", "MYMETA.yml"]) {
@@ -1168,13 +1251,26 @@ impl Engine {
     }
 
     fn configure_this(&self, job: &mut Job, _dist: &Dist, dir: &Path, meta: &Meta, depth: usize) -> ConfigureState {
+        let cf_path = dir.join(&self.opts.cpanfile_path);
+        if cf_path.exists() && self.deps_only(depth) {
+            return match CpanFile::load(&cf_path, Some(&self.perl.path)) {
+                Ok(cf) => {
+                    let _ = self.cpanfile_global.set(cf.clone());
+                    ConfigureState { configured: true, configured_ok: true, use_module_build: false, cpanfile: Some(cf) }
+                }
+                Err(e) => {
+                    job.fail(&e.to_string(), true);
+                    ConfigureState { configured: true, configured_ok: false, ..Default::default() }
+                }
+            };
+        }
         if self.opts.skip_configure {
             let eumm = dir.join("Makefile").exists();
             let mb = dir.join("Build").is_file();
-            return ConfigureState { configured: true, configured_ok: eumm || mb, use_module_build: mb };
+            return ConfigureState { configured: true, configured_ok: eumm || mb, use_module_build: mb, cpanfile: None };
         }
         if self.deps_only(depth) && meta.dynamic_config == Some(false) {
-            return ConfigureState { configured: true, configured_ok: !meta.prereqs.map.is_empty(), use_module_build: false };
+            return ConfigureState { configured: true, configured_ok: !meta.prereqs.map.is_empty(), use_module_build: false, cpanfile: None };
         }
         let mut st = ConfigureState::default();
         let pid = std::process::id().to_string();
@@ -1376,6 +1472,7 @@ struct ConfigureState {
     configured: bool,
     configured_ok: bool,
     use_module_build: bool,
+    cpanfile: Option<CpanFile>,
 }
 
 fn access_w(p: &Path) -> bool {
