@@ -393,21 +393,26 @@ impl App {
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
     /// latest rather than whatever the local store happens to have (Carmel #65).
-    fn cpan_index(&self) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
-        static INDEX: OnceLock<Option<std::sync::Arc<crate::index::PackagesIndex>>> = OnceLock::new();
-        INDEX
-            .get_or_init(|| {
-                crate::index::mirror_index(&self.http, &cache_dir(), DEFAULT_MIRROR.trim_end_matches('/'), std::time::Duration::from_secs(3600))
-                    .ok()
-                    .map(std::sync::Arc::new)
-            })
+    /// A mirror's 02packages, fetched (or read from the hour-old cache) and parsed once per
+    /// run per mirror; None if it can't be had.
+    fn mirror_index(&self, mirror: &str) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
+        type Indexes = std::sync::Mutex<HashMap<String, Option<std::sync::Arc<crate::index::PackagesIndex>>>>;
+        static INDEXES: OnceLock<Indexes> = OnceLock::new();
+        let key = mirror.trim_end_matches('/').to_string();
+        let mut map = INDEXES.get_or_init(Default::default).lock().unwrap();
+        map.entry(key.clone())
+            .or_insert_with(|| crate::index::mirror_index(&self.http, &cache_dir(), &key, std::time::Duration::from_secs(3600)).ok().map(std::sync::Arc::new))
             .clone()
+    }
+
+    fn cpan_index(&self) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
+        self.mirror_index(DEFAULT_MIRROR)
     }
 
     /// The index that says what "latest" is: the project's mirror if it has one, else CPAN.
     fn latest_index(&self, mirror: Option<&str>) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
         match mirror {
-            Some(m) => crate::index::mirror_index(&self.http, &cache_dir(), m.trim_end_matches('/'), std::time::Duration::from_secs(3600)).ok().map(std::sync::Arc::new),
+            Some(m) => self.mirror_index(m),
             None => self.cpan_index(),
         }
     }
@@ -572,11 +577,7 @@ impl App {
                 .flatten()
                 .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()),
             None => {
-                let from_mirror = self.mirror().and_then(|m| {
-                    crate::index::mirror_index(&self.http, &cache_dir(), m.trim_end_matches('/'), std::time::Duration::from_secs(3600))
-                        .ok()
-                        .and_then(|idx| idx.lookup(module))
-                });
+                let from_mirror = self.mirror().and_then(|m| self.mirror_index(&m)?.lookup(module));
                 from_mirror.or_else(|| self.cpan_index()?.lookup(module))
             }
         }?;
@@ -589,7 +590,7 @@ impl App {
     fn explain_missing(&self, module: &str, req: &str, mirror: Option<&str>) -> String {
         let req = Requirement::parse(req).unwrap_or_default();
         let latest = mirror
-            .and_then(|m| crate::index::mirror_index(&self.http, &cache_dir(), m.trim_end_matches('/'), std::time::Duration::from_secs(3600)).ok().and_then(|i| i.lookup(module)))
+            .and_then(|m| self.mirror_index(m)?.lookup(module))
             // --cached: vendor/cache is the only source; explaining must not go online
             .or_else(|| if cached() { None } else { self.cpan_index()?.lookup(module) });
         match latest {
