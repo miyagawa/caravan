@@ -177,7 +177,11 @@ impl Artifact {
             for phase in ["configure", "build", "runtime"] {
                 if let Some(m) = prereqs.get(phase, "requires") {
                     for (module, req) in m {
-                        reqs.add(module, req);
+                        if module == "perl" {
+                            reqs.add(module, &decimal_perl_version(req));
+                        } else {
+                            reqs.add(module, req);
+                        }
                         if phase == "configure" {
                             declared_configure.insert(module.clone(), ());
                         }
@@ -865,4 +869,46 @@ pub fn install(a: &Artifact, layout: &Layout) -> Result<()> {
         let _ = std::fs::copy(a.path.join("blib/meta").join(f), meta.join(f));
     }
     Ok(())
+}
+
+/// A perl requirement in the decimal form MYMETA has after Makefile.PL (`v5.8.1` and
+/// `5.8.1` -> `5.008001`), so a statically installed dist, whose requirements come from
+/// META, is recorded the way Carmel records it. Anything else is left as it is.
+pub fn decimal_perl_version(req: &str) -> String {
+    let v = req.trim();
+    if v.contains([' ', ',', '<', '>', '=', '!']) {
+        return req.to_string();
+    }
+    let dotted = v.strip_prefix('v').unwrap_or(v);
+    let parts: Vec<&str> = dotted.split('.').collect();
+    if !(v.starts_with('v') || parts.len() > 2) || parts.iter().any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit())) {
+        return req.to_string();
+    }
+    let mut out = parts[0].trim_start_matches('0').to_string();
+    if out.is_empty() {
+        out.push('0');
+    }
+    if parts.len() > 1 {
+        out.push('.');
+        for p in &parts[1..] {
+            out.push_str(&format!("{:03}", p.parse::<u32>().unwrap_or(0)));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod perl_version_tests {
+    use super::decimal_perl_version as d;
+    #[test]
+    fn decimal() {
+        assert_eq!(d("v5.8.1"), "5.008001");
+        assert_eq!(d("5.8.1"), "5.008001");
+        assert_eq!(d("v5.10"), "5.010");
+        assert_eq!(d("v5.36.0"), "5.036000");
+        assert_eq!(d("5.008001"), "5.008001");
+        assert_eq!(d("5.006"), "5.006");
+        assert_eq!(d(">= 5.8.1"), ">= 5.8.1");
+        assert_eq!(d("0"), "0");
+    }
 }
