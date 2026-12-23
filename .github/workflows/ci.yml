@@ -44,11 +44,13 @@ jobs:
           key: xt-deps-${{ matrix.os }}-${{ hashFiles('xt/bin/setup-deps') }}
       # downloaded CPAN archives, kept across runs: a run then needs the network only for
       # archives no earlier run fetched (a CDN edge has served 404s for single files)
-      - uses: actions/cache@v4
+      # (one key for every OS and suite: archives are the same everywhere, and a job whose
+      # CDN edge 404s restores what another job fetched)
+      - uses: actions/cache/restore@v4
         with:
           path: xt/.tmp/cache
-          key: xt-downloads-${{ matrix.os }}-${{ matrix.suite }}-${{ github.run_id }}
-          restore-keys: xt-downloads-${{ matrix.os }}-${{ matrix.suite }}-
+          key: xt-downloads-${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+          restore-keys: xt-downloads-
       - name: system libraries some CPAN dists need (DB_File)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y libdb-dev
@@ -66,3 +68,8 @@ jobs:
           path: xt/.tmp/**/build.log
           if-no-files-found: ignore
           include-hidden-files: true
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: xt/.tmp/cache
+          key: xt-downloads-${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
