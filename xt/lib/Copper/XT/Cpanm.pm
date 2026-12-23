@@ -16,6 +16,8 @@ $ENV{PERL_CPANM_HOME} = Copper::XT::tempdir();
 # copper keeps its work dirs (and latest-build/build.log) in PERL_CPANM_HOME in cpanm
 # mode; its build cache goes to COPPER_HOME, isolated per test file like cpanm's home.
 $ENV{COPPER_HOME} = $ENV{PERL_CPANM_HOME};
+# downloads and the 02packages index are immutable/shared: one cache per test run
+$ENV{COPPER_CACHE_DIR} ||= Copper::XT::state_dir("cache");
 
 sub site_perl_required { Copper::XT::site_perl_required() }
 

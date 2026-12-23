@@ -54,7 +54,7 @@ sub tool_cmd {
         return (copper_bin(), $tool);
     }
 
-    my $env = "COPPER_XT_" . uc($tool);
+    my $env = "COPPER_XT_" . uc($tool);   # COPPER_XT_CPANM, _CARTON, _CARMEL, _CPM
     my $script = $ENV{$env};
     if (!$script && $tool eq 'cpanm') {
         my $dev = "$ENV{HOME}/dev/cpanminus/App-cpanminus/cpanm";   # fatpacked, the version these tests target

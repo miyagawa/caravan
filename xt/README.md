@@ -8,6 +8,11 @@ against either copper or the original Perl tool:
 | `xt/cpanm/t` | cpanminus `App-cpanminus/xt` @ c034dd1 (1.7907) | 75 |
 | `xt/carton/t` | Carton `xt/cli` @ ef2de18 | 21 |
 | `xt/carmel/t` | Carmel `xt/cli` @ a56da38c | 46 |
+| `xt/cpm/t` | cpm (App::cpm) `xt` @ b6bb35f | 30 |
+
+`xt/cpm/internals/` keeps cpm's tests of its Perl internals (resolver, version,
+requirement classes, custom Perl resolvers), for reference only: they are covered by
+copper's Rust unit tests or don't apply.
 
 Each suite directory is laid out like the original repo (`testdist/`, `xt/mirror*`), and
 the tests run from it, so the `.t` files are unchanged apart from the harness line and the
@@ -23,9 +28,17 @@ The real tools come from `COPPER_XT_CPANM`, `COPPER_XT_CARTON` and `COPPER_XT_CA
 `*_LIB` for a checkout's lib/), or from PATH. cpanm defaults to the fatpacked
 `~/dev/cpanminus/App-cpanminus/cpanm`, the version the tests were written for.
 
+## Logs are not part of the contract
+
+copper's output and logs don't have to match the originals'. Where a test matched a log
+line only to find out what happened (installed, skipped, failed), the assertion is
+rewritten to check the effect, marked `# ported:`. The cpm harness has
+`$r->installed` / `$r->installed_like(qr/.../)` for this. Assertions on log text that
+remain are to be rewritten the same way as each feature lands.
+
 ## What copper has to provide for these tests
 
-- `copper cpanm|carton|carmel <args>`: the compatibility front ends.
+- `copper cpanm|carton|carmel|cpm <args>`: the compatibility front ends.
 - cpanm mode: work dirs in `$PERL_CPANM_HOME`, with `latest-build/build.log` holding the
   cpanm log lines the tests assert on (`Checking if you have ...`, `Found X ... doesn't satisfy`,
   `installed Foo-1.0`, `Unlink: ...`, ...).
