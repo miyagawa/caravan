@@ -12,7 +12,7 @@ ok $r->installed_like(qr/^File-pushd-[^\|]+$/); # ported: was a cpm log match
 like $r->err, qr{Configure failed for CPAN-Test-Dummy-Perl5-SleepSteps}; # ported: was cpm's FAIL line
 like $r->err, qr{See .* for details};
 
-like $r->log, qr{\QTimed out (> 2s)};
+like $r->log, qr{\QTimed out (no output for 2s)};
 note $r->log;
 
 done_testing;

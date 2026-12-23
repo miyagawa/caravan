@@ -147,15 +147,29 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
         }
     };
     let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let started = std::time::Instant::now();
+    // when the step last printed anything (ms after start): the timeout counts silence, not
+    // total time, so a configure that keeps making progress (IO-Tty compiles hundreds of
+    // probes) isn't killed because other builds slow it down; one that hangs still is
+    let last_output = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     if let Some(mut r) = reader {
+        let last_output = last_output.clone();
         std::thread::spawn(move || {
             let mut buf = vec![];
-            let _ = r.read_to_end(&mut buf);
+            let mut chunk = [0u8; 8192];
+            loop {
+                match r.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        last_output.store(started.elapsed().as_millis() as u64, AtomicOrdering::Relaxed);
+                    }
+                }
+            }
             let _ = out_tx.send(buf);
         });
     }
     let pid = child.id() as i32;
-    let started = std::time::Instant::now();
     let slot = register(pid);
     // wait for it (no polling); a watchdog kills the process group on timeout
     let timed_out = std::sync::atomic::AtomicBool::new(false);
@@ -163,8 +177,21 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         if let Some(t) = timeout {
             let timed_out = &timed_out;
+            let last_output = &last_output;
             sc.spawn(move || {
-                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(t) {
+                let silent_too_long = || loop {
+                    let quiet = started.elapsed().saturating_sub(Duration::from_millis(last_output.load(AtomicOrdering::Relaxed)));
+                    match done_rx.recv_timeout(t.saturating_sub(quiet).max(Duration::from_millis(100))) {
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            let quiet = started.elapsed().saturating_sub(Duration::from_millis(last_output.load(AtomicOrdering::Relaxed)));
+                            if quiet >= t {
+                                return true;
+                            }
+                        }
+                        _ => return false,
+                    }
+                };
+                if silent_too_long() {
                     timed_out.store(true, AtomicOrdering::SeqCst);
                     // SAFETY: signalling the child's own process group.
                     unsafe { libc::kill(-pid, libc::SIGTERM) };
