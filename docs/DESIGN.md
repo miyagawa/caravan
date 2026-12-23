@@ -1,6 +1,6 @@
 # copper — design
 
-copper is a Rust port of cpanm, Carton and Carmel in one fast binary: "uv for Perl".
+copper is a Rust port of cpanm, Carmel and cpm in one fast binary: "uv for Perl".
 It installs CPAN distributions, manages a project's cpanfile and cpanfile.snapshot,
 and runs code against the project's pinned dependencies.
 
@@ -16,11 +16,12 @@ Status: approved to implement (phase 1 in progress). Updated with the user's lat
   libcurl or perl modules; TLS through rustls). Well-known crates are fine at build time.
 - **CLI:** copper's own CLI (`copper <subcommand>`) does not have to be compatible with
   cpanm. Compatibility wrappers are nice to have: `copper cpanm ...` (or a `cpanm` symlink)
-  takes cpanm's flags, and `copper carton|carmel|cpm ...` do the same for those tools. The
+  takes cpanm's flags, and `copper carmel|cpm ...` do the same for those tools. The
   UX gets designed properly once feature parity is reached.
 - **Logs and output** don't have to match the originals. The ported tests check behavior.
-- **Scope:** cpanm, Carton, Carmel **and cpm** (App::cpm): their functionality and their
-  integration tests (all four suites are in xt/).
+- **Scope:** cpanm, Carmel **and cpm**; Carton is out of scope (it is a cpanm wrapper), but
+  its cpanfile.snapshot format is Carmel's too and stays compatible. Aim for Carmel's features.
+  Their functionality and integration tests (cpanm, Carmel, cpm suites in xt/) are the target.
 - **Artifact store (Carmel/cpm style) is the core model.** Dists are built once into a
   store and not installed; `exec`/`run` put the right artifacts into @INC dynamically, and
   `rollout`/`vendor` materialize them into a directory on demand. See "Artifact store".
@@ -29,7 +30,7 @@ Status: approved to implement (phase 1 in progress). Updated with the user's lat
   archname, Config values), never a global.
 - **Compatibility, a hard requirement:** copper reads and writes **cpanfile** (full
   Module::CPANfile syntax) and **cpanfile.snapshot** (Carton/Carmel format, byte-for-byte where
-  the order is defined). A project can switch between copper, carton and carmel in either
+  the order is defined). A project can switch between copper and carmel (and carton, which reads the same file) in either
   direction without regenerating anything.
 
 ## Commands
@@ -37,14 +38,14 @@ Status: approved to implement (phase 1 in progress). Updated with the user's lat
 | copper | Perl original | notes |
 |---|---|---|
 | `install [targets]` | cpanm / carmel install | no targets: install the cpanfile from the snapshot, resolving whatever is missing |
-| `sync` | carton install --deployment | install exactly what the snapshot pins; fail if the snapshot is out of date |
+| `sync` | carmel install (from snapshot) | install exactly what the snapshot pins; fail if the snapshot is out of date |
 | `lock` | carmel (snapshot write) | resolve the cpanfile and write cpanfile.snapshot, installing nothing |
 | `add Foo [~ '>= 1.2']` / `remove` | (new, uv style) | edit cpanfile, then lock and install |
-| `update [Foo]` | carmel update / carton update | |
+| `update [Foo]` | carmel update | |
 | `pin Foo@1.23` | carmel pin | |
 | `list` / `tree` / `show Foo` / `diff` | carmel list/tree/show/diff | |
-| `exec cmd` / `run cmd` | carmel exec / carton exec | PERL5LIB/PATH set to the project's resolved deps |
-| `bundle` / `vendor` | carton bundle / carmel package | tarballs into vendor/cache; `install --cached` offline |
+| `exec cmd` / `run cmd` | carmel exec / carmel run | PERL5LIB/PATH set to the project's resolved deps |
+| `vendor` / `package` | carmel package | tarballs into vendor/cache; `install --cached` offline |
 | `rollout` | carmel rollout | materialize into `local/` for deployment |
 | `cpanm [cpanm flags]` | cpanm | -L, -l, --notest, --installdeps ., --reinstall, --mirror, --mirror-only, -n, -v, -q, --uninstall, --look, --info, URL/tarball/git/path targets, Foo@ver, Foo~">= 1, < 2" |
 
@@ -53,7 +54,7 @@ Status: approved to implement (phase 1 in progress). Updated with the user's lat
 One crate at first with internal modules; split into a workspace if build times hurt.
 
 ```
-cli/        clap subcommands, plus the cpanm/carton argv[0] front ends mapped to one Request type
+cli/        clap subcommands, plus the cpanm/carmel/cpm wrapper front ends mapped to one Request type
 perl/       find perl, read %Config once (perl -V:... / -MConfig), cache it per perl binary
 version/    Perl version semantics (version.pm: decimal, dotted v-strings, _ alpha), ranges, CPAN::Meta::Requirements merging
 cpanfile/   parser + writer (see below)
@@ -184,10 +185,8 @@ mirror), it goes in a separate optional file, not in the snapshot, until we deci
 ## Parity
 
 "Parity" means: for the same inputs, copper installs the same set of dists at the same
-versions, into the same paths, with the same exit status, as cpanm 1.7046 (and Carton 1.0.35 /
-Carmel 0.9.2 for their commands); and the cpanm flags listed above behave the same. cpanm's
-output text is matched in spirit (`--> Working on`, `Successfully installed`, `N distributions
-installed`), not byte for byte. Known intentional differences go in docs/DIFFERENCES.md.
+versions, into the same paths, with the same exit status, as cpanm 1.7907 (and Carmel 0.9.2 / cpm 1.0 for their commands), and the features behave
+the same. Output and logs are not part of parity. Known intentional differences go in docs/DIFFERENCES.md.
 
 ## Phases
 
@@ -212,12 +211,12 @@ installed`), not byte for byte. Known intentional differences go in docs/DIFFERE
   dists (Moose, Mojolicious, Plack, DBIx::Class, Dancer2, Catalyst::Runtime, DateTime, JSON::XS,
   LWP, Test2::Suite), install with real cpanm and with copper into separate temp local::libs
   and diff the installed module set, versions and file trees.
-- **Snapshot compatibility:** for sample projects, generate cpanfile.snapshot with carton and
-  carmel, check copper reads it and produces the same install; generate with copper, check
-  `carton install --deployment` and `carmel install` accept it; check that a lock with no changes
+- **Snapshot compatibility:** for sample projects, generate cpanfile.snapshot with carmel,
+  check copper reads it and produces the same install; generate with copper, check
+  `carmel install` accepts it; check that a lock with no changes
   leaves the file byte-identical.
 - **Benchmarks** (hyperfine): cold and warm cache, `cpanm -L` vs `copper install -L` for the
-  dist list above, and `carton install` vs `copper sync` for sample projects, at -j1 and -jN.
+  dist list above, and `carmel install` vs `copper sync` for sample projects, at -j1 and -jN.
   Results go in docs/BENCHMARKS.md.
 - **Safety:** every test installs into a temp dir. No test may write to the system perl or the
   user's perl library paths. The test harness sets `PERL5LIB`, `PERL_MM_OPT` and `PERL_MB_OPT` and

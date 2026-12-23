@@ -1,12 +1,12 @@
 # Ported integration tests
 
-These are the integration tests of the three tools copper replaces, ported to run
+These are the integration tests of the tools copper replaces (cpanm, Carmel, cpm; Carton
+is out of scope, it is a cpanm wrapper), ported to run
 against either copper or the original Perl tool:
 
 | suite | from | tests |
 |---|---|---|
 | `xt/cpanm/t` | cpanminus `App-cpanminus/xt` @ c034dd1 (1.7907) | 75 |
-| `xt/carton/t` | Carton `xt/cli` @ ef2de18 | 21 |
 | `xt/carmel/t` | Carmel `xt/cli` @ a56da38c | 46 |
 | `xt/cpm/t` | cpm (App::cpm) `xt` @ b6bb35f | 30 |
 
@@ -24,7 +24,7 @@ xt/bin/prove carton -- t/exec.t       # one suite, given files
 COPPER_XT_IMPL=orig xt/bin/prove      # against the real cpanm / carton / carmel
 ```
 
-The real tools come from `COPPER_XT_CPANM`, `COPPER_XT_CARTON` and `COPPER_XT_CARMEL` (optionally with
+The real tools come from `COPPER_XT_CPANM`, `COPPER_XT_CARMEL` and `COPPER_XT_CPM` (optionally with
 `*_LIB` for a checkout's lib/), or from PATH. cpanm defaults to the fatpacked
 `~/dev/cpanminus/App-cpanminus/cpanm`, the version the tests were written for.
 
@@ -38,7 +38,7 @@ remain are to be rewritten the same way as each feature lands.
 
 ## What copper has to provide for these tests
 
-- `copper cpanm|carton|carmel|cpm <args>`: the compatibility front ends.
+- `copper cpanm|carmel|cpm <args>`: the compatibility front ends.
 - cpanm mode: work dirs in `$PERL_CPANM_HOME`, with `latest-build/build.log` holding the
   cpanm log lines the tests assert on (`Checking if you have ...`, `Found X ... doesn't satisfy`,
   `installed Foo-1.0`, `Unlink: ...`, ...).
@@ -49,7 +49,7 @@ remain are to be rewritten the same way as each feature lands.
 ## Harness
 
 - `lib/Copper/XT/Cpanm.pm` replaces cpanminus's `xt/Run.pm` (`run`, `run_L`, `last_build_log`).
-- `lib/Copper/XT/CLI.pm` replaces Carton's and Carmel's `xt/CLI.pm`. The originals ran the
+- `lib/Copper/XT/CLI.pm` replaces Carmel's `xt/CLI.pm`. The originals ran the
   tool in-process; this one runs a subprocess (exit status 255 for a die, as before).
 - `lib/Copper/XT/Snapshot.pm` is a strict, independent cpanfile.snapshot reader, used
   in place of `Carton::Snapshot`.
@@ -65,5 +65,5 @@ No test installs into the perl running the tests or into your perl library paths
   under a throwaway perl, `xt/.scratch-perl` (`xt/bin/build-scratch-perl`) or
   `COPPER_XT_SCRATCH_PERL`, which must carry a `.copper-scratch` marker and have its site lib
   inside its own root. Without one they are skipped, and `run` refuses a site install.
-- Carton/Carmel tests work in temp dirs. The Carmel repo, copper's cache and cpanm's home go in
+- Carmel tests work in temp dirs. The Carmel repo, copper's cache and cpanm's home go in
   `xt/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.

@@ -3,7 +3,7 @@
 //! Front ends:
 //!   copper <subcommand> ...      native CLI
 //!   copper cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
-//!   copper carton / carmel ...   Carton / Carmel-compatible wrappers (phase 2)
+//!   copper carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
 
 mod dist;
 mod engine;
@@ -41,12 +41,6 @@ enum Command {
     /// cpanm-compatible interface: takes cpanm's options verbatim
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Cpanm {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-    /// Carton-compatible interface (not implemented yet)
-    #[command(disable_help_flag = true, disable_version_flag = true)]
-    Carton {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -186,8 +180,8 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Install(a) => install_main(a),
         Command::Cpanm { args } => cpanm_main(&args),
-        Command::Carton { .. } | Command::Carmel { .. } => {
-            eprintln!("{}: the carton/carmel interfaces are not implemented yet (phase 2)", NAME);
+        Command::Carmel { .. } => {
+            eprintln!("{}: the carmel interface is not implemented yet (phase 2)", NAME);
             ExitCode::from(255)
         }
         Command::Debug { .. } => {
