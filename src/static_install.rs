@@ -44,7 +44,7 @@ pub fn mode(dir: &Path, meta: &Meta) -> Option<Mode> {
         return is_plain_mbt(&text).then_some(Mode::Spec);
     }
     let text = std::fs::read_to_string(&makefile_pl).ok()?;
-    (is_plain_eumm(&text) && eumm_exe_files(dir).is_some() && !has_toplevel_modules(dir)).then_some(Mode::MakeMaker)
+    (is_dzil_makemaker(&text) && eumm_exe_files(dir).is_some() && !has_toplevel_modules(dir)).then_some(Mode::MakeMaker)
 }
 
 /// `::XS` modules a dynamic Makefile.PL adds to its prereqs when it can build XS:
@@ -119,130 +119,125 @@ fn is_plain_mbt(text: &str) -> bool {
     }) && lines.iter().any(|l| l.contains("Build_PL"))
 }
 
-/// Whole words in Makefile.PL that mean it does more than declare metadata.
-const EUMM_BLOCK_WORDS: &[&str] = &[
-    "PM", "INC", "DIR", "LIBS", "DEFINE", "OBJECT", "XS", "CONFIGURE", "TESTS", "INSTALLDIRS", "MAN1PODS", "MAN3PODS",
-    "PL_FILES", "PM_FILTER", "XSMULTI", "CCFLAGS", "LDFROM", "MYEXTLIB", "TYPEMAPS", "C", "H", "prompt", "system", "exec",
-    "exit", "die", "warn", "chdir", "mkdir", "unlink", "rename", "open", "sub", "do", "eval", "local", "require", "BEGIN",
-    "can_cc", "check_lib", "if", "unless", "for", "foreach", "while", "elsif", "else", "glob_exe",
+/// Keys Dist::Zilla's [MakeMaker] writes into %WriteMakefileArgs. Any other key (PM, XS,
+/// INC, PL_FILES, ...) asks MakeMaker for more than copying lib/.
+const DZIL_ARGS: &[&str] = &[
+    "ABSTRACT", "AUTHOR", "BUILD_REQUIRES", "CONFIGURE_REQUIRES", "DISTNAME", "EXE_FILES", "LICENSE", "MIN_PERL_VERSION", "NAME",
+    "PREREQ_PM", "TEST_REQUIRES", "VERSION", "test",
 ];
 
-/// Substrings with the same meaning.
-const EUMM_BLOCK_SUBSTR: &[&str] = &[
-    "$^O", "MY::", "postamble", "Alien", "CheckLib", "`", "ExtUtils::Depends", "PkgConfig", "ShareDir", "Devel::",
-    "%Config", "Config{", "ENV{", "@ARGV", "$ARGV", "inc::Module::Install", "File::", "Getopt",
-];
-
-fn is_plain_eumm(text: &str) -> bool {
-    eumm_blocker(text).is_none()
+/// What follows the two hashes in Dist::Zilla's [MakeMaker] Makefile.PL, line by line.
+const DZIL_TAIL: &str = "unless ( eval { ExtUtils::MakeMaker->VERSION(6.63_03) } ) {
+delete $WriteMakefileArgs{TEST_REQUIRES};
+delete $WriteMakefileArgs{BUILD_REQUIRES};
+$WriteMakefileArgs{PREREQ_PM} = \\%FallbackPrereqs;
 }
+delete $WriteMakefileArgs{CONFIGURE_REQUIRES}
+unless eval { ExtUtils::MakeMaker->VERSION(6.52) };
+WriteMakefile(%WriteMakefileArgs);
+";
 
-/// Lines of Dist::Zilla's (and similar generators') standard compatibility boilerplate.
-fn is_boilerplate(l: &str) -> bool {
-    l.contains("ExtUtils::MakeMaker->VERSION")
-        || l.starts_with("delete $WriteMakefileArgs{")
-        || l.starts_with("$WriteMakefileArgs{PREREQ_PM} = \\%FallbackPrereqs")
-        || l.trim_end_matches(';') == "}"
-        || l.trim_end_matches(',') == "\"test\" => {" || l.trim_end_matches(',') == "'test' => {" || l.trim_end_matches(',') == "test => {"
-        || ["\"TESTS\" => \"t/*.t\"", "'TESTS' => 't/*.t'", "TESTS => 't/*.t'", "TESTS => \"t/*.t\""].iter().any(|x| l.trim_end_matches(',') == *x)
-}
-
-/// How a top-level statement of a plain Makefile.PL may start
-const TOP_LEVEL_OK: &[&str] = &[
-    "use ", "require ", "my %", "my @", "our %", "our @", "WriteMakefile", "ExtUtils::MakeMaker::WriteMakefile", "%WriteMakefileArgs", "$WriteMakefileArgs{",
-    "delete $WriteMakefileArgs", "unless (eval { ExtUtils::MakeMaker->VERSION", "unless ( eval { ExtUtils::MakeMaker->VERSION", "if (eval { ExtUtils::MakeMaker->VERSION",
-    "unless (eval { ExtUtils::MakeMaker", "unless ( eval { ExtUtils::MakeMaker", "}", ")", "1;", "package ",
-];
-
-/// The first line that makes a Makefile.PL not plain, if any.
-pub fn eumm_blocker(text: &str) -> Option<String> {
-    let lines: Vec<&str> = code_lines(text).into_iter().filter(|l| !is_boilerplate(l)).collect();
-    if !lines.iter().any(|l| l.contains("WriteMakefile")) {
-        return Some("no WriteMakefile".into());
+/// Is this exactly the Makefile.PL Dist::Zilla's [MakeMaker] plugin writes: `use strict;`,
+/// `use warnings;`, an optional `use 5.x;`, `use ExtUtils::MakeMaker x;`, the two hashes as
+/// literal data (with only the keys it writes) and its fixed tail? Nothing else is guessed:
+/// any other Makefile.PL runs, as with cpanm.
+fn is_dzil_makemaker(text: &str) -> bool {
+    let code = code_lines(text).join("\n") + "\n";
+    let mut r = code.as_str();
+    let Some(rest) = r.strip_prefix("use strict;\nuse warnings;\n") else { return false };
+    r = rest;
+    let version_line = |r: &str, prefix: &str| -> Option<usize> {
+        let line = &r[..r.find('\n')?];
+        let v = line.strip_prefix(prefix)?.strip_suffix(';')?.trim();
+        v.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '_' | 'v')).then_some(line.len() + 1)
+    };
+    if let Some(n) = version_line(r, "use 5").or_else(|| version_line(r, "use v5")) {
+        r = &r[n..];
     }
-    if let Some(b) = top_level_blocker(&lines) {
-        return Some(b);
+    let Some(n) = version_line(r, "use ExtUtils::MakeMaker") else { return false };
+    r = &r[n..];
+    let Some(rest) = r.strip_prefix("my %WriteMakefileArgs = ") else { return false };
+    let Some((keys, rest)) = literal_list(rest) else { return false };
+    if !keys.iter().all(|k| DZIL_ARGS.contains(&k.as_str())) {
+        return false;
     }
-    blocklist_blocker(&lines)
+    let Some(rest) = rest.strip_prefix(";\nmy %FallbackPrereqs = ") else { return false };
+    let Some((_, rest)) = literal_list(rest) else { return false };
+    rest.strip_prefix(";\n") == Some(DZIL_TAIL)
 }
 
-/// Top-level statements must be declarations, `use`, or WriteMakefile: a call such as
-/// `sleep 10;` or `check_lib(...)` means the Makefile.PL does work at configure time.
-fn top_level_blocker(lines: &[&str]) -> Option<String> {
-    let mut depth = 0i32;
-    let mut stmt_start = true;
-    for orig in lines {
-        let stripped = strip_strings(orig);
-        let l = stripped.trim();
-        // a bare or labelled block (`{` / `MAIN: {`) holds statements the blocklist still checks
-        let bare_block = l.strip_suffix('{').map(str::trim_end).is_some_and(|h| h.is_empty() || h.strip_suffix(':').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')));
-        if depth == 0 && stmt_start && !bare_block && !TOP_LEVEL_OK.iter().any(|p| l.starts_with(p)) {
-            return Some(orig.to_string());
-        }
-        for c in l.chars() {
-            match c {
-                '(' | '{' | '[' => depth += 1,
-                ')' | '}' | ']' => depth -= 1,
-                _ => {}
+/// A `( ... )` of literal data only: quoted strings (a `"..."` interpolating nothing), numbers,
+/// `=>`, `,` and nested `{ }` / `[ ]`. Returns its top-level keys and the text after `)`.
+fn literal_list(text: &str) -> Option<(Vec<String>, &str)> {
+    let b = text.as_bytes();
+    if b.first() != Some(&b'(') {
+        return None;
+    }
+    let mut stack = vec![b')'];
+    let mut keys = vec![];
+    let mut last_string: Option<String> = None;
+    let mut i = 1;
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b' ' | b'\t' | b'\n' | b'\r' => {
+                i += 1;
+                continue; // a key may be followed by space before =>
             }
-        }
-        stmt_start = l.ends_with(';') || l.ends_with('{') || l.ends_with('}');
-    }
-    None
-}
-
-fn blocklist_blocker(lines: &[&str]) -> Option<String> {
-    for orig in lines {
-        let stripped = strip_strings(orig);
-        let l = &stripped.as_str();
-        if EUMM_BLOCK_SUBSTR.iter().any(|b| l.contains(b)) {
-            return Some(orig.to_string());
-        }
-        let words: Vec<&str> = l.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
-        let is_perl_version_require = l.starts_with("require ") && l.trim_start_matches("require ").trim().starts_with(|c: char| c.is_ascii_digit() || c == 'v');
-        if !is_perl_version_require && words.iter().any(|w| EUMM_BLOCK_WORDS.contains(w)) {
-            return Some(orig.to_string());
-        }
-        if l.starts_with("use ") {
-            let m = l.trim_start_matches("use ").trim_end_matches(';').trim();
-            let ok = m.starts_with("ExtUtils::MakeMaker") || m == "strict" || m.starts_with("warnings") || m.starts_with('5') || m.starts_with("v5");
-            if !ok {
-                return Some(orig.to_string());
+            b',' => i += 1,
+            b'=' if b.get(i + 1) == Some(&b'>') => {
+                if stack.len() == 1
+                    && let Some(k) = last_string.take()
+                {
+                    keys.push(k);
+                }
+                i += 2;
+                continue;
             }
-        }
-    }
-    None
-}
-
-/// The line with the contents of '...' and "..." literals removed (interpolating "$x" is
-/// kept as a variable so `"$ENV{X}"` still counts).
-fn strip_strings(l: &str) -> String {
-    let mut out = String::new();
-    let mut q: Option<char> = None;
-    let mut esc = false;
-    for c in l.chars() {
-        match q {
-            Some(qc) => {
-                if esc {
-                    esc = false;
-                } else if c == '\\' {
-                    esc = true;
-                } else if c == qc {
-                    q = None;
-                    out.push(c);
-                } else if qc == '"' && (c == '$' || c == '@') {
-                    out.push(c);
+            b'(' | b'{' | b'[' => {
+                stack.push(match c { b'(' => b')', b'{' => b'}', _ => b']' });
+                i += 1;
+            }
+            b')' | b'}' | b']' => {
+                if stack.pop() != Some(c) {
+                    return None;
+                }
+                i += 1;
+                if stack.is_empty() {
+                    return Some((keys, &text[i..]));
                 }
             }
-            None => {
-                if c == '\'' || c == '"' {
-                    q = Some(c);
+            b'\'' | b'"' => {
+                let mut s = String::new();
+                i += 1;
+                loop {
+                    let d = *b.get(i)?;
+                    if d == b'\\' {
+                        s.push(*b.get(i + 1)? as char);
+                        i += 2;
+                    } else if d == c {
+                        i += 1;
+                        break;
+                    } else if c == b'"' && (d == b'$' || d == b'@') {
+                        return None; // interpolation
+                    } else {
+                        s.push(d as char);
+                        i += 1;
+                    }
                 }
-                out.push(c);
+                last_string = Some(s);
+                continue;
             }
+            b'0'..=b'9' | b'.' | b'_' => {
+                while i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b'.' | b'_')) {
+                    i += 1;
+                }
+            }
+            _ => return None,
         }
+        last_string = None;
     }
-    out
+    None
 }
 
 /// Why a dist isn't installed statically (for `bead debug static DIR`).
@@ -257,6 +252,9 @@ pub fn explain(dir: &Path) -> String {
     if meta.x_static_install == Some(0) {
         return "x_static_install: 0".into();
     }
+    if meta.dynamic_config != Some(false) {
+        return "dynamic_config is not 0".into();
+    }
     if !dir.join("lib").is_dir() {
         return "no lib/".into();
     }
@@ -266,8 +264,13 @@ pub fn explain(dir: &Path) -> String {
     if dir.join("Build.PL").exists() {
         return "Build.PL is not plain Module::Build::Tiny".into();
     }
+    if has_toplevel_modules(dir) {
+        return "top-level .pm/.pl files".into();
+    }
     match std::fs::read_to_string(dir.join("Makefile.PL")) {
-        Ok(t) => format!("Makefile.PL: {}", eumm_blocker(&t).unwrap_or_default()),
+        Ok(t) if !is_dzil_makemaker(&t) => "Makefile.PL is not Dist::Zilla's [MakeMaker] template".into(),
+        Ok(_) if eumm_exe_files(dir).is_none() => "EXE_FILES can't be read".into(),
+        Ok(_) => "installs statically".into(),
         Err(_) => "no Makefile.PL".into(),
     }
 }
@@ -515,14 +518,69 @@ pub fn install(dir: &Path, base: &Path, archname: &str, main_module: &str) -> an
 mod tests {
     use super::*;
 
+    const DZIL: &str = r#"# This file was automatically generated by Dist::Zilla::Plugin::MakeMaker v6.031.
+use strict;
+use warnings;
+
+use 5.006;
+
+use ExtUtils::MakeMaker;
+
+my %WriteMakefileArgs = (
+  "ABSTRACT" => "Minimal try/catch with proper preservation of \$\@",
+  "AUTHOR" => "Jesse Luehrs <doy\@tozt.net>",
+  "CONFIGURE_REQUIRES" => {
+    "ExtUtils::MakeMaker" => 0
+  },
+  "DISTNAME" => "Try-Tiny",
+  "EXE_FILES" => [
+    "bin/try"
+  ],
+  "LICENSE" => "mit",
+  "MIN_PERL_VERSION" => "5.006",
+  "NAME" => "Try::Tiny",
+  "PREREQ_PM" => {
+    "Exporter" => "5.57",
+    "strict" => 0
+  },
+  "VERSION" => "0.32",
+  "test" => {
+    "TESTS" => "t/*.t"
+  }
+);
+
+
+my %FallbackPrereqs = (
+  "Exporter" => "5.57",
+  "strict" => 0
+);
+
+
+unless ( eval { ExtUtils::MakeMaker->VERSION(6.63_03) } ) {
+  delete $WriteMakefileArgs{TEST_REQUIRES};
+  delete $WriteMakefileArgs{BUILD_REQUIRES};
+  $WriteMakefileArgs{PREREQ_PM} = \%FallbackPrereqs;
+}
+
+delete $WriteMakefileArgs{CONFIGURE_REQUIRES}
+  unless eval { ExtUtils::MakeMaker->VERSION(6.52) };
+
+WriteMakefile(%WriteMakefileArgs);
+"#;
+
     #[test]
-    fn plain_makefile_pl() {
-        assert!(is_plain_eumm(
-            "use strict;\nuse ExtUtils::MakeMaker;\nWriteMakefile(\n  NAME => 'Foo::Bar',\n  VERSION_FROM => 'lib/Foo/Bar.pm',\n  PREREQ_PM => { 'Try::Tiny' => 0 },\n);\n"
-        ));
-        assert!(!is_plain_eumm("use ExtUtils::MakeMaker;\nmy %p = ();\n$p{X} = 1 if $] < 5.010;\nWriteMakefile(NAME => 'X', PREREQ_PM => \\%p);\n"));
-        assert!(!is_plain_eumm("use ExtUtils::MakeMaker;\nWriteMakefile(NAME => 'X', OBJECT => 'x.o');\n"));
-        assert!(!is_plain_eumm("use inc::Module::Install;\nname 'X';\nWriteAll;\n"));
+    fn dzil_makemaker_template() {
+        assert!(is_dzil_makemaker(DZIL));
+        assert!(is_dzil_makemaker(&DZIL.replace("use 5.006;\n", "")));
+        assert!(is_dzil_makemaker(&DZIL.replace("use ExtUtils::MakeMaker;", "use ExtUtils::MakeMaker 6.30;")));
+        // anything else runs Makefile.PL
+        assert!(!is_dzil_makemaker(&DZIL.replace("\"VERSION\" => \"0.32\",", "\"VERSION\" => \"0.32\",\n  \"XS\" => {},")));
+        assert!(!is_dzil_makemaker(&DZIL.replace("\"DISTNAME\" => \"Try-Tiny\",", "\"DISTNAME\" => \"$name\",")));
+        assert!(!is_dzil_makemaker(&DZIL.replace("\"strict\" => 0\n  },", "\"strict\" => $x\n  },")));
+        assert!(!is_dzil_makemaker(&DZIL.replace("WriteMakefile(%WriteMakefileArgs);", "WriteMakefile(%WriteMakefileArgs);\nsub MY::postamble { '' }")));
+        assert!(!is_dzil_makemaker(&DZIL.replace("use warnings;\n", "use warnings;\nuse File::ShareDir::Install;\ninstall_share dist => 'share';\n")));
+        assert!(!is_dzil_makemaker(&DZIL.replace("my %FallbackPrereqs", "$WriteMakefileArgs{PREREQ_PM}{X} = 1 if $^O eq 'MSWin32';\nmy %FallbackPrereqs")));
+        assert!(!is_dzil_makemaker("use strict;\nuse ExtUtils::MakeMaker;\nWriteMakefile(NAME => 'Foo::Bar', VERSION_FROM => 'lib/Foo/Bar.pm');\n"));
     }
 
     #[test]
@@ -859,40 +917,5 @@ pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
         assert!(plan(&PURE.replace("postamble section:\n\n", "postamble section:\nfulltest: test\n\techo hi\ninstall ::\n\techo\n")).is_ok());
         assert!(plan(&format!("{PURE}# --- MakeMaker subdirs section:\nsubdirs ::\n\tcd xs && $(MAKE) all\n")).is_err());
         assert!(plan(&PURE.replace("'lib/Foo.pm' 'blib/lib/Foo.pm'", "'lib/Foo.pm' '$(INST_FOO)/Foo.pm'")).is_err());
-    }
-}
-
-#[cfg(test)]
-mod scan {
-    /// BEAD_SCAN_DIR=dir-of-Makefile.PLs cargo test scan_makefiles -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn scan_makefiles() {
-        let dir = std::env::var("BEAD_SCAN_DIR").unwrap();
-        let (mut newly, mut total) = (0, 0);
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let t = std::fs::read_to_string(e.path()).unwrap_or_default();
-            let lines: Vec<&str> = super::code_lines(&t).into_iter().filter(|l| !super::is_boilerplate(l)).collect();
-            if !lines.iter().any(|l| l.contains("WriteMakefile")) || super::blocklist_blocker(&lines).is_some() {
-                continue;
-            }
-            total += 1;
-            if let Some(b) = super::top_level_blocker(&lines) {
-                newly += 1;
-                println!("{}: {}", e.file_name().to_string_lossy(), b);
-            }
-        }
-        println!("{newly} of {total} formerly plain Makefile.PLs are now blocked");
-    }
-}
-
-#[cfg(test)]
-mod top_level {
-    #[test]
-    fn work_at_configure_time_is_not_plain() {
-        let plain = "use ExtUtils::MakeMaker;\nMAIN: {\n    WriteMakefile(NAME => 'Foo', VERSION_FROM => 'lib/Foo.pm');\n}\n";
-        assert!(super::is_plain_eumm(plain));
-        let sleeps = "use ExtUtils::MakeMaker;\nsleep 10;\nmy %WriteMakefileArgs = (NAME => 'Foo');\nWriteMakefile(%WriteMakefileArgs);\n";
-        assert_eq!(super::eumm_blocker(sleeps).as_deref(), Some("sleep 10;"));
     }
 }
