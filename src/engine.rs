@@ -237,11 +237,6 @@ impl Engine {
             _ => Perl::find(opts.perl.as_deref())?,
         };
         opts.store_install |= opts.final_lib.is_some();
-        // cpanm's setup_verify: SIGNATURE checks need cpansign (Module::Signature)
-        if opts.verify && crate::perl::which("cpansign").is_none() {
-            eprintln!("WARNING: Module::Signature and Digest::SHA is required for distribution verifications.");
-            opts.verify = false;
-        }
         if opts.artifact_repo.is_some() || opts.store_install {
             // builds see their dependencies' blibs; COPPER_STAGING=1 for the old staging lib
             opts.no_staging = !std::env::var_os("COPPER_STAGING").is_some_and(|v| v == "1");
@@ -1030,9 +1025,6 @@ impl Engine {
             job.ok("");
 
             crate::trace::mark(|| format!("fetched {name}"));
-            if self.opts.verify && !self.verify_archive(job, dist, &file, &uri) {
-                return None;
-            }
             job.chat(&format!("Unpacking {name}\n"));
             let dir = {
                 // each dist unpacks into its own dir to avoid clashes between parallel jobs
@@ -1076,88 +1068,6 @@ impl Engine {
 
     /// Download through the content cache: PAUSE paths are immutable, so a cached
     /// tarball is reused across runs.
-    /// --verify: the archive's sha256 against its author's CHECKSUMS file on the mirror
-    /// (cpanm's verify_archive). The CHECKSUMS file's own PGP signature isn't checked,
-    /// as cpanm doesn't.
-    fn verify_archive(&self, job: &mut Job, dist: &Dist, file: &Path, uri: &str) -> bool {
-        if dist.cpanid.is_empty() || !uri.contains("/authors/id/") {
-            job.chat(&format!("Archive '{}' does not seem to be from PAUSE. Skip verification.\n", file.display()));
-            return true;
-        }
-        let Some((dir, fname)) = uri.rsplit_once('/') else { return false };
-        let chk_uri = format!("{dir}/CHECKSUMS");
-        job.progress(&mask_uri_passwords(&format!("Fetching {chk_uri}")));
-        let text = match self.http.get_string(&chk_uri) {
-            Ok(Some(t)) => t,
-            _ => {
-                job.fail(&format!("Fetching {chk_uri} failed."), true);
-                return false;
-            }
-        };
-        job.ok("");
-        job.chat(&format!("Verifying the SHA256 for {fname}\n"));
-        let Some(entry) = parse_checksums(&text).remove(fname) else {
-            job.chat(&format!("Checksum for {fname} not found in CHECKSUMS.\n"));
-            return false;
-        };
-        let cpan_path = dir.split("/authors/id/").nth(1).unwrap_or("");
-        if entry.get("cpan_path").is_some_and(|p| p != cpan_path) {
-            job.diag(&format!("! cpan_path mismatch for {fname}\n"), true);
-            return false;
-        }
-        match (entry.get("sha256"), crate::perls::sha256_file(file)) {
-            (Some(want), Ok(got)) if *want == got => {
-                job.chat(&format!("Checksum for {fname}: Verified!\n"));
-                true
-            }
-            _ => {
-                job.diag(&format!("! Checksum mismatch for {fname}\n"), true);
-                false
-            }
-        }
-    }
-
-    /// --verify with a SIGNATURE file: `cpansign -v --skip` (cpanm's verify_signature). It
-    /// may fetch the author's key, so it gets the configure timeout.
-    fn verify_signature(&self, job: &mut Job, dist: &Dist, dir: &Path) -> bool {
-        job.progress("Verifying the SIGNATURE file");
-        let Some(cpansign) = crate::perl::which("cpansign") else { return false };
-        let child = std::process::Command::new(cpansign)
-            .args(["-v", "--skip"])
-            .current_dir(dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn();
-        let out = child.ok().and_then(|c| {
-            let pid = c.id();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(c.wait_with_output());
-            });
-            match rx.recv_timeout(Duration::from_secs(self.opts.configure_timeout.max(1))) {
-                Ok(Ok(o)) => Some(o),
-                _ => {
-                    // SAFETY: signals the child we spawned
-                    unsafe {
-                        libc::kill(pid as i32, libc::SIGKILL);
-                    }
-                    None
-                }
-            }
-        });
-        let text = out.map(|o| [o.stdout, o.stderr].concat()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        self.log.log(&text);
-        if text.contains("Signature verified OK") {
-            job.ok("Verified OK");
-            true
-        } else {
-            let name = if dist.filename.is_empty() { &dist.distvname } else { &dist.filename };
-            job.fail(&format!("SIGNATURE verification for {name} failed"), true);
-            false
-        }
-    }
-
     fn download_cached(&self, dist: &Dist, uri: &str, dest: &Path) -> Result<bool> {
         let cached = dist.pathname.as_ref().filter(|_| !uri.starts_with("file:")).map(|p| self.cache_dir.join("dists").join(cache_namespace(uri)).join(p));
         if let Some(c) = &cached
@@ -1427,9 +1337,6 @@ impl Engine {
     }
 
     fn build_stuff_inner(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
-        if self.opts.verify && dir.join("SIGNATURE").exists() && !self.verify_signature(job, dist, dir) {
-            return DepOutcome::Failed;
-        }
         let mut has_skeleton = false;
         let (meta, has_meta) = match Meta::load_first(dir, &["META.json", "META.yml"]) {
             Some((file, m)) => {
@@ -2166,35 +2073,6 @@ pub fn parse_module_args(arg: &str) -> (String, Option<String>) {
 }
 
 /// --scandeps: (task, parent task, distvname, pathname)
-/// A PAUSE CHECKSUMS file (a Perl hash literal, PGP-signed): file => { key => value }.
-fn parse_checksums(text: &str) -> HashMap<String, HashMap<String, String>> {
-    fn quoted(s: &str) -> Option<(String, &str)> {
-        let s = s.trim_start();
-        let q = s.chars().next().filter(|c| *c == '\'' || *c == '"')?;
-        let end = s[1..].find(q)? + 1;
-        Some((s[1..end].to_string(), &s[end + 1..]))
-    }
-    let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut current: Option<String> = None;
-    for line in text.lines() {
-        let Some((key, rest)) = quoted(line) else {
-            if line.trim_start().starts_with('}') {
-                current = None;
-            }
-            continue;
-        };
-        let rest = rest.trim_start().strip_prefix("=>").unwrap_or("").trim();
-        if rest.starts_with('{') {
-            current = Some(key.clone());
-            out.entry(key).or_default();
-        } else if let Some(file) = &current {
-            let value = quoted(rest).map(|(v, _)| v).unwrap_or_else(|| rest.trim_end_matches(',').to_string());
-            out.get_mut(file).unwrap().insert(key, value);
-        }
-    }
-    out
-}
-
 type ScanNode = (TaskId, Option<TaskId>, String, Option<String>);
 
 /// cpanm's bundle_deps: the modules listed in the `=head1 CONTENTS` POD of the bundle's .pm
@@ -2328,10 +2206,6 @@ mod tests {
         assert_eq!(git_target("git@github.com:a/b.git@v1"), Some(("git@github.com:a/b.git", Some("v1"))));
         assert_eq!(git_target("https://cpan.org/x.tar.gz"), None);
         assert_eq!(git_target("Plack"), None);
-        let ck = parse_checksums("-----BEGIN PGP SIGNED MESSAGE-----\n$cksum = {\n  'URI-5.40.tar.gz' => {\n    'cpan_path' => 'O/OA/OALDERS',\n    'sha256' => 'abc',\n    'size' => 123\n  },\n  'X-1.tgz' => {\n    'sha256' => 'def'\n  }\n};\n");
-        assert_eq!(ck["URI-5.40.tar.gz"]["cpan_path"], "O/OA/OALDERS");
-        assert_eq!(ck["URI-5.40.tar.gz"]["size"], "123");
-        assert_eq!(ck["X-1.tgz"]["sha256"], "def");
         assert_eq!(pause_path("MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
         assert_eq!(pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
         assert_eq!(pause_path("Plack"), None);
