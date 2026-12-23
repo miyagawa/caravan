@@ -38,11 +38,14 @@ pub struct Dep {
     pub dist: Option<String>,
     pub mirror: Option<String>,
     pub url: Option<String>,
+    /// cpanfile `git => URL, ref => REF`
+    pub git: Option<String>,
+    pub git_ref: Option<String>,
 }
 
 impl Dep {
     fn new(module: &str, version: &str, typ: &str) -> Dep {
-        Dep { module: module.into(), version: version.into(), original_version: None, typ: typ.into(), dist: None, mirror: None, url: None }
+        Dep { module: module.into(), version: version.into(), original_version: None, typ: typ.into(), dist: None, mirror: None, url: None, git: None, git_ref: None }
     }
     fn is_requirement(&self) -> bool {
         self.typ == "requires"
@@ -638,6 +641,9 @@ impl Engine {
     fn resolve_name(&self, job: &mut Job, module: &str, version: Option<&str>, dep: Option<&Dep>) -> Option<Dist> {
         // cpanfile options
         if let Some(dep) = dep {
+            if let Some(git) = &dep.git {
+                return self.git_clone(job, git, dep.git_ref.as_deref());
+            }
             if let Some(url) = &dep.url {
                 if let Some(i) = url.find("authors/id/") {
                     return Some(Dist::cpan(&url[i + "authors/id/".len()..], Some(url.clone()), &self.mirrors));
@@ -654,10 +660,16 @@ impl Engine {
                 return Some(Dist::cpan(dist, None, &mirrors));
             }
         }
+        // a cpanfile `git` option on a top-level target (carmel install passes module names)
+        if dep.is_none()
+            && let Some(o) = self.cpanfile_global.get().and_then(|cf| cf.options_for(module))
+            && let Some(git) = &o.git
+        {
+            return self.git_clone(job, git, o.git_ref.as_deref());
+        }
         // git
-        if module.starts_with("git:") || module.contains(".git@") || module.ends_with(".git") {
-            job.fail("git targets are not supported yet", true);
-            return None;
+        if let Some((url, rev)) = git_target(module) {
+            return self.git_clone(job, url, rev);
         }
         // URL
         if module.starts_with("http://") || module.starts_with("https://") || module.starts_with("ftp://") || module.starts_with("file:") {
@@ -690,6 +702,50 @@ impl Engine {
             return Some(Dist::cpan(&path, None, &self.mirrors));
         }
         self.search_module(job, module, version)
+    }
+
+    /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work
+    /// directory, then built like a local directory.
+    fn git_clone(&self, job: &mut Job, url: &str, rev: Option<&str>) -> Option<Dist> {
+        let dir = self.base.join(format!(".git-{}", sanitize(url)));
+        let _ = std::fs::remove_dir_all(&dir);
+        job.progress(&format!("Cloning {url}"));
+        let git = |args: &[&str], cwd: &Path| -> bool {
+            let out = std::process::Command::new("git").args(args).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output();
+            match out {
+                Ok(o) => {
+                    self.log.log_bytes(&o.stdout);
+                    self.log.log_bytes(&o.stderr);
+                    o.status.success()
+                }
+                Err(e) => {
+                    self.log.log(&format!("! Couldn't run git: {e}\n"));
+                    false
+                }
+            }
+        };
+        let dirs = dir.to_string_lossy().into_owned();
+        let mut args = vec!["clone", "--quiet"];
+        if rev.is_none() {
+            args.extend(["--depth", "1"]);
+        }
+        args.extend([url, &dirs]);
+        if !git(&args, &self.base) {
+            job.fail(&format!("Failed cloning git repository {url}"), true);
+            return None;
+        }
+        job.ok("");
+        if let Some(rev) = rev {
+            job.progress(&format!("Checking out {rev}"));
+            if !git(&["checkout", "--quiet", rev], &dir) {
+                job.fail(&format!("Failed to checkout '{rev}'"), true);
+                return None;
+            }
+            job.ok("");
+        }
+        let mut d = Dist::empty(Source::Local);
+        d.dir = Some(dir);
+        Some(d)
     }
 
     fn search_common(&self, job: &mut Job, found: Option<Found>, want: Option<&str>) -> Option<Dist> {
@@ -1146,6 +1202,10 @@ impl Engine {
                     if o.url.is_some() {
                         d.url = o.url.clone();
                     }
+                    if o.git.is_some() {
+                        d.git = o.git.clone();
+                        d.git_ref = o.git_ref.clone();
+                    }
                 }
             }
         }
@@ -1258,7 +1318,8 @@ impl Engine {
         };
 
         // provides, as cpanm does it: after configure, before the build generates files
-        let provides = if (has_meta || has_skeleton) && dist.source == Source::Cpan { Some(self.provides_for(dir, &meta)) } else { None };
+        // (a store build needs them whatever its source: they're how it's found again)
+        let provides = if ((has_meta || has_skeleton) && dist.source == Source::Cpan) || self.opts.artifact_repo.is_some() { Some(self.provides_for(dir, &meta)) } else { None };
 
         let mut want_phases: Vec<&str> = if self.opts.notest && !self.deps_only(depth) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
         if self.opts.with_develop && depth == 0 {
@@ -1913,6 +1974,18 @@ pub fn parse_module_args(arg: &str) -> (String, Option<String>) {
     (m, None)
 }
 
+/// `git://host/x.git`, `https://host/x.git@REF`, `git@host:x.git`, `ssh://...`: the URL and the ref
+fn git_target(s: &str) -> Option<(&str, Option<&str>)> {
+    let is_url = ["git://", "http://", "https://", "ssh://", "file://"].iter().any(|p| s.starts_with(p));
+    if !is_url && !s.starts_with("git@") {
+        return None;
+    }
+    if let Some(i) = s.rfind(".git@") {
+        return Some((&s[..i + 4], Some(&s[i + 5..]).filter(|r| !r.is_empty())));
+    }
+    (s.ends_with(".git") || s.starts_with("git://") || s.starts_with("git@")).then_some((s, None))
+}
+
 fn pause_path(s: &str) -> Option<String> {
     // ^(?:[A-Z]/[A-Z]{2}/)?([A-Z]{2}[\-A-Z0-9]*/.*)$
     let rest = {
@@ -1982,6 +2055,11 @@ mod tests {
         assert_eq!(parse_module_args("DBI~> 1.0, <= 2.0"), ("DBI".into(), Some("> 1.0, <= 2.0".into())));
         assert_eq!(parse_module_args("Foo"), ("Foo".into(), None));
         assert_eq!(parse_module_args("git://x/y.git@abc").1, None);
+        assert_eq!(git_target("git://x/y.git@abc"), Some(("git://x/y.git", Some("abc"))));
+        assert_eq!(git_target("https://github.com/a/b.git"), Some(("https://github.com/a/b.git", None)));
+        assert_eq!(git_target("git@github.com:a/b.git@v1"), Some(("git@github.com:a/b.git", Some("v1"))));
+        assert_eq!(git_target("https://cpan.org/x.tar.gz"), None);
+        assert_eq!(git_target("Plack"), None);
         assert_eq!(pause_path("MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
         assert_eq!(pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
         assert_eq!(pause_path("Plack"), None);
