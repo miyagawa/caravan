@@ -64,7 +64,7 @@ impl Prereqs {
 #[derive(Clone, Debug)]
 pub struct Feature {
     pub name: String,
-    #[allow(dead_code)] // for the UI (feature prompts, `copper info`)
+    #[allow(dead_code)] // for the UI (feature prompts, `bead info`)
     pub description: String,
     pub prereqs: Prereqs,
 }

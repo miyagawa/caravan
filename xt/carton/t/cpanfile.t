@@ -1,7 +1,7 @@
 # Ported from Carton xt/cli/cpanfile.t
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carton';
+use Bead::XT::CLI 'carton';
 
 subtest 'carton install --cpanfile' => sub {
     my $app = cli();

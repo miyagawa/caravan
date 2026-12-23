@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 
 run_L "MIYAGAWA/Hash-MultiValue-0.03.tar.gz";
 run_L '--skip-satisfied', "Hash::MultiValue~0.02";

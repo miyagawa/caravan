@@ -1,6 +1,6 @@
-package Copper::XT::Cpm;
+package Bead::XT::Cpm;
 # Port of cpm's xt/lib/CLI.pm: cpm_install, with_same_local, with_same_home.
-# Runs `copper cpm install ...` or the real cpm depending on COPPER_XT_IMPL.
+# Runs `bead cpm install ...` or the real cpm depending on BEAD_XT_IMPL.
 #
 # Logs don't have to match cpm's, so tests use the helpers below to ask what happened
 # instead of matching cpm's "Dist-1.0| Successfully installed distribution" lines:
@@ -13,13 +13,13 @@ use experimental qw(signatures);
 use Capture::Tiny 'capture';
 use Exporter 'import';
 use File::Temp 'tempdir';
-use Copper::XT;
+use Bead::XT;
 
 our @EXPORT = qw(cpm_install with_same_local with_same_home);
 
 my $TEMPDIR = tempdir CLEANUP => !$ENV{NO_CLEANUP};
 
-package Copper::XT::Cpm::Result {
+package Bead::XT::Cpm::Result {
     no strict 'refs';
     sub new ($class, %argv) { bless \%argv, $class }
     for my $attr (qw(local out err exit home logfile)) {
@@ -32,7 +32,7 @@ package Copper::XT::Cpm::Result {
     }
     sub installed ($self) {
         my $log = $self->log;
-        if (Copper::XT::is_copper()) {
+        if (Bead::XT::is_bead()) {
             # store builds log "Built Dist-1.0"; reused ones "Using prebuilt Dist-1.0"
             return $log =~ /^(?:Successfully (?:re)?installed|Built|Using prebuilt) ([A-Za-z]\S*-v?\d[^\s|]*)$/mg;
         }
@@ -59,17 +59,17 @@ sub with_same_home :prototype(&) ($sub) {
 sub cpm_install (@argv) {
     my $local = $_LOCAL || tempdir DIR => $TEMPDIR;
     my $home  = $_HOME  || tempdir DIR => $TEMPDIR;
-    my @cmd = Copper::XT::tool_cmd('cpm');
+    my @cmd = Bead::XT::tool_cmd('cpm');
     my ($out, $err, $exit) = capture {
         local %ENV = %ENV;
         delete $ENV{$_} for grep /^PERL_CPM_/, keys %ENV;
-        $ENV{PERL5LIB} = Copper::XT::clean_perl5lib();
-        $ENV{COPPER_HOME} = $home;
-        $ENV{COPPER_CACHE_DIR} ||= Copper::XT::state_dir("cache");
+        $ENV{PERL5LIB} = Bead::XT::clean_perl5lib();
+        $ENV{BEAD_HOME} = $home;
+        $ENV{BEAD_CACHE_DIR} ||= Bead::XT::state_dir("cache");
         system @cmd, "install", "-L", $local, "--home", $home, @argv;
     };
     my $logfile = "$home/build.log";
-    Copper::XT::Cpm::Result->new(home => $home, local => $local, out => $out, err => $err, exit => $exit, logfile => $logfile);
+    Bead::XT::Cpm::Result->new(home => $home, local => $local, out => $out, err => $err, exit => $exit, logfile => $logfile);
 }
 
 1;

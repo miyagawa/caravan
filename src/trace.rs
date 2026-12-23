@@ -1,5 +1,5 @@
-//! COPPER_TRACE=1: print elapsed milliseconds at interesting points (startup, perl detection,
-//! index loads, ...) to stderr. COPPER_STATS=1: print counters at exit. Cheap when off.
+//! BEAD_TRACE=1: print elapsed milliseconds at interesting points (startup, perl detection,
+//! index loads, ...) to stderr. BEAD_STATS=1: print counters at exit. Cheap when off.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,10 +15,10 @@ pub fn start() {
     START.get_or_init(Instant::now);
 }
 
-/// Print a trace line when COPPER_TRACE is set.
+/// Print a trace line when BEAD_TRACE is set.
 pub fn mark(what: impl FnOnce() -> String) {
     static ON: OnceLock<bool> = OnceLock::new();
-    if *ON.get_or_init(|| enabled("COPPER_TRACE")) {
+    if *ON.get_or_init(|| enabled("BEAD_TRACE")) {
         let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0;
         eprintln!("[trace {ms:8.1}ms] {}", what());
     }
@@ -47,13 +47,13 @@ pub static BUILDS: Counter = Counter::new("make/Build runs");
 pub static INSTALLS: Counter = Counter::new("make/Build install runs");
 pub static FILES_COPIED: Counter = Counter::new("files copied");
 
-/// Print counters when COPPER_STATS is set.
+/// Print counters when BEAD_STATS is set.
 pub fn report() {
-    if !enabled("COPPER_STATS") {
+    if !enabled("BEAD_STATS") {
         return;
     }
     let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0;
-    eprintln!("--- copper stats ({ms:.0}ms)");
+    eprintln!("--- bead stats ({ms:.0}ms)");
     for c in [&PERL_SPAWNS, &HELPER_QUERIES, &INDEX_LOADS, &HTTP_REQUESTS, &CONFIGURES, &BUILDS, &INSTALLS, &FILES_COPIED] {
         eprintln!("{:>8}  {}", c.get(), c.0);
     }

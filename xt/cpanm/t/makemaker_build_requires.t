@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 
 # install dev release of MakeMaker
 run_L 'ExtUtils::MakeMaker@7.05_19';

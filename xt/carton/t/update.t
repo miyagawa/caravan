@@ -1,7 +1,7 @@
 # Ported from Carton xt/cli/update.t
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carton';
+use Bead::XT::CLI 'carton';
 
 subtest 'carton update NonExistentModule' => sub {
     my $app = cli();
@@ -38,7 +38,7 @@ EOF
     like $app->stdout, qr/Try-Tiny-0\.09/;
 
     $app->run("update", "Try::Tiny");
-    # copper: a summary of the snapshot's changes instead of cpanm's install log
+    # bead: a summary of the snapshot's changes instead of cpanm's install log
     like $app->stdout, qr/Upgraded Try-Tiny-0\.09 -> Try-Tiny-0\.12/;
 
     $app->run("check");

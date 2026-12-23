@@ -1,5 +1,5 @@
 use strict;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 use Test::More;
 
 # https://github.com/miyagawa/cpanminus/issues/229

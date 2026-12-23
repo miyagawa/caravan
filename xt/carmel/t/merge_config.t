@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 subtest 'merge configure dependencies' => sub {
     my $app = cli();

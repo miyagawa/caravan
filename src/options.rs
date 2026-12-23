@@ -59,13 +59,13 @@ pub struct Options {
     /// Build into the artifact store through a staging lib, then roll out only the targets'
     /// runtime closure into this lib (like `carmel rollout`; cpm's --final-install=runtime).
     pub final_lib: Option<String>,
-    /// The caller installs the results from the artifact store (copper install, -L or -g).
+    /// The caller installs the results from the artifact store (bead install, -L or -g).
     pub store_install: bool,
     /// build against dependencies' blibs instead of installing them into a staging lib
     pub no_staging: bool,
-    /// an explicit lookup order (`copper install --resolver`); empty: cpanm's
+    /// an explicit lookup order (`bead install --resolver`); empty: cpanm's
     pub resolvers: Vec<crate::engine::Lookup>,
-    /// Static install for dists that don't opt in but look safe (copper's opt-out mode).
+    /// Static install for dists that don't opt in but look safe (bead's opt-out mode).
     pub perl: Option<String>,
     pub local_lib: Option<String>,
     pub self_contained: bool,
@@ -87,7 +87,7 @@ pub struct Options {
     pub scandeps: bool,
     /// work directories older than this many days are removed (cpanm --auto-cleanup)
     pub auto_cleanup: u64,
-    /// the caller reports what was installed (copper's own commands)
+    /// the caller reports what was installed (bead's own commands)
     pub no_summary: bool,
     /// --format for --scandeps: tree (default), dists, json, yaml
     pub format: String,
@@ -393,7 +393,7 @@ impl Options {
             "exclude-vendor" => self.exclude_vendor = b,
             "mirror-only" => self.mirror_only = b,
             "cascade-search" => self.cascade_search = b,
-            // accepted for compatibility, nothing to do: copper doesn't prompt
+            // accepted for compatibility, nothing to do: bead doesn't prompt
             "prompt" => {}
             "skip-installed" => self.skip_installed = b,
             "skip-satisfied" => self.skip_satisfied = b,

@@ -1,7 +1,7 @@
 # Ported from Carton xt/cli/install.t
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carton';
+use Bead::XT::CLI 'carton';
 
 subtest 'carton install with version range' => sub {
     my $app = cli();

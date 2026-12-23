@@ -1,8 +1,8 @@
 # Ported integration tests
 
-These are the integration tests of the tools copper replaces (cpanm, Carmel, cpm; Carton
+These are the integration tests of the tools bead replaces (cpanm, Carmel, cpm; Carton
 is out of scope, it is a cpanm wrapper), ported to run
-against either copper or the original Perl tool:
+against either bead or the original Perl tool:
 
 | suite | from | tests |
 |---|---|---|
@@ -12,46 +12,46 @@ against either copper or the original Perl tool:
 
 `xt/cpm/internals/` keeps cpm's tests of its Perl internals (resolver, version,
 requirement classes, custom Perl resolvers), for reference only: they are covered by
-copper's Rust unit tests or don't apply.
+bead's Rust unit tests or don't apply.
 
 Each suite directory is laid out like the original repo (`testdist/`, `xt/mirror*`), and
 the tests run from it, so the `.t` files are unchanged apart from the harness line and the
 small edits marked `# ported:`.
 
 ```
-xt/bin/prove                          # all suites against copper (target/{release,debug}/copper or $COPPER_BIN)
+xt/bin/prove                          # all suites against bead (target/{release,debug}/bead or $BEAD_BIN)
 xt/bin/prove carton -- t/exec.t       # one suite, given files
-COPPER_XT_IMPL=orig xt/bin/prove      # against the real cpanm / carton / carmel
+BEAD_XT_IMPL=orig xt/bin/prove      # against the real cpanm / carton / carmel
 ```
 
-The real tools come from `COPPER_XT_CPANM`, `COPPER_XT_CARMEL` and `COPPER_XT_CPM` (optionally with
+The real tools come from `BEAD_XT_CPANM`, `BEAD_XT_CARMEL` and `BEAD_XT_CPM` (optionally with
 `*_LIB` for a checkout's lib/), or from PATH. cpanm defaults to the fatpacked
 `~/dev/cpanminus/App-cpanminus/cpanm`, the version the tests were written for.
 
 ## Logs are not part of the contract
 
-copper's output and logs don't have to match the originals'. Where a test matched a log
+bead's output and logs don't have to match the originals'. Where a test matched a log
 line only to find out what happened (installed, skipped, failed), the assertion is
 rewritten to check the effect, marked `# ported:`. The cpm harness has
 `$r->installed` / `$r->installed_like(qr/.../)` for this. Assertions on log text that
 remain are to be rewritten the same way as each feature lands.
 
-## What copper has to provide for these tests
+## What bead has to provide for these tests
 
-- `copper cpanm|carmel|cpm <args>`: the compatibility front ends.
+- `bead cpanm|carmel|cpm <args>`: the compatibility front ends.
 - cpanm mode: work dirs in `$PERL_CPANM_HOME`, with `latest-build/build.log` holding the
   cpanm log lines the tests assert on (`Checking if you have ...`, `Found X ... doesn't satisfy`,
   `installed Foo-1.0`, `Unlink: ...`, ...).
-- `copper debug find-build <Module> <requirement>`: prints the build-cache directory of the
+- `bead debug find-build <Module> <requirement>`: prints the build-cache directory of the
   newest build that matches (the Carmel tests use it to delete an artifact).
-- `copper carmel exec` provides a compatible `Carmel::Preload`.
+- `bead carmel exec` provides a compatible `Carmel::Preload`.
 
 ## Harness
 
-- `lib/Copper/XT/Cpanm.pm` replaces cpanminus's `xt/Run.pm` (`run`, `run_L`, `last_build_log`).
-- `lib/Copper/XT/CLI.pm` replaces Carmel's `xt/CLI.pm`. The originals ran the
+- `lib/Bead/XT/Cpanm.pm` replaces cpanminus's `xt/Run.pm` (`run`, `run_L`, `last_build_log`).
+- `lib/Bead/XT/CLI.pm` replaces Carmel's `xt/CLI.pm`. The originals ran the
   tool in-process; this one runs a subprocess (exit status 255 for a die, as before).
-- `lib/Copper/XT/Snapshot.pm` is a strict, independent cpanfile.snapshot reader, used
+- `lib/Bead/XT/Snapshot.pm` is a strict, independent cpanfile.snapshot reader, used
   in place of `Carton::Snapshot`.
 - The test suite's own deps go in `xt/.deps` (`xt/bin/setup-deps`). They are stripped from
   PERL5LIB for the tool under test.
@@ -63,7 +63,7 @@ No test installs into the perl running the tests or into your perl library paths
 - cpanm tests use `-L $PERL_CPANM_HOME/perl5` (a temp dir), as before.
 - The 41 cpanm tests that install into site_perl call `site_perl_required()`. They re-exec
   under a throwaway perl, `xt/.scratch-perl` (`xt/bin/build-scratch-perl`) or
-  `COPPER_XT_SCRATCH_PERL`, which must carry a `.copper-scratch` marker and have its site lib
+  `BEAD_XT_SCRATCH_PERL`, which must carry a `.bead-scratch` marker and have its site lib
   inside its own root. Without one they are skipped, and `run` refuses a site install.
-- Carmel tests work in temp dirs. The Carmel repo, copper's cache and cpanm's home go in
+- Carmel tests work in temp dirs. The Carmel repo, bead's cache and cpanm's home go in
   `xt/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.

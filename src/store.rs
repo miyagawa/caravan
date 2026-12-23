@@ -1,5 +1,5 @@
 //! The artifact store (Carmel/cpm style): each distribution is built once into
-//! `<COPPER_HOME>/builds/<perl version>-<archname>/<Dist-Version>/` (the build directory,
+//! `<BEAD_HOME>/builds/<perl version>-<archname>/<Dist-Version>/` (the build directory,
 //! with `blib/` and `blib/meta/{install.json,MYMETA.json}`). Projects resolve against the
 //! store and load modules straight from the blib directories, or roll them out into a lib.
 
@@ -28,14 +28,14 @@ pub struct Artifact {
 }
 
 /// The files of an artifact's blib, by blib subdirectory (lib, arch, script, bin, libdoc,
-/// bindoc), relative to it: `blib/meta/copper-files.json`, written at import, so nothing
+/// bindoc), relative to it: `blib/meta/bead-files.json`, written at import, so nothing
 /// walks blib trees afterwards. Older artifacts get one on first use.
 #[derive(Debug, Default, Clone)]
 pub struct Manifest {
     pub dirs: BTreeMap<String, Vec<String>>,
 }
 
-const MANIFEST: &str = "blib/meta/copper-files.json";
+const MANIFEST: &str = "blib/meta/bead-files.json";
 const BLIB_DIRS: [&str; 6] = ["lib", "arch", "script", "bin", "libdoc", "bindoc"];
 
 impl Manifest {
@@ -121,7 +121,7 @@ impl Artifact {
         &self.package
     }
 
-    /// sha256 of the archive it was built from (artifacts from before copper recorded it: None)
+    /// sha256 of the archive it was built from (artifacts from before bead recorded it: None)
     pub fn sha256(&self) -> Option<&str> {
         self.sha256.as_deref()
     }
@@ -194,7 +194,7 @@ impl Artifact {
         // snapshot records what the dist asks for, as Carmel does: a declared module at its
         // declared version (above); an implicit one (Module::Build for a Build.PL that declares
         // nothing, EUMM for a statically installed Makefile.PL) at 0, so it's still pinned;
-        // ExtUtils::Install, which only copper's own install step wants, not at all.
+        // ExtUtils::Install, which only bead's own install step wants, not at all.
         for (module, _) in &self.configure_requires {
             if !declared_configure.contains_key(module) && module != "ExtUtils::Install" {
                 reqs.add(module, "0");
@@ -462,7 +462,7 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     let dest = store.join(distvname);
     let tmp = store.join(format!(".{}.tmp-{}", distvname, std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    // the build dir is disposable: move it (same filesystem under COPPER_HOME) and leave a
+    // the build dir is disposable: move it (same filesystem under BEAD_HOME) and leave a
     // symlink behind so the work dir still shows it; copy across filesystems
     if !copy && std::fs::rename(build_dir, &tmp).is_ok() {
         let _ = std::os::unix::fs::symlink(&dest, build_dir);

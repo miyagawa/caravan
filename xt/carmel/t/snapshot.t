@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 subtest 'carmel install produces snapshot' => sub {
     my $app = cli();

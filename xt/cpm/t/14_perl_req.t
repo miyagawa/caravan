@@ -2,7 +2,7 @@ use v5.24;
 use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 use Path::Tiny;
 use constant WIN32 => $^O eq "MSWin32"; # ported: was App::cpm::Util
 

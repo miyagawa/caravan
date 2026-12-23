@@ -1,5 +1,5 @@
 //! Perl management, uv-style: prebuilt relocatable perls (skaji/relocatable-perl)
-//! downloaded into $COPPER_HOME/perls/<release>, plus the perls plenv and perlbrew
+//! downloaded into $BEAD_HOME/perls/<release>, plus the perls plenv and perlbrew
 //! already have. A version pin (`.perl-version`, plenv-compatible) or `--perl 5.44`
 //! picks one directly: no shims.
 
@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const RELEASES: &str = "https://api.github.com/repos/skaji/relocatable-perl/releases?per_page=100";
 
-/// Front ends that may download a pinned perl that isn't installed (copper install,
+/// Front ends that may download a pinned perl that isn't installed (bead install,
 /// carmel, carton); the cpanm interface only uses perls that exist.
 pub static AUTO_INSTALL: AtomicBool = AtomicBool::new(false);
 
 pub fn perls_dir() -> PathBuf {
-    crate::copper_home().join("perls")
+    crate::bead_home().join("perls")
 }
 
 #[derive(Debug, Clone)]
@@ -70,7 +70,7 @@ pub fn installed() -> Vec<Found> {
         v.sort_by(|a, b| b.version.cmp(&a.version));
         out.extend(v);
     };
-    scan(perls_dir(), "copper");
+    scan(perls_dir(), "bead");
     let plenv = std::env::var_os("PLENV_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join(".plenv"));
     scan(plenv.join("versions"), "plenv");
     let perlbrew = std::env::var_os("PERLBREW_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join("perl5/perlbrew"));
@@ -86,13 +86,13 @@ pub fn find_installed(spec: &str) -> Option<Found> {
         return Some(f.clone());
     }
     let want = parse_version(spec)?;
-    all.into_iter().filter(|f| matches(&f.version, &want)).max_by(|a, b| a.version.cmp(&b.version).then((a.source == "copper").cmp(&(b.source == "copper"))))
+    all.into_iter().filter(|f| matches(&f.version, &want)).max_by(|a, b| a.version.cmp(&b.version).then((a.source == "bead").cmp(&(b.source == "bead"))))
 }
 
-/// The pin in effect: $COPPER_PERL, else the nearest .perl-version (plenv's format: the
+/// The pin in effect: $BEAD_PERL, else the nearest .perl-version (plenv's format: the
 /// first word), else none. "system" means the perl in PATH.
 pub fn pinned() -> Option<(String, Option<PathBuf>)> {
-    if let Ok(v) = std::env::var("COPPER_PERL")
+    if let Ok(v) = std::env::var("BEAD_PERL")
         && !v.is_empty()
     {
         return Some((v, None));
@@ -120,7 +120,7 @@ pub fn resolve(spec: &str) -> Result<Option<PathBuf>> {
         return Ok(Some(f.perl));
     }
     if !AUTO_INSTALL.load(Ordering::Relaxed) {
-        bail!("perl {spec} isn't installed: run `copper perl install {spec}`");
+        bail!("perl {spec} isn't installed: run `bead perl install {spec}`");
     }
     eprintln!("---> perl {spec} isn't installed; installing it");
     Ok(Some(install(spec, false)?.perl))
@@ -256,7 +256,7 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
     }
     .ok_or_else(|| anyhow!("no relocatable-perl release for {spec} on this platform"))?;
     let dest = perls_dir().join(&rel.tag);
-    let found = |dest: &Path| Found { name: rel.tag.clone(), version: rel.version.clone(), perl: dest.join("bin/perl"), source: "copper" };
+    let found = |dest: &Path| Found { name: rel.tag.clone(), version: rel.version.clone(), perl: dest.join("bin/perl"), source: "bead" };
     if dest.join("bin/perl").is_file() && !reinstall {
         eprintln!("perl {} is already installed in {}", rel.tag, dest.display());
         return Ok(found(&dest));
@@ -280,7 +280,7 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
                 bail!(
                     "checksum mismatch for {}: expected sha256 {sha} ({what}), got {got}{}",
                     rel.url,
-                    if what == "published" { String::new() } else { format!("; `copper perl install --no-verify {spec}` accepts the new one") }
+                    if what == "published" { String::new() } else { format!("; `bead perl install --no-verify {spec}` accepts the new one") }
                 );
             }
             eprintln!("! Checksum changed ({what} {sha}), accepting sha256 {got} (--no-verify)");
@@ -326,7 +326,7 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
 }
 
 /// sha256s of downloads without a published digest, recorded the first time they're
-/// installed (trust on first use): $COPPER_HOME/perls/known-sha256.json, { url: sha256 }.
+/// installed (trust on first use): $BEAD_HOME/perls/known-sha256.json, { url: sha256 }.
 struct KnownHashes {
     path: PathBuf,
     map: serde_json::Map<String, serde_json::Value>,
@@ -366,7 +366,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// `copper perl ...`
+/// `bead perl ...`
 pub fn main(args: &[String]) -> Result<()> {
     let (cmd, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("list", &[]));
     let arg = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
@@ -382,7 +382,7 @@ pub fn main(args: &[String]) -> Result<()> {
                 println!("  {:<14} {:<9} {}", "system", "PATH", p.display());
             }
             if let Some((v, file)) = pin {
-                println!("pinned: {v}{}", file.map(|f| format!(" ({})", f.display())).unwrap_or_else(|| " ($COPPER_PERL)".into()));
+                println!("pinned: {v}{}", file.map(|f| format!(" ({})", f.display())).unwrap_or_else(|| " ($BEAD_PERL)".into()));
             }
             if rest.iter().any(|a| a == "--available" || a == "-a") {
                 println!("available:");
@@ -411,7 +411,7 @@ pub fn main(args: &[String]) -> Result<()> {
             Ok(())
         }
         "pin" => {
-            let spec = arg.ok_or_else(|| anyhow!("usage: copper perl pin VERSION"))?;
+            let spec = arg.ok_or_else(|| anyhow!("usage: bead perl pin VERSION"))?;
             if spec != "system" && resolve(spec)?.is_none() {
                 bail!("perl {spec} not found");
             }
@@ -421,13 +421,13 @@ pub fn main(args: &[String]) -> Result<()> {
             let plenv_has = installed().iter().any(|f| f.source == "plenv" && f.name == spec);
             if spec != "system" && !plenv_has && crate::perl::which("plenv").is_some() {
                 eprintln!("! plenv reads .perl-version as well and has no version named {spec}: its `perl` shim fails in this directory.");
-                eprintln!("! `copper carmel exec`/`carton exec` put the pinned perl first in PATH.");
+                eprintln!("! `bead carmel exec`/`carton exec` put the pinned perl first in PATH.");
             }
             Ok(())
         }
         "uninstall" | "remove" => {
-            let spec = arg.ok_or_else(|| anyhow!("usage: copper perl uninstall VERSION"))?;
-            let f = find_installed(spec).filter(|f| f.source == "copper").ok_or_else(|| anyhow!("no copper-managed perl {spec}"))?;
+            let spec = arg.ok_or_else(|| anyhow!("usage: bead perl uninstall VERSION"))?;
+            let f = find_installed(spec).filter(|f| f.source == "bead").ok_or_else(|| anyhow!("no bead-managed perl {spec}"))?;
             let dir = f.perl.parent().and_then(Path::parent).ok_or_else(|| anyhow!("bad perl path"))?;
             std::fs::remove_dir_all(dir)?;
             println!("Removed perl {} ({})", f.name, dir.display());
@@ -435,19 +435,19 @@ pub fn main(args: &[String]) -> Result<()> {
         }
         "help" | "-h" | "--help" => {
             print!(
-                "Usage: copper perl <command>\n\n\
-                 \x20 list [--available]     installed perls (copper, plenv, perlbrew, PATH) and the pin\n\
+                "Usage: bead perl <command>\n\n\
+                 \x20 list [--available]     installed perls (bead, plenv, perlbrew, PATH) and the pin\n\
                  \x20 install [VERSION]      download a prebuilt relocatable perl (default: the pin, or latest)\n\
                  \x20                        --no-verify: accept a download whose hash changed since first use\n\
                  \x20 find [VERSION]         print the perl binary a version (or the pin) resolves to\n\
                  \x20 pin VERSION            write .perl-version (plenv-compatible; \"system\" for PATH)\n\
-                 \x20 uninstall VERSION      remove a copper-managed perl\n\n\
-                 copper install / carmel / carton use the pinned perl, downloading it if needed;\n\
-                 --perl takes a version too (copper install --perl 5.44).\n"
+                 \x20 uninstall VERSION      remove a bead-managed perl\n\n\
+                 bead install / carmel / carton use the pinned perl, downloading it if needed;\n\
+                 --perl takes a version too (bead install --perl 5.44).\n"
             );
             Ok(())
         }
-        c => bail!("unknown command: copper perl {c} (try copper perl help)"),
+        c => bail!("unknown command: bead perl {c} (try bead perl help)"),
     }
 }
 

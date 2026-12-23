@@ -1,11 +1,11 @@
-# copper: cpanfile.snapshot.sha256 locks the archives' hashes; an artifact or a download
+# bead: cpanfile.snapshot.sha256 locks the archives' hashes; an artifact or a download
 # that doesn't match is refused before anything is written.
 use strict;
 use Test::More;
-use Copper::XT;
-use Copper::XT::CLI 'carmel';
+use Bead::XT;
+use Bead::XT::CLI 'carmel';
 
-plan skip_all => "copper only" unless Copper::XT::is_copper();
+plan skip_all => "bead only" unless Bead::XT::is_bead();
 
 my $app = cli();
 $app->write_cpanfile("requires 'Try::Tiny';\n");
@@ -26,10 +26,10 @@ $lock->spew($good);
 $app->run_ok("install");
 
 {
-    local $ENV{COPPER_NO_INTEGRITY} = 1;
+    local $ENV{BEAD_NO_INTEGRITY} = 1;
     $lock->remove;
     $app->run_ok("install");
-    ok !-e $lock, "COPPER_NO_INTEGRITY=1 writes no lock";
+    ok !-e $lock, "BEAD_NO_INTEGRITY=1 writes no lock";
 }
 
 done_testing;

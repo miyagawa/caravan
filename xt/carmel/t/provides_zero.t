@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 subtest 'carmel install picks up the right version' => sub {
     my $app = cli();

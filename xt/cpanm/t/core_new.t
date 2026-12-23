@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 
 if ($] >= 5.014) {
     plan skip_all => "Skip with perl $]";

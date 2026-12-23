@@ -1,4 +1,4 @@
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 use Test::More;
 
 my $local_lib = "$ENV{PERL_CPANM_HOME}/perl5";

@@ -1,4 +1,4 @@
-//! Editing a cpanfile's requirements in place (`copper add` / `copper remove`): only the
+//! Editing a cpanfile's requirements in place (`bead add` / `bead remove`): only the
 //! `requires` lines change; comments, layout and everything else are kept.
 
 use anyhow::{bail, Result};
@@ -18,7 +18,7 @@ pub fn parse_spec(s: &str) -> Result<Spec> {
     {
         let r = v.trim().replace(' ', "");
         let r = if r.starts_with(['<', '>', '=', '!']) { r } else { format!(">={r}") };
-        bail!("write the range right after the name: '{m}{r}' (cpanm's {m}~RANGE is for copper cpanm)");
+        bail!("write the range right after the name: '{m}{r}' (cpanm's {m}~RANGE is for bead cpanm)");
     }
     let (module, version) = if let Some(i) = s.find(['<', '>', '=', '!']) {
         (s[..i].trim_end(), Some(normalize_range(&s[i..])?))
@@ -57,7 +57,7 @@ fn normalize_range(r: &str) -> Result<String> {
     Ok(parts.join(", "))
 }
 
-/// A `copper install -L DIR` target in copper's syntax, as the engine (cpanm's syntax) takes
+/// A `bead install -L DIR` target in bead's syntax, as the engine (cpanm's syntax) takes
 /// it: `Foo>=1.0,<2` -> `Foo~>= 1.0, < 2`. Paths, URLs and `Foo@1.2` pass through.
 pub fn engine_target(s: &str) -> Result<String> {
     if s.contains('/') || s.contains(".tar") || s.contains(".zip") || s == "." {

@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 plan skip_all => "only test with TEST_CLEAN" unless $ENV{TEST_CLEAN};
 plan skip_all => "skip on perl 5.22+" if $] >= 5.022;

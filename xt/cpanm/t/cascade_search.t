@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 
 run_L "--mirror-index", "xt/mirror.txt", "Hash::MultiValue";
 like last_build_log, qr/installed Hash-MultiValue-0\.02/;

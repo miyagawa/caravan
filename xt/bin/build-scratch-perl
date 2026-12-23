@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build a throwaway perl into xt/.scratch-perl for the cpanm tests that install into
-# site_perl. Never point COPPER_XT_SCRATCH_PERL at a perl you use.
+# site_perl. Never point BEAD_XT_SCRATCH_PERL at a perl you use.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 version=${1:-5.36.0}
@@ -11,12 +11,12 @@ if [ ! -e "$dest/bin/perl" ]; then
   PLENV_VERSION=${PLENV_VERSION:-5.32.1} perl-build --noman \
     -j "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" "$version" "$dest"
 fi
-touch "$dest/.copper-scratch"
+touch "$dest/.bead-scratch"
 
 # cpanm's testdists `use inc::Module::Install` without bundling inc/, so the perl needs
 # Module::Install installed (as the perl these tests were written on had). Installed with
 # the real cpanm, run under the scratch perl, into the scratch perl's own site lib.
-cpanm=${COPPER_XT_CPANM:-$HOME/dev/cpanminus/App-cpanminus/cpanm}
+cpanm=${BEAD_XT_CPANM:-$HOME/dev/cpanminus/App-cpanminus/cpanm}
 [ -e "$cpanm" ] || cpanm=$(plenv which cpanm 2>/dev/null || command -v cpanm)
 PERL_CPANM_OPT= PERL5LIB= PERL_MM_OPT= PERL_MB_OPT= PERL_LOCAL_LIB_ROOT= \
   "$dest/bin/perl" "$cpanm" --notest --quiet Module::Install

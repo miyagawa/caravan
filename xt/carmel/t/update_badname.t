@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 subtest 'carmel update from main module with version = 0/undef' => sub {
     my $app = cli();

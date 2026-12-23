@@ -1,8 +1,8 @@
-# copper: `carmel test-deps` runs the resolved set's test suites, each in a disposable
+# bead: `carmel test-deps` runs the resolved set's test suites, each in a disposable
 # copy of its artifact, never inside the store.
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 subtest 'carmel test-deps' => sub {
     my $app = cli();

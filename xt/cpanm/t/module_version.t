@@ -2,7 +2,7 @@ use strict;
 use Test::More;
 use JSON;
 use Config;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 
 my $local_lib = "$ENV{PERL_CPANM_HOME}/perl5";
 

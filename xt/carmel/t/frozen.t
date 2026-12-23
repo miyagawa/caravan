@@ -1,12 +1,12 @@
-# copper: install --frozen takes every module from cpanfile.snapshot and writes neither the
+# bead: install --frozen takes every module from cpanfile.snapshot and writes neither the
 # snapshot nor its sha256 lock. A new requirement is refused even when another project
 # already built it into the store.
 use strict;
 use Test::More;
-use Copper::XT;
-use Copper::XT::CLI 'carmel';
+use Bead::XT;
+use Bead::XT::CLI 'carmel';
 
-plan skip_all => "copper only" unless Copper::XT::is_copper();
+plan skip_all => "bead only" unless Bead::XT::is_bead();
 
 my $other = cli();
 $other->write_cpanfile("requires 'Hash::MultiValue';\n");

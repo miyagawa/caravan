@@ -16,10 +16,10 @@ pub fn take_failures() -> Vec<(String, String)> {
     std::mem::take(&mut *FAILURES.lock().unwrap())
 }
 
-/// Print the failed steps' log tails to stderr: when COPPER_BUILD_LOG_ON_FAILURE is 1, or
+/// Print the failed steps' log tails to stderr: when BEAD_BUILD_LOG_ON_FAILURE is 1, or
 /// by default when stderr isn't a terminal (CI) and it isn't 0. `force` overrides both.
 pub fn print_failures(force: Option<bool>) {
-    let env = std::env::var("COPPER_BUILD_LOG_ON_FAILURE").ok();
+    let env = std::env::var("BEAD_BUILD_LOG_ON_FAILURE").ok();
     let show = force.unwrap_or_else(|| match env.as_deref() {
         Some("1") => true,
         Some("0") => false,

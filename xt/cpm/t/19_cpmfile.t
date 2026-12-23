@@ -2,9 +2,9 @@ use v5.24;
 use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
-plan skip_all => "copper's cpm doesn't support cpm.yml (--cpmfile) (PER-15)";
+plan skip_all => "bead's cpm doesn't support cpm.yml (--cpmfile) (PER-15)";
 
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 use Path::Tiny;
 
 subtest basic => sub () {

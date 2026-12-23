@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 subtest 'install count is wrong if "perl" is in the cpanfile' => sub {
     my $app = cli();

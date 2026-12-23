@@ -1,6 +1,6 @@
 use strict;
 BEGIN { $ENV{FATPACKED_TEST} = 1 };
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 use Test::More;
 
 run_L 'Try::Tiny';

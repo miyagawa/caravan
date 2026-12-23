@@ -1,6 +1,6 @@
-package Copper::XT::Cpanm;
+package Bead::XT::Cpanm;
 # Port of cpanminus's xt/Run.pm: run, run_L, last_build_log.
-# Runs `copper cpanm ...` or the real cpanm depending on COPPER_XT_IMPL.
+# Runs `bead cpanm ...` or the real cpanm depending on BEAD_XT_IMPL.
 use strict;
 use warnings;
 use base qw(Exporter);
@@ -9,17 +9,17 @@ our @EXPORT = qw(run run_L last_build_log site_perl_required);
 use Capture::Tiny qw(capture);
 use Cwd ();
 use File::Basename ();
-use Copper::XT;
+use Bead::XT;
 
 delete $ENV{PERL_CPANM_OPT};
-$ENV{PERL_CPANM_HOME} = Copper::XT::tempdir();
-# copper keeps its work dirs (and latest-build/build.log) in PERL_CPANM_HOME in cpanm
-# mode; its build cache goes to COPPER_HOME, isolated per test file like cpanm's home.
-$ENV{COPPER_HOME} = $ENV{PERL_CPANM_HOME};
+$ENV{PERL_CPANM_HOME} = Bead::XT::tempdir();
+# bead keeps its work dirs (and latest-build/build.log) in PERL_CPANM_HOME in cpanm
+# mode; its build cache goes to BEAD_HOME, isolated per test file like cpanm's home.
+$ENV{BEAD_HOME} = $ENV{PERL_CPANM_HOME};
 # downloads and the 02packages index are immutable/shared: one cache per test run
-$ENV{COPPER_CACHE_DIR} ||= Copper::XT::state_dir("cache");
+$ENV{BEAD_CACHE_DIR} ||= Bead::XT::state_dir("cache");
 
-sub site_perl_required { Copper::XT::site_perl_required() }
+sub site_perl_required { Bead::XT::site_perl_required() }
 
 sub run_L {
     run("-L", "$ENV{PERL_CPANM_HOME}/perl5", @_);
@@ -38,9 +38,9 @@ sub run {
     my @args = @_;
 
     if (_installs_to_site(@args)) {
-        my $scratch = eval { Copper::XT::scratch_perl() };
+        my $scratch = eval { Bead::XT::scratch_perl() };
         my $me = Cwd::abs_path($^X);
-        unless ($ENV{COPPER_XT_IN_SCRATCH} && $scratch && $me eq $scratch) {
+        unless ($ENV{BEAD_XT_IN_SCRATCH} && $scratch && $me eq $scratch) {
             die "refusing to run cpanm @args: it would install into ${me}'s site lib. ",
                 "Call site_perl_required() at the top of the test.\n";
         }
@@ -53,10 +53,10 @@ sub run {
     }
 
     my @notest = $ENV{TEST} ? ("--no-notest") : ("--notest");
-    my @cmd = Copper::XT::tool_cmd('cpanm', perl => $^X);
+    my @cmd = Bead::XT::tool_cmd('cpanm', perl => $^X);
 
-    local $ENV{PERL5LIB} = Copper::XT::clean_perl5lib();
-    # copper finds perl on PATH in cpanm mode: make it the perl the test runs under.
+    local $ENV{PERL5LIB} = Bead::XT::clean_perl5lib();
+    # bead finds perl on PATH in cpanm mode: make it the perl the test runs under.
     local $ENV{PATH} = File::Basename::dirname($^X) . ":$ENV{PATH}";
 
     my($stdout, $stderr, $exit) = capture {

@@ -3,7 +3,7 @@ use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
 
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 
 subtest basic => sub () {
     my $r = cpm_install '--pureperl-only', 'Scalar::Induce';
@@ -19,7 +19,7 @@ subtest env => sub () {
     my $r = cpm_install 'Scalar::Induce';
     is $r->exit, 0;
     unlike $r->log, qr{cc.*Scalar.Induce\.o};
-    # ported: cpm logs the options it passes; copper turns them into --pp
+    # ported: cpm logs the options it passes; bead turns them into --pp
     ok glob($r->home . "/builds/*-pp/*/Scalar-Induce-*"), "built into the pure-Perl store";
     note $r->log;
 };

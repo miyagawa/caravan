@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 
 {
     run_L "--installdeps", "./testdist/cpanfile_dist";

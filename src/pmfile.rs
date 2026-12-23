@@ -349,7 +349,7 @@ mod static_version_tests {
     use super::*;
 
     fn check(src: &str, pkg: &str) -> StaticVersion {
-        let dir = std::env::temp_dir().join(format!("copper-sv-{}-{}", std::process::id(), src.len()));
+        let dir = std::env::temp_dir().join(format!("bead-sv-{}-{}", std::process::id(), src.len()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("M.pm");
         std::fs::write(&f, src).unwrap();

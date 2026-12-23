@@ -1,7 +1,7 @@
 # Ported from Carton xt/cli/mirror.t
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carton';
+use Bead::XT::CLI 'carton';
 
 my $cwd = Path::Tiny->cwd;
 

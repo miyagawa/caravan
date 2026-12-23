@@ -2,7 +2,7 @@ use strict;
 use Test::More;
 use JSON;
 use Config;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 
 sub load_json {
     open my $in, "<", $_[0] or die "$_[0]: $!";

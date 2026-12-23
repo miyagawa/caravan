@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 subtest 'carmel reinstall' => sub {
     my $app = cli();
@@ -19,8 +19,8 @@ EOF
     # HTTP::Tiny is only installed when CPAN has a newer version than core
     my $installs_http_tiny = $app->stdout =~ /installed HTTP-Tiny-/;
 
-    # copper: the store is <state>/copper-home/builds/<perl>-<arch>/<PAUSEID>/<dist>
-    my $artifact = sub { (glob($app->dir->child(".state/copper-home/builds/*/*/Try-Tiny-0.30")))[0] // "" };
+    # bead: the store is <state>/bead-home/builds/<perl>-<arch>/<PAUSEID>/<dist>
+    my $artifact = sub { (glob($app->dir->child(".state/bead-home/builds/*/*/Try-Tiny-0.30")))[0] // "" };
 
     if ($ENV{TEST_CLEAN}) {
         Path::Tiny::path($artifact->(), "blib/lib/Try/Tiny.pm")->spew("die");

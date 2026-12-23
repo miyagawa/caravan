@@ -1,36 +1,36 @@
-# copper: `copper update [Module ...]` moves modules in cpanfile.snapshot to the newest
+# bead: `bead update [Module ...]` moves modules in cpanfile.snapshot to the newest
 # versions the cpanfile's ranges allow (like cargo update / bundle update), and installs.
 use strict;
 use Test::More;
-use Copper::XT;
-use Copper::XT::CLI 'carmel';
+use Bead::XT;
+use Bead::XT::CLI 'carmel';
 
-plan skip_all => "copper only" unless Copper::XT::is_copper();
+plan skip_all => "bead only" unless Bead::XT::is_bead();
 
-my $copper = Copper::XT::copper_bin();
+my $bead = Bead::XT::bead_bin();
 my $app = cli();
 $app->write_cpanfile("requires 'Try::Tiny', '< 0.31';\nrequires 'File::pushd';\n");
 
-$app->cmd($copper, "update");
+$app->cmd($bead, "update");
 isnt $app->exit_code, 0;
-like $app->stderr, qr/run `copper install` first/;
+like $app->stderr, qr/run `bead install` first/;
 
-$app->cmd($copper, "install");
+$app->cmd($bead, "install");
 is $app->exit_code, 0 or diag $app->stderr;
 $app->run_ok("update", 'Try::Tiny@0.28');    # carmel update pins it back
 like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.28$/m;
 
-$app->cmd($copper, "update", "Try::Tiny");
+$app->cmd($bead, "update", "Try::Tiny");
 is $app->exit_code, 0 or diag $app->stderr;
 my $snap = $app->dir->child('cpanfile.snapshot')->slurp;
 like $snap, qr/^  Try-Tiny-0\.30$/m, "newest within the cpanfile's < 0.31, not the latest";
 like $app->stderr . $app->stdout, qr/^ \+ Try-Tiny 0\.30$/m;
 
-$app->cmd($copper, "update");
+$app->cmd($bead, "update");
 is $app->exit_code, 0;
 is $app->dir->child('cpanfile.snapshot')->slurp, $snap, "nothing to update";
 
-$app->cmd($copper, "update", "No::Such::Module");
+$app->cmd($bead, "update", "No::Such::Module");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/No::Such::Module is not found in cpanfile or cpanfile\.snapshot/;
 

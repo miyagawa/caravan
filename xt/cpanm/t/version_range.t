@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 
 run_L "./testdist/Foo-Ver";
 like last_build_log, qr/Checking .* ExtUtils::MakeMaker .* < 100 .* Yes/;

@@ -1,4 +1,4 @@
-//! `copper carmel`: a port of Carmel (CPAN Artifact Repository Manager).
+//! `bead carmel`: a port of Carmel (CPAN Artifact Repository Manager).
 //!
 //! Distributions are built into the artifact store and never installed; a project's
 //! cpanfile + cpanfile.snapshot select artifacts, `.carmel/MySetup.pm` records them, and
@@ -22,7 +22,7 @@ pub mod carton;
 
 const DEFAULT_MIRROR: &str = "https://cpan.metacpan.org/";
 
-/// `add --help` and friends: the commands copper added to Carmel's.
+/// `add --help` and friends: the commands bead added to Carmel's.
 fn command_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
         "add" => "Usage: add [--test|--develop|--build|--configure|--phase P] MODULE...
@@ -46,9 +46,9 @@ rewrites cpanfile.snapshot. If the install fails, the cpanfile is put back as it
     })
 }
 
-/// Integrity hashes (cpanfile.snapshot.sha256) are on unless COPPER_NO_INTEGRITY is set.
+/// Integrity hashes (cpanfile.snapshot.sha256) are on unless BEAD_NO_INTEGRITY is set.
 fn integrity_enabled() -> bool {
-    std::env::var_os("COPPER_NO_INTEGRITY").is_none_or(|v| v.is_empty() || v == "0")
+    std::env::var_os("BEAD_NO_INTEGRITY").is_none_or(|v| v.is_empty() || v == "0")
 }
 
 /// sha256 of a CPAN archive in the download cache (any mirror's), if it's there
@@ -69,16 +69,16 @@ fn read_integrity(path: &Path) -> HashMap<String, String> {
         .collect()
 }
 
-/// The native commands (copper install/add/remove) share Carmel's machinery but not its
+/// The native commands (bead install/add/remove) share Carmel's machinery but not its
 /// output: no "Using X" per module, a summary and the snapshot's changes at the end.
 static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
 static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// copper install --cached: everything comes from vendor/cache (copper package)
+/// bead install --cached: everything comes from vendor/cache (bead package)
 static CACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// copper install -L DIR: roll the project out into DIR once it's resolved
+/// bead install -L DIR: roll the project out into DIR once it's resolved
 static ROLLOUT_TO: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn set_rollout(dir: &str) -> Result<()> {
@@ -88,7 +88,7 @@ pub fn set_rollout(dir: &str) -> Result<()> {
 
 /// Written into a rolled-out lib: the artifacts in it. A rollout that would write the same
 /// list leaves the lib alone; the file also marks the lib as made by a rollout.
-const ROLLOUT_MARK: &str = ".copper-rollout";
+const ROLLOUT_MARK: &str = ".bead-rollout";
 
 pub fn set_cached() {
     CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -102,7 +102,7 @@ fn native() -> bool {
     NATIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// carmel::main for copper's own commands
+/// carmel::main for bead's own commands
 pub fn main_native(args: Vec<String>) -> ExitCode {
     NATIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = STARTED.set(std::time::Instant::now());
@@ -118,7 +118,7 @@ fn show_req(r: &str) -> String {
     }
 }
 
-/// copper's own commands: which requirements on `module` can't all hold, and who asked
+/// bead's own commands: which requirements on `module` can't all hold, and who asked
 fn conflict_message(module: &str, lines: &[(String, String)]) -> String {
     let lines: Vec<&(String, String)> = lines.iter().filter(|(r, _)| !matches!(r.trim(), "" | "0")).collect();
     let w = lines.iter().map(|(r, _)| show_req(r).len()).max().unwrap_or(0);
@@ -233,7 +233,7 @@ fn die(e: anyhow::Error) -> ExitCode {
     ExitCode::from(1)
 }
 
-use crate::{cache_dir, copper_home};
+use crate::{cache_dir, bead_home};
 
 fn cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -279,9 +279,9 @@ impl App {
         format!("{}-{}", self.perl().cfg("version"), self.perl().archname)
     }
 
-    /// <COPPER_HOME>/builds/<perl version>-<archname>
+    /// <BEAD_HOME>/builds/<perl version>-<archname>
     fn builds_dir(&self) -> PathBuf {
-        copper_home().join("builds").join(self.perl_arch())
+        bead_home().join("builds").join(self.perl_arch())
     }
 
     fn repo(&self) -> std::rc::Rc<Repository> {
@@ -487,7 +487,7 @@ impl App {
 
     /// Build what's missing into the artifact store (Carmel::Builder->install).
     fn build(&self, reqs: &Requirements, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool) -> Result<Vec<PathBuf>> {
-        let home = copper_home();
+        let home = bead_home();
         let tmp = home.join("tmp").join(format!("carmel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
@@ -497,9 +497,9 @@ impl App {
         if !self.verbose {
             args.push("--quiet".into());
         }
-        let mirror_only = cached() || std::env::var_os("COPPER_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only);
+        let mirror_only = cached() || std::env::var_os("BEAD_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only);
         match &mirror {
-            // the project mirror first, then CPAN (Carmel #55); COPPER_MIRROR_ONLY=1 for DarkPAN-only
+            // the project mirror first, then CPAN (Carmel #55); BEAD_MIRROR_ONLY=1 for DarkPAN-only
             Some(m) if mirror_only => args.extend(["--mirror".into(), m.clone(), "--mirror-only".into()]),
             Some(m) => args.extend(["--mirror".into(), m.clone(), "--mirror".into(), DEFAULT_MIRROR.into()]),
             None => args.extend(["--mirror".into(), DEFAULT_MIRROR.into()]),
@@ -587,7 +587,7 @@ impl App {
         Some((info.distvname, found.version.unwrap_or_else(|| "0".into())))
     }
 
-    /// copper's own commands: why `module` (wanted as `req`) has no artifact after a build
+    /// bead's own commands: why `module` (wanted as `req`) has no artifact after a build
     fn explain_missing(&self, module: &str, req: &str, mirror: Option<&str>) -> String {
         let req = Requirement::parse(req).unwrap_or_default();
         let latest = mirror
@@ -595,7 +595,7 @@ impl App {
             // --cached: vendor/cache is the only source; explaining must not go online
             .or_else(|| if cached() { None } else { self.cpan_index()?.lookup(module) });
         match latest {
-            None if cached() => format!("error: {module} isn't in vendor/cache (copper install --cached)\n"),
+            None if cached() => format!("error: {module} isn't in vendor/cache (bead install --cached)\n"),
             None => format!("error: {module} isn't on CPAN{}\n", if mirror.is_some() { " or the project's mirror" } else { "" }),
             Some(f) => {
                 let v = f.version.clone().filter(|v| v != "undef").unwrap_or_else(|| "0".into());
@@ -708,7 +708,7 @@ impl App {
 
     fn cmd_update(&self, args: &[String]) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| {
-            if native() { anyhow!("There's no cpanfile.snapshot to update yet: run `copper install` first.\n") } else { anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n") }
+            if native() { anyhow!("There's no cpanfile.snapshot to update yet: run `bead install` first.\n") } else { anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n") }
         })?;
         if !native() {
             println!("---> Checking updates...");
@@ -723,7 +723,7 @@ impl App {
             if module == "perl" {
                 return Ok(());
             }
-            // carton and copper: an update stays within the cpanfile's range rather than
+            // carton and bead: an update stays within the cpanfile's range rather than
             // conflicting with it (carmel goes to the latest)
             let range = match &version {
                 None if self.carton.is_some() || native() => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
@@ -813,7 +813,7 @@ impl App {
         // @INC gets only what's needed at run time; the snapshot pins everything
         let runtime = self.runtime_set(&arts)?;
         self.dump_bootstrap(&runtime)?;
-        crate::trace::mark(|| if native() { ".copper/env.json written".into() } else { "MySetup written".into() });
+        crate::trace::mark(|| if native() { ".bead/env.json written".into() } else { "MySetup written".into() });
         let before: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
         if self.frozen.get() {
             // the lock is the input; check it, don't rewrite it
@@ -1027,7 +1027,7 @@ impl App {
             if p.is_empty() {
                 continue;
             }
-            // an artifact built before copper recorded hashes: the archive in the download cache
+            // an artifact built before bead recorded hashes: the archive in the download cache
             let got = a.sha256().map(String::from).or_else(|| cached_archive_sha256(p));
             match (got, old.get(p).cloned()) {
                 (Some(got), Some(want)) if got != want => bail!(
@@ -1087,7 +1087,7 @@ impl App {
         let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
         let path: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_paths()).map(|p| p.display().to_string()).collect();
         if native() {
-            // copper exec/run: PERL5LIB, PATH, and the site dirs Copper::Isolate hides
+            // bead exec/run: PERL5LIB, PATH, and the site dirs Bead::Isolate hides
             let perl = self.perl();
             let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
             let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide});
@@ -1165,7 +1165,7 @@ impl App {
         let dir = PathBuf::from(".carmel");
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("MySetup.pm"), pm)?;
-        // the same, for copper's own exec/env (no perl start needed)
+        // the same, for bead's own exec/env (no perl start needed)
         let json = serde_json::json!({"inc": inc, "path": path, "base": base});
         std::fs::write(dir.join("MySetup.json"), json.to_string())?;
         Ok(())
@@ -1340,7 +1340,7 @@ impl App {
                         "{} not found in {}.\nRun `{}` to fix this. If that didn't resolve the issue, try removing {}\n",
                         pathname,
                         cache.display(),
-                        if native() { "copper install" } else { "carmel install" },
+                        if native() { "bead install" } else { "carmel install" },
                         cache.display()
                     )
                 })?;
@@ -1366,7 +1366,7 @@ impl App {
         gz.finish()?;
         if native() {
             println!("Packaged {} dists and their index into vendor/cache", copies.len());
-            println!("Commit it, or copy it with the project; then `copper install --cached` installs from it, without CPAN");
+            println!("Commit it, or copy it with the project; then `bead install --cached` installs from it, without CPAN");
         } else {
             println!("---> Complete! {} distributions are packaged in vendor/cache", copies.len());
         }
@@ -1446,7 +1446,7 @@ impl App {
                 }
             }
         }
-        let tmp = copper_home().join("tmp");
+        let tmp = bead_home().join("tmp");
         let _ = std::fs::create_dir_all(&tmp);
         let files: Vec<PathBuf> = (0..2).map(|i| tmp.join(format!("difftool-{}-{}", std::process::id(), i))).collect();
         for i in 0..2 {
@@ -1507,7 +1507,7 @@ pub(crate) fn snapshot_index(path: &Path) -> Result<crate::index::PackagesIndex>
 /// cpanfile.snapshot as a 02packages.details.txt
 pub(crate) fn snapshot_packages_text(path: &Path) -> Result<String> {
     let s = Snapshot::load(path)?;
-    Ok(packages_index(&snapshot_packages(&s), "copper"))
+    Ok(packages_index(&snapshot_packages(&s), "bead"))
 }
 
 fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)> {
@@ -1520,7 +1520,7 @@ fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)>
     m
 }
 
-/// The project's cpanfile: here or in a parent directory (what `copper add` edits)
+/// The project's cpanfile: here or in a parent directory (what `bead add` edits)
 pub fn project_cpanfile() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE") {
         return Some(PathBuf::from(p));
@@ -1644,7 +1644,7 @@ impl App {
         }
 
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let logdir = copper_home().join("work").join(format!("test-deps-{}.{}", now, std::process::id()));
+        let logdir = bead_home().join("work").join(format!("test-deps-{}.{}", now, std::process::id()));
         std::fs::create_dir_all(&logdir)?;
         println!("---> Testing {} distributions ({} jobs), logs in {}", targets.len(), jobs, logdir.display());
 
@@ -1857,9 +1857,9 @@ fn accepts_all(reqs: &Requirements, provides: &BTreeMap<String, Option<String>>)
 
 // ---- runner (Carmel::Runner) --------------------------------------------------------
 
-/// Where native projects keep what `copper exec` needs (`env.json`); `copper carmel` keeps
+/// Where native projects keep what `bead exec` needs (`env.json`); `bead carmel` keeps
 /// Carmel's `.carmel/MySetup.pm`.
-const NATIVE_DIR: &str = ".copper";
+const NATIVE_DIR: &str = ".bead";
 
 struct Runner {
     base: String,
@@ -1867,7 +1867,7 @@ struct Runner {
     inc: Vec<String>,
     local: Option<String>,
     runtime: PathBuf,
-    /// native: the site dirs Copper::Isolate takes off @INC; None: Carmel::Setup
+    /// native: the site dirs Bead::Isolate takes off @INC; None: Carmel::Setup
     hide_inc: Option<Vec<String>>,
 }
 
@@ -1916,7 +1916,7 @@ impl Runner {
 
     fn new_native() -> Result<Runner> {
         let env = Path::new(NATIVE_DIR).join("env.json");
-        let text = std::fs::read_to_string(&env).map_err(|_| anyhow!("No {} here: run `copper install` first.\n", env.display()))?;
+        let text = std::fs::read_to_string(&env).map_err(|_| anyhow!("No {} here: run `bead install` first.\n", env.display()))?;
         let j: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow!("reading {}: {e}\n", env.display()))?;
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
         let base = j["base"].as_str().unwrap_or(".").to_string();
@@ -1925,9 +1925,9 @@ impl Runner {
         if let (Some(cf), Some(e)) = (mtime(Path::new("cpanfile")), mtime(&env))
             && cf > e
         {
-            eprintln!("! cpanfile has changed since the last `copper install`; run it to pick up the changes.");
+            eprintln!("! cpanfile has changed since the last `bead install`; run it to pick up the changes.");
         }
-        Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: runtime_lib("copper", COPPER_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])) })
+        Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: runtime_lib("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])) })
     }
 
     fn env(&self) -> Vec<(String, String)> {
@@ -1947,7 +1947,7 @@ impl Runner {
             path.push(bin.display().to_string());
         }
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
-        // `copper exec perl -MPlack -e ...` needs the closure on @INC without it
+        // `bead exec perl -MPlack -e ...` needs the closure on @INC without it
         let lib = match &self.local {
             Some(l) => vec![format!("{l}/lib/perl5")],
             None => self.inc.clone(),
@@ -1957,8 +1957,8 @@ impl Runner {
                 ("PATH".into(), join(":", "PATH", path)),
                 ("PERL5LIB".into(), join(":", "PERL5LIB", lib)),
                 // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
-                ("PERL5OPT".into(), join(" ", "PERL5OPT", vec![format!("-I{}", self.runtime.display()), "-MCopper::Isolate".into()])),
-                ("COPPER_HIDE_INC".into(), hide.join(":")),
+                ("PERL5OPT".into(), join(" ", "PERL5OPT", vec![format!("-I{}", self.runtime.display()), "-MBead::Isolate".into()])),
+                ("BEAD_HIDE_INC".into(), hide.join(":")),
             ];
         }
         vec![
@@ -2022,7 +2022,7 @@ impl Runner {
 
 // ---- perl runtime (Carmel::Setup, Carmel::Runtime, Carmel::Preload) ------------------
 
-/// Carmel's runtime, for `copper carmel exec` (Carmel::Setup reads .carmel/MySetup.pm)
+/// Carmel's runtime, for `bead carmel exec` (Carmel::Setup reads .carmel/MySetup.pm)
 const CARMEL_RUNTIME: &[(&str, &str)] = &[
     ("Carmel.pm", include_str!("runtime/Carmel.pm")),
     ("Carmel/Setup.pm", include_str!("runtime/Carmel/Setup.pm")),
@@ -2030,14 +2030,14 @@ const CARMEL_RUNTIME: &[(&str, &str)] = &[
     ("Carmel/Preload.pm", include_str!("runtime/Carmel/Preload.pm")),
 ];
 
-/// copper's own, for native `copper exec`: in a directory of its own, so only it is on @INC
-const COPPER_RUNTIME: &[(&str, &str)] = &[("Copper/Isolate.pm", include_str!("runtime/Copper/Isolate.pm"))];
+/// bead's own, for native `bead exec`: in a directory of its own, so only it is on @INC
+const BEAD_RUNTIME: &[(&str, &str)] = &[("Bead/Isolate.pm", include_str!("runtime/Bead/Isolate.pm"))];
 
-/// Write a runtime's perl files once (per copper version and contents) and return the dir.
+/// Write a runtime's perl files once (per bead version and contents) and return the dir.
 pub(crate) fn runtime_lib(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
     // FNV-1a over the files, so changed contents get a new directory even within a version
     let hash = files.iter().flat_map(|(n, b)| n.bytes().chain(b.bytes())).fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
-    let dir = copper_home().join("runtime").join(format!("{}-{name}-{:08x}", env!("CARGO_PKG_VERSION"), hash as u32));
+    let dir = bead_home().join("runtime").join(format!("{}-{name}-{:08x}", env!("CARGO_PKG_VERSION"), hash as u32));
     if dir.join(".complete").exists() {
         return Ok(dir);
     }
@@ -2109,7 +2109,7 @@ const HELP: &str = "Usage:
   carmel find Plack \">= 1.0000, < 1.1000\"
 ";
 
-/// `copper debug find-build MODULE REQ`: the store path of the best matching artifact.
+/// `bead debug find-build MODULE REQ`: the store path of the best matching artifact.
 pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
     let app = App::new(false);
     let repo = app.repo();

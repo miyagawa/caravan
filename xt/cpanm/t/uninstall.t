@@ -1,5 +1,5 @@
 use strict;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 site_perl_required();
 use Test::More;
 use Module::Metadata;

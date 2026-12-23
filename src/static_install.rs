@@ -2,7 +2,7 @@
 //!
 //! Two ways in:
 //! - the dist opts in with `x_static_install: 1` (the CPAN static install spec, as cpanm/cpm);
-//! - copper's opt-out heuristic: a pure-Perl dist whose Build.PL is Module::Build::Tiny's,
+//! - bead's opt-out heuristic: a pure-Perl dist whose Build.PL is Module::Build::Tiny's,
 //!   or whose Makefile.PL is a plain WriteMakefile call, is built the same way. Anything
 //!   that looks dynamic (XS/C, *.PL generators, prompts, conditionals, share dirs, custom
 //!   MY:: sections...) takes the normal configure/build path.
@@ -240,7 +240,7 @@ fn strip_strings(l: &str) -> String {
     out
 }
 
-/// Why a dist isn't installed statically (for `copper debug static DIR`).
+/// Why a dist isn't installed statically (for `bead debug static DIR`).
 pub fn explain(dir: &Path) -> String {
     let meta = crate::meta::Meta::load(&dir.join("META.json")).unwrap_or_default();
     if let Some(m) = mode(dir, &meta) {
@@ -709,7 +709,7 @@ pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
 \t$(NOECHO) $(TOUCH) pm_to_blib\n";
 
     fn plan(makefile: &str) -> Result<MakefilePlan, String> {
-        let d = std::env::temp_dir().join(format!("copper-mkplan-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+        let d = std::env::temp_dir().join(format!("bead-mkplan-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("Makefile"), makefile).unwrap();
@@ -754,11 +754,11 @@ pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
 
 #[cfg(test)]
 mod scan {
-    /// COPPER_SCAN_DIR=dir-of-Makefile.PLs cargo test scan_makefiles -- --ignored --nocapture
+    /// BEAD_SCAN_DIR=dir-of-Makefile.PLs cargo test scan_makefiles -- --ignored --nocapture
     #[test]
     #[ignore]
     fn scan_makefiles() {
-        let dir = std::env::var("COPPER_SCAN_DIR").unwrap();
+        let dir = std::env::var("BEAD_SCAN_DIR").unwrap();
         let (mut newly, mut total) = (0, 0);
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let t = std::fs::read_to_string(e.path()).unwrap_or_default();

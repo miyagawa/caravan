@@ -1,9 +1,9 @@
-//! copper: a fast CPAN installer and project manager ("uv for Perl").
+//! bead: a fast CPAN installer and project manager ("uv for Perl").
 //!
 //! Front ends:
-//!   copper <subcommand> ...      native CLI
-//!   copper cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
-//!   copper carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
+//!   bead <subcommand> ...      native CLI
+//!   bead cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
+//!   bead carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
 
 mod carmel;
 mod cpm;
@@ -42,18 +42,18 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
     version,
     about = "Fast CPAN installer and Perl project manager",
     after_help = "A project:
-  copper init --perl 5.44     cpanfile + .perl-version (downloads the perl if needed)
-  copper add Plack            add to the cpanfile, build, write cpanfile.snapshot
-  copper exec -- plackup      run with exactly the cpanfile's modules
-  copper install              on a checkout: install what cpanfile.snapshot says
-  copper install -L local     ... and copy the modules into local/ (for deployment)
-  copper update [Plack]       newest versions the cpanfile allows, into cpanfile.snapshot
+  bead init --perl 5.44     cpanfile + .perl-version (downloads the perl if needed)
+  bead add Plack            add to the cpanfile, build, write cpanfile.snapshot
+  bead exec -- plackup      run with exactly the cpanfile's modules
+  bead install              on a checkout: install what cpanfile.snapshot says
+  bead install -L local     ... and copy the modules into local/ (for deployment)
+  bead update [Plack]       newest versions the cpanfile allows, into cpanfile.snapshot
 
-Modules without a cpanfile (in a project or not; only copper add changes the cpanfile):
-  copper install -L DIR Foo   into DIR (a local::lib layout)
-  copper install -g Foo       into the perl's site library (or ~/perl5)
+Modules without a cpanfile (in a project or not; only bead add changes the cpanfile):
+  bead install -L DIR Foo   into DIR (a local::lib layout)
+  bead install -g Foo       into the perl's site library (or ~/perl5)
 
-The cpanm, cpm, carmel and carton commands (also as argv0: link copper to cpanm, cpm,
+The cpanm, cpm, carmel and carton commands (also as argv0: link bead to cpanm, cpm,
 carmel or carton) take those tools' options, for scripts and habits that use them."
 )]
 struct Cli {
@@ -65,7 +65,7 @@ struct Cli {
 enum Command {
     /// Start a project here: a cpanfile, and a perl pin (.perl-version)
     Init {
-        /// perl to pin (a version like 5.44, installed if needed); default: the newest copper-managed perl
+        /// perl to pin (a version like 5.44, installed if needed); default: the newest bead-managed perl
         #[arg(long)]
         perl: Option<String>,
         /// Don't pin a perl
@@ -143,7 +143,7 @@ enum Command {
 #[derive(clap::Args, Default)]
 pub(crate) struct InstallArgs {
     /// None: install the project (cpanfile -> store + cpanfile.snapshot). In a project, modules
-    /// named are added to the cpanfile (like copper add). Outside one, with -L DIR or -g: modules
+    /// named are added to the cpanfile (like bead add). Outside one, with -L DIR or -g: modules
     /// (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs, tarballs or directories
     targets: Vec<String>,
     /// Library directory to install into (self-contained, like cpanm -L); in a project, the
@@ -153,7 +153,7 @@ pub(crate) struct InstallArgs {
     /// With no targets: everything must come from cpanfile.snapshot
     #[arg(long, alias = "deployment")]
     frozen: bool,
-    /// With no targets: download nothing, install from vendor/cache (see `copper package`)
+    /// With no targets: download nothing, install from vendor/cache (see `bead package`)
     #[arg(long)]
     cached: bool,
     /// Install into the perl's site library (or ~/perl5 if that isn't writable), like cpm -g
@@ -215,12 +215,12 @@ fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
 
-pub(crate) fn copper_home() -> PathBuf {
-    std::env::var_os("COPPER_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{NAME}")))
+pub(crate) fn bead_home() -> PathBuf {
+    std::env::var_os("BEAD_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{NAME}")))
 }
 
 pub(crate) fn cache_dir() -> PathBuf {
-    std::env::var_os("COPPER_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| copper_home().join("cache"))
+    std::env::var_os("BEAD_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| bead_home().join("cache"))
 }
 
 fn run_engine(opts: options::Options, home: PathBuf) -> ExitCode {
@@ -277,9 +277,9 @@ fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
         let found = perls::resolve(spec)?.ok_or_else(|| anyhow::anyhow!("--perl system: nothing to pin"))?;
         Some((spec.to_string(), found))
     } else {
-        perls::installed().into_iter().find(|f| f.source == "copper").map(|f| (f.name.clone(), f.perl))
+        perls::installed().into_iter().find(|f| f.source == "bead").map(|f| (f.name.clone(), f.perl))
     };
-    std::fs::write(cpanfile, "# Dependencies: `copper add Module` adds them, `copper install` installs them.\n")?;
+    std::fs::write(cpanfile, "# Dependencies: `bead add Module` adds them, `bead install` installs them.\n")?;
     println!("Created cpanfile");
     match pin {
         Some((name, path)) => {
@@ -288,14 +288,14 @@ fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
                 println!("Pinned perl {name} ({}) in .perl-version", path.display());
             }
         }
-        None if !no_pin => println!("No perl pinned: `copper perl install` gets one, `copper perl pin VERSION` pins it."),
+        None if !no_pin => println!("No perl pinned: `bead perl install` gets one, `bead perl pin VERSION` pins it."),
         None => {}
     }
     if std::path::Path::new(".git").exists() {
         let gi = std::path::Path::new(".gitignore");
         let mut text = std::fs::read_to_string(gi).unwrap_or_default();
-        // .copper/env.json holds this machine's store paths
-        for dir in ["local/", ".copper/"] {
+        // .bead/env.json holds this machine's store paths
+        for dir in ["local/", ".bead/"] {
             if !text.lines().any(|l| l.trim() == dir || l.trim() == format!("/{dir}")) {
                 let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
                 text = format!("{text}{sep}{dir}\n");
@@ -304,11 +304,11 @@ fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
             }
         }
     }
-    println!("Next: copper add Plack, then copper exec -- plackup");
+    println!("Next: bead add Plack, then bead exec -- plackup");
     Ok(())
 }
 
-/// What a front end other than copper's own CLI (cpm) adds to an install of modules
+/// What a front end other than bead's own CLI (cpm) adds to an install of modules
 #[derive(Default)]
 pub(crate) struct InstallExtra {
     /// versions to prefer (cpm: cpanfile.snapshot), falling back to the usual lookups
@@ -332,7 +332,7 @@ pub(crate) struct InstallExtra {
 }
 
 fn install_main(mut a: InstallArgs) -> ExitCode {
-    // `copper install Foo` never changes a cpanfile (uv's shape: that's `copper add`); with
+    // `bead install Foo` never changes a cpanfile (uv's shape: that's `bead add`); with
     // -L DIR or -g it installs Foo there, in a project or not
     if !a.targets.is_empty()
         && !a.global
@@ -340,12 +340,12 @@ fn install_main(mut a: InstallArgs) -> ExitCode {
         && let Some(cpanfile) = carmel::project_cpanfile()
     {
         let names = a.targets.join(" ");
-        eprintln!("! copper install {names} doesn't change {}.", cpanfile.display());
-        eprintln!("! To add it to the project: copper add {names}");
-        eprintln!("! To install it into a lib without the cpanfile: copper install -L DIR {names} (or -g)");
+        eprintln!("! bead install {names} doesn't change {}.", cpanfile.display());
+        eprintln!("! To add it to the project: bead add {names}");
+        eprintln!("! To install it into a lib without the cpanfile: bead install -L DIR {names} (or -g)");
         return ExitCode::from(2);
     }
-    // copper's target syntax (Foo>=1.0) into the engine's (cpanm's Foo~>= 1.0)
+    // bead's target syntax (Foo>=1.0) into the engine's (cpanm's Foo~>= 1.0)
     for t in a.targets.iter_mut() {
         match cpanfile_edit::engine_target(t) {
             Ok(e) => *t = e,
@@ -362,7 +362,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     // no targets: the project, Carmel-style (store + snapshot), rolled out only with -L
     if a.targets.is_empty() {
         if a.global {
-            eprintln!("! copper install -g needs modules to install (the project's modules live in the store; use -L DIR to roll them out)");
+            eprintln!("! bead install -g needs modules to install (the project's modules live in the store; use -L DIR to roll them out)");
             return ExitCode::from(2);
         }
         let mut args = vec!["install".to_string()];
@@ -371,7 +371,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         }
         if a.cached {
             if !std::path::Path::new("vendor/cache/modules/02packages.details.txt.gz").exists() {
-                eprintln!("! copper install --cached needs vendor/cache; run `copper package` where the project installs");
+                eprintln!("! bead install --cached needs vendor/cache; run `bead package` where the project installs");
                 return ExitCode::from(2);
             }
             carmel::set_cached();
@@ -385,8 +385,8 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         return carmel::main_native(args);
     }
     let Some(local_lib) = a.local_lib.clone().or_else(|| a.global.then(String::new)) else {
-        eprintln!("! Outside a project (no cpanfile here or above), copper install with modules needs");
-        eprintln!("! -L DIR (a lib to install into) or -g (global). To start a project: copper init");
+        eprintln!("! Outside a project (no cpanfile here or above), bead install with modules needs");
+        eprintln!("! -L DIR (a lib to install into) or -g (global). To start a project: bead init");
         return ExitCode::from(2);
     };
     // Like `carmel rollout`: build everything into the artifact store through a staging lib,
@@ -410,7 +410,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     if a.with_suggests {
         rels.push("suggests");
     }
-    let home = copper_home();
+    let home = bead_home();
     let staging = home.join("tmp").join(format!("install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
     // where the closure goes: -L DIR (self-contained), or the site lib / ~/perl5 for -g
@@ -562,7 +562,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    // `copper install | head` ends quietly, as a Unix tool does, instead of panicking on
+    // `bead install | head` ends quietly, as a Unix tool does, instead of panicking on
     // a closed stdout. Sockets are unaffected: std sends with MSG_NOSIGNAL / SO_NOSIGPIPE.
     // SAFETY: called first, before any thread starts.
     unsafe {
@@ -623,7 +623,7 @@ fn real_main() -> ExitCode {
 
 fn debug_main(args: &[String]) -> ExitCode {
     match args.first().map(|s| s.as_str()) {
-        // copper debug cpanfile FILE [--native]: parse and dump as JSON
+        // bead debug cpanfile FILE [--native]: parse and dump as JSON
         Some("cpanfile") => {
             let Some(file) = args.get(1) else { return ExitCode::from(2) };
             let native = args.iter().any(|a| a == "--native");
@@ -664,7 +664,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // copper debug snapshot FILE: parse and re-emit (round-trip check)
+        // bead debug snapshot FILE: parse and re-emit (round-trip check)
         Some("snapshot") => {
             let Some(file) = args.get(1) else { return ExitCode::from(2) };
             match snapshot::Snapshot::load(std::path::Path::new(file)) {
@@ -708,7 +708,7 @@ Options:
   -L,--local-lib-contained  Specify the install base to install all non-core modules
   --self-contained          Install all non-core modules, even if they're already installed.
   --auto-cleanup            Number of days that cpanm's work directories expire in. Defaults to 7
-  -j,--jobs                 Number of parallel build jobs (copper extension)
+  -j,--jobs                 Number of parallel build jobs (bead extension)
 
 Commands:
   --self-upgrade            upgrades itself

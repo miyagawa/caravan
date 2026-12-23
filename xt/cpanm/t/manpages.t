@@ -1,4 +1,4 @@
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 use Test::More;
 
 use Config;

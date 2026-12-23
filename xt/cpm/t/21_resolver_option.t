@@ -3,7 +3,7 @@ use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
 use Config;
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 use Path::Tiny;
 use File::Temp qw(tempdir);
 use File::Path qw(mkpath);

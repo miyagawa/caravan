@@ -2,7 +2,7 @@ use v5.24;
 use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 
 my $r = cpm_install "--configure-timeout", 2,
     "https://github.com/skaji/CPAN-Test-Dummy-Perl5-SleepSteps.git",

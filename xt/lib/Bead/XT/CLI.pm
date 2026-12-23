@@ -1,39 +1,39 @@
-package Copper::XT::CLI;
+package Bead::XT::CLI;
 # Port of Carton's and Carmel's xt/CLI.pm. The originals ran Carton::CLI / Carmel::App
-# in-process; this runs the tool as a subprocess (`copper carton|carmel ...` or the real
+# in-process; this runs the tool as a subprocess (`bead carton|carmel ...` or the real
 # script), so stdout, stderr and the exit code are what a user sees.
 #
-#   use Copper::XT::CLI 'carmel';   # or 'carton'
+#   use Bead::XT::CLI 'carmel';   # or 'carton'
 use strict;
 use warnings;
-use Copper::XT;
+use Bead::XT;
 use Path::Tiny ();
 
 our $TOOL;
 
 sub import {
     my($class, $tool) = @_;
-    $TOOL = $tool or die "use Copper::XT::CLI 'carton'|'carmel'";
+    $TOOL = $tool or die "use Bead::XT::CLI 'carton'|'carmel'";
     my $caller = caller;
     no strict 'refs';
     *{"$caller\::cli"} = \&cli;
 }
 
 sub cli {
-    my $cli = Copper::XT::TestCLI->new(tool => $TOOL, clean => $ENV{TEST_CLEAN}, @_);
+    my $cli = Bead::XT::TestCLI->new(tool => $TOOL, clean => $ENV{TEST_CLEAN}, @_);
     $cli->dir( Path::Tiny->tempdir(CLEANUP => !$ENV{NO_CLEANUP}) );
     warn "Temp directory: ", $cli->dir, "\n" if $ENV{NO_CLEANUP};
     $cli;
 }
 
-package Copper::XT::TestCLI;
+package Bead::XT::TestCLI;
 use strict;
 use warnings;
 use Capture::Tiny qw(capture);
 use File::pushd ();
 use Path::Tiny ();
 use Test::More;
-use Copper::XT::Snapshot;
+use Bead::XT::Snapshot;
 
 # The suite root (the cwd the tests run from), like $TestCLI::DEV in Carmel's harness.
 our $DEV = Path::Tiny->new(".")->absolute;
@@ -74,7 +74,7 @@ sub path {
 
 sub snapshot {
     my $self = shift;
-    Copper::XT::Snapshot->load($self->dir->child("cpanfile.snapshot"));
+    Bead::XT::Snapshot->load($self->dir->child("cpanfile.snapshot"));
 }
 
 sub clean_local {
@@ -82,18 +82,18 @@ sub clean_local {
     $self->dir->child("local")->remove_tree({ safe => 0 });
 }
 
-# Isolated state: Carmel's repo / copper's build cache, and cpanm's work dir. Shared by
+# Isolated state: Carmel's repo / bead's build cache, and cpanm's work dir. Shared by
 # the test files of one run (xt/.tmp) for speed, or per test with TEST_CLEAN, as Carmel's
 # own harness does.
 sub _env {
     my $self = shift;
     my %env;
-    my $state = $self->{clean} ? $self->dir->child(".state")->stringify : Copper::XT::state_dir($self->tool);
+    my $state = $self->{clean} ? $self->dir->child(".state")->stringify : Bead::XT::state_dir($self->tool);
     $env{PERL_CARMEL_REPO} = "$state/carmel-repo";
-    $env{COPPER_HOME}      = "$state/copper-home";
+    $env{BEAD_HOME}      = "$state/bead-home";
     $env{PERL_CPANM_HOME}  = "$state/cpanm-home";
-    $env{COPPER_CACHE_DIR} = $self->{clean} ? "$state/cache" : ($ENV{COPPER_CACHE_DIR} || Copper::XT::state_dir("cache"));
-    $env{PERL5LIB}         = Copper::XT::clean_perl5lib();
+    $env{BEAD_CACHE_DIR} = $self->{clean} ? "$state/cache" : ($ENV{BEAD_CACHE_DIR} || Bead::XT::state_dir("cache"));
+    $env{PERL5LIB}         = Bead::XT::clean_perl5lib();
     %env;
 }
 
@@ -113,7 +113,7 @@ sub _system {
 
 sub run {
     my($self, @args) = @_;
-    $self->_system(Copper::XT::tool_cmd($self->tool), @args);
+    $self->_system(Bead::XT::tool_cmd($self->tool), @args);
 }
 
 sub run_in_dir {
@@ -167,10 +167,10 @@ sub run_any {
 # artifact's directory (so a test can delete it), or undef.
 sub repo {
     my $self = shift;
-    Copper::XT::Repo->new(cli => $self);
+    Bead::XT::Repo->new(cli => $self);
 }
 
-package Copper::XT::Repo;
+package Bead::XT::Repo;
 use strict;
 use warnings;
 use Path::Tiny ();
@@ -185,24 +185,24 @@ sub find {
     my $pushd = File::pushd::pushd $cli->dir;
 
     my $path;
-    if (Copper::XT::is_copper()) {
-        # copper's test hook: prints the build-cache dir of the newest build matching.
-        chomp($path = `"@{[Copper::XT::copper_bin()]}" debug find-build "$module" "$req"`);
+    if (Bead::XT::is_bead()) {
+        # bead's test hook: prints the build-cache dir of the newest build matching.
+        chomp($path = `"@{[Bead::XT::bead_bin()]}" debug find-build "$module" "$req"`);
     } else {
-        my @cmd = Copper::XT::tool_cmd('carmel');
+        my @cmd = Bead::XT::tool_cmd('carmel');
         my @inc = grep /^-I/, @cmd;
-        local $ENV{COPPER_XT_M} = $module;
-        local $ENV{COPPER_XT_R} = $req;
+        local $ENV{BEAD_XT_M} = $module;
+        local $ENV{BEAD_XT_R} = $req;
         open my $fh, "-|", $^X, @inc, "-MCarmel::Environment", "-e",
-          'my $a = Carmel::Environment->new->repo->find($ENV{COPPER_XT_M}, $ENV{COPPER_XT_R}); print $a->path if $a'
+          'my $a = Carmel::Environment->new->repo->find($ENV{BEAD_XT_M}, $ENV{BEAD_XT_R}); print $a->path if $a'
           or die $!;
         $path = join '', <$fh>;
     }
     return unless defined $path && length $path;
-    Copper::XT::Artifact->new(path => Path::Tiny->new($path));
+    Bead::XT::Artifact->new(path => Path::Tiny->new($path));
 }
 
-package Copper::XT::Artifact;
+package Bead::XT::Artifact;
 sub new { my($class, %args) = @_; bless { %args }, $class }
 sub path { $_[0]{path} }
 

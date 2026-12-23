@@ -25,7 +25,7 @@ pub struct Spec {
 }
 
 // Build commands run in their own process groups (so a timeout can kill everything they
-// started). That also keeps them from getting the terminal's Ctrl-C, so copper forwards
+// started). That also keeps them from getting the terminal's Ctrl-C, so bead forwards
 // SIGINT/SIGTERM/SIGHUP to every running group, then dies of the same signal.
 const SLOTS: usize = 512;
 static RUNNING: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];

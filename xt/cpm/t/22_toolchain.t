@@ -3,7 +3,7 @@ use warnings;
 use experimental qw(lexical_subs signatures);
 
 use Test::More;
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 
 subtest module_build => sub () {
     my $r = cpm_install 'Module::Build@0.4232';

@@ -16,7 +16,7 @@ pub fn file_url_path(url: &str) -> Option<&str> {
 impl Http {
     pub fn new() -> Http {
         let agent = ureq::AgentBuilder::new()
-            .user_agent(concat!("copper/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("bead/", env!("CARGO_PKG_VERSION")))
             .timeout_connect(Duration::from_secs(30))
             .timeout_read(Duration::from_secs(120))
             .build();

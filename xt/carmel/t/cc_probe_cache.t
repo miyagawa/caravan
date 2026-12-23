@@ -1,12 +1,12 @@
-# copper: once copper knows this perl can build XS, configure steps get Copper::HasCompiler,
+# bead: once bead knows this perl can build XS, configure steps get Bead::HasCompiler,
 # which answers ExtUtils::HasCompiler's plain question without compiling (PER-54).
 use strict;
 use Test::More;
-use Copper::XT;
-use Copper::XT::CLI 'carmel';
+use Bead::XT;
+use Bead::XT::CLI 'carmel';
 
-plan skip_all => "copper only" unless Copper::XT::is_copper();
-my $copper = Copper::XT::copper_bin();
+plan skip_all => "bead only" unless Bead::XT::is_bead();
+my $bead = Bead::XT::bead_bin();
 
 my $app = cli(clean => 1);
 my $mark = $app->dir->child("mark.txt");
@@ -15,17 +15,17 @@ $app->write_file("Probe-Use-0.01/lib/Probe/Use.pm", "package Probe::Use;\nour \$
 $app->write_file("Probe-Use-0.01/Makefile.PL", <<'PL');
 use ExtUtils::MakeMaker;
 my $ok = eval { require ExtUtils::HasCompiler; ExtUtils::HasCompiler::can_compile_loadable_object(quiet => 1) };
-open my $f, '>>', $ENV{COPPER_XT_MARK} or die $!;
+open my $f, '>>', $ENV{BEAD_XT_MARK} or die $!;
 print $f ($INC{'ExtUtils/HasCompiler.pm'} || 'none'), " ", ($ok ? 1 : 0), "\n";
 close $f;
 WriteMakefile(NAME => 'Probe::Use', VERSION => '0.01');
 PL
-local $ENV{COPPER_XT_MARK} = "$mark";
+local $ENV{BEAD_XT_MARK} = "$mark";
 # the probe runs in the background: give it a run to finish, then it's cached
-$app->cmd_ok($copper, "install", "-L", "lib", "./Probe-Use-0.01");
+$app->cmd_ok($bead, "install", "-L", "lib", "./Probe-Use-0.01");
 sleep 2;
-$app->cmd_ok($copper, "install", "--reinstall", "-L", "lib", "./Probe-Use-0.01");
+$app->cmd_ok($bead, "install", "--reinstall", "-L", "lib", "./Probe-Use-0.01");
 my @lines = $mark->lines({ chomp => 1 });
-like $lines[-1], qr{Copper/HasCompiler\.pm 1$}, "the second configure gets copper's answer";
+like $lines[-1], qr{Bead/HasCompiler\.pm 1$}, "the second configure gets bead's answer";
 
 done_testing;

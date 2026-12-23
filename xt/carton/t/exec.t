@@ -1,7 +1,7 @@
 # Ported from Carton xt/cli/exec.t
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carton';
+use Bead::XT::CLI 'carton';
 
 subtest 'carton exec without a command', sub {
     my $app = cli();
@@ -76,7 +76,7 @@ subtest 'carton exec perl -Ilib', sub {
     like $app->stdout, qr/foo/;
     unlike $app->stderr, qr/exec -Ilib is deprecated/;
 
-    # copper: `carton exec -Ilib cmd` (deprecated in Carton) is gone; -I goes to perl
+    # bead: `carton exec -Ilib cmd` (deprecated in Carton) is gone; -I goes to perl
     $app->run("exec", "-Ilib", "perl", "-e", 'print "foo"');
     unlike $app->stdout, qr/foo/;
     like $app->stderr, qr/exec -Ilib is not supported/;

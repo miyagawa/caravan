@@ -1,4 +1,4 @@
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 use Test::More;
 
 # If ExtUtils::MakeMaker is installed under vendor path and not a core path,

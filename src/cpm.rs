@@ -1,9 +1,9 @@
-//! `copper cpm` (or copper invoked as `cpm`): cpm's `install` command on copper's native install.
+//! `bead cpm` (or bead invoked as `cpm`): cpm's `install` command on bead's native install.
 //!
-//! A thin shim: cpm's options are mapped onto `copper install -L DIR` / `-g`. With no
+//! A thin shim: cpm's options are mapped onto `bead install -L DIR` / `-g`. With no
 //! modules it installs the cpanfile's requirements (runtime, build and test by default, as
 //! cpm does), preferring the versions in cpanfile.snapshot when there is one. Options
-//! that need machinery copper doesn't have (--target-perl, cpm.yml, --sudo) are refused.
+//! that need machinery bead doesn't have (--target-perl, cpm.yml, --sudo) are refused.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -13,7 +13,7 @@ use crate::meta::Prereqs;
 use crate::options::KeepSatisfying;
 use crate::{InstallArgs, InstallExtra};
 
-const HELP: &str = "Usage: cpm install [options] [module ...]   (copper's cpm-compatible install)
+const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-compatible install)
 
   -L, --local-lib-contained DIR   install into DIR (default: local)
   -g, --global                    install into the perl's site library
@@ -37,7 +37,7 @@ pub fn main(argv: &[String]) -> ExitCode {
     match argv.first().map(String::as_str) {
         Some("install") => install(&argv[1..]),
         Some("version" | "--version" | "-V") => {
-            println!("cpm (copper {}) {}", env!("CARGO_PKG_VERSION"), crate::NAME);
+            println!("cpm (bead {}) {}", env!("CARGO_PKG_VERSION"), crate::NAME);
             ExitCode::SUCCESS
         }
         Some("help" | "--help" | "-h") | None => {
@@ -139,7 +139,7 @@ fn install(args: &[String]) -> ExitCode {
             "--prebuilt" | "--no-prebuilt" | "--retry" | "--no-retry" | "--color" | "--no-color" | "--show-progress" | "--no-show-progress" | "--exclude-vendor"
             | "--no-exclude-vendor" | "--static-install" => {}
             "--target-perl" | "--cpmfile" | "--sudo" => {
-                eprintln!("{k} isn't supported by copper's cpm");
+                eprintln!("{k} isn't supported by bead's cpm");
                 return ExitCode::from(2);
             }
             "-h" | "--help" => {
@@ -176,7 +176,7 @@ fn install(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let file = crate::copper_home().join("tmp").join(format!("cpm-snapshot-{}.txt", std::process::id()));
+        let file = crate::bead_home().join("tmp").join(format!("cpm-snapshot-{}.txt", std::process::id()));
         if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(&file, idx)) {
             eprintln!("! {}: {e}", file.display());
             return ExitCode::from(1);

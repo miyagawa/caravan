@@ -2,12 +2,12 @@
 use strict;
 use Test::More;
 
-use Copper::XT::CLI 'carton';
+use Bead::XT::CLI 'carton';
 
 my $app = cli();
 $app->run("version");
 
-# copper: carton vX.Y.Z (copper)
+# bead: carton vX.Y.Z (bead)
 like $app->stdout, qr/^carton v\d+\.\d+/;
 
 done_testing;

@@ -3,7 +3,7 @@ use warnings;
 use experimental qw(lexical_subs signatures);
 
 use Test::More;
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 
 subtest argv => sub () {
     # ExtUtils::MakeMaker depends on Encode

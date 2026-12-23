@@ -2,7 +2,7 @@ use v5.24;
 use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 
 my $r = cpm_install "--test", 'CPAN::Test::Dummy::Perl5::UseUnsafeINC::Fail@0.04';
 is $r->exit, 0;

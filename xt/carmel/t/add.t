@@ -1,8 +1,8 @@
-# copper: `carmel add` / `carmel remove` (also `copper add` / `copper remove`) edit the
+# bead: `carmel add` / `carmel remove` (also `bead add` / `bead remove`) edit the
 # cpanfile's requires lines and install; a failed install restores the cpanfile.
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 subtest 'carmel add / remove' => sub {
     my $app = cli();
@@ -28,7 +28,7 @@ subtest 'carmel add / remove' => sub {
     unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/Hash-MultiValue-/;
 
     my $before = $app->dir->child('cpanfile')->slurp;
-    $app->run_fails("add", "No::Such::Module::Copper");
+    $app->run_fails("add", "No::Such::Module::Bead");
     is $app->dir->child('cpanfile')->slurp, $before, "cpanfile restored after a failed add";
 
     $app->run_fails("remove", "Not::There");

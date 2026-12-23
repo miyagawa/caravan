@@ -1,7 +1,7 @@
 # Ported from Carton xt/cli/subdir.t
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carton';
+use Bead::XT::CLI 'carton';
 
 subtest 'carton exec in subdir', sub {
     my $app = cli();

@@ -1,7 +1,7 @@
 # Ported from Carton xt/cli/check.t
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carton';
+use Bead::XT::CLI 'carton';
 
 subtest 'carton check fails when there is no lock' => sub {
     my $app = cli();

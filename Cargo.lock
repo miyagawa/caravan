@@ -86,6 +86,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "bead"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bzip2-rs",
+ "clap",
+ "flate2",
+ "libc",
+ "serde_json",
+ "sha2",
+ "tar",
+ "ureq",
+ "yaml-rust2",
+ "zip",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -171,23 +188,6 @@ name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
-
-[[package]]
-name = "copper"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bzip2-rs",
- "clap",
- "flate2",
- "libc",
- "serde_json",
- "sha2",
- "tar",
- "ureq",
- "yaml-rust2",
- "zip",
-]
 
 [[package]]
 name = "core_detect"

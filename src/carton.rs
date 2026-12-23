@@ -1,4 +1,4 @@
-//! `copper carton` (or a `carton` symlink): Carton's commands on Carmel's machinery.
+//! `bead carton` (or a `carton` symlink): Carton's commands on Carmel's machinery.
 //!
 //! Resolution, the artifact store and cpanfile.snapshot are Carmel's. What's Carton's:
 //! `install` always materializes `local/` (next to the cpanfile, or `--path` /
@@ -64,7 +64,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
             ExitCode::SUCCESS
         }
         "exec" | "run" => exec(args, verbose),
-        "fatpack" => fail("carton fatpack is not supported: install copper (or carton) where you deploy.\n"),
+        "fatpack" => fail("carton fatpack is not supported: install bead (or carton) where you deploy.\n"),
         "install" | "update" | "check" | "list" | "tree" | "show" | "bundle" => match run(&cmd, args, verbose) {
             Ok(code) => code,
             Err(e) => fail(e),
@@ -348,7 +348,7 @@ fn help(topic: Option<&str>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-const USAGE: &str = "Carton - Perl module dependency manager (copper)
+const USAGE: &str = "Carton - Perl module dependency manager (bead)
 
 Usage: carton <command>
 

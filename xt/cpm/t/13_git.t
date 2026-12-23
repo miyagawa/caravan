@@ -2,7 +2,7 @@ use v5.24;
 use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 
 subtest git1 => sub () {
     my $r = cpm_install "-v", "https://github.com/skaji/CPAN-Test-Dummy-Perl5-ModuleBuild.git";

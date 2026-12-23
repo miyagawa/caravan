@@ -300,7 +300,7 @@ impl Engine {
             // builds see their dependencies' blibs
             opts.no_staging = true;
         }
-        // copper sets PERL_MM_OPT/PERL_MB_OPT itself, so a pure-Perl request in the user's
+        // bead sets PERL_MM_OPT/PERL_MB_OPT itself, so a pure-Perl request in the user's
         // (PUREPERL_ONLY=1 / --pureperl-only) becomes --pp, which reaches every build
         if std::env::var("PERL_MM_OPT").is_ok_and(|o| o.split_whitespace().any(|w| w == "PUREPERL_ONLY=1"))
             || std::env::var("PERL_MB_OPT").is_ok_and(|o| o.split_whitespace().any(|w| w == "--pureperl-only"))
@@ -373,7 +373,7 @@ impl Engine {
             cpanfile_requirements: Mutex::new(None),
         };
         e.log.chat(&format!(
-            "copper ({}) {} on perl {} built for {}\nWork directory is {}\n",
+            "bead ({}) {} on perl {} built for {}\nWork directory is {}\n",
             crate::NAME,
             env!("CARGO_PKG_VERSION"),
             e.perl.version,
@@ -388,10 +388,10 @@ impl Engine {
 
     /// Find out in the background whether this perl can build XS, the way ExtUtils::CBuilder
     /// does (compile and link a loadable object), once per perl and compiler; when it can,
-    /// configure steps get Copper::HasCompiler, which answers ExtUtils::HasCompiler's plain
+    /// configure steps get Bead::HasCompiler, which answers ExtUtils::HasCompiler's plain
     /// question without compiling again (~200ms each for Moose, Package-Stash, ...).
     fn start_cc_probe(&self, cache_dir: &Path) {
-        if !self.opts.no_staging || self.opts.pure_perl || std::env::var_os("COPPER_NO_CC_CACHE").is_some() {
+        if !self.opts.no_staging || self.opts.pure_perl || std::env::var_os("BEAD_NO_CC_CACHE").is_some() {
             return;
         }
         let cell = self.cc_ok.clone();
@@ -400,7 +400,7 @@ impl Engine {
         let key = format!("{}\n{}\n{}\n{}\n{}", perl.display(), mtime, self.perl.cfg("cc"), std::env::var("SDKROOT").unwrap_or_default(), std::env::var("DEVELOPER_DIR").unwrap_or_default());
         let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
         let cache = cache_dir.join(format!("cc-probe-{hash:016x}"));
-        let runtime = || crate::carmel::runtime_lib("hascompiler", &[("Copper/HasCompiler.pm", include_str!("runtime/Copper/HasCompiler.pm"))]).ok();
+        let runtime = || crate::carmel::runtime_lib("hascompiler", &[("Bead/HasCompiler.pm", include_str!("runtime/Bead/HasCompiler.pm"))]).ok();
         if let Ok(v) = std::fs::read_to_string(&cache) {
             let _ = cell.set(if v.trim() == "1" { runtime() } else { None });
             return;
@@ -561,7 +561,7 @@ impl Engine {
         }
         let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Uninstall && targets.len() > 1
             // a test hook: makes discovery order deterministic (xt/carmel/t/global_merge.t)
-            && std::env::var_os("COPPER_SERIAL_ROOTS").is_none();
+            && std::env::var_os("BEAD_SERIAL_ROOTS").is_none();
         let outcomes: Vec<DepOutcome> = if parallel {
             std::thread::scope(|s| {
                 let hs: Vec<_> = targets.iter().map(|(m, v)| s.spawn(move || self.install_module(m, 0, v.as_deref(), None))).collect();
@@ -768,7 +768,7 @@ impl Engine {
                 Some(v) => format!("{module} ({v})"),
                 None => module.to_string(),
             };
-            // copper's own commands explain a missing module themselves
+            // bead's own commands explain a missing module themselves
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
             return DepOutcome::Failed;
         };
@@ -1785,7 +1785,7 @@ impl Engine {
             && self.opts.jobs > 1
             && state.cpanfile.is_none()
             && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
-            && std::env::var_os("COPPER_NO_SPLIT_DEPS").is_none();
+            && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none();
         let (deps, later): (Vec<Dep>, Vec<Dep>) = if split {
             let mut build = self.find_prereqs(job, dir, &meta, &features, &["build"]);
             self.merge_with_cpanfile(&mut build, false);
@@ -1852,10 +1852,10 @@ impl Engine {
                 format!("Configure failed for {distname}.")
             } else {
                 if dir.join(".git").exists() {
-                    // copper builds a git checkout as it would a release tarball; it doesn't run
+                    // bead builds a git checkout as it would a release tarball; it doesn't run
                     // the author's release tool
                     let tool = if dir.join("dist.ini").exists() { " (it looks like a Dist::Zilla repository)" } else if dir.join("minil.toml").exists() { " (it looks like a Minilla repository)" } else { "" };
-                    format!("This git checkout has no Makefile.PL or Build.PL{tool}. copper builds git sources as released dists: point `ref` at a branch or tag with the built dist.")
+                    format!("This git checkout has no Makefile.PL or Build.PL{tool}. bead builds git sources as released dists: point `ref` at a branch or tag with the built dist.")
                 } else {
                     "The distribution doesn't have a proper Makefile.PL/Build.PL".to_string()
                 }
@@ -2218,7 +2218,7 @@ impl Engine {
         let mut env = env;
         if let Some(Some(rt)) = self.cc_ok.get() {
             let old = self.env_get("PERL5OPT").unwrap_or_default();
-            env.push(("PERL5OPT".to_string(), format!("{old} -I{} -MCopper::HasCompiler", rt.display()).trim_start().to_string()));
+            env.push(("PERL5OPT".to_string(), format!("{old} -I{} -MBead::HasCompiler", rt.display()).trim_start().to_string()));
         }
         let args = if depth == 0 { self.opts.build_args.get("configure") } else { None };
         let perl = self.perl.path.to_string_lossy().into_owned();

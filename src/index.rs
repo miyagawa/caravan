@@ -34,7 +34,7 @@ struct Table {
     body: usize, // offset of the first record (after the header line)
 }
 
-const TABLE_MAGIC: &str = "copper-02packages-table v1";
+const TABLE_MAGIC: &str = "bead-02packages-table v1";
 
 impl PackagesIndex {
     pub fn parse(text: &str) -> PackagesIndex {
@@ -367,7 +367,7 @@ mod table_tests {
 
     #[test]
     fn table_lookup_matches_parse() {
-        let dir = std::env::temp_dir().join(format!("copper-table-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("bead-table-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let text = "File: 02packages.details.txt\nLine-Count: 4\n\nAcme::B 1.0 A/AU/AUTHOR/Acme-B-1.0.tar.gz\nAcme::A undef A/AU/AUTHOR/Acme-A-0.1.tar.gz\nZed 2 Z/ZE/ZED/Zed-2.tar.gz\naaa 3 A/AA/AAA/aaa-3.tar.gz\n";
         let gz = dir.join("02packages.details.txt.gz");
@@ -393,11 +393,11 @@ mod table_tests {
 mod table_real_tests {
     use super::*;
 
-    /// COPPER_TEST_02PACKAGES=/path/to/02packages.details.txt.gz cargo test real_index
+    /// BEAD_TEST_02PACKAGES=/path/to/02packages.details.txt.gz cargo test real_index
     #[test]
     fn real_index_table_matches_parse() {
-        let Some(gz) = std::env::var_os("COPPER_TEST_02PACKAGES") else { return };
-        let dir = std::env::temp_dir().join(format!("copper-real-table-{}", std::process::id()));
+        let Some(gz) = std::env::var_os("BEAD_TEST_02PACKAGES") else { return };
+        let dir = std::env::temp_dir().join(format!("bead-real-table-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let copy = dir.join("02packages.details.txt.gz");
         std::fs::copy(&gz, &copy).unwrap();

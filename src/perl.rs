@@ -40,7 +40,7 @@ impl Perl {
                 Some((v, file)) => {
                     let p = crate::perls::resolve(&v).with_context(|| match &file {
                         Some(f) => format!("the perl pinned in {}", f.display()),
-                        None => "the perl in $COPPER_PERL".into(),
+                        None => "the perl in $BEAD_PERL".into(),
                     })?;
                     match p {
                         Some(p) => p,
@@ -297,7 +297,7 @@ impl CoreList {
 
 /// Looks up installed modules: in Rust (stat the file in @INC, read its $VERSION), with a
 /// perl helper (Module::Metadata) for the versions only perl can evaluate, started on
-/// first need. COPPER_CHECKER_VERIFY=FILE asks the helper too and appends disagreements to FILE.
+/// first need. BEAD_CHECKER_VERIFY=FILE asks the helper too and appends disagreements to FILE.
 pub struct ModuleChecker {
     perl: Perl,
     proc: Mutex<Option<HelperProc>>,
@@ -307,7 +307,7 @@ pub struct ModuleChecker {
 
 impl ModuleChecker {
     pub fn spawn(perl: &Perl) -> Result<ModuleChecker> {
-        Ok(ModuleChecker { perl: perl.clone(), proc: Mutex::new(None), core: std::sync::OnceLock::new(), verify: std::env::var_os("COPPER_CHECKER_VERIFY").is_some() })
+        Ok(ModuleChecker { perl: perl.clone(), proc: Mutex::new(None), core: std::sync::OnceLock::new(), verify: std::env::var_os("BEAD_CHECKER_VERIFY").is_some() })
     }
 
     fn core(&self) -> &CoreList {
@@ -323,7 +323,7 @@ impl ModuleChecker {
                 let slow = self.find_perl(module, inc, perl_lib)?;
                 let key = |x: &Option<Installed>| x.as_ref().map(|i| (i.version.clone(), i.file.clone(), i.from_perl_lib, i.core_version.clone(), i.deprecated));
                 if key(&r) != key(&slow)
-                    && let Some(f) = std::env::var_os("COPPER_CHECKER_VERIFY")
+                    && let Some(f) = std::env::var_os("BEAD_CHECKER_VERIFY")
                     && let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(f)
                 {
                     let _ = writeln!(out, "{module}\trust {:?}\tperl {:?}", key(&r), key(&slow));

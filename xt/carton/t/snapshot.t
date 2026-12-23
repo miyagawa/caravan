@@ -1,7 +1,7 @@
 # Ported from Carton xt/cli/snapshot.t
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carton';
+use Bead::XT::CLI 'carton';
 
 subtest 'snapshot file has canonical representation' => sub {
     my $app = cli();

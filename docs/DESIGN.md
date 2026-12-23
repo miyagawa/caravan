@@ -1,6 +1,6 @@
-# copper — design
+# bead — design
 
-copper is a Rust port of cpanm, Carmel and cpm in one fast binary: "uv for Perl".
+bead is a Rust port of cpanm, Carmel and cpm in one fast binary: "uv for Perl".
 It installs CPAN distributions, manages a project's cpanfile and cpanfile.snapshot,
 and runs code against the project's pinned dependencies.
 
@@ -8,14 +8,14 @@ Status: phases 1 to 4 done; the four ported suites pass. Updated with the user's
 
 ## Decisions so far (from the user)
 
-- **Perl at runtime:** any perl on PATH, or `--perl`. copper needs no CPAN modules and no
+- **Perl at runtime:** any perl on PATH, or `--perl`. bead needs no CPAN modules and no
   cpanm/local::lib/CPAN::Meta installed. It resolves, fetches, unpacks, parses META, sets up
   the lib paths and schedules everything itself. It calls perl only to run `Makefile.PL` /
   `Build.PL`, `make` / `./Build`, and the tests.
 - **Zero dependency:** one statically linked binary with no runtime dependencies (no libssl,
   libcurl or perl modules; TLS through rustls). Well-known crates are fine at build time.
-- **CLI:** copper's own CLI (`copper <subcommand>`, uv/npm style) does not have to be
-  compatible with cpanm. `copper cpanm`, `copper cpm`, `copper carmel` and `copper carton`
+- **CLI:** bead's own CLI (`bead <subcommand>`, uv/npm style) does not have to be
+  compatible with cpanm. `bead cpanm`, `bead cpm`, `bead carmel` and `bead carton`
   (or symlinks with those names) take those tools' options.
 - **Logs and output** don't have to match the originals. The ported tests check behavior.
 - **Scope:** cpanm, Carmel and Carton in full, and a thin cpm shim (`cpm install` and its
@@ -24,19 +24,19 @@ Status: phases 1 to 4 done; the four ported suites pass. Updated with the user's
 - **Artifact store (Carmel/cpm style) is the core model.** Dists are built once into a
   store and not installed; `exec`/`run` put the right artifacts into @INC dynamically, and
   `install -L local` (or `carmel rollout`) copies them into a directory on demand. See "Artifact store".
-- **Perl management** (`copper perl install`, `.perl-version` pin) is phase 4. The code keeps
+- **Perl management** (`bead perl install`, `.perl-version` pin) is phase 4. The code keeps
   room for it: every perl-specific value is reached through a `Perl` handle (path, version,
   archname, Config values), never a global.
-- **Compatibility, a hard requirement:** copper reads and writes **cpanfile** (full
+- **Compatibility, a hard requirement:** bead reads and writes **cpanfile** (full
   Module::CPANfile syntax) and **cpanfile.snapshot** (Carton/Carmel format, byte-for-byte where
-  the order is defined). A project can switch between copper and carmel (and carton, which reads the same file) in either
+  the order is defined). A project can switch between bead and carmel (and carton, which reads the same file) in either
   direction without regenerating anything.
 
 ## Commands
 
-Native commands (`copper --help` has the full list and options):
+Native commands (`bead --help` has the full list and options):
 
-| copper | Perl original | notes |
+| bead | Perl original | notes |
 |---|---|---|
 | `init [--perl VER]` | (new) | cpanfile, `.perl-version` pin, `local/` in .gitignore |
 | `install` | carmel install | the cpanfile into the store + cpanfile.snapshot; `--frozen`: exactly the snapshot; `--cached`: from vendor/cache only |
@@ -49,8 +49,8 @@ Native commands (`copper --help` has the full list and options):
 | `perl list/install/pin/find/uninstall` | plenv / perlbrew | relocatable-perl builds |
 
 Carmel's `list`, `tree`, `show`, `diff`, `look`, `index` and `test-deps` are under
-`copper carmel`. Ranges in the native commands go right after the module name
-(`'Foo>=1.0,<2'`); cpanm's `Foo~RANGE` works in `copper cpanm` and `copper cpm`.
+`bead carmel`. Ranges in the native commands go right after the module name
+(`'Foo>=1.0,<2'`); cpanm's `Foo~RANGE` works in `bead cpanm` and `bead cpm`.
 
 ## Architecture
 
@@ -69,7 +69,7 @@ unpack/     tar.gz / tar.bz2 / zip, path sanitising (no absolute paths, no ..)
 build/      configure, build, test, staged install; runs perl subprocesses with a controlled env
 scheduler/  DAG of dist jobs over a worker pool (below)
 store/      the build cache (below), local::lib layout, install/uninstall, packlists
-ui/         cpanm-style log lines, ~/.copper/work/<ts>/build.log, progress output
+ui/         cpanm-style log lines, ~/.bead/work/<ts>/build.log, progress output
 ```
 
 ### Crates
@@ -83,11 +83,11 @@ enough. Release builds use `x86_64/aarch64-unknown-linux-musl` and macOS targets
 ## Artifact store
 
 Carmel keeps built distributions in `~/.carmel/<perl-version>-<archname>/builds/<Dist-1.0>/`
-and cpm keeps prebuilt ones in `~/.perl-cpm/builds/`. copper does the same, and makes it
+and cpm keeps prebuilt ones in `~/.perl-cpm/builds/`. bead does the same, and makes it
 the default way of working:
 
-- `~/.copper/builds/<perl-version>-<archname>/<Dist-Version>[-<hash>]/` holds the dist's
-  `blib/` (lib, arch, script, man), its MYMETA.json, and copper's metadata (provides with
+- `~/.bead/builds/<perl-version>-<archname>/<Dist-Version>[-<hash>]/` holds the dist's
+  `blib/` (lib, arch, script, man), its MYMETA.json, and bead's metadata (provides with
   versions, resolved requirements, source pathname, build flags). The hash covers whatever
   changes the build output (configure args, PUREPERL_ONLY, and for XS the perl binary's id).
 - Several versions of a dist live side by side. A build is immutable once written, so it can
@@ -97,14 +97,14 @@ the default way of working:
   snapshot and the store don't already satisfy the cpanfile, the engine resolves the whole
   project in one pass (the snapshot's pins first, then the index; store builds it reuses
   count as its choice), and the project's set is what it chose, not whatever else in the
-  store also satisfies a requirement. `copper install -L DIR Foo` uses the same engine, so
+  store also satisfies a requirement. `bead install -L DIR Foo` uses the same engine, so
   both pick the same versions (PER-52 phase 1).
-- **`copper exec cmd`**: run cmd with PERL5LIB = the resolved artifacts' blib/lib + blib/arch
-  dirs and PATH = their blib/script dirs, from `.copper/env.json`. Nothing is copied.
-  (`copper carmel exec` also offers Carmel::Preload, to load them all up front.)
-- **`copper install -L local`** (Carmel's rollout, Carton's local/) copies the runtime
+- **`bead exec cmd`**: run cmd with PERL5LIB = the resolved artifacts' blib/lib + blib/arch
+  dirs and PATH = their blib/script dirs, from `.bead/env.json`. Nothing is copied.
+  (`bead carmel exec` also offers Carmel::Preload, to load them all up front.)
+- **`bead install -L local`** (Carmel's rollout, Carton's local/) copies the runtime
   artifacts into a lib on demand (clonefile/hardlinks where possible), and
-  **`copper package`** puts the archives into vendor/cache for offline installs.
+  **`bead package`** puts the archives into vendor/cache for offline installs.
 - **Builds against the store:** a dist being built gets its deps' blib dirs in PERL5LIB, not
   an installed tree. That is also what makes the scheduler fast: a dependent can configure
   and build as soon as its deps are *built*. Their tests can still be running, and a dep
@@ -122,13 +122,13 @@ Where the time goes, and the order of attack (from the user):
 | Cache file downloads (by PAUSE path, per mirror namespace) | done |
 | Parallel downloads and unpacking | done (fetch pool of 16, pure-Rust unpack) |
 | Tree-based parallel dependency resolution | done (each dist resolves its deps concurrently) |
-| Don't run tests while installing (user: a mis-feature). `copper install` skips them by default (`--test` opts in); the cpanm wrapper keeps cpanm's default | done |
+| Don't run tests while installing (user: a mis-feature). `bead install` skips them by default (`--test` opts in); the cpanm wrapper keeps cpanm's default | done |
 | Skip building (`x_static_install`) and testing (`--no-test`) | `--no-test` done; static install planned |
 | Skip `make install` (static install copies files; artifacts need no install at all) | planned |
 | Build once into blib and load from there (Carmel/cpm artifacts) | in progress |
 
 Static install is opt-out, not opt-in (`x_static_install` is rare in the wild, but most
-pure-Perl dists can be installed that way): copper builds blib itself (copy `lib/`, `script/`,
+pure-Perl dists can be installed that way): bead builds blib itself (copy `lib/`, `script/`,
 `bin/`, no make) unless the dist has XS/C sources, `*.PL` file generators, a custom
 Build.PL subclass, or a Makefile.PL that does more than call WriteMakefile with stock
 arguments; `dynamic_config: 0` (or a configure step whose MYMETA matches META) is required.
@@ -136,11 +136,11 @@ Anything unsure takes the normal configure/build path, and a failed static build
 the normal way. It's validated by comparing static vs real blib trees across a large corpus,
 and `--no-static-install` turns it off.
 
-Plack with tests, cold cache: copper 1:23 vs cpanm 2:50; tests dominate (a few suites sleep
+Plack with tests, cold cache: bead 1:23 vs cpanm 2:50; tests dominate (a few suites sleep
 for 15-40s on the dependency chain). That is not worth optimizing: tests at install time are
 a mis-feature. Testing belongs to a Carmel-managed project instead:
 
-### Testing the dependency set (`copper carmel test-deps`, working name)
+### Testing the dependency set (`bead carmel test-deps`, working name)
 
 Once cpanfile + snapshot determine the exact set of artifacts, `test-deps` runs the test
 suite of every one of them against exactly that set: each dist's tests see the resolved
@@ -154,14 +154,14 @@ to be installed at that moment).
 
 ## Resolution
 
-- **Index.** By default copper downloads 02packages.details.txt.gz (about 3 MB) from the
+- **Index.** By default bead downloads 02packages.details.txt.gz (about 3 MB) from the
   mirror with If-Modified-Since, parses it once into a compact sorted binary index under
-  `~/.copper/index/<mirror-hash>/`, and memory-maps it on later runs. Lookups are then local
+  `~/.bead/index/<mirror-hash>/`, and memory-maps it on later runs. Lookups are then local
   and instant, which removes cpanm's per-module cpanmetadb round trips. `--mirror-only` and
   darkpans work the same way. MetaCPAN is used only when an exact or ranged version needs a
   release that is not the latest (as cpanm 1.7 does), and for `Foo@1.23`.
 - **Requirements** merge per CPAN::Meta::Requirements (>=, <=, ==, !=, <, > and ranges).
-  Core modules come from the target perl itself (`Module::CoreList` is not assumed; copper
+  Core modules come from the target perl itself (`Module::CoreList` is not assumed; bead
   asks the perl what is installed in its core/site libs and at what version, then caches it).
 - **Snapshot first.** With a cpanfile.snapshot, a requirement that the pinned dist satisfies
   resolves to that dist with no network lookup, as in Carmel.
@@ -195,16 +195,16 @@ resolve → fetch → unpack → [configure_requires ready] → configure → (r
 ### Build cache and staged installs (what makes parallel safe and fast)
 
 Parallel `make install` into one local::lib is not safe (perllocal.pod, packlists, shared dirs),
-and rebuilding the same dist for every project is slow. copper takes Carmel's approach:
+and rebuilding the same dist for every project is slow. bead takes Carmel's approach:
 
 - Every dist builds in its own work dir, and its result (blib/lib, blib/arch, blib/script, man,
-  plus a .packlist and the MYMETA) is stored in `~/.copper/builds/<perl-archname>-<perl-version>/<Dist-Version>-<hash>/`.
+  plus a .packlist and the MYMETA) is stored in `~/.bead/builds/<perl-archname>-<perl-version>/<Dist-Version>-<hash>/`.
   The key includes the perl binary's version and archname, and the resolved versions of its XS deps.
 - Dependents are configured, built and tested against their deps' blib dirs (PERL5LIB built
   from the store). Nothing is written into the target until the end.
 - **Install** links (hardlink, falling back to copy) the needed builds into the target
   (`local/`, `-L dir`, or site_perl), updating packlists in one place. Install never races.
-- A second project, or `copper install` after `rm -rf local`, gets instant installs from the
+- A second project, or `bead install` after `rm -rf local`, gets instant installs from the
   cache with no fetch, configure or build. That is the "uv sync" experience.
 - `cpanm` mode without -L/-l installs into the perl's site lib. It then runs the dist's real
   `make install` / `./Build install` serially, at the end, for exact cpanm behavior (sudo,
@@ -212,12 +212,12 @@ and rebuilding the same dist for every project is slow. copper takes Carmel's ap
 
 ## cpanfile
 
-cpanfile is Perl code. copper parses the declarative DSL directly in Rust: `requires`,
+cpanfile is Perl code. bead parses the declarative DSL directly in Rust: `requires`,
 `recommends`, `suggests`, `conflicts`, `on 'phase' => sub {}`, `configure_requires`,
 `build_requires`, `test_requires`, `author_requires`, `feature 'x', 'desc' => sub {}`,
 `osname`, version ranges, and `dist`/`mirror`/`url`/`git`/`ref` options (Carmel/Carton
 extensions). When a file uses Perl the parser does not understand (variables, loops, `if
-($^O ...)`), copper evaluates it with the target perl through a small embedded pure-Perl shim
+($^O ...)`), bead evaluates it with the target perl through a small embedded pure-Perl shim
 that implements the DSL and prints JSON. No CPAN modules are needed. The writer (used by
 `add`/`remove`) edits the text in place and keeps comments and formatting.
 
@@ -225,11 +225,11 @@ that implements the DSL and prints JSON. No CPAN modules are needed. The writer 
 
 Reads and writes the Carton/Carmel format (`# carton snapshot format: version 1.0`,
 `DISTRIBUTIONS`, then per dist `pathname`, `provides`, `requirements`), with Carton's
-ordering: dists sorted by name, provides and requirements sorted. copper writes no fields the
+ordering: dists sorted by name, provides and requirements sorted. bead writes no fields the
 others would not understand: Carton's parser throws on an unknown per-dist key.
 
 Archive hashes go in `cpanfile.snapshot.sha256` beside it, as `<sha256>  <pathname>` lines
-sorted by pathname. The file is on by default; `COPPER_NO_INTEGRITY=1` turns it off.
+sorted by pathname. The file is on by default; `BEAD_NO_INTEGRITY=1` turns it off.
 
 * Each build records its archive's sha256 in the artifact's install.json.
 * A download whose hash differs from the lock fails before unpacking.
@@ -244,20 +244,20 @@ CHECKSUMS signature check was CVE-2020-16154.
 
 ## Parity
 
-"Parity" means: for the same inputs, copper installs the same set of dists at the same
+"Parity" means: for the same inputs, bead installs the same set of dists at the same
 versions, into the same paths, with the same exit status, as cpanm 1.7907 (and Carmel 0.9.2 / cpm 1.0 for their commands), and the features behave
 the same. Output and logs are not part of parity. Intentional differences are listed in the README ("Compatibility commands").
 
 ## Phases
 
-1. **MVP:** `copper install Foo` and `cpanm Foo -L dir` from CPAN with recursive deps,
+1. **MVP:** `bead install Foo` and `cpanm Foo -L dir` from CPAN with recursive deps,
    configure_requires first, MakeMaker and Module::Build, test, install. Parallel scheduler and
    build cache from the start, because retrofitting them is harder than starting with them.
 2. **Project workflow:** cpanfile, snapshot, `install`, `sync`, `lock`, `update`, `pin`,
    `add`/`remove`, `list`/`tree`/`show`, `exec`, `bundle`/`rollout`.
 3. **cpanm parity:** the full flag set, URL/git/tarball/path targets, uninstall, `--look`,
    `--installdeps .`, mirrors and darkpans, `--self-contained`, `--scandeps` where reasonable.
-4. **Perl management:** `copper perl install 5.40`, `.perl-version`, projects pinned to a perl.
+4. **Perl management:** `bead perl install 5.40`, `.perl-version`, projects pinned to a perl.
 
 ## Test strategy
 
@@ -269,15 +269,15 @@ the same. Output and logs are not part of parity. Intentional differences are li
   served from a local directory through `--mirror file://`. These run in CI without network.
 - **Comparison against the real tools** (`xtask compare`, needs network): for a list of popular
   dists (Moose, Mojolicious, Plack, DBIx::Class, Dancer2, Catalyst::Runtime, DateTime, JSON::XS,
-  LWP, Test2::Suite), install with real cpanm and with copper into separate temp local::libs
+  LWP, Test2::Suite), install with real cpanm and with bead into separate temp local::libs
   and diff the installed module set, versions and file trees.
 - **Snapshot compatibility:** for sample projects, generate cpanfile.snapshot with carmel,
-  check copper reads it and produces the same install; generate with copper, check
+  check bead reads it and produces the same install; generate with bead, check
   `carmel install` accepts it; check that a lock with no changes
   leaves the file byte-identical.
-- **Benchmarks** (hyperfine): cold and warm cache, `cpanm -L` vs `copper install -L` for the
-  dist list above, and `carmel install` vs `copper install` for sample projects, at -j1 and -jN.
-  `xt/bench/run` measures copper's own scenarios.
+- **Benchmarks** (hyperfine): cold and warm cache, `cpanm -L` vs `bead install -L` for the
+  dist list above, and `carmel install` vs `bead install` for sample projects, at -j1 and -jN.
+  `xt/bench/run` measures bead's own scenarios.
 - **Safety:** every test installs into a temp dir. No test may write to the system perl or the
   user's perl library paths. The test harness sets `PERL5LIB`, `PERL_MM_OPT` and `PERL_MB_OPT` and
   refuses to run if the target dir is outside its temp root.
@@ -287,13 +287,13 @@ the same. Output and logs are not part of parity. Intentional differences are li
 - Integrity hashes in the snapshot: Carton's format has none. Keep a sidecar file, or add a
   field (and check that carton/carmel ignore unknown fields)?
 - Default `-j`: number of CPUs, or capped (tests of some dists are heavy and flaky in parallel)?
-- `copper install Foo` with no project: cpanm behavior (site lib) or uv behavior (refuse
-  unless `-L`/`--global`)? Proposed: cpanm mode does cpanm behavior; `copper install` with no
-  cpanfile and no `-L` installs into `~/.copper/global` like `uv tool`, and prints how to use it.
-- cpanfile evaluation: copper parses the declarative DSL natively and falls back to evaluating
+- `bead install Foo` with no project: cpanm behavior (site lib) or uv behavior (refuse
+  unless `-L`/`--global`)? Proposed: cpanm mode does cpanm behavior; `bead install` with no
+  cpanfile and no `-L` installs into `~/.bead/global` like `uv tool`, and prints how to use it.
+- cpanfile evaluation: bead parses the declarative DSL natively and falls back to evaluating
   the file with perl (a core-only shim implementing the DSL) when it contains real Perl code.
   The native parser matches Module::CPANfile on 409 real cpanfiles. Since the perl fallback
-  has to exist anyway, should copper always evaluate with perl? That costs one perl start
+  has to exist anyway, should bead always evaluate with perl? That costs one perl start
   (~20 ms) but gives exact semantics (`requires 'X' if $] < ...`). Decide later.
 
 ## Carmel issue tracker (github.com/miyagawa/Carmel, open as of 2026-12-23)
@@ -309,7 +309,7 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   dist/url options, local paths relative to the cpanfile).
 - Decided (user, 2026-12-23):
   - #55: a cpanfile `mirror` is searched first, CPAN is the fallback, so pins work.
-    `COPPER_MIRROR_ONLY=1` keeps DarkPAN-only.
+    `BEAD_MIRROR_ONLY=1` keeps DarkPAN-only.
   - #60: the store is `builds/<perl>-<arch>/<PAUSEID>/<Dist-Version>`.
   - #65: in `install`, a requirement that's not in the snapshot resolves to CPAN's latest,
     not whatever satisfying artifact happens to be in the local store. `update` and pins
@@ -324,10 +324,10 @@ Like cpm's `--final-install=runtime` and `carmel rollout`: configure/build depen
 built (into the artifact store) and on @INC while their dependents build, but they're not
 installed. Only the runtime closure of the targets goes into the lib:
 
-- `copper install -L dir`: builds into the store through a staging lib, then installs the
+- `bead install -L dir`: builds into the store through a staging lib, then installs the
   targets' runtime closure into `dir` (files, .packlist, .meta). What's already in `dir`
   satisfies dependencies. Prebuilt artifacts are reused, so a second project gets Plack in 0.3s.
-- `copper carmel`: the snapshot keeps everything (build deps stay pinned for reproducible
+- `bead carmel`: the snapshot keeps everything (build deps stay pinned for reproducible
   builds); MySetup's @INC (`exec`) and `rollout` get the runtime closure of the cpanfile's
   requirements.
 
@@ -336,7 +336,7 @@ lists Test::Deep there). cpm has no heuristic for that; it falls out of the same
 
 ## Carton
 
-`copper carton ...` (or `copper` installed as `carton`) runs Carton's commands on Carmel's
+`bead carton ...` (or `bead` installed as `carton`) runs Carton's commands on Carmel's
 machinery: the artifact store, the resolver and cpanfile.snapshot. Carton's behaviour
 was largely an accident of its cpanm-based implementation, so this keeps its command
 surface and files and fixes the rest.
@@ -371,63 +371,63 @@ Fixed in the shared resolver along the way (Carmel benefits too):
 
 ## Perls
 
-`copper perl` manages perls the uv way: no shims, and front ends pick the perl directly.
+`bead perl` manages perls the uv way: no shims, and front ends pick the perl directly.
 
-- `copper perl install [VERSION]` downloads a prebuilt
+- `bead perl install [VERSION]` downloads a prebuilt
   [relocatable-perl](https://github.com/skaji/relocatable-perl) `.tar.gz` for the host
-  (darwin/linux, amd64/arm64) into `$COPPER_HOME/perls/<release>`.
+  (darwin/linux, amd64/arm64) into `$BEAD_HOME/perls/<release>`.
   - The download is checked against the sha256 digest GitHub publishes for each asset.
   - Releases before 5.42.0 have no published digest, so they are trusted on first use: the hash of
     the first download is recorded in `perls/known-sha256.json`, and a later download that differs
     is refused unless you pass `--no-verify`. A mismatch with a published digest always fails.
   - The release list is cached for an hour, because unauthenticated GitHub API calls are
     rate limited.
-- `copper perl list` shows copper's perls and the ones plenv (`~/.plenv/versions`) and
+- `bead perl list` shows bead's perls and the ones plenv (`~/.plenv/versions`) and
   perlbrew (`~/perl5/perlbrew/perls`) have, plus the perl in PATH and the active pin.
 - Pins:
-  - `$COPPER_PERL`, or the nearest `.perl-version` (first word, as plenv reads it).
+  - `$BEAD_PERL`, or the nearest `.perl-version` (first word, as plenv reads it).
   - A version like `5.44` matches the highest installed perl with that prefix; managed
     perls win ties.
-  - `copper install`, carmel and carton use the pin and download it if it's missing. The cpanm
+  - `bead install`, carmel and carton use the pin and download it if it's missing. The cpanm
     interface ignores pins, and its plenv shim resolution is unchanged.
   - `--perl` takes a version as well as a path.
 - Without a pin, a cpanfile `requires 'perl', R` that the PATH perl doesn't satisfy selects the
   highest installed perl that does, or installs the newest prebuilt release that does. If none
-  can, copper warns and uses the PATH perl.
+  can, bead warns and uses the PATH perl.
 - `carmel exec` and `carton exec` put the selected perl's bin (pinned or cpanfile-selected) first
   in PATH.
 - The artifact store is keyed by `<perl version>-<archname>`, so several perls share one
-  `$COPPER_HOME`.
+  `$BEAD_HOME`.
 
 ## The native front end: Carmel-style projects
 
-`copper` works the way Carmel does: modules are built into the artifact store, a project is a
+`bead` works the way Carmel does: modules are built into the artifact store, a project is a
 cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless you ask for it.
 
-- `copper install` with no arguments installs the project the way `carmel install` does: it
+- `bead install` with no arguments installs the project the way `carmel install` does: it
   resolves the cpanfile, builds what's missing into the store and writes the snapshot. There is
   no `local/`. `--frozen` (alias `--deployment`) installs only what the snapshot has.
-- `copper install -L DIR` with no targets does the same, then rolls the project out into DIR.
+- `bead install -L DIR` with no targets does the same, then rolls the project out into DIR.
   DIR is replaced as a whole, so it must be new, empty, or made by an earlier rollout (it has a
-  `.copper-rollout` file listing its artifacts; an install that would write the same list
+  `.bead-rollout` file listing its artifacts; an install that would write the same list
   leaves DIR alone).
-- `copper add Foo Foo@1.2 'Foo>=1.0,<2'` adds requirements to the cpanfile, the way `uv add`
+- `bead add Foo Foo@1.2 'Foo>=1.0,<2'` adds requirements to the cpanfile, the way `uv add`
   does. It creates the cpanfile if there is none and updates a `requires` line that already
   exists.
   - `--test`, `--develop`, `--build`, `--configure` or `--phase P` writes into
     `on 'P' => sub { ... }`.
   - The project is installed afterwards. If that fails, the cpanfile is restored.
-- `copper remove Foo` drops `Foo`'s requires lines and installs.
-- `copper exec CMD` runs against the store, with the project's perl (there is no native
-  `run`; `copper carmel run` keeps Carmel's).
-  `install` writes `.copper/env.json` (the artifacts' lib and script dirs, and the perl's
-  site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MCopper::Isolate`, an
+- `bead remove Foo` drops `Foo`'s requires lines and installs.
+- `bead exec CMD` runs against the store, with the project's perl (there is no native
+  `run`; `bead carmel run` keeps Carmel's).
+  `install` writes `.bead/env.json` (the artifacts' lib and script dirs, and the perl's
+  site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MBead::Isolate`, an
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.
-  `copper carmel` keeps Carmel's `.carmel/MySetup.pm`, Carmel::Setup (with its
+  `bead carmel` keeps Carmel's `.carmel/MySetup.pm`, Carmel::Setup (with its
   module map) and Carmel::Preload.
-- `copper install Foo` never changes a cpanfile (uv's shape: `uv add` vs `uv pip install`).
+- `bead install Foo` never changes a cpanfile (uv's shape: `uv add` vs `uv pip install`).
   Module targets need `-L DIR` (a self-contained lib, like cpm) or `-g` (the perl's site
-  lib), in a project or not; in a project, plain `copper install Foo` points to `copper add
+  lib), in a project or not; in a project, plain `bead install Foo` points to `bead add
   Foo`. (Briefly it was npm's shape, `install Foo` = `add Foo` in a project, but then
   `install Foo` and `install -g Foo` did very different things.)
 - `carmel add`, `carmel remove` and `carmel rollout --path DIR` are available through the

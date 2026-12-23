@@ -1,5 +1,5 @@
 use strict;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 use Test::More;
 
 run_L 'Text::CSV_XS';

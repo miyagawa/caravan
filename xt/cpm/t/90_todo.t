@@ -3,7 +3,7 @@ use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
 
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 
 with_same_local {
     cpm_install 'CPAN::Test::Dummy::Perl5::cpm::Builder@1';

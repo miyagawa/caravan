@@ -2,9 +2,9 @@ use v5.24;
 use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 
-# ported: cpm refuses runtime-only cycles (One -> Two -> Three -> One); copper builds
+# ported: cpm refuses runtime-only cycles (One -> Two -> Three -> One); bead builds
 # them, since none of the three needs another to build, and installs all three
 my $r = cpm_install 'CPAN::Test::Dummy::Perl5::Make::CircDepeOne', 'File::pushd';
 is $r->exit, 0;

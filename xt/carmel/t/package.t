@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::CLI 'carmel';
+use Bead::XT::CLI 'carmel';
 
 subtest 'carmel package' => sub {
     my $app = cli();
@@ -29,7 +29,7 @@ EOF
     $app->run_ok("install");
 
     if ($ENV{TEST_CLEAN}) {
-        # copper: the source cache of an isolated (TEST_CLEAN) run is <state>/cache
+        # bead: the source cache of an isolated (TEST_CLEAN) run is <state>/cache
         $app->dir->child('.state/cache')->remove_tree({ safe => 0 });
 
         $app->run_fails("package");

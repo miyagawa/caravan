@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 site_perl_required();
 
 run "Perl6::Str~v0.0.4";

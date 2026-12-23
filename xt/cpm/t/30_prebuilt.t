@@ -5,7 +5,7 @@ use Test::More;
 use Config;
 use File::Spec;
 use Path::Tiny 'path';
-use Copper::XT::Cpm;
+use Bead::XT::Cpm;
 
 with_same_home {
     my $r = cpm_install "--prebuilt", "App::ChangeShebang", "File::pushd";

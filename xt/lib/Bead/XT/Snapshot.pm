@@ -1,7 +1,7 @@
-package Copper::XT::Snapshot;
+package Bead::XT::Snapshot;
 # Minimal, independent reader for cpanfile.snapshot (Carton format 1.0), used by the
 # tests in place of Carton::Snapshot. It is strict on purpose: anything it can't parse is
-# a test failure, because carton and carmel must be able to read what copper writes.
+# a test failure, because carton and carmel must be able to read what bead writes.
 use strict;
 use warnings;
 
@@ -19,7 +19,7 @@ sub load {
     while (my $l = <$fh>) {
         chomp $l;
         if ($l =~ /^  (\S+)$/) {
-            $dist = Copper::XT::Snapshot::Dist->new(name => $1);
+            $dist = Bead::XT::Snapshot::Dist->new(name => $1);
             push @{$self->{dists}}, $dist;
             undef $section;
         } elsif ($l =~ /^    (pathname): (.*)$/) {
@@ -47,7 +47,7 @@ sub find {
     return;
 }
 
-package Copper::XT::Snapshot::Dist;
+package Bead::XT::Snapshot::Dist;
 sub new { my($class, %args) = @_; bless { provides => {}, requirements => {}, %args }, $class }
 sub name { $_[0]{name} }
 sub pathname { $_[0]{pathname} }

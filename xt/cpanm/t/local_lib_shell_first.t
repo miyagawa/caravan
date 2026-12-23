@@ -1,6 +1,6 @@
 # https://github.com/miyagawa/cpanminus/issues/263
 use strict;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 site_perl_required();
 use Test::More;
 use local::lib ();

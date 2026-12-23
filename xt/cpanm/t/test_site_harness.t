@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Copper::XT::Cpanm;
+use Bead::XT::Cpanm;
 
 $ENV{TEST} = 1;
 run_L "Hash::MultiValue";
