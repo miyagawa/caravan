@@ -54,8 +54,8 @@ Modules outside a project (no cpanfile here or above):
   copper install -L DIR Foo   into DIR (a local::lib layout)
   copper install -g Foo       into the perl's site library (or ~/perl5)
 
-The cpanm, carmel and carton commands (also as argv0: link copper to cpanm, carmel or
-carton) take those tools' options, for scripts and habits that use them."
+The cpanm, cpm, carmel and carton commands (also as argv0: link copper to cpanm, cpm,
+carmel or carton) take those tools' options, for scripts and habits that use them."
 )]
 struct Cli {
     #[command(subcommand)]
