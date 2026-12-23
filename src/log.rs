@@ -26,14 +26,17 @@ pub fn print_failures(force: Option<bool>) {
         _ => !std::io::IsTerminal::is_terminal(&std::io::stderr()),
     });
     let failures = take_failures();
-    if !show {
-        return;
-    }
-    for (step, tail) in failures {
-        eprintln!("---> {step} failed. The end of its build log:");
-        for l in tail.lines() {
-            eprintln!("  | {l}");
+    if show {
+        for (step, tail) in &failures {
+            eprintln!("---> {step} failed. The end of its build log:");
+            for l in tail.lines() {
+                eprintln!("  | {l}");
+            }
         }
+    }
+    if !failures.is_empty() && std::env::var("BEAD_DISABLE").unwrap_or_default().is_empty() {
+        eprintln!("! If cpanm builds it, try again with BEAD_DISABLE=all (bead's build shortcuts off), then with -j1;");
+        eprintln!("! which one fixes it tells what to report.");
     }
 }
 

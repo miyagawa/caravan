@@ -223,11 +223,11 @@ fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
 
-/// BEAD_DISABLE=speculate,xs-promote,makeplan,static,make-j,split-deps,cc-probe,par-rollout:
+/// BEAD_DISABLE=speculate,xs-promote,makeplan,static,make-j,split-deps,cc-probe,par-rollout (or all):
 /// turn off one of bead's departures from cpanm's build, to measure what it's worth
 pub(crate) fn disabled(name: &str) -> bool {
     static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| std::env::var("BEAD_DISABLE").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).iter().any(|s| s == name)
+    LIST.get_or_init(|| std::env::var("BEAD_DISABLE").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).iter().any(|s| s == name || s == "all")
 }
 
 pub(crate) fn bead_home() -> PathBuf {
