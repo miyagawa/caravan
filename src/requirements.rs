@@ -4,25 +4,15 @@
 use crate::version::Version;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Op {
-    Ge,
-    Gt,
-    Le,
-    Lt,
-    Eq,
-    Ne,
-}
-
-#[derive(Clone, Debug)]
-pub struct Constraint {
-    pub op: Op,
-    pub version: Version,
-}
-
+/// A version range, modeled on CPAN::Meta::Requirements' _Range::Range / _Range::Exact:
+/// a minimum (>=), a maximum (<=), exclusions (!=), or one exact version (==).
+/// `> x` is stored as minimum x plus exclusion x (and `< x` likewise), as CMR does.
 #[derive(Clone, Debug, Default)]
 pub struct Requirement {
-    pub constraints: Vec<Constraint>,
+    pub minimum: Option<Version>,
+    pub maximum: Option<Version>,
+    pub exclusions: Vec<Version>,
+    pub exact: Option<Version>,
 }
 
 impl Requirement {
@@ -32,10 +22,16 @@ impl Requirement {
 
     /// Parse a requirement string. "" / "0" / undef mean any version.
     pub fn parse(s: &str) -> Result<Requirement, String> {
-        let s = s.trim();
         let mut req = Requirement::default();
-        if s.is_empty() || s == "0" || s == "undef" {
-            return Ok(req);
+        req.add_string(s)?;
+        Ok(req)
+    }
+
+    /// add_string_requirement: merge a requirement string into this one.
+    pub fn add_string(&mut self, s: &str) -> Result<(), String> {
+        let s = s.trim();
+        if s.is_empty() || s == "undef" {
+            return self.add_minimum(Version::zero());
         }
         for part in s.split(',') {
             let part = part.trim();
@@ -43,51 +39,125 @@ impl Requirement {
                 continue;
             }
             let (op, rest) = if let Some(r) = part.strip_prefix(">=") {
-                (Op::Ge, r)
+                (">=", r)
             } else if let Some(r) = part.strip_prefix("<=") {
-                (Op::Le, r)
+                ("<=", r)
             } else if let Some(r) = part.strip_prefix("==") {
-                (Op::Eq, r)
+                ("==", r)
             } else if let Some(r) = part.strip_prefix("!=") {
-                (Op::Ne, r)
+                ("!=", r)
             } else if let Some(r) = part.strip_prefix('>') {
-                (Op::Gt, r)
+                (">", r)
             } else if let Some(r) = part.strip_prefix('<') {
-                (Op::Lt, r)
+                ("<", r)
             } else {
-                (Op::Ge, part)
+                (">=", part)
             };
-            let version = Version::parse(rest.trim()).ok_or_else(|| format!("invalid version '{}' in requirement '{}'", rest.trim(), s))?;
-            if op == Op::Ge && version.is_zero() {
-                continue;
+            let v = Version::parse(rest.trim()).ok_or_else(|| format!("invalid version '{}' in requirement '{}'", rest.trim(), s))?;
+            match op {
+                ">=" => self.add_minimum(v)?,
+                "<=" => self.add_maximum(v)?,
+                "==" => self.add_exact(v)?,
+                "!=" => self.add_exclusion(v)?,
+                ">" => {
+                    self.add_minimum(v.clone())?;
+                    self.add_exclusion(v)?;
+                }
+                _ => {
+                    self.add_maximum(v.clone())?;
+                    self.add_exclusion(v)?;
+                }
             }
-            req.constraints.push(Constraint { op, version });
         }
-        Ok(req)
+        Ok(())
+    }
+
+    pub fn add_minimum(&mut self, v: Version) -> Result<(), String> {
+        if let Some(e) = &self.exact {
+            return if &v <= e { Ok(()) } else { Err(format!("illegal requirements: minimum {} exceeds exact specification {}", v, e)) };
+        }
+        match &self.minimum {
+            Some(m) if m >= &v => {}
+            _ => self.minimum = Some(v),
+        }
+        self.simplify()
+    }
+
+    pub fn add_maximum(&mut self, v: Version) -> Result<(), String> {
+        if let Some(e) = &self.exact {
+            return if &v >= e { Ok(()) } else { Err(format!("illegal requirements: maximum {} below exact specification {}", v, e)) };
+        }
+        match &self.maximum {
+            Some(m) if m <= &v => {}
+            _ => self.maximum = Some(v),
+        }
+        self.simplify()
+    }
+
+    pub fn add_exclusion(&mut self, v: Version) -> Result<(), String> {
+        if let Some(e) = &self.exact {
+            return if &v != e { Ok(()) } else { Err(format!("illegal requirements: excluded exact specification {}", e)) };
+        }
+        if !self.exclusions.contains(&v) {
+            self.exclusions.push(v);
+            self.exclusions.sort();
+        }
+        self.simplify()
+    }
+
+    pub fn add_exact(&mut self, v: Version) -> Result<(), String> {
+        if let Some(e) = &self.exact {
+            return if &v == e { Ok(()) } else { Err(format!("illegal requirements: can't be exactly {} when exact requirement is already {}", v, e)) };
+        }
+        if !self.accepts(&v) {
+            return Err(format!("illegal requirements: exact specification {} outside of range '{}'", v, self.as_string()));
+        }
+        *self = Requirement { exact: Some(v), ..Default::default() };
+        Ok(())
+    }
+
+    fn simplify(&mut self) -> Result<(), String> {
+        if let (Some(min), Some(max)) = (&self.minimum, &self.maximum) {
+            if min > max {
+                return Err(format!("illegal requirements: minimum {} exceeds maximum {}", min, max));
+            }
+        }
+        let (min, max) = (self.minimum.clone(), self.maximum.clone());
+        self.exclusions.retain(|e| min.as_ref().map(|m| e >= m).unwrap_or(true) && max.as_ref().map(|m| e <= m).unwrap_or(true));
+        if let (Some(min), Some(max)) = (&self.minimum, &self.maximum) {
+            if min == max {
+                if self.exclusions.contains(min) {
+                    return Err(format!("illegal requirements: excluded all values ({})", min));
+                }
+                self.exact = Some(min.clone());
+                self.minimum = None;
+                self.maximum = None;
+                self.exclusions.clear();
+            }
+        }
+        Ok(())
     }
 
     pub fn is_any(&self) -> bool {
-        self.constraints.is_empty()
+        self.exact.is_none() && self.maximum.is_none() && self.exclusions.is_empty() && self.minimum.as_ref().map(|m| m.is_zero()).unwrap_or(true)
     }
 
     /// Is this a plain minimum (or no) requirement, i.e. "1.2" or "0"?
     pub fn is_simple(&self) -> bool {
-        self.constraints.iter().all(|c| c.op == Op::Ge)
+        self.exact.is_none() && self.maximum.is_none() && self.exclusions.is_empty()
     }
 
     pub fn exact(&self) -> Option<&Version> {
-        self.constraints.iter().find(|c| c.op == Op::Eq).map(|c| &c.version)
+        self.exact.as_ref()
     }
 
     pub fn accepts(&self, v: &Version) -> bool {
-        self.constraints.iter().all(|c| match c.op {
-            Op::Ge => v >= &c.version,
-            Op::Gt => v > &c.version,
-            Op::Le => v <= &c.version,
-            Op::Lt => v < &c.version,
-            Op::Eq => v == &c.version,
-            Op::Ne => v != &c.version,
-        })
+        if let Some(e) = &self.exact {
+            return v == e;
+        }
+        self.minimum.as_ref().map(|m| v >= m).unwrap_or(true)
+            && self.maximum.as_ref().map(|m| v <= m).unwrap_or(true)
+            && !self.exclusions.contains(v)
     }
 
     pub fn accepts_str(&self, v: &str) -> bool {
@@ -97,44 +167,53 @@ impl Requirement {
         }
     }
 
+    /// Merge (CMR semantics, but never failing: a conflict keeps the stricter side).
     pub fn merge(&mut self, other: &Requirement) {
-        for c in &other.constraints {
-            // keep only the highest minimum
-            if c.op == Op::Ge {
-                if let Some(existing) = self.constraints.iter_mut().find(|e| e.op == Op::Ge) {
-                    if c.version > existing.version {
-                        existing.version = c.version.clone();
-                    }
-                    continue;
-                }
-            }
-            self.constraints.push(c.clone());
+        let _ = self.try_merge(other);
+    }
+
+    pub fn try_merge(&mut self, other: &Requirement) -> Result<(), String> {
+        let mut r = self.clone();
+        if let Some(e) = &other.exact {
+            r.add_exact(e.clone())?;
         }
+        if let Some(m) = &other.minimum {
+            r.add_minimum(m.clone())?;
+        }
+        if let Some(m) = &other.maximum {
+            r.add_maximum(m.clone())?;
+        }
+        for x in &other.exclusions {
+            r.add_exclusion(x.clone())?;
+        }
+        *self = r;
+        Ok(())
     }
 
     /// Render like CPAN::Meta::Requirements->requirements_for_module.
     pub fn as_string(&self) -> String {
-        if self.constraints.is_empty() {
+        if let Some(e) = &self.exact {
+            return format!("== {}", e.canonical());
+        }
+        let mut exclusions = self.exclusions.clone();
+        let mut parts: Vec<(&str, String)> = vec![];
+        for (op, e_op, val) in [(">=", ">", &self.minimum), ("<=", "<", &self.maximum)] {
+            if let Some(v) = val {
+                let before = exclusions.len();
+                exclusions.retain(|x| x != v);
+                parts.push((if exclusions.len() == before { op } else { e_op }, v.canonical()));
+            }
+        }
+        for x in exclusions {
+            parts.push(("!=", x.canonical()));
+        }
+        if parts.is_empty() {
             return "0".into();
         }
-        if self.constraints.len() == 1 && self.constraints[0].op == Op::Ge {
-            return self.constraints[0].version.canonical();
+        if parts.len() == 1 && parts[0].0 == ">=" {
+            return parts[0].1.clone();
         }
-        self.constraints
-            .iter()
-            .map(|c| {
-                let op = match c.op {
-                    Op::Ge => ">=",
-                    Op::Gt => ">",
-                    Op::Le => "<=",
-                    Op::Lt => "<",
-                    Op::Eq => "==",
-                    Op::Ne => "!=",
-                };
-                format!("{} {}", op, c.version.canonical())
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        parts.iter().map(|(op, v)| format!("{} {}", op, v)).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -145,6 +224,28 @@ pub struct Requirements {
 }
 
 impl Requirements {
+    /// add_string_requirement; Err on a conflict (the map is left unchanged).
+    pub fn try_add(&mut self, module: &str, req: &str) -> Result<(), String> {
+        let mut r = match self.map.get(module) {
+            Some(existing) => Requirement::parse(existing)?,
+            None => Requirement::default(),
+        };
+        r.add_string(req)?;
+        self.map.insert(module.to_string(), r.as_string());
+        Ok(())
+    }
+
+    pub fn get(&self, module: &str) -> Option<&str> {
+        self.map.get(module).map(|s| s.as_str())
+    }
+
+    pub fn accepts_module(&self, module: &str, version: &str) -> bool {
+        match self.map.get(module) {
+            Some(r) => Requirement::parse(r).map(|r| r.accepts_str(version)).unwrap_or(true),
+            None => true,
+        }
+    }
+
     pub fn add(&mut self, module: &str, req: &str) {
         match self.map.get_mut(module) {
             None => {
@@ -187,6 +288,12 @@ mod tests {
         assert_eq!(Requirement::parse(">=1.44").unwrap().as_string(), "1.44");
         assert_eq!(Requirement::parse("==0.45").unwrap().as_string(), "== 0.45");
         assert_eq!(Requirement::parse("2.2.2").unwrap().as_string(), "v2.2.2");
+        assert_eq!(Requirement::parse("> 1, < 2").unwrap().as_string(), "> 1, < 2");
+        assert_eq!(Requirement::parse(">= 1, <= 1").unwrap().as_string(), "== 1");
+        let mut x = Requirement::parse("== 1.0").unwrap();
+        assert!(x.try_merge(&Requirement::parse("2").unwrap()).is_err());
+        assert!(x.try_merge(&Requirement::parse("0.5").unwrap()).is_ok());
+        assert_eq!(x.as_string(), "== 1.0");
     }
 }
 

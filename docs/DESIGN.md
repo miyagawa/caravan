@@ -105,6 +105,24 @@ the default way of working:
 - The cpanm wrapper keeps real installs (`make install` into -L/-l/site), because that is
   what cpanm users expect. It can still take its builds from the store.
 
+## Performance plan
+
+Where the time goes, and the order of attack (from the user):
+
+| Lever | Status |
+|---|---|
+| Cache file downloads (by PAUSE path, per mirror namespace) | done |
+| Parallel downloads and unpacking | done (fetch pool of 16, pure-Rust unpack) |
+| Tree-based parallel dependency resolution | done (each dist resolves its deps concurrently) |
+| Don't install test dependencies: build them as artifacts and put their blib on @INC only while running the tests | planned (needs the artifact store) |
+| Skip building (`x_static_install`) and testing (`--no-test`) | `--no-test` done; static install planned |
+| Skip `make install` (static install copies files; artifacts need no install at all) | planned |
+| Build once into blib and load from there (Carmel/cpm artifacts) | in progress |
+
+Plack with tests, cold cache: copper 1:23 vs cpanm 2:50. Tests dominate the critical path,
+so the remaining levers above (test deps as artifacts, overlapping tests with dependents'
+builds) matter more than more raw parallelism.
+
 ## Resolution
 
 - **Index.** By default copper downloads 02packages.details.txt.gz (about 3 MB) from the
