@@ -364,11 +364,13 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
             }
             carmel::set_cached();
         }
-        let code = carmel::main_native(args);
-        return match (&a.local_lib, code == ExitCode::SUCCESS) {
-            (Some(dir), true) => carmel::main(vec!["rollout".into(), "--path".into(), dir.clone()]),
-            _ => code,
-        };
+        if let Some(dir) = &a.local_lib
+            && let Err(e) = carmel::set_rollout(dir)
+        {
+            eprintln!("! {dir}: {e}");
+            return ExitCode::from(2);
+        }
+        return carmel::main_native(args);
     }
     let Some(local_lib) = a.local_lib.clone().or_else(|| a.global.then(String::new)) else {
         eprintln!("! copper install with modules needs -L DIR (a lib to install into) or -g (global).");

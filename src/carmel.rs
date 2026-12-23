@@ -78,6 +78,18 @@ static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::n
 /// copper install --cached: everything comes from vendor/cache (copper package)
 static CACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// copper install -L DIR: roll the project out into DIR once it's resolved
+static ROLLOUT_TO: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_rollout(dir: &str) -> Result<()> {
+    let _ = ROLLOUT_TO.set(std::path::absolute(dir)?);
+    Ok(())
+}
+
+/// Written into a rolled-out lib: the artifacts in it. A rollout that would write the same
+/// list leaves the lib alone; the file also marks the lib as made by a rollout.
+const ROLLOUT_MARK: &str = ".copper-rollout";
+
 pub fn set_cached() {
     CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -801,8 +813,10 @@ impl App {
             if !self.frozen.get() {
                 self.save_snapshot(&arts)?;
             }
+            let runtime: Vec<PathBuf> = self.runtime_set(&arts)?.iter().map(|a| a.path.clone()).collect();
             drop(repo);
-            return self.cmd_rollout();
+            let base = self.carton.as_ref().map(|c| c.install_path.clone()).unwrap_or_default();
+            return self.rollout_into(base, &runtime, false);
         }
         // @INC gets only what's needed at run time; the snapshot pins everything
         let runtime = self.runtime_set(&arts)?;
@@ -827,11 +841,17 @@ impl App {
             print_changes(&before, &after);
         }
         crate::trace::mark(|| "snapshot written".into());
-        // local/ was rolled out before: keep it in sync (Carmel #93)
-        if Path::new("local/.carmel").exists() {
-            println!("---> Updating the rolled out local/");
-            drop(repo);
-            self.cmd_rollout()?;
+        let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
+        drop(repo);
+        if let Some(dir) = ROLLOUT_TO.get() {
+            check_rollout_target(dir)?;
+            self.rollout_into(dir.clone(), &runtime, false)?;
+        } else if Path::new("local/.carmel").exists() {
+            // local/ was rolled out before: keep it in sync (Carmel #93)
+            if !native() {
+                println!("---> Updating the rolled out local/");
+            }
+            self.rollout_into(std::path::absolute("local")?, &runtime, false)?;
         }
         Ok(())
     }
@@ -1185,11 +1205,8 @@ impl App {
         }
         let Some(p) = path else { return self.cmd_rollout() };
         let dir = std::path::absolute(&p)?;
-        let empty = std::fs::read_dir(&dir).map(|mut d| d.next().is_none()).unwrap_or(true);
-        if !empty && !dir.join(".carmel").exists() {
-            bail!("{} isn't empty and wasn't made by a rollout; not replacing it\n", dir.display());
-        }
-        self.rollout_into(dir)
+        check_rollout_target(&dir)?;
+        self.rollout_into(dir, &self.resolved_runtime()?, true)
     }
 
     fn cmd_rollout(&self) -> Result<()> {
@@ -1197,16 +1214,23 @@ impl App {
             Some(c) => c.install_path.clone(),
             None => std::path::absolute("local")?,
         };
-        self.rollout_into(base)
+        self.rollout_into(base, &self.resolved_runtime()?, true)
     }
 
-    fn rollout_into(&self, base: PathBuf) -> Result<()> {
-        let arts = self.resolved_runtime()?;
+    /// Copy the artifacts' files into `base` (a local::lib layout), replacing what's there,
+    /// unless it already holds exactly these artifacts (`force`: `carmel rollout` asked for it).
+    fn rollout_into(&self, base: PathBuf, arts: &[PathBuf], force: bool) -> Result<()> {
+        let mut list: Vec<String> = arts.iter().map(|p| p.display().to_string()).collect();
+        list.sort();
+        let mark = format!("{}\n{}\n", self.perl().archname, list.join("\n"));
+        if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
+            return Ok(());
+        }
         // build next to it and swap in with renames, so local/ is never half-written (Carmel #67)
         let tmp = base.with_file_name(format!(".local.tmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let archname = self.perl().archname.clone();
-        for p in &arts {
+        for p in arts {
             let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             if self.carton.is_none() || self.verbose {
                 println!("Installing {} to {}", name, base.display());
@@ -1221,6 +1245,7 @@ impl App {
         if self.carton.is_none() {
             std::fs::write(tmp.join(".carmel"), "")?;
         }
+        std::fs::write(tmp.join(ROLLOUT_MARK), &mark)?;
         if base.exists() {
             let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
             std::fs::rename(&base, &old)?;
@@ -1446,6 +1471,15 @@ fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)>
         }
     }
     m
+}
+
+/// A lib a rollout may replace: empty, or made by one
+fn check_rollout_target(dir: &Path) -> Result<()> {
+    let empty = std::fs::read_dir(dir).map(|mut d| d.next().is_none()).unwrap_or(true);
+    if !empty && !dir.join(".carmel").exists() && !dir.join(ROLLOUT_MARK).exists() {
+        bail!("{} isn't empty and wasn't made by a rollout; not replacing it\n", dir.display());
+    }
+    Ok(())
 }
 
 fn sorted_ci(m: &BTreeMap<String, (Option<String>, String)>) -> Vec<(&String, &(Option<String>, String))> {
