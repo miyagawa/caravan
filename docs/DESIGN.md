@@ -45,7 +45,7 @@ Native commands (`bead --help` has the full list and options):
 | `add Foo Foo@1.2 'Foo>=1.0,<2'` / `remove Foo` | (new, uv style) | edit the cpanfile, then install |
 | `update [Foo]` | carton update | newest versions the cpanfile's ranges allow |
 | `package` | carmel package / carton bundle | archives, build tools included, into vendor/cache |
-| `exec -- cmd` / `run script.pl` | carmel exec / carmel run | PERL5LIB/PATH set to the project's resolved artifacts |
+| `exec -- cmd` / `run script.pl` | carmel exec / uv run | PERL5LIB/PATH set to the project's resolved artifacts |
 | `perl list/install/pin/find/uninstall` | plenv / perlbrew | relocatable-perl builds |
 
 Carmel's `list`, `tree`, `show`, `diff`, `look`, `index` and `test-deps` are under
@@ -418,8 +418,10 @@ cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless
     `on 'P' => sub { ... }`.
   - The project is installed afterwards. If that fails, the cpanfile is restored.
 - `bead remove Foo` drops `Foo`'s requires lines and installs.
-- `bead exec CMD` runs against the store, with the project's perl (there is no native
-  `run`; `bead carmel run` keeps Carmel's).
+- `bead exec CMD` runs against the store, with the project's perl. `bead run X` is uv's
+  `run`: a script (`.pl`, `.t`, or a perl `#!`, whatever perl it names) or a perl switch
+  (`-e`, `-MFoo`) goes to the project's perl, anything else runs as with exec. (Carmel's
+  `run`, exec without replacing the process, isn't native; `bead carmel run` keeps it.)
   `install` writes `.bead/env.json` (the artifacts' lib and script dirs, and the perl's
   site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MBead::Isolate`, an
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.

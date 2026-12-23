@@ -29,8 +29,20 @@ like $app->stdout, qr/^hook$/m;
 $app->cmd($bead, "exec", "--", "perl", "-e", 'print eval { require Carmel::Setup; 1 } ? "carmel\n" : "no carmel\n"');
 like $app->stdout, qr/^no carmel$/m, "Carmel's runtime isn't on \@INC under bead exec";
 
-$app->cmd($bead, "run", "perl", "-e1");
-isnt $app->exit_code, 0, "no native run: bead exec does it";
+# bead run: scripts and perl switches get the project's perl; other commands run as with exec
+my $probe = 'use Try::Tiny; print $INC{"Bead/Isolate.pm"} ? "isolated\n" : "not\n"';
+$app->write_file("app.pl", "$probe;\n");
+$app->dir->child("script")->mkpath;
+$app->write_file("script/tool", "#!/usr/bin/perl\n$probe;\n");
+$app->cmd($bead, "run", "app.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "isolated\n", "run app.pl";
+$app->cmd($bead, "run", "script/tool");
+is $app->stdout, "isolated\n", "run a script with a perl #!, whatever perl it names";
+$app->cmd($bead, "run", "-MTry::Tiny", "-e", $probe);
+is $app->stdout, "isolated\n", "run -e";
+$app->cmd($bead, "run", "--", "sh", "-c", 'perl -e "' . "print qq{ok\\n}" . '"');
+is $app->stdout, "ok\n", "run CMD is exec";
 
 # bead carmel install: Carmel's runtime, as before
 my $carmel = cli();

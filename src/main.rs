@@ -44,7 +44,8 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
     after_help = "A project:
   bead init --perl 5.44     cpanfile + .perl-version (downloads the perl if needed)
   bead add Plack            add to the cpanfile, build, write cpanfile.snapshot
-  bead exec -- plackup      run with exactly the cpanfile's modules
+  bead run app.pl           run a script with the project's perl and exactly its modules
+  bead exec -- plackup      run any command that way
   bead install              on a checkout: install what cpanfile.snapshot says
   bead install -L local     ... and copy the modules into local/ (for deployment)
   bead update [Plack]       newest versions the cpanfile allows, into cpanfile.snapshot
@@ -99,6 +100,13 @@ enum Command {
     /// Run a command with the project's modules (from the store) and perl
     #[command(disable_help_flag = true)]
     Exec {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run a script with the project's perl and modules (bead run app.pl, bead run -e '...');
+    /// anything else runs as with exec (bead run plackup)
+    #[command(disable_help_flag = true)]
+    Run {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -304,7 +312,7 @@ fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
             }
         }
     }
-    println!("Next: bead add Plack, then bead exec -- plackup");
+    println!("Next: bead add Plack, then bead run app.pl or bead exec -- plackup");
     Ok(())
 }
 
@@ -606,6 +614,11 @@ fn real_main() -> ExitCode {
         Command::Remove { args } => carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect()),
         Command::Update { args } => carmel::main_native(std::iter::once("update".to_string()).chain(args).collect()),
         Command::Exec { args } => carmel::main_native(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),
+        Command::Run { args } => {
+            let args: Vec<String> = args.into_iter().skip_while(|a| a == "--").collect();
+            let perl = args.first().is_some_and(|a| runs_with_perl(a));
+            carmel::main_native(["exec".to_string()].into_iter().chain(perl.then(|| "perl".to_string())).chain(args).collect())
+        }
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -730,3 +743,23 @@ Examples:
   cpanm --mirror http://cpan.cpantesters.org/ DBI           # use the fast-syncing mirror
   cpanm --from https://cpan.metacpan.org/ Plack             # use only the HTTPS mirror
 "#;
+
+/// `bead run X`: X goes to the project's perl when it's a perl switch (-e, -MFoo), a .pl or
+/// .t file, or a file starting with a perl #! (which may name another perl); otherwise it's a
+/// command, as with exec
+fn runs_with_perl(arg: &str) -> bool {
+    if arg.starts_with('-') {
+        return true;
+    }
+    let path = std::path::Path::new(arg);
+    if !path.is_file() {
+        return false;
+    }
+    if matches!(path.extension().and_then(|e| e.to_str()), Some("pl" | "t")) {
+        return true;
+    }
+    let mut head = [0u8; 128];
+    let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+    let first = String::from_utf8_lossy(&head[..n]);
+    first.starts_with("#!") && first.lines().next().is_some_and(|l| l.contains("perl"))
+}

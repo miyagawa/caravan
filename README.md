@@ -50,6 +50,7 @@ cpm v1.0.1 on the same machine:
 | `bead install -L local` | ... and copies the modules into `local/`, for deploying without bead |
 | `bead package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
 | `bead install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
+| `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; `bead run CMD` is exec |
 | `bead exec -- CMD` | runs CMD with the project's modules and perl |
 | `bead install -L DIR Foo` | installs modules into DIR, local::lib layout, in a project or not (never edits a cpanfile: that's `bead add`) |
 | `bead install -g Foo` | installs into the perl's site library, or `~/perl5` if that isn't writable (never edits a cpanfile) |
