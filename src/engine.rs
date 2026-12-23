@@ -21,7 +21,7 @@ use crate::requirements::{Requirement, Requirements};
 use crate::runner::{self, Argv, Outcome, Spec};
 use crate::sync::Semaphore;
 use crate::version::Version;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -80,6 +80,37 @@ fn deps_from_prereqs(prereqs: &Prereqs, phases: &[&str], types: &[String]) -> Ve
 
 type TaskId = usize;
 
+/// What resolving one requirement came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DepOutcome {
+    /// already there (core, installed, up to date), or nothing to build (info, showdeps, ...)
+    Satisfied,
+    /// built (or reused) and published to the artifact store
+    Artifact(PathBuf),
+    Failed,
+}
+
+impl DepOutcome {
+    pub fn ok(&self) -> bool {
+        !matches!(self, DepOutcome::Failed)
+    }
+}
+
+/// The result of a run: one outcome per requested target, in order.
+pub struct BuildReport {
+    pub roots: Vec<(String, DepOutcome)>,
+}
+
+impl BuildReport {
+    pub fn ok(&self) -> bool {
+        self.roots.iter().all(|(_, o)| o.ok())
+    }
+
+    pub fn root_artifacts(&self) -> Vec<PathBuf> {
+        self.roots.iter().filter_map(|(_, o)| if let DepOutcome::Artifact(p) = o { Some(p.clone()) } else { None }).collect()
+    }
+}
+
 #[derive(Default)]
 struct State {
     next_id: TaskId,
@@ -87,7 +118,7 @@ struct State {
     modules: HashMap<String, TaskId>,
     /// distvname -> task
     dists: HashMap<String, TaskId>,
-    done: HashMap<TaskId, bool>,
+    done: HashMap<TaskId, DepOutcome>,
     /// task -> tasks it is waiting for
     waits: HashMap<TaskId, HashSet<TaskId>>,
 }
@@ -145,8 +176,6 @@ pub struct Engine {
     mirror_indexes: Mutex<HashMap<String, IndexCell>>,
     local_index: OnceLock<Option<PackagesIndex>>,
     artifacts: Mutex<Vec<PathBuf>>,
-    /// artifacts of the requested targets (depth 0)
-    targets: Mutex<Vec<PathBuf>>,
     cpanfile_global: OnceLock<CpanFile>,
     cpanfile_requirements: Mutex<Option<Requirements>>,
 }
@@ -215,7 +244,6 @@ impl Engine {
             mirror_indexes: Mutex::new(HashMap::new()),
             local_index: OnceLock::new(),
             artifacts: Mutex::new(vec![]),
-            targets: Mutex::new(vec![]),
             cpanfile_global: OnceLock::new(),
             cpanfile_requirements: Mutex::new(None),
         };
@@ -318,8 +346,12 @@ impl Engine {
 
     /// Run cpanm's main loop over the targets. Returns true if all succeeded.
     pub fn run(&self) -> bool {
+        self.execute().ok()
+    }
+
+    pub fn execute(&self) -> BuildReport {
         crate::trace::mark(|| "engine run".into());
-        let mut fail = vec![];
+        let mut roots = vec![];
         for arg in &self.opts.argv {
             let mut module = arg.clone();
             if module.to_ascii_lowercase().ends_with(".pm") && !Path::new(&module).exists() {
@@ -327,43 +359,41 @@ impl Engine {
                 module = module.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
             }
             let (module, version) = parse_module_args(&module);
-            let ok = if self.opts.cmd == Cmd::Uninstall {
-                self.uninstall_module(&module)
+            let outcome = if self.opts.cmd == Cmd::Uninstall {
+                if self.uninstall_module(&module) { DepOutcome::Satisfied } else { DepOutcome::Failed }
             } else {
                 self.install_module(&module, 0, version.as_deref(), None)
             };
-            if !ok {
-                fail.push(module);
-            }
+            roots.push((module, outcome));
         }
         let n = self.installed_dists.load(Ordering::SeqCst);
         // with a final lib the caller reports what was installed into it
         if n > 0 && self.opts.final_lib.is_none() {
             self.log.diag(&format!("{} {} installed\n", n, if n > 1 { "distributions" } else { "distribution" }), true);
         }
-        fail.is_empty()
+        BuildReport { roots }
     }
 
     // ---- task bookkeeping -------------------------------------------------------
 
-    fn finish(&self, id: TaskId, ok: bool) {
+    fn finish(&self, id: TaskId, outcome: DepOutcome) {
         let mut st = self.state.lock().unwrap();
-        st.done.insert(id, ok);
+        st.done.insert(id, outcome);
         st.waits.remove(&id);
         drop(st);
         self.cv.notify_all();
     }
 
-    /// Wait for `other` on behalf of `me`. Returns false (without waiting) if that
-    /// would be a cycle.
-    fn wait_for(&self, me: Option<TaskId>, other: TaskId) -> bool {
+    /// Wait for `other` on behalf of `me` and return its outcome. None (without waiting)
+    /// if that would be a cycle.
+    fn wait_for(&self, me: Option<TaskId>, other: TaskId) -> Option<DepOutcome> {
         let mut st = self.state.lock().unwrap();
-        if st.done.contains_key(&other) {
-            return true;
+        if let Some(o) = st.done.get(&other) {
+            return Some(o.clone());
         }
         if let Some(me) = me {
             if me == other || st.reaches(other, me) {
-                return false;
+                return None;
             }
             st.waits.entry(me).or_default().insert(other);
         }
@@ -374,16 +404,16 @@ impl Engine {
             && let Some(w) = st.waits.get_mut(&me) {
                 w.remove(&other);
             }
-        true
+        st.done.get(&other).cloned()
     }
 
     // ---- install_module ---------------------------------------------------------
 
-    fn install_module(&self, module: &str, depth: usize, version: Option<&str>, parent: Option<TaskId>) -> bool {
+    fn install_module(&self, module: &str, depth: usize, version: Option<&str>, parent: Option<TaskId>) -> DepOutcome {
         self.install_dep(module, depth, version, parent, None)
     }
 
-    fn install_dep(&self, module: &str, depth: usize, version: Option<&str>, parent: Option<TaskId>, dep: Option<&Dep>) -> bool {
+    fn install_dep(&self, module: &str, depth: usize, version: Option<&str>, parent: Option<TaskId>, dep: Option<&Dep>) -> DepOutcome {
         let mut job = Job::new(&self.log);
 
         // seen: wait for the job already working on it (cpanm: "Already tried")
@@ -392,8 +422,8 @@ impl Engine {
             if let Some(&other) = st.modules.get(module) {
                 drop(st);
                 job.chat(&format!("Already tried {module}. Skipping.\n"));
-                self.wait_for(parent, other);
-                return true;
+                // a cycle: proceed as cpanm does (the dependency check afterwards decides)
+                return self.wait_for(parent, other).unwrap_or(DepOutcome::Satisfied);
             }
             let id = st.new_task();
             st.modules.insert(module.to_string(), id);
@@ -402,17 +432,17 @@ impl Engine {
             }
             id
         };
-        let ok = self.install_module_inner(&mut job, id, module, depth, version, dep);
-        self.finish(id, ok);
-        ok
+        let outcome = self.install_module_inner(&mut job, id, module, depth, version, dep);
+        self.finish(id, outcome.clone());
+        outcome
     }
 
-    fn install_module_inner(&self, job: &mut Job, id: TaskId, module: &str, depth: usize, version: Option<&str>, dep: Option<&Dep>) -> bool {
+    fn install_module_inner(&self, job: &mut Job, id: TaskId, module: &str, depth: usize, version: Option<&str>, dep: Option<&Dep>) -> DepOutcome {
         if self.opts.skip_satisfied {
             let (ok, local) = self.check_module(module, version.unwrap_or("0"));
             if ok {
                 job.diag(&format!("You have {} ({})\n", module, local.unwrap_or_default()), true);
-                return true;
+                return DepOutcome::Satisfied;
             }
         }
 
@@ -422,7 +452,7 @@ impl Engine {
                 None => module.to_string(),
             };
             job.fail(&format!("Couldn't find module or a distribution {what}"), true);
-            return false;
+            return DepOutcome::Failed;
         };
 
         if !dist.distvname.is_empty() {
@@ -430,22 +460,21 @@ impl Engine {
             if let Some(&other) = st.dists.get(&dist.distvname) {
                 drop(st);
                 job.chat(&format!("Already tried {}. Skipping.\n", dist.distvname));
-                self.wait_for(Some(id), other);
-                return true;
+                return self.wait_for(Some(id), other).unwrap_or(DepOutcome::Satisfied);
             }
             st.dists.insert(dist.distvname.clone(), id);
         }
 
         if self.opts.cmd == Cmd::Info {
             println!("{}/{}", dist.cpanid, dist.filename);
-            return true;
+            return DepOutcome::Satisfied;
         }
 
         if let Some(dmod) = dist.module.clone() {
             let mv = dist.module_version.clone().unwrap_or_default();
             if !satisfy_version(&mv, version.unwrap_or("0")) {
                 job.diag(&format!("Found {} {} which doesn't satisfy {}.\n", dmod, mv, version.unwrap_or("")), true);
-                return false;
+                return DepOutcome::Failed;
             }
             let requirement = match &dist.module_version {
                 Some(v) if !v.is_empty() => format!("{}{}", if version.is_some() { "==" } else { "" }, v),
@@ -454,13 +483,13 @@ impl Engine {
             let (ok, local) = self.check_module(&dmod, &requirement);
             if self.opts.skip_installed && ok {
                 job.diag(&format!("{} is up to date. ({})\n", dmod, local.unwrap_or_default()), true);
-                return true;
+                return DepOutcome::Satisfied;
             }
         }
 
         if dist.dist == "perl" {
             job.diag(&format!("skipping {}\n", dist.pathname.clone().unwrap_or_default()), false);
-            return true;
+            return DepOutcome::Satisfied;
         }
 
         if let Some(prebuilt) = self.prebuilt(&dist) {
@@ -475,13 +504,13 @@ impl Engine {
         };
         let Some(dir) = dir else {
             job.fail(&format!("Failed to fetch distribution {}", dist.distvname), true);
-            return false;
+            return DepOutcome::Failed;
         };
         job.chat(&format!("Entering {}\n", dir.display()));
 
         if self.opts.cmd == Cmd::Look {
             job.diag("--look is not supported yet\n", true);
-            return false;
+            return DepOutcome::Failed;
         }
 
         self.build_stuff(job, id, module, &dist, &dir, depth)
@@ -499,18 +528,18 @@ impl Engine {
     }
 
     /// Use a prebuilt artifact: satisfy its dependencies, then copy its blib into the lib.
-    fn install_prebuilt(&self, job: &mut Job, id: TaskId, dist: &Dist, dir: &Path, depth: usize) -> bool {
+    fn install_prebuilt(&self, job: &mut Job, id: TaskId, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
         job.chat(&format!("Using the prebuilt artifact {}\n", dir.display()));
         let meta = Meta::load_first(dir, &["blib/meta/MYMETA.json", "MYMETA.json"]).map(|(_, m)| m).unwrap_or_default();
         let deps = deps_from_prereqs(&meta.effective_prereqs(&[]), &["build", "runtime"], &self.opts.install_types);
         if !self.install_deps_bailout(job, id, &dist.distvname, depth, &deps) {
-            return false;
+            return DepOutcome::Failed;
         }
         if let Some(base) = &self.local_lib {
             let _g = self.install_lock.lock().unwrap();
             if let Err(e) = crate::store::rollout(dir, Path::new(base), &self.perl.archname, |_| {}) {
                 job.fail(&format!("Installing the artifact {} failed: {}", dist.distvname, e), true);
-                return false;
+                return DepOutcome::Failed;
             }
         }
         let msg = if self.opts.final_lib.is_some() {
@@ -520,10 +549,7 @@ impl Engine {
         };
         job.diag(&msg, true);
         self.artifacts.lock().unwrap().push(dir.to_path_buf());
-        if depth == 0 {
-            self.targets.lock().unwrap().push(dir.to_path_buf());
-        }
-        true
+        DepOutcome::Artifact(dir.to_path_buf())
     }
 
     /// The project cpanfile's per-module options (dist/url/mirror) for every dependency.
@@ -534,11 +560,6 @@ impl Engine {
     /// Artifacts built or used in this run.
     pub fn artifacts(&self) -> Vec<PathBuf> {
         self.artifacts.lock().unwrap().clone()
-    }
-
-    /// Artifacts of the requested targets.
-    pub fn targets(&self) -> Vec<PathBuf> {
-        self.targets.lock().unwrap().clone()
     }
 
     pub fn log_path(&self) -> PathBuf {
@@ -1020,7 +1041,7 @@ impl Engine {
         (self.opts.installdeps && depth == 0) || self.opts.showdeps || self.opts.scandeps
     }
 
-    fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> bool {
+    fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
         let mut has_skeleton = false;
         let (meta, has_meta) = match Meta::load_first(dir, &["META.json", "META.yml"]) {
             Some((file, m)) => {
@@ -1063,7 +1084,7 @@ impl Engine {
         let no_dynamic = meta.dynamic_config == Some(false);
         let skip_configure = self.opts.skip_configure || static_mode.is_some() || (no_dynamic && self.deps_only(depth));
         if !skip_configure && !self.install_deps_bailout(job, id, &target, depth, &config_deps) {
-            return false;
+            return DepOutcome::Failed;
         }
 
         let state = if static_mode.is_some() {
@@ -1129,22 +1150,22 @@ impl Engine {
                 let v = if dep.version.is_empty() || dep.version == "0" { String::new() } else { format!("~{}", dep.version) };
                 println!("{}{}", dep.module, v);
             }
-            return true;
+            return DepOutcome::Satisfied;
         }
 
         let distname = if !meta_name.is_empty() { format!("{meta_name}-{meta_version}") } else { stuff.to_string() };
 
         if !self.install_deps_bailout(job, id, &distname, depth, &deps) {
-            return false;
+            return DepOutcome::Failed;
         }
 
         if self.opts.installdeps && depth == 0 {
             if state.configured_ok {
                 job.diag(&format!("<== Installed dependencies for {stuff}. Finishing.\n"), false);
-                return true;
+                return DepOutcome::Satisfied;
             } else {
                 job.diag(&format!("! Configuring {} failed. See {} for details.\n", distname, self.log.path.display()), true);
-                return false;
+                return DepOutcome::Failed;
             }
         }
 
@@ -1170,13 +1191,13 @@ impl Engine {
                 "The distribution doesn't have a proper Makefile.PL/Build.PL".to_string()
             };
             job.fail(&format!("{} See {} for details.", why, self.log.path.display()), true);
-            return false;
+            return DepOutcome::Failed;
         };
 
         if installed && self.opts.test_only {
             job.ok("");
             job.diag(&format!("Successfully tested {distname}\n"), true);
-            true
+            DepOutcome::Satisfied
         } else if installed {
             let local = dist.module.as_ref().and_then(|m| self.local_versions.lock().unwrap().get(m).cloned().flatten());
             let version = dist.module_version.clone().filter(|v| !v.is_empty()).unwrap_or_else(|| if !meta_version.is_empty() { meta_version.clone() } else { dist.version.clone() });
@@ -1196,12 +1217,18 @@ impl Engine {
             }
             self.installed_dists.fetch_add(1, Ordering::SeqCst);
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
-            self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, depth);
-            true
+            match self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version) {
+                Ok(Some(artifact)) => DepOutcome::Artifact(artifact),
+                Ok(None) => DepOutcome::Satisfied,
+                Err(e) => {
+                    job.fail(&format!("Saving the artifact for {distname} failed: {e}"), true);
+                    DepOutcome::Failed
+                }
+            }
         } else {
             let what = if self.opts.test_only { "Testing" } else { "Installing" };
             job.fail(&format!("{} {} failed. See {} for details. Retry with --force to force install it.", what, stuff, self.log.path.display()), true);
-            false
+            DepOutcome::Failed
         }
     }
 
@@ -1251,13 +1278,30 @@ impl Engine {
         }
     }
 
-    fn save_meta(&self, target: &str, dist: &Dist, dir: &Path, provides: std::collections::BTreeMap<String, crate::pmfile::Provided>, module_name: &str, depth: usize) {
-        if dist.distvname.is_empty() || dist.source != Source::Cpan {
-            return;
+    /// Record the install (cpanm's .meta/<dist>/install.json in the lib, for CPAN dists)
+    /// and publish the build as an artifact when there's a store. Returns the artifact.
+    #[allow(clippy::too_many_arguments)]
+    fn save_meta(
+        &self,
+        target: &str,
+        dist: &Dist,
+        dir: &Path,
+        provides: std::collections::BTreeMap<String, crate::pmfile::Provided>,
+        module_name: &str,
+        meta_name: &str,
+        meta_version: &str,
+    ) -> Result<Option<PathBuf>> {
+        let from_cpan = !dist.distvname.is_empty() && dist.source == Source::Cpan;
+        if !from_cpan && self.opts.artifact_repo.is_none() {
+            return Ok(None);
         }
-        let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
-            Some(ib) => format!("{ib}/lib/perl5"),
-            None => self.perl.cfg("sitelibexp").to_string(),
+        // a local directory or tarball gets a name from its META
+        let distvname = if !dist.distvname.is_empty() {
+            dist.distvname.clone()
+        } else if !meta_name.is_empty() {
+            format!("{meta_name}-{meta_version}")
+        } else {
+            return Ok(None);
         };
         let mut prov = serde_json::Map::new();
         for (pkg, p) in &provides {
@@ -1268,43 +1312,40 @@ impl Engine {
             }
             prov.insert(pkg.clone(), serde_json::Value::Object(o));
         }
-        let version = provides.get(module_name).and_then(|p| p.version.clone()).unwrap_or_else(|| dist.version.clone());
+        let version = provides.get(module_name).and_then(|p| p.version.clone()).unwrap_or_else(|| if dist.version.is_empty() { meta_version.to_string() } else { dist.version.clone() });
         let json = serde_json::json!({
             "name": module_name,
             "target": target,
             "version": version,
-            "dist": dist.distvname,
+            "dist": distvname,
             "pathname": dist.pathname,
             "provides": prov,
         });
-        // blib/meta in the build dir (what makes it an artifact), then into the lib's .meta
-        let blib_meta = dir.join("blib/meta");
-        let artifact_ok = std::fs::create_dir_all(&blib_meta)
-            .and_then(|_| std::fs::write(blib_meta.join("install.json"), json.to_string()))
-            .and_then(|_| std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json")).map(|_| ()));
-        if let Err(e) = &artifact_ok {
-            self.log.diag(&format!("! Couldn't write the artifact metadata for {}: {}\n", dist.distvname, e), true);
-        }
-        let dest = Path::new(&base).join(&self.perl.archname).join(".meta").join(&dist.distvname);
-        let _g = self.install_lock.lock().unwrap();
-        if std::fs::create_dir_all(&dest).is_ok() {
-            let _ = std::fs::write(dest.join("install.json"), json.to_string());
-            let _ = std::fs::copy(dir.join("MYMETA.json"), dest.join("MYMETA.json"));
-        }
-        drop(_g);
-        if let Some(repo) = &self.opts.artifact_repo
-            && artifact_ok.is_ok()
-        {
-            match crate::store::import(dir, repo, &dist.cpanid, &dist.distvname) {
-                Ok(p) => {
-                    if depth == 0 {
-                        self.targets.lock().unwrap().push(p.clone());
-                    }
-                    self.artifacts.lock().unwrap().push(p)
-                }
-                Err(e) => self.log.diag(&format!("! Couldn't save the artifact {}: {}\n", dist.distvname, e), true),
+        if from_cpan {
+            let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
+                Some(ib) => format!("{ib}/lib/perl5"),
+                None => self.perl.cfg("sitelibexp").to_string(),
+            };
+            let dest = Path::new(&base).join(&self.perl.archname).join(".meta").join(&distvname);
+            let _g = self.install_lock.lock().unwrap();
+            if std::fs::create_dir_all(&dest).is_ok() {
+                let _ = std::fs::write(dest.join("install.json"), json.to_string());
+                let _ = std::fs::copy(dir.join("MYMETA.json"), dest.join("MYMETA.json"));
             }
         }
+        let Some(repo) = &self.opts.artifact_repo else { return Ok(None) };
+        // blib/meta is what makes the build dir an artifact
+        let blib_meta = dir.join("blib/meta");
+        std::fs::create_dir_all(&blib_meta).with_context(|| format!("creating {}", blib_meta.display()))?;
+        std::fs::write(blib_meta.join("install.json"), json.to_string())?;
+        if dir.join("MYMETA.json").exists() {
+            std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json"))?;
+        }
+        // a build in our work dir can be moved into the store; the user's own directory is copied
+        let copy = !dir.starts_with(&self.base);
+        let artifact = crate::store::import(dir, repo, if from_cpan { &dist.cpanid } else { "" }, &distvname, copy)?;
+        self.artifacts.lock().unwrap().push(artifact.clone());
+        Ok(Some(artifact))
     }
 
     fn find_prereqs(&self, job: &mut Job, dir: &Path, meta: &Meta, features: &[String], phases: &[&str]) -> Vec<Dep> {

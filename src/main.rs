@@ -190,9 +190,19 @@ fn install_main(a: InstallArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let ok = engine.run();
-    let loaded: Vec<store::Artifact> = engine.artifacts().iter().filter_map(|p| store::Artifact::load(p).ok()).collect();
-    let targets = engine.targets();
+    let report = engine.execute();
+    let ok = report.ok();
+    let mut loaded = vec![];
+    for p in engine.artifacts() {
+        match store::Artifact::load(&p) {
+            Ok(a) => loaded.push(a),
+            Err(e) => {
+                eprintln!("! Can't read the artifact {}: {}", p.display(), e);
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let targets = report.root_artifacts();
     let roots: Vec<&store::Artifact> = loaded.iter().filter(|a| targets.contains(&a.path)).collect();
     let pool: Vec<&store::Artifact> = loaded.iter().collect();
     let closure = store::runtime_closure(&roots, &pool);

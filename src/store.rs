@@ -302,7 +302,7 @@ pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
 }
 
 /// Copy a build directory into the store, replacing what's there (atomically, by rename).
-pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str) -> Result<PathBuf> {
+pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool) -> Result<PathBuf> {
     let store = &artifact_dir(store, cpanid, distvname).parent().unwrap().to_path_buf();
     std::fs::create_dir_all(store)?;
     let dest = store.join(distvname);
@@ -310,7 +310,7 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str) -> 
     let _ = std::fs::remove_dir_all(&tmp);
     // the build dir is disposable: move it (same filesystem under COPPER_HOME) and leave a
     // symlink behind so the work dir still shows it; copy across filesystems
-    if std::fs::rename(build_dir, &tmp).is_ok() {
+    if !copy && std::fs::rename(build_dir, &tmp).is_ok() {
         let _ = std::os::unix::fs::symlink(&dest, build_dir);
     } else {
         copy_tree(build_dir, &tmp)?;
