@@ -230,11 +230,12 @@ impl Engine {
             Some(p) if opts.perl.is_none() => p,
             _ => Perl::find(opts.perl.as_deref())?,
         };
-        if opts.artifact_repo.is_some() || opts.final_lib.is_some() {
+        opts.store_install |= opts.final_lib.is_some();
+        if opts.artifact_repo.is_some() || opts.store_install {
             // builds see their dependencies' blibs; COPPER_STAGING=1 for the old staging lib
             opts.no_staging = !std::env::var_os("COPPER_STAGING").is_some_and(|v| v == "1");
         }
-        if opts.final_lib.is_some() && opts.artifact_repo.is_none() {
+        if opts.store_install && opts.artifact_repo.is_none() {
             opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname)));
         }
         if opts.mirrors.is_empty() {
@@ -411,7 +412,7 @@ impl Engine {
         }
         let n = self.installed_dists.load(Ordering::SeqCst);
         // with a final lib the caller reports what was installed into it
-        if n > 0 && self.opts.final_lib.is_none() {
+        if n > 0 && !self.opts.store_install {
             self.log.diag(&format!("{} {} installed\n", n, if n > 1 { "distributions" } else { "distribution" }), true);
         }
         BuildReport { roots }
@@ -588,7 +589,7 @@ impl Engine {
                 return DepOutcome::Failed;
             }
         }
-        let msg = if self.opts.final_lib.is_some() {
+        let msg = if self.opts.store_install {
             format!("Using prebuilt {}\n", dist.distvname)
         } else {
             format!("Successfully installed {} (prebuilt)\n", dist.distvname)
@@ -1366,7 +1367,7 @@ impl Engine {
                 None => format!("installed {distname}"),
             };
             job.ok("");
-            if self.opts.final_lib.is_some() {
+            if self.opts.store_install {
                 job.diag(&format!("Built {distname}\n"), true);
             } else {
                 job.diag(&format!("Successfully {how}\n"), true);

@@ -488,21 +488,84 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 
 /// Install an artifact's blib into an install base, the way ExtUtils::Install does with
 /// ExtUtils::InstallPaths' install_map for install_base. Calls `each` with every target.
-pub fn rollout(artifact_dir: &Path, base: &Path, archname: &str, mut each: impl FnMut(&Path)) -> Result<()> {
+pub fn rollout(artifact_dir: &Path, base: &Path, archname: &str, each: impl FnMut(&Path)) -> Result<()> {
+    rollout_to(artifact_dir, &Layout::base(base, archname), each)
+}
+
+/// Where each blib directory installs.
+#[derive(Clone, Debug)]
+pub struct Layout {
+    pub lib: PathBuf,
+    pub arch: PathBuf,
+    pub bin: PathBuf,
+    pub script: PathBuf,
+    pub man1: Option<PathBuf>,
+    pub man3: Option<PathBuf>,
+}
+
+impl Layout {
+    /// An install base (local::lib / -L): lib/perl5, lib/perl5/$archname, bin, man.
+    pub fn base(base: &Path, archname: &str) -> Layout {
+        let lib = base.join("lib/perl5");
+        Layout {
+            arch: lib.join(archname),
+            lib,
+            bin: base.join("bin"),
+            script: base.join("bin"),
+            man1: Some(base.join("man/man1")),
+            man3: Some(base.join("man/man3")),
+        }
+    }
+
+    /// The perl's site directories (installsitelib and friends), as a global install uses.
+    pub fn site(perl: &crate::perl::Perl) -> Option<Layout> {
+        let dir = |k: &str| Some(perl.cfg(k)).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let bin = dir("installsitebin")?;
+        Some(Layout {
+            lib: dir("installsitelib")?,
+            arch: dir("installsitearch")?,
+            script: dir("installsitescript").unwrap_or_else(|| bin.clone()),
+            bin,
+            man1: dir("installsiteman1dir"),
+            man3: dir("installsiteman3dir"),
+        })
+    }
+
+    /// Can we install here? (the lib, arch and bin dirs, or their nearest existing parents, are writable)
+    pub fn writable(&self) -> bool {
+        [&self.lib, &self.arch, &self.bin].iter().all(|d| {
+            let mut p: &Path = d;
+            loop {
+                if p.exists() {
+                    let c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str())).unwrap_or_default();
+                    // SAFETY: a valid NUL-terminated path.
+                    return unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0;
+                }
+                match p.parent() {
+                    Some(q) => p = q,
+                    None => return false,
+                }
+            }
+        })
+    }
+}
+
+pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Path)) -> Result<()> {
     let blib = artifact_dir.join("blib");
-    let lib = base.join("lib/perl5");
     let to_dir = |d: &str| match d {
-        "lib" => lib.clone(),
-        "arch" => lib.join(archname),
-        "script" | "bin" => base.join("bin"),
-        "libdoc" => base.join("man/man3"),
-        _ => base.join("man/man1"),
+        "lib" => Some(layout.lib.clone()),
+        "arch" => Some(layout.arch.clone()),
+        "script" => Some(layout.script.clone()),
+        "bin" => Some(layout.bin.clone()),
+        "libdoc" => layout.man3.clone(),
+        _ => layout.man1.clone(),
     };
     let manifest = Manifest::read(artifact_dir).unwrap_or_else(|| Manifest::scan(artifact_dir));
     let mut pairs: Vec<(PathBuf, PathBuf)> = vec![];
     for d in BLIB_DIRS {
+        let Some(to) = to_dir(d) else { continue };
         for rel in manifest.files(d) {
-            pairs.push((blib.join(d).join(rel), to_dir(d).join(rel)));
+            pairs.push((blib.join(d).join(rel), to.join(rel)));
         }
     }
     let mut dirs: Vec<&Path> = pairs.iter().filter_map(|(_, t)| t.parent()).collect();
@@ -571,10 +634,10 @@ pub fn runtime_closure_with<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact], r
 
 /// Install an artifact into an install base the way a real install leaves it: the files,
 /// a .packlist for the main package, and .meta/<dist>/install.json + MYMETA.json.
-pub fn install(a: &Artifact, base: &Path, archname: &str) -> Result<()> {
+pub fn install(a: &Artifact, layout: &Layout) -> Result<()> {
     let mut files = vec![];
-    rollout(&a.path, base, archname, |f| files.push(f.display().to_string()))?;
-    let arch = base.join("lib/perl5").join(archname);
+    rollout_to(&a.path, layout, |f| files.push(f.display().to_string()))?;
+    let arch = &layout.arch;
     let packlist = arch.join("auto").join(a.package().replace("::", "/")).join(".packlist");
     if let Some(p) = packlist.parent() {
         std::fs::create_dir_all(p)?;

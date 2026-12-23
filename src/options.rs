@@ -44,6 +44,8 @@ pub struct Options {
     /// Build into the artifact store through a staging lib, then roll out only the targets'
     /// runtime closure into this lib (like `carmel rollout`; cpm's --final-install=runtime).
     pub final_lib: Option<String>,
+    /// The caller installs the results from the artifact store (copper install, -L or -g).
+    pub store_install: bool,
     /// build against dependencies' blibs instead of installing them into a staging lib
     pub no_staging: bool,
     /// an explicit lookup order (`copper install --resolver`); empty: cpanm's
@@ -103,6 +105,7 @@ impl Default for Options {
             rebuild: false,
             mirror_first: false,
             final_lib: None,
+            store_install: false,
             no_staging: false,
             resolvers: vec![],
             static_heuristic: std::env::var("COPPER_STATIC_INSTALL").map(|v| v != "optin").unwrap_or(true),

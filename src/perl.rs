@@ -22,7 +22,7 @@ pub struct Perl {
 const CONFIG_KEYS: &[&str] = &[
     "archname", "version", "path_sep", "installsitelib", "installsitebin", "installsitearch",
     "installsitescript", "archlibexp", "privlibexp", "vendorarch", "vendorlibexp", "sitelibexp",
-    "sitearchexp", "installbin", "installscript", "installman1dir", "installman3dir", "make", "perlpath", "startperl", "osname",
+    "sitearchexp", "installbin", "installscript", "installman1dir", "installman3dir", "installsiteman1dir", "installsiteman3dir", "make", "perlpath", "startperl", "osname",
 ];
 
 impl Perl {
@@ -47,7 +47,7 @@ impl Perl {
             let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
             let env = ["PERL5LIB", "PERLLIB", "PERL5OPT", "PERL_USE_UNSAFE_INC"].map(|v| std::env::var(v).unwrap_or_default()).join("\x01");
             let mut h = std::hash::DefaultHasher::new();
-            std::hash::Hash::hash(&(path, m.len(), mtime, env), &mut h);
+            std::hash::Hash::hash(&(path, m.len(), mtime, env, CONFIG_KEYS), &mut h);
             Some(format!("{:016x}", std::hash::Hasher::finish(&h)))
         })();
         let file = key.map(|k| crate::cache_dir().join("perl").join(format!("{k}.json")));

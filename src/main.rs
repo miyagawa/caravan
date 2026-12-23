@@ -78,6 +78,9 @@ struct InstallArgs {
     /// Library directory to install into (self-contained, like cpanm -L)
     #[arg(short = 'L', long = "local-lib", default_value = "local")]
     local_lib: String,
+    /// Install into the perl's site library (or ~/perl5 if that isn't writable), like cpm -g
+    #[arg(short = 'g', long = "global", conflicts_with = "local_lib")]
+    global: bool,
     /// Run each distribution's tests while installing (off by default; see `carmel test-deps`)
     #[arg(long = "test", short = 't')]
     test: bool,
@@ -189,7 +192,6 @@ fn install_main(a: InstallArgs) -> ExitCode {
     // Like `carmel rollout`: build everything into the artifact store through a staging lib,
     // then install only the targets' runtime closure into the lib. Configure/build-only
     // dependencies (and test modules some dists misdeclare as build requires) stay out.
-    let final_lib = std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib);
     let default_mirror = a.mirror.first().cloned().unwrap_or_else(|| "https://www.cpan.org/".into());
     let mut resolvers = vec![];
     for spec in &a.resolver {
@@ -211,10 +213,39 @@ fn install_main(a: InstallArgs) -> ExitCode {
     let home = copper_home();
     let staging = home.join("tmp").join(format!("install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
+    // where the closure goes: -L DIR (self-contained), or the site lib / ~/perl5 for -g
+    let mut found_perl = None;
+    let (layout, final_lib, where_) = if a.global {
+        let perl = match perl::Perl::find(a.perl.as_deref()) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("! {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let r = match store::Layout::site(&perl).filter(|l| l.writable()) {
+            Some(l) => {
+                let w = l.lib.display().to_string();
+                (l, None, w)
+            }
+            None => {
+                let home = options::expand_tilde("~/perl5");
+                eprintln!("! Can't write to {}: installing modules to {home}", perl.cfg("installsitelib"));
+                eprintln!("! Use them with: PERL5LIB={home}/lib/perl5 PATH={home}/bin:$PATH");
+                (store::Layout::base(std::path::Path::new(&home), &perl.archname), Some(home.clone()), home)
+            }
+        };
+        found_perl = Some(perl);
+        r
+    } else {
+        let lib = std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib.clone());
+        (store::Layout::base(std::path::Path::new(&lib), ""), Some(lib.clone()), lib)
+    };
     let o = options::Options {
         local_lib: Some(staging.to_string_lossy().into_owned()),
-        final_lib: Some(final_lib.clone()),
-        self_contained: true,
+        final_lib: final_lib.clone(),
+        store_install: true,
+        self_contained: !a.global,
         pod2man: false,
         notest: a.no_test || !a.test,
         force: a.force,
@@ -232,7 +263,7 @@ fn install_main(a: InstallArgs) -> ExitCode {
         argv: a.targets,
         ..Default::default()
     };
-    let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl: None }) {
+    let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl: found_perl }) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("{e}");
@@ -262,13 +293,13 @@ fn install_main(a: InstallArgs) -> ExitCode {
         let names = root.meta().map(|m| m.features.iter().map(|f| f.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
         names.into_iter().filter(|n| all_features || wanted.contains(n)).collect()
     });
-    let archname = engine.perl().archname.clone();
+    let layout = if a.global { layout } else { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) };
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
     let mut failed = false;
     for a in &closure {
-        if let Err(e) = store::install(a, std::path::Path::new(&final_lib), &archname) {
-            eprintln!("! Installing {} into {} failed: {}", a.distname(), final_lib, e);
+        if let Err(e) = store::install(a, &layout) {
+            eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
             failed = true;
         }
     }
@@ -280,7 +311,7 @@ fn install_main(a: InstallArgs) -> ExitCode {
             1 => " (1 build-only dependency stays in the artifact store)".into(),
             k => format!(" ({k} build-only dependencies stay in the artifact store)"),
         };
-        eprintln!("---> Installed {} {} into {}{}", n, if n == 1 { "distribution" } else { "distributions" }, final_lib, extra);
+        eprintln!("---> Installed {} {} into {}{}", n, if n == 1 { "distribution" } else { "distributions" }, where_, extra);
     }
     if ok && !failed { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
