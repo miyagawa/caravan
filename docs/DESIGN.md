@@ -119,6 +119,15 @@ Where the time goes, and the order of attack (from the user):
 | Skip `make install` (static install copies files; artifacts need no install at all) | planned |
 | Build once into blib and load from there (Carmel/cpm artifacts) | in progress |
 
+Static install is opt-out, not opt-in (`x_static_install` is rare in the wild, but most
+pure-Perl dists can be installed that way): copper builds blib itself (copy `lib/`, `script/`,
+`bin/`, no make) unless the dist has XS/C sources, `*.PL` file generators, a custom
+Build.PL subclass, or a Makefile.PL that does more than call WriteMakefile with stock
+arguments; `dynamic_config: 0` (or a configure step whose MYMETA matches META) is required.
+Anything unsure takes the normal configure/build path, and a failed static build retries
+the normal way. It's validated by comparing static vs real blib trees across a large corpus,
+and `--no-static-install` turns it off.
+
 Plack with tests, cold cache: copper 1:23 vs cpanm 2:50. Tests dominate the critical path,
 so the remaining levers above (test deps as artifacts, overlapping tests with dependents'
 builds) matter more than more raw parallelism.

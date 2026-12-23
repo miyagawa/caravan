@@ -18,6 +18,7 @@ mod pmfile;
 mod requirements;
 mod runner;
 mod snapshot;
+mod store;
 mod sync;
 mod unpack;
 mod version;

@@ -133,6 +133,7 @@ pub struct Engine {
     local_versions: Mutex<HashMap<String, Option<String>>>,
     mirror_indexes: Mutex<HashMap<String, Arc<OnceLock<Option<Arc<PackagesIndex>>>>>>,
     local_index: OnceLock<Option<PackagesIndex>>,
+    artifacts: Mutex<Vec<PathBuf>>,
 }
 
 pub struct Paths {
@@ -195,6 +196,7 @@ impl Engine {
             local_versions: Mutex::new(HashMap::new()),
             mirror_indexes: Mutex::new(HashMap::new()),
             local_index: OnceLock::new(),
+            artifacts: Mutex::new(vec![]),
         };
         e.log.chat(&format!(
             "copper ({}) {} on perl {} built for {}\nWork directory is {}\n",
@@ -430,6 +432,10 @@ impl Engine {
             return true;
         }
 
+        if let Some(prebuilt) = self.prebuilt(&dist) {
+            return self.install_prebuilt(job, id, &dist, &prebuilt, depth);
+        }
+
         job.diag(&format!("--> Working on {}\n", module), false);
 
         let dir = match dist.dir.clone() {
@@ -448,6 +454,42 @@ impl Engine {
         }
 
         self.build_stuff(job, id, module, &dist, &dir, depth)
+    }
+
+    // ---- artifact store -----------------------------------------------------------
+
+    fn prebuilt(&self, dist: &Dist) -> Option<PathBuf> {
+        let repo = self.opts.artifact_repo.as_ref()?;
+        if self.opts.rebuild || dist.distvname.is_empty() || dist.source != Source::Cpan {
+            return None;
+        }
+        let dir = repo.join(&dist.distvname);
+        dir.join("blib/meta/install.json").is_file().then_some(dir)
+    }
+
+    /// Use a prebuilt artifact: satisfy its dependencies, then copy its blib into the lib.
+    fn install_prebuilt(&self, job: &mut Job, id: TaskId, dist: &Dist, dir: &Path, depth: usize) -> bool {
+        job.chat(&format!("Using the prebuilt artifact {}\n", dir.display()));
+        let meta = Meta::load_first(dir, &["blib/meta/MYMETA.json", "MYMETA.json"]).map(|(_, m)| m).unwrap_or_default();
+        let deps = deps_from_prereqs(&meta.effective_prereqs(&[]), &["build", "runtime"], &self.opts.install_types);
+        if !self.install_deps_bailout(job, id, &dist.distvname, depth, &deps) {
+            return false;
+        }
+        if let Some(base) = &self.local_lib {
+            let _g = self.install_lock.lock().unwrap();
+            if let Err(e) = crate::store::rollout(dir, Path::new(base), &self.perl.archname, |_| {}) {
+                job.fail(&format!("Installing the artifact {} failed: {}", dist.distvname, e), true);
+                return false;
+            }
+        }
+        job.diag(&format!("Successfully installed {} (prebuilt)\n", dist.distvname), true);
+        self.artifacts.lock().unwrap().push(dir.to_path_buf());
+        true
+    }
+
+    /// Artifacts built or used in this run.
+    pub fn artifacts(&self) -> Vec<PathBuf> {
+        self.artifacts.lock().unwrap().clone()
     }
 
     // ---- resolution -------------------------------------------------------------
@@ -1042,11 +1084,24 @@ impl Engine {
             "pathname": dist.pathname,
             "provides": prov,
         });
+        // blib/meta in the build dir (what makes it an artifact), then into the lib's .meta
+        let blib_meta = dir.join("blib/meta");
+        if std::fs::create_dir_all(&blib_meta).is_ok() {
+            let _ = std::fs::write(blib_meta.join("install.json"), json.to_string());
+            let _ = std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json"));
+        }
         let dest = Path::new(&base).join(&self.perl.archname).join(".meta").join(&dist.distvname);
         let _g = self.install_lock.lock().unwrap();
         if std::fs::create_dir_all(&dest).is_ok() {
             let _ = std::fs::write(dest.join("install.json"), json.to_string());
             let _ = std::fs::copy(dir.join("MYMETA.json"), dest.join("MYMETA.json"));
+        }
+        drop(_g);
+        if let Some(repo) = &self.opts.artifact_repo {
+            match crate::store::import(dir, repo, &dist.distvname) {
+                Ok(p) => self.artifacts.lock().unwrap().push(p),
+                Err(e) => self.log.diag(&format!("! Couldn't save the artifact {}: {}\n", dist.distvname, e), true),
+            }
         }
     }
 

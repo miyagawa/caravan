@@ -35,6 +35,10 @@ pub struct Options {
     pub mirror_index: Option<String>,
     pub cpanmetadb: String,
     pub cascade_search: bool,
+    /// Build into (and reuse prebuilt artifacts from) this artifact store directory.
+    pub artifact_repo: Option<std::path::PathBuf>,
+    /// Build again even when the artifact store has the distribution.
+    pub rebuild: bool,
     pub perl: Option<String>,
     pub local_lib: Option<String>,
     pub self_contained: bool,
@@ -84,6 +88,8 @@ impl Default for Options {
             mirror_index: None,
             cpanmetadb: "http://cpanmetadb.plackperl.org/v1.0/".into(),
             cascade_search: false,
+            artifact_repo: None,
+            rebuild: false,
             perl: None,
             local_lib: None,
             self_contained: false,
