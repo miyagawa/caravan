@@ -22,6 +22,29 @@ pub mod carton;
 
 const DEFAULT_MIRROR: &str = "https://cpan.metacpan.org/";
 
+/// `add --help` and friends: the commands copper added to Carmel's.
+fn command_help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "add" => "Usage: add [--test|--develop|--build|--configure|--phase P] MODULE...
+
+Adds requirements to the cpanfile (creating it if there's none), then installs and writes
+cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
+
+  Foo            requires 'Foo';
+  Foo@1.2        requires 'Foo', '== 1.2';
+  \"Foo~>= 1.0\"   requires 'Foo', '>= 1.0';
+
+A module already in the cpanfile has its version range replaced.
+",
+        "remove" | "rm" => "Usage: remove MODULE...
+
+Removes the modules' requires lines from the cpanfile (any phase), then installs and
+rewrites cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
+",
+        _ => return None,
+    })
+}
+
 pub fn main(mut args: Vec<String>) -> ExitCode {
     let mut verbose = false;
     if args.first().map(|a| a.as_str()) == Some("exec") {
@@ -51,6 +74,12 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         }
         _ => true,
     });
+    if cmd_override == Some("help")
+        && let Some(text) = args.first().and_then(|c| command_help(c))
+    {
+        print!("{text}");
+        return ExitCode::SUCCESS;
+    }
     if let Some(c) = cmd_override {
         args.insert(0, c.to_string());
     }
