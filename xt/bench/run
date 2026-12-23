@@ -1,0 +1,36 @@
+#!/bin/zsh
+# Benchmark harness (PER-27). Usage: xt/bench/run [target ...]   (default: Plack Moose Dancer2)
+# Scenarios per target, all with tests off and a shared download cache (xt/.tmp/bench/cache):
+#   cold-store   empty artifact store, tarballs + index cached     (configure/build/scheduling)
+#   warm-new     warm store, empty target lib                      (resolution + materialization)
+#   noop         warm store, target already installed               (fixed per-command cost)
+#   carmel-cold  carmel install, empty store                        (Carmel build path)
+#   carmel-warm  carmel install in a second project, warm store     (locked/prebuilt path)
+# Prints wall seconds (best of N for the fast scenarios). COPPER=path overrides the binary.
+set -u
+root=${0:A:h:h:h}
+C=${COPPER:-$root/target/release/copper}
+B=$root/xt/.tmp/bench
+if (( $# )); then targets=($@); else targets=(Plack Moose Dancer2); fi
+unset PERL_CPANM_OPT PERL5LIB PERL_LOCAL_LIB_ROOT PERL_MM_OPT PERL_MB_OPT
+export COPPER_CACHE_DIR=$B/cache
+now() { perl -MTime::HiRes=time -e 'printf "%.3f", time' }
+timeit() { local s=$(now); "$@" >>$B/log 2>&1; local rc=$?; perl -e "printf '%.2f', $(now)-$s"; (( rc )) && printf '!'; }
+best() { local n=$1; shift; local b=999; for i in $(seq $n); do local t=$(timeit "$@"); t=${t%!}; (( t < b )) && b=$t; done; printf '%.2f' $b; }
+mkdir -p $B; : > $B/log
+printf '%-10s %10s %10s %8s %12s %12s\n' target cold-store warm-new noop carmel-cold carmel-warm
+for t in $targets; do
+  w=$B/$t; rm -rf $w; mkdir -p $w/p1 $w/p2
+  # prime the download cache once (not timed)
+  COPPER_HOME=$w/prime $C install -L $w/prime/l $t >>$B/log 2>&1
+  export COPPER_HOME=$w/home
+  cs=$(timeit $C install -L $w/l1 $t)
+  wn=$(best 3 zsh -c "rm -rf $w/l2; $C install -L $w/l2 $t")
+  no=$(best 5 $C install -L $w/l1 $t)
+  print "requires '$t';" > $w/p1/cpanfile; print "requires '$t';" > $w/p2/cpanfile
+  export COPPER_HOME=$w/carmel
+  cc=$(cd $w/p1 && timeit $C carmel install)
+  cw=$(cd $w/p2 && best 3 zsh -c "rm -rf .carmel cpanfile.snapshot; $C carmel install")
+  printf '%-10s %10s %10s %8s %12s %12s\n' $t $cs $wn $no $cc $cw
+done
+echo "(log: $B/log)"
