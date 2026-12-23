@@ -230,6 +230,8 @@ impl State {
 type IndexCell = Arc<OnceLock<Option<Arc<PackagesIndex>>>>;
 
 pub struct Engine {
+    /// can this perl build XS? (probed once per perl, in the background; PER-54)
+    cc_ok: std::sync::Arc<OnceLock<Option<PathBuf>>>,
     pub opts: Options,
     pub perl: Perl,
     checker: ModuleChecker,
@@ -316,7 +318,7 @@ impl Engine {
         let mirrors: Vec<String> = opts.mirrors.iter().map(|m| m.trim_end_matches('/').to_string()).collect();
 
         // work directory and build.log, laid out like ~/.cpanm
-        let home = paths.home;
+        let home = paths.home.clone();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let base = home.join("work").join(format!("{}.{}", now, std::process::id()));
         prune_work_dirs(&home.join("work"), opts.auto_cleanup);
@@ -366,6 +368,7 @@ impl Engine {
             artifacts: Mutex::new(vec![]),
             closures: Mutex::new(HashMap::new()),
             edges: Mutex::new(HashMap::new()),
+            cc_ok: std::sync::Arc::new(OnceLock::new()),
             cpanfile_global: OnceLock::new(),
             cpanfile_requirements: Mutex::new(None),
         };
@@ -378,7 +381,48 @@ impl Engine {
             e.base.display()
         ));
         e.bootstrap_local_lib();
+        let cc_cache_dir = e.cache_dir.clone();
+        e.start_cc_probe(&cc_cache_dir);
         Ok(e)
+    }
+
+    /// Find out in the background whether this perl can build XS, the way ExtUtils::CBuilder
+    /// does (compile and link a loadable object), once per perl and compiler; when it can,
+    /// configure steps get Copper::HasCompiler, which answers ExtUtils::HasCompiler's plain
+    /// question without compiling again (~200ms each for Moose, Package-Stash, ...).
+    fn start_cc_probe(&self, cache_dir: &Path) {
+        if !self.opts.no_staging || self.opts.pure_perl || std::env::var_os("COPPER_NO_CC_CACHE").is_some() {
+            return;
+        }
+        let cell = self.cc_ok.clone();
+        let perl = self.perl.path.clone();
+        let mtime = std::fs::metadata(&perl).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+        let key = format!("{}\n{}\n{}\n{}\n{}", perl.display(), mtime, self.perl.cfg("cc"), std::env::var("SDKROOT").unwrap_or_default(), std::env::var("DEVELOPER_DIR").unwrap_or_default());
+        let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
+        let cache = cache_dir.join(format!("cc-probe-{hash:016x}"));
+        let runtime = || crate::carmel::runtime_lib("hascompiler", &[("Copper/HasCompiler.pm", include_str!("runtime/Copper/HasCompiler.pm"))]).ok();
+        if let Ok(v) = std::fs::read_to_string(&cache) {
+            let _ = cell.set(if v.trim() == "1" { runtime() } else { None });
+            return;
+        }
+        std::thread::spawn(move || {
+            let ok = std::process::Command::new(&perl)
+                .args(["-MExtUtils::CBuilder", "-e", "exit(ExtUtils::CBuilder->new(quiet => 1)->have_compiler ? 0 : 1)"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if let Some(d) = cache.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let tmp = cache.with_extension(format!("tmp-{}", std::process::id()));
+            if std::fs::write(&tmp, if ok { "1" } else { "0" }).is_ok() {
+                let _ = std::fs::rename(&tmp, &cache);
+            }
+            crate::trace::mark(|| format!("compiler probe: {ok}"));
+            let _ = cell.set(if ok { runtime() } else { None });
+        });
     }
 
     // ---- local::lib -------------------------------------------------------------
@@ -2171,6 +2215,11 @@ impl Engine {
             ("PERL_MB_OPT".to_string(), mb_opt),
             ("PERL_USE_UNSAFE_INC".to_string(), unsafe_inc),
         ];
+        let mut env = env;
+        if let Some(Some(rt)) = self.cc_ok.get() {
+            let old = self.env_get("PERL5OPT").unwrap_or_default();
+            env.push(("PERL5OPT".to_string(), format!("{old} -I{} -MCopper::HasCompiler", rt.display()).trim_start().to_string()));
+        }
         let args = if depth == 0 { self.opts.build_args.get("configure") } else { None };
         let perl = self.perl.path.to_string_lossy().into_owned();
 
@@ -2222,8 +2271,11 @@ impl Engine {
             // slot again (taking the extras first could leave none for it: a hang)
             let own = self.work_sem.acquire();
             let extra = self.work_sem.try_acquire_up_to(7);
-            if !extra.is_empty() {
-                let j = extra.len() + 1;
+            // at least -j4 even when every slot is taken: the -j is fixed when make starts,
+            // and a long XS build (Moose's make: 0.66s at -j8, 1.7s plain) that happens to
+            // start in a busy moment shouldn't run serially after the others finish
+            let j = (extra.len() + 1).max(4.min(self.opts.jobs));
+            if j > 1 {
                 let ok = self.build_held(job, dir, meta, vec![self.make.clone(), format!("-j{j}")], depth);
                 drop(extra);
                 drop(own);

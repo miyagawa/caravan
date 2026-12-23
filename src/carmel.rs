@@ -2034,7 +2034,7 @@ const CARMEL_RUNTIME: &[(&str, &str)] = &[
 const COPPER_RUNTIME: &[(&str, &str)] = &[("Copper/Isolate.pm", include_str!("runtime/Copper/Isolate.pm"))];
 
 /// Write a runtime's perl files once (per copper version and contents) and return the dir.
-fn runtime_lib(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
+pub(crate) fn runtime_lib(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
     // FNV-1a over the files, so changed contents get a new directory even within a version
     let hash = files.iter().flat_map(|(n, b)| n.bytes().chain(b.bytes())).fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
     let dir = copper_home().join("runtime").join(format!("{}-{name}-{:08x}", env!("CARGO_PKG_VERSION"), hash as u32));
