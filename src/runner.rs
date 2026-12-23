@@ -77,6 +77,7 @@ pub fn shell_quote(s: &str) -> String {
 }
 
 pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path) -> Outcome {
+    crate::trace::mark(|| format!("run {:?}", spec));
     let mut cmd = match &spec.argv {
         Argv::List(v) => {
             let mut c = Command::new(&v[0]);

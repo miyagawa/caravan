@@ -318,6 +318,7 @@ impl Engine {
 
     /// Run cpanm's main loop over the targets. Returns true if all succeeded.
     pub fn run(&self) -> bool {
+        crate::trace::mark(|| "engine run".into());
         let mut fail = vec![];
         for arg in &self.opts.argv {
             let mut module = arg.clone();

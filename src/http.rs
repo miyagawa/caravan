@@ -50,6 +50,8 @@ impl Http {
 
     /// Download to a file (atomically, via a temp file next to it).
     pub fn download(&self, url: &str, dest: &Path) -> Result<bool> {
+        crate::trace::HTTP_REQUESTS.add(1);
+        crate::trace::mark(|| format!("download {url}"));
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -81,6 +83,8 @@ impl Http {
         }
         let mtime = dest.metadata()?.modified()?;
         let since = httpdate(mtime);
+        crate::trace::HTTP_REQUESTS.add(1);
+        crate::trace::mark(|| format!("mirror {url}"));
         match self.agent.get(url).set("If-Modified-Since", &since).call() {
             Ok(resp) => {
                 let tmp = temp_path(dest);

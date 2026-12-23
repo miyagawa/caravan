@@ -22,6 +22,7 @@ mod snapshot;
 mod static_install;
 mod store;
 mod sync;
+mod trace;
 mod unpack;
 mod version;
 
@@ -105,11 +106,11 @@ fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
 
-fn copper_home() -> PathBuf {
+pub(crate) fn copper_home() -> PathBuf {
     std::env::var_os("COPPER_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{NAME}")))
 }
 
-fn cache_dir() -> PathBuf {
+pub(crate) fn cache_dir() -> PathBuf {
     std::env::var_os("COPPER_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| copper_home().join("cache"))
 }
 
@@ -219,6 +220,14 @@ fn install_main(a: InstallArgs) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    trace::start();
+    let code = real_main();
+    trace::report();
+    code
+}
+
+fn real_main() -> ExitCode {
+    trace::mark(|| "main".into());
     runner::install_signal_handlers();
     let argv: Vec<String> = std::env::args().collect();
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();

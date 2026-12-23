@@ -27,11 +27,68 @@ const CONFIG_KEYS: &[&str] = &[
 
 impl Perl {
     pub fn find(explicit: Option<&str>) -> Result<Perl> {
+        crate::trace::mark(|| "detecting perl".into());
+        let _t = TraceDone("perl detected");
         let path = match explicit {
             Some(p) => PathBuf::from(p),
             None => which("perl").ok_or_else(|| anyhow!("perl not found in PATH"))?,
         };
-        Perl::detect(&path)
+        // a plenv shim is a shell script that costs ~50ms per run: resolve it as plenv would
+        let path = resolve_plenv_shim(&path).unwrap_or(path);
+        crate::trace::mark(|| format!("perl is {}", path.display()));
+        Perl::detect_cached(&path)
+    }
+
+    /// `detect`, cached in <cache>/perl/ by the binary's path, size and mtime and the
+    /// environment that changes @INC.
+    pub fn detect_cached(path: &Path) -> Result<Perl> {
+        let key = (|| {
+            let m = std::fs::metadata(path).ok()?;
+            let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+            let env = ["PERL5LIB", "PERLLIB", "PERL5OPT", "PERL_USE_UNSAFE_INC"].map(|v| std::env::var(v).unwrap_or_default()).join("\x01");
+            let mut h = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&(path, m.len(), mtime, env), &mut h);
+            Some(format!("{:016x}", std::hash::Hasher::finish(&h)))
+        })();
+        let file = key.map(|k| crate::cache_dir().join("perl").join(format!("{k}.json")));
+        if let Some(f) = &file
+            && let Ok(text) = std::fs::read_to_string(f)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(p) = Perl::from_json(&v)
+        {
+            return Ok(p);
+        }
+        let p = Perl::detect(path)?;
+        if let Some(f) = &file
+            && let Some(dir) = f.parent()
+            && std::fs::create_dir_all(dir).is_ok()
+        {
+            let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
+            if std::fs::write(&tmp, p.to_json().to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, f);
+            }
+        }
+        Ok(p)
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "path": self.path, "version": self.version, "archname": self.archname, "config": self.config, "inc": self.inc })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<Perl> {
+        let s = |k: &str| v[k].as_str().map(String::from);
+        let path = PathBuf::from(s("path")?);
+        // the binary it resolved to must still be there
+        if !path.is_file() {
+            return None;
+        }
+        Some(Perl {
+            path,
+            version: s("version")?,
+            archname: s("archname")?,
+            config: v["config"].as_object()?.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect(),
+            inc: v["inc"].as_array()?.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        })
     }
 
     pub fn detect(path: &Path) -> Result<Perl> {
@@ -39,6 +96,7 @@ impl Perl {
             r#"use Config; print "\$]=$]\0"; print "$_=", (defined $Config{{$_}} ? $Config{{$_}} : ''), "\0" for qw({}); print "INC=", join("\x01", grep !ref, @INC), "\0"; print "X=", $^X, "\0";"#,
             CONFIG_KEYS.join(" ")
         );
+        crate::trace::PERL_SPAWNS.add(1);
         let out = Command::new(path)
             .arg("-e")
             .arg(&script)
@@ -152,6 +210,8 @@ pub struct ModuleChecker {
 
 impl ModuleChecker {
     pub fn spawn(perl: &Perl) -> Result<ModuleChecker> {
+        crate::trace::PERL_SPAWNS.add(1);
+        crate::trace::mark(|| "module checker spawned".into());
         let mut child = Command::new(&perl.path)
             .arg("-e")
             .arg(HELPER)
@@ -167,6 +227,7 @@ impl ModuleChecker {
     }
 
     pub fn find(&self, module: &str, inc: &[String], perl_lib: &[String]) -> Result<Option<Installed>> {
+        crate::trace::HELPER_QUERIES.add(1);
         let mut p = self.proc.lock().unwrap();
         let line = format!("{}\t{}\t{}\n", module, perl_lib.join("\x01"), inc.join("\t"));
         p.stdin.write_all(line.as_bytes())?;
@@ -190,4 +251,55 @@ impl ModuleChecker {
             deprecated: f[5] == "1",
         }))
     }
+}
+
+/// Traces when dropped (end of a scope).
+struct TraceDone(&'static str);
+
+impl Drop for TraceDone {
+    fn drop(&mut self) {
+        crate::trace::mark(|| self.0.to_string());
+    }
+}
+
+/// If `path` is a plenv shim, the perl it would run (plenv-version-name's rules:
+/// PLENV_VERSION, then .perl-version / .plenv-version from PLENV_DIR or the current
+/// directory upward, then $PLENV_ROOT/{version,global,default}). None for "system", for
+/// a version that isn't installed, or when it's not a shim; the caller then runs the shim.
+pub fn resolve_plenv_shim(path: &Path) -> Option<PathBuf> {
+    let shims = path.parent()?;
+    if shims.file_name()? != "shims" {
+        return None;
+    }
+    let root = std::env::var_os("PLENV_ROOT").map(PathBuf::from).unwrap_or_else(|| shims.parent().unwrap().to_path_buf());
+    if shims.parent()? != root || !root.join("versions").is_dir() {
+        return None;
+    }
+    let read = |f: &Path| -> Option<String> {
+        let text = std::fs::read_to_string(f).ok()?;
+        text.split_whitespace().next().map(String::from)
+    };
+    let local = |start: &Path| -> Option<PathBuf> {
+        start.ancestors().find_map(|d| {
+            [".perl-version", ".plenv-version"].iter().map(|n| d.join(n)).find(|f| f.exists())
+        })
+    };
+    let version = match std::env::var("PLENV_VERSION") {
+        Ok(v) if !v.is_empty() => v,
+        _ => {
+            let dir = std::env::var_os("PLENV_DIR").map(PathBuf::from);
+            let cwd = std::env::current_dir().ok()?;
+            let file = dir
+                .as_deref()
+                .and_then(local)
+                .or_else(|| local(&cwd))
+                .or_else(|| ["version", "global", "default"].iter().map(|n| root.join(n)).find(|f| f.exists()))?;
+            read(&file)?
+        }
+    };
+    if version == "system" {
+        return None;
+    }
+    let name = path.file_name()?;
+    [version.as_str(), version.trim_start_matches("perl-")].iter().map(|v| root.join("versions").join(v).join("bin").join(name)).find(|p| p.is_file())
 }

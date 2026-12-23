@@ -1,0 +1,60 @@
+//! COPPER_TRACE=1: print elapsed milliseconds at interesting points (startup, perl detection,
+//! index loads, ...) to stderr. COPPER_STATS=1: print counters at exit. Cheap when off.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+static START: OnceLock<Instant> = OnceLock::new();
+
+fn enabled(var: &str) -> bool {
+    std::env::var_os(var).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+pub fn start() {
+    START.get_or_init(Instant::now);
+}
+
+/// Print a trace line when COPPER_TRACE is set.
+pub fn mark(what: impl FnOnce() -> String) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| enabled("COPPER_TRACE")) {
+        let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0;
+        eprintln!("[trace {ms:8.1}ms] {}", what());
+    }
+}
+
+pub struct Counter(pub &'static str, AtomicU64);
+
+impl Counter {
+    pub const fn new(name: &'static str) -> Counter {
+        Counter(name, AtomicU64::new(0))
+    }
+    pub fn add(&self, n: u64) {
+        self.1.fetch_add(n, Ordering::Relaxed);
+    }
+    pub fn get(&self) -> u64 {
+        self.1.load(Ordering::Relaxed)
+    }
+}
+
+pub static PERL_SPAWNS: Counter = Counter::new("perl processes");
+pub static HELPER_QUERIES: Counter = Counter::new("module checks via perl helper");
+pub static INDEX_LOADS: Counter = Counter::new("02packages loads");
+pub static HTTP_REQUESTS: Counter = Counter::new("HTTP requests");
+pub static CONFIGURES: Counter = Counter::new("configure runs");
+pub static BUILDS: Counter = Counter::new("make/Build runs");
+pub static INSTALLS: Counter = Counter::new("make/Build install runs");
+pub static FILES_COPIED: Counter = Counter::new("files copied");
+
+/// Print counters when COPPER_STATS is set.
+pub fn report() {
+    if !enabled("COPPER_STATS") {
+        return;
+    }
+    let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0;
+    eprintln!("--- copper stats ({ms:.0}ms)");
+    for c in [&PERL_SPAWNS, &HELPER_QUERIES, &INDEX_LOADS, &HTTP_REQUESTS, &CONFIGURES, &BUILDS, &INSTALLS, &FILES_COPIED] {
+        eprintln!("{:>8}  {}", c.get(), c.0);
+    }
+}

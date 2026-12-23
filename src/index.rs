@@ -23,7 +23,18 @@ pub struct Found {
 /// A parsed 02packages.details.txt.
 pub struct PackagesIndex {
     map: HashMap<String, (String, String)>, // package -> (version, path)
+    /// a big index (CPAN's 02packages): a sorted "pkg\tver\tpath\n" table, mmap'd
+    sorted: Option<Table>,
 }
+
+/// The sidecar lookup table written next to a downloaded 02packages.details.txt.gz, so
+/// that later runs binary-search it instead of gunzipping and parsing ~280k lines.
+struct Table {
+    map: Mmap,
+    body: usize, // offset of the first record (after the header line)
+}
+
+const TABLE_MAGIC: &str = "copper-02packages-table v1";
 
 impl PackagesIndex {
     pub fn parse(text: &str) -> PackagesIndex {
@@ -41,10 +52,25 @@ impl PackagesIndex {
                 map.insert(pkg.to_string(), (ver.to_string(), path.to_string()));
             }
         }
-        PackagesIndex { map }
+        PackagesIndex { map, sorted: None }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        match &self.sorted {
+            Some(t) => t.body >= t.map.len(),
+            None => self.map.is_empty(),
+        }
     }
 
     pub fn load_file(path: &Path) -> Result<PackagesIndex> {
+        crate::trace::INDEX_LOADS.add(1);
+        crate::trace::mark(|| format!("loading {}", path.display()));
+        if path.extension().is_some_and(|e| e == "gz")
+            && let Ok(idx) = Self::load_table(path)
+        {
+            crate::trace::mark(|| "index table ready".into());
+            return Ok(idx);
+        }
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let text = if path.extension().map(|e| e == "gz").unwrap_or(false) || bytes.starts_with(&[0x1f, 0x8b]) {
             let mut s = String::new();
@@ -56,7 +82,71 @@ impl PackagesIndex {
         Ok(PackagesIndex::parse(&text))
     }
 
+    /// Use (or build) the sorted table next to a .gz index. The table is valid for the .gz
+    /// with the size and mtime recorded in its header.
+    fn load_table(gz: &Path) -> Result<PackagesIndex> {
+        let meta = gz.metadata()?;
+        let stamp = format!(
+            "{} {} {}",
+            TABLE_MAGIC,
+            meta.len(),
+            meta.modified()?.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        );
+        let table = gz.with_extension("table");
+        let valid = |m: &Mmap| m.as_bytes().split(|&b| b == b'\n').next() == Some(stamp.as_bytes());
+        if let Ok(m) = Mmap::open(&table)
+            && valid(&m)
+        {
+            return Ok(PackagesIndex { map: HashMap::new(), sorted: Some(Table { body: stamp.len() + 1, map: m }) });
+        }
+        // build it: gunzip, sort the records, write atomically
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(gz)?).read_to_string(&mut text)?;
+        let mut recs: Vec<(&str, &str, &str)> = vec![];
+        let mut in_body = false;
+        for line in text.lines() {
+            if !in_body {
+                in_body = line.trim().is_empty();
+                continue;
+            }
+            let mut it = line.split_whitespace();
+            if let (Some(pkg), Some(ver), Some(path)) = (it.next(), it.next(), it.next()) {
+                recs.push((pkg, ver, path));
+            }
+        }
+        recs.sort_by(|a, b| a.0.cmp(b.0));
+        recs.dedup_by(|a, b| a.0 == b.0);
+        let mut out = String::with_capacity(text.len());
+        out.push_str(&stamp);
+        out.push('\n');
+        for (p, v, d) in &recs {
+            out.push_str(p);
+            out.push('\t');
+            out.push_str(v);
+            out.push('\t');
+            out.push_str(d);
+            out.push('\n');
+        }
+        let tmp = table.with_extension(format!("table.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, out)?;
+        std::fs::rename(&tmp, &table)?;
+        let m = Mmap::open(&table)?;
+        if !valid(&m) {
+            anyhow::bail!("index table changed while writing");
+        }
+        Ok(PackagesIndex { map: HashMap::new(), sorted: Some(Table { body: stamp.len() + 1, map: m }) })
+    }
+
     pub fn lookup(&self, package: &str) -> Option<Found> {
+        if let Some(t) = &self.sorted {
+            let (v, p) = t.find(package)?;
+            return Some(Found {
+                package: package.to_string(),
+                version: if v == "undef" { None } else { Some(v.to_string()) },
+                distfile: p.to_string(),
+                download_uri: None,
+            });
+        }
         self.map.get(package).map(|(v, p)| Found {
             package: package.to_string(),
             version: if v == "undef" { None } else { Some(v.clone()) },
@@ -80,7 +170,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
         anyhow::bail!("Cannot fetch {url}");
     }
     match PackagesIndex::load_file(&local) {
-        Ok(idx) if !idx.map.is_empty() => Ok(idx),
+        Ok(idx) if !idx.is_empty() => Ok(idx),
         // a truncated or empty cached copy: drop it and fetch it once more
         _ => {
             let _ = std::fs::remove_file(&local);
@@ -88,7 +178,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
                 anyhow::bail!("Cannot fetch {url}");
             }
             let idx = PackagesIndex::load_file(&local)?;
-            if idx.map.is_empty() {
+            if idx.is_empty() {
                 let _ = std::fs::remove_file(&local);
                 anyhow::bail!("{url} has no packages");
             }
@@ -190,4 +280,143 @@ pub fn search_metacpan(http: &Http, package: &str, range: Option<&str>, dev: boo
         download_uri: Some(format!("http://cpan.metacpan.org/authors/id/{distfile}")),
         distfile,
     }))
+}
+
+impl Table {
+    /// Binary search over the sorted records (byte offsets, realigned to line starts).
+    fn find(&self, package: &str) -> Option<(&str, &str)> {
+        let data = self.map.as_bytes();
+        let key = package.as_bytes();
+        let line_at = |pos: usize| -> (usize, usize) {
+            // start of the line containing pos, and its end (exclusive of '\n')
+            let start = data[self.body..pos].iter().rposition(|&b| b == b'\n').map(|i| self.body + i + 1).unwrap_or(self.body);
+            let end = data[start..].iter().position(|&b| b == b'\n').map(|i| start + i).unwrap_or(data.len());
+            (start, end)
+        };
+        let (mut lo, mut hi) = (self.body, data.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let (start, end) = line_at(mid);
+            let line = &data[start..end];
+            let pkg = line.split(|&b| b == b'\t').next().unwrap_or(line);
+            match pkg.cmp(key) {
+                std::cmp::Ordering::Equal => {
+                    let line = std::str::from_utf8(line).ok()?;
+                    let mut it = line.split('\t').skip(1);
+                    return Some((it.next()?, it.next()?));
+                }
+                std::cmp::Ordering::Less => lo = end + 1,
+                std::cmp::Ordering::Greater => hi = start,
+            }
+        }
+        None
+    }
+}
+
+/// A read-only memory map of a whole file.
+struct Mmap {
+    ptr: *const u8,
+    len: usize,
+}
+
+// SAFETY: the mapping is read-only and never mutated; the file is replaced only by rename.
+unsafe impl Send for Mmap {}
+unsafe impl Sync for Mmap {}
+
+impl Mmap {
+    fn open(path: &Path) -> Result<Mmap> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open(path)?;
+        let len = f.metadata()?.len() as usize;
+        if len == 0 {
+            return Ok(Mmap { ptr: std::ptr::null(), len: 0 });
+        }
+        // SAFETY: a fresh private read-only mapping of an open file of `len` bytes.
+        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0) };
+        if ptr == libc::MAP_FAILED {
+            anyhow::bail!("mmap {}: {}", path.display(), std::io::Error::last_os_error());
+        }
+        Ok(Mmap { ptr: ptr as *const u8, len })
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: ptr/len describe a live mapping owned by self.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for Mmap {
+    fn drop(&mut self) {
+        if self.len > 0 {
+            // SAFETY: unmapping the mapping created in open().
+            unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    #[test]
+    fn table_lookup_matches_parse() {
+        let dir = std::env::temp_dir().join(format!("copper-table-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "File: 02packages.details.txt\nLine-Count: 4\n\nAcme::B 1.0 A/AU/AUTHOR/Acme-B-1.0.tar.gz\nAcme::A undef A/AU/AUTHOR/Acme-A-0.1.tar.gz\nZed 2 Z/ZE/ZED/Zed-2.tar.gz\naaa 3 A/AA/AAA/aaa-3.tar.gz\n";
+        let gz = dir.join("02packages.details.txt.gz");
+        let mut enc = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut enc, text.as_bytes()).unwrap();
+        enc.finish().unwrap();
+        let parsed = PackagesIndex::parse(text);
+        for round in 0..2 {
+            // round 0 builds the table, round 1 reads it back
+            let idx = PackagesIndex::load_file(&gz).unwrap();
+            assert!(idx.sorted.is_some(), "round {round}");
+            for pkg in ["Acme::A", "Acme::B", "Zed", "aaa", "Nope", "Acme", "Zz", "a"] {
+                let a = idx.lookup(pkg).map(|f| (f.version, f.distfile));
+                let b = parsed.lookup(pkg).map(|f| (f.version, f.distfile));
+                assert_eq!(a, b, "{pkg} round {round}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod table_real_tests {
+    use super::*;
+
+    /// COPPER_TEST_02PACKAGES=/path/to/02packages.details.txt.gz cargo test real_index
+    #[test]
+    fn real_index_table_matches_parse() {
+        let Some(gz) = std::env::var_os("COPPER_TEST_02PACKAGES") else { return };
+        let dir = std::env::temp_dir().join(format!("copper-real-table-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("02packages.details.txt.gz");
+        std::fs::copy(&gz, &copy).unwrap();
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(&copy).unwrap()).read_to_string(&mut text).unwrap();
+        let parsed = PackagesIndex::parse(&text);
+        let table = PackagesIndex::load_file(&copy).unwrap();
+        assert!(table.sorted.is_some());
+        let mut n = 0;
+        for pkg in parsed.map.keys() {
+            let a = table.lookup(pkg).map(|f| (f.version, f.distfile));
+            let b = parsed.lookup(pkg).map(|f| (f.version, f.distfile));
+            assert_eq!(a, b, "{pkg}");
+            n += 1;
+        }
+        for miss in ["", "Nope::Nope", "a", "zzzz", "Plack::", "~"] {
+            assert_eq!(table.lookup(miss).is_some(), parsed.lookup(miss).is_some(), "{miss}");
+        }
+        eprintln!("checked {n} packages");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
