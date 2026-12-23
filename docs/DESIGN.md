@@ -347,3 +347,27 @@ Fixed in the shared resolver along the way (Carmel benefits too):
 - Requirements new to the snapshot (all of them, without a snapshot) resolve to the
   index's version exactly. The index is the project mirror's if there is one, else
   CPAN's. Before, it was CPAN's only, and as a minimum.
+
+## Perls
+
+`copper perl` manages perls the uv way: no shims, and front ends pick the perl directly.
+
+- `copper perl install [VERSION]` downloads a prebuilt
+  [relocatable-perl](https://github.com/skaji/relocatable-perl) `.tar.gz` for the host
+  (darwin/linux, amd64/arm64) into `$COPPER_HOME/perls/<release>`.
+  - The download is checked against the sha256 digest GitHub publishes for each asset. Releases
+    before 5.42.0 have none, so they are refused unless you pass `--no-verify`.
+  - The release list is cached for an hour, because unauthenticated GitHub API calls are
+    rate limited.
+- `copper perl list` shows copper's perls and the ones plenv (`~/.plenv/versions`) and
+  perlbrew (`~/perl5/perlbrew/perls`) have, plus the perl in PATH and the active pin.
+- Pins:
+  - `$COPPER_PERL`, or the nearest `.perl-version` (first word, as plenv reads it).
+  - A version like `5.44` matches the highest installed perl with that prefix; managed
+    perls win ties.
+  - `copper install`, carmel and carton use the pin and download it if it's missing. The cpanm
+    interface ignores pins, and its plenv shim resolution is unchanged.
+  - `--perl` takes a version as well as a path.
+- `carmel exec` and `carton exec` put the pinned perl's bin first in PATH.
+- The artifact store is keyed by `<perl version>-<archname>`, so several perls share one
+  `$COPPER_HOME`.

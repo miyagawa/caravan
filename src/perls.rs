@@ -1,0 +1,386 @@
+//! Perl management, uv-style: prebuilt relocatable perls (skaji/relocatable-perl)
+//! downloaded into $COPPER_HOME/perls/<release>, plus the perls plenv and perlbrew
+//! already have. A version pin (`.perl-version`, plenv-compatible) or `--perl 5.44`
+//! picks one directly: no shims.
+
+use anyhow::{anyhow, bail, Context, Result};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const RELEASES: &str = "https://api.github.com/repos/skaji/relocatable-perl/releases?per_page=100";
+
+/// Front ends that may download a pinned perl that isn't installed (copper install,
+/// carmel, carton); the cpanm interface only uses perls that exist.
+pub static AUTO_INSTALL: AtomicBool = AtomicBool::new(false);
+
+pub fn perls_dir() -> PathBuf {
+    crate::copper_home().join("perls")
+}
+
+#[derive(Debug, Clone)]
+pub struct Found {
+    /// e.g. "5.44.0" (managed perls: the release tag, e.g. "5.44.0.1")
+    pub name: String,
+    pub version: Vec<u64>,
+    pub perl: PathBuf,
+    pub source: &'static str,
+}
+
+fn parse_version(s: &str) -> Option<Vec<u64>> {
+    let s = s.trim_start_matches("perl-").trim_start_matches('v');
+    let mut out = vec![];
+    for part in s.split('.') {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            break;
+        }
+        out.push(digits.parse().ok()?);
+        if digits.len() != part.len() {
+            break; // 5.36.0-RC2: stop at the suffix
+        }
+    }
+    (out.len() >= 2 && out[0] == 5).then_some(out)
+}
+
+/// Does `have` match the requested `want` (a prefix at component boundaries: 5.44 matches 5.44.0.1)?
+fn matches(have: &[u64], want: &[u64]) -> bool {
+    have.len() >= want.len() && have[..want.len()] == *want
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+/// Every perl we know about: managed ones, then plenv's and perlbrew's.
+pub fn installed() -> Vec<Found> {
+    let mut out = vec![];
+    let mut scan = |dir: PathBuf, source: &'static str| {
+        let Ok(rd) = std::fs::read_dir(&dir) else { return };
+        let mut v: Vec<Found> = rd
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let perl = e.path().join("bin/perl");
+                (!name.starts_with('.') && perl.is_file()).then_some(())?;
+                Some(Found { version: parse_version(&name)?, name, perl, source })
+            })
+            .collect();
+        v.sort_by(|a, b| b.version.cmp(&a.version));
+        out.extend(v);
+    };
+    scan(perls_dir(), "copper");
+    let plenv = std::env::var_os("PLENV_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join(".plenv"));
+    scan(plenv.join("versions"), "plenv");
+    let perlbrew = std::env::var_os("PERLBREW_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join("perl5/perlbrew"));
+    scan(perlbrew.join("perls"), "perlbrew");
+    out
+}
+
+/// The best installed perl for a version request ("5.44", "5.42.2", "perl-5.36.0"): an
+/// exact name first, then the highest version matching the prefix, managed perls winning ties.
+pub fn find_installed(spec: &str) -> Option<Found> {
+    let all = installed();
+    if let Some(f) = all.iter().find(|f| f.name == spec || f.name == format!("perl-{spec}")) {
+        return Some(f.clone());
+    }
+    let want = parse_version(spec)?;
+    all.into_iter().filter(|f| matches(&f.version, &want)).max_by(|a, b| a.version.cmp(&b.version).then((a.source == "copper").cmp(&(b.source == "copper"))))
+}
+
+/// The pin in effect: $COPPER_PERL, else the nearest .perl-version (plenv's format: the
+/// first word), else none. "system" means the perl in PATH.
+pub fn pinned() -> Option<(String, Option<PathBuf>)> {
+    if let Ok(v) = std::env::var("COPPER_PERL")
+        && !v.is_empty()
+    {
+        return Some((v, None));
+    }
+    let cwd = std::env::current_dir().ok()?;
+    cwd.ancestors().find_map(|d| {
+        let f = d.join(".perl-version");
+        let text = std::fs::read_to_string(&f).ok()?;
+        Some((text.split_whitespace().next()?.to_string(), Some(f)))
+    })
+}
+
+/// Turn a --perl value or a pin into a perl binary. A path is used as is; a version is
+/// looked up among installed perls and, when allowed, downloaded.
+pub fn resolve(spec: &str) -> Result<Option<PathBuf>> {
+    if spec == "system" {
+        return Ok(None);
+    }
+    if spec.contains('/') || parse_version(spec).is_none() && spec != "latest" {
+        return Ok(Some(PathBuf::from(spec)));
+    }
+    if spec != "latest"
+        && let Some(f) = find_installed(spec)
+    {
+        return Ok(Some(f.perl));
+    }
+    if !AUTO_INSTALL.load(Ordering::Relaxed) {
+        bail!("perl {spec} isn't installed: run `copper perl install {spec}`");
+    }
+    eprintln!("---> perl {spec} isn't installed; installing it");
+    Ok(Some(install(spec, false)?.perl))
+}
+
+/// The bin directory of the pinned perl, for `exec`/`run` to put first in PATH (so
+/// `perl` there is the pinned one, as with `uv run`). Installed perls only.
+pub fn pinned_bin() -> Option<PathBuf> {
+    let (v, _) = pinned()?;
+    if v == "system" {
+        return None;
+    }
+    let perl = if v.contains('/') { PathBuf::from(&v) } else { find_installed(&v)?.perl };
+    perl.parent().map(Path::to_path_buf)
+}
+
+#[derive(Debug, Clone)]
+pub struct Release {
+    pub tag: String,
+    pub version: Vec<u64>,
+    pub url: String,
+    pub sha256: Option<String>,
+}
+
+fn platform_asset() -> Result<String> {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "linux" => "linux",
+        o => bail!("no prebuilt perls for {o}"),
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        a => bail!("no prebuilt perls for {a}"),
+    };
+    Ok(format!("perl-{os}-{arch}.tar.gz"))
+}
+
+/// relocatable-perl releases with an asset for this platform, newest first. The API
+/// answer is cached for an hour (unauthenticated GitHub API calls are rate limited).
+pub fn releases() -> Result<Vec<Release>> {
+    let cache = crate::cache_dir().join("perls-releases.json");
+    let fresh = std::fs::metadata(&cache).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 3600);
+    let body = if fresh {
+        std::fs::read_to_string(&cache)?
+    } else {
+        let b = crate::http::Http::new().get_string(RELEASES)?.ok_or_else(|| anyhow!("no relocatable-perl releases found"))?;
+        if let Some(d) = cache.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&cache, &b);
+        b
+    };
+    let json: serde_json::Value = serde_json::from_str(&body).context("parsing the relocatable-perl release list")?;
+    let asset = platform_asset()?;
+    let mut out = vec![];
+    for r in json.as_array().into_iter().flatten() {
+        if r["prerelease"].as_bool() == Some(true) || r["draft"].as_bool() == Some(true) {
+            continue;
+        }
+        let Some(tag) = r["tag_name"].as_str() else { continue };
+        let Some(version) = parse_version(tag) else { continue };
+        let Some(a) = r["assets"].as_array().into_iter().flatten().find(|a| a["name"].as_str() == Some(&asset)) else { continue };
+        let Some(url) = a["browser_download_url"].as_str() else { continue };
+        let sha256 = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(String::from);
+        out.push(Release { tag: tag.to_string(), version, url: url.to_string(), sha256 });
+    }
+    out.sort_by(|a, b| b.version.cmp(&a.version));
+    Ok(out)
+}
+
+/// Download, verify and unpack the newest release matching `spec` ("latest", "5.44", "5.42.2.0").
+pub fn install(spec: &str, reinstall: bool) -> Result<Found> {
+    install_with(spec, reinstall, true)
+}
+
+pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> {
+    let rels = releases()?;
+    let rel = if spec == "latest" {
+        rels.first()
+    } else {
+        let want = parse_version(spec).ok_or_else(|| anyhow!("bad perl version {spec}"))?;
+        rels.iter().find(|r| matches(&r.version, &want))
+    }
+    .ok_or_else(|| anyhow!("no relocatable-perl release for {spec} on this platform"))?;
+    let dest = perls_dir().join(&rel.tag);
+    let found = |dest: &Path| Found { name: rel.tag.clone(), version: rel.version.clone(), perl: dest.join("bin/perl"), source: "copper" };
+    if dest.join("bin/perl").is_file() && !reinstall {
+        eprintln!("perl {} is already installed in {}", rel.tag, dest.display());
+        return Ok(found(&dest));
+    }
+    if rel.sha256.is_none() && verify {
+        bail!(
+            "the release {} has no published checksum (relocatable-perl releases before 5.42.0 don't), so its download can't be verified; `copper perl install --no-verify {spec}` installs it anyway",
+            rel.tag
+        );
+    }
+
+    eprintln!("---> Downloading perl {} ({})", rel.tag, rel.url);
+    let tmp = perls_dir().join(format!(".tmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    let tarball = tmp.join("perl.tar.gz");
+    if !crate::http::Http::new().download(&rel.url, &tarball)? {
+        bail!("couldn't download {}", rel.url);
+    }
+    let got = sha256_file(&tarball)?;
+    match &rel.sha256 {
+        Some(sha) if !got.eq_ignore_ascii_case(sha) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            bail!("checksum mismatch for {}: expected sha256 {sha}, got {got}", rel.url);
+        }
+        Some(_) => {}
+        None => eprintln!("! Not verified (no published checksum): sha256 {got}"),
+    }
+    let unpacked = tmp.join("perl");
+    std::fs::create_dir_all(&unpacked)?;
+    let f = std::fs::File::open(&tarball)?;
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(f));
+    ar.set_preserve_permissions(true);
+    for entry in ar.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        // perl-darwin-arm64/bin/perl -> bin/perl
+        let rel_path: PathBuf = path.components().skip(1).collect();
+        if rel_path.as_os_str().is_empty() {
+            continue;
+        }
+        if rel_path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            bail!("unsafe path in the perl archive: {}", path.display());
+        }
+        entry.unpack(unpacked.join(&rel_path))?;
+    }
+    let perl = unpacked.join("bin/perl");
+    let ok = std::process::Command::new(&perl).args(["-e", "print $]"]).output().is_ok_and(|o| o.status.success());
+    if !ok {
+        let _ = std::fs::remove_dir_all(&tmp);
+        bail!("the unpacked perl doesn't run: {}", perl.display());
+    }
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest)?;
+    }
+    std::fs::rename(&unpacked, &dest)?;
+    let _ = std::fs::remove_dir_all(&tmp);
+    eprintln!("---> Installed perl {} into {}", rel.tag, dest.display());
+    Ok(found(&dest))
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `copper perl ...`
+pub fn main(args: &[String]) -> Result<()> {
+    let (cmd, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("list", &[]));
+    let arg = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
+    match cmd {
+        "list" | "ls" => {
+            let pin = pinned();
+            let current = pin.as_ref().and_then(|(v, _)| find_installed(v)).map(|f| f.perl);
+            for f in installed() {
+                let mark = if current.as_ref() == Some(&f.perl) { "*" } else { " " };
+                println!("{mark} {:<14} {:<9} {}", f.name, f.source, f.perl.display());
+            }
+            if let Some(p) = crate::perl::which("perl") {
+                println!("  {:<14} {:<9} {}", "system", "PATH", p.display());
+            }
+            if let Some((v, file)) = pin {
+                println!("pinned: {v}{}", file.map(|f| format!(" ({})", f.display())).unwrap_or_else(|| " ($COPPER_PERL)".into()));
+            }
+            if rest.iter().any(|a| a == "--available" || a == "-a") {
+                println!("available:");
+                for r in releases()? {
+                    println!("  {}", r.tag);
+                }
+            }
+            Ok(())
+        }
+        "install" => {
+            let spec = match arg {
+                Some(s) => s.to_string(),
+                None => pinned().map(|(v, _)| v).unwrap_or_else(|| "latest".into()),
+            };
+            install_with(&spec, rest.iter().any(|a| a == "--reinstall" || a == "-f"), !rest.iter().any(|a| a == "--no-verify")).map(|_| ())
+        }
+        "find" | "which" => {
+            let spec = match arg {
+                Some(s) => s.to_string(),
+                None => pinned().map(|(v, _)| v).ok_or_else(|| anyhow!("no perl pinned here (no .perl-version)"))?,
+            };
+            match resolve(&spec)? {
+                Some(p) => println!("{}", p.display()),
+                None => println!("{}", crate::perl::which("perl").ok_or_else(|| anyhow!("perl not found in PATH"))?.display()),
+            }
+            Ok(())
+        }
+        "pin" => {
+            let spec = arg.ok_or_else(|| anyhow!("usage: copper perl pin VERSION"))?;
+            if spec != "system" && resolve(spec)?.is_none() {
+                bail!("perl {spec} not found");
+            }
+            std::fs::write(".perl-version", format!("{spec}\n"))?;
+            println!("Pinned perl {spec} in .perl-version");
+            // plenv reads .perl-version too, and only knows its own version names
+            let plenv_has = installed().iter().any(|f| f.source == "plenv" && f.name == spec);
+            if spec != "system" && !plenv_has && crate::perl::which("plenv").is_some() {
+                eprintln!("! plenv reads .perl-version as well and has no version named {spec}: its `perl` shim fails in this directory.");
+                eprintln!("! `copper carmel exec`/`carton exec` put the pinned perl first in PATH.");
+            }
+            Ok(())
+        }
+        "uninstall" | "remove" => {
+            let spec = arg.ok_or_else(|| anyhow!("usage: copper perl uninstall VERSION"))?;
+            let f = find_installed(spec).filter(|f| f.source == "copper").ok_or_else(|| anyhow!("no copper-managed perl {spec}"))?;
+            let dir = f.perl.parent().and_then(Path::parent).ok_or_else(|| anyhow!("bad perl path"))?;
+            std::fs::remove_dir_all(dir)?;
+            println!("Removed perl {} ({})", f.name, dir.display());
+            Ok(())
+        }
+        "help" | "-h" | "--help" => {
+            print!(
+                "Usage: copper perl <command>\n\n\
+                 \x20 list [--available]     installed perls (copper, plenv, perlbrew, PATH) and the pin\n\
+                 \x20 install [VERSION]      download a prebuilt relocatable perl (default: the pin, or latest)\n\
+                 \x20                        --no-verify: allow releases without a published checksum (before 5.42)\n\
+                 \x20 find [VERSION]         print the perl binary a version (or the pin) resolves to\n\
+                 \x20 pin VERSION            write .perl-version (plenv-compatible; \"system\" for PATH)\n\
+                 \x20 uninstall VERSION      remove a copper-managed perl\n\n\
+                 copper install / carmel / carton use the pinned perl, downloading it if needed;\n\
+                 --perl takes a version too (copper install --perl 5.44).\n"
+            );
+            Ok(())
+        }
+        c => bail!("unknown command: copper perl {c} (try copper perl help)"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions() {
+        assert_eq!(parse_version("5.44.0.1"), Some(vec![5, 44, 0, 1]));
+        assert_eq!(parse_version("perl-5.36.0"), Some(vec![5, 36, 0]));
+        assert_eq!(parse_version("5.36.0-RC2"), Some(vec![5, 36, 0]));
+        assert_eq!(parse_version("system"), None);
+        assert_eq!(parse_version("blead"), None);
+        assert!(matches(&[5, 44, 0, 1], &[5, 44]));
+        assert!(!matches(&[5, 4, 1], &[5, 44]));
+        assert!(!matches(&[5, 44], &[5, 44, 0]));
+    }
+}

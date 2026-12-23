@@ -15,6 +15,7 @@ mod log;
 mod meta;
 mod options;
 mod perl;
+mod perls;
 mod pmfile;
 mod requirements;
 mod runner;
@@ -59,6 +60,12 @@ enum Command {
     /// Carton-compatible interface: install into local/, cpanfile.snapshot, exec
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Carton {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Manage perls: list, install (prebuilt relocatable perls), find, pin, uninstall
+    #[command(disable_help_flag = true)]
+    Perl {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -266,7 +273,7 @@ fn install_main(a: InstallArgs) -> ExitCode {
     let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl: found_perl }) {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("! {e:#}");
             return ExitCode::from(1);
         }
     };
@@ -328,6 +335,8 @@ fn real_main() -> ExitCode {
     runner::install_signal_handlers();
     let argv: Vec<String> = std::env::args().collect();
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
+    let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
+    auto(prog != "cpanm");
     match prog.as_str() {
         "cpanm" => return cpanm_main(&argv[1..]),
         "carmel" => return carmel::main(argv[1..].to_vec()),
@@ -335,8 +344,18 @@ fn real_main() -> ExitCode {
         _ => {}
     }
     let cli = Cli::parse();
+    if matches!(cli.command, Command::Cpanm { .. } | Command::Debug { .. }) {
+        auto(false);
+    }
     match cli.command {
         Command::Install(a) => install_main(a),
+        Command::Perl { args } => match perls::main(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("! {e:#}");
+                ExitCode::from(1)
+            }
+        },
         Command::Cpanm { args } => cpanm_main(&args),
         Command::Carmel { args } => carmel::main(args),
         Command::Carton { args } => carmel::carton::main(args),

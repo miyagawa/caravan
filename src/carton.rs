@@ -311,9 +311,13 @@ fn exec(mut args: Vec<String>, verbose: bool) -> ExitCode {
         return fail("carton exec needs a command to run.\n");
     }
     let base = &app.carton.as_ref().unwrap().install_path;
+    let mut dirs = vec![format!("{}/bin", base.display())];
+    if let Some(bin) = crate::perls::pinned_bin() {
+        dirs.push(bin.display().to_string());
+    }
     let path = match std::env::var("PATH") {
-        Ok(p) if !p.is_empty() => format!("{}/bin:{}", base.display(), p),
-        _ => format!("{}/bin", base.display()),
+        Ok(p) if !p.is_empty() => format!("{}:{}", dirs.join(":"), p),
+        _ => dirs.join(":"),
     };
     let mut cmd = std::process::Command::new(&args[0]);
     cmd.args(&args[1..]).env("PERL5LIB", format!("{}/lib/perl5", base.display())).env("PATH", &path);

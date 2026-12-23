@@ -147,7 +147,7 @@ impl App {
         self.perl.get_or_init(|| match Perl::find(None) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("! {e:#}");
                 std::process::exit(1);
             }
         })
@@ -1454,10 +1454,14 @@ impl Runner {
                 }
             list.join(sep)
         };
-        let path = match &self.local {
+        let mut path = match &self.local {
             Some(l) => vec![format!("{}/bin", l)],
             None => self.path.clone(),
         };
+        // the pinned perl comes first, so `perl` is the one the artifacts were built with
+        if let Some(bin) = crate::perls::pinned_bin() {
+            path.push(bin.display().to_string());
+        }
         vec![
             ("PATH".into(), join(":", "PATH", path)),
             ("PERL5OPT".into(), join(" ", "PERL5OPT", vec![format!("-Mlib={}", self.runtime.display()), "-MCarmel::Setup".into()])),

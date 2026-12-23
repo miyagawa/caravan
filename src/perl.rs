@@ -29,9 +29,26 @@ impl Perl {
     pub fn find(explicit: Option<&str>) -> Result<Perl> {
         crate::trace::mark(|| "detecting perl".into());
         let _t = TraceDone("perl detected");
+        let in_path = || which("perl").ok_or_else(|| anyhow!("perl not found in PATH"));
+        // --perl takes a path or a version; native front ends honor the .perl-version pin
         let path = match explicit {
-            Some(p) => PathBuf::from(p),
-            None => which("perl").ok_or_else(|| anyhow!("perl not found in PATH"))?,
+            Some(p) => match crate::perls::resolve(p)? {
+                Some(p) => p,
+                None => in_path()?,
+            },
+            None => match crate::perls::pinned().filter(|_| crate::perls::AUTO_INSTALL.load(std::sync::atomic::Ordering::Relaxed)) {
+                Some((v, file)) => {
+                    let p = crate::perls::resolve(&v).with_context(|| match &file {
+                        Some(f) => format!("the perl pinned in {}", f.display()),
+                        None => "the perl in $COPPER_PERL".into(),
+                    })?;
+                    match p {
+                        Some(p) => p,
+                        None => in_path()?,
+                    }
+                }
+                None => in_path()?,
+            },
         };
         // a plenv shim is a shell script that costs ~50ms per run: resolve it as plenv would
         let path = resolve_plenv_shim(&path).unwrap_or(path);
