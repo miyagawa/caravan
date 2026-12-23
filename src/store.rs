@@ -95,6 +95,11 @@ impl Artifact {
         self.install["name"].as_str().unwrap_or("")
     }
 
+    /// sha256 of the archive it was built from (artifacts from before copper recorded it: None)
+    pub fn sha256(&self) -> Option<&str> {
+        self.install["sha256"].as_str()
+    }
+
     pub fn pathname(&self) -> &str {
         self.install["pathname"].as_str().unwrap_or("")
     }

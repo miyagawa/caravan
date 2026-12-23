@@ -45,6 +45,29 @@ rewrites cpanfile.snapshot. If the install fails, the cpanfile is put back as it
     })
 }
 
+/// Integrity hashes (cpanfile.snapshot.sha256) are on unless COPPER_NO_INTEGRITY is set.
+fn integrity_enabled() -> bool {
+    std::env::var_os("COPPER_NO_INTEGRITY").is_none_or(|v| v.is_empty() || v == "0")
+}
+
+/// sha256 of a CPAN archive in the download cache (any mirror's), if it's there
+fn cached_archive_sha256(pathname: &str) -> Option<String> {
+    let dists = cache_dir().join("dists");
+    std::fs::read_dir(&dists).ok()?.flatten().find_map(|ns| {
+        let f = ns.path().join(pathname);
+        f.is_file().then(|| crate::perls::sha256_file(&f).ok()).flatten()
+    })
+}
+
+/// `<sha256>  <pathname>` lines
+fn read_integrity(path: &Path) -> HashMap<String, String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once("  ").map(|(h, p)| (p.trim().to_string(), h.trim().to_string())))
+        .collect()
+}
+
 pub fn main(mut args: Vec<String>) -> ExitCode {
     let mut verbose = false;
     if args.first().map(|a| a.as_str()) == Some("exec") {
@@ -447,6 +470,9 @@ impl App {
         if let Some(cf) = cf {
             engine.set_cpanfile_options(cf);
         }
+        if integrity_enabled() {
+            engine.set_integrity(read_integrity(&self.integrity_path()));
+        }
         let ok = engine.run();
         if !ok {
             crate::log::print_failures(None);
@@ -689,6 +715,12 @@ impl App {
 
     fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
         let artifacts = self.try_install(root, snapshot)?;
+        {
+            // before anything is written (MySetup, snapshot, local/)
+            let repo = self.repo();
+            let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.by_path(p)).collect();
+            self.locked_hashes(&arts)?;
+        }
         let n = self.requirements()?.map.keys().filter(|m| m.as_str() != "perl").count();
         if self.carton.is_none() {
             println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, artifacts.len());
@@ -793,7 +825,63 @@ impl App {
 
     // ---- outputs --------------------------------------------------------------------
 
+    fn integrity_path(&self) -> PathBuf {
+        PathBuf::from(format!("{}.sha256", self.snapshot_path().display()))
+    }
+
+    /// cpanfile.snapshot.sha256: the archive hash of every dist in the snapshot, so that the
+    /// same bytes get installed everywhere. A store artifact built from other bytes than the
+    /// lock says is refused. Kept beside the snapshot (Carton's parser rejects unknown keys).
+    /// The hashes to lock for these artifacts; an error if one was built from other bytes
+    /// than the lock says.
+    fn locked_hashes(&self, artifacts: &[&Artifact]) -> Result<BTreeMap<String, String>> {
+        let path = self.integrity_path();
+        if !integrity_enabled() {
+            return Ok(BTreeMap::new());
+        }
+        let old = read_integrity(&path);
+        let mut new = BTreeMap::new();
+        for a in artifacts {
+            let p = a.pathname();
+            if p.is_empty() {
+                continue;
+            }
+            // an artifact built before copper recorded hashes: the archive in the download cache
+            let got = a.sha256().map(String::from).or_else(|| cached_archive_sha256(p));
+            match (got, old.get(p).cloned()) {
+                (Some(got), Some(want)) if got != want => bail!(
+                    "{} in the store was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; `carmel reinstall {}` rebuilds it from a fresh download.\n",
+                    a.distname(),
+                    path.display(),
+                    a.package()
+                ),
+                (Some(h), _) | (None, Some(h)) => {
+                    new.insert(p.to_string(), h);
+                }
+                (None, None) => {}
+            }
+        }
+        Ok(new)
+    }
+
+    fn check_and_save_integrity(&self, artifacts: &[&Artifact]) -> Result<()> {
+        if !integrity_enabled() {
+            return Ok(());
+        }
+        let path = self.integrity_path();
+        let new = self.locked_hashes(artifacts)?;
+        if new.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        let text: String = new.iter().map(|(p, h)| format!("{h}  {p}\n")).collect();
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&path, text)?;
+        }
+        Ok(())
+    }
+
     fn save_snapshot(&self, artifacts: &[&Artifact]) -> Result<()> {
+        self.check_and_save_integrity(artifacts)?;
         let mut snap = Snapshot::new();
         for a in artifacts {
             snap.add(SnapshotDist {

@@ -20,6 +20,10 @@ the set of store builds that satisfy it, recorded in `cpanfile.snapshot`. Nothin
 copied into the project. `copper exec` puts that set on `@INC`, so modules the
 cpanfile doesn't ask for can't be loaded by accident. This is Carmel's model.
 
+* `cpanfile.snapshot.sha256` locks the sha256 of every archive in the snapshot. Commit
+  it with the snapshot. A download or a store build whose archive doesn't match is
+  refused, so every machine installs the same bytes. `COPPER_NO_INTEGRITY=1` turns it
+  off.
 * Installing a project whose builds are already in the store takes about 0.05s.
 * Dependencies are fetched and built in parallel.
 * Pure-Perl distributions are built without running `make`.
@@ -88,6 +92,7 @@ See [docs/DESIGN.md](docs/DESIGN.md).
 | `COPPER_CACHE_DIR` | downloads and indexes (default `$COPPER_HOME/cache`) |
 | `COPPER_PERL` | the perl to use, like `.perl-version` |
 | `COPPER_BUILD_LOG_ON_FAILURE` | `1`/`0`: print the end of a failed build's log (default: when stderr isn't a terminal) |
+| `COPPER_NO_INTEGRITY` | `1`: don't write or check `cpanfile.snapshot.sha256` |
 | `COPPER_TRACE` | `1`: timestamped build timeline on stderr |
 
 ## Building

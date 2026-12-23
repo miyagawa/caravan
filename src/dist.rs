@@ -23,6 +23,8 @@ pub struct Dist {
     pub distvname: String,
     pub dist: String,
     pub version: String,
+    /// sha256 of the downloaded archive
+    pub sha256: Option<String>,
 }
 
 impl Dist {
@@ -39,6 +41,7 @@ impl Dist {
             distvname: String::new(),
             dist: String::new(),
             version: String::new(),
+            sha256: None,
         }
     }
 

@@ -218,8 +218,21 @@ that implements the DSL and prints JSON. No CPAN modules are needed. The writer 
 Reads and writes the Carton/Carmel format (`# carton snapshot format: version 1.0`,
 `DISTRIBUTIONS`, then per dist `pathname`, `provides`, `requirements`), with Carton's
 ordering: dists sorted by name, provides and requirements sorted. copper writes no fields the
-others would not understand. If extra data is needed (hashes for integrity, the resolved
-mirror), it goes in a separate optional file, not in the snapshot, until we decide otherwise.
+others would not understand: Carton's parser throws on an unknown per-dist key.
+
+Archive hashes go in `cpanfile.snapshot.sha256` beside it, as `<sha256>  <pathname>` lines
+sorted by pathname. The file is on by default; `COPPER_NO_INTEGRITY=1` turns it off.
+
+* Each build records its archive's sha256 in the artifact's install.json.
+* A download whose hash differs from the lock fails before unpacking.
+* A store artifact built from other bytes than the lock fails the install before
+  MySetup, the snapshot or local/ are written.
+* Artifacts from before hashes were recorded get theirs from the archive in the
+  download cache.
+
+cpanm's `--verify` is accepted and ignored with a warning. It compared archives with a
+CHECKSUMS file from the same mirror, which can't catch a tampered mirror, and its
+CHECKSUMS signature check was CVE-2020-16154.
 
 ## Parity
 

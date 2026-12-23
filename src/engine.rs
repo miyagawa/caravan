@@ -205,6 +205,7 @@ pub struct Engine {
     work_sem: Semaphore,
     /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
     scan_nodes: Mutex<Vec<ScanNode>>,
+    integrity: OnceLock<HashMap<String, String>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     fetch_sem: Semaphore,
     install_lock: Mutex<()>,
@@ -279,6 +280,7 @@ impl Engine {
         let mut e = Engine {
             work_sem: Semaphore::new(opts.jobs),
             scan_nodes: Mutex::new(vec![]),
+            integrity: OnceLock::new(),
             task_parents: Mutex::new(HashMap::new()),
             fetch_sem: Semaphore::new(16),
             opts,
@@ -708,6 +710,11 @@ impl Engine {
     }
 
     /// The project cpanfile's per-module options (dist/url/mirror) for every dependency.
+    /// Archive hashes a download must match (cpanfile.snapshot.sha256): pathname => sha256
+    pub fn set_integrity(&self, hashes: HashMap<String, String>) {
+        let _ = self.integrity.set(hashes);
+    }
+
     pub fn set_cpanfile_options(&self, cf: CpanFile) {
         let _ = self.cpanfile_global.set(cf);
     }
@@ -1032,6 +1039,20 @@ impl Engine {
             job.ok("");
 
             crate::trace::mark(|| format!("fetched {name}"));
+            // the archive's hash: recorded in the artifact, and checked against the lock
+            match crate::perls::sha256_file(&file) {
+                Ok(got) => {
+                    if let Some(p) = &dist.pathname
+                        && let Some(want) = self.integrity.get().and_then(|h| h.get(p))
+                        && *want != got
+                    {
+                        job.fail(&format!("{name} doesn't match cpanfile.snapshot.sha256 (expected {want}, got {got}). The archive changed since it was locked; refusing to install it"), true);
+                        return None;
+                    }
+                    dist.sha256 = Some(got);
+                }
+                Err(e) => self.log.log(&format!("! hashing {}: {e}\n", file.display())),
+            }
             job.chat(&format!("Unpacking {name}\n"));
             let dir = {
                 // each dist unpacks into its own dir to avoid clashes between parallel jobs
@@ -1674,6 +1695,7 @@ impl Engine {
             "version": version,
             "dist": distvname,
             "pathname": dist.pathname,
+            "sha256": dist.sha256,
             "provides": prov,
         });
         if from_cpan {
