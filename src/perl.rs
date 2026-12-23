@@ -203,32 +203,137 @@ struct HelperProc {
     stdout: BufReader<ChildStdout>,
 }
 
-/// A perl process that looks up installed modules. One per run; queries are serialized.
+/// Module::CoreList's facts about one perl, cached per perl (they never change).
+#[derive(Debug, Default)]
+pub struct CoreList {
+    /// false when this perl's Module::CoreList doesn't know it
+    pub known: bool,
+    /// module -> version (None = undef)
+    pub versions: HashMap<String, Option<String>>,
+    pub deprecated: std::collections::HashSet<String>,
+}
+
+const CORELIST: &str = r#"
+my $ok = eval { require Module::CoreList; exists $Module::CoreList::version{$]+0} };
+print "KNOWN\t", ($ok ? 1 : 0), "\n";
+exit unless $ok;
+my $h = $Module::CoreList::version{$]+0};
+for my $m (keys %$h) {
+    my $d = eval { Module::CoreList::is_deprecated($m) } ? 1 : 0;
+    print join("\t", $m, (defined $h->{$m} ? $h->{$m} : "\x02"), $d), "\n";
+}
+"#;
+
+impl CoreList {
+    pub fn load(perl: &Perl) -> CoreList {
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname), &mut h);
+        let file = crate::cache_dir().join("perl").join(format!("corelist2-{:016x}.tsv", std::hash::Hasher::finish(&h)));
+        let text = match std::fs::read_to_string(&file) {
+            Ok(t) if t.starts_with("KNOWN\t") => t,
+            _ => {
+                crate::trace::PERL_SPAWNS.add(1);
+                crate::trace::mark(|| "reading Module::CoreList".into());
+                let out = Command::new(&perl.path).arg("-e").arg(CORELIST).env_remove("PERL5LIB").output();
+                let t = match out {
+                    Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+                    _ => return CoreList::default(),
+                };
+                if let Some(dir) = file.parent()
+                    && std::fs::create_dir_all(dir).is_ok()
+                {
+                    let tmp = file.with_extension(format!("tmp.{}", std::process::id()));
+                    if std::fs::write(&tmp, &t).is_ok() {
+                        let _ = std::fs::rename(&tmp, &file);
+                    }
+                }
+                t
+            }
+        };
+        let mut c = CoreList::default();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            match f.as_slice() {
+                ["KNOWN", k] => c.known = *k == "1",
+                [m, v, d] => {
+                    c.versions.insert(m.to_string(), if *v == "\x02" { None } else { Some(v.to_string()) });
+                    if *d == "1" {
+                        c.deprecated.insert(m.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        c
+    }
+}
+
+/// Looks up installed modules: in Rust (stat the file in @INC, read its $VERSION), with a
+/// perl helper (Module::Metadata) for the versions only perl can evaluate, started on
+/// first need. COPPER_CHECKER_VERIFY=FILE asks the helper too and appends disagreements to FILE.
 pub struct ModuleChecker {
-    proc: Mutex<HelperProc>,
+    perl: Perl,
+    proc: Mutex<Option<HelperProc>>,
+    core: std::sync::OnceLock<CoreList>,
+    verify: bool,
 }
 
 impl ModuleChecker {
     pub fn spawn(perl: &Perl) -> Result<ModuleChecker> {
-        crate::trace::PERL_SPAWNS.add(1);
-        crate::trace::mark(|| "module checker spawned".into());
-        let mut child = Command::new(&perl.path)
-            .arg("-e")
-            .arg(HELPER)
-            .env_remove("PERL5LIB")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("starting the perl module helper")?;
-        let stdin = child.stdin.take().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        Ok(ModuleChecker { proc: Mutex::new(HelperProc { _child: child, stdin, stdout }) })
+        Ok(ModuleChecker { perl: perl.clone(), proc: Mutex::new(None), core: std::sync::OnceLock::new(), verify: std::env::var_os("COPPER_CHECKER_VERIFY").is_some() })
+    }
+
+    fn core(&self) -> &CoreList {
+        self.core.get_or_init(|| CoreList::load(&self.perl))
     }
 
     pub fn find(&self, module: &str, inc: &[String], perl_lib: &[String]) -> Result<Option<Installed>> {
         crate::trace::HELPER_QUERIES.add(1);
-        let mut p = self.proc.lock().unwrap();
+        let fast = self.find_native(module, inc, perl_lib);
+        match fast {
+            Some(r) if !self.verify => Ok(r),
+            Some(r) => {
+                let slow = self.find_perl(module, inc, perl_lib)?;
+                let key = |x: &Option<Installed>| x.as_ref().map(|i| (i.version.clone(), i.file.clone(), i.from_perl_lib, i.core_version.clone(), i.deprecated));
+                if key(&r) != key(&slow)
+                    && let Some(f) = std::env::var_os("COPPER_CHECKER_VERIFY")
+                    && let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(f)
+                {
+                    let _ = writeln!(out, "{module}\trust {:?}\tperl {:?}", key(&r), key(&slow));
+                }
+                Ok(slow)
+            }
+            None => self.find_perl(module, inc, perl_lib),
+        }
+    }
+
+    /// None when only perl can answer (a dynamic $VERSION).
+    fn find_native(&self, module: &str, inc: &[String], perl_lib: &[String]) -> Option<Option<Installed>> {
+        let rel = format!("{}.pm", module.replace("::", "/"));
+        let Some(file) = inc.iter().filter(|d| !d.is_empty()).map(|d| format!("{}/{}", d.trim_end_matches('/'), rel)).find(|f| Path::new(f).is_file()) else {
+            return Some(None);
+        };
+        let version = match crate::pmfile::static_version(Path::new(&file), module) {
+            crate::pmfile::StaticVersion::Found(v) => v,
+            crate::pmfile::StaticVersion::Dynamic => return None,
+        };
+        let core = self.core();
+        Some(Some(Installed {
+            version,
+            from_perl_lib: perl_lib.iter().any(|d| !d.is_empty() && file.starts_with(d.as_str())),
+            core_version: if core.known { core.versions.get(module).cloned() } else { None },
+            deprecated: core.deprecated.contains(module),
+            file,
+        }))
+    }
+
+    fn find_perl(&self, module: &str, inc: &[String], perl_lib: &[String]) -> Result<Option<Installed>> {
+        let mut guard = self.proc.lock().unwrap();
+        if guard.is_none() {
+            crate::trace::mark(|| format!("{module} needs perl to read its version"));
+            *guard = Some(HelperProc::spawn(&self.perl)?);
+        }
+        let p = guard.as_mut().unwrap();
         let line = format!("{}\t{}\t{}\n", module, perl_lib.join("\x01"), inc.join("\t"));
         p.stdin.write_all(line.as_bytes())?;
         p.stdin.flush()?;
@@ -250,6 +355,25 @@ impl ModuleChecker {
             core_version: if f[4] == "\x03" { None } else { Some(ver(f[4])) },
             deprecated: f[5] == "1",
         }))
+    }
+}
+
+impl HelperProc {
+    fn spawn(perl: &Perl) -> Result<HelperProc> {
+        crate::trace::PERL_SPAWNS.add(1);
+        crate::trace::mark(|| "module helper spawned".into());
+        let mut child = Command::new(&perl.path)
+            .arg("-e")
+            .arg(HELPER)
+            .env_remove("PERL5LIB")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("starting the perl module helper")?;
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Ok(HelperProc { _child: child, stdin, stdout })
     }
 }
 

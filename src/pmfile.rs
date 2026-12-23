@@ -126,16 +126,21 @@ fn is_version_line(line: &str) -> bool {
     sigil_ok && word_end && after.contains('=') && !after.trim_start().starts_with("==")
 }
 
-/// `our $VERSION = '1.23';` / `$VERSION = "1.23";` / `$VERSION = 1.23;`
+/// `our $VERSION = '1.23';` / `$VERSION = "1.23";` / `$VERSION = 1.23;`, and the RCS idiom
+/// `do { my @r = (q$Revision: 2.24 $ =~ /\d+/g); sprintf "%d."."%02d" x $#r, @r }`.
 fn simple_version(line: &str) -> Option<String> {
+    if let Some(v) = rcs_version(line) {
+        return Some(v);
+    }
     let i = line.find("VERSION")?;
     let after = &line[i + 7..];
     let eq = after.find('=')?;
     let mut rhs = after[eq + 1..].trim();
     rhs = rhs.strip_suffix(';').unwrap_or(rhs).trim();
     if let Some(pos) = rhs.find(';') {
-        // e.g. `$VERSION = '1.0'; $VERSION = eval $VERSION;` -> needs perl
-        if !rhs[pos + 1..].trim().is_empty() {
+        // e.g. `$VERSION = '1.0'; $VERSION = eval $VERSION;` -> needs perl (a comment is fine)
+        let rest = rhs[pos + 1..].trim();
+        if !rest.is_empty() && !rest.starts_with('#') {
             return None;
         }
         rhs = rhs[..pos].trim();
@@ -154,6 +159,19 @@ fn simple_version(line: &str) -> Option<String> {
         // an unquoted number: perl evaluates it (1.19_02 -> 1.1902, 1.10 -> 1.1)
         perl_number(lit)
     }
+}
+
+fn rcs_version(line: &str) -> Option<String> {
+    let start = line.find("$Revision:")? + "$Revision:".len();
+    let rest = &line[start..];
+    let end = rest.find('$')?;
+    let squashed: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    if !squashed.contains(r#"=~/\d+/g"#) || !squashed.contains(r#"sprintf"%d."."%02d"x$#r,@r"#) {
+        return None;
+    }
+    let nums: Vec<u64> = rest[..end].split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse().ok()).collect::<Option<_>>()?;
+    let (first, more) = nums.split_first()?;
+    Some(format!("{}.{}", first, more.iter().map(|n| format!("{n:02}")).collect::<String>()).trim_end_matches('.').to_string())
 }
 
 /// An unquoted version literal in Perl source: v-strings and dotted stay as written,
@@ -202,6 +220,68 @@ pub fn normalize_version(v: &str) -> String {
         out.push_str(".000");
     }
     out
+}
+
+/// A package's $VERSION as Module::Metadata would report it, if it can be read without
+/// running perl.
+#[derive(Debug, PartialEq)]
+pub enum StaticVersion {
+    /// None: the package has no (static) version, i.e. undef
+    Found(Option<String>),
+    /// an expression only perl can evaluate
+    Dynamic,
+}
+
+pub fn static_version(path: &Path, package: &str) -> StaticVersion {
+    let Ok(bytes) = std::fs::read(path) else { return StaticVersion::Dynamic };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut current = "main".to_string();
+    let mut in_pod = false;
+    for line in text.lines() {
+        if line.starts_with('=') {
+            in_pod = !line.starts_with("=cut");
+            continue;
+        }
+        if in_pod {
+            continue;
+        }
+        if line.starts_with("__END__") || line.starts_with("__DATA__") {
+            break;
+        }
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("package")
+            && rest.starts_with(char::is_whitespace)
+        {
+            let rest = rest.trim_start();
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':' || *c == '\'').collect();
+            if name.is_empty() {
+                continue;
+            }
+            current = name.replace('\'', "::");
+            let after = rest[name.len()..].trim_start();
+            if current == package && after.starts_with(|c: char| c.is_ascii_digit() || c == 'v') {
+                let v: String = after.chars().take_while(|c| !c.is_whitespace() && *c != ';' && *c != '{').collect();
+                return StaticVersion::Found(Some(v));
+            }
+            continue;
+        }
+        if !is_version_line(line) {
+            continue;
+        }
+        // whose VERSION: `$Foo::Bar::VERSION` names it, a bare `$VERSION` is the current package's
+        let i = line.find("VERSION").unwrap_or(0);
+        let before = &line[..i];
+        let qual = before.rfind(['$', '*']).map(|s| before[s + 1..].trim_end_matches("::").replace('\'', "::")).unwrap_or_default();
+        let owner = if qual.is_empty() { current.clone() } else { qual };
+        if owner != package {
+            continue;
+        }
+        return match simple_version(line) {
+            Some(v) => StaticVersion::Found(Some(v)),
+            None => StaticVersion::Dynamic,
+        };
+    }
+    StaticVersion::Found(None)
 }
 
 fn eval_version(path: &Path, perl: &Path) -> Option<String> {
@@ -261,5 +341,37 @@ mod tests {
         assert!(is_version_line("$Foo::VERSION = '1';"));
         assert!(!is_version_line("# $VERSION = 1"));
         assert!(!is_version_line("if ($VERSION == 1) {"));
+    }
+}
+
+#[cfg(test)]
+mod static_version_tests {
+    use super::*;
+
+    fn check(src: &str, pkg: &str) -> StaticVersion {
+        let dir = std::env::temp_dir().join(format!("copper-sv-{}-{}", std::process::id(), src.len()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("M.pm");
+        std::fs::write(&f, src).unwrap();
+        let r = static_version(&f, pkg);
+        std::fs::remove_dir_all(&dir).unwrap();
+        r
+    }
+
+    #[test]
+    fn versions() {
+        use StaticVersion::*;
+        assert_eq!(check("package Foo;\nour $VERSION = '1.10';\n1;\n", "Foo"), Found(Some("1.10".into())));
+        assert_eq!(check("package Foo;\nour $VERSION = 1.10;\n", "Foo"), Found(Some("1.1".into())));
+        assert_eq!(check("package Foo;\nour $VERSION = '1.0'; # comment\n", "Foo"), Found(Some("1.0".into())));
+        assert_eq!(check("package Foo 0.32;\n", "Foo"), Found(Some("0.32".into())));
+        assert_eq!(check("package Foo;\n$Foo::VERSION = '2';\n", "Foo"), Found(Some("2".into())));
+        assert_eq!(check("package Foo;\nour $VERSION = '1.0';\n$VERSION = eval $VERSION;\n", "Foo"), Found(Some("1.0".into())));
+        assert_eq!(check("package Foo;\nour $VERSION = '1.0'; $VERSION = eval $VERSION;\n", "Foo"), Dynamic);
+        assert_eq!(check("package Foo;\nuse version; our $VERSION = qv('1.2.3');\n", "Foo"), Dynamic);
+        assert_eq!(check("package Bar;\nour $VERSION = '9';\npackage Foo;\n1;\n", "Foo"), Found(None));
+        assert_eq!(check("package Foo;\n1;\n__END__\nour $VERSION = '3';\n", "Foo"), Found(None));
+        let rcs = "package Foo;\nour $VERSION = do { my @r = ( q$Revision: 2.4 $ =~ /\\d+/g ); sprintf \"%d.\" . \"%02d\" x $#r, @r };\n";
+        assert_eq!(check(rcs, "Foo"), Found(Some("2.04".into())));
     }
 }

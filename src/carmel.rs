@@ -254,46 +254,11 @@ impl App {
         Ok(reqs)
     }
 
-    /// Module::CoreList's view of this perl's core modules, cached per perl (it never changes).
+    /// This perl's core modules and their versions ("" for undef), cached per perl.
     fn core(&self) -> &HashMap<String, String> {
         self.core.get_or_init(|| {
-            let perl = self.perl();
-            let mut h = std::hash::DefaultHasher::new();
-            std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname), &mut h);
-            let file = cache_dir().join("perl").join(format!("corelist-{:016x}.json", std::hash::Hasher::finish(&h)));
-            if let Ok(text) = std::fs::read_to_string(&file)
-                && let Ok(m) = serde_json::from_str::<HashMap<String, String>>(&text)
-                && !m.is_empty()
-            {
-                return m;
-            }
-            crate::trace::mark(|| "core module list".into());
-            crate::trace::PERL_SPAWNS.add(1);
-            let out = std::process::Command::new(&perl.path)
-                .arg("-MModule::CoreList")
-                .arg("-e")
-                .arg(r#"my $h = $Module::CoreList::version{$]+0} || {}; print "$_\t", (defined $h->{$_} ? $h->{$_} : ''), "\n" for keys %$h"#)
-                .output();
-            let mut m = HashMap::new();
-            if let Ok(o) = out
-                && o.status.success()
-            {
-                for line in String::from_utf8_lossy(&o.stdout).lines() {
-                    if let Some((k, v)) = line.split_once('\t') {
-                        m.insert(k.to_string(), v.to_string());
-                    }
-                }
-            }
-            if !m.is_empty()
-                && let Some(dir) = file.parent()
-                && std::fs::create_dir_all(dir).is_ok()
-            {
-                let tmp = file.with_extension(format!("tmp.{}", std::process::id()));
-                if std::fs::write(&tmp, serde_json::to_string(&m).unwrap_or_default()).is_ok() {
-                    let _ = std::fs::rename(&tmp, &file);
-                }
-            }
-            m
+            let c = crate::perl::CoreList::load(self.perl());
+            c.versions.into_iter().map(|(k, v)| (k, v.unwrap_or_default())).collect()
         })
     }
 
