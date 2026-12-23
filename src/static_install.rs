@@ -103,13 +103,52 @@ fn is_boilerplate(l: &str) -> bool {
         || ["\"TESTS\" => \"t/*.t\"", "'TESTS' => 't/*.t'", "TESTS => 't/*.t'", "TESTS => \"t/*.t\""].iter().any(|x| l.trim_end_matches(',') == *x)
 }
 
+/// How a top-level statement of a plain Makefile.PL may start
+const TOP_LEVEL_OK: &[&str] = &[
+    "use ", "require ", "my %", "my @", "our %", "our @", "WriteMakefile", "ExtUtils::MakeMaker::WriteMakefile", "%WriteMakefileArgs", "$WriteMakefileArgs{",
+    "delete $WriteMakefileArgs", "unless (eval { ExtUtils::MakeMaker->VERSION", "unless ( eval { ExtUtils::MakeMaker->VERSION", "if (eval { ExtUtils::MakeMaker->VERSION",
+    "unless (eval { ExtUtils::MakeMaker", "unless ( eval { ExtUtils::MakeMaker", "}", ")", "1;", "package ",
+];
+
 /// The first line that makes a Makefile.PL not plain, if any.
 pub fn eumm_blocker(text: &str) -> Option<String> {
     let lines: Vec<&str> = code_lines(text).into_iter().filter(|l| !is_boilerplate(l)).collect();
     if !lines.iter().any(|l| l.contains("WriteMakefile")) {
         return Some("no WriteMakefile".into());
     }
-    for orig in &lines {
+    if let Some(b) = top_level_blocker(&lines) {
+        return Some(b);
+    }
+    blocklist_blocker(&lines)
+}
+
+/// Top-level statements must be declarations, `use`, or WriteMakefile: a call such as
+/// `sleep 10;` or `check_lib(...)` means the Makefile.PL does work at configure time.
+fn top_level_blocker(lines: &[&str]) -> Option<String> {
+    let mut depth = 0i32;
+    let mut stmt_start = true;
+    for orig in lines {
+        let stripped = strip_strings(orig);
+        let l = stripped.trim();
+        // a bare or labelled block (`{` / `MAIN: {`) holds statements the blocklist still checks
+        let bare_block = l.strip_suffix('{').map(str::trim_end).is_some_and(|h| h.is_empty() || h.strip_suffix(':').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')));
+        if depth == 0 && stmt_start && !bare_block && !TOP_LEVEL_OK.iter().any(|p| l.starts_with(p)) {
+            return Some(orig.to_string());
+        }
+        for c in l.chars() {
+            match c {
+                '(' | '{' | '[' => depth += 1,
+                ')' | '}' | ']' => depth -= 1,
+                _ => {}
+            }
+        }
+        stmt_start = l.ends_with(';') || l.ends_with('{') || l.ends_with('}');
+    }
+    None
+}
+
+fn blocklist_blocker(lines: &[&str]) -> Option<String> {
+    for orig in lines {
         let stripped = strip_strings(orig);
         let l = &stripped.as_str();
         if EUMM_BLOCK_SUBSTR.iter().any(|b| l.contains(b)) {
@@ -640,5 +679,40 @@ pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
         assert!(plan(&PURE.replace("postamble section:\n\n", "postamble section:\nfulltest: test\n\techo hi\ninstall ::\n\techo\n")).is_ok());
         assert!(plan(&format!("{PURE}# --- MakeMaker subdirs section:\nsubdirs ::\n\tcd xs && $(MAKE) all\n")).is_err());
         assert!(plan(&PURE.replace("'lib/Foo.pm' 'blib/lib/Foo.pm'", "'lib/Foo.pm' '$(INST_FOO)/Foo.pm'")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod scan {
+    /// COPPER_SCAN_DIR=dir-of-Makefile.PLs cargo test scan_makefiles -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn scan_makefiles() {
+        let dir = std::env::var("COPPER_SCAN_DIR").unwrap();
+        let (mut newly, mut total) = (0, 0);
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let t = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let lines: Vec<&str> = super::code_lines(&t).into_iter().filter(|l| !super::is_boilerplate(l)).collect();
+            if !lines.iter().any(|l| l.contains("WriteMakefile")) || super::blocklist_blocker(&lines).is_some() {
+                continue;
+            }
+            total += 1;
+            if let Some(b) = super::top_level_blocker(&lines) {
+                newly += 1;
+                println!("{}: {}", e.file_name().to_string_lossy(), b);
+            }
+        }
+        println!("{newly} of {total} formerly plain Makefile.PLs are now blocked");
+    }
+}
+
+#[cfg(test)]
+mod top_level {
+    #[test]
+    fn work_at_configure_time_is_not_plain() {
+        let plain = "use ExtUtils::MakeMaker;\nMAIN: {\n    WriteMakefile(NAME => 'Foo', VERSION_FROM => 'lib/Foo.pm');\n}\n";
+        assert!(super::is_plain_eumm(plain));
+        let sleeps = "use ExtUtils::MakeMaker;\nsleep 10;\nmy %WriteMakefileArgs = (NAME => 'Foo');\nWriteMakefile(%WriteMakefileArgs);\n";
+        assert_eq!(super::eumm_blocker(sleeps).as_deref(), Some("sleep 10;"));
     }
 }

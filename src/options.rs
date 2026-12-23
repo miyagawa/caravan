@@ -18,6 +18,18 @@ pub enum Action {
     SelfUpgrade,
 }
 
+/// Whether a top-level target that's installed and satisfied is left alone (cpm), or
+/// resolved and upgraded to what the lookup finds (cpanm)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum KeepSatisfying {
+    #[default]
+    No,
+    /// targets with a version range (`cpm install 'Foo~> 1.0'`)
+    Ranged,
+    /// every target (cpm installing a cpanfile's requirements)
+    All,
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub cmd: Cmd,
@@ -61,6 +73,8 @@ pub struct Options {
     pub uninstall_shadows: bool,
     pub skip_installed: bool,
     pub skip_satisfied: bool,
+    /// which targets keep an installed version that satisfies them (cpm)
+    pub keep_satisfying_targets: KeepSatisfying,
     pub static_install: bool,
     pub pod2man: bool,
     pub install_types: Vec<String>,
@@ -122,6 +136,7 @@ impl Default for Options {
             uninstall_shadows: false, // only default on perl < 5.12
             skip_installed: true,
             skip_satisfied: false,
+            keep_satisfying_targets: KeepSatisfying::No,
             static_install: true,
             pod2man: true,
             install_types: vec!["requires".into()],

@@ -28,14 +28,14 @@ pub struct CpanFile {
 }
 
 impl CpanFile {
+    /// A cpanfile is Perl, so perl evaluates it: `perl`, else the perl in PATH. Only with no
+    /// perl at all (choosing which perl to install for `requires 'perl'`) does the native
+    /// parser read it.
     pub fn load(path: &Path, perl: Option<&Path>) -> Result<CpanFile> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        match parse(&text) {
-            Ok(c) => Ok(c),
-            Err(native_err) => match perl {
-                Some(perl) => eval_with_perl(path, perl).map_err(|e| anyhow!("{}: {} (native parser: {})", path.display(), e, native_err)),
-                None => Err(native_err),
-            },
+        match perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl")) {
+            Some(perl) => eval_with_perl(path, &perl).map_err(|e| anyhow!("{}: {}", path.display(), e)),
+            None => parse(&text),
         }
     }
 
@@ -61,7 +61,8 @@ enum Tok {
     Str(String),
     Word(String),
     Num(String),
-    Comma, // , or =>
+    Comma,
+    FatComma, // =>: the word before it is a hash key, even `mirror`
     Semi,
     LBrace,
     RBrace,
@@ -122,7 +123,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>> {
                 i += 1;
             }
             '=' if i + 1 < n && b[i + 1] == '>' => {
-                out.push(Tok::Comma);
+                out.push(Tok::FatComma);
                 i += 2;
             }
             ';' => {
@@ -284,7 +285,7 @@ impl Parser {
                 }
                 // `requires 'A', '1',\nrequires 'B'`: perl parses a nested call; treat the
                 // trailing comma as the end of the statement
-                Some(Tok::Word(w)) if DSL.contains(&w.as_str()) => break,
+                Some(Tok::Word(w)) if DSL.contains(&w.as_str()) && !matches!(self.toks.get(self.pos + 1), Some(Tok::FatComma)) => break,
                 Some(Tok::Word(w)) if !matches!(w.as_str(), "sub") => {
                     // barewords allowed before => (hash keys) and module names
                     let w = w.clone();
@@ -294,7 +295,7 @@ impl Parser {
                 _ => break,
             }
             match self.peek() {
-                Some(Tok::Comma) => {
+                Some(Tok::Comma | Tok::FatComma) => {
                     self.pos += 1;
                 }
                 _ => break,
@@ -304,6 +305,13 @@ impl Parser {
             self.expect(Tok::RParen)?;
         }
         Ok(out)
+    }
+
+    fn expect_comma(&mut self) -> Result<()> {
+        match self.next() {
+            Some(Tok::Comma | Tok::FatComma) => Ok(()),
+            other => bail!("expected ',' or '=>', got {other:?}"),
+        }
     }
 
     fn end_statement(&mut self) -> Result<()> {
@@ -401,13 +409,13 @@ impl Parser {
                 // (Module::CPANfile drops the rest: parse the block and throw it away)
                 if !(PHASES.contains(&ph.as_str()) || ph.starts_with("x_")) {
                     let saved = std::mem::take(&mut self.cf);
-                    self.expect(Tok::Comma)?;
+                    self.expect_comma()?;
                     self.block(Some(&ph), None)?;
                     self.cf = saved;
                     self.end_statement()?;
                     return Ok(());
                 }
-                self.expect(Tok::Comma)?;
+                self.expect_comma()?;
                 self.block(Some(&ph), feature)?;
                 self.end_statement()?;
             }
@@ -419,7 +427,7 @@ impl Parser {
                             if let Some(Tok::Str(s)) | Some(Tok::Word(s)) = self.next() {
                                 names.push(s);
                             }
-                            self.expect(Tok::Comma)?;
+                            self.expect_comma()?;
                         }
                         _ => break,
                     }
@@ -481,7 +489,20 @@ for my $rel (qw(requires recommends suggests conflicts)) {
 *build_requires     = sub { main::_add('build', 'requires', @_) };
 *test_requires      = sub { main::_add('test', 'requires', @_) };
 *author_requires    = sub { main::_add('develop', 'requires', @_) };
-*on = sub { my($p, $code) = @_; local $phase = $p; $code->() };
+# like CPAN::Meta::Prereqs, only the known phases (and x_*) count; the rest are dropped
+*on = sub {
+    my($p, $code) = @_;
+    if (grep({ $_ eq $p } qw(configure build test runtime develop)) or $p =~ /^x_/) {
+        local $phase = $p;
+        return $code->();
+    }
+    # an unknown phase: evaluate it into a throwaway feature, so nothing is recorded
+    my %opts = %{$r{options}};
+    local $feature = { prereqs => {} };
+    local $phase = $p;
+    $code->();
+    $r{options} = \%opts;
+};
 *feature = sub {
     my $code = pop; my($id, $desc) = @_;
     local $feature = { name => $id, description => (defined $desc ? $desc : $id), prereqs => {} };
@@ -578,5 +599,17 @@ mirror 'https://cpan.metacpan.org';
     fn perl_code_is_rejected() {
         assert!(parse("my $x = 1; requires 'Foo', $x;").is_err());
         assert!(parse("if ($^O eq 'MSWin32') { requires 'Win32' }").is_err());
+    }
+}
+
+#[cfg(test)]
+mod option_keys {
+    #[test]
+    fn mirror_as_an_option_key() {
+        let cf = super::parse("requires 'Cookie::Baker',\n  dist => \"KAZEBURO/Cookie-Baker-0.08.tar.gz\",\n  mirror => \"http://www.cpan.org/\";\nrequires 'Try::Tiny';\n").unwrap();
+        let o = cf.options_for("Cookie::Baker").unwrap();
+        assert_eq!(o.dist.as_deref(), Some("KAZEBURO/Cookie-Baker-0.08.tar.gz"));
+        assert_eq!(o.mirror.as_deref(), Some("http://www.cpan.org/"));
+        assert!(cf.prereqs_with(&[]).get("runtime", "requires").unwrap().contains_key("Try::Tiny"));
     }
 }

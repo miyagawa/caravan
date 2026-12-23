@@ -313,6 +313,12 @@ pub(crate) struct InstallExtra {
     pub configure_timeout: Option<u64>,
     pub build_timeout: Option<u64>,
     pub test_timeout: Option<u64>,
+    /// the cpanfile the targets came from: its per-module dist/url/mirror options apply
+    pub cpanfile: Option<cpanfile::CpanFile>,
+    /// `requires 'perl', ...` of that cpanfile
+    pub perl_req: Option<String>,
+    pub no_static_install: bool,
+    pub keep_satisfying_targets: options::KeepSatisfying,
 }
 
 fn install_main(a: InstallArgs) -> ExitCode {
@@ -438,10 +444,17 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     if let Some(t) = x.test_timeout {
         o.test_timeout = t;
     }
+    o.keep_satisfying_targets = x.keep_satisfying_targets;
+    if x.no_static_install {
+        o.static_install = false;
+    }
     let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl: found_perl }) {
         Ok(mut e) => {
             if let Some(idx) = x.pins {
                 e.set_local_index("cpanfile.snapshot", idx);
+            }
+            if let Some(cf) = x.cpanfile {
+                e.set_cpanfile_options(cf);
             }
             e
         }
@@ -450,6 +463,12 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if let Some(want) = &x.perl_req
+        && !engine::satisfy_version(&engine.perl().version, want)
+    {
+        eprintln!("! This needs perl {want}, but {} is {}", engine.perl().path.display(), engine.perl().version);
+        return ExitCode::from(1);
+    }
     let report = engine.execute();
     let ok = report.ok();
     if !a.verbose {

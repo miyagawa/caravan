@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use crate::options::KeepSatisfying;
 use crate::{InstallArgs, InstallExtra};
 
 const HELP: &str = "Usage: cpm install [options] [module ...]   (copper's cpm-compatible install)
@@ -94,8 +95,9 @@ fn install(args: &[String]) -> ExitCode {
             "--home" => {
                 need!();
             }
+            "--no-static-install" => x.no_static_install = true,
             "--prebuilt" | "--no-prebuilt" | "--retry" | "--no-retry" | "--color" | "--no-color" | "--show-progress" | "--no-show-progress" | "--exclude-vendor"
-            | "--no-exclude-vendor" | "--static-install" | "--no-static-install" => {}
+            | "--no-exclude-vendor" | "--static-install" => {}
             "--target-perl" | "--cpmfile" | "--sudo" => {
                 eprintln!("{k} isn't supported by copper's cpm");
                 return ExitCode::from(2);
@@ -116,6 +118,13 @@ fn install(args: &[String]) -> ExitCode {
             _ => a.targets.push(arg.clone()),
         }
     }
+    // --reinstall installs a target even if what's there satisfies it
+    let from_cpanfile = a.targets.is_empty();
+    x.keep_satisfying_targets = match (a.reinstall, from_cpanfile) {
+        (true, _) => KeepSatisfying::No,
+        (false, true) => KeepSatisfying::All,
+        (false, false) => KeepSatisfying::Ranged,
+    };
     a.with_recommends = with["recommends"];
     a.with_suggests = with["suggests"];
     if !a.global {
@@ -140,6 +149,11 @@ fn install(args: &[String]) -> ExitCode {
                 }
             }
         }
+        x.perl_req = reqs.map.get("perl").filter(|v| !v.is_empty() && *v != "0").cloned();
+        if a.mirror.is_empty() {
+            a.mirror = cf.mirrors.clone();
+        }
+        x.cpanfile = Some(cf.clone());
         a.targets = reqs.map.iter().filter(|(m, _)| *m != "perl").map(|(m, v)| if v.is_empty() || v == "0" { m.clone() } else { format!("{m}~{v}") }).collect();
         if a.targets.is_empty() {
             eprintln!("There are no dependencies to install in {path}.");

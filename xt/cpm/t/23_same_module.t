@@ -23,11 +23,11 @@ note "latest Parallel::Pipes is $latest";
 with_same_local {
     my $r = cpm_install "Parallel::Pipes\@$latest";
     is $r->exit, 0;
-    like $r->log, qr/\QParallel-Pipes-$latest| Successfully installed distribution/;
+    ok $r->installed_like(qr/^\QParallel-Pipes-$latest\E$/); # ported: was a cpm log match
 
     $r = cpm_install 'Parallel::Pipes';
     is $r->exit, 0;
-    like $r->err, qr/DONE install Parallel::Pipes is up to date/;
+    like $r->out . $r->err, qr/\QParallel::Pipes\E is up to date/; # ported: was cpm's DONE line
 
     $r = cpm_install 'Parallel::Pipes@0.102';
     is $r->exit, 0;
@@ -35,7 +35,7 @@ with_same_local {
 
     $r = cpm_install 'Parallel::Pipes';
     is $r->exit, 0;
-    like $r->log, qr/\QParallel-Pipes-$latest| Successfully installed distribution/;
+    ok $r->installed_like(qr/^\QParallel-Pipes-$latest\E$/); # ported: was a cpm log match
 };
 
 # test for reinstall
@@ -58,7 +58,7 @@ with_same_local {
     my $version_range = '> 0.100';
     $r = cpm_install "Parallel::Pipes~$version_range";
     is $r->exit, 0;
-    like $r->err, qr/\QDONE install Parallel::Pipes, you already have 0.102/;
+    is_deeply [$r->installed], [], 'keeps 0.102'; # ported: was cpm's DONE line
 
     # if current local version == A, and resolved **latest** version == B, and A > B,
     # then we do not install version B
@@ -67,13 +67,13 @@ with_same_local {
     $index->append("Parallel::Pipes  0.101  S/SK/SKAJI/Parallel-Pipes-0.101.tar.gz\n");
     $r = cpm_install "-r", "02package,$index,https://cpan.metacpan.org", "Parallel::Pipes";
     is $r->exit, 0;
-    like $r->err, qr/\QDONE install Parallel::Pipes, you already have 0.102/;
+    is_deeply [$r->installed], [], 'keeps 0.102'; # ported: was cpm's DONE line
 
     my $cpanfile = Path::Tiny->tempfile;
     $cpanfile->append("requires 'Parallel::Pipes', '0.101';\n");
     $r = cpm_install "--cpanfile", $cpanfile;
     is $r->exit, 0;
-    like $r->err, qr/All requirements are satisfied/;
+    is_deeply [$r->installed], [], 'nothing to install'; # ported: was 'All requirements are satisfied'
 
     $r = cpm_install "--cpanfile", $cpanfile, "--reinstall";
     is $r->exit, 0;

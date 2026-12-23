@@ -13,11 +13,11 @@ ___
 
 my $r = cpm_install "--cpanfile", "$cpanfile";
 is $r->exit, 0 or diag $r->err;
-like $r->log, qr{Resolved File::pushd.*https://www.cpan.org/.*from MetaDB};
+like $r->log, qr{Fetching https://www.cpan.org/\S+/File-pushd-}; # ported: was cpm's Resolved line
 
 $r = cpm_install "--mirror", "https://cpan.metacpan.org", "--cpanfile", "$cpanfile";
 is $r->exit, 0 or diag $r->err;
-like $r->log, qr{Resolved File::pushd.*https://cpan.metacpan.org/.*from MetaDB};
+like $r->log, qr{Fetching https://cpan.metacpan.org/\S+/File-pushd-}; # ported: was cpm's Resolved line
 
 my $snapshot = Path::Tiny->tempfile;
 $snapshot->spew(<<'___');
@@ -32,6 +32,6 @@ ___
 
 $r = cpm_install "--cpanfile", "$cpanfile", "--snapshot", $snapshot;
 is $r->exit, 0 or diag $r->err;
-like $r->log, qr{Resolved File::pushd.*https://www.cpan.org/.*from Snapshot};
+like $r->log, qr{Fetching https://www.cpan.org/\S+/File-pushd-1\.016\.tar\.gz}; # ported: was cpm's Resolved line
 
 done_testing;

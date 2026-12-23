@@ -15,7 +15,7 @@ use crate::http::Http;
 use crate::index::{self, Found, PackagesIndex};
 use crate::log::{mask_uri_passwords, Job, Logger};
 use crate::meta::{Meta, Prereqs};
-use crate::options::{Cmd, Options};
+use crate::options::{Cmd, KeepSatisfying, Options};
 use crate::perl::{ModuleChecker, Perl};
 use crate::requirements::{Requirement, Requirements};
 use crate::runner::{self, Argv, Outcome, Spec};
@@ -96,17 +96,26 @@ pub enum Lookup {
     MetaCPAN,
     /// a mirror's 02packages
     Index(String),
+    /// a local 02packages file, and the mirror its paths are fetched from
+    IndexFile(PathBuf, String),
 }
 
 impl Lookup {
-    /// cpm's `--resolver` syntax: `02packages[,URL]`, `metadb`, `metacpan`.
+    /// cpm's `--resolver` syntax: `02packages[,URL]`, `02packages,FILE[,MIRROR]`, `metadb`,
+    /// `metacpan`.
     pub fn parse(spec: &str, default_mirror: &str) -> Result<Lookup, String> {
-        let (kind, arg) = match spec.split_once(',') {
-            Some((k, a)) => (k, Some(a)),
-            None => (spec, None),
-        };
+        let mut parts = spec.splitn(3, ',');
+        let kind = parts.next().unwrap_or_default();
+        let (arg, mirror) = (parts.next(), parts.next());
         match kind {
-            "02packages" => Ok(Lookup::Index(arg.unwrap_or(default_mirror).trim_end_matches('/').to_string())),
+            "02packages" | "02package" => {
+                let arg = arg.unwrap_or(default_mirror);
+                let file = arg.strip_prefix("file://").unwrap_or(arg);
+                if Path::new(file).is_file() {
+                    return Ok(Lookup::IndexFile(PathBuf::from(file), mirror.unwrap_or(default_mirror).trim_end_matches('/').to_string()));
+                }
+                Ok(Lookup::Index(arg.trim_end_matches('/').to_string()))
+            }
             "metadb" => Ok(Lookup::MetaDB),
             "metacpan" => Ok(Lookup::MetaCPAN),
             other => Err(format!("unknown resolver '{other}': use 02packages[,URL], metadb or metacpan")),
@@ -669,7 +678,14 @@ impl Engine {
     }
 
     fn install_module_inner(&self, job: &mut Job, id: TaskId, module: &str, depth: usize, version: Option<&str>, dep: Option<&Dep>) -> DepOutcome {
-        if self.opts.skip_satisfied {
+        let ranged = version.is_some_and(|v| !v.is_empty() && v != "0");
+        let keep = match self.opts.keep_satisfying_targets {
+            KeepSatisfying::No => false,
+            KeepSatisfying::Ranged => ranged,
+            // a git checkout's version can't be compared, so it's installed again (as cpm does)
+            KeepSatisfying::All => !self.cpanfile_global.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.git.is_some()),
+        };
+        if self.opts.skip_satisfied || (depth == 0 && keep) {
             let (ok, local) = self.check_module(module, version.unwrap_or("0"));
             if ok {
                 job.diag(&format!("You have {} ({})\n", module, local.unwrap_or_default()), true);
@@ -845,6 +861,21 @@ impl Engine {
     // ---- resolution -------------------------------------------------------------
 
     fn resolve_name(&self, job: &mut Job, module: &str, version: Option<&str>, dep: Option<&Dep>) -> Option<Dist> {
+        // a top-level target (carmel install and cpm pass module names) takes the cpanfile's
+        // options for it, as a dependency does
+        let from_cpanfile;
+        let dep = match dep {
+            Some(d) => Some(d),
+            None => match self.cpanfile_global.get().and_then(|cf| cf.options_for(module)) {
+                Some(o) => {
+                    let mut d = Dep::new(module, version.unwrap_or("0"), "requires");
+                    (d.dist, d.mirror, d.url, d.git, d.git_ref) = (o.dist.clone(), o.mirror.clone(), o.url.clone(), o.git.clone(), o.git_ref.clone());
+                    from_cpanfile = d;
+                    Some(&from_cpanfile)
+                }
+                None => None,
+            },
+        };
         // cpanfile options
         if let Some(dep) = dep {
             if let Some(git) = &dep.git {
@@ -865,13 +896,6 @@ impl Engine {
                 };
                 return Some(Dist::cpan(dist, None, &mirrors));
             }
-        }
-        // a cpanfile `git` option on a top-level target (carmel install passes module names)
-        if dep.is_none()
-            && let Some(o) = self.cpanfile_global.get().and_then(|cf| cf.options_for(module))
-            && let Some(git) = &o.git
-        {
-            return self.git_clone(job, git, o.git_ref.as_deref());
         }
         // git
         if let Some((url, rev)) = git_target(module) {
@@ -1031,6 +1055,16 @@ impl Engine {
                     }
                     job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror {mirror} failed.")), false);
                 }
+                Lookup::IndexFile(file, mirror) => {
+                    job.chat(&format!("Searching {module} in {} ...\n", file.display()));
+                    let found = self.file_index(&file).and_then(|i| i.lookup(module));
+                    if let Some(f) = &found
+                        && self.search_common(job, found.clone(), version).is_some()
+                    {
+                        return Some(self.cpan_module_from(f, Some(&mirror)));
+                    }
+                    job.fail(&format!("Finding {module} ({vs}) in {} failed.", file.display()), false);
+                }
             }
         }
         None
@@ -1061,6 +1095,21 @@ impl Engine {
         }
         v.extend(self.mirrors.iter().map(|m| Lookup::Index(m.clone())));
         v
+    }
+
+    fn file_index(&self, file: &Path) -> Option<Arc<PackagesIndex>> {
+        let cell = {
+            let mut m = self.mirror_indexes.lock().unwrap();
+            m.entry(format!("file:{}", file.display())).or_insert_with(|| Arc::new(OnceLock::new())).clone()
+        };
+        cell.get_or_init(|| match PackagesIndex::load_file(file) {
+            Ok(i) => Some(Arc::new(i)),
+            Err(e) => {
+                self.log.chat(&format!("! {e}\n"));
+                None
+            }
+        })
+        .clone()
     }
 
     fn mirror_index(&self, mirror: &str) -> Option<Arc<PackagesIndex>> {
@@ -1990,8 +2039,10 @@ impl Engine {
         if dir.join("Build.PL").exists() {
             job.chat("Running Build.PL\n");
             let spec = self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args);
-            if matches!(self.run_step(&spec, self.opts.configure_timeout), Outcome::Ok) {
-                st.configured_ok = dir.join("Build").is_file();
+            match self.run_step(&spec, self.opts.configure_timeout) {
+                Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
+                Outcome::TimedOut => job.fail(&format!("Timed out (> {}s). Use --verbose to retry.", self.opts.configure_timeout), false),
+                Outcome::Failed => {}
             }
             st.use_module_build = true;
             st.configured = true;
@@ -1999,8 +2050,10 @@ impl Engine {
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
             job.chat("Running Makefile.PL\n");
             let spec = self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args);
-            if matches!(self.run_step(&spec, self.opts.configure_timeout), Outcome::Ok) {
-                st.configured_ok = dir.join("Makefile").exists();
+            match self.run_step(&spec, self.opts.configure_timeout) {
+                Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
+                Outcome::TimedOut => job.fail(&format!("Timed out (> {}s). Use --verbose to retry.", self.opts.configure_timeout), false),
+                Outcome::Failed => {}
             }
             if st.configured_ok {
                 st.use_module_build = false;
