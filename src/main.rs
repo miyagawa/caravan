@@ -157,13 +157,22 @@ fn cpanm_main(args: &[String]) -> ExitCode {
 }
 
 fn install_main(a: InstallArgs) -> ExitCode {
+    // Like `carmel rollout`: build everything into the artifact store through a staging lib,
+    // then install only the targets' runtime closure into the lib. Configure/build-only
+    // dependencies (and test modules some dists misdeclare as build requires) stay out.
+    let final_lib = std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib);
+    let home = copper_home();
+    let staging = home.join("tmp").join(format!("install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
     let o = options::Options {
-        local_lib: Some(std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib)),
+        local_lib: Some(staging.to_string_lossy().into_owned()),
+        final_lib: Some(final_lib.clone()),
         self_contained: true,
         pod2man: false,
         notest: a.no_test || !a.test,
         force: a.force,
         skip_installed: !(a.force || a.reinstall),
+        rebuild: a.reinstall,
         jobs: a.jobs.map(|j| j.max(1)).unwrap_or_else(|| options::Options::default().jobs),
         mirrors: a.mirror,
         mirror_only: a.mirror_only,
@@ -173,7 +182,35 @@ fn install_main(a: InstallArgs) -> ExitCode {
         argv: a.targets,
         ..Default::default()
     };
-    run_engine(o, copper_home())
+    let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir() }) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+    };
+    let ok = engine.run();
+    let loaded: Vec<store::Artifact> = engine.artifacts().iter().filter_map(|p| store::Artifact::load(p).ok()).collect();
+    let targets = engine.targets();
+    let roots: Vec<&store::Artifact> = loaded.iter().filter(|a| targets.contains(&a.path)).collect();
+    let pool: Vec<&store::Artifact> = loaded.iter().collect();
+    let closure = store::runtime_closure(&roots, &pool);
+    let archname = engine.perl().archname.clone();
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&staging);
+    let mut failed = false;
+    for a in &closure {
+        if let Err(e) = store::install(a, std::path::Path::new(&final_lib), &archname) {
+            eprintln!("! Installing {} into {} failed: {}", a.distname(), final_lib, e);
+            failed = true;
+        }
+    }
+    let kept = loaded.len().saturating_sub(closure.len());
+    if !closure.is_empty() || kept > 0 {
+        let extra = if kept > 0 { format!(" ({kept} build-only dependencies kept in the artifact store)") } else { String::new() };
+        eprintln!("{} distributions installed into {}{}", closure.len(), final_lib, extra);
+    }
+    if ok && !failed { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
 fn main() -> ExitCode {

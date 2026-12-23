@@ -145,6 +145,8 @@ pub struct Engine {
     mirror_indexes: Mutex<HashMap<String, IndexCell>>,
     local_index: OnceLock<Option<PackagesIndex>>,
     artifacts: Mutex<Vec<PathBuf>>,
+    /// artifacts of the requested targets (depth 0)
+    targets: Mutex<Vec<PathBuf>>,
     cpanfile_global: OnceLock<CpanFile>,
     cpanfile_requirements: Mutex<Option<Requirements>>,
 }
@@ -161,6 +163,9 @@ fn path_sep() -> &'static str {
 impl Engine {
     pub fn new(mut opts: Options, paths: Paths) -> Result<Engine> {
         let perl = Perl::find(opts.perl.as_deref())?;
+        if opts.final_lib.is_some() && opts.artifact_repo.is_none() {
+            opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname)));
+        }
         if opts.mirrors.is_empty() {
             opts.mirrors.push("https://www.cpan.org/".into());
         }
@@ -210,6 +215,7 @@ impl Engine {
             mirror_indexes: Mutex::new(HashMap::new()),
             local_index: OnceLock::new(),
             artifacts: Mutex::new(vec![]),
+            targets: Mutex::new(vec![]),
             cpanfile_global: OnceLock::new(),
             cpanfile_requirements: Mutex::new(None),
         };
@@ -275,15 +281,21 @@ impl Engine {
         let base = std::path::absolute(&base).map(|p| p.to_string_lossy().into_owned()).unwrap_or(base);
         let lib = format!("{base}/lib/perl5");
         let arch = format!("{}/{}", lib, self.perl.archname);
-        if self.opts.self_contained {
-            let mut inc = vec![arch, lib.clone()];
-            inc.extend(self.perl_lib_dirs.iter().cloned());
-            self.search_inc = inc;
-        } else {
-            let mut inc = vec![arch, lib.clone()];
-            inc.extend(self.perl.inc.iter().cloned());
-            self.search_inc = inc;
+        let mut inc = vec![arch, lib.clone()];
+        // what's already in the final lib satisfies dependencies too
+        let mut lib = lib;
+        if let Some(f) = &self.opts.final_lib {
+            let flib = format!("{f}/lib/perl5");
+            inc.push(format!("{}/{}", flib, self.perl.archname));
+            inc.push(flib.clone());
+            lib = format!("{}{}{}", lib, path_sep(), flib);
         }
+        if self.opts.self_contained {
+            inc.extend(self.perl_lib_dirs.iter().cloned());
+        } else {
+            inc.extend(self.perl.inc.iter().cloned());
+        }
+        self.search_inc = inc;
         if !no_env {
             let join = |new: String, var: &str| match std::env::var(var) {
                 Ok(old) if !old.is_empty() => format!("{}{}{}", new, path_sep(), old),
@@ -480,7 +492,7 @@ impl Engine {
         if self.opts.rebuild || dist.distvname.is_empty() || dist.source != Source::Cpan {
             return None;
         }
-        let dir = repo.join(&dist.distvname);
+        let dir = crate::store::artifact_dir(repo, &dist.cpanid, &dist.distvname);
         dir.join("blib/meta/install.json").is_file().then_some(dir)
     }
 
@@ -501,12 +513,29 @@ impl Engine {
         }
         job.diag(&format!("Successfully installed {} (prebuilt)\n", dist.distvname), true);
         self.artifacts.lock().unwrap().push(dir.to_path_buf());
+        if depth == 0 {
+            self.targets.lock().unwrap().push(dir.to_path_buf());
+        }
         true
+    }
+
+    /// The project cpanfile's per-module options (dist/url/mirror) for every dependency.
+    pub fn set_cpanfile_options(&self, cf: CpanFile) {
+        let _ = self.cpanfile_global.set(cf);
     }
 
     /// Artifacts built or used in this run.
     pub fn artifacts(&self) -> Vec<PathBuf> {
         self.artifacts.lock().unwrap().clone()
+    }
+
+    /// Artifacts of the requested targets.
+    pub fn targets(&self) -> Vec<PathBuf> {
+        self.targets.lock().unwrap().clone()
+    }
+
+    pub fn perl(&self) -> &Perl {
+        &self.perl
     }
 
     // ---- resolution -------------------------------------------------------------
@@ -609,6 +638,18 @@ impl Engine {
             }
         }
 
+        // a project mirror (e.g. a DarkPAN) wins over CPAN, which stays the fallback
+        if self.opts.mirror_first
+            && let Some(mirror) = self.mirrors.first()
+        {
+            job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
+            let found = self.mirror_index(mirror).and_then(|i| i.lookup(module));
+            if let Some(f) = found
+                && satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))
+            {
+                return Some(self.cpan_module_common(&f));
+            }
+        }
         if !self.opts.mirror_only
             && let Some(d) = self.search_database(job, module, version) {
                 return Some(d);
@@ -1140,7 +1181,7 @@ impl Engine {
             job.diag(&format!("Successfully {how}\n"), true);
             self.installed_dists.fetch_add(1, Ordering::SeqCst);
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
-            self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name);
+            self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, depth);
             true
         } else {
             let what = if self.opts.test_only { "Testing" } else { "Installing" };
@@ -1195,7 +1236,7 @@ impl Engine {
         }
     }
 
-    fn save_meta(&self, target: &str, dist: &Dist, dir: &Path, provides: std::collections::BTreeMap<String, crate::pmfile::Provided>, module_name: &str) {
+    fn save_meta(&self, target: &str, dist: &Dist, dir: &Path, provides: std::collections::BTreeMap<String, crate::pmfile::Provided>, module_name: &str, depth: usize) {
         if dist.distvname.is_empty() || dist.source != Source::Cpan {
             return;
         }
@@ -1235,8 +1276,13 @@ impl Engine {
         }
         drop(_g);
         if let Some(repo) = &self.opts.artifact_repo {
-            match crate::store::import(dir, repo, &dist.distvname) {
-                Ok(p) => self.artifacts.lock().unwrap().push(p),
+            match crate::store::import(dir, repo, &dist.cpanid, &dist.distvname) {
+                Ok(p) => {
+                    if depth == 0 {
+                        self.targets.lock().unwrap().push(p.clone());
+                    }
+                    self.artifacts.lock().unwrap().push(p)
+                }
                 Err(e) => self.log.diag(&format!("! Couldn't save the artifact {}: {}\n", dist.distvname, e), true),
             }
         }

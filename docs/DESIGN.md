@@ -277,14 +277,38 @@ the same. Output and logs are not part of parity. Known intentional differences 
 
 ## Carmel issue tracker (github.com/miyagawa/Carmel, open as of 2026-12-23)
 
-- Solved by design: #81 (prebuilt artifacts satisfy deps), #6/#67 (atomic artifact import,
-  signal forwarding), #75 (download cache namespaced per mirror), #84 (artifact dirs named
-  from the PAUSE path's distvname), #80 (static builds write blib in place).
-- Next: #93 (re-rollout after install/update), #91 (relative file:// mirror), #63/#62
-  (bundle/vendor aliases), #57 (`install --frozen`), #12 (exec warns on a stale MySetup),
-  #72/#96 (keep cpanfile dist/url/mirror options and local targets in the Carmel path).
-- Need a decision: #55 / PR #92 (mirror + CPAN fallback), #60 (PAUSE ID in artifact path),
-  #65 (reuse a cached artifact only if it's CPAN's latest).
+Tracked in Linear (team PER) from now on; this is the snapshot at the time of the port.
+
+- Solved by design: #81 (prebuilt artifacts satisfy deps), #6/#67 (atomic artifact import
+  and atomic rollout, signal forwarding), #75 (download cache namespaced per mirror), #84
+  (artifact dirs named from the PAUSE path's distvname), #80 (static builds write blib in place).
+- Done: #93 (install/update re-roll out local/), #91 (relative file:// mirror is relative to
+  the cpanfile), #63/#62 (`bundle`/`vendor` alias `package`), #57 (`install --frozen`, alias
+  `--deployment`), #12 (exec warns when cpanfile is newer than MySetup), #72/#96 (cpanfile
+  dist/url options, local paths relative to the cpanfile).
+- Decided (user, 2026-12-23):
+  - #55: a cpanfile `mirror` is searched first, CPAN is the fallback, so pins work.
+    `COPPER_MIRROR_ONLY=1` keeps DarkPAN-only.
+  - #60: the store is `builds/<perl>-<arch>/<PAUSEID>/<Dist-Version>`.
+  - #65: in `install`, a requirement that's not in the snapshot resolves to CPAN's latest,
+    not whatever satisfying artifact happens to be in the local store. `update` and pins
+    are unaffected.
 - Later: #86/#83/PR #103/PR #85 (code diff, changes), #104 (rollout --install), #78 (help),
   #61 (Alien relocation: skip artifacts for Alien-based dists), #109 (Net::SNMP::Util
   provides). PR #97 (JSON::MaybeXS) doesn't apply.
+
+## Only the runtime closure is installed
+
+Like cpm's `--final-install=runtime` and `carmel rollout`: configure/build dependencies are
+built (into the artifact store) and on @INC while their dependents build, but they're not
+installed. Only the runtime closure of the targets goes into the lib:
+
+- `copper install -L dir`: builds into the store through a staging lib, then installs the
+  targets' runtime closure into `dir` (files, .packlist, .meta). What's already in `dir`
+  satisfies dependencies. Prebuilt artifacts are reused, so a second project gets Plack in 0.3s.
+- `copper carmel`: the snapshot keeps everything (build deps stay pinned for reproducible
+  builds); MySetup's @INC (`exec`) and `rollout` get the runtime closure of the cpanfile's
+  requirements.
+
+This also drops test modules that dists misdeclare as build requires (HTTP-MultiPartParser
+lists Test::Deep there). cpm has no heuristic for that; it falls out of the same rule.

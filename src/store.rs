@@ -103,6 +103,17 @@ impl Artifact {
         reqs
     }
 
+    /// What it needs at run time (what goes on @INC or into local/ with it).
+    pub fn runtime_requirements(&self) -> Requirements {
+        let mut reqs = Requirements::default();
+        if let Some(m) = self.meta().and_then(|meta| meta.effective_prereqs(&[]).get("runtime", "requires").cloned()) {
+            for (module, req) in &m {
+                reqs.add(module, req);
+            }
+        }
+        reqs
+    }
+
     pub fn blib(&self) -> PathBuf {
         self.path.join("blib")
     }
@@ -203,14 +214,19 @@ pub struct Repository {
 impl Repository {
     pub fn load(path: &Path) -> Repository {
         let mut repo = Repository { artifacts: vec![], packages: HashMap::new(), by_dist: HashMap::new() };
-        if let Ok(rd) = std::fs::read_dir(path) {
-            let mut ents: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-            ents.sort();
-            for p in ents {
+        // <store>/<PAUSEID>/<Dist-Version>/blib
+        let list = |d: &Path| -> Vec<PathBuf> {
+            let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            v.sort();
+            v
+        };
+        for author in list(path) {
+            for p in list(&author) {
                 if p.join("blib").is_dir()
-                    && let Ok(a) = Artifact::load(&p) {
-                        repo.add(a);
-                    }
+                    && let Ok(a) = Artifact::load(&p)
+                {
+                    repo.add(a);
+                }
             }
         }
         repo
@@ -253,8 +269,14 @@ impl Repository {
     }
 }
 
+/// Where a distribution's artifact lives: <store>/<PAUSEID>/<Dist-Version>.
+pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
+    store.join(if cpanid.is_empty() { "_" } else { cpanid }).join(distvname)
+}
+
 /// Copy a build directory into the store, replacing what's there (atomically, by rename).
-pub fn import(build_dir: &Path, store: &Path, distvname: &str) -> Result<PathBuf> {
+pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str) -> Result<PathBuf> {
+    let store = &artifact_dir(store, cpanid, distvname).parent().unwrap().to_path_buf();
     std::fs::create_dir_all(store)?;
     let dest = store.join(distvname);
     let tmp = store.join(format!(".{}.tmp-{}", distvname, std::process::id()));
@@ -320,6 +342,53 @@ pub fn rollout(artifact_dir: &Path, base: &Path, archname: &str, mut each: impl 
             std::fs::copy(&f, &dest).with_context(|| format!("installing {}", dest.display()))?;
             each(&dest);
         }
+    }
+    Ok(())
+}
+
+/// The runtime closure of `roots` within `pool`: the artifacts reachable from them through
+/// runtime requirements only. Configure/build-only (and misdeclared test) dependencies stay
+/// out. A requirement no artifact in the pool provides is satisfied elsewhere (core, or
+/// already installed) and is not followed.
+pub fn runtime_closure<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact]) -> Vec<&'a Artifact> {
+    let mut by_pkg: HashMap<&str, &'a Artifact> = HashMap::new();
+    let provides: Vec<(String, &'a Artifact)> = pool.iter().flat_map(|a| a.provides().into_keys().map(move |k| (k, *a))).collect();
+    for (k, a) in &provides {
+        by_pkg.entry(k.as_str()).or_insert(*a);
+    }
+    let mut seen: std::collections::HashSet<&Path> = Default::default();
+    let mut out = vec![];
+    let mut todo: Vec<&'a Artifact> = roots.to_vec();
+    while let Some(a) = todo.pop() {
+        if !seen.insert(a.path.as_path()) {
+            continue;
+        }
+        out.push(a);
+        for module in a.runtime_requirements().map.keys() {
+            if let Some(dep) = by_pkg.get(module.as_str()) {
+                todo.push(dep);
+            }
+        }
+    }
+    out
+}
+
+/// Install an artifact into an install base the way a real install leaves it: the files,
+/// a .packlist for the main package, and .meta/<dist>/install.json + MYMETA.json.
+pub fn install(a: &Artifact, base: &Path, archname: &str) -> Result<()> {
+    let mut files = vec![];
+    rollout(&a.path, base, archname, |f| files.push(f.display().to_string()))?;
+    let arch = base.join("lib/perl5").join(archname);
+    let packlist = arch.join("auto").join(a.package().replace("::", "/")).join(".packlist");
+    if let Some(p) = packlist.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    files.sort();
+    std::fs::write(&packlist, files.iter().map(|f| format!("{f}\n")).collect::<String>())?;
+    let meta = arch.join(".meta").join(a.path.file_name().unwrap_or_default());
+    std::fs::create_dir_all(&meta)?;
+    for f in ["install.json", "MYMETA.json"] {
+        let _ = std::fs::copy(a.path.join("blib/meta").join(f), meta.join(f));
     }
     Ok(())
 }

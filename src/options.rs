@@ -39,6 +39,11 @@ pub struct Options {
     pub artifact_repo: Option<std::path::PathBuf>,
     /// Build again even when the artifact store has the distribution.
     pub rebuild: bool,
+    /// Search the first mirror's index before CPAN MetaDB (a project mirror with CPAN fallback).
+    pub mirror_first: bool,
+    /// Build into the artifact store through a staging lib, then roll out only the targets'
+    /// runtime closure into this lib (like `carmel rollout`; cpm's --final-install=runtime).
+    pub final_lib: Option<String>,
     /// Static install for dists that don't opt in but look safe (copper's opt-out mode).
     pub static_heuristic: bool,
     pub perl: Option<String>,
@@ -92,6 +97,8 @@ impl Default for Options {
             cascade_search: false,
             artifact_repo: None,
             rebuild: false,
+            mirror_first: false,
+            final_lib: None,
             static_heuristic: std::env::var("COPPER_STATIC_INSTALL").map(|v| v != "optin").unwrap_or(true),
             perl: None,
             local_lib: None,

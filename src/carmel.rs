@@ -77,7 +77,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         "env" => Runner::new().map(|r| r.print_env(false)),
         "export" => Runner::new().map(|r| r.print_env(true)),
         "rollout" => app.cmd_rollout(),
-        "package" => app.cmd_package(),
+        "package" | "bundle" | "vendor" => app.cmd_package(),
         "index" => app.cmd_index(),
         "diff" => app.cmd_diff(),
         "test-deps" => app.cmd_test_deps(&args),
@@ -118,6 +118,11 @@ fn cwd() -> PathBuf {
 
 struct App {
     verbose: bool,
+    /// install --frozen: everything must come from cpanfile.snapshot
+    frozen: std::cell::Cell<bool>,
+    /// `install`: a requirement new to the snapshot resolves to CPAN's latest (Carmel #65);
+    /// `update` pins and reuses as before
+    prefer_latest: std::cell::Cell<bool>,
     perl: OnceLock<Perl>,
     repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
     core: OnceLock<HashMap<String, String>>,
@@ -126,7 +131,7 @@ struct App {
 
 impl App {
     fn new(verbose: bool) -> App {
-        App { verbose, perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), http: Http::new() }
+        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), http: Http::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -235,7 +240,20 @@ impl App {
     // ---- resolution -----------------------------------------------------------------
 
     fn resolver<'a>(&'a self, repo: &'a Repository, snapshot: Option<&'a Snapshot>) -> Resolver<'a> {
-        Resolver { repo, snapshot, core: self.core() }
+        Resolver { repo, snapshot, core: self.core(), latest: None }
+    }
+
+    /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
+    /// latest rather than whatever the local store happens to have (Carmel #65).
+    fn cpan_index(&self) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
+        static INDEX: OnceLock<Option<std::sync::Arc<crate::index::PackagesIndex>>> = OnceLock::new();
+        INDEX
+            .get_or_init(|| {
+                crate::index::mirror_index(&self.http, &cache_dir(), DEFAULT_MIRROR.trim_end_matches('/'), std::time::Duration::from_secs(3600))
+                    .ok()
+                    .map(std::sync::Arc::new)
+            })
+            .clone()
     }
 
     /// Resolve the cpanfile against the store; calls `found` for each artifact. A missing
@@ -264,10 +282,36 @@ impl App {
         Ok(v)
     }
 
+    /// The runtime closure of the cpanfile's requirements within a resolved set: what goes on
+    /// @INC and into local/. Configure/build-only dependencies (and test modules some dists
+    /// declare as build requires) are left out; they're in the store and the snapshot only.
+    fn runtime_set<'a>(&self, arts: &[&'a Artifact]) -> Result<Vec<&'a Artifact>> {
+        let reqs = self.requirements()?;
+        let roots: Vec<&Artifact> = arts.iter().copied().filter(|a| reqs.map.keys().any(|m| a.provides_pkg(m))).collect();
+        let set = crate::store::runtime_closure(&roots, arts);
+        // keep the resolver's order
+        Ok(arts.iter().copied().filter(|a| set.iter().any(|b| b.path == a.path)).collect())
+    }
+
+    fn resolved_runtime(&self) -> Result<Vec<PathBuf>> {
+        let paths = self.resolved()?;
+        let repo = self.repo();
+        let arts: Vec<&Artifact> = paths.iter().filter_map(|p| repo.artifacts.iter().find(|a| &a.path == p)).collect();
+        Ok(self.runtime_set(&arts)?.iter().map(|a| a.path.clone()).collect())
+    }
+
     // ---- building -------------------------------------------------------------------
 
     fn mirror(&self) -> Option<String> {
-        self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())
+        let m = self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())?;
+        // a relative file:// mirror is relative to the cpanfile (Carmel #91)
+        if let Some(rest) = m.strip_prefix("file://")
+            && !rest.starts_with('/')
+        {
+            let base = std::path::absolute(self.cpanfile_path()).ok()?.parent()?.to_path_buf();
+            return Some(format!("file://{}", base.join(rest.trim_start_matches("./")).display()));
+        }
+        Some(m)
     }
 
     /// Build what's missing into the artifact store (Carmel::Builder->install).
@@ -282,33 +326,65 @@ impl App {
         if !self.verbose {
             args.push("--quiet".into());
         }
+        let mirror_only = std::env::var_os("COPPER_MIRROR_ONLY").is_some();
         match &mirror {
-            Some(m) => args.extend(["--mirror".into(), m.clone(), "--mirror-only".into()]),
+            // the project mirror first, then CPAN (Carmel #55); COPPER_MIRROR_ONLY=1 for DarkPAN-only
+            Some(m) if mirror_only => args.extend(["--mirror".into(), m.clone(), "--mirror-only".into()]),
+            Some(m) => args.extend(["--mirror".into(), m.clone(), "--mirror".into(), DEFAULT_MIRROR.into()]),
             None => args.extend(["--mirror".into(), DEFAULT_MIRROR.into()]),
         }
         args.extend(["--notest".into(), "-L".into(), lib.to_string_lossy().into_owned()]);
         if let Some(s) = snapshot {
             let idx = tmp.join("snapshot-index.txt");
             std::fs::write(&idx, packages_index(&snapshot_packages(s), "Carmel"))?;
-            args.extend(["--mirror-index".into(), idx.to_string_lossy().into_owned(), "--cascade-search".into()]);
+            args.extend(["--mirror-index".into(), idx.to_string_lossy().into_owned()]);
+            if !self.frozen.get() {
+                args.push("--cascade-search".into());
+            }
         }
+        // cpanfile dist/url options (Carmel #72, #96): build those from where the cpanfile says
+        let cf = self.cpanfile().ok();
         for (module, req) in &reqs.map {
             if module == "perl" {
                 continue;
             }
-            args.push(if req == "0" || req.is_empty() { module.clone() } else { format!("{module}~{req}") });
+            let opt = cf.as_ref().and_then(|c| c.options_for(module));
+            let target = match (opt.and_then(|o| o.url.as_deref()), opt.and_then(|o| o.dist.as_deref())) {
+                (Some(url), _) => self.local_url(url),
+                (None, Some(dist)) => dist.to_string(),
+                _ if req == "0" || req.is_empty() => module.clone(),
+                _ => format!("{module}~{req}"),
+            };
+            args.push(target);
         }
 
         let mut opts = crate::options::Options::parse_with_env(&args, None)?;
         opts.artifact_repo = Some(self.builds_dir());
         opts.rebuild = rebuild;
+        opts.mirror_first = mirror.is_some() && !mirror_only;
         let engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir() })?;
+        if let Some(cf) = cf {
+            engine.set_cpanfile_options(cf);
+        }
         engine.run();
         let artifacts = engine.artifacts();
         drop(engine);
         let _ = std::fs::remove_dir_all(&tmp);
         self.reload_repo();
         Ok(artifacts)
+    }
+
+    /// A `url` option: relative paths and file: URLs are relative to the cpanfile.
+    fn local_url(&self, url: &str) -> String {
+        if url.contains("://") && !url.starts_with("file://") {
+            return url.to_string();
+        }
+        let path = url.strip_prefix("file://").unwrap_or(url);
+        if path.starts_with('/') {
+            return path.to_string();
+        }
+        let base = std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(cwd);
+        base.join(path.trim_start_matches("./")).display().to_string()
     }
 
     /// The distribution on CPAN for a module (latest, or matching `version`).
@@ -319,9 +395,12 @@ impl App {
                 .flatten()
                 .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()),
             None => {
-                let mirror = self.mirror().unwrap_or_else(|| DEFAULT_MIRROR.into());
-                let idx = crate::index::mirror_index(&self.http, &cache_dir(), mirror.trim_end_matches('/'), std::time::Duration::from_secs(3600)).ok()?;
-                idx.lookup(module)
+                let from_mirror = self.mirror().and_then(|m| {
+                    crate::index::mirror_index(&self.http, &cache_dir(), m.trim_end_matches('/'), std::time::Duration::from_secs(3600))
+                        .ok()
+                        .and_then(|idx| idx.lookup(module))
+                });
+                from_mirror.or_else(|| self.cpan_index()?.lookup(module))
             }
         }?;
         let path = crate::dist::expand_pause_path(&found.distfile);
@@ -332,8 +411,16 @@ impl App {
     // ---- install / update -----------------------------------------------------------
 
     fn cmd_install(&self, args: &[String]) -> Result<()> {
-        if !args.is_empty() {
-            bail!("Usage: carmel install\n");
+        for a in args {
+            match a.as_str() {
+                // Carmel #57; --deployment is carton's name for it
+                "--frozen" | "--deployment" => self.frozen.set(true),
+                _ => bail!("Usage: carmel install [--frozen]\n"),
+            }
+        }
+        self.prefer_latest.set(true);
+        if self.frozen.get() && self.snapshot()?.is_none() {
+            bail!("carmel install --frozen needs cpanfile.snapshot. Run `carmel install` first.\n");
         }
         match self.snapshot()? {
             Some(s) => self.update_dependencies(self.requirements()?, Some(&s)),
@@ -425,8 +512,16 @@ impl App {
         let artifacts = self.install(root, snapshot)?;
         let repo = self.repo();
         let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.artifacts.iter().find(|a| &a.path == p)).collect();
-        self.dump_bootstrap(&arts)?;
-        self.save_snapshot(&arts)
+        // @INC gets only what's needed at run time; the snapshot pins everything
+        self.dump_bootstrap(&self.runtime_set(&arts)?)?;
+        self.save_snapshot(&arts)?;
+        // local/ was rolled out before: keep it in sync (Carmel #93)
+        if Path::new("local/.carmel").exists() {
+            println!("---> Updating the rolled out local/");
+            drop(repo);
+            self.cmd_rollout()?;
+        }
+        Ok(())
     }
 
     fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
@@ -444,7 +539,10 @@ impl App {
             let mut artifacts = vec![];
             {
                 let repo = self.repo();
-                self.resolver(&repo, snapshot).resolve(
+                let latest = if snapshot.is_some() && self.prefer_latest.get() && !self.frozen.get() { self.cpan_index() } else { None };
+                let mut resolver = self.resolver(&repo, snapshot);
+                resolver.latest = latest.as_deref();
+                resolver.resolve(
                     &mut root,
                     &mut |a, _| {
                         println!("Using {} ({})", a.package(), a.version_str());
@@ -457,6 +555,14 @@ impl App {
                 return Ok(artifacts);
             }
             let keys: Vec<String> = missing.map.keys().cloned().collect();
+            if self.frozen.get()
+                && let Some(s) = snapshot
+            {
+                let new: Vec<&str> = keys.iter().map(String::as_str).filter(|m| s.find_module(m).is_none()).collect();
+                if !new.is_empty() {
+                    bail!("{} not in cpanfile.snapshot (install --frozen). Run `carmel install` to update the snapshot.\n", new.join(", "));
+                }
+            }
             if prev.as_ref() == Some(&keys) {
                 let list = missing.map.iter().map(|(m, v)| format!("{} => {}", m, if v.is_empty() { "0" } else { v })).collect::<Vec<_>>().join(", ");
                 bail!(
@@ -666,23 +772,31 @@ impl App {
     }
 
     fn cmd_rollout(&self) -> Result<()> {
-        let arts = self.resolved()?;
+        let arts = self.resolved_runtime()?;
         let base = std::path::absolute("local")?;
-        if base.exists() {
-            std::fs::remove_dir_all(&base)?;
-        }
+        // build next to it and swap in with renames, so local/ is never half-written (Carmel #67)
+        let tmp = base.with_file_name(format!(".local.tmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
         let archname = self.perl().archname.clone();
         for p in &arts {
             let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             println!("Installing {} to {}", name, base.display());
-            crate::store::rollout(p, &base, &archname, |f| {
+            crate::store::rollout(p, &tmp, &archname, |f| {
                 if self.verbose {
-                    println!("Installing {}", f.display());
+                    println!("Installing {}", base.join(f.strip_prefix(&tmp).unwrap_or(f)).display());
                 }
             })?;
         }
-        std::fs::create_dir_all(&base)?;
-        std::fs::write(base.join(".carmel"), "")?;
+        std::fs::create_dir_all(&tmp)?;
+        std::fs::write(tmp.join(".carmel"), "")?;
+        if base.exists() {
+            let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
+            std::fs::rename(&base, &old)?;
+            std::fs::rename(&tmp, &base)?;
+            let _ = std::fs::remove_dir_all(&old);
+        } else {
+            std::fs::rename(&tmp, &base)?;
+        }
         Ok(())
     }
 
@@ -1080,6 +1194,9 @@ struct Resolver<'a> {
     repo: &'a Repository,
     snapshot: Option<&'a Snapshot>,
     core: &'a HashMap<String, String>,
+    /// when set, a requirement not in the snapshot is satisfied by an artifact only at
+    /// CPAN's latest version (unless the requirement itself rules that version out)
+    latest: Option<&'a crate::index::PackagesIndex>,
 }
 
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
@@ -1104,7 +1221,17 @@ impl<'a> Resolver<'a> {
             }
             let artifact = match dist {
                 Some(d) => self.repo.find_dist(module, &d.name),
-                None => self.repo.find_match(module, |a| accepts_all(root, &a.provides())),
+                None => {
+                    let floor = self
+                        .latest
+                        .and_then(|i| i.lookup(module))
+                        .and_then(|f| f.version)
+                        .filter(|v| v != "undef" && root.accepts_module(module, v))
+                        .and_then(|v| Version::parse(&v));
+                    self.repo.find_match(module, |a| {
+                        accepts_all(root, &a.provides()) && floor.as_ref().is_none_or(|f| &a.version_for(module) >= f)
+                    })
+                }
             };
             match artifact {
                 Some(a) => {
@@ -1197,6 +1324,13 @@ impl Runner {
             }
         };
         let local = Path::new(&path).join("local/.carmel").exists().then(|| format!("{base}/local"));
+        // Carmel #12: say so when the cpanfile changed after the last install
+        let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        if let (Some(cf), Some(setup)) = (mtime(&Path::new(&path).join("cpanfile")), mtime(&pm))
+            && cf > setup
+        {
+            eprintln!("! cpanfile has changed since the last `carmel install`; run it to pick up the changes.");
+        }
         Ok(Runner { base, path: paths, local, runtime: runtime_lib()? })
     }
 
