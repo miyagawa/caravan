@@ -274,7 +274,8 @@ fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         match e.file_type() {
             Ok(t) if t.is_dir() => walk_files(&p, out),
-            Ok(t) if t.is_file() => out.push(p),
+            // a shared library's versioned names are symlinks (libtidy.58.dylib -> libtidy.5.8.0.dylib)
+            Ok(t) if t.is_file() || t.is_symlink() => out.push(p),
             _ => {}
         }
     }
@@ -489,6 +490,22 @@ fn clone_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::copy(from, to).map(|_| ())
 }
 
+/// One file (a symlink is copied with the file it names, next to it)
+fn copy_tree_file(from: &Path, to: &Path) -> Result<()> {
+    if from.is_symlink() {
+        let link = std::fs::read_link(from)?;
+        if let (Some(fd), Some(td)) = (from.parent(), to.parent()) {
+            copy_tree_file(&fd.join(&link), &td.join(&link))?;
+        }
+        std::os::unix::fs::symlink(link, to)?;
+        return Ok(());
+    }
+    if !to.exists() {
+        clone_file(from, to)?;
+    }
+    Ok(())
+}
+
 pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -598,6 +615,9 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
     }
     let copy = |(from, to): &(PathBuf, PathBuf)| -> Result<()> {
         let _ = std::fs::remove_file(to);
+        if from.is_symlink() {
+            return std::os::unix::fs::symlink(std::fs::read_link(from)?, to).with_context(|| format!("installing {}", to.display()));
+        }
         clone_file(from, to).with_context(|| format!("installing {}", to.display()))
     };
     // big dists (hundreds of files) copy in parallel
@@ -614,10 +634,102 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
     } else {
         pairs.iter().try_for_each(copy)?;
     }
+    if cfg!(target_os = "macos") && std::env::var_os("COPPER_NO_RELINK").is_none()
+        && let Some(store) = artifact_dir.parent().and_then(Path::parent).and_then(Path::parent)
+    {
+        for (_, to) in &pairs {
+            relink_macho(to, store, &to_dir);
+        }
+    }
     for (_, to) in &pairs {
         each(to);
     }
     Ok(())
+}
+
+/// A rolled-out XS module can point into the store for a shared library another dist
+/// built, Alien:: ones mostly (an rpath to Alien-TidyHTML5's blib, Carmel #61), and then
+/// breaks once the copy moves to a host without the store. Such paths are rewritten to
+/// @loader_path-relative ones into the same layout (where that dist is rolled out too),
+/// and the file is signed again (arm64 refuses unsigned code). Best effort: without
+/// otool/install_name_tool it stays as it was.
+fn relink_macho(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>) {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    if file.is_symlink() || std::fs::File::open(file).and_then(|mut f| f.read_exact(&mut magic)).is_err() {
+        return;
+    }
+    if !matches!(magic, [0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe] | [0xce, 0xfa, 0xed, 0xfe]) {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(file) else { return };
+    let needle = store.to_string_lossy();
+    if !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()) {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("otool").arg("-l").arg(file).output() else { return };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let Some(dir) = file.parent() else { return };
+    // the store path's rolled-out location: <store>/<AUTHOR>/<Dist>/blib/<d>/REST -> to_dir(d)/REST
+    let map = |p: &str| -> Option<String> {
+        let rest = Path::new(p).strip_prefix(store).ok()?;
+        let parts: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let i = parts.iter().position(|c| c == "blib")?;
+        let target = to_dir(parts.get(i + 1)?)?.join(parts[i + 2..].iter().collect::<PathBuf>());
+        let (dir, target) = (std::path::absolute(dir).ok()?, std::path::absolute(&target).ok()?);
+        // the library's dist may not be rolled out: Alien:: dists are often configure-time
+        // requirements only, yet their shared libraries are loaded at run time
+        if !target.exists() && std::fs::symlink_metadata(&target).is_err() {
+            let src = Path::new(p);
+            if src.is_dir() {
+                let _ = copy_tree(src, &target);
+            } else if let Some(parent) = target.parent() {
+                let _ = std::fs::create_dir_all(parent);
+                let _ = copy_tree_file(src, &target);
+            }
+        }
+        Some(format!("@loader_path/{}", relative_path(&dir, &target).display()))
+    };
+    let mut args: Vec<String> = vec![];
+    let mut cmd = "";
+    for line in text.lines().map(str::trim) {
+        if let Some(c) = line.strip_prefix("cmd ") {
+            cmd = c;
+        } else if let Some(v) = line.strip_prefix("path ").or_else(|| line.strip_prefix("name ")) {
+            let p = v.rsplit_once(" (offset").map_or(v, |(p, _)| p);
+            if let Some(new) = map(p) {
+                match cmd {
+                    "LC_RPATH" => args.extend(["-rpath".into(), p.into(), new]),
+                    "LC_LOAD_DYLIB" | "LC_LOAD_WEAK_DYLIB" | "LC_REEXPORT_DYLIB" => args.extend(["-change".into(), p.into(), new]),
+                    "LC_ID_DYLIB" => args.extend(["-id".into(), format!("@rpath/{}", Path::new(p).file_name().unwrap_or_default().to_string_lossy())]),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if args.is_empty() {
+        return;
+    }
+    let quiet = |c: &mut std::process::Command| c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    if quiet(std::process::Command::new("install_name_tool").args(&args).arg(file)) {
+        quiet(std::process::Command::new("codesign").args(["-f", "-s", "-"]).arg(file));
+        crate::trace::mark(|| format!("relinked {}", file.display()));
+    }
+}
+
+/// `to` relative to the directory `from` (both absolute)
+fn relative_path(from: &Path, to: &Path) -> PathBuf {
+    let f: Vec<_> = from.components().collect();
+    let t: Vec<_> = to.components().collect();
+    let common = f.iter().zip(&t).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in common..f.len() {
+        out.push("..");
+    }
+    for c in &t[common..] {
+        out.push(c);
+    }
+    out
 }
 
 /// The runtime closure of `roots` within `pool`: the artifacts reachable from them through
