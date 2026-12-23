@@ -46,6 +46,8 @@ pub struct Options {
     pub final_lib: Option<String>,
     /// build against dependencies' blibs instead of installing them into a staging lib
     pub no_staging: bool,
+    /// an explicit lookup order (`copper install --resolver`); empty: cpanm's
+    pub resolvers: Vec<crate::engine::Lookup>,
     /// Static install for dists that don't opt in but look safe (copper's opt-out mode).
     pub static_heuristic: bool,
     pub perl: Option<String>,
@@ -102,6 +104,7 @@ impl Default for Options {
             mirror_first: false,
             final_lib: None,
             no_staging: false,
+            resolvers: vec![],
             static_heuristic: std::env::var("COPPER_STATIC_INSTALL").map(|v| v != "optin").unwrap_or(true),
             perl: None,
             local_lib: None,

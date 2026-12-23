@@ -99,6 +99,10 @@ struct InstallArgs {
     /// Only use the mirror(s), not cpanmetadb/MetaCPAN
     #[arg(long)]
     mirror_only: bool,
+    /// Where to look modules up, in order (repeatable, like cpm): 02packages[,URL],
+    /// metadb, metacpan. Default: MetaDB, MetaCPAN, then the mirrors' 02packages
+    #[arg(long = "resolver", short = 'r', value_name = "SPEC")]
+    resolver: Vec<String>,
     /// perl to build with (default: perl in PATH)
     #[arg(long)]
     perl: Option<String>,
@@ -168,6 +172,17 @@ fn install_main(a: InstallArgs) -> ExitCode {
     // then install only the targets' runtime closure into the lib. Configure/build-only
     // dependencies (and test modules some dists misdeclare as build requires) stay out.
     let final_lib = std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib);
+    let default_mirror = a.mirror.first().cloned().unwrap_or_else(|| "https://www.cpan.org/".into());
+    let mut resolvers = vec![];
+    for spec in &a.resolver {
+        match engine::Lookup::parse(spec, &default_mirror) {
+            Ok(l) => resolvers.push(l),
+            Err(e) => {
+                eprintln!("! {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     let home = copper_home();
     let staging = home.join("tmp").join(format!("install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
@@ -183,6 +198,7 @@ fn install_main(a: InstallArgs) -> ExitCode {
         jobs: a.jobs.map(|j| j.max(1)).unwrap_or_else(|| options::Options::default().jobs),
         mirrors: a.mirror,
         mirror_only: a.mirror_only,
+        resolvers,
         perl: a.perl,
         verbose: a.verbose,
         quiet: a.quiet,

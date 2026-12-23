@@ -80,6 +80,37 @@ fn deps_from_prereqs(prereqs: &Prereqs, phases: &[&str], types: &[String]) -> Ve
 
 type TaskId = usize;
 
+/// One place `search_module` looks a module up (cpm's resolvers).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lookup {
+    /// an index of pinned versions (a snapshot, `--mirror-index`); strict: stop if it's not there
+    Pins { name: String, strict: bool },
+    /// a project mirror that wins when it has a satisfying version
+    Preferred(String),
+    /// CPAN MetaDB (version ranges; a plain lookup is answered from the first mirror's index)
+    MetaDB,
+    /// MetaCPAN (dev releases, version ranges)
+    MetaCPAN,
+    /// a mirror's 02packages
+    Index(String),
+}
+
+impl Lookup {
+    /// cpm's `--resolver` syntax: `02packages[,URL]`, `metadb`, `metacpan`.
+    pub fn parse(spec: &str, default_mirror: &str) -> Result<Lookup, String> {
+        let (kind, arg) = match spec.split_once(',') {
+            Some((k, a)) => (k, Some(a)),
+            None => (spec, None),
+        };
+        match kind {
+            "02packages" => Ok(Lookup::Index(arg.unwrap_or(default_mirror).trim_end_matches('/').to_string())),
+            "metadb" => Ok(Lookup::MetaDB),
+            "metacpan" => Ok(Lookup::MetaCPAN),
+            other => Err(format!("unknown resolver '{other}': use 02packages[,URL], metadb or metacpan")),
+        }
+    }
+}
+
 /// What resolving one requirement came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DepOutcome {
@@ -673,9 +704,15 @@ impl Engine {
     }
 
     fn cpan_module_common(&self, found: &Found) -> Dist {
-        let mirrors = match &found.download_uri {
-            Some(u) => vec![u[..u.find("/authors/id/").unwrap_or(u.len())].to_string()],
-            None => self.mirrors.clone(),
+        self.cpan_module_from(found, None)
+    }
+
+    /// A dist found in `mirror`'s index downloads from that mirror first.
+    fn cpan_module_from(&self, found: &Found, mirror: Option<&str>) -> Dist {
+        let mirrors = match (&found.download_uri, mirror) {
+            (Some(u), _) => vec![u[..u.find("/authors/id/").unwrap_or(u.len())].to_string()],
+            (None, Some(m)) => std::iter::once(m.to_string()).chain(self.mirrors.iter().filter(|x| x.as_str() != m).cloned()).collect(),
+            (None, None) => self.mirrors.clone(),
         };
         let mut d = Dist::cpan(&found.distfile, None, &mirrors);
         d.module = Some(found.package.clone());
@@ -686,47 +723,81 @@ impl Engine {
         d
     }
 
+    /// Look `module` up in the sources, in order (see `Lookup`).
     fn search_module(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
         let vs = version.unwrap_or("");
-        if let Some(idx) = &self.opts.mirror_index {
-            job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror index {idx} ...\n")));
-            let index = self.local_index.get_or_init(|| PackagesIndex::load_file(Path::new(idx)).ok());
-            let found = index.as_ref().and_then(|i| i.lookup(module));
-            if let Some(d) = self.search_common(job, found, version) {
-                return Some(d);
+        for src in self.lookups() {
+            match src {
+                Lookup::Pins { name, strict } => {
+                    job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror index {name} ...\n")));
+                    let index = self.local_index.get_or_init(|| PackagesIndex::load_file(Path::new(&name)).ok());
+                    let found = index.as_ref().and_then(|i| i.lookup(module));
+                    if let Some(d) = self.search_common(job, found, version) {
+                        return Some(d);
+                    }
+                    if strict {
+                        job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror index {name} failed.")), false);
+                        return None;
+                    }
+                }
+                Lookup::Preferred(mirror) => {
+                    job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
+                    if let Some(f) = self.mirror_index(&mirror).and_then(|i| i.lookup(module))
+                        && satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))
+                    {
+                        return Some(self.cpan_module_from(&f, Some(&mirror)));
+                    }
+                }
+                Lookup::MetaDB => {
+                    if let Some(d) = self.search_cpanmetadb(job, module, version) {
+                        return Some(d);
+                    }
+                }
+                Lookup::MetaCPAN => {
+                    if let Some(d) = self.search_metacpan(job, module, version) {
+                        return Some(d);
+                    }
+                }
+                Lookup::Index(mirror) => {
+                    job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
+                    let found = self.mirror_index(&mirror).and_then(|i| i.lookup(module));
+                    if let Some(f) = &found
+                        && self.search_common(job, found.clone(), version).is_some()
+                    {
+                        return Some(self.cpan_module_from(f, Some(&mirror)));
+                    }
+                    job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror {mirror} failed.")), false);
+                }
             }
-            if !self.opts.cascade_search {
-                job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror index {idx} failed.")), false);
-                return None;
-            }
-        }
-
-        // a project mirror (e.g. a DarkPAN) wins over CPAN, which stays the fallback
-        if self.opts.mirror_first
-            && let Some(mirror) = self.mirrors.first()
-        {
-            job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
-            let found = self.mirror_index(mirror).and_then(|i| i.lookup(module));
-            if let Some(f) = found
-                && satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))
-            {
-                return Some(self.cpan_module_common(&f));
-            }
-        }
-        if !self.opts.mirror_only
-            && let Some(d) = self.search_database(job, module, version) {
-                return Some(d);
-            }
-
-        for mirror in &self.mirrors {
-            job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
-            let found = self.mirror_index(mirror).and_then(|i| i.lookup(module));
-            if let Some(d) = self.search_common(job, found, version) {
-                return Some(d);
-            }
-            job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror {mirror} failed.")), false);
         }
         None
+    }
+
+    /// The lookup order: `--resolver` if given, else cpanm's (pins, a preferred project
+    /// mirror, MetaDB/MetaCPAN, then each mirror's 02packages).
+    fn lookups(&self) -> Vec<Lookup> {
+        let mut v = vec![];
+        if let Some(name) = &self.opts.mirror_index {
+            v.push(Lookup::Pins { name: name.clone(), strict: !self.opts.cascade_search });
+        }
+        if !self.opts.resolvers.is_empty() {
+            v.extend(self.opts.resolvers.iter().cloned());
+            return v;
+        }
+        if self.opts.mirror_first
+            && let Some(m) = self.mirrors.first()
+        {
+            v.push(Lookup::Preferred(m.clone()));
+        }
+        if !self.opts.mirror_only {
+            if self.opts.dev_release || self.opts.metacpan {
+                v.extend([Lookup::MetaCPAN, Lookup::MetaDB]);
+            } else {
+                v.extend([Lookup::MetaDB, Lookup::MetaCPAN]);
+            }
+        }
+        v.extend(self.mirrors.iter().map(|m| Lookup::Index(m.clone())));
+        v
     }
 
     fn mirror_index(&self, mirror: &str) -> Option<Arc<PackagesIndex>> {
@@ -745,14 +816,6 @@ impl Engine {
             }
         })
         .clone()
-    }
-
-    fn search_database(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
-        if self.opts.dev_release || self.opts.metacpan {
-            self.search_metacpan(job, module, version).or_else(|| self.search_cpanmetadb(job, module, version))
-        } else {
-            self.search_cpanmetadb(job, module, version).or_else(|| self.search_metacpan(job, module, version))
-        }
     }
 
     fn search_cpanmetadb(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
