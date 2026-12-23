@@ -230,3 +230,8 @@ the same. Output and logs are not part of parity. Known intentional differences 
 - `copper install Foo` with no project: cpanm behavior (site lib) or uv behavior (refuse
   unless `-L`/`--global`)? Proposed: cpanm mode does cpanm behavior; `copper install` with no
   cpanfile and no `-L` installs into `~/.copper/global` like `uv tool`, and prints how to use it.
+- cpanfile evaluation: copper parses the declarative DSL natively and falls back to evaluating
+  the file with perl (a core-only shim implementing the DSL) when it contains real Perl code.
+  The native parser matches Module::CPANfile on 409 real cpanfiles. Since the perl fallback
+  has to exist anyway, should copper always evaluate with perl? That costs one perl start
+  (~20 ms) but gives exact semantics (`requires 'X' if $] < ...`). Decide later.
