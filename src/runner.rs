@@ -8,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering as AtomicOrdering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub enum Argv {
@@ -128,30 +128,28 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     };
     let pid = child.id() as i32;
     let slot = register(pid);
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) => {
-                if let Some(t) = timeout
-                    && start.elapsed() > t {
-                        unsafe {
-                            libc::kill(-pid, libc::SIGTERM);
-                        }
-                        std::thread::sleep(Duration::from_millis(200));
-                        unsafe {
-                            libc::kill(-pid, libc::SIGKILL);
-                        }
-                        let _ = child.wait();
-                        break None;
+    // wait for it (no polling); a watchdog kills the process group on timeout
+    let timed_out = std::sync::atomic::AtomicBool::new(false);
+    let status = std::thread::scope(|sc| {
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        if let Some(t) = timeout {
+            let timed_out = &timed_out;
+            sc.spawn(move || {
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(t) {
+                    timed_out.store(true, AtomicOrdering::SeqCst);
+                    // SAFETY: signalling the child's own process group.
+                    unsafe { libc::kill(-pid, libc::SIGTERM) };
+                    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(Duration::from_millis(200)) {
+                        unsafe { libc::kill(-pid, libc::SIGKILL) };
                     }
-                let waited = start.elapsed();
-                let nap = if waited < Duration::from_millis(100) { 2 } else if waited < Duration::from_secs(2) { 10 } else { 50 };
-                std::thread::sleep(Duration::from_millis(nap));
-            }
-            Err(_) => break None,
+                }
+            });
         }
-    };
+        let st = child.wait().ok();
+        drop(done_tx);
+        st
+    });
+    let status = if timed_out.load(AtomicOrdering::SeqCst) { None } else { status };
 
     if let Some(i) = slot {
         RUNNING[i].store(0, AtomicOrdering::SeqCst);
