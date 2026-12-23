@@ -522,7 +522,11 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     }
     let report = engine.execute();
     let ok = report.ok();
-    if !a.verbose {
+    if ok && !a.show_build_log_on_failure {
+        // the targets installed: a failure on the way didn't matter (a speculative build of a
+        // dep MYMETA then dropped, PER-44), so its log tail isn't news
+        let _ = log::take_failures();
+    } else if !a.verbose {
         log::print_failures(if a.show_build_log_on_failure { Some(true) } else if a.no_show_build_log_on_failure { Some(false) } else { None });
     }
     let mut loaded = vec![];
