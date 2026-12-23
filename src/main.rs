@@ -7,6 +7,7 @@
 
 mod carmel;
 mod cpanfile;
+mod cpanfile_edit;
 mod dist;
 mod engine;
 mod http;
@@ -43,8 +44,32 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Install modules, distributions, URLs or local directories into a local lib
+    /// Install the project (cpanfile -> store + cpanfile.snapshot), or modules into -L DIR / -g
     Install(InstallArgs),
+    /// Add modules to the cpanfile (Foo, Foo@1.2, "Foo~>= 1.0") and install
+    #[command(disable_help_flag = true)]
+    Add {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Remove modules from the cpanfile and install
+    #[command(disable_help_flag = true)]
+    Remove {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run a command with the project's modules (from the store) and perl
+    #[command(disable_help_flag = true)]
+    Exec {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run a script with the project's modules: `copper run script.pl` (like carmel run)
+    #[command(disable_help_flag = true)]
+    Run {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// cpanm-compatible interface: takes cpanm's options verbatim
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Cpanm {
@@ -79,12 +104,16 @@ enum Command {
 
 #[derive(clap::Args)]
 struct InstallArgs {
-    /// Modules (Foo::Bar, Foo@1.2, "Foo~>= 1.0"), PAUSE paths, URLs, tarballs or directories
-    #[arg(required = true)]
+    /// Modules (Foo::Bar, Foo@1.2, "Foo~>= 1.0"), PAUSE paths, URLs, tarballs or directories;
+    /// none: install the project's cpanfile into the store (like carmel install)
     targets: Vec<String>,
-    /// Library directory to install into (self-contained, like cpanm -L)
-    #[arg(short = 'L', long = "local-lib", default_value = "local")]
-    local_lib: String,
+    /// Library directory to install into (self-contained, like cpanm -L); with no targets,
+    /// the project's modules are rolled out into it
+    #[arg(short = 'L', long = "local-lib")]
+    local_lib: Option<String>,
+    /// With no targets: everything must come from cpanfile.snapshot
+    #[arg(long, alias = "deployment")]
+    frozen: bool,
     /// Install into the perl's site library (or ~/perl5 if that isn't writable), like cpm -g
     #[arg(short = 'g', long = "global", conflicts_with = "local_lib")]
     global: bool,
@@ -196,6 +225,27 @@ fn cpanm_main(args: &[String]) -> ExitCode {
 }
 
 fn install_main(a: InstallArgs) -> ExitCode {
+    // no targets: the project, Carmel-style (store + snapshot), rolled out only with -L
+    if a.targets.is_empty() {
+        if a.global {
+            eprintln!("! copper install -g needs modules to install (the project's modules live in the store; use -L DIR to roll them out)");
+            return ExitCode::from(2);
+        }
+        let mut args = vec!["install".to_string()];
+        if a.frozen {
+            args.push("--frozen".into());
+        }
+        let code = carmel::main(args);
+        return match (&a.local_lib, code == ExitCode::SUCCESS) {
+            (Some(dir), true) => carmel::main(vec!["rollout".into(), "--path".into(), dir.clone()]),
+            _ => code,
+        };
+    }
+    let Some(local_lib) = a.local_lib.clone().or_else(|| a.global.then(String::new)) else {
+        eprintln!("! copper install with modules needs -L DIR (a lib to install into) or -g (global).");
+        eprintln!("! To add them to this project, use `copper add {}`.", a.targets.join(" "));
+        return ExitCode::from(2);
+    };
     // Like `carmel rollout`: build everything into the artifact store through a staging lib,
     // then install only the targets' runtime closure into the lib. Configure/build-only
     // dependencies (and test modules some dists misdeclare as build requires) stay out.
@@ -245,7 +295,7 @@ fn install_main(a: InstallArgs) -> ExitCode {
         found_perl = Some(perl);
         r
     } else {
-        let lib = std::path::absolute(&a.local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(a.local_lib.clone());
+        let lib = std::path::absolute(&local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(local_lib.clone());
         (store::Layout::base(std::path::Path::new(&lib), ""), Some(lib.clone()), lib)
     };
     let o = options::Options {
@@ -349,6 +399,10 @@ fn real_main() -> ExitCode {
     }
     match cli.command {
         Command::Install(a) => install_main(a),
+        Command::Add { args } => carmel::main(std::iter::once("add".to_string()).chain(args).collect()),
+        Command::Remove { args } => carmel::main(std::iter::once("remove".to_string()).chain(args).collect()),
+        Command::Exec { args } => carmel::main(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),
+        Command::Run { args } => carmel::main(std::iter::once("run".to_string()).chain(args).collect()),
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

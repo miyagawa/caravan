@@ -79,7 +79,9 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         "look" => app.cmd_look(args.first().map(|s| s.as_str())),
         "env" => Runner::new().map(|r| r.print_env(false)),
         "export" => Runner::new().map(|r| r.print_env(true)),
-        "rollout" => app.cmd_rollout(),
+        "rollout" => app.cmd_rollout_args(&args),
+        "add" => app.cmd_add(&args),
+        "remove" | "rm" => app.cmd_remove(&args),
         "package" | "bundle" | "vendor" => app.cmd_package(),
         "index" => app.cmd_index(),
         "diff" => app.cmd_diff(),
@@ -487,6 +489,66 @@ impl App {
         }
     }
 
+    /// `add [--phase P | --test | --develop] SPEC...`: write requires lines into the cpanfile
+    /// (made if there's none), then install; the cpanfile is restored if that fails.
+    fn cmd_add(&self, args: &[String]) -> Result<()> {
+        let mut phase = "runtime".to_string();
+        let mut specs = vec![];
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--test" => phase = "test".into(),
+                "--develop" | "--dev" => phase = "develop".into(),
+                "--build" => phase = "build".into(),
+                "--configure" => phase = "configure".into(),
+                "--phase" => phase = it.next().ok_or_else(|| anyhow!("--phase needs a name\n"))?.clone(),
+                s if s.starts_with('-') => bail!("Usage: carmel add [--test|--develop|--phase P] Module[@version|~range]...\n"),
+                s => specs.push(crate::cpanfile_edit::parse_spec(s)?),
+            }
+        }
+        if specs.is_empty() {
+            bail!("Usage: carmel add [--test|--develop|--phase P] Module[@version|~range]...\n");
+        }
+        let path = self.cpanfile_path();
+        let path = if path.exists() { path } else { cwd().join("cpanfile") };
+        let old = std::fs::read_to_string(&path).ok();
+        let mut text = old.clone().unwrap_or_default();
+        for s in &specs {
+            text = crate::cpanfile_edit::add(&text, s, &phase);
+            let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
+            println!("---> Adding {}{v} to {}", s.module, path.display());
+        }
+        self.edit_and_install(&path, old, &text)
+    }
+
+    /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.
+    fn cmd_remove(&self, args: &[String]) -> Result<()> {
+        if args.is_empty() || args.iter().any(|a| a.starts_with('-')) {
+            bail!("Usage: carmel remove Module...\n");
+        }
+        let path = self.cpanfile_path();
+        let old = std::fs::read_to_string(&path).map_err(|e| anyhow!("Can't read {}: {e}\n", path.display()))?;
+        let mut text = old.clone();
+        for m in args {
+            text = crate::cpanfile_edit::remove(&text, m).ok_or_else(|| anyhow!("{m} isn't in {}\n", path.display()))?;
+            println!("---> Removing {m} from {}", path.display());
+        }
+        self.edit_and_install(&path, Some(old), &text)
+    }
+
+    fn edit_and_install(&self, path: &Path, old: Option<String>, new: &str) -> Result<()> {
+        std::fs::write(path, new)?;
+        let res = self.cmd_install(&[]);
+        if res.is_err() {
+            match &old {
+                Some(o) => std::fs::write(path, o)?,
+                None => std::fs::remove_file(path)?,
+            }
+            eprintln!("! Restored {}", path.display());
+        }
+        res
+    }
+
     fn cmd_update(&self, args: &[String]) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n"))?;
         println!("---> Checking updates...");
@@ -851,12 +913,36 @@ impl App {
         Ok(())
     }
 
+    /// `rollout [--path DIR]`: DIR (default local/) must be new, empty, or one an earlier
+    /// rollout made (it's replaced as a whole).
+    fn cmd_rollout_args(&self, args: &[String]) -> Result<()> {
+        let mut path = None;
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "-p" | "--path" | "-L" => path = Some(it.next().ok_or_else(|| anyhow!("{a} needs a directory\n"))?.clone()),
+                _ => bail!("Usage: carmel rollout [--path DIR]\n"),
+            }
+        }
+        let Some(p) = path else { return self.cmd_rollout() };
+        let dir = std::path::absolute(&p)?;
+        let empty = std::fs::read_dir(&dir).map(|mut d| d.next().is_none()).unwrap_or(true);
+        if !empty && !dir.join(".carmel").exists() {
+            bail!("{} isn't empty and wasn't made by a rollout; not replacing it\n", dir.display());
+        }
+        self.rollout_into(dir)
+    }
+
     fn cmd_rollout(&self) -> Result<()> {
-        let arts = self.resolved_runtime()?;
         let base = match &self.carton {
             Some(c) => c.install_path.clone(),
             None => std::path::absolute("local")?,
         };
+        self.rollout_into(base)
+    }
+
+    fn rollout_into(&self, base: PathBuf) -> Result<()> {
+        let arts = self.resolved_runtime()?;
         // build next to it and swap in with renames, so local/ is never half-written (Carmel #67)
         let tmp = base.with_file_name(format!(".local.tmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);

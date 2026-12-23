@@ -377,3 +377,27 @@ Fixed in the shared resolver along the way (Carmel benefits too):
   in PATH.
 - The artifact store is keyed by `<perl version>-<archname>`, so several perls share one
   `$COPPER_HOME`.
+
+## The native front end: Carmel-style projects
+
+`copper` works the way Carmel does: modules are built into the artifact store, a project is a
+cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless you ask for it.
+
+- `copper install` with no arguments installs the project the way `carmel install` does: it
+  resolves the cpanfile, builds what's missing into the store and writes the snapshot. There is
+  no `local/`. `--frozen` (alias `--deployment`) installs only what the snapshot has.
+- `copper install -L DIR` with no targets does the same, then rolls the project out into DIR.
+  DIR is replaced as a whole, so it must be new, empty, or made by an earlier rollout (it has a
+  `.carmel` marker).
+- `copper add Foo Foo@1.2 'Foo~>= 1.0'` adds requirements to the cpanfile, the way `uv add`
+  does. It creates the cpanfile if there is none and updates a `requires` line that already
+  exists.
+  - `--test`, `--develop`, `--build`, `--configure` or `--phase P` writes into
+    `on 'P' => sub { ... }`.
+  - The project is installed afterwards. If that fails, the cpanfile is restored.
+- `copper remove Foo` drops `Foo`'s requires lines and installs.
+- `copper exec CMD` and `copper run SCRIPT` run against the store, with the project's perl.
+- With module targets, `copper install` needs `-L DIR` (a self-contained lib, like cpm) or
+  `-g` (the perl's site lib). Without either, it points you to `copper add`.
+- `carmel add`, `carmel remove` and `carmel rollout --path DIR` are available through the
+  Carmel interface too.
