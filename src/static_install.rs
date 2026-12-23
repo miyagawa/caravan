@@ -549,6 +549,7 @@ pub fn makefile_plan(dir: &Path) -> Result<MakefilePlan, String> {
     if var("INST_LIB").as_deref() != Some("blib/lib") {
         return Err("INST_LIB isn't blib/lib".into());
     }
+    let mut share: Vec<(String, String)> = vec![];
     // sections that run code at make time must be empty; a postamble may add rules for
     // targets a blib build doesn't make (tests, install hooks, release targets)
     for section in ["postamble", "processPL", "subdirs"] {
@@ -558,7 +559,15 @@ pub fn makefile_plan(dir: &Path) -> Result<MakefilePlan, String> {
             let end = [body.find("# --- MakeMaker"), body.find("\n# End.")].into_iter().flatten().min().unwrap_or(body.len());
             let body = &body[..end];
             let busy = if section == "postamble" {
+                // File::ShareDir::Install's postamble only copies share files: we can too
                 postamble_build_target(body).is_some()
+                    && match sharedir_postamble(body, &var("DISTNAME").unwrap_or_default()) {
+                        Some(pairs) => {
+                            share = pairs;
+                            false
+                        }
+                        None => true,
+                    }
             } else {
                 body.lines().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
             };
@@ -568,30 +577,24 @@ pub fn makefile_plan(dir: &Path) -> Result<MakefilePlan, String> {
         }
     }
     // pm_to_blib({@ARGV}, ...) -- 'src' 'dst' \ ...
-    let start = mk.find("pm_to_blib({@ARGV}").ok_or("no pm_to_blib rule")?;
+    // the pm_to_blib rule's own command (a postamble can run pm_to_blib too)
+    let rule = mk.find("\npm_to_blib :").or_else(|| mk.find("\npm_to_blib:")).ok_or("no pm_to_blib rule")?;
+    let start = rule + mk[rule..].find("pm_to_blib({@ARGV}").ok_or("no pm_to_blib rule")?;
     let after = &mk[start..];
     let args_at = after.find(" -- ").ok_or("unexpected pm_to_blib rule")?;
-    let mut words = vec![];
-    for line in after[args_at + 4..].lines() {
-        let cont = line.trim_end().ends_with('\\');
-        let l = line.trim().trim_end_matches('\\');
-        for w in l.split_whitespace() {
-            words.push(w.trim_matches('\'').to_string());
-        }
-        if !cont {
-            break;
-        }
-    }
+    let words = pm_to_blib_words(&mut after[args_at + 4..].lines());
     if words.len() % 2 != 0 {
         return Err("odd pm_to_blib map".into());
     }
     let mut pm = vec![];
-    for pair in words.chunks(2) {
-        let dst = pair[1].replace("$(INST_LIB)", "blib/lib").replace("$(INST_ARCHLIB)", "blib/arch");
-        if pair[0].contains("$(") || dst.contains("$(") || !dst.starts_with("blib/") || pair[0].contains("..") {
-            return Err(format!("can't follow {} -> {}", pair[0], pair[1]));
+    // the Makefile's own map, then the share files a File::ShareDir::Install postamble copies
+    let pairs = words.chunks(2).map(|p| (p[0].clone(), p[1].clone())).chain(share);
+    for (src, to) in pairs {
+        let dst = to.replace("$(INST_LIB)", "blib/lib").replace("$(INST_ARCHLIB)", "blib/arch");
+        if src.contains("$(") || dst.contains("$(") || !dst.starts_with("blib/") || src.contains("..") {
+            return Err(format!("can't follow {src} -> {to}"));
         }
-        pm.push((pair[0].clone(), dst));
+        pm.push((src, dst));
     }
     let exe: Vec<String> = var("EXE_FILES").unwrap_or_default().split_whitespace().map(String::from).collect();
     if exe.iter().any(|e| e.contains("$(") || e.contains("..")) {
@@ -649,6 +652,48 @@ fn my_overrides(pl: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The quoted 'src' 'dst' words of a pm_to_blib command, from the text after its ` -- `
+/// through its backslash continuation lines.
+fn pm_to_blib_words<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut words = vec![];
+    for line in lines {
+        let cont = line.trim_end().ends_with('\\');
+        let l = line.trim().trim_end_matches('\\');
+        for w in l.split_whitespace() {
+            words.push(w.trim_matches('\'').to_string());
+        }
+        if !cont {
+            break;
+        }
+    }
+    words
+}
+
+/// File::ShareDir::Install's postamble: `config::` rules whose only commands copy share
+/// files into blib with pm_to_blib. The (src, dst) pairs, or None for any other postamble.
+fn sharedir_postamble(body: &str, distname: &str) -> Option<Vec<(String, String)>> {
+    const CMD: &str = "$(NOECHO) $(ABSPERLRUN) -MExtUtils::Install -e 'pm_to_blib({@ARGV}, '\\''$(INST_LIB)'\\'')' -- ";
+    let mut pairs = vec![];
+    let mut lines = body.lines();
+    while let Some(l) = lines.next() {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with('#') || (!l.starts_with('\t') && matches!(t, "config::" | "config ::")) {
+            continue;
+        }
+        let rest = l.strip_prefix('\t')?.strip_prefix(CMD)?;
+        let mut first = std::iter::once(rest).chain(&mut lines);
+        let words = pm_to_blib_words(&mut first);
+        if words.is_empty() || words.len() % 2 != 0 {
+            return None;
+        }
+        for w in words.chunks(2) {
+            let dst = w[1].replace("$(DISTNAME)", distname).replace("$(INST_LIB)", "blib/lib");
+            pairs.push((w[0].clone(), dst));
+        }
+    }
+    (!pairs.is_empty()).then_some(pairs)
 }
 
 /// Targets `make` builds on the way to blib: a postamble rule for one of them means make is needed.
@@ -716,6 +761,20 @@ pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
         let p = makefile_plan(&d);
         let _ = std::fs::remove_dir_all(&d);
         p
+    }
+
+    #[test]
+    fn sharedir_postamble_is_followed() {
+        let share = "config::\n\t$(NOECHO) $(ABSPERLRUN) -MExtUtils::Install -e 'pm_to_blib({@ARGV}, '\\''$(INST_LIB)'\\'')' -- \\\n\
+\t  'share/a.pl' '$(INST_LIB)/auto/share/dist/$(DISTNAME)/a.pl' \\\n\
+\t  'share/b.pl' '$(INST_LIB)/auto/share/dist/$(DISTNAME)/b.pl'\n\n";
+        let mk = PURE.replace("postamble section:\n\n", &format!("postamble section:\n{share}")).replace("EXE_FILES", "DISTNAME = Foo-Bar\nEXE_FILES");
+        let p = plan(&mk).unwrap();
+        assert!(p.pm.contains(&("share/a.pl".into(), "blib/lib/auto/share/dist/Foo-Bar/a.pl".into())));
+        assert!(p.pm.contains(&("share/b.pl".into(), "blib/lib/auto/share/dist/Foo-Bar/b.pl".into())));
+        assert!(p.pm.contains(&("lib/Foo.pm".into(), "blib/lib/Foo.pm".into())));
+        // anything else in the rule still needs make
+        assert!(plan(&mk.replace("/b.pl'\n", "/b.pl'\n\techo hi\n")).is_err());
     }
 
     #[test]
