@@ -622,7 +622,7 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
     let manifest = Manifest::read(artifact_dir).unwrap_or_else(|| Manifest::scan(artifact_dir));
     // as ExtUtils::Install: when blib/arch has anything, blib/lib goes to the arch dir too,
     // so an XS dist's .pm files sit next to its .bundle/.so (and shadow no older copy there)
-    let lib_to_arch = manifest.files("arch").into_iter().any(|rel| Path::new(&rel).file_name().is_some_and(|n| n != ".exists"));
+    let lib_to_arch = manifest.files("arch").iter().any(|rel| Path::new(rel).file_name().is_some_and(|n| n != ".exists"));
     let to_dir = |d: &str| match d {
         "lib" if lib_to_arch => Some(layout.arch.clone()),
         "lib" => Some(layout.lib.clone()),
