@@ -1,0 +1,228 @@
+//! cpanfile.snapshot, in the Carton format (version 1.0) that Carton and Carmel read and
+//! write. The emitter reproduces Carton::Snapshot::Emitter byte for byte.
+
+use anyhow::{bail, Result};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotDist {
+    pub name: String,
+    pub pathname: String,
+    /// package => version (None is written as `undef`)
+    pub provides: BTreeMap<String, Option<String>>,
+    /// module => requirement string
+    pub requirements: BTreeMap<String, String>,
+}
+
+impl SnapshotDist {
+    pub fn version(&self) -> Option<String> {
+        Some(crate::dist::split_distvname(&self.name).1).filter(|v| !v.is_empty())
+    }
+
+    pub fn provides_module(&self, module: &str) -> bool {
+        self.provides.contains_key(module)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub version: String,
+    pub dists: Vec<SnapshotDist>,
+}
+
+impl Snapshot {
+    pub fn new() -> Snapshot {
+        Snapshot { version: "1.0".into(), dists: vec![] }
+    }
+
+    pub fn load(path: &Path) -> Result<Snapshot> {
+        parse(&std::fs::read_to_string(path)?)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let tmp = path.with_extension("snapshot.tmp");
+        std::fs::write(&tmp, self.emit())?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    pub fn find(&self, dist_name: &str) -> Option<&SnapshotDist> {
+        self.dists.iter().find(|d| d.name == dist_name)
+    }
+
+    /// The distribution that provides `module`.
+    pub fn find_module(&self, module: &str) -> Option<&SnapshotDist> {
+        self.dists.iter().find(|d| d.provides.contains_key(module))
+    }
+
+    pub fn add(&mut self, dist: SnapshotDist) {
+        self.dists.retain(|d| d.name != dist.name);
+        self.dists.push(dist);
+    }
+
+    pub fn emit(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("# carton snapshot format: version {}\n", self.version));
+        out.push_str("DISTRIBUTIONS\n");
+        let mut dists: Vec<&SnapshotDist> = self.dists.iter().collect();
+        dists.sort_by(|a, b| a.name.cmp(&b.name));
+        for d in dists {
+            out.push_str(&format!("  {}\n", d.name));
+            out.push_str(&format!("    pathname: {}\n", d.pathname));
+            out.push_str("    provides:\n");
+            for (p, v) in &d.provides {
+                out.push_str(&format!("      {} {}\n", p, v.as_deref().unwrap_or("undef")));
+            }
+            out.push_str("    requirements:\n");
+            for (m, r) in &d.requirements {
+                out.push_str(&format!("      {} {}\n", m, if r.is_empty() { "0" } else { r }));
+            }
+        }
+        out
+    }
+}
+
+fn is_req_value(s: &str) -> bool {
+    s == "undef" || (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || "v._,=!<> \t".contains(c)))
+}
+
+/// Parse a snapshot the way Carton::Snapshot::Parser does (a line-based state machine).
+pub fn parse(data: &str) -> Result<Snapshot> {
+    #[derive(PartialEq)]
+    enum St {
+        Init,
+        Section,
+        Dists,
+        DistMeta,
+        Props,
+    }
+    let mut snap = Snapshot::new();
+    let mut st = St::Init;
+    let mut cur: Option<SnapshotDist> = None;
+    let mut prop = "";
+    let lines: Vec<&str> = data.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let lines = if lines.last() == Some(&"") { &lines[..lines.len() - 1] } else { &lines[..] };
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    for line in lines.iter().copied().chain(std::iter::once("__EOF__")) {
+        loop {
+            match st {
+                St::Init => {
+                    let Some(v) = line.strip_prefix("# carton snapshot format: version ") else {
+                        bail!("Could not parse snapshot file: {}", line);
+                    };
+                    if !v.starts_with("1.0") {
+                        bail!("unsupported snapshot format version {}", v);
+                    }
+                    snap.version = "1.0".into();
+                    st = St::Section;
+                }
+                St::Section => {
+                    if line == "DISTRIBUTIONS" {
+                        st = St::Dists;
+                    } else if line == "__EOF__" {
+                        return Ok(snap);
+                    } else {
+                        bail!("Could not parse snapshot file: {}", line);
+                    }
+                }
+                St::Dists => {
+                    if let Some(name) = line.strip_prefix("  ").filter(|n| !n.is_empty() && !n.contains(char::is_whitespace)) {
+                        cur = Some(SnapshotDist { name: name.to_string(), ..Default::default() });
+                        st = St::DistMeta;
+                    } else if !line.starts_with(char::is_whitespace) && !line.is_empty() {
+                        st = St::Section;
+                        continue;
+                    } else {
+                        bail!("Could not parse snapshot file: {}", line);
+                    }
+                }
+                St::DistMeta => {
+                    if let Some(p) = line.strip_prefix("    pathname: ") {
+                        cur.as_mut().unwrap().pathname = p.to_string();
+                    } else if indent(line) == 4 && line.trim() == "provides:" {
+                        prop = "provides";
+                        st = St::Props;
+                    } else if indent(line) == 4 && line.trim() == "requirements:" {
+                        prop = "requirements";
+                        st = St::Props;
+                    } else if indent(line) <= 2 && !line.trim().is_empty() {
+                        if let Some(d) = cur.take() {
+                            snap.dists.push(d);
+                        }
+                        st = St::Dists;
+                        continue;
+                    } else {
+                        bail!("Could not parse snapshot file: {}", line);
+                    }
+                }
+                St::Props => {
+                    let body = line.strip_prefix("      ");
+                    let parsed = body.and_then(|b| {
+                        let (m, v) = b.split_once(' ')?;
+                        let ok = !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
+                        ok.then_some((m, v))
+                    });
+                    if let Some((m, v)) = parsed.filter(|(_, v)| is_req_value(v)) {
+                        let d = cur.as_mut().unwrap();
+                        if prop == "provides" {
+                            d.provides.insert(m.to_string(), if v == "undef" { None } else { Some(v.to_string()) });
+                        } else {
+                            let merged = match d.requirements.get(m) {
+                                Some(old) => crate::requirements::merge_strings(old, v),
+                                None => v.to_string(),
+                            };
+                            d.requirements.insert(m.to_string(), merged);
+                        }
+                    } else if indent(line) <= 4 && !line.trim().is_empty() {
+                        st = St::DistMeta;
+                        continue;
+                    } else {
+                        bail!("Could not parse snapshot file: {}", line);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    Ok(snap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "# carton snapshot format: version 1.0
+DISTRIBUTIONS
+  Hash-MultiValue-0.16
+    pathname: A/AR/ARISTOTLE/Hash-MultiValue-0.16.tar.gz
+    provides:
+      Hash::MultiValue 0.16
+    requirements:
+      ExtUtils::MakeMaker 0
+      perl 5.008001
+  Try-Tiny-0.30
+    pathname: E/ET/ETHER/Try-Tiny-0.30.tar.gz
+    provides:
+      Try::Tiny 0.30
+      Try::Tiny::ScopeGuard undef
+    requirements:
+      Carp 0
+      ExtUtils::MakeMaker 0
+";
+
+    #[test]
+    fn round_trip() {
+        let s = parse(SAMPLE).unwrap();
+        assert_eq!(s.dists.len(), 2);
+        assert_eq!(s.find_module("Try::Tiny::ScopeGuard").unwrap().name, "Try-Tiny-0.30");
+        assert_eq!(s.dists[1].provides["Try::Tiny::ScopeGuard"], None);
+        assert_eq!(s.emit(), SAMPLE);
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(parse("hello\n").is_err());
+        assert!(parse("# carton snapshot format: version 1.0\nDISTRIBUTIONS\n  Foo-1\n    bogus\n").is_err());
+    }
+}

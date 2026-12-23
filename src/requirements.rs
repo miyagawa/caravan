@@ -189,3 +189,14 @@ mod tests {
         assert_eq!(Requirement::parse("2.2.2").unwrap().as_string(), "v2.2.2");
     }
 }
+
+/// Merge two requirement strings (as CPAN::Meta::Requirements::add_string_requirement).
+pub fn merge_strings(a: &str, b: &str) -> String {
+    match (Requirement::parse(a), Requirement::parse(b)) {
+        (Ok(mut x), Ok(y)) => {
+            x.merge(&y);
+            x.as_string()
+        }
+        _ => format!("{}, {}", a, b),
+    }
+}

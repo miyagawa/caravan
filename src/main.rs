@@ -17,6 +17,7 @@ mod perl;
 mod pmfile;
 mod requirements;
 mod runner;
+mod snapshot;
 mod sync;
 mod unpack;
 mod version;
@@ -211,6 +212,20 @@ fn debug_main(args: &[String]) -> ExitCode {
                     }
                     let feats: Vec<_> = cf.features.iter().map(|f| f.name.clone()).collect();
                     println!("{}", serde_json::json!({"prereqs": prereqs, "features": feats, "mirrors": cf.mirrors}));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{}", e);
+                    ExitCode::from(1)
+                }
+            }
+        }
+        // copper debug snapshot FILE: parse and re-emit (round-trip check)
+        Some("snapshot") => {
+            let Some(file) = args.get(1) else { return ExitCode::from(2) };
+            match snapshot::Snapshot::load(std::path::Path::new(file)) {
+                Ok(s) => {
+                    print!("{}", s.emit());
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
