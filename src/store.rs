@@ -171,18 +171,30 @@ impl Artifact {
     /// configure + build + runtime requires, merged (Carmel's requirements / snapshot's).
     pub fn requirements(&self) -> Requirements {
         let mut reqs = Requirements::default();
+        let mut declared_configure = HashMap::new();
         if let Some(meta) = self.meta() {
             let prereqs = meta.effective_prereqs(&[]);
             for phase in ["configure", "build", "runtime"] {
                 if let Some(m) = prereqs.get(phase, "requires") {
                     for (module, req) in m {
                         reqs.add(module, req);
+                        if phase == "configure" {
+                            declared_configure.insert(module.clone(), ());
+                        }
                     }
                 }
             }
         }
-        for (module, req) in &self.configure_requires {
-            reqs.add(module, req);
+        // install.json's configure_requires is what the build ran with, cpanm's toolchain
+        // minimums included (EUMM 6.58, Module::Build 0.38, ExtUtils::Install 1.46). The
+        // snapshot records what the dist asks for, as Carmel does: a declared module at its
+        // declared version (above); an implicit one (Module::Build for a Build.PL that declares
+        // nothing, EUMM for a statically installed Makefile.PL) at 0, so it's still pinned;
+        // ExtUtils::Install, which only copper's own install step wants, not at all.
+        for (module, _) in &self.configure_requires {
+            if !declared_configure.contains_key(module) && module != "ExtUtils::Install" {
+                reqs.add(module, "0");
+            }
         }
         reqs
     }
