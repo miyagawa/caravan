@@ -88,7 +88,7 @@ pub fn shell_quote(s: &str) -> String {
 }
 
 pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path) -> Outcome {
-    crate::trace::mark(|| format!("run {:?}", spec));
+    crate::trace::mark(|| format!("start {}", spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     let mut cmd = match &spec.argv {
         Argv::List(v) => {
             let mut c = Command::new(&v[0]);
@@ -138,6 +138,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
         }
     };
     let pid = child.id() as i32;
+    let started = std::time::Instant::now();
     let slot = register(pid);
     // wait for it (no polling); a watchdog kills the process group on timeout
     let timed_out = std::sync::atomic::AtomicBool::new(false);
@@ -167,6 +168,15 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     }
 
     let failed = !matches!(status, Some(st) if st.success());
+    crate::trace::mark(|| {
+        let dist = spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let what = match &spec.argv {
+            Argv::List(v) => v.iter().skip(1).take(2).cloned().collect::<Vec<_>>().join(" "),
+            Argv::Shell(s) => s.chars().take(40).collect(),
+        };
+        let what = if what.is_empty() { match &spec.argv { Argv::List(v) => v[0].rsplit('/').next().unwrap_or("").to_string(), _ => String::new() } } else { what };
+        format!("step {dist} [{what}] {:.0}ms", started.elapsed().as_secs_f64() * 1000.0)
+    });
     if capture.is_some() {
         if let Ok(mut f) = std::fs::File::open(&capture_path) {
             let mut buf = vec![];

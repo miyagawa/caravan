@@ -886,13 +886,17 @@ impl Engine {
             };
             job.ok("");
 
+            crate::trace::mark(|| format!("fetched {name}"));
             job.chat(&format!("Unpacking {name}\n"));
             let dir = {
                 // each dist unpacks into its own dir to avoid clashes between parallel jobs
                 let udir = self.base.join(format!(".unpack-{}", sanitize(&name)));
                 let _ = std::fs::create_dir_all(&udir);
                 match crate::unpack::unpack(&file, &udir) {
-                    Ok(d) => d,
+                    Ok(d) => {
+                        crate::trace::mark(|| format!("unpacked {name}"));
+                        d
+                    }
                     Err(e) => {
                         job.fail(&format!("Failed to unpack {name}: {e}"), false);
                         continue;
@@ -1161,12 +1165,19 @@ impl Engine {
             && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
             && self.opts.jobs > 1
             && std::env::var_os("COPPER_NO_SPECULATE").is_none();
-        let meta = if speculate { Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m).filter(|m| m.dynamic_config == Some(false)) } else { None };
+        let meta = if speculate { Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m) } else { None };
         let Some(meta) = meta else {
             return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
         };
         // not configure: a static install skips those, and the configure step asks for them first anyway
         let phases: &[&str] = if self.opts.notest { &["build", "runtime"] } else { &["build", "test", "runtime"] };
+        // dynamic_config dists: META's requires are a guess (Makefile.PL decides), but MYMETA
+        // nearly always keeps them; what's installed still follows MYMETA. (Speculating on
+        // recommends too, for Makefile.PLs that promote them, built 6-24 unneeded dists and
+        // made Plack/Dancer2 2x slower.)
+        if meta.dynamic_config != Some(false) && std::env::var_os("COPPER_NO_SPECULATE_DYNAMIC").is_some() {
+            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
+        }
         let mut deps = deps_from_prereqs(&meta.effective_prereqs(&self.features_for(&meta, depth)), phases, &self.opts.install_types);
         self.merge_with_cpanfile(&mut deps, false);
         let early: Vec<Dep> = deps.into_iter().filter(|d| d.is_requirement() && d.module != "perl" && self.should_install(job, &d.module, &d.version)).collect();
@@ -1338,7 +1349,7 @@ impl Engine {
             true
         } else if dir.join("Makefile").exists() {
             job.progress(&building);
-            self.build(job, dir, &meta, vec![self.make.clone()], depth)
+            self.make_build(job, dir, &meta, depth)
                 && self.test(job, dir, &meta, vec![self.make.clone(), "test".into()], &distname, depth)
                 && self.install(job, dir, &meta, vec![self.make.clone(), "install".into()], &["UNINST=1"], depth)
         } else {
@@ -1688,6 +1699,27 @@ impl Engine {
             env.push(("NONINTERACTIVE_TESTING".into(), if self.opts.interactive { "".into() } else { "1".into() }));
         }
         env
+    }
+
+    /// `make`, with -jN when CPUs are idle: N takes the build slots free right now (they're
+    /// held while it runs), so a big XS dist at the end of the tree (Moose: 1.9s -> 0.9s)
+    /// uses the machine. Not every Makefile is parallel-safe: a failed parallel make is
+    /// retried serially.
+    fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize) -> bool {
+        if self.opts.jobs > 1 && std::env::var_os("COPPER_NO_PARALLEL_MAKE").is_none() {
+            let extra = self.work_sem.try_acquire_up_to(7);
+            if !extra.is_empty() {
+                let j = extra.len() + 1;
+                if self.build(job, dir, meta, vec![self.make.clone(), format!("-j{j}")], depth) {
+                    return true;
+                }
+                drop(extra);
+                let _ = crate::runner::take_last_failure();
+                job.chat("Parallel make failed; retrying with plain make\n");
+                self.log.log("-> parallel make failed; retrying with plain make\n");
+            }
+        }
+        self.build(job, dir, meta, vec![self.make.clone()], depth)
     }
 
     fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {

@@ -20,6 +20,14 @@ impl Semaphore {
         *c -= 1;
         SemGuard { sem: self }
     }
+
+    /// Take up to `max` permits that are free right now, without waiting.
+    pub fn try_acquire_up_to(&self, max: usize) -> Vec<SemGuard<'_>> {
+        let mut c = self.count.lock().unwrap();
+        let n = (*c).min(max);
+        *c -= n;
+        (0..n).map(|_| SemGuard { sem: self }).collect()
+    }
 }
 
 pub struct SemGuard<'a> {
