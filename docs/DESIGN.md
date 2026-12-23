@@ -4,7 +4,7 @@ copper is a Rust port of cpanm, Carmel and cpm in one fast binary: "uv for Perl"
 It installs CPAN distributions, manages a project's cpanfile and cpanfile.snapshot,
 and runs code against the project's pinned dependencies.
 
-Status: approved to implement (phase 1 in progress). Updated with the user's later decisions below.
+Status: phases 1 to 4 done; the four ported suites pass. Updated with the user's later decisions below.
 
 ## Decisions so far (from the user)
 
@@ -14,17 +14,16 @@ Status: approved to implement (phase 1 in progress). Updated with the user's lat
   `Build.PL`, `make` / `./Build`, and the tests.
 - **Zero dependency:** one statically linked binary with no runtime dependencies (no libssl,
   libcurl or perl modules; TLS through rustls). Well-known crates are fine at build time.
-- **CLI:** copper's own CLI (`copper <subcommand>`) does not have to be compatible with
-  cpanm. Compatibility wrappers are nice to have: `copper cpanm ...` (or a `cpanm` symlink)
-  takes cpanm's flags, and `copper carmel|cpm ...` do the same for those tools. The
-  UX gets designed properly once feature parity is reached.
+- **CLI:** copper's own CLI (`copper <subcommand>`, uv/npm style) does not have to be
+  compatible with cpanm. `copper cpanm`, `copper cpm`, `copper carmel` and `copper carton`
+  (or symlinks with those names) take those tools' options.
 - **Logs and output** don't have to match the originals. The ported tests check behavior.
-- **Scope:** cpanm, Carmel **and cpm**; Carton is out of scope (it is a cpanm wrapper), but
-  its cpanfile.snapshot format is Carmel's too and stays compatible. Aim for Carmel's features.
-  Their functionality and integration tests (cpanm, Carmel, cpm suites in xt/) are the target.
+- **Scope:** cpanm, Carmel and Carton in full, and a thin cpm shim (`cpm install` and its
+  common options; no plugins or alternative resolver/builder engines). Their integration
+  tests are ported into xt/ (cpanm, carmel, carton, cpm suites) and all pass.
 - **Artifact store (Carmel/cpm style) is the core model.** Dists are built once into a
   store and not installed; `exec`/`run` put the right artifacts into @INC dynamically, and
-  `rollout`/`vendor` materialize them into a directory on demand. See "Artifact store".
+  `install -L local` (or `carmel rollout`) copies them into a directory on demand. See "Artifact store".
 - **Perl management** (`copper perl install`, `.perl-version` pin) is phase 4. The code keeps
   room for it: every perl-specific value is reached through a `Perl` handle (path, version,
   archname, Config values), never a global.
@@ -35,19 +34,24 @@ Status: approved to implement (phase 1 in progress). Updated with the user's lat
 
 ## Commands
 
+Native commands (`copper --help` has the full list and options):
+
 | copper | Perl original | notes |
 |---|---|---|
-| `install [targets]` | cpanm / carmel install | no targets: install the cpanfile from the snapshot, resolving whatever is missing |
-| `sync` | carmel install (from snapshot) | install exactly what the snapshot pins; fail if the snapshot is out of date |
-| `lock` | carmel (snapshot write) | resolve the cpanfile and write cpanfile.snapshot, installing nothing |
-| `add Foo [~ '>= 1.2']` / `remove` | (new, uv style) | edit cpanfile, then lock and install |
-| `update [Foo]` | carmel update | |
-| `pin Foo@1.23` | carmel pin | |
-| `list` / `tree` / `show Foo` / `diff` | carmel list/tree/show/diff | |
-| `exec cmd` / `run cmd` | carmel exec / carmel run | PERL5LIB/PATH set to the project's resolved deps |
-| `vendor` / `package` | carmel package | tarballs into vendor/cache; `install --cached` offline |
-| `rollout` | carmel rollout | materialize into `local/` for deployment |
-| `cpanm [cpanm flags]` | cpanm | -L, -l, --notest, --installdeps ., --reinstall, --mirror, --mirror-only, -n, -v, -q, --uninstall, --look, --info, URL/tarball/git/path targets, Foo@ver, Foo~">= 1, < 2" |
+| `init [--perl VER]` | (new) | cpanfile, `.perl-version` pin, `local/` in .gitignore |
+| `install` | carmel install | the cpanfile into the store + cpanfile.snapshot; `--frozen`: exactly the snapshot; `--cached`: from vendor/cache only |
+| `install -L local` | carmel rollout / carton install | ... and copy the project's runtime modules into `local/` (skipped when unchanged) |
+| `install Foo` (in a project) | npm install foo | the same as `add Foo` |
+| `install -L DIR Foo` / `-g Foo` (outside a project) | cpanm -L / cpm -g | modules into a lib, no cpanfile |
+| `add Foo Foo@1.2 'Foo>=1.0,<2'` / `remove Foo` | (new, uv style) | edit the cpanfile, then install |
+| `update [Foo]` | carton update | newest versions the cpanfile's ranges allow |
+| `package` | carmel package / carton bundle | archives, build tools included, into vendor/cache |
+| `exec -- cmd` / `run script.pl` | carmel exec / carmel run | PERL5LIB/PATH set to the project's resolved artifacts |
+| `perl list/install/pin/find/uninstall` | plenv / perlbrew | relocatable-perl builds |
+
+Carmel's `list`, `tree`, `show`, `diff`, `look`, `index` and `test-deps` are under
+`copper carmel`. Ranges in the native commands go right after the module name
+(`'Foo>=1.0,<2'`); cpanm's `Foo~RANGE` works in `copper cpanm` and `copper cpm`.
 
 ## Architecture
 
@@ -94,9 +98,9 @@ the default way of working:
 - **`copper exec cmd` / `copper run`**: resolve the project's snapshot to artifacts and run
   cmd with PERL5LIB = their blib/lib + blib/arch dirs and PATH = their blib/script dirs.
   Nothing is copied. A `Carmel::Preload`-compatible module can load them all up front.
-- **`copper rollout [dir]`** (Carmel's rollout, Carton's local/) and **`copper vendor`**
-  (bundle the artifacts or tarballs for offline/deploy) materialize on demand, with
-  hardlinks where possible.
+- **`copper install -L local`** (Carmel's rollout, Carton's local/) copies the runtime
+  artifacts into a lib on demand (clonefile/hardlinks where possible), and
+  **`copper package`** puts the archives into vendor/cache for offline installs.
 - **Builds against the store:** a dist being built gets its deps' blib dirs in PERL5LIB, not
   an installed tree. That is also what makes the scheduler fast: a dependent can configure
   and build as soon as its deps are *built*. Their tests can still be running, and a dep
@@ -200,7 +204,7 @@ and rebuilding the same dist for every project is slow. copper takes Carmel's ap
   cache with no fetch, configure or build. That is the "uv sync" experience.
 - `cpanm` mode without -L/-l installs into the perl's site lib. It then runs the dist's real
   `make install` / `./Build install` serially, at the end, for exact cpanm behavior (sudo,
-  INSTALL_BASE, custom install hooks). `--copper-install=link|make` switches the strategy.
+  INSTALL_BASE, custom install hooks).
 
 ## cpanfile
 
@@ -238,7 +242,7 @@ CHECKSUMS signature check was CVE-2020-16154.
 
 "Parity" means: for the same inputs, copper installs the same set of dists at the same
 versions, into the same paths, with the same exit status, as cpanm 1.7907 (and Carmel 0.9.2 / cpm 1.0 for their commands), and the features behave
-the same. Output and logs are not part of parity. Known intentional differences go in docs/DIFFERENCES.md.
+the same. Output and logs are not part of parity. Intentional differences are listed in the README ("Compatibility commands").
 
 ## Phases
 
@@ -268,8 +272,8 @@ the same. Output and logs are not part of parity. Known intentional differences 
   `carmel install` accepts it; check that a lock with no changes
   leaves the file byte-identical.
 - **Benchmarks** (hyperfine): cold and warm cache, `cpanm -L` vs `copper install -L` for the
-  dist list above, and `carmel install` vs `copper sync` for sample projects, at -j1 and -jN.
-  Results go in docs/BENCHMARKS.md.
+  dist list above, and `carmel install` vs `copper install` for sample projects, at -j1 and -jN.
+  `xt/bench/run` measures copper's own scenarios.
 - **Safety:** every test installs into a temp dir. No test may write to the system perl or the
   user's perl library paths. The test harness sets `PERL5LIB`, `PERL_MM_OPT` and `PERL_MB_OPT` and
   refuses to run if the target dir is outside its temp root.
