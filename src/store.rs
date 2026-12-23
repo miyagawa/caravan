@@ -619,7 +619,12 @@ impl Layout {
 
 pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Path)) -> Result<()> {
     let blib = artifact_dir.join("blib");
+    let manifest = Manifest::read(artifact_dir).unwrap_or_else(|| Manifest::scan(artifact_dir));
+    // as ExtUtils::Install: when blib/arch has anything, blib/lib goes to the arch dir too,
+    // so an XS dist's .pm files sit next to its .bundle/.so (and shadow no older copy there)
+    let lib_to_arch = manifest.files("arch").into_iter().any(|rel| Path::new(&rel).file_name().is_some_and(|n| n != ".exists"));
     let to_dir = |d: &str| match d {
+        "lib" if lib_to_arch => Some(layout.arch.clone()),
         "lib" => Some(layout.lib.clone()),
         "arch" => Some(layout.arch.clone()),
         "script" => Some(layout.script.clone()),
@@ -627,7 +632,6 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
         "libdoc" => layout.man3.clone(),
         _ => layout.man1.clone(),
     };
-    let manifest = Manifest::read(artifact_dir).unwrap_or_else(|| Manifest::scan(artifact_dir));
     let mut pairs: Vec<(PathBuf, PathBuf)> = vec![];
     for d in BLIB_DIRS {
         let Some(to) = to_dir(d) else { continue };
