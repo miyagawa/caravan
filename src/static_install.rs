@@ -442,9 +442,9 @@ pub struct MakefilePlan {
 pub fn makefile_plan(dir: &Path) -> Result<MakefilePlan, String> {
     let mk = std::fs::read_to_string(dir.join("Makefile")).map_err(|e| e.to_string())?;
     if let Ok(pl) = std::fs::read_to_string(dir.join("Makefile.PL"))
-        && (pl.contains("MY::") || pl.contains("package MY"))
+        && let Some(sub) = my_overrides(&pl).into_iter().find(|s| !HARMLESS_MY_OVERRIDES.contains(&s.as_str()))
     {
-        return Err("Makefile.PL overrides MakeMaker sections".into());
+        return Err(format!("Makefile.PL overrides MY::{sub}"));
     }
     let var = |name: &str| -> Option<String> {
         let mut lines = mk.lines();
@@ -469,14 +469,20 @@ pub fn makefile_plan(dir: &Path) -> Result<MakefilePlan, String> {
     if var("INST_LIB").as_deref() != Some("blib/lib") {
         return Err("INST_LIB isn't blib/lib".into());
     }
-    // sections that run code at make time must be empty
+    // sections that run code at make time must be empty; a postamble may add rules for
+    // targets a blib build doesn't make (tests, install hooks, release targets)
     for section in ["postamble", "processPL", "subdirs"] {
         let marker = format!("# --- MakeMaker {section} section:");
         if let Some(i) = mk.find(&marker) {
             let body = &mk[i + marker.len()..];
             let end = [body.find("# --- MakeMaker"), body.find("\n# End.")].into_iter().flatten().min().unwrap_or(body.len());
             let body = &body[..end];
-            if body.lines().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+            let busy = if section == "postamble" {
+                postamble_build_target(body).is_some()
+            } else {
+                body.lines().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            };
+            if busy {
                 return Err(format!("the {section} section isn't empty"));
             }
         }
@@ -512,6 +518,60 @@ pub fn makefile_plan(dir: &Path) -> Result<MakefilePlan, String> {
         return Err("EXE_FILES uses variables".into());
     }
     Ok(MakefilePlan { pm, exe })
+}
+
+/// MakeMaker methods a Makefile.PL may override without changing what `make` (pure_all)
+/// builds: the Makefile we read already reflects any change to the PM map, and postamble
+/// is checked on its own.
+const HARMLESS_MY_OVERRIDES: &[&str] = &[
+    "postamble", "test", "test_via_harness", "test_via_script", "dist", "dist_basics", "dist_ci", "dist_core", "distdir",
+    "distsignature", "distmeta", "metafile", "metafile_target", "manifest", "manifypods", "ppd", "install", "clean", "realclean",
+    "libscan",
+];
+
+/// Subs a Makefile.PL defines as MY::name or inside `package MY`.
+fn my_overrides(pl: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut in_my = false;
+    for line in code_lines(pl) {
+        if let Some(p) = line.strip_prefix("package ") {
+            in_my = p.trim_end_matches([';', '{', ' ']).trim() == "MY";
+        }
+        let name = |rest: &str| rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("").to_string();
+        if let Some(i) = line.find("MY::") {
+            let n = name(&line[i + 4..]);
+            if !n.is_empty() && (line.contains("sub ") || line.contains('*')) {
+                out.push(n);
+            }
+        } else if in_my && let Some(rest) = line.strip_prefix("sub ") {
+            out.push(name(rest.trim()));
+        }
+    }
+    out
+}
+
+/// Targets `make` builds on the way to blib: a postamble rule for one of them means make is needed.
+const BUILD_TARGETS: &[&str] = &[
+    "all", "pure_all", "config", "pm_to_blib", "subdirs", "linkext", "dynamic", "static", "blibdirs", "pure_nolink",
+    "manifypods", "$(FIRST_MAKEFILE)", "Makefile", "$(INST_LIB)", "$(INST_ARCHLIB)", "$(INST_SCRIPT)", "$(INST_BIN)",
+];
+
+fn postamble_build_target(body: &str) -> Option<String> {
+    for l in body.lines() {
+        if l.starts_with('\t') || l.trim_start().starts_with('#') || l.trim().is_empty() {
+            continue;
+        }
+        let Some((targets, _)) = l.split_once(':') else { continue };
+        if targets.contains('=') {
+            continue; // a variable
+        }
+        for t in targets.split_whitespace() {
+            if BUILD_TARGETS.contains(&t) || t.starts_with("blib") || t.starts_with("$(INST_") {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Build blib from a plan: what `make` (pure_all) would produce for these dists.
@@ -558,6 +618,13 @@ pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
     }
 
     #[test]
+    fn my_overrides_parse() {
+        assert_eq!(my_overrides("package MY;\nsub test_via_harness {\n}\nsub postamble { 1 }\n"), vec!["test_via_harness", "postamble"]);
+        assert_eq!(my_overrides("sub MY::postamble { '' }\n*MY::pm_to_blib = sub {};\n"), vec!["postamble", "pm_to_blib"]);
+        assert!(my_overrides("use ExtUtils::MakeMaker;\nWriteMakefile(NAME => 'X');\n").is_empty());
+    }
+
+    #[test]
     fn pure_perl_makefile() {
         let p = plan(PURE).unwrap();
         assert_eq!(p.pm, vec![("lib/Foo.pm".into(), "blib/lib/Foo.pm".into()), ("lib/Foo/Bar.pm".into(), "blib/lib/Foo/Bar.pm".into())]);
@@ -568,7 +635,8 @@ pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
     fn refuses_what_needs_make() {
         assert!(plan(&PURE.replace("XS_FILES = ", "XS_FILES = Foo.xs")).is_err());
         assert!(plan(&PURE.replace("OBJECT = ", "OBJECT = $(BASEEXT)$(OBJ_EXT)")).is_err());
-        assert!(plan(&PURE.replace("postamble section:\n\n", "postamble section:\nfoo ::\n\techo hi\n")).is_err());
+        assert!(plan(&PURE.replace("postamble section:\n\n", "postamble section:\nconfig ::\n\techo hi\n")).is_err());
+        assert!(plan(&PURE.replace("postamble section:\n\n", "postamble section:\nfulltest: test\n\techo hi\ninstall ::\n\techo\n")).is_ok());
         assert!(plan(&format!("{PURE}# --- MakeMaker subdirs section:\nsubdirs ::\n\tcd xs && $(MAKE) all\n")).is_err());
         assert!(plan(&PURE.replace("'lib/Foo.pm' 'blib/lib/Foo.pm'", "'lib/Foo.pm' '$(INST_FOO)/Foo.pm'")).is_err());
     }
