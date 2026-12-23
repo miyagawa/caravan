@@ -111,32 +111,38 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     cmd.stdin(Stdio::null());
     cmd.process_group(0);
 
-    // capture into a temp file so that output order (stdout/stderr) is preserved
-    let capture_path = tmp_dir.join(format!(".out.{}.{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+    // capture stdout and stderr through one pipe (order preserved), read by a thread. A
+    // temp file was used before: builds writing their output to a file ran ~3x slower here
+    // (Moose's XS make: 1.5s vs 0.65s through a pipe).
+    let _ = tmp_dir;
     let verbose = log.verbose;
-    let capture = if verbose {
-        None
-    } else {
-        match std::fs::File::create(&capture_path) {
-            Ok(f) => {
-                let f2 = f.try_clone().ok();
-                cmd.stdout(Stdio::from(f));
-                if let Some(f2) = f2 {
-                    cmd.stderr(Stdio::from(f2));
-                }
-                Some(())
-            }
-            Err(_) => None,
-        }
-    };
+    let mut reader = None;
+    if !verbose
+        && let Ok((r, w)) = std::io::pipe()
+        && let Ok(w2) = w.try_clone()
+    {
+        cmd.stdout(Stdio::from(w));
+        cmd.stderr(Stdio::from(w2));
+        reader = Some(r);
+    }
 
-    let mut child = match cmd.spawn() {
+    let spawned = cmd.spawn();
+    drop(cmd); // closes our copies of the pipe's write end
+    let mut child = match spawned {
         Ok(c) => c,
         Err(e) => {
             log.log(&format!("! Couldn't run {:?}: {}\n", spec.argv, e));
             return Outcome::Failed;
         }
     };
+    let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    if let Some(mut r) = reader {
+        std::thread::spawn(move || {
+            let mut buf = vec![];
+            let _ = r.read_to_end(&mut buf);
+            let _ = out_tx.send(buf);
+        });
+    }
     let pid = child.id() as i32;
     let started = std::time::Instant::now();
     let slot = register(pid);
@@ -177,10 +183,10 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
         let what = if what.is_empty() { match &spec.argv { Argv::List(v) => v[0].rsplit('/').next().unwrap_or("").to_string(), _ => String::new() } } else { what };
         format!("step {dist} [{what}] {:.0}ms", started.elapsed().as_secs_f64() * 1000.0)
     });
-    if capture.is_some() {
-        if let Ok(mut f) = std::fs::File::open(&capture_path) {
-            let mut buf = vec![];
-            let _ = f.read_to_end(&mut buf);
+    {
+        // a process the step left running (a test server) may hold the pipe open: don't wait
+        // for it beyond a moment after the step itself is done
+        if let Ok(buf) = out_rx.recv_timeout(Duration::from_secs(2)) {
             log.log_bytes(&buf);
             if failed {
                 let text = String::from_utf8_lossy(&buf);
@@ -193,7 +199,6 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
                 LAST_FAILURE.with(|l| *l.borrow_mut() = Some(format!("$ {cmd}\n{tail}")));
             }
         }
-        let _ = std::fs::remove_file(&capture_path);
     }
 
     match status {
