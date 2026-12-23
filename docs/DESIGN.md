@@ -41,8 +41,7 @@ Native commands (`copper --help` has the full list and options):
 | `init [--perl VER]` | (new) | cpanfile, `.perl-version` pin, `local/` in .gitignore |
 | `install` | carmel install | the cpanfile into the store + cpanfile.snapshot; `--frozen`: exactly the snapshot; `--cached`: from vendor/cache only |
 | `install -L local` | carmel rollout / carton install | ... and copy the project's runtime modules into `local/` (skipped when unchanged) |
-| `install Foo` (in a project) | npm install foo | the same as `add Foo` |
-| `install -L DIR Foo` / `-g Foo` (outside a project) | cpanm -L / cpm -g | modules into a lib, no cpanfile |
+| `install -L DIR Foo` / `-g Foo` | uv pip install --target / --system | modules into a lib, never the cpanfile (in a project too) |
 | `add Foo Foo@1.2 'Foo>=1.0,<2'` / `remove Foo` | (new, uv style) | edit the cpanfile, then install |
 | `update [Foo]` | carton update | newest versions the cpanfile's ranges allow |
 | `package` | carmel package / carton bundle | archives, build tools included, into vendor/cache |
@@ -426,7 +425,10 @@ cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.
   `copper carmel` keeps Carmel's `.carmel/MySetup.pm`, Carmel::Setup (with its
   module map) and Carmel::Preload.
-- In a project, `copper install Foo` is `copper add Foo`. Outside one, module targets need
-  `-L DIR` (a self-contained lib, like cpm) or `-g` (the perl's site lib).
+- `copper install Foo` never changes a cpanfile (uv's shape: `uv add` vs `uv pip install`).
+  Module targets need `-L DIR` (a self-contained lib, like cpm) or `-g` (the perl's site
+  lib), in a project or not; in a project, plain `copper install Foo` points to `copper add
+  Foo`. (Briefly it was npm's shape, `install Foo` = `add Foo` in a project, but then
+  `install Foo` and `install -g Foo` did very different things.)
 - `carmel add`, `carmel remove` and `carmel rollout --path DIR` are available through the
   Carmel interface too.

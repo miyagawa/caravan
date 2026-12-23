@@ -47,10 +47,9 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
   copper exec -- plackup      run with exactly the cpanfile's modules
   copper install              on a checkout: install what cpanfile.snapshot says
   copper install -L local     ... and copy the modules into local/ (for deployment)
-  copper install Plack        in a project: the same as copper add Plack
   copper update [Plack]       newest versions the cpanfile allows, into cpanfile.snapshot
 
-Modules outside a project (no cpanfile here or above):
+Modules without a cpanfile (in a project or not; only copper add changes the cpanfile):
   copper install -L DIR Foo   into DIR (a local::lib layout)
   copper install -g Foo       into the perl's site library (or ~/perl5)
 
@@ -333,9 +332,18 @@ pub(crate) struct InstallExtra {
 }
 
 fn install_main(mut a: InstallArgs) -> ExitCode {
-    // in a project, modules named are added to its cpanfile (npm install Foo); -g never is
-    if !a.targets.is_empty() && !a.global && let Some(cpanfile) = carmel::project_cpanfile() {
-        return install_into_project(a, &cpanfile);
+    // `copper install Foo` never changes a cpanfile (uv's shape: that's `copper add`); with
+    // -L DIR or -g it installs Foo there, in a project or not
+    if !a.targets.is_empty()
+        && !a.global
+        && a.local_lib.is_none()
+        && let Some(cpanfile) = carmel::project_cpanfile()
+    {
+        let names = a.targets.join(" ");
+        eprintln!("! copper install {names} doesn't change {}.", cpanfile.display());
+        eprintln!("! To add it to the project: copper add {names}");
+        eprintln!("! To install it into a lib without the cpanfile: copper install -L DIR {names} (or -g)");
+        return ExitCode::from(2);
     }
     // copper's target syntax (Foo>=1.0) into the engine's (cpanm's Foo~>= 1.0)
     for t in a.targets.iter_mut() {
@@ -348,29 +356,6 @@ fn install_main(mut a: InstallArgs) -> ExitCode {
         }
     }
     install_with(a, InstallExtra::default())
-}
-
-/// `copper install [-L DIR] Foo ...` in a project: `copper add Foo ...`, rolled out into DIR
-fn install_into_project(a: InstallArgs, cpanfile: &std::path::Path) -> ExitCode {
-    if let Some(t) = a.targets.iter().find(|t| cpanfile_edit::parse_spec(t).is_err() || t.contains('/') || *t == ".") {
-        eprintln!("! {t}: in a project, copper install adds modules (Foo, Foo@1.2, 'Foo>=1.0') to {}.", cpanfile.display());
-        eprintln!("! To install a path, URL or tarball into a lib instead, use `copper cpm install -L DIR {t}`.");
-        return ExitCode::from(2);
-    }
-    if a.frozen {
-        eprintln!("! copper install --frozen can't add modules: that changes cpanfile.snapshot");
-        return ExitCode::from(2);
-    }
-    if let Some(dir) = &a.local_lib
-        && let Err(e) = carmel::set_rollout(dir)
-    {
-        eprintln!("! {dir}: {e}");
-        return ExitCode::from(2);
-    }
-    if a.cached {
-        carmel::set_cached();
-    }
-    carmel::main_native(std::iter::once("add".to_string()).chain(a.targets).collect())
 }
 
 pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
