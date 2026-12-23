@@ -1322,18 +1322,19 @@ impl Engine {
                 && self.install(job, dir, &meta, vec![perl.clone(), "./Build".into(), "install".into()], &["--uninst", "1"], depth)
         } else if dir.join("Makefile").exists()
             && let Some(plan) = self.makefile_plan(job, dir)
-        {
-            job.progress(&building);
-            match crate::static_install::build_from_plan(dir, &plan, &self.perl.path) {
-                Ok(()) => {
-                    self.log.log("Built blib from the Makefile's pm_to_blib map (no make)\n");
-                    true
-                }
+            && match crate::static_install::build_from_plan(dir, &plan, &self.perl.path) {
+                Ok(()) => true,
                 Err(e) => {
-                    job.fail(&format!("Building blib failed: {e}"), true);
+                    // fall back to make, from a clean blib
+                    job.chat(&format!("Building blib without make failed ({e}); using make\n"));
+                    let _ = std::fs::remove_dir_all(dir.join("blib"));
                     false
                 }
             }
+        {
+            job.progress(&building);
+            self.log.log("Built blib from the Makefile's pm_to_blib map (no make)\n");
+            true
         } else if dir.join("Makefile").exists() {
             job.progress(&building);
             self.build(job, dir, &meta, vec![self.make.clone()], depth)
