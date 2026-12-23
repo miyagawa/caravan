@@ -1029,7 +1029,7 @@ impl App {
             snap.add(SnapshotDist {
                 name: a.distname(),
                 pathname: a.pathname().to_string(),
-                provides: a.provides(),
+                provides: a.provides().clone(),
                 requirements: a.requirements().map,
             });
         }
@@ -1237,7 +1237,7 @@ impl App {
         let mut pkgs = BTreeMap::new();
         self.resolve(|a, _| {
             for (pkg, v) in a.provides() {
-                pkgs.insert(pkg, (v, a.pathname().to_string()));
+                pkgs.insert(pkg.clone(), (v.clone(), a.pathname().to_string()));
             }
         })?;
         Ok(pkgs)
@@ -1707,7 +1707,7 @@ impl<'a> Resolver<'a> {
                         .filter(|v| v != "undef" && root.accepts_module(module, v))
                         .and_then(|v| Version::parse(&v));
                     self.repo.find_match(module, |a| {
-                        accepts_all(root, &a.provides()) && floor.as_ref().is_none_or(|f| &a.version_for(module) == f)
+                        accepts_all(root, a.provides()) && floor.as_ref().is_none_or(|f| &a.version_for(module) == f)
                     })
                 }
             };

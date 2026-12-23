@@ -23,11 +23,13 @@ impl SnapshotDist {
 pub struct Snapshot {
     pub version: String,
     pub dists: Vec<SnapshotDist>,
+    /// package -> index into dists (the first dist that provides it), built by parse and add
+    index: std::collections::HashMap<String, usize>,
 }
 
 impl Snapshot {
     pub fn new() -> Snapshot {
-        Snapshot { version: "1.0".into(), dists: vec![] }
+        Snapshot { version: "1.0".into(), dists: vec![], index: Default::default() }
     }
 
     pub fn load(path: &Path) -> Result<Snapshot> {
@@ -43,12 +45,22 @@ impl Snapshot {
 
     /// The distribution that provides `module`.
     pub fn find_module(&self, module: &str) -> Option<&SnapshotDist> {
-        self.dists.iter().find(|d| d.provides.contains_key(module))
+        self.index.get(module).map(|&i| &self.dists[i])
     }
 
     pub fn add(&mut self, dist: SnapshotDist) {
         self.dists.retain(|d| d.name != dist.name);
         self.dists.push(dist);
+        self.reindex();
+    }
+
+    fn reindex(&mut self) {
+        self.index.clear();
+        for (i, d) in self.dists.iter().enumerate() {
+            for p in d.provides.keys() {
+                self.index.entry(p.clone()).or_insert(i);
+            }
+        }
     }
 
     pub fn emit(&self) -> String {
@@ -79,6 +91,12 @@ fn is_req_value(s: &str) -> bool {
 
 /// Parse a snapshot the way Carton::Snapshot::Parser does (a line-based state machine).
 pub fn parse(data: &str) -> Result<Snapshot> {
+    let mut snap = parse_dists(data)?;
+    snap.reindex();
+    Ok(snap)
+}
+
+fn parse_dists(data: &str) -> Result<Snapshot> {
     #[derive(PartialEq)]
     enum St {
         Init,

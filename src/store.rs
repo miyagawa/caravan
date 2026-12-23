@@ -12,10 +12,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// A built distribution in the store. `blib/meta/install.json` (cpanm's .meta format) is
+/// read once, at load: the known-bad metadata is patched and `provides` cleaned there.
 #[derive(Debug)]
 pub struct Artifact {
     pub path: PathBuf,
-    pub install: Value,
+    package: String,
+    pathname: String,
+    sha256: Option<String>,
+    /// package -> version (None: undef), without stale `Foo.pm` keys or invalid names
+    provides: BTreeMap<String, Option<String>>,
+    configure_requires: Vec<(String, String)>,
     meta: OnceLock<Option<Meta>>,
     files: OnceLock<Manifest>,
 }
@@ -84,7 +91,26 @@ impl Artifact {
         if std::env::var_os("PERL_CARMEL_NO_DEFAULT_PATCHES").is_none() {
             patch(&name, &mut install);
         }
-        Ok(Artifact { path: dir.to_path_buf(), install, meta: OnceLock::new(), files: OnceLock::new() })
+        let mut provides = BTreeMap::new();
+        for (k, v) in install["provides"].as_object().into_iter().flatten() {
+            // a stale META can list files as packages ("Net::SNMP::Util::OID.pm",
+            // Carmel #109); neither Carton's snapshot parser nor ours reads those
+            let k = k.strip_suffix(".pm").unwrap_or(k);
+            if valid_package(k) {
+                provides.entry(k.to_string()).or_insert_with(|| v.get("version").and_then(value_str));
+            }
+        }
+        let s = |k: &str| install[k].as_str().map(String::from);
+        Ok(Artifact {
+            path: dir.to_path_buf(),
+            package: s("name").unwrap_or_default(),
+            pathname: s("pathname").unwrap_or_default(),
+            sha256: s("sha256"),
+            provides,
+            configure_requires: install["configure_requires"].as_object().into_iter().flatten().map(|(m, v)| (m.clone(), v.as_str().unwrap_or("0").to_string())).collect(),
+            meta: OnceLock::new(),
+            files: OnceLock::new(),
+        })
     }
 
     pub fn distname(&self) -> String {
@@ -92,44 +118,30 @@ impl Artifact {
     }
 
     pub fn package(&self) -> &str {
-        self.install["name"].as_str().unwrap_or("")
+        &self.package
     }
 
     /// sha256 of the archive it was built from (artifacts from before copper recorded it: None)
     pub fn sha256(&self) -> Option<&str> {
-        self.install["sha256"].as_str()
+        self.sha256.as_deref()
     }
 
     pub fn pathname(&self) -> &str {
-        self.install["pathname"].as_str().unwrap_or("")
+        &self.pathname
     }
 
-    pub fn provides(&self) -> BTreeMap<String, Option<String>> {
-        let mut out = BTreeMap::new();
-        if let Some(p) = self.install["provides"].as_object() {
-            for (k, v) in p {
-                // a stale META can list files as packages ("Net::SNMP::Util::OID.pm",
-                // Carmel #109); neither Carton's snapshot parser nor ours reads those
-                let k = k.strip_suffix(".pm").unwrap_or(k);
-                if !valid_package(k) {
-                    continue;
-                }
-                out.entry(k.to_string()).or_insert_with(|| v.get("version").and_then(value_str));
-            }
-        }
-        out
+    pub fn provides(&self) -> &BTreeMap<String, Option<String>> {
+        &self.provides
     }
 
     pub fn provides_pkg(&self, pkg: &str) -> bool {
-        // the cleaned names, as provides() gives them (`Foo::Bar.pm` in a stale META is Foo::Bar)
-        self.install["provides"].get(pkg).is_some() && valid_package(pkg) || self.install["provides"].get(format!("{pkg}.pm")).is_some()
+        self.provides.contains_key(pkg)
     }
 
     /// The version of `pkg` as a string (Carmel prints version->parse($v || 0)).
     pub fn version_str_for(&self, pkg: &str) -> String {
-        let p = &self.install["provides"];
-        match p.get(pkg).or_else(|| p.get(format!("{pkg}.pm"))).and_then(|p| p.get("version")).and_then(value_str) {
-            Some(v) if !v.is_empty() && v != "0" => v,
+        match self.provides.get(pkg) {
+            Some(Some(v)) if !v.is_empty() && v != "0" => v.clone(),
             _ => "0".into(),
         }
     }
@@ -169,10 +181,8 @@ impl Artifact {
                 }
             }
         }
-        if let Some(c) = self.install["configure_requires"].as_object() {
-            for (module, req) in c {
-                reqs.add(module, req.as_str().unwrap_or("0"));
-            }
+        for (module, req) in &self.configure_requires {
+            reqs.add(module, req);
         }
         reqs
     }
@@ -746,7 +756,7 @@ pub fn runtime_closure<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact]) -> Vec
 /// `root_features(root)` on the roots (cpanm applies --with-feature to the targets only).
 pub fn runtime_closure_with<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact], rels: &[&str], root_features: impl Fn(&Artifact) -> Vec<String>) -> Vec<&'a Artifact> {
     let mut by_pkg: HashMap<&str, &'a Artifact> = HashMap::new();
-    let provides: Vec<(String, &'a Artifact)> = pool.iter().flat_map(|a| a.provides().into_keys().map(move |k| (k, *a))).collect();
+    let provides: Vec<(String, &'a Artifact)> = pool.iter().flat_map(|a| a.provides().keys().map(move |k| (k.clone(), *a))).collect();
     for (k, a) in &provides {
         by_pkg.entry(k.as_str()).or_insert(*a);
     }
