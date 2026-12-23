@@ -157,7 +157,13 @@ fn decimal(v: &[u64]) -> String {
 /// "5.034001") doesn't satisfy R, the highest installed perl that does, else (when
 /// allowed) the newest relocatable-perl release that does, installed.
 pub fn for_cpanfile(current: &str) -> Option<PathBuf> {
-    let cf = crate::cpanfile::CpanFile::load(Path::new("cpanfile"), None).ok()?;
+    // only `requires 'perl'` matters here, before a perl is chosen: the native parser reads
+    // it without starting one (the perl in PATH can be a slow version-manager shim)
+    let text = std::fs::read_to_string("cpanfile").ok()?;
+    let cf = match crate::cpanfile::parse(&text) {
+        Ok(cf) => cf,
+        Err(_) => crate::cpanfile::CpanFile::load(Path::new("cpanfile"), None).ok()?,
+    };
     let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
     let ok = |v: &str| crate::engine::satisfy_version(v, &want);
     if ok(current) {
