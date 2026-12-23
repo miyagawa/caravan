@@ -39,7 +39,7 @@ pub fn mode(dir: &Path, meta: &Meta) -> Option<Mode> {
         return is_plain_mbt(&text).then_some(Mode::Spec);
     }
     let text = std::fs::read_to_string(&makefile_pl).ok()?;
-    is_plain_eumm(&text).then_some(Mode::MakeMaker)
+    (is_plain_eumm(&text) && eumm_exe_files(dir).is_some() && !has_toplevel_modules(dir)).then_some(Mode::MakeMaker)
 }
 
 /// `::XS` modules a dynamic Makefile.PL adds to its prereqs when it can build XS:
@@ -322,54 +322,72 @@ fn skip_lib_file(name: &str) -> bool {
     name.ends_with('~') || name.ends_with(".bak") || name.ends_with(".orig") || name.ends_with(".rej") || name.ends_with(".swp") || name.ends_with(".PL") || name == ".exists" || name.starts_with(".#")
 }
 
-/// Scripts listed in EXE_FILES (quoted strings naming existing files, or a glob of a dir).
-fn eumm_exe_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(text) = std::fs::read_to_string(dir.join("Makefile.PL")) else { return vec![] };
-    let Some(i) = text.find("EXE_FILES") else { return vec![] };
-    let rest = &text[i..];
-    let end = rest.find(']').map(|e| e + 1).unwrap_or(rest.len());
-    let chunk = &rest[..end];
+/// Scripts listed in EXE_FILES: `EXE_FILES => [ 'a', "b" ]`, `[ qw(a b) ]` or a glob of a
+/// dir, the key quoted or not. None when the list can't be read for certain (a variable, a
+/// map, a name that isn't a file, EXE_FILES mentioned twice): the dist then takes the
+/// normal configure/build path, so a script is never silently left out.
+fn eumm_exe_files(dir: &Path) -> Option<Vec<PathBuf>> {
+    let text = std::fs::read_to_string(dir.join("Makefile.PL")).ok()?;
+    let mut found = text.match_indices("EXE_FILES");
+    let Some((i, _)) = found.next() else { return Some(vec![]) };
+    if found.next().is_some() {
+        return None;
+    }
+    // EXE_FILES['"]? => [ ... ]
+    let rest = text[i + "EXE_FILES".len()..].trim_start_matches(['\'', '"']).trim_start();
+    let rest = rest.strip_prefix("=>")?.trim_start().strip_prefix('[')?;
+    let body = &rest[..rest.find(']')?];
     let mut out = vec![];
-    if chunk.contains("glob") {
+    if body.contains("glob") {
+        let mut any = false;
         for d in ["script", "bin"] {
-            if chunk.contains(&format!("{d}/")) {
+            if body.contains(&format!("{d}/")) {
                 walk_files(&dir.join(d), &mut out);
+                any = true;
             }
         }
-        return out;
+        return any.then_some(out);
     }
-    let mut cur = String::new();
-    let mut q: Option<char> = None;
-    for c in chunk.chars() {
-        match q {
-            None if c == '\'' || c == '"' => {
-                q = Some(c);
-                cur.clear();
+    let mut words = vec![];
+    let mut rest = body.trim();
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("qw") {
+            let r = r.trim_start();
+            let open = r.chars().next()?;
+            let close = match open { '(' => ')', '[' => ']', '{' => '}', '<' => '>', c => c };
+            let end = r[1..].find(close)?;
+            words.extend(r[1..1 + end].split_whitespace().map(String::from));
+            rest = r[1 + end + 1..].trim_start();
+        } else {
+            // a quoted name; anything else (a variable, a function call) is None
+            let q = rest.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+            let end = rest[1..].find(q)?;
+            let w = &rest[1..1 + end];
+            if q == '"' && (w.contains('$') || w.contains('@')) {
+                return None;
             }
-            Some(qc) if c == qc => {
-                q = None;
-                let p = dir.join(&cur);
-                if p.is_file() {
-                    out.push(p);
-                }
-            }
-            Some(_) => cur.push(c),
-            None => {
-                // qw(...)
-            }
+            words.push(w.to_string());
+            rest = rest[1 + end + 1..].trim_start();
         }
+        rest = rest.trim_start_matches(',').trim_start();
     }
-    if out.is_empty()
-        && let Some(s) = chunk.find("qw") {
-            let body: String = chunk[s + 2..].chars().skip(1).take_while(|c| !matches!(c, ')' | ']' | '}' | '/' | '|')).collect();
-            for w in body.split_whitespace() {
-                let p = dir.join(w);
-                if p.is_file() {
-                    out.push(p);
-                }
-            }
+    for w in words {
+        let p = dir.join(&w);
+        if !p.is_file() {
+            return None;
         }
-    out
+        out.push(p);
+    }
+    Some(out)
+}
+
+/// .pm/.pl/.pod files at the top of the dist (not Makefile.PL, test.pl): MakeMaker installs
+/// them next to NAME's module, which the static path doesn't do.
+fn has_toplevel_modules(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let n = e.file_name().to_string_lossy().into_owned();
+        e.path().is_file() && n != "test.pl" && (n.ends_with(".pm") || n.ends_with(".pl") || n.ends_with(".pod"))
+    })
 }
 
 fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -428,7 +446,7 @@ pub fn build(dir: &Path, meta: &Meta, mode: Mode, perl: &Path) -> std::io::Resul
             walk_files(&dir.join("script"), &mut s);
             s
         }
-        Mode::MakeMaker => eumm_exe_files(dir),
+        Mode::MakeMaker => eumm_exe_files(dir).unwrap_or_default(),
     };
     for s in scripts {
         let name = s.file_name().unwrap();
@@ -761,6 +779,34 @@ pm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\
         let p = makefile_plan(&d);
         let _ = std::fs::remove_dir_all(&d);
         p
+    }
+
+    fn exe(makefile_pl: &str, files: &[&str]) -> Option<Vec<String>> {
+        let d = std::env::temp_dir().join(format!("bead-exe-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+        let _ = std::fs::remove_dir_all(&d);
+        for f in files {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), "#!perl\n").unwrap();
+        }
+        std::fs::write(d.join("Makefile.PL"), makefile_pl).unwrap();
+        let r = eumm_exe_files(&d).map(|v| v.iter().map(|p| p.strip_prefix(&d).unwrap().display().to_string()).collect());
+        let _ = std::fs::remove_dir_all(&d);
+        r
+    }
+
+    #[test]
+    fn exe_files_parse() {
+        let files = ["bin/a", "bin/b"];
+        // Dist::Zilla style: the key is quoted
+        assert_eq!(exe("my %A = (\n  \"EXE_FILES\" => [\n    \"bin/a\",\n    \"bin/b\"\n  ],\n);\n", &files), Some(vec!["bin/a".into(), "bin/b".into()]));
+        assert_eq!(exe("WriteMakefile(EXE_FILES => ['bin/a'], NAME => 'X');\n", &files), Some(vec!["bin/a".into()]));
+        assert_eq!(exe("WriteMakefile(EXE_FILES => [ qw(bin/a bin/b) ]);\n", &files), Some(vec!["bin/a".into(), "bin/b".into()]));
+        assert_eq!(exe("WriteMakefile(NAME => 'X');\n", &files), Some(vec![]));
+        // anything uncertain: None, so the dist runs Makefile.PL
+        assert_eq!(exe("WriteMakefile(EXE_FILES => \\@scripts);\n", &files), None);
+        assert_eq!(exe("WriteMakefile(EXE_FILES => [ map { \"bin/$_\" } qw(a b) ]);\n", &files), None);
+        assert_eq!(exe("WriteMakefile(EXE_FILES => ['bin/missing']);\n", &files), None);
+        assert_eq!(exe("WriteMakefile(EXE_FILES => [\"bin/$x\"]);\n", &files), None);
     }
 
     #[test]
