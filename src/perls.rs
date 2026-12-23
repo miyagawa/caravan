@@ -129,12 +129,55 @@ pub fn resolve(spec: &str) -> Result<Option<PathBuf>> {
 /// The bin directory of the pinned perl, for `exec`/`run` to put first in PATH (so
 /// `perl` there is the pinned one, as with `uv run`). Installed perls only.
 pub fn pinned_bin() -> Option<PathBuf> {
-    let (v, _) = pinned()?;
-    if v == "system" {
+    let perl = match pinned() {
+        Some((v, _)) if v == "system" => return None,
+        Some((v, _)) if v.contains('/') => PathBuf::from(&v),
+        Some((v, _)) => find_installed(&v)?.perl,
+        // no pin: the perl a cpanfile `requires 'perl'` selects, if it isn't the PATH one
+        None => {
+            let current = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))?;
+            let version = crate::perl::Perl::detect_cached(&current).ok()?.version;
+            QUIET.store(true, Ordering::Relaxed);
+            let p = for_cpanfile(&version);
+            QUIET.store(false, Ordering::Relaxed);
+            p?
+        }
+    };
+    perl.parent().map(Path::to_path_buf)
+}
+
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+/// Decimal form of a perl version for requirement checks: [5, 44, 0] -> "5.044000".
+fn decimal(v: &[u64]) -> String {
+    format!("{}.{:03}{:03}", v.first().unwrap_or(&5), v.get(1).unwrap_or(&0), v.get(2).unwrap_or(&0))
+}
+
+/// With no pin: if ./cpanfile has `requires 'perl', R` and `current` (a perl version like
+/// "5.034001") doesn't satisfy R, the highest installed perl that does, else (when
+/// allowed) the newest relocatable-perl release that does, installed.
+pub fn for_cpanfile(current: &str) -> Option<PathBuf> {
+    let cf = crate::cpanfile::CpanFile::load(Path::new("cpanfile"), None).ok()?;
+    let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
+    let ok = |v: &str| crate::engine::satisfy_version(v, &want);
+    if ok(current) {
         return None;
     }
-    let perl = if v.contains('/') { PathBuf::from(&v) } else { find_installed(&v)?.perl };
-    perl.parent().map(Path::to_path_buf)
+    if let Some(f) = installed().into_iter().filter(|f| ok(&decimal(&f.version))).max_by(|a, b| a.version.cmp(&b.version)) {
+        if !QUIET.load(Ordering::Relaxed) {
+            eprintln!("---> cpanfile requires perl {want}: using {} ({})", f.name, f.perl.display());
+        }
+        return Some(f.perl);
+    }
+    if !AUTO_INSTALL.load(Ordering::Relaxed) || QUIET.load(Ordering::Relaxed) {
+        return None;
+    }
+    let Some(rel) = releases().ok().and_then(|rs| rs.into_iter().find(|r| ok(&decimal(&r.version)))) else {
+        eprintln!("! cpanfile requires perl {want}, and no installed or prebuilt perl satisfies it; using perl {current}");
+        return None;
+    };
+    eprintln!("---> cpanfile requires perl {want}: installing perl {}", rel.tag);
+    install(&rel.tag, false).ok().map(|f| f.perl)
 }
 
 #[derive(Debug, Clone)]

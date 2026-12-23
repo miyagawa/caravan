@@ -50,6 +50,16 @@ impl Perl {
                 None => in_path()?,
             },
         };
+        // no pin: a cpanfile `requires 'perl'` the PATH perl doesn't meet picks another perl
+        let path = if explicit.is_none() && crate::perls::AUTO_INSTALL.load(std::sync::atomic::Ordering::Relaxed) && crate::perls::pinned().is_none() {
+            let p = resolve_plenv_shim(&path).unwrap_or(path);
+            match Perl::detect_cached(&p).ok().and_then(|perl| crate::perls::for_cpanfile(&perl.version)) {
+                Some(other) => other,
+                None => p,
+            }
+        } else {
+            path
+        };
         // a plenv shim is a shell script that costs ~50ms per run: resolve it as plenv would
         let path = resolve_plenv_shim(&path).unwrap_or(path);
         crate::trace::mark(|| format!("perl is {}", path.display()));

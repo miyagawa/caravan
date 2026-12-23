@@ -370,6 +370,10 @@ Fixed in the shared resolver along the way (Carmel benefits too):
   - `copper install`, carmel and carton use the pin and download it if it's missing. The cpanm
     interface ignores pins, and its plenv shim resolution is unchanged.
   - `--perl` takes a version as well as a path.
-- `carmel exec` and `carton exec` put the pinned perl's bin first in PATH.
+- Without a pin, a cpanfile `requires 'perl', R` that the PATH perl doesn't satisfy selects the
+  highest installed perl that does, or installs the newest prebuilt release that does. If none
+  can, copper warns and uses the PATH perl.
+- `carmel exec` and `carton exec` put the selected perl's bin (pinned or cpanfile-selected) first
+  in PATH.
 - The artifact store is keyed by `<perl version>-<archname>`, so several perls share one
   `$COPPER_HOME`.
