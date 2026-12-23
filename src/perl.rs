@@ -62,6 +62,19 @@ impl Perl {
         };
         // a plenv shim is a shell script that costs ~50ms per run: resolve it as plenv would
         let path = resolve_plenv_shim(&path).unwrap_or(path);
+        // still a plenv shim: .perl-version names a perl plenv doesn't have, so the shim
+        // fails here; when it's one bead installed (bead init --perl 5.44), the cpanm/cpm/
+        // carton/carmel front ends run on that one
+        let path = match crate::perls::pinned() {
+            Some((v, Some(file))) if explicit.is_none() && is_plenv_shim(&path) && v != "system" => match crate::perls::find_installed(&v) {
+                Some(f) => {
+                    crate::trace::mark(|| format!("plenv has no {v} ({}): using bead's", file.display()));
+                    f.perl
+                }
+                None => path,
+            },
+            _ => path,
+        };
         crate::trace::mark(|| format!("perl is {}", path.display()));
         Perl::detect_cached(&path)
     }
@@ -417,6 +430,10 @@ impl Drop for TraceDone {
 /// PLENV_VERSION, then .perl-version / .plenv-version from PLENV_DIR or the current
 /// directory upward, then $PLENV_ROOT/{version,global,default}). None for "system", for
 /// a version that isn't installed, or when it's not a shim; the caller then runs the shim.
+fn is_plenv_shim(path: &Path) -> bool {
+    path.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "shims") && path.parent().and_then(Path::parent).is_some_and(|r| r.join("versions").is_dir())
+}
+
 pub fn resolve_plenv_shim(path: &Path) -> Option<PathBuf> {
     let shims = path.parent()?;
     if shims.file_name()? != "shims" {
