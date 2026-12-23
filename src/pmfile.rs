@@ -77,7 +77,8 @@ pub fn parse_file(path: &Path, perl: &Path) -> Vec<(String, Option<String>)> {
         if in_pod {
             continue;
         }
-        if line.starts_with("__END__") || line.starts_with("__DATA__") {
+        // PL files may well have code (the template) after __DATA__
+        if (line.starts_with("__END__") || line.starts_with("__DATA__")) && !path.to_string_lossy().ends_with(".PL") {
             break;
         }
         let t = line.trim_start();
@@ -105,7 +106,7 @@ pub fn parse_file(path: &Path, perl: &Path) -> Vec<(String, Option<String>)> {
         }
     }
     let fv = file_version.flatten();
-    pkgs.into_iter().map(|(n, v)| (n, v.or_else(|| fv.clone()))).collect()
+    pkgs.into_iter().map(|(n, v)| (n, v.or_else(|| fv.clone()).map(|v| normalize_version(&v)))).collect()
 }
 
 fn is_indexable(name: &str) -> bool {
@@ -140,16 +141,58 @@ fn simple_version(line: &str) -> Option<String> {
         }
         rhs = rhs[..pos].trim();
     }
-    let lit = if (rhs.starts_with('\'') && rhs.ends_with('\'')) || (rhs.starts_with('"') && rhs.ends_with('"')) {
-        &rhs[1..rhs.len() - 1]
-    } else {
-        rhs
-    };
-    if !lit.is_empty() && lit.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_' || c == 'v') && lit.chars().next().map(|c| c.is_ascii_digit() || c == 'v').unwrap_or(false) {
+    let quoted = (rhs.starts_with('\'') && rhs.ends_with('\'')) || (rhs.starts_with('"') && rhs.ends_with('"'));
+    let lit = if quoted { &rhs[1..rhs.len() - 1] } else { rhs };
+    let looks_like_version = !lit.is_empty()
+        && lit.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_' || c == 'v')
+        && lit.chars().next().map(|c| c.is_ascii_digit() || c == 'v').unwrap_or(false);
+    if !looks_like_version {
+        return None;
+    }
+    if quoted || lit.starts_with('v') || lit.matches('.').count() >= 2 {
         Some(lit.to_string())
     } else {
-        None
+        // an unquoted number: perl evaluates it (1.19_02 -> 1.1902, 1.10 -> 1.1)
+        perl_number(lit)
     }
+}
+
+/// Stringify a decimal numeric literal the way perl does.
+fn perl_number(lit: &str) -> Option<String> {
+    let s = lit.replace('_', "");
+    let (int, frac) = match s.split_once('.') {
+        Some((i, f)) => (i, f.trim_end_matches('0')),
+        None => (s.as_str(), ""),
+    };
+    let int = int.trim_start_matches('0');
+    let int = if int.is_empty() { "0" } else { int };
+    if frac.len() > 15 {
+        return None; // beyond double precision: let perl do it
+    }
+    Some(if frac.is_empty() { int.to_string() } else { format!("{}.{}", int, frac) })
+}
+
+/// Parse::PMFile::_normalize_version: dev versions stay, dotted versions are numified.
+pub fn normalize_version(v: &str) -> String {
+    let v = v.trim();
+    if v.contains('_') || v == "undef" {
+        return v.to_string();
+    }
+    let dotted = v.starts_with('v') || v.matches('.').count() >= 2;
+    if !dotted {
+        return v.to_string();
+    }
+    let parts: Vec<u64> = v.trim_start_matches('v').split('.').map(|p| p.parse().unwrap_or(0)).collect();
+    let mut out = format!("{}", parts.first().copied().unwrap_or(0));
+    if parts.len() > 1 {
+        out.push('.');
+        for p in &parts[1..] {
+            out.push_str(&format!("{:03}", p));
+        }
+    } else {
+        out.push_str(".000");
+    }
+    out
 }
 
 fn eval_version(path: &Path, perl: &Path) -> Option<String> {
@@ -200,8 +243,12 @@ mod tests {
     #[test]
     fn versions() {
         assert_eq!(simple_version("our $VERSION = '0.32';").as_deref(), Some("0.32"));
-        assert_eq!(simple_version("$VERSION = 1.10;").as_deref(), Some("1.10"));
+        assert_eq!(simple_version("$VERSION = 1.10;").as_deref(), Some("1.1"));
         assert_eq!(simple_version("our $VERSION = '1.0'; $VERSION = eval $VERSION;"), None);
+        assert_eq!(simple_version("$VERSION = 1.19_02;").as_deref(), Some("1.1902"));
+        assert_eq!(normalize_version("v0.0.1"), "0.000001");
+        assert_eq!(normalize_version("v0.1.0"), "0.001000");
+        assert_eq!(normalize_version("0.10"), "0.10");
         assert!(is_version_line("our $VERSION = '0.32';"));
         assert!(is_version_line("$Foo::VERSION = '1';"));
         assert!(!is_version_line("# $VERSION = 1"));

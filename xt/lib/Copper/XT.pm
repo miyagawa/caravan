@@ -119,6 +119,8 @@ sub site_perl_required {
             "installs into site_perl: needs a scratch perl (xt/bin/build-scratch-perl or COPPER_XT_SCRATCH_PERL)");
     }
     local $ENV{COPPER_XT_IN_SCRATCH} = 1;
+    # tests run `perl` from PATH and expect the perl they run under
+    local $ENV{PATH} = File::Basename::dirname($perl) . ":$ENV{PATH}";
     exec $perl, (map "-I$_", "$XT/lib", "$XT/.deps/lib/perl5"), $0, @ARGV;
     die "exec $perl: $!";
 }

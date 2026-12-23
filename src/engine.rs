@@ -686,7 +686,7 @@ impl Engine {
     /// Download through the content cache: PAUSE paths are immutable, so a cached
     /// tarball is reused across runs.
     fn download_cached(&self, dist: &Dist, uri: &str, dest: &Path) -> Result<bool> {
-        let cached = dist.pathname.as_ref().filter(|_| !uri.starts_with("file:")).map(|p| self.cache_dir.join("authors/id").join(p));
+        let cached = dist.pathname.as_ref().filter(|_| !uri.starts_with("file:")).map(|p| self.cache_dir.join("dists").join(cache_namespace(uri)).join(p));
         if let Some(c) = &cached {
             if c.is_file() {
                 if std::fs::hard_link(c, dest).is_err() {
@@ -868,6 +868,7 @@ impl Engine {
     }
 
     fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> bool {
+        let mut has_skeleton = false;
         let (meta, has_meta) = match Meta::load_first(dir, &["META.json", "META.yml"]) {
             Some((file, m)) => {
                 job.chat(&format!("Checking configure dependencies from {}\n", file));
@@ -879,6 +880,7 @@ impl Engine {
                     job.chat("META.yml/json not found. Creating skeleton for it.\n");
                     m.name = dist.dist.clone();
                     m.version = dist.version.clone();
+                    has_skeleton = true;
                 }
                 (m, false)
             }
@@ -906,6 +908,9 @@ impl Engine {
         job.progress(&format!("Configuring {}", target));
         let state = self.configure_this(job, dist, dir, &meta, depth);
         job.ok(if state.configured_ok { "OK" } else { "N/A" });
+
+        // provides, as cpanm does it: after configure, before the build generates files
+        let provides = if (has_meta || has_skeleton) && dist.source == Source::Cpan { Some(self.provides_for(dir, &meta)) } else { None };
 
         let mut want_phases: Vec<&str> = if self.opts.notest && !self.deps_only(depth) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
         if self.opts.with_develop && depth == 0 {
@@ -990,7 +995,7 @@ impl Engine {
             job.diag(&format!("Successfully {}\n", how), true);
             self.installed_dists.fetch_add(1, Ordering::SeqCst);
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
-            self.save_meta(stuff, dist, dir, &meta, &module_name);
+            self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name);
             true
         } else {
             let what = if self.opts.test_only { "Testing" } else { "Installing" };
@@ -1000,18 +1005,24 @@ impl Engine {
     }
 
     /// cpanm's save_meta: lib/perl5/$archname/.meta/$distvname/{install.json,MYMETA.json}
-    fn save_meta(&self, target: &str, dist: &Dist, dir: &Path, meta: &Meta, module_name: &str) {
+    fn provides_for(&self, dir: &Path, meta: &Meta) -> std::collections::BTreeMap<String, crate::pmfile::Provided> {
+        if !meta.provides.is_empty() {
+            meta.provides
+                .iter()
+                .map(|(k, (f, v))| (k.clone(), crate::pmfile::Provided { file: f.clone(), version: v.clone() }))
+                .collect()
+        } else {
+            crate::pmfile::extract_packages(dir, meta, &self.perl.path)
+        }
+    }
+
+    fn save_meta(&self, target: &str, dist: &Dist, dir: &Path, provides: std::collections::BTreeMap<String, crate::pmfile::Provided>, module_name: &str) {
         if dist.distvname.is_empty() || dist.source != Source::Cpan {
             return;
         }
         let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
             Some(ib) => format!("{}/lib/perl5", ib),
             None => self.perl.cfg("sitelibexp").to_string(),
-        };
-        let provides: std::collections::BTreeMap<String, crate::pmfile::Provided> = if !meta.provides.is_empty() {
-            meta.provides.iter().map(|(k, (f, v))| (k.clone(), crate::pmfile::Provided { file: f.clone(), version: v.clone() })).collect()
-        } else {
-            crate::pmfile::extract_packages(dir, meta, &self.perl.path)
         };
         let mut prov = serde_json::Map::new();
         for (pkg, p) in &provides {
@@ -1318,6 +1329,20 @@ fn access_w(p: &Path) -> bool {
     match CString::new(p.as_os_str().as_bytes()) {
         Ok(c) => unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 },
         Err(_) => false,
+    }
+}
+
+/// Tarballs from the public CPAN mirror network share one cache namespace (a PAUSE path
+/// names the same file on all of them); any other mirror (darkpans) gets its own.
+fn cache_namespace(uri: &str) -> String {
+    let base = uri.split("/authors/id/").next().unwrap_or(uri);
+    let host = base.split("://").nth(1).unwrap_or(base);
+    let host = host.rsplit('@').next().unwrap_or(host).split('/').next().unwrap_or(host).to_ascii_lowercase();
+    const PUBLIC: &[&str] = &["www.cpan.org", "cpan.org", "cpan.metacpan.org", "backpan.perl.org", "cpan.cpantesters.org", "www.cpan.org.", "cpan.perl.org"];
+    if PUBLIC.contains(&host.as_str()) || host.ends_with(".metacpan.org") {
+        "cpan".into()
+    } else {
+        sanitize(&host)
     }
 }
 
