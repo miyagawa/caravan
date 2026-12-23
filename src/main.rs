@@ -84,6 +84,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Copy the snapshot's distribution archives into vendor/cache, for `install --cached`
+    /// on hosts without CPAN access (like carmel package / carton bundle)
+    Package,
     /// Run a command with the project's modules (from the store) and perl
     #[command(disable_help_flag = true)]
     Exec {
@@ -140,6 +143,9 @@ struct InstallArgs {
     /// With no targets: everything must come from cpanfile.snapshot
     #[arg(long, alias = "deployment")]
     frozen: bool,
+    /// With no targets: download nothing, install from vendor/cache (see `copper package`)
+    #[arg(long)]
+    cached: bool,
     /// Install into the perl's site library (or ~/perl5 if that isn't writable), like cpm -g
     #[arg(short = 'g', long = "global", conflicts_with = "local_lib")]
     global: bool,
@@ -299,6 +305,13 @@ fn install_main(a: InstallArgs) -> ExitCode {
         if a.frozen {
             args.push("--frozen".into());
         }
+        if a.cached {
+            if !std::path::Path::new("vendor/cache/modules/02packages.details.txt.gz").exists() {
+                eprintln!("! copper install --cached needs vendor/cache; run `copper package` where the project installs");
+                return ExitCode::from(2);
+            }
+            carmel::set_cached();
+        }
         let code = carmel::main_native(args);
         return match (&a.local_lib, code == ExitCode::SUCCESS) {
             (Some(dir), true) => carmel::main(vec!["rollout".into(), "--path".into(), dir.clone()]),
@@ -438,6 +451,12 @@ fn install_main(a: InstallArgs) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // `copper install | head` ends quietly, as a Unix tool does, instead of panicking on
+    // a closed stdout. Sockets are unaffected: std sends with MSG_NOSIGNAL / SO_NOSIGPIPE.
+    // SAFETY: called first, before any thread starts.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     trace::start();
     let code = real_main();
     trace::report();
@@ -470,6 +489,7 @@ fn real_main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Command::Package => carmel::main_native(vec!["package".into()]),
         Command::Add { args } => carmel::main_native(std::iter::once("add".to_string()).chain(args).collect()),
         Command::Remove { args } => carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect()),
         Command::Exec { args } => carmel::main(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),

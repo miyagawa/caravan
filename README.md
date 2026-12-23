@@ -47,6 +47,8 @@ cpm v1.0.1 on the same machine:
 | `copper remove Foo` | removes a requirement and installs |
 | `copper install` | installs the project; `--frozen` installs exactly the snapshot |
 | `copper install -L local` | ... and copies the modules into `local/`, for deploying without copper |
+| `copper package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
+| `copper install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
 | `copper exec -- CMD` | runs CMD with the project's modules and perl |
 | `copper run script.pl` | `copper exec perl script.pl` |
 | `copper install -L DIR Foo` | installs modules (not a project) into DIR, local::lib layout |

@@ -74,6 +74,17 @@ static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
 static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// copper install --cached: everything comes from vendor/cache (copper package)
+static CACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_cached() {
+    CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn cached() -> bool {
+    CACHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn native() -> bool {
     NATIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -436,6 +447,10 @@ impl App {
     // ---- building -------------------------------------------------------------------
 
     fn mirror(&self) -> Option<String> {
+        if cached() {
+            let base = std::path::absolute(self.cpanfile_path()).ok()?.parent()?.to_path_buf();
+            return Some(format!("file://{}", base.join("vendor/cache").display()));
+        }
         if let Some(m) = self.carton.as_ref().and_then(|c| c.mirror.clone()) {
             return Some(m);
         }
@@ -462,7 +477,7 @@ impl App {
         if !self.verbose {
             args.push("--quiet".into());
         }
-        let mirror_only = std::env::var_os("COPPER_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only);
+        let mirror_only = cached() || std::env::var_os("COPPER_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only);
         match &mirror {
             // the project mirror first, then CPAN (Carmel #55); COPPER_MIRROR_ONLY=1 for DarkPAN-only
             Some(m) if mirror_only => args.extend(["--mirror".into(), m.clone(), "--mirror-only".into()]),
@@ -1194,20 +1209,29 @@ impl App {
             copies.push((pathname.clone(), source));
         }
         for (pathname, source) in &copies {
-            println!("Copying {pathname}");
+            if !native() {
+                println!("Copying {pathname}");
+            }
             let dest = target.join("authors/id").join(pathname);
             std::fs::create_dir_all(dest.parent().unwrap())?;
             std::fs::copy(source, &dest)?;
         }
         let index_file = target.join("modules/02packages.details.txt.gz");
         std::fs::create_dir_all(index_file.parent().unwrap())?;
-        eprintln!("Writing {}", index_file.display());
+        if !native() {
+            eprintln!("Writing {}", index_file.display());
+        }
         let text = packages_index(&pkgs, &format!("Carmel v{}", env!("CARGO_PKG_VERSION")));
         let f = std::fs::File::create(&index_file)?;
         let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
         std::io::Write::write_all(&mut gz, text.as_bytes())?;
         gz.finish()?;
-        println!("---> Complete! {} distributions are packaged in vendor/cache", copies.len());
+        if native() {
+            println!("Packaged {} dists and their index into vendor/cache", copies.len());
+            println!("Commit it, or copy it with the project; then `copper install --cached` installs from it, without CPAN");
+        } else {
+            println!("---> Complete! {} distributions are packaged in vendor/cache", copies.len());
+        }
         Ok(())
     }
 
