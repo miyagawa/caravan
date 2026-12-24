@@ -49,6 +49,7 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
   bead install              on a checkout: install what cpanfile.snapshot says
   bead install -L local     ... and copy the modules into local/ (for deployment)
   bead update [Plack]       newest versions the cpanfile allows, into cpanfile.snapshot
+  bead tree --invert URI    why URI is in the project: what requires it
 
 Perls, anywhere: bead perl install / pin / list
 
@@ -96,6 +97,20 @@ enum Command {
     Update {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// List the project's resolved distributions (by main module, with versions)
+    List,
+    /// Show the dependency tree, the part under one module, or with --invert who requires it
+    Tree {
+        /// a module: show only its part of the tree
+        module: Option<String>,
+        /// show what requires MODULE, every path up to the cpanfile ("why is this here?")
+        #[arg(short, long, requires = "module")]
+        invert: bool,
+    },
+    /// Show a module's version, distribution and place in the store
+    Show {
+        module: String,
     },
     /// Copy the snapshot's distribution archives into vendor/cache, for `install --cached`
     /// on hosts without CPAN access (like carmel package / carton bundle)
@@ -708,6 +723,16 @@ fn real_main() -> ExitCode {
             }
         },
         Command::Package => in_project("package", true, || carmel::main_native(vec!["package".into()])),
+        Command::List => in_project("list", true, || carmel::main_native(vec!["list".into()])),
+        Command::Tree { module, invert } => in_project("tree", true, || {
+            let mut a = vec!["tree".to_string()];
+            a.extend(module);
+            if invert {
+                a.push("--invert".into());
+            }
+            carmel::main_native(a)
+        }),
+        Command::Show { module } => in_project("show", true, || carmel::main_native(vec!["show".into(), module])),
         Command::Add { args } if is_help(&args) => carmel::main_native(vec!["add".into(), "--help".into()]),
         Command::Remove { args } if is_help(&args) => carmel::main_native(vec!["remove".into(), "--help".into()]),
         Command::Update { args } if is_help(&args) => carmel::main_native(vec!["update".into(), "--help".into()]),

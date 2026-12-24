@@ -80,6 +80,10 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 | `bead install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
 | `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; any other command runs as with `bead exec` |
 | `bead exec -- CMD` | runs CMD with the project's modules and perl |
+| `bead list` | lists the resolved distributions, by main module and version |
+| `bead tree [Foo]` | the dependency tree, or the part under Foo |
+| `bead tree --invert Foo` | what requires Foo, every path up to the cpanfile ("why is this here?"); a dist shown before ends in `(*)` |
+| `bead show Foo` | Foo's version, distribution and place in the store |
 
 `bead init` starts a project in the current directory. `bead perl list / install / pin /
 find / uninstall` manages perls anywhere.

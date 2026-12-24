@@ -254,7 +254,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         "inject" => app.cmd_inject(&args),
         "reinstall" => app.cmd_reinstall(&args),
         "list" => app.cmd_list(),
-        "tree" => app.cmd_tree(),
+        "tree" => app.cmd_tree_args(&args),
         "show" | "info" => app.cmd_show(args.first().map(|s| s.as_str())),
         "find" => app.cmd_find(args.first().map(|s| s.as_str()), args.get(1).map(|s| s.as_str())),
         "look" => app.cmd_look(args.first().map(|s| s.as_str())),
@@ -479,9 +479,8 @@ impl App {
         let mut missing_err = None;
         self.resolver(&repo, snapshot.as_ref()).resolve(&mut root, &mut |a, d| found(a, d), &mut |m, v, _| {
             if missing_err.is_none() {
-                missing_err = Some(format!(
-                    "Can't find an artifact for {m} => {v}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n"
-                ));
+                let install = if native() { "bead install" } else { "carmel install" };
+                missing_err = Some(format!("Can't find an artifact for {m} => {v}\nYou need to run `{install}` first to get the modules installed and artifacts built.\n"));
             }
         })?;
         if let Some(e) = missing_err {
@@ -1272,6 +1271,93 @@ impl App {
 
     fn cmd_tree(&self) -> Result<()> {
         self.resolve(|a, depth| println!("{}{} ({})", " ".repeat(depth), a.package(), a.version_str()))
+    }
+
+    /// `bead tree [Module]`, `bead tree --invert Module` (PER-78)
+    fn cmd_tree_args(&self, args: &[String]) -> Result<()> {
+        let invert = args.iter().any(|a| a == "-i" || a == "--invert");
+        let module = args.iter().find(|a| !a.starts_with('-')).cloned();
+        match (module, invert) {
+            (None, true) => bail!("Usage: bead tree --invert Module\n"),
+            (None, false) => self.cmd_tree(),
+            (Some(m), false) => self.cmd_subtree(&m),
+            (Some(m), true) => self.cmd_tree_invert(&m),
+        }
+    }
+
+    /// The part of the tree under the first dist that provides `module`.
+    fn cmd_subtree(&self, module: &str) -> Result<()> {
+        let mut start: Option<usize> = None;
+        let mut done = false;
+        self.resolve(|a, depth| {
+            if done {
+                return;
+            }
+            match start {
+                Some(s) if depth <= s => done = true,
+                Some(s) => println!("{}{} ({})", " ".repeat(depth - s), a.package(), a.version_str()),
+                None if a.provides_pkg(module) => {
+                    start = Some(depth);
+                    println!("{} ({})", a.package(), a.version_str());
+                }
+                None => {}
+            }
+        })?;
+        if start.is_none() {
+            bail!("Can't find a module named '{module}' in the cpanfile dependencies.\n");
+        }
+        Ok(())
+    }
+
+    /// Who requires `module`: the dists whose requirements (any phase) name one of its
+    /// dist's packages, up to the cpanfile. Every path, not only the first the tree takes.
+    fn cmd_tree_invert(&self, module: &str) -> Result<()> {
+        let paths = self.resolved()?;
+        let arts: Vec<Artifact> = paths.iter().filter_map(|p| Artifact::load(p).ok()).collect();
+        let root = self.requirements()?;
+        let Some(target) = arts.iter().position(|a| a.provides_pkg(module)) else {
+            bail!("Can't find a module named '{module}' in the cpanfile dependencies.\n");
+        };
+        let reqs: Vec<Requirements> = arts.iter().map(|a| a.requirements()).collect();
+        // requirers of artifact i: (artifact index or None for the cpanfile, the module asked for, its requirement)
+        let requirers = |i: usize| -> Vec<(Option<usize>, String, String)> {
+            let provides = arts[i].provides();
+            let mut v = vec![];
+            for (m, r) in &root.map {
+                if provides.contains_key(m) {
+                    v.push((None, m.clone(), r.clone()));
+                }
+            }
+            for (j, rq) in reqs.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                if let Some((m, r)) = rq.map.iter().find(|(m, _)| provides.contains_key(*m)) {
+                    v.push((Some(j), m.clone(), r.clone()));
+                }
+            }
+            v
+        };
+        // as cargo tree -i: a dist's requirers are shown the first time it appears; later
+        // appearances end in (*)
+        fn walk(i: usize, depth: usize, arts: &[Artifact], requirers: &dyn Fn(usize) -> Vec<(Option<usize>, String, String)>, shown: &mut HashSet<usize>) {
+            shown.insert(i);
+            for (who, m, r) in requirers(i) {
+                let pad = " ".repeat(depth);
+                let req = if matches!(r.trim(), "" | "0") { String::new() } else { format!(" {}", show_req(&r)) };
+                match who {
+                    None => println!("{pad}the cpanfile (requires {m}{req})"),
+                    Some(j) if shown.contains(&j) => println!("{pad}{} ({}) (requires {m}{req}) (*)", arts[j].package(), arts[j].version_str()),
+                    Some(j) => {
+                        println!("{pad}{} ({}) (requires {m}{req})", arts[j].package(), arts[j].version_str());
+                        walk(j, depth + 1, arts, requirers, shown);
+                    }
+                }
+            }
+        }
+        println!("{} ({})", arts[target].package(), arts[target].version_str());
+        walk(target, 1, &arts, &requirers, &mut HashSet::new());
+        Ok(())
     }
 
     fn artifact_for(&self, module: &str) -> Result<PathBuf> {
