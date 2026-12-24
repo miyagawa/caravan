@@ -118,6 +118,37 @@ These perls are used, in this order:
 A pinned perl that isn't installed is downloaded. Perls that plenv and perlbrew have
 installed are found too. `bead cpanm` uses only `--perl` or the perl on `PATH`, as cpanm does.
 
+### Overriding and patching dependencies
+
+A cpanfile line for a module applies wherever that module appears in the tree, not just
+at the top: list a dependency's dependency to choose its version or where it comes from.
+
+```perl
+requires 'Test::Fatal';                 # which requires Try::Tiny 0.07 or later
+
+requires 'Try::Tiny', '== 0.30';        # a version: everything that uses Try::Tiny gets 0.30
+requires 'Try::Tiny', dist => 'ETHER/Try-Tiny-0.29.tar.gz';           # a release
+requires 'Try::Tiny', url => 'patches/Try-Tiny-0.32-patched.tar.gz';  # your patched copy
+requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x';  # a fork
+```
+
+`bead add` writes these lines for you: `bead add 'Try::Tiny==0.30'`, `bead add
+ETHER/Try-Tiny-0.29.tar.gz`, `bead add ./patches/Try-Tiny-0.32-patched.tar.gz`, `bead add
+https://github.com/me/Try-Tiny.git@fix-x`.
+
+* A version has to fit what the other dists ask for. If it doesn't, the install stops and
+  lists who asked for what.
+* With `dist`, `url` or `git`, the module is built from there, and only that build is used,
+  even if the store has another build of the same version. Another project that asks for
+  plain `Try::Tiny` doesn't get your patched build.
+* To patch a dist: unpack it, make the change, pack it again (`tar czf`), and commit the
+  tarball with the project. A `url` path is relative to the cpanfile.
+* In `cpanfile.snapshot`, a `dist` pin is an ordinary entry, and its archive's digest goes
+  into `cpanfile.snapshot.sha256`. A `url` or `git` build is named after its tarball or
+  checkout (`Try-Tiny-0.32-patched`) with an empty `pathname:`, and has no digest line,
+  since the tarball or the ref is in the cpanfile.
+* Carton and Carmel read the same `dist`, `url` and `git` lines.
+
 ## Compatibility commands
 
 `bead cpanm`, `bead carmel`, `bead carton` and `bead cpm` take those tools' own
