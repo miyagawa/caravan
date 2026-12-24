@@ -81,6 +81,7 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 | `bead install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
 | `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; any other command runs as with `bead exec` |
 | `bead exec -- CMD` | runs CMD with the project's modules and perl |
+| `perl -I.bead -MBead::Setup app.pl` | the project's modules in a plain perl, with no bead at run time (`use Bead::Setup;` in a script works too): `bead install` writes `.bead/Bead/Setup.pm`, which puts the store's directories on `@INC` and takes site_perl off. The dists' scripts still need `bead exec` |
 | `bead list` | lists the resolved distributions, by main module and version |
 | `bead list --outdated` | dists with a newer release on CPAN: whether `bead update` takes it, or which version range (the cpanfile's, or another dist's) keeps it out; exits 1 if any, for CI |
 | `bead test-deps [Foo]` | runs the dependencies' test suites (all, or the named ones) against exactly the project's set, in parallel (`-j N`, `--timeout SECONDS` per suite). The suites' own requirements (Test::Time...) are pinned in `cpanfile.snapshot`, so the next run tests against the same set; `bead install` keeps them, and `bead update` lets them go |

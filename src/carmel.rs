@@ -176,6 +176,57 @@ fn local_main_module(path: &Path) -> Option<String> {
     (crate::cpanfile_edit::valid_module(&m) && (meta.provides.is_empty() || meta.provides.contains_key(&m))).then_some(m)
 }
 
+/// `.bead/Bead/Setup.pm` (PER-51): `perl -I.bead -MBead::Setup script.pl`, or `use Bead::Setup;`
+/// with `-I.bead`, gives a perl the project's modules as `bead exec` does, with no bead and no
+/// JSON parser at run time: the store's directories first on @INC, site_perl taken off.
+fn write_setup_pm(inc: &[String], hide: &[&str], version: &str) -> Result<()> {
+    let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
+    let list = |v: &mut dyn Iterator<Item = &str>| v.map(|s| format!("    {},\n", q(s))).collect::<String>();
+    // $] for the perl it was built with: 5.34.1 -> 5.034001
+    let numeric = {
+        let p: Vec<u32> = version.split('.').filter_map(|x| x.parse().ok()).collect();
+        match p.as_slice() {
+            [a, b, c, ..] => format!("{a}.{b:03}{c:03}"),
+            _ => String::new(),
+        }
+    };
+    let check = if numeric.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "warn \"! This project was installed for perl {version}, but this is perl \", sprintf('%vd', $^V), \" ($^X); run `bead install` to build its modules for this perl.\\n\"\n    if $] != {numeric};\n"
+        )
+    };
+    let text = format!(
+        "package Bead::Setup;\n\
+# Written by `bead install`. `perl -I.bead -MBead::Setup script.pl` (or `use Bead::Setup;` with\n\
+# -I.bead) gives this perl the project's modules as `bead exec` does: the store's directories\n\
+# first on @INC, and site_perl, where global installs live, taken off. The project's scripts\n\
+# (PATH) are still `bead exec`'s job. Machine-specific: .bead/ isn't committed.\n\
+use strict;\n\
+my @inc = (\n{}\
+);\n\
+my %hide = map {{ $_ => 1 }} (\n{}\
+);\n\
+my %seen;\n\
+@INC = grep {{ ref || (!$hide{{$_}} && !$seen{{$_}}++) }} @inc, @INC;\n\
+{check}\
+1;\n",
+        list(&mut inc.iter().map(|s| s.as_str())),
+        list(&mut hide.iter().copied()),
+    );
+    let dir = Path::new(NATIVE_DIR).join("Bead");
+    std::fs::create_dir_all(&dir)?;
+    let f = dir.join("Setup.pm");
+    if std::fs::read_to_string(&f).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, &f)?;
+    Ok(())
+}
+
 /// A requirement as a person reads it: `>= 0.07`, `< 5`, `any version`
 fn show_req(r: &str) -> String {
     match r.trim() {
@@ -1341,12 +1392,13 @@ impl App {
             std::fs::create_dir_all(NATIVE_DIR)?;
             let f = Path::new(NATIVE_DIR).join("env.json");
             let text = json.to_string();
-            if std::fs::read_to_string(&f).is_ok_and(|old| old == text) {
+            if std::fs::read_to_string(&f).is_ok_and(|old| old == text) && Path::new(NATIVE_DIR).join("Bead/Setup.pm").exists() {
                 return Ok(());
             }
             let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
             std::fs::write(&tmp, text)?;
             std::fs::rename(&tmp, &f)?;
+            write_setup_pm(&inc, &hide, perl.cfg("version"))?;
             return Ok(());
         }
         let mut execs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
