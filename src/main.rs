@@ -26,6 +26,7 @@ mod snapshot;
 mod static_install;
 mod store;
 mod sync;
+mod threads;
 mod trace;
 mod unpack;
 mod version;

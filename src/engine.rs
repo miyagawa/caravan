@@ -558,9 +558,19 @@ impl Engine {
             *self.background.lock().unwrap() = Some(tx);
             s.spawn(move || {
                 for dep in rx {
-                    s.spawn(move || {
+                    // past the thread budget, the queue's worker installs it itself
+                    let install = move || {
                         self.install_dep(&dep.module, 1, Some(&dep.version), None, Some(&dep));
-                    });
+                    };
+                    match crate::threads::slot() {
+                        Some(slot) => {
+                            s.spawn(move || {
+                                let _slot = slot;
+                                install()
+                            });
+                        }
+                        None => install(),
+                    }
                 }
             });
             let report = self.execute_roots();
@@ -599,10 +609,7 @@ impl Engine {
             // a test hook: makes discovery order deterministic (xt/carmel/t/global_merge.t)
             && std::env::var_os("BEAD_SERIAL_ROOTS").is_none();
         let outcomes: Vec<DepOutcome> = if parallel {
-            std::thread::scope(|s| {
-                let hs: Vec<_> = targets.iter().map(|(m, v)| s.spawn(move || self.install_module(m, 0, v.as_deref(), None))).collect();
-                hs.into_iter().map(|h| h.join().unwrap_or(DepOutcome::Failed)).collect()
-            })
+            crate::threads::par_map(&targets, || DepOutcome::Failed, |(m, v)| self.install_module(m, 0, v.as_deref(), None))
         } else {
             targets
                 .iter()
@@ -1582,17 +1589,9 @@ impl Engine {
             install.iter().map(|dep| self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))).collect()
         } else {
             let urgent = self.is_urgent();
-            std::thread::scope(|s| {
-                let hs: Vec<_> = install
-                    .iter()
-                    .map(|dep| {
-                        s.spawn(move || {
-                            let _scope = TaskScope::enter(None, urgent);
-                            self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))
-                        })
-                    })
-                    .collect();
-                hs.into_iter().map(|h| h.join().unwrap_or(DepOutcome::Failed)).collect()
+            crate::threads::par_map(&install, || DepOutcome::Failed, |dep| {
+                let _scope = TaskScope::enter(None, urgent);
+                self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))
             })
         };
 
@@ -1736,9 +1735,11 @@ impl Engine {
         if early.is_empty() {
             return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
         }
+        // an early start is a head start only: past the thread budget it's skipped, and the
+        // dependency is installed when the build asks for it
         std::thread::scope(|s| {
             for dep in &early {
-                s.spawn(move || {
+                crate::threads::spawn(s, move || {
                     self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
                 });
             }
@@ -1972,14 +1973,21 @@ impl Engine {
                 None => return DepOutcome::Failed,
             }
         } else {
-            let (built, (later_ok, rj_closure, rj_providers)) = std::thread::scope(|s| {
-                let h = s.spawn(|| {
-                    let mut rj = Job::new(&self.log);
-                    let ok = self.install_deps_bailout(&mut rj, id, &distname, depth, &later);
-                    (ok, rj.closure, rj.providers)
-                });
-                let built = run_build(job);
-                (built, h.join().unwrap_or((false, vec![], vec![])))
+            let later_deps = || {
+                let mut rj = Job::new(&self.log);
+                let ok = self.install_deps_bailout(&mut rj, id, &distname, depth, &later);
+                (ok, rj.closure, rj.providers)
+            };
+            let (built, (later_ok, rj_closure, rj_providers)) = std::thread::scope(|s| match crate::threads::spawn(s, later_deps) {
+                Some(h) => {
+                    let built = run_build(job);
+                    (built, h.join().unwrap_or((false, vec![], vec![])))
+                }
+                // no thread to spare: the build, then its later dependencies
+                None => {
+                    let built = run_build(job);
+                    (built, later_deps())
+                }
             });
             for p in rj_closure {
                 if !job.closure.contains(&p) {

@@ -1,0 +1,49 @@
+#!/usr/bin/env perl
+# thread-guard MAX COMMAND...: runs COMMAND, samples its thread count every 50ms, and kills
+# its process group if the count passes MAX (exit 99). Prints the peak on stderr.
+# A bead process once reached ~7,800 threads and panicked macOS's kernel: run big installs
+# under this (and `ulimit -u`) when checking that the thread budget holds.
+use strict;
+use warnings;
+use POSIX ();
+use Time::HiRes qw(sleep);
+
+my $max = shift or die "usage: thread-guard MAX COMMAND...\n";
+@ARGV or die "usage: thread-guard MAX COMMAND...\n";
+
+my $pid = fork // die "fork: $!";
+if (!$pid) {
+    POSIX::setpgid(0, 0);
+    exec @ARGV or die "exec $ARGV[0]: $!\n";
+}
+
+sub threads_of {
+    my $p = shift;
+    if (-d "/proc/$p/task") {
+        opendir my $d, "/proc/$p/task" or return 0;
+        return scalar grep { /^\d+$/ } readdir $d;
+    }
+    my @l = `ps -M -p $p 2>/dev/null`;
+    return @l > 1 ? @l - 1 : 0;
+}
+
+my $peak = 0;
+my $killed = 0;
+while (1) {
+    my $done = waitpid($pid, POSIX::WNOHANG());
+    last if $done == $pid;
+    my $n = threads_of($pid);
+    $peak = $n if $n > $peak;
+    if ($n > $max) {
+        warn "thread-guard: $n threads (cap $max): killing\n";
+        kill 'KILL', -$pid;
+        waitpid($pid, 0);
+        $killed = 1;
+        last;
+    }
+    sleep 0.05;
+}
+my $status = $?;
+warn "thread-guard: peak $peak threads\n";
+exit 99 if $killed;
+exit($status >> 8);
