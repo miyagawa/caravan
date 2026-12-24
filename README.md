@@ -62,6 +62,10 @@ Dist::Zilla, against 11.99s, 12.41s and 55.8s for `cpanm -n`.
 
 ## Commands
 
+These need a project: a cpanfile in the current directory or above it, up to the root of
+a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` and
+`local/` at the project's root.
+
 | command | what it does |
 |---|---|
 | `bead init [--perl VER] [--no-pin]` | writes a cpanfile and pins a perl in `.perl-version` (with no `--perl`, the newest perl bead installed); in a git checkout, adds `local/` and `.bead/` to `.gitignore` |
@@ -74,9 +78,18 @@ Dist::Zilla, against 11.99s, 12.41s and 55.8s for `cpanm -n`.
 | `bead install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
 | `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; any other command runs as with `bead exec` |
 | `bead exec -- CMD` | runs CMD with the project's modules and perl |
-| `bead install -L DIR Foo` | installs modules into DIR, local::lib layout, in a project or not (never edits a cpanfile: that's `bead add`) |
-| `bead install -g Foo` | installs into the perl's site library, or `~/perl5` if that isn't writable (never edits a cpanfile) |
-| `bead perl list / install / pin / find / uninstall` | manages perls |
+
+`bead init` starts a project in the current directory. `bead perl list / install / pin /
+find / uninstall` manages perls anywhere.
+
+To install modules without a project, use the compatibility commands. They take those
+tools' options and keep their defaults:
+
+| command | what it does |
+|---|---|
+| `bead cpanm -nL DIR Foo` | installs Foo into DIR, as `cpanm -nL` does |
+| `bead cpm install -L DIR Foo` | the same, as cpm does, building through bead's shared store |
+| `bead cpm install -g Foo` | installs into the perl's site library |
 
 ### Perls
 
@@ -87,7 +100,7 @@ published digest are trusted on first use, and refused if they change later.
 
 These perls are used, in this order:
 
-1. The perl given by `--perl` (`bead install -L`/`-g`; a project's perl is its pin).
+1. The perl given by `--perl` (`bead cpanm`, `bead cpm`; a project's perl is its pin).
 2. `$BEAD_PERL`.
 3. The nearest `.perl-version`, the same file plenv reads. `bead perl pin` writes the
    full version (`5.42.3`), as plenv names its perls.
@@ -96,7 +109,7 @@ These perls are used, in this order:
 5. The perl on `PATH`.
 
 A pinned perl that isn't installed is downloaded. Perls that plenv and perlbrew have
-installed are found too. `bead cpanm` uses `--perl` or the perl on `PATH`, as cpanm does.
+installed are found too. `bead cpanm` uses only `--perl` or the perl on `PATH`, as cpanm does.
 
 ## Compatibility commands
 
@@ -119,7 +132,7 @@ release tarball, so the ref must contain a buildable dist: a Makefile.PL or Buil
 ideally META.json. bead doesn't run the author's release tool, so a Dist::Zilla
 repository with only `dist.ini` won't build. Point `ref` at a branch or tag that holds the
 built dist. Minilla repositories usually commit Build.PL and META.json and work as they are.
-A git target's version isn't known before it's built, so `bead install -L`/`-g`, `bead cpanm`
+A git target's version isn't known before it's built, so `bead cpanm`
 and `bead cpm` build it again on each install. A project reuses the build its snapshot records.
 
 See [docs/DESIGN.md](docs/DESIGN.md).

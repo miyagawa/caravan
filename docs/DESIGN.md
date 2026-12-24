@@ -97,7 +97,7 @@ the default way of working:
   snapshot and the store don't already satisfy the cpanfile, the engine resolves the whole
   project in one pass (the snapshot's pins first, then the index; store builds it reuses
   count as its choice), and the project's set is what it chose, not whatever else in the
-  store also satisfies a requirement. `bead install -L DIR Foo` uses the same engine, so
+  store also satisfies a requirement. `bead cpm install -L DIR Foo` uses the same engine, so
   both pick the same versions (PER-52 phase 1).
 - **`bead exec cmd`**: run cmd with PERL5LIB = the resolved artifacts' blib/lib + blib/arch
   dirs and PATH = their blib/script dirs, from `.bead/env.json`. Nothing is copied.
@@ -405,6 +405,15 @@ Fixed in the shared resolver along the way (Carmel benefits too):
 `bead` works the way Carmel does: modules are built into the artifact store, a project is a
 cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless you ask for it.
 
+The native commands (install, add, remove, update, package, exec, run) work only in a
+project (PER-71): the nearest directory with a cpanfile, from the current one up, stopping
+at a git root (a `.git` dir or file); a `$HOME/cpanfile` counts only when run in `$HOME`.
+install/add/remove/update/package run from the project's root, so the snapshot, `.bead/`,
+`local/` and `vendor/cache` are the root's from any subdirectory; exec and run stay in the
+invocation directory but read the root's `.bead/env.json` and `.perl-version`. Outside a
+project they say so and point to `bead init` and `bead cpanm`. `bead init` and `bead perl`
+work anywhere; `bead perl pin` writes the root's `.perl-version`.
+
 - `bead install` with no arguments installs the project the way `carmel install` does: it
   resolves the cpanfile, builds what's missing into the store and writes the snapshot. There is
   no `local/`. `--frozen` (alias `--deployment`) installs only what the snapshot has.
@@ -413,8 +422,8 @@ cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless
   `.bead-rollout` file listing its artifacts; an install that would write the same list
   leaves DIR alone).
 - `bead add Foo Foo@1.2 'Foo>=1.0,<2'` adds requirements to the cpanfile, the way `uv add`
-  does. It creates the cpanfile if there is none and updates a `requires` line that already
-  exists.
+  does, and updates a `requires` line that already exists. (`bead carmel add` still creates
+  a cpanfile if there's none, as before.)
   - `--test`, `--develop`, `--build`, `--configure` or `--phase P` writes into
     `on 'P' => sub { ... }`.
   - The project is installed afterwards. If that fails, the cpanfile is restored.
@@ -428,10 +437,12 @@ cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.
   `bead carmel` keeps Carmel's `.carmel/MySetup.pm`, Carmel::Setup (with its
   module map) and Carmel::Preload.
-- `bead install Foo` never changes a cpanfile (uv's shape: `uv add` vs `uv pip install`).
-  Module targets need `-L DIR` (a self-contained lib, like cpm) or `-g` (the perl's site
-  lib), in a project or not; in a project, plain `bead install Foo` points to `bead add
-  Foo`. (Briefly it was npm's shape, `install Foo` = `add Foo` in a project, but then
-  `install Foo` and `install -g Foo` did very different things.)
+- `bead install` takes no modules: it installs the project (uv's `uv sync`). Installing
+  modules without a project is the compatibility commands' job, `bead cpanm -nL DIR Foo` or
+  `bead cpm install -L DIR Foo` / `-g Foo` (uv's `uv pip install`, RubyGems' `gem install`
+  next to Bundler), with those tools' options and defaults; `bead install Foo` and
+  `bead install -L DIR Foo` say so. (It was npm's shape first, `install Foo` = `add Foo` in
+  a project, then `install -L DIR Foo` / `-g Foo` anywhere; either way `install` meant two
+  things, and its options applied to one or the other.)
 - `carmel add`, `carmel remove` and `carmel rollout --path DIR` are available through the
   Carmel interface too.

@@ -107,13 +107,24 @@ pub fn pin_name(spec: &str) -> String {
 
 /// The pin in effect: $BEAD_PERL, else the nearest .perl-version (plenv's format: the
 /// first word), else none. "system" means the perl in PATH.
+/// bead's native commands: look for .perl-version from the project's root, not from cwd,
+/// so a subdirectory can't pick another perl than the one the project was installed with
+static PIN_BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_pin_base(root: &Path) {
+    let _ = PIN_BASE.set(root.to_path_buf());
+}
+
 pub fn pinned() -> Option<(String, Option<PathBuf>)> {
     if let Ok(v) = std::env::var("BEAD_PERL")
         && !v.is_empty()
     {
         return Some((v, None));
     }
-    let cwd = std::env::current_dir().ok()?;
+    let cwd = match PIN_BASE.get() {
+        Some(b) => b.clone(),
+        None => std::env::current_dir().ok()?,
+    };
     cwd.ancestors().find_map(|d| {
         let f = d.join(".perl-version");
         let text = std::fs::read_to_string(&f).ok()?;
@@ -432,8 +443,10 @@ pub fn main(args: &[String]) -> Result<()> {
                 bail!("perl {spec} not found");
             }
             let spec = &pin_name(spec);
-            std::fs::write(".perl-version", format!("{spec}\n"))?;
-            println!("Pinned perl {spec} in .perl-version");
+            // in a project, the pin goes at its root (where bead looks for it)
+            let file = crate::find_project().unwrap_or_default().join(".perl-version");
+            std::fs::write(&file, format!("{spec}\n"))?;
+            println!("Pinned perl {spec} in {}", if file.is_absolute() { file.display().to_string() } else { ".perl-version".into() });
             // plenv reads .perl-version too, and only knows its own version names
             let plenv_has = installed().iter().any(|f| f.source == "plenv" && f.name == *spec);
             if spec != "system" && !plenv_has && crate::perl::which("plenv").is_some() {
@@ -459,8 +472,9 @@ pub fn main(args: &[String]) -> Result<()> {
                  \x20 find [VERSION]         print the perl binary a version (or the pin) resolves to\n\
                  \x20 pin VERSION            write .perl-version (plenv-compatible; \"system\" for PATH)\n\
                  \x20 uninstall VERSION      remove a bead-managed perl\n\n\
-                 bead install / carmel / carton use the pinned perl, downloading it if needed;\n\
-                 --perl takes a version too (bead install --perl 5.44 -L local Plack).\n"
+                 bead's commands (install, add, exec, run, cpm, carmel, carton) use the pinned perl,\n\
+                 downloading it if needed. bead cpanm uses --perl or the perl on PATH, as cpanm\n\
+                 does; --perl takes a version too (bead cpanm --perl 5.44 -nL local Plack).\n"
             );
             Ok(())
         }

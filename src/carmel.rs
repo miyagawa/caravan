@@ -128,6 +128,18 @@ fn project_opts() -> &'static ProjectOpts {
     PROJECT_OPTS.get_or_init(ProjectOpts::default)
 }
 
+/// bead's native commands: the project's root (`find_project`), where .bead/env.json lives
+static PROJECT_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_project_root(root: &Path) {
+    let _ = PROJECT_ROOT.set(root.to_path_buf());
+}
+
+/// A project path: under the root bead's native commands found, else relative to cwd
+fn in_root(rel: &str) -> PathBuf {
+    PROJECT_ROOT.get().map(|r| r.join(rel)).unwrap_or_else(|| PathBuf::from(rel))
+}
+
 pub fn set_cached() {
     CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1967,14 +1979,14 @@ impl Runner {
     }
 
     fn new_native() -> Result<Runner> {
-        let env = Path::new(NATIVE_DIR).join("env.json");
-        let text = std::fs::read_to_string(&env).map_err(|_| anyhow!("No {} here: run `bead install` first.\n", env.display()))?;
+        let env = in_root(NATIVE_DIR).join("env.json");
+        let text = std::fs::read_to_string(&env).map_err(|_| anyhow!("This project isn't installed yet (no {}): run `bead install` first.\n", env.display()))?;
         let j: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow!("reading {}: {e}\n", env.display()))?;
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
         let base = j["base"].as_str().unwrap_or(".").to_string();
-        let local = Path::new("local").join(ROLLOUT_MARK).exists().then(|| format!("{base}/local"));
+        let local = in_root("local").join(ROLLOUT_MARK).exists().then(|| format!("{base}/local"));
         let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        if let (Some(cf), Some(e)) = (mtime(Path::new("cpanfile")), mtime(&env))
+        if let (Some(cf), Some(e)) = (mtime(&in_root("cpanfile")), mtime(&env))
             && cf > e
         {
             eprintln!("! cpanfile has changed since the last `bead install`; run it to pick up the changes.");

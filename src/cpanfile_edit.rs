@@ -57,19 +57,6 @@ fn normalize_range(r: &str) -> Result<String> {
     Ok(parts.join(", "))
 }
 
-/// A `bead install -L DIR` target in bead's syntax, as the engine (cpanm's syntax) takes
-/// it: `Foo>=1.0,<2` -> `Foo~>= 1.0, < 2`. Paths, URLs and `Foo@1.2` pass through.
-pub fn engine_target(s: &str) -> Result<String> {
-    if s.contains('/') || s.contains(".tar") || s.contains(".zip") || s == "." {
-        return Ok(s.to_string());
-    }
-    let spec = parse_spec(s)?;
-    Ok(match spec.version {
-        Some(v) if !s.contains('@') => format!("{}~{}", spec.module, v),
-        _ => s.to_string(),
-    })
-}
-
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
@@ -189,10 +176,7 @@ mod tests {
         assert!(parse_spec("Plack~>= 1.0").unwrap_err().to_string().contains("'Plack>=1.0'"));
         assert!(parse_spec("Plack~>1.0").is_err());
         assert!(parse_spec("Plack=>1.0").is_err());
-        assert_eq!(engine_target("Plack>=1.0,<2").unwrap(), "Plack~>= 1.0, < 2");
         assert_eq!(spec("Plack>=1.0").version.as_deref(), Some("1.0"));
-        assert_eq!(engine_target("Plack@1.0047").unwrap(), "Plack@1.0047");
-        assert_eq!(engine_target("MIYAGAWA/Plack-1.0047.tar.gz").unwrap(), "MIYAGAWA/Plack-1.0047.tar.gz");
         assert!(parse_spec("Foo-Bar").is_err());
         assert!(parse_spec("1Foo").is_err());
     }

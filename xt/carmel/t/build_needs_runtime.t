@@ -18,7 +18,7 @@ use ExtUtils::MakeMaker;
 WriteMakefile(NAME => 'Late::Use', VERSION => '0.01', PREREQ_PM => { 'Digest::SHA3' => 0 });
 sub MY::postamble { "pure_all :: loads_sha3\n\nloads_sha3 :\n\t\$(FULLPERL) -MDigest::SHA3 -e 1\n" }
 PL
-$app->cmd($^X, "-e", q{alarm shift; exec @ARGV or die $!}, "300", $bead, "install", "-L", "lib", "./Late-Use-0.01");
+$app->cmd($^X, "-e", q{alarm shift; exec @ARGV or die $!}, "300", $bead, "cpm", "install", "-L", "lib", "./Late-Use-0.01");
 is $app->exit_code, 0, "builds although make needs a runtime requirement" or diag $app->stderr;
 $app->cmd_ok("perl", "-Ilib/lib/perl5", "-MLate::Use", "-MDigest::SHA3", "-e", "1");
 

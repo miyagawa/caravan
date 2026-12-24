@@ -41,7 +41,7 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
     name = NAME,
     version,
     about = "Fast CPAN installer and Perl project manager",
-    after_help = "A project:
+    after_help = "A project (bead init starts one; the rest need a cpanfile here or above):
   bead init --perl 5.44     cpanfile + .perl-version (downloads the perl if needed)
   bead add Plack            add to the cpanfile, build, write cpanfile.snapshot
   bead run app.pl           run a script with the project's perl and exactly its modules
@@ -50,12 +50,15 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
   bead install -L local     ... and copy the modules into local/ (for deployment)
   bead update [Plack]       newest versions the cpanfile allows, into cpanfile.snapshot
 
-Modules without a cpanfile (in a project or not; only bead add changes the cpanfile):
-  bead install -L DIR Foo   into DIR (a local::lib layout)
-  bead install -g Foo       into the perl's site library (or ~/perl5)
+Perls, anywhere: bead perl install / pin / list
 
-The cpanm, cpm, carmel and carton commands (also as argv0: link bead to cpanm, cpm,
-carmel or carton) take those tools' options, for scripts and habits that use them."
+Modules without a project, with those tools' options and defaults:
+  bead cpanm -nL DIR Foo        into DIR, as cpanm does
+  bead cpm install -L DIR Foo   the same, as cpm does
+  bead cpm install -g Foo       into the perl's site library
+
+The cpanm, cpm, carmel and carton commands also run as argv0 (link bead to cpanm, cpm,
+carmel or carton), for scripts and habits that use them."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -73,8 +76,8 @@ enum Command {
         #[arg(long)]
         no_pin: bool,
     },
-    /// Install the project (cpanfile -> store + cpanfile.snapshot), or modules into -L DIR / -g
-    Install(InstallArgs),
+    /// Install the project: cpanfile -> store + cpanfile.snapshot (and -L DIR: a copy there)
+    Install(ProjectInstallArgs),
     /// Add modules to the cpanfile (Foo, Foo@1.2, 'Foo>=1.0,<2') and install
     #[command(disable_help_flag = true)]
     Add {
@@ -148,66 +151,34 @@ enum Command {
     },
 }
 
-#[derive(clap::Args, Default)]
-pub(crate) struct InstallArgs {
-    /// None: install the project (cpanfile -> store + cpanfile.snapshot). With -L DIR or -g,
-    /// in a project or not: modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs,
-    /// tarballs or directories. This never changes a cpanfile: `bead add` does
+#[derive(clap::Args)]
+pub(crate) struct ProjectInstallArgs {
+    /// Not taken: bead install installs the project (bead add Foo adds a module to it;
+    /// bead cpanm / bead cpm install modules without one)
+    #[arg(hide = true)]
     targets: Vec<String>,
-    /// Library directory to install into (self-contained, like cpanm -L); in a project, the
-    /// project's modules are copied into it
-    #[arg(short = 'L', long = "local-lib")]
+    /// Also copy the project's modules into DIR (a local::lib layout, for hosts without
+    /// bead); DIR is replaced as a whole, and kept in sync by later installs
+    #[arg(short = 'L', long = "local-lib", alias = "rollout", value_name = "DIR")]
     local_lib: Option<String>,
-    /// With no targets: everything must come from cpanfile.snapshot
+    /// Everything must come from cpanfile.snapshot, which is left unchanged (for CI)
     #[arg(long, alias = "deployment")]
     frozen: bool,
-    /// With no targets: download nothing, install from vendor/cache (see `bead package`)
+    /// Download nothing: install from vendor/cache (see `bead package`)
     #[arg(long)]
     cached: bool,
-    /// Install into the perl's site library (or ~/perl5 if that isn't writable), like cpm -g
-    #[arg(short = 'g', long = "global", conflicts_with = "local_lib")]
+    #[arg(short = 'g', long = "global", hide = true)]
     global: bool,
-    /// Run each distribution's tests while installing (off by default; see `bead carmel test-deps`)
+    /// Run the tests of the distributions being built (builds already in the store aren't
+    /// tested again; `bead carmel test-deps` tests the whole set)
     #[arg(long = "test", short = 't')]
     test: bool,
-    /// Don't run tests (the default; kept for compatibility)
-    #[arg(long = "no-test", short = 'n', hide = true)]
-    no_test: bool,
     /// Number of parallel build jobs (default: CPU count)
     #[arg(short = 'j', long)]
     jobs: Option<usize>,
-    /// Reinstall even if the module is already up to date
-    #[arg(long)]
-    reinstall: bool,
-    /// Install even if tests fail
-    #[arg(short = 'f', long)]
+    /// With -t: install even if tests fail
+    #[arg(short = 'f', long, requires = "test")]
     force: bool,
-    /// CPAN mirror URL (repeatable)
-    #[arg(long)]
-    mirror: Vec<String>,
-    /// Only use the mirror(s), not cpanmetadb/MetaCPAN
-    #[arg(long)]
-    mirror_only: bool,
-    /// Where to look modules up, in order (repeatable, like cpm): 02packages[,URL],
-    /// metadb, metacpan. Default: MetaDB, MetaCPAN, then the mirrors' 02packages
-    #[arg(long = "resolver", short = 'r', value_name = "SPEC")]
-    resolver: Vec<String>,
-    /// perl to build with, a version or a path (default: $BEAD_PERL, .perl-version, a perl
-    /// satisfying the cpanfile's `requires 'perl'`, then the perl in PATH)
-    #[arg(long)]
-    perl: Option<String>,
-    /// Also install the targets' and dependencies' recommended modules
-    #[arg(long)]
-    with_recommends: bool,
-    /// Also install suggested modules
-    #[arg(long)]
-    with_suggests: bool,
-    /// Enable an optional feature of the targets (repeatable)
-    #[arg(long = "feature", value_name = "NAME")]
-    features: Vec<String>,
-    /// Enable all optional features of the targets
-    #[arg(long)]
-    all_features: bool,
     /// Print the failing steps' build log tails (default when stderr isn't a terminal)
     #[arg(long, overrides_with = "no_show_build_log_on_failure")]
     show_build_log_on_failure: bool,
@@ -219,6 +190,56 @@ pub(crate) struct InstallArgs {
     verbose: bool,
     /// Print only errors
     #[arg(short, long)]
+    quiet: bool,
+}
+
+/// What `bead cpm install` (and cpm's other front ends) install modules with
+#[derive(Default)]
+pub(crate) struct InstallArgs {
+    /// None: install the project (cpanfile -> store + cpanfile.snapshot). With -L DIR or -g,
+    /// in a project or not: modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs,
+    /// tarballs or directories. This never changes a cpanfile: `bead add` does
+    targets: Vec<String>,
+    /// Library directory to install into (self-contained, like cpanm -L); in a project, the
+    /// project's modules are copied into it
+    local_lib: Option<String>,
+    /// Install into the perl's site library (or ~/perl5 if that isn't writable), like cpm -g
+    global: bool,
+    /// Run each distribution's tests while installing (off by default; see `bead carmel test-deps`)
+    test: bool,
+    /// Don't run tests (the default; kept for compatibility)
+    no_test: bool,
+    /// Number of parallel build jobs (default: CPU count)
+    jobs: Option<usize>,
+    /// Reinstall even if the module is already up to date
+    reinstall: bool,
+    /// Install even if tests fail
+    force: bool,
+    /// CPAN mirror URL (repeatable)
+    mirror: Vec<String>,
+    /// Only use the mirror(s), not cpanmetadb/MetaCPAN
+    mirror_only: bool,
+    /// Where to look modules up, in order (repeatable, like cpm): 02packages[,URL],
+    /// metadb, metacpan. Default: MetaDB, MetaCPAN, then the mirrors' 02packages
+    resolver: Vec<String>,
+    /// perl to build with, a version or a path (default: $BEAD_PERL, .perl-version, a perl
+    /// satisfying the cpanfile's `requires 'perl'`, then the perl in PATH)
+    perl: Option<String>,
+    /// Also install the targets' and dependencies' recommended modules
+    with_recommends: bool,
+    /// Also install suggested modules
+    with_suggests: bool,
+    /// Enable an optional feature of the targets (repeatable)
+    features: Vec<String>,
+    /// Enable all optional features of the targets
+    all_features: bool,
+    /// Print the failing steps' build log tails (default when stderr isn't a terminal)
+    show_build_log_on_failure: bool,
+    /// Don't print build log tails on failure
+    no_show_build_log_on_failure: bool,
+    /// Show each build's output
+    verbose: bool,
+    /// Print only errors
     quiet: bool,
 }
 
@@ -349,6 +370,14 @@ pub(crate) struct InstallExtra {
     pub dev_modules: Vec<String>,
 }
 
+/// Run a native command in the project (see `enter_project`)
+fn in_project(cmd: &str, chdir: bool, f: impl FnOnce() -> ExitCode) -> ExitCode {
+    match enter_project(cmd, chdir) {
+        Ok(_) => f(),
+        Err(code) => code,
+    }
+}
+
 /// `bead exec --help`: the command's own first argument (`bead exec -- prog --help` runs prog)
 fn is_help(args: &[String]) -> bool {
     matches!(args.first().map(String::as_str), Some("-h" | "--help"))
@@ -359,92 +388,108 @@ fn print_help(cmd: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn install_main(mut a: InstallArgs) -> ExitCode {
-    // `bead install Foo` never changes a cpanfile (uv's shape: that's `bead add`); with
-    // -L DIR or -g it installs Foo there, in a project or not
-    if !a.targets.is_empty()
-        && !a.global
-        && a.local_lib.is_none()
-        && let Some(cpanfile) = carmel::project_cpanfile()
-    {
-        let names = a.targets.join(" ");
-        eprintln!("! bead install {names} doesn't change {}.", cpanfile.display());
-        eprintln!("! To add it to the project: bead add {names}");
-        eprintln!("! To install it into a lib without the cpanfile: bead install -L DIR {names} (or -g)");
+/// `bead install`: the project, Carmel-style (store + snapshot), rolled out only with -L
+fn install_main(a: ProjectInstallArgs) -> ExitCode {
+    if !a.targets.is_empty() || a.global {
+        // the old shape (bead install -L DIR Foo / -g Foo): modules go through the cpanm and
+        // cpm commands, or into the project with bead add
+        let names = if a.targets.is_empty() { "Foo".to_string() } else { a.targets.join(" ") };
+        let dir = a.local_lib.as_deref().unwrap_or("DIR");
+        eprintln!("error: bead install installs the project and takes no modules.\n");
+        eprintln!("  bead add {names:<24} add to this project's cpanfile and install");
+        eprintln!("  bead cpanm -nL {dir} {names:<14} install into a lib, as cpanm does");
+        eprintln!("  bead cpm install -L {dir} {names:<9} the same, as cpm does (bead's store and speed)");
+        if a.global {
+            eprintln!("  bead cpm install -g {names:<12} into the perl's site library");
+        }
         return ExitCode::from(2);
     }
-    // bead's target syntax (Foo>=1.0) into the engine's (cpanm's Foo~>= 1.0)
-    for t in a.targets.iter_mut() {
-        match cpanfile_edit::engine_target(t) {
-            Ok(e) => *t = e,
-            Err(e) => {
-                eprintln!("! {e}");
-                return ExitCode::from(2);
-            }
+    let mut a = a;
+    if let Some(dir) = &a.local_lib {
+        a.local_lib = std::path::absolute(dir).ok().map(|p| p.to_string_lossy().into_owned());
+    }
+    if let Err(code) = enter_project("install", true) {
+        return code;
+    }
+    let show_build_log = if a.show_build_log_on_failure {
+        Some(true)
+    } else if a.no_show_build_log_on_failure {
+        Some(false)
+    } else {
+        None
+    };
+    carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, quiet: a.quiet, show_build_log });
+    if a.quiet {
+        log::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let mut args = vec!["install".to_string()];
+    if a.verbose {
+        args.push("--verbose".into());
+    }
+    if a.frozen {
+        args.push("--frozen".into());
+    }
+    if a.cached {
+        if !std::path::Path::new("vendor/cache/modules/02packages.details.txt.gz").exists() {
+            eprintln!("! bead install --cached needs vendor/cache; run `bead package` where the project installs");
+            return ExitCode::from(2);
+        }
+        carmel::set_cached();
+    }
+    // -L DIR was made absolute against the invocation directory before entering the project
+    if let Some(dir) = &a.local_lib
+        && let Err(e) = carmel::set_rollout(dir)
+    {
+        eprintln!("! {dir}: {e}");
+        return ExitCode::from(2);
+    }
+    carmel::main_native(args)
+}
+
+/// The project bead's native commands act on: the nearest directory with a cpanfile, from
+/// here up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
+/// $HOME itself (a stray one there shouldn't capture every directory below it).
+/// PERL_CARMEL_CPANFILE names the cpanfile instead.
+pub(crate) fn find_project() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE")
+        && !p.is_empty()
+    {
+        let p = std::path::absolute(&p).ok()?;
+        return p.is_file().then(|| p.parent().map(PathBuf::from)).flatten();
+    }
+    let start = std::env::current_dir().ok()?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    for dir in start.ancestors() {
+        if dir.join("cpanfile").is_file() && (dir == start || home.as_deref() != Some(dir)) {
+            return Some(dir.to_path_buf());
+        }
+        if dir.join(".git").exists() {
+            return None;
         }
     }
-    install_with(a, InstallExtra::default())
+    None
+}
+
+/// Find the project for a native command, or say there's none. `chdir`: run from its root,
+/// so the snapshot, .bead/, local/ and vendor/cache are the project's wherever bead was
+/// started; exec and run stay in the invocation directory (relative paths in their argv).
+pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<PathBuf, ExitCode> {
+    let Some(root) = find_project() else {
+        eprintln!("error: bead {cmd} needs a project, and there's no cpanfile here or above.\n");
+        eprintln!("  bead init                start a project here");
+        eprintln!("  bead cpanm -nL DIR Foo   install modules into a lib without a project");
+        return Err(ExitCode::from(2));
+    };
+    carmel::set_project_root(&root);
+    perls::set_pin_base(&root);
+    if chdir && let Err(e) = std::env::set_current_dir(&root) {
+        eprintln!("! {}: {e}", root.display());
+        return Err(ExitCode::from(1));
+    }
+    Ok(root)
 }
 
 pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
-    // no targets: the project, Carmel-style (store + snapshot), rolled out only with -L
-    if a.targets.is_empty() {
-        if a.global {
-            eprintln!("! bead install -g needs modules to install (the project's modules live in the store; use -L DIR to roll them out)");
-            return ExitCode::from(2);
-        }
-        // options for installing modules by name only
-        let unused: Vec<&str> = [
-            (a.perl.is_some(), "--perl (a project's perl is its pin: bead perl pin VERSION)"),
-            (a.reinstall, "--reinstall"),
-            (!a.mirror.is_empty(), "--mirror (a project's mirror is the cpanfile's)"),
-            (a.mirror_only, "--mirror-only (BEAD_MIRROR_ONLY=1 for the cpanfile's mirror)"),
-            (!a.resolver.is_empty(), "--resolver"),
-            (a.with_recommends, "--with-recommends"),
-            (a.with_suggests, "--with-suggests"),
-            (!a.features.is_empty(), "--feature"),
-            (a.all_features, "--all-features"),
-        ]
-        .into_iter()
-        .filter_map(|(set, name)| set.then_some(name))
-        .collect();
-        if !unused.is_empty() {
-            eprintln!("! Not for a project install, only with modules and -L DIR or -g: {}", unused.join(", "));
-            return ExitCode::from(2);
-        }
-        let show_build_log = if a.show_build_log_on_failure {
-            Some(true)
-        } else if a.no_show_build_log_on_failure {
-            Some(false)
-        } else {
-            None
-        };
-        carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, quiet: a.quiet, show_build_log });
-        if a.quiet {
-            log::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        let mut args = vec!["install".to_string()];
-        if a.verbose {
-            args.push("--verbose".into());
-        }
-        if a.frozen {
-            args.push("--frozen".into());
-        }
-        if a.cached {
-            if !std::path::Path::new("vendor/cache/modules/02packages.details.txt.gz").exists() {
-                eprintln!("! bead install --cached needs vendor/cache; run `bead package` where the project installs");
-                return ExitCode::from(2);
-            }
-            carmel::set_cached();
-        }
-        if let Some(dir) = &a.local_lib
-            && let Err(e) = carmel::set_rollout(dir)
-        {
-            eprintln!("! {dir}: {e}");
-            return ExitCode::from(2);
-        }
-        return carmel::main_native(args);
-    }
     let Some(local_lib) = a.local_lib.clone().or_else(|| a.global.then(String::new)) else {
         eprintln!("! Outside a project (no cpanfile here or above), bead install with modules needs");
         eprintln!("! -L DIR (a lib to install into) or -g (global). To start a project: bead init");
@@ -662,18 +707,21 @@ fn real_main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Command::Package => carmel::main_native(vec!["package".into()]),
-        Command::Add { args } => carmel::main_native(std::iter::once("add".to_string()).chain(args).collect()),
-        Command::Remove { args } => carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect()),
-        Command::Update { args } => carmel::main_native(std::iter::once("update".to_string()).chain(args).collect()),
+        Command::Package => in_project("package", true, || carmel::main_native(vec!["package".into()])),
+        Command::Add { args } if is_help(&args) => carmel::main_native(vec!["add".into(), "--help".into()]),
+        Command::Remove { args } if is_help(&args) => carmel::main_native(vec!["remove".into(), "--help".into()]),
+        Command::Update { args } if is_help(&args) => carmel::main_native(vec!["update".into(), "--help".into()]),
+        Command::Add { args } => in_project("add", true, || carmel::main_native(std::iter::once("add".to_string()).chain(args).collect())),
+        Command::Remove { args } => in_project("remove", true, || carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect())),
+        Command::Update { args } => in_project("update", true, || carmel::main_native(std::iter::once("update".to_string()).chain(args).collect())),
         Command::Exec { args } if is_help(&args) => print_help("exec"),
         Command::Run { args } if is_help(&args) => print_help("run"),
-        Command::Exec { args } => carmel::main_native(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),
-        Command::Run { args } => {
+        Command::Exec { args } => in_project("exec", false, || carmel::main_native(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
+        Command::Run { args } => in_project("run", false, || {
             let args: Vec<String> = args.into_iter().skip_while(|a| a == "--").collect();
             let perl = args.first().is_some_and(|a| runs_with_perl(a));
             carmel::main_native(["exec".to_string()].into_iter().chain(perl.then(|| "perl".to_string())).chain(args).collect())
-        }
+        }),
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -774,6 +822,7 @@ Options:
   --prompt                  Prompt when configure/build/test fails
   -l,--local-lib            Specify the install base to install modules
   -L,--local-lib-contained  Specify the install base to install all non-core modules
+  --perl                    perl to install for: a path, or an installed perl's version (bead extension)
   --self-contained          Install all non-core modules, even if they're already installed.
   --auto-cleanup            Number of days that cpanm's work directories expire in. Defaults to 7
   -j,--jobs                 Number of parallel build jobs (bead extension)

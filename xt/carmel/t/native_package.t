@@ -18,13 +18,13 @@ ok -e $app->dir->child("vendor/cache/modules/02packages.details.txt.gz");
 ok glob($app->dir->child("vendor/cache/authors/id/*/*/*/Try-Tiny-*.tar.gz")->stringify);
 
 my $remote = cli(clean => 1);
+for my $f (qw(cpanfile cpanfile.snapshot cpanfile.snapshot.sha256)) {
+    $app->dir->child($f)->copy($remote->dir->child($f));
+}
 $remote->cmd($bead, "install", "--cached");
 isnt $remote->exit_code, 0, "--cached without vendor/cache fails";
 like $remote->stderr, qr/needs vendor\/cache/;
 
-for my $f (qw(cpanfile cpanfile.snapshot cpanfile.snapshot.sha256)) {
-    $app->dir->child($f)->copy($remote->dir->child($f));
-}
 system("cp", "-R", $app->dir->child("vendor")->stringify, $remote->dir->stringify) == 0 or die;
 $remote->cmd_ok($bead, "install", "--cached", "--frozen");
 like $remote->stdout, qr/Resolved 2 dists/;
