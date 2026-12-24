@@ -14,11 +14,14 @@ my $app = cli();
 # a git root bounds the search, so a cpanfile above the test dir isn't found
 $app->cmd_ok("git", "init", "-q", ".");
 
-for my $cmd (["install"], ["add", "Try::Tiny"], ["exec", "perl", "-e1"], ["run", "-e1"], ["package"]) {
+for my $cmd (["install"], ["add", "Try::Tiny"], ["exec", "perl", "-e1"], ["package"]) {
     $app->cmd($bead, @$cmd);
     isnt $app->exit_code, 0, "no project: bead $cmd->[0] fails";
     like $app->stderr, qr/needs a project.*\n.*bead init/s, "... and points to bead init";
 }
+# bead run doesn't need one: a script outside a project gets its own environment (PER-72)
+$app->cmd($bead, "run", "-e", "print qq{core\n}");
+is $app->stdout, "core\n", "no project: bead run runs with core modules";
 ok !$app->dir->child('cpanfile')->exists, "bead add doesn't create a cpanfile";
 
 $app->cmd($bead, "install", "-L", "extlib", "File::pushd");

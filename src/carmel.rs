@@ -48,11 +48,31 @@ versions the cpanfile's ranges allow, then installs. To go past a range, change 
 Runs COMMAND with the project's perl first in PATH and its modules (from the store) on
 PERL5LIB, as `carmel exec` does. Run `bead install` first.
 ",
-        "run" => "Usage: bead run SCRIPT|-e CODE|COMMAND [ARGS...]
+        "run" => "Usage: bead run [--with MODULE]... [--refresh] [--script] SCRIPT|-e CODE|COMMAND [ARGS...]
 
 Runs a perl script (a .pl or .t file, a file with a perl #!), or perl switches such as
 -e '...' or -MFoo, with the project's perl and modules; anything else runs as with
 `bead exec` (bead run plackup). Run `bead install` first.
+
+A script that declares its modules, or a run with --with, gets an environment of its own,
+inside a project or not (the project's modules aren't in it), as uv run does:
+
+  =begin cpanfile
+
+  requires 'Plack', '1.0';
+  requires 'perl', '5.036';
+
+  =end cpanfile
+
+  =cut
+
+The modules are built into the store once; later runs start at once. Outside a project, a
+script without a block runs with core modules only.
+
+  --with MODULE   also install MODULE (Foo, or 'Foo>=1.0'); repeatable
+  --refresh       resolve the script's modules again (newer releases)
+  --script        the target is a script file, for a #! line:
+                  #!/usr/bin/env -S bead run --script
 ",
         "remove" | "rm" => "Usage: bead remove MODULE...
 

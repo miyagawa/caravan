@@ -23,6 +23,7 @@ mod perls;
 mod pmfile;
 mod requirements;
 mod runner;
+mod script;
 mod snapshot;
 mod static_install;
 mod store;
@@ -155,7 +156,7 @@ enum Command {
         args: Vec<String>,
     },
     /// Run a script with the project's perl and modules (bead run app.pl, bead run -e '...');
-    /// anything else runs as with exec (bead run plackup)
+    /// a script with a =begin cpanfile block, or --with modules, gets its own environment
     #[command(disable_help_flag = true)]
     Run {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -866,11 +867,24 @@ fn real_main() -> ExitCode {
         Command::Exec { args } if is_help(&args) => print_help("exec"),
         Command::Run { args } if is_help(&args) => print_help("run"),
         Command::Exec { args } => in_project("exec", false, || carmel::main_native(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
-        Command::Run { args } => in_project("run", false, || {
-            let args: Vec<String> = args.into_iter().skip_while(|a| a == "--").collect();
-            let perl = args.first().is_some_and(|a| runs_with_perl(a));
-            carmel::main_native(["exec".to_string()].into_iter().chain(perl.then(|| "perl".to_string())).chain(args).collect())
-        }),
+        Command::Run { args } => {
+            let r = match script::parse(args) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            // the script's own environment, as uv run gives a script with inline metadata (PER-72)
+            let block = r.rest.first().filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
+            if script::wanted(&r, block.as_deref(), find_project().is_some()) {
+                return script::run(r, block);
+            }
+            in_project("run", false, || {
+                let perl = r.rest.first().is_some_and(|a| runs_with_perl(a));
+                carmel::main_native(["exec".to_string()].into_iter().chain(perl.then(|| "perl".to_string())).chain(r.rest).collect())
+            })
+        }
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

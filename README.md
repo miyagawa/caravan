@@ -80,6 +80,7 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 | `bead package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
 | `bead install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
 | `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; any other command runs as with `bead exec` |
+| `bead run --with Plack app.pl` | a script that declares its modules (a `=begin cpanfile` POD block), or a run with `--with`, gets its own cached environment, in a project or not, as `uv run` does; `#!/usr/bin/env -S bead run --script` runs it directly |
 | `bead exec -- CMD` | runs CMD with the project's modules and perl |
 | `perl -I.bead -MBead::Setup app.pl` | the project's modules in a plain perl, with no bead at run time (`use Bead::Setup;` in a script works too): `bead install` writes `.bead/Bead/Setup.pm`, which puts the store's directories on `@INC` and takes site_perl off. The dists' scripts still need `bead exec` |
 | `bead list` | lists the resolved distributions, by main module and version |
