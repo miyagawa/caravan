@@ -1755,9 +1755,64 @@ impl App {
     /// `bead audit [--json] [--offline]` (PER-95): exits 1 when a dist is affected
     fn cmd_audit(&self, args: &[String]) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
+        if args.iter().any(|a| a == "--fix") {
+            return self.cmd_audit_fix(&snapshot, args.iter().any(|a| a == "--force"));
+        }
         let json = args.iter().any(|a| a == "--json");
         let offline = args.iter().any(|a| a == "--offline");
         if crate::audit::run(&snapshot, &cache_dir(), json, offline)? {
+            std::io::Write::flush(&mut std::io::stdout())?;
+            std::process::exit(1);
+        }
+        Ok(())
+    }
+
+    /// `bead audit --fix [--force]` (PER-118): `bead update` for the affected dists whose
+    /// newer release fixes their advisories, as `npm audit fix` does. One the cpanfile caps
+    /// below the fix is `bead add 'Foo>=FIXED'` with --force, else a hint; one the cooldown
+    /// holds back gets the --cooldown-exempt hint; one another dist caps, or with no fixed
+    /// release, is reported. Exits 1 while any advisory stays open.
+    fn cmd_audit_fix(&self, snapshot: &Snapshot, force: bool) -> Result<()> {
+        let data = crate::audit::load_data(&cache_dir(), false)?;
+        let (hits, _) = crate::audit::affected(&data, snapshot);
+        if hits.is_empty() {
+            println!("No dist in cpanfile.snapshot is affected by a known advisory");
+            return Ok(());
+        }
+        let rows = self.outdated_rows(snapshot)?;
+        let (mut update, mut add) = (vec![], vec![]);
+        for h in &hits {
+            let Some(r) = rows.iter().find(|r| r.dist == h.dist) else { continue };
+            // the newest release must fix at least one of them
+            let left = data.affecting(&r.dist, &r.latest).iter().filter(|a| h.advisories.iter().any(|b| b.id == a.id)).count();
+            if left == h.advisories.len() {
+                continue;
+            }
+            let by_others = r.blockers.iter().any(|b| !b.starts_with("the cpanfile's ") && !b.starts_with("the cooldown "));
+            if r.blockers.is_empty() {
+                update.push(r.pkg.clone());
+            } else if force && r.by_cpanfile && !r.by_cooldown && !by_others {
+                add.push(format!("{}>={}", r.pkg, r.latest));
+            }
+        }
+        if update.is_empty() && add.is_empty() {
+            println!("No fix to take now");
+        }
+        // each step on a fresh App: this one has the cpanfile as it was read for the analysis,
+        // and bead add changes it
+        if !add.is_empty() {
+            // widening the cpanfile's range: bead add writes it, installs and rewrites the snapshot
+            App::new(self.verbose).cmd_add(&add)?;
+        }
+        let app = App::new(self.verbose);
+        if !update.is_empty() {
+            let now = app.snapshot()?.ok_or_else(|| anyhow!("cpanfile.snapshot went away\n"))?;
+            app.update_or_install(Some(&now), &update)?;
+        }
+        // what it fixed, and what's still open with the command that takes each fix
+        app.report_advisories(snapshot);
+        let open = app.snapshot().ok().flatten().map(|s| !crate::audit::affected(&data, &s).0.is_empty()).unwrap_or(true);
+        if open {
             std::io::Write::flush(&mut std::io::stdout())?;
             std::process::exit(1);
         }

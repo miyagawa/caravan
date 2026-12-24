@@ -133,6 +133,13 @@ enum Command {
         /// use the cached advisory data without fetching it
         #[arg(long)]
         offline: bool,
+        /// update the affected dists to the releases that fix them, within the cpanfile's
+        /// ranges (a fix the cooldown holds back is listed with --cooldown-exempt)
+        #[arg(long)]
+        fix: bool,
+        /// with --fix: widen a range the cpanfile caps below the fix, as bead add does
+        #[arg(long, requires = "fix")]
+        force: bool,
     },
     /// Show the dependency tree, the part under one module, or with --invert who requires it
     Tree {
@@ -441,7 +448,7 @@ fn is_help(args: &[String]) -> bool {
 /// `--cooldown 7d` / `--cooldown=7d` (PER-91), for the commands that pick versions: taken out
 /// of the arguments before they're parsed, and set for the run. Nothing after `--` is looked at.
 fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
-    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "update" | "list" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps"));
+    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "update" | "list" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
     // carmel/carton exec and run: what follows is the command's, --cooldown included (PER-116)
     let sub = if matches!(prog, "carmel" | "carton") { argv.get(1) } else { argv.get(1).filter(|c| matches!(c.as_str(), "carmel" | "carton")).and(argv.get(2)) };
     if !picks || sub.is_some_and(|c| matches!(c.as_str(), "exec" | "run")) {
@@ -835,8 +842,14 @@ fn real_main() -> ExitCode {
             }
             carmel::main_native(a)
         }),
-        Command::Audit { json, offline } => in_project("audit", true, || {
+        Command::Audit { json, offline, fix, force } => in_project("audit", true, || {
             let mut a = vec!["audit".to_string()];
+            if fix {
+                a.push("--fix".into());
+            }
+            if force {
+                a.push("--force".into());
+            }
             if json {
                 a.push("--json".into());
             }
