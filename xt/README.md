@@ -163,6 +163,19 @@ find ~/.bead/builds -maxdepth 4 \( -name 'META.*' -o -name 'MYMETA.*' \) | xt/me
 A file CPAN::Meta rejects but bead reads is a difference too: bead is lenient on purpose.
 On the 6,830 PER-69 META/MYMETA files, 3 differ, all in requirement strings (PER-108).
 
+## Differential test of the static build (`xt/static-build-diff/`)
+
+For an `x_static_install: 1` dist bead builds blib itself, as App::cpm::Builder::Static does
+after Module::Build::Tiny (PER-110). `run` copies each dist dir twice, builds one with
+`bead debug static-build` and one with MBT's own `Build_PL` and `Build`, man pages on, and
+compares the trees (paths, executable bits, contents, man page titles):
+
+```
+grep -l '"x_static_install" *: *"\?1' ~/.bead/builds/*/*/*/META.json | xargs -n1 dirname | xt/static-build-diff/run
+```
+
+On the 271 PER-69 static dists, all match.
+
 ## Differential test of the cpanfile shim (`xt/cpanfile-diff/`)
 
 bead evaluates every cpanfile with perl, through a shim that implements Module::CPANfile's

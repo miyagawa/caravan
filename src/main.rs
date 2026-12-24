@@ -967,6 +967,24 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // bead debug static-build DIR...: build blib in each dist dir as a static install
+        // does, man pages included, with the perl on $PATH (xt/static-build-diff)
+        Some("static-build") => {
+            let Ok(perl) = perl::Perl::detect_cached(std::path::Path::new("perl")) else { return ExitCode::from(1) };
+            let startperl = perl.cfg("startperl").to_string();
+            let mut ok = true;
+            for d in &args[1..] {
+                let dir = std::path::Path::new(d);
+                let meta = meta::Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m).unwrap_or_default();
+                let r = static_install::build(dir, &meta, &perl.path, &startperl)
+                    .and_then(|_| static_install::manify(dir, &perl.path, perl.cfg("man1ext"), perl.cfg("man3ext")));
+                if let Err(e) = r {
+                    eprintln!("{d}: {e}");
+                    ok = false;
+                }
+            }
+            if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
         Some("static") => {
             for d in &args[1..] {
                 println!("{}\t{}", d, static_install::explain(std::path::Path::new(d)));

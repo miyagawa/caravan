@@ -2062,7 +2062,7 @@ impl Engine {
 
     /// Build blib for a dist that opts in to static install (x_static_install: 1)
     fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str, depth: usize) -> bool {
-        if let Err(e) = crate::static_install::build(dir, meta, &self.perl.path) {
+        if let Err(e) = crate::static_install::build(dir, meta, &self.perl.path, &Some(self.perl.cfg("startperl").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#!{}", self.perl.path.display()))) {
             job.fail(&format!("Static build failed: {e}"), true);
             return false;
         }

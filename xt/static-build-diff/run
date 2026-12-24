@@ -1,0 +1,42 @@
+#!/usr/bin/env perl
+# Build blib for static-install dists with bead and with Module::Build::Tiny (the
+# reference App::cpm::Builder::Static follows: pm_to_blib, make_executable, Pod::Man), man
+# pages on, and compare the trees: paths, executable bits and contents (man pages by their
+# .TH title line).
+#   xt/static-build-diff/run [--bead PATH] DIST_DIR...    (or dirs on stdin)
+# Each dir is copied twice to a temp dir; the originals are left alone. Needs
+# Module::Build::Tiny. Its lib/*.PL and XS steps are left out by bead (as by cpm).
+use strict; use warnings;
+use File::Temp qw(tempdir); use File::Find; use File::Path qw(mkpath); use Cwd qw(abs_path getcwd);
+my $bead = abs_path('target/release/bead');
+if (@ARGV && $ARGV[0] eq '--bead') { shift; $bead = abs_path(shift) }
+my @dirs = @ARGV ? @ARGV : map { chomp; $_ } <STDIN>;
+sub tree {
+  my ($root) = @_; my %t;
+  find({ no_chdir => 1, wanted => sub {
+    return unless -f; (my $r = $File::Find::name) =~ s{^\Q$root\E/}{};
+    open my $fh, '<:raw', $_ or return; local $/; my $c = <$fh>;
+    if ($r =~ m{^(?:libdoc|bindoc)/}) { $c = join "\n", grep { /^\.TH / } split /\n/, $c; $c =~ s/"\d{4}-\d\d-\d\d"//g }
+    $t{$r} = ((-x $_) ? 'x ' : '- ') . $c;
+  } }, $root) if -d $root;
+  \%t;
+}
+my ($same, $diff) = (0, 0);
+for my $d (@dirs) {
+  my $tmp = tempdir(CLEANUP => 1);
+  system('cp', '-R', $d, "$tmp/bead") == 0 && system('cp', '-R', $d, "$tmp/cpm") == 0 or die "copy $d\n";
+  system("cd '$tmp/bead' && rm -rf blib && '$bead' debug static-build . >/dev/null");
+  my $cwd = getcwd; chdir "$tmp/cpm"; system('rm', '-rf', 'blib');
+  system("'$^X' -MModule::Build::Tiny -e Build_PL >/dev/null && '$^X' Build >/dev/null") == 0 or warn "$d: MBT build failed\n";
+  chdir $cwd;
+  my ($b, $c) = (tree("$tmp/bead/blib"), tree("$tmp/cpm/blib"));
+  my @d;
+  for my $k (sort keys %{{ %$b, %$c }}) {
+    next if $k =~ m{^lib/auto/.*\.(?:exists|packlist)$} && !exists $c->{$k};
+    if (!exists $b->{$k}) { push @d, "only MBT: $k" }
+    elsif (!exists $c->{$k}) { push @d, "only bead: $k" }
+    elsif ($b->{$k} ne $c->{$k}) { push @d, "differs: $k" . (substr($b->{$k},0,1) ne substr($c->{$k},0,1) ? " (mode)" : "") }
+  }
+  if (@d) { $diff++; print "$d\n", map("  $_\n", @d) } else { $same++ }
+}
+print "same=$same diff=$diff\n";
