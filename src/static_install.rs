@@ -5,21 +5,31 @@
 use crate::meta::Meta;
 use std::path::{Path, PathBuf};
 
-/// Does this dist opt in to static install?
+/// Does this dist opt in to static install? `meta` is its META.json, or its META.yml when
+/// there's none (as Menlo and cpm read it)
 pub fn opts_in(dir: &Path, meta: &Meta) -> bool {
-    dir.join("META.json").is_file() && meta.x_static_install == Some(1)
+    (dir.join("META.json").is_file() || dir.join("META.yml").is_file()) && meta.x_static_install == Some(1)
 }
 
 /// Why a dist isn't installed statically (for `bead debug static DIR`).
 pub fn explain(dir: &Path) -> String {
-    let meta = crate::meta::Meta::load(&dir.join("META.json")).unwrap_or_default();
+    let Some((_, meta)) = crate::meta::Meta::load_first(dir, &["META.json", "META.yml"]) else { return "no META.json or META.yml".into() };
     if opts_in(dir, &meta) {
         "static: x_static_install: 1".into()
-    } else if !dir.join("META.json").is_file() {
-        "no META.json".into()
     } else {
         "no x_static_install: 1".into()
     }
+}
+
+/// MYMETA.json for a static install, as Menlo::Builder::Static writes it from the META it
+/// read: META.json as is, or a META.yml's data (bead and CPAN::Meta read its meta-spec)
+pub fn write_mymeta(dir: &Path) -> bool {
+    if dir.join("META.json").is_file() {
+        return std::fs::copy(dir.join("META.json"), dir.join("MYMETA.json")).is_ok();
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join("META.yml")) else { return false };
+    let Ok(v) = crate::meta::yaml_to_json(&text) else { return false };
+    serde_json::to_string_pretty(&v).ok().is_some_and(|j| std::fs::write(dir.join("MYMETA.json"), j).is_ok())
 }
 
 fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {

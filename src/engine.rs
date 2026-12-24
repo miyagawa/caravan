@@ -1828,7 +1828,7 @@ impl Engine {
         let state = if static_install {
             job.chat("Distribution opts in x_static_install: 1\n");
             job.progress(&format!("Configuring {target}"));
-            let ok = std::fs::copy(dir.join("META.json"), dir.join("MYMETA.json")).is_ok();
+            let ok = crate::static_install::write_mymeta(dir);
             job.ok(if ok { "OK" } else { "N/A" });
             ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None }
         } else {
@@ -1865,7 +1865,7 @@ impl Engine {
                 *self.cpanfile_requirements.lock().unwrap() = Some(reqs);
                 deps_from_prereqs(&prereqs, &want_phases, &self.opts.install_types)
             }
-            None => self.find_prereqs(job, dir, &meta, &features, &want_phases),
+            None => self.find_prereqs(job, dir, &meta, depth, &want_phases),
         };
         if stuff.len() > 8 && stuff[..8].eq_ignore_ascii_case("Bundle::") {
             deps.extend(bundle_deps(dir, stuff));
@@ -1910,7 +1910,7 @@ impl Engine {
             && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none()
             && !crate::disabled("split-deps");
         let (deps, later): (Vec<Dep>, Vec<Dep>) = if split {
-            let mut build = self.find_prereqs(job, dir, &meta, &features, &["build"]);
+            let mut build = self.find_prereqs(job, dir, &meta, depth, &["build"]);
             self.merge_with_cpanfile(&mut build, false);
             let names: HashSet<String> = build.iter().map(|d| d.module.clone()).collect();
             let (now, later): (Vec<Dep>, Vec<Dep>) = deps.into_iter().partition(|d| names.contains(&d.module) || d.module == "perl");
@@ -2204,17 +2204,20 @@ impl Engine {
         Ok(Some(artifact))
     }
 
-    fn find_prereqs(&self, job: &mut Job, dir: &Path, meta: &Meta, features: &[String], phases: &[&str]) -> Vec<Dep> {
+    /// cpanm's extract_meta_prereqs: the first of MYMETA.json, MYMETA.yml (then META.json,
+    /// META.yml for a static META) that exists; if that one doesn't load, no deps. Features
+    /// are chosen from that file's own (a Makefile.PL may add some to MYMETA).
+    fn find_prereqs(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize, phases: &[&str]) -> Vec<Dep> {
         let mut names = vec!["MYMETA.json", "MYMETA.yml"];
         if meta.dynamic_config == Some(false) {
             names.extend(["META.json", "META.yml"]);
         }
-        for n in names {
+        if let Some(n) = names.into_iter().find(|n| dir.join(n).is_file()) {
             let p = dir.join(n);
-            if p.is_file() {
+            {
                 job.chat(&format!("Checking dependencies from {n} ...\n"));
                 if let Ok(mymeta) = Meta::load(&p) {
-                    let feats: Vec<String> = mymeta.features.iter().filter(|f| features.contains(&f.name)).map(|f| f.name.clone()).collect();
+                    let feats = self.features_for(&mymeta, depth);
                     let mut prereqs = mymeta.effective_prereqs(&feats);
                     // Module::Install 1.04 bogus EUMM build requirement (cpanm #463)
                     if dir.join("inc/Module/Install.pm").exists() {
@@ -2320,7 +2323,8 @@ impl Engine {
             return ConfigureState { configured: true, configured_ok: eumm || mb, use_module_build: mb, cpanfile: None };
         }
         if self.deps_only(depth) && meta.dynamic_config == Some(false) {
-            return ConfigureState { configured: true, configured_ok: !meta.prereqs.map.is_empty(), use_module_build: false, cpanfile: None };
+            // Menlo: configured_ok => exists $dist->{meta}{prereqs}
+            return ConfigureState { configured: true, configured_ok: meta.has_prereqs, use_module_build: false, cpanfile: None };
         }
         let mut st = ConfigureState::default();
         let pid = std::process::id().to_string();

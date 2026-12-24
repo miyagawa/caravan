@@ -922,6 +922,18 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // bead debug yaml FILE...: each YAML file as bead reads it (META.yml), as one JSON
+        // line, or "ERR: ..."; for comparing with CPAN::Meta::YAML
+        Some("yaml") => {
+            for f in &args[1..] {
+                let text = std::fs::read(f).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                match meta::yaml_to_json(&text) {
+                    Ok(v) => println!("{f}\t{v}"),
+                    Err(e) => println!("{f}\tERR: {e}"),
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Some("static") => {
             for d in &args[1..] {
                 println!("{}\t{}", d, static_install::explain(std::path::Path::new(d)));
