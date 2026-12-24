@@ -16,17 +16,19 @@ my $snap = sub { $app->dir->child('cpanfile.snapshot')->slurp };
 my $days = int((time - 1723847106) / 86400) + 30;   # 0.32 is inside it, 0.31 isn't
 
 $app->write_cpanfile("requires 'Try::Tiny';\n");
-$app->cmd_ok($bead, "install", "--cooldown", "${days}d");
-like $snap->(), qr/^  Try-Tiny-0\.31$/m, "the newest release older than the cooldown" or do {
-    # which date ruled 0.31 out
+{
+    # traced: when the pick is wrong, the trace shows which date ruled 0.31 out
+    local $ENV{BEAD_TRACE} = 1;
+    $app->cmd($bead, "install", "--cooldown", "${days}d");
+}
+my $ok = $app->exit_code == 0 && -e $app->dir->child('cpanfile.snapshot');
+ok $ok, "install --cooldown";
+like $ok ? $snap->() : '', qr/^  Try-Tiny-0\.31$/m, "the newest release older than the cooldown" or do {
     for my $f (glob "$Bead::XT::XT/.tmp/cache/release-dates/*Try-Tiny*") {
         open my $fh, '<', $f; my $t = <$fh>; chomp $t;
         diag "cached: $f => $t (" . scalar(gmtime $t) . ")";
     }
-    $app->dir->child('cpanfile.snapshot')->remove;
-    local $ENV{BEAD_TRACE} = 1;
-    $app->cmd($bead, "install", "--cooldown", "${days}d");
-    diag join "\n", grep /head |history|Skipping|Try-Tiny/, split /\n/, $app->stderr . $app->stdout;
+    diag join "\n", grep /head |history|release\/|Skipping|Try-Tiny|^!/, split /\n/, $app->stderr . $app->stdout;
 };
 
 $app->cmd_ok($bead, "update");

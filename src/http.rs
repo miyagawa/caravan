@@ -132,11 +132,13 @@ impl Http {
         }
         crate::trace::HTTP_REQUESTS.add(1);
         crate::trace::mark(|| format!("head {url}"));
-        retrying(url, || match self.agent.head(url).call() {
+        let r = retrying(url, || match self.agent.head(url).call() {
             Ok(resp) => Ok(resp.header("Last-Modified").and_then(parse_httpdate)),
             Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(None),
             Err(e) => Err(Fail::from(e)),
-        })
+        });
+        crate::trace::mark(|| format!("head {url}: {}", match &r { Ok(Some(t)) => t.to_string(), Ok(None) => "none".into(), Err(e) => format!("error {e}") }));
+        r
     }
 
     /// Conditional download: re-fetch only if the remote is newer than `dest`.
