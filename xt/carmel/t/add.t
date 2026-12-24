@@ -35,4 +35,17 @@ subtest 'carmel add / remove' => sub {
     like $app->stderr, qr/Not::There isn't in/;
 };
 
+subtest 'a cpanfile that isn\'t UTF-8 (PER-116)' => sub {
+    my $app = cli();
+    # Perl source needn't be UTF-8: a Latin-1 comment must survive an edit, byte for byte
+    $app->dir->child('cpanfile')->spew_raw("# caf\xe9 dependencies\nrequires 'Try::Tiny';\n");
+    $app->run_ok("add", "Hash::MultiValue");
+    is $app->dir->child('cpanfile')->slurp_raw, "# caf\xe9 dependencies\nrequires 'Try::Tiny';\nrequires 'Hash::MultiValue';\n";
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/Try-Tiny-/;
+
+    my $before = $app->dir->child('cpanfile')->slurp_raw;
+    $app->run_fails("add", "No::Such::Module::Bead");
+    is $app->dir->child('cpanfile')->slurp_raw, $before, "restored byte for byte";
+};
+
 done_testing;

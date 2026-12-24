@@ -885,8 +885,8 @@ impl App {
                 }
             }
         }
-        let old = std::fs::read_to_string(&path).ok();
-        let mut text = old.clone().unwrap_or_default();
+        let old = read_cpanfile(&path)?;
+        let mut text = old.as_ref().map(|o| o.text.clone()).unwrap_or_default();
         for s in &specs {
             text = crate::cpanfile_edit::add(&text, s, &phase);
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
@@ -971,8 +971,8 @@ impl App {
             bail!("Usage: carmel remove Module...\n");
         }
         let path = self.cpanfile_path();
-        let old = std::fs::read_to_string(&path).map_err(|e| anyhow!("Can't read {}: {e}\n", path.display()))?;
-        let mut text = old.clone();
+        let old = read_cpanfile(&path)?.ok_or_else(|| anyhow!("Can't read {}: no such file\n", path.display()))?;
+        let mut text = old.text.clone();
         for m in args {
             text = crate::cpanfile_edit::remove(&text, m).ok_or_else(|| anyhow!("{m} isn't in {}\n", path.display()))?;
             if native() {
@@ -984,12 +984,22 @@ impl App {
         self.edit_and_install(&path, Some(old), &text)
     }
 
-    fn edit_and_install(&self, path: &Path, old: Option<String>, new: &str) -> Result<()> {
-        std::fs::write(path, new)?;
+    fn edit_and_install(&self, path: &Path, old: Option<CpanfileText>, new: &str) -> Result<()> {
+        let bytes = match &old {
+            Some(o) => o.encode(new).ok_or_else(|| anyhow!("{} isn't UTF-8, and the edit adds characters Latin-1 can't hold; not changing it\n", path.display()))?,
+            None => new.as_bytes().to_vec(),
+        };
+        // what can exit or fail outside the install's Result is settled before the edit, so
+        // a failure never leaves the edited cpanfile behind (PER-116)
+        let _ = crate::cooldown::secs();
+        if self.perl.get().is_none() {
+            let _ = self.perl.set(Perl::find(None).map_err(|e| anyhow!("{e:#}\n"))?);
+        }
+        std::fs::write(path, &bytes)?;
         let res = self.cmd_install(&[]);
         if res.is_err() {
             match &old {
-                Some(o) => std::fs::write(path, o)?,
+                Some(o) => std::fs::write(path, &o.bytes)?,
                 None => std::fs::remove_file(path)?,
             }
             eprintln!("! Restored {}", path.display());
@@ -3287,4 +3297,34 @@ fn advisory_changes(data: &crate::audit::Data, changes: &[SnapshotChange]) -> Ve
         }
     }
     out
+}
+
+/// A cpanfile as `bead add`/`remove` edit it: its bytes, and their text. A cpanfile is Perl
+/// source, so it needn't be UTF-8; one that isn't is read as Latin-1, which gives every byte
+/// back unchanged (PER-116: reading it as "no cpanfile" replaced it).
+struct CpanfileText {
+    bytes: Vec<u8>,
+    text: String,
+    latin1: bool,
+}
+
+impl CpanfileText {
+    fn encode(&self, text: &str) -> Option<Vec<u8>> {
+        if !self.latin1 {
+            return Some(text.as_bytes().to_vec());
+        }
+        text.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect()
+    }
+}
+
+fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => bail!("Can't read {}: {e}\n", path.display()),
+    };
+    Ok(Some(match String::from_utf8(bytes.clone()) {
+        Ok(text) => CpanfileText { bytes, text, latin1: false },
+        Err(_) => CpanfileText { text: bytes.iter().map(|&b| char::from(b)).collect(), bytes, latin1: true },
+    }))
 }
