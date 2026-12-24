@@ -1376,7 +1376,7 @@ impl Engine {
     // ---- fetch ------------------------------------------------------------------
 
     fn fetch_module(&self, job: &mut Job, dist: &mut Dist) -> Option<PathBuf> {
-        let uris = dist.uris.clone();
+        let uris = with_cpan_fallback(&dist.uris);
         for uri in uris {
             job.progress(&mask_uri_passwords(&format!("Fetching {uri}")));
             let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.clone() };
@@ -2718,6 +2718,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cpan_fallback() {
+        let u = |s: &str| s.to_string();
+        assert_eq!(
+            with_cpan_fallback(&[u("https://cpan.metacpan.org/authors/id/R/RJ/RJBS/Test-Fatal-0.019.tar.gz")]),
+            vec![u("https://cpan.metacpan.org/authors/id/R/RJ/RJBS/Test-Fatal-0.019.tar.gz"), u("https://www.cpan.org/authors/id/R/RJ/RJBS/Test-Fatal-0.019.tar.gz")]
+        );
+        // a DarkPAN, or www.cpan.org already: as given
+        assert_eq!(with_cpan_fallback(&[u("https://darkpan.example/authors/id/A/AB/ABC/X-1.tar.gz")]).len(), 1);
+        assert_eq!(with_cpan_fallback(&[u("https://cpan.metacpan.org/authors/id/A/AB/ABC/X-1.tar.gz"), u("https://www.cpan.org/authors/id/A/AB/ABC/X-1.tar.gz")]).len(), 2);
+    }
+
+    #[test]
     fn module_args() {
         assert_eq!(parse_module_args("Plack@1.2"), ("Plack".into(), Some("== 1.2".into())));
         assert_eq!(parse_module_args("DBI~> 1.0, <= 2.0"), ("DBI".into(), Some("> 1.0, <= 2.0".into())));
@@ -2751,4 +2763,22 @@ fn prune_work_dirs(work: &Path, days: u64) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
+}
+
+/// A file on cpan.metacpan.org is also tried on www.cpan.org, after: one CDN edge has
+/// served 404 for a single file it has (Test-Fatal-0.019, to GitHub's runners, on every
+/// try) while the other served it
+fn with_cpan_fallback(uris: &[String]) -> Vec<String> {
+    let mut out = uris.to_vec();
+    for u in uris {
+        for prefix in ["https://cpan.metacpan.org/authors/id/", "http://cpan.metacpan.org/authors/id/"] {
+            if let Some(path) = u.strip_prefix(prefix) {
+                let alt = format!("https://www.cpan.org/authors/id/{path}");
+                if !out.contains(&alt) {
+                    out.push(alt);
+                }
+            }
+        }
+    }
+    out
 }
