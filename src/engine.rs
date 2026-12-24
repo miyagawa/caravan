@@ -1584,6 +1584,10 @@ impl Engine {
     }
 
     /// The perl version requirements are checked against: --target-perl's, or this perl's
+    pub fn requirement_perl_version(&self) -> &str {
+        self.perl_version()
+    }
+
     fn perl_version(&self) -> &str {
         self.target_core.as_ref().map_or(&self.perl.version, |c| &c.perl_version)
     }

@@ -411,6 +411,8 @@ pub(crate) struct InstallExtra {
     pub cpanfile: Option<cpanfile::CpanFile>,
     /// `requires 'perl', ...` of that cpanfile
     pub perl_req: Option<String>,
+    /// a cpanfile with nothing to install but its perl requirement: said once that's checked
+    pub nothing_to_install: Option<String>,
     pub no_static_install: bool,
     /// cpm's --target-perl
     pub target_perl: Option<String>,
@@ -676,6 +678,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     }
     o.keep_satisfying_targets = x.keep_satisfying_targets;
     o.dev_modules = x.dev_modules;
+    let o_target = x.target_perl.clone();
     o.target_perl = x.target_perl;
     if x.no_static_install {
         o.static_install = false;
@@ -695,11 +698,19 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // against the perl the dists are for: --target-perl's, else this one (PER-116)
     if let Some(want) = &x.perl_req
-        && !engine::satisfy_version(&engine.perl().version, want)
+        && !engine::satisfy_version(engine.requirement_perl_version(), want)
     {
-        eprintln!("! This needs perl {want}, but {} is {}", engine.perl().path.display(), engine.perl().version);
+        match &o_target {
+            Some(t) => eprintln!("! This needs perl {want}, but the target perl is {t}"),
+            None => eprintln!("! This needs perl {}, but {} is {}", want, engine.perl().path.display(), engine.perl().version),
+        }
         return ExitCode::from(1);
+    }
+    if let Some(note) = &x.nothing_to_install {
+        eprintln!("{note}");
+        return ExitCode::SUCCESS;
     }
     let report = engine.execute();
     trace::mark(|| "engine done".into());

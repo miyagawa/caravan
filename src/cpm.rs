@@ -227,8 +227,12 @@ fn install(args: &[String]) -> ExitCode {
         x.cpanfile = cf;
         a.targets = reqs.map.iter().filter(|(m, _)| *m != "perl").map(|(m, v)| if v.is_empty() || v == "0" { m.clone() } else { format!("{m}~{v}") }).collect();
         if a.targets.is_empty() {
-            eprintln!("There are no dependencies to install in {path}.");
-            return ExitCode::SUCCESS;
+            // a perl requirement alone is still checked, against --target-perl's (PER-116)
+            if x.perl_req.is_none() {
+                eprintln!("There are no dependencies to install in {path}.");
+                return ExitCode::SUCCESS;
+            }
+            x.nothing_to_install = Some(format!("There are no dependencies to install in {path}."));
         }
         // like cpm: the snapshot's versions first, then the usual lookups
         if Path::new(&snapshot).is_file() {
