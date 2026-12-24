@@ -437,7 +437,9 @@ fn is_help(args: &[String]) -> bool {
 /// of the arguments before they're parsed, and set for the run. Nothing after `--` is looked at.
 fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
     let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "update" | "list" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps"));
-    if !picks {
+    // carmel/carton exec and run: what follows is the command's, --cooldown included (PER-116)
+    let sub = if matches!(prog, "carmel" | "carton") { argv.get(1) } else { argv.get(1).filter(|c| matches!(c.as_str(), "carmel" | "carton")).and(argv.get(2)) };
+    if !picks || sub.is_some_and(|c| matches!(c.as_str(), "exec" | "run")) {
         return Ok(argv);
     }
     let mut out = Vec::with_capacity(argv.len());
