@@ -322,6 +322,9 @@ struct App {
     prefer_latest: std::cell::Cell<bool>,
     /// build.log of the last build that failed
     build_failure: std::cell::RefCell<Option<PathBuf>>,
+    /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
+    /// its next run resolves them afresh (PER-75)
+    full_update: std::cell::Cell<bool>,
     perl: OnceLock<Perl>,
     repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
     core: OnceLock<HashMap<String, String>>,
@@ -334,7 +337,7 @@ struct App {
 
 impl App {
     fn new(verbose: bool) -> App {
-        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
+        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
     }
 
     fn perl(&self) -> &Perl {
@@ -895,6 +898,7 @@ impl App {
         if !native() {
             println!("---> Checking updates...");
         }
+        self.full_update.set(args.is_empty());
         self.update_or_install(Some(&snapshot), args)
     }
 
@@ -1012,7 +1016,12 @@ impl App {
             if !project_opts().quiet {
                 println!("Resolved {n} {} ({} needed at run time){built} in {took}", if n == 1 { "dist" } else { "dists" }, runtime.len());
             }
-            let mut after: Vec<String> = arts.iter().map(|a| a.distname()).collect();
+            // what the snapshot now holds (test pins kept, PER-75), or what resolved (--frozen)
+            let saved = if self.frozen.get() { None } else { self.snapshot().ok().flatten() };
+            let mut after: Vec<String> = match saved {
+                Some(s) => s.dists.iter().map(|d| d.name.clone()).collect(),
+                None => arts.iter().map(|a| a.distname()).collect(),
+            };
             after.sort();
             print_changes(&before, &after);
         }
@@ -1232,22 +1241,6 @@ impl App {
         Ok(new)
     }
 
-    fn check_and_save_integrity(&self, artifacts: &[&Artifact]) -> Result<()> {
-        if !integrity_enabled() {
-            return Ok(());
-        }
-        let path = self.integrity_path();
-        let new = self.locked_hashes(artifacts)?;
-        if new.is_empty() && !path.exists() {
-            return Ok(());
-        }
-        let text: String = new.iter().map(|(p, h)| format!("{h}  {p}\n")).collect();
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-            std::fs::write(&path, text)?;
-        }
-        Ok(())
-    }
-
     /// --frozen: the artifacts must match the lock's hashes; nothing is written
     fn check_integrity_only(&self, artifacts: &[&Artifact]) -> Result<()> {
         if integrity_enabled() {
@@ -1257,7 +1250,6 @@ impl App {
     }
 
     fn save_snapshot(&self, artifacts: &[&Artifact]) -> Result<()> {
-        self.check_and_save_integrity(artifacts)?;
         let mut snap = Snapshot::new();
         for a in artifacts {
             snap.add(SnapshotDist {
@@ -1267,7 +1259,73 @@ impl App {
                 requirements: a.requirements().map,
             });
         }
+        let kept = self.keep_test_pins(artifacts, &mut snap);
+        self.check_and_save_integrity_keeping(artifacts, &kept)?;
         snap.save(&self.snapshot_path())
+    }
+
+    /// The old snapshot's dists that `bead test-deps` pinned for the dependencies' test
+    /// suites (PER-75): an install doesn't resolve test requirements, so they'd drop out.
+    /// Kept while a dist in the snapshot still asks for them (a test requirement of a built
+    /// dist, or any requirement of a kept one) and they still satisfy it; a full `bead update`
+    /// lets them go. Returns the kept dists' pathnames, for the .sha256.
+    fn keep_test_pins(&self, artifacts: &[&Artifact], snap: &mut Snapshot) -> Vec<String> {
+        if !native() || self.full_update.get() {
+            return vec![];
+        }
+        let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
+        let mut candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
+        if candidates.is_empty() {
+            return vec![];
+        }
+        // what the built dists' test suites ask for
+        let mut wants: Vec<(String, String)> = vec![];
+        for a in artifacts {
+            if let Some(m) = a.meta().and_then(|meta| meta.effective_prereqs(&[]).get("test", "requires").cloned()) {
+                wants.extend(m);
+            }
+        }
+        let mut kept = vec![];
+        loop {
+            let before = candidates.len();
+            candidates.retain(|d| {
+                let wanted = wants.iter().any(|(m, r)| {
+                    d.provides.get(m).is_some_and(|v| crate::engine::satisfy_version(v.as_deref().unwrap_or("0"), r)) && snap.find_module(m).is_none()
+                });
+                if wanted {
+                    wants.extend(d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())));
+                    snap.add((*d).clone());
+                    kept.push(d.pathname.clone());
+                }
+                !wanted
+            });
+            if candidates.len() == before {
+                break;
+            }
+        }
+        kept
+    }
+
+    fn check_and_save_integrity_keeping(&self, artifacts: &[&Artifact], kept: &[String]) -> Result<()> {
+        if !integrity_enabled() {
+            return Ok(());
+        }
+        let path = self.integrity_path();
+        let old = read_integrity(&path);
+        let mut new = self.locked_hashes(artifacts)?;
+        for p in kept {
+            if let Some(h) = old.get(p) {
+                new.insert(p.clone(), h.clone());
+            }
+        }
+        if new.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        let text: String = new.iter().map(|(p, h)| format!("{h}  {p}\n")).collect();
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&path, text)?;
+        }
+        Ok(())
     }
 
     fn dump_bootstrap(&self, artifacts: &[&Artifact]) -> Result<()> {
@@ -2163,6 +2221,26 @@ impl App {
             }
         }
         let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), true)?;
+        // pin them: the snapshot gains the test requirements' dists, which installs then keep
+        // (PER-75), so the next run tests against the same set
+        if native() && !self.frozen.get() {
+            let repo = self.repo();
+            let mut all: Vec<&Artifact> = main.iter().filter_map(|p| repo.by_path(p)).collect();
+            for p in &test_arts {
+                if let Some(a) = repo.by_path(p)
+                    && !all.iter().any(|b| b.path == a.path)
+                {
+                    all.push(a);
+                }
+            }
+            let before: Vec<String> = snapshot.as_ref().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
+            self.save_snapshot(&all)?;
+            let after: Vec<String> = self.snapshot()?.map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
+            if before != after {
+                println!("Pinned the test suites' requirements in cpanfile.snapshot:");
+                print_changes(&before, &after);
+            }
+        }
 
         let repo = self.repo();
         let find = |p: &PathBuf| repo.by_path(p);

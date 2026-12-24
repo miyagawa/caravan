@@ -83,7 +83,7 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 | `bead exec -- CMD` | runs CMD with the project's modules and perl |
 | `bead list` | lists the resolved distributions, by main module and version |
 | `bead list --outdated` | dists with a newer release on CPAN: whether `bead update` takes it, or which version range (the cpanfile's, or another dist's) keeps it out; exits 1 if any, for CI |
-| `bead test-deps [Foo]` | runs the dependencies' test suites (all, or the named ones) against exactly the project's set, in parallel (`-j N`, `--timeout SECONDS` per suite) |
+| `bead test-deps [Foo]` | runs the dependencies' test suites (all, or the named ones) against exactly the project's set, in parallel (`-j N`, `--timeout SECONDS` per suite). The suites' own requirements (Test::Time...) are pinned in `cpanfile.snapshot`, so the next run tests against the same set; `bead install` keeps them, and `bead update` lets them go |
 | `bead tree [Foo]` | the dependency tree, or the part under Foo |
 | `bead tree --invert Foo` | what requires Foo, every path up to the cpanfile ("why is this here?"); a dist shown before ends in `(*)` |
 | `bead show Foo` | Foo's version, distribution and place in the store |
