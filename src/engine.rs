@@ -1104,6 +1104,8 @@ impl Engine {
         }
         let mut d = Dist::empty(Source::Local);
         d.dir = Some(dir);
+        d.git = Some(url.to_string());
+        d.git_ref = rev.map(str::to_string);
         Some(d)
     }
 
@@ -2090,6 +2092,12 @@ impl Engine {
             "configure_requires": configure,
             "provides": prov,
         });
+        let mut json = json;
+        // where a git build came from: a cpanfile's git/ref picks builds by it (PER-90)
+        if let Some(g) = &dist.git {
+            json["git"] = g.clone().into();
+            json["git_ref"] = dist.git_ref.clone().into();
+        }
         if from_cpan {
             let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
                 Some(ib) => format!("{ib}/lib/perl5"),

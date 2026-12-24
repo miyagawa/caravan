@@ -447,14 +447,24 @@ impl App {
     // ---- resolution -----------------------------------------------------------------
 
     fn resolver<'a>(&'a self, repo: &'a Repository, snapshot: Option<&'a Snapshot>) -> Resolver<'a> {
-        // cpanfile `dist` options pin a module to one distribution, whatever else satisfies it
+        // cpanfile `dist`, `url` and `git` options pin a module to builds from there, whatever
+        // else satisfies it (PER-90)
         let pins = self
             .cpanfile()
             .ok()
             .map(|cf| {
                 cf.options
                     .iter()
-                    .filter_map(|(m, o)| o.dist.as_ref().map(|d| (m.clone(), crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(d)).distvname)))
+                    .filter_map(|(m, o)| {
+                        let pin = if let Some(g) = &o.git {
+                            Pin::Git(g.clone(), o.git_ref.clone())
+                        } else if let Some(u) = &o.url {
+                            Pin::Url(self.local_url(u))
+                        } else {
+                            Pin::Dist(crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(o.dist.as_ref()?)).distvname)
+                        };
+                        Some((m.clone(), pin))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -771,8 +781,6 @@ impl App {
         }
         let old = std::fs::read_to_string(&path).ok();
         let mut text = old.clone().unwrap_or_default();
-        let declared = |m: &str| old.as_deref().is_some_and(|o| crate::cpanfile_edit::remove(o, m).is_some());
-        let replaced: Vec<String> = specs.iter().filter(|s| !s.opts.is_empty() && declared(&s.module)).map(|s| s.module.clone()).collect();
         for s in &specs {
             text = crate::cpanfile_edit::add(&text, s, &phase);
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
@@ -783,30 +791,8 @@ impl App {
                 println!("---> Adding {}{v}{from} to {}", s.module, path.display());
             }
         }
-        // a module whose source is given resolves again: the snapshot's pin would keep the
-        // dist it had (a git ref changed by adding it again)
-        let snap_path = self.snapshot_path();
-        let old_snapshot = std::fs::read_to_string(&snap_path).ok();
-        if let Some(mut snap) = self.snapshot()? {
-            let mut changed = false;
-            for s in specs.iter().filter(|s| !s.opts.is_empty()) {
-                changed |= snap.remove_module(&s.module);
-            }
-            if changed {
-                snap.save(&snap_path)?;
-            }
-        }
         let res = self.edit_and_install(&path, old, &text);
-        if res.is_ok() {
-            for m in &replaced {
-                // the resolver takes a stored build that meets the version, from any source
-                eprintln!("! {m} had another line in the cpanfile: if the store has a build of {m} that meets its version, that one is used, whatever its source. To be sure of the new one, give its version too: requires '{m}', '== VERSION', ...;");
-            }
-        }
         if res.is_err() {
-            if let Some(o) = &old_snapshot {
-                std::fs::write(&snap_path, o)?;
-            }
             for (m, src) in &guessed {
                 eprintln!("! {m} was guessed from {src}'s name; if the dist's main module is another, name it: bead add Its::Module={src}");
             }
@@ -2011,6 +1997,33 @@ fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &s
 
 // ---- resolver (Carmel::Resolver) ----------------------------------------------------
 
+/// Where the cpanfile says a module comes from
+#[derive(Debug, Clone)]
+enum Pin {
+    /// `dist => 'AUTHOR/Foo-1.0.tar.gz'`: the build's Dist-Version
+    Dist(String),
+    /// `url => ...`: what the build was made from (a URL, or an absolute path)
+    Url(String),
+    /// `git => URL, ref => REF`
+    Git(String, Option<String>),
+}
+
+impl Pin {
+    /// Built from a git repo, a local path or a URL outside CPAN's authors/id, as a cpanfile
+    /// `git` or `url` asked: not CPAN's release of that version
+    fn from_elsewhere(a: &Artifact) -> bool {
+        a.pathname().is_empty() && (a.git().is_some() || a.target().is_some_and(|t| t.contains('/')))
+    }
+
+    fn matches(&self, a: &Artifact) -> bool {
+        match self {
+            Pin::Dist(d) => &a.distname() == d,
+            Pin::Url(u) => a.target() == Some(u.as_str()),
+            Pin::Git(g, r) => a.git() == Some((g.as_str(), r.as_deref())),
+        }
+    }
+}
+
 struct Resolver<'a> {
     repo: &'a Repository,
     snapshot: Option<&'a Snapshot>,
@@ -2020,8 +2033,8 @@ struct Resolver<'a> {
     /// loads that index, only when an unpinned requirement needs it
     latest: Option<Box<dyn Fn() -> Option<std::sync::Arc<crate::index::PackagesIndex>> + 'a>>,
     latest_index: OnceLock<Option<std::sync::Arc<crate::index::PackagesIndex>>>,
-    /// module -> the distribution the cpanfile pins it to (`dist => 'AUTHOR/Dist-1.0.tar.gz'`)
-    pins: HashMap<String, String>,
+    /// module -> where the cpanfile says it comes from (`dist`, `url`, `git`)
+    pins: HashMap<String, Pin>,
     /// module -> each requirement merged into it and who asked (a dist, or the cpanfile),
     /// to explain a conflict
     why: std::cell::RefCell<HashMap<String, Vec<(String, String)>>>,
@@ -2074,10 +2087,19 @@ impl<'a> Resolver<'a> {
                 }
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
             }
-            let ok = |a: &Artifact| self.allowed.is_none_or(|s| s.contains(&a.path));
+            // a build from another source than the cpanfile's doesn't count, even the
+            // snapshot's (the source changed): it's built again
+            let ok = |a: &Artifact| {
+                self.allowed.is_none_or(|s| s.contains(&a.path))
+                    && match pin {
+                        Some(p) => p.matches(a),
+                        // and a build from a repo or a patched tarball is only for those asking for it
+                        None => !Pin::from_elsewhere(a),
+                    }
+            };
             let artifact = match dist {
                 Some(d) => self.repo.find_dist_where(module, &d.name, ok).or_else(|| self.repo.find_dist(module, &d.name).filter(|a| ok(a))),
-                None if pin.is_some() => self.repo.find_match(module, |a| Some(&a.distname()) == pin && ok(a)),
+                None if pin.is_some() => self.repo.find_match(module, ok),
                 None => {
                     let floor = self
                         .latest()
@@ -2144,8 +2166,11 @@ impl<'a> Resolver<'a> {
 
     fn find_in_snapshot(&self, module: &str, root: &Requirements) -> Option<&'a SnapshotDist> {
         let d = self.snapshot?.find_module(module)?;
-        if self.pins.get(module).is_some_and(|p| p != &d.name) {
-            return None;
+        // pinned elsewhere: the snapshot's dist counts only if its build is from there
+        match self.pins.get(module) {
+            Some(Pin::Dist(dv)) if dv != &d.name => return None,
+            Some(p @ (Pin::Url(_) | Pin::Git(..))) if self.repo.find_dist_where(module, &d.name, |a| p.matches(a)).is_none() => return None,
+            _ => {}
         }
         accepts_all(root, &d.provides).then_some(d)
     }

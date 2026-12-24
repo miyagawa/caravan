@@ -59,8 +59,16 @@ $app->cmd_ok($bead, "add", "Bead::XT::Gt=file://$repo\@$head");
 my $cf = $dir->child('cpanfile')->slurp;
 is(() = $cf =~ /Bead::XT::Gt/g, 1, "one line for the module");
 like $cf, qr/ref => '$head'/;
-# a stored build that meets the version is used whatever its source (PER-90): say so
-like $app->stderr, qr/Bead::XT::Gt had another line in the cpanfile/;
+$app->cmd_ok($bead, "exec", "perl", "-MBead::XT::Gt", "-e", 'print $Bead::XT::Gt::VERSION');
+is $app->stdout, "2", "the new ref's build, not the stored v1 (PER-90)";
+
+# a source edited by hand works the same, and back again: v1's build is from tag v1
+my $text = $dir->child('cpanfile')->slurp;
+$text =~ s/ref => '$head'/ref => 'v1'/;
+$dir->child('cpanfile')->spew($text);
+$app->cmd_ok($bead, "install");
+$app->cmd_ok($bead, "exec", "perl", "-MBead::XT::Gt", "-e", 'print $Bead::XT::Gt::VERSION');
+is $app->stdout, "1", "the ref in the cpanfile decides";
 
 $app->cmd($bead, "add", "./vendor/Nope-1.tar.gz");
 isnt $app->exit_code, 0;

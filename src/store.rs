@@ -19,6 +19,10 @@ pub struct Artifact {
     pub path: PathBuf,
     package: String,
     pathname: String,
+    /// what was asked to be built (a URL, a path, a module), and a git build's repo and ref
+    target: Option<String>,
+    git: Option<String>,
+    git_ref: Option<String>,
     sha256: Option<String>,
     /// package -> version (None: undef), without stale `Foo.pm` keys or invalid names
     provides: BTreeMap<String, Option<String>>,
@@ -105,6 +109,9 @@ impl Artifact {
             path: dir.to_path_buf(),
             package: s("name").unwrap_or_default(),
             pathname: s("pathname").unwrap_or_default(),
+            target: s("target"),
+            git: s("git"),
+            git_ref: s("git_ref"),
             sha256: s("sha256"),
             provides,
             configure_requires: install["configure_requires"].as_object().into_iter().flatten().map(|(m, v)| (m.clone(), v.as_str().unwrap_or("0").to_string())).collect(),
@@ -128,6 +135,15 @@ impl Artifact {
 
     pub fn pathname(&self) -> &str {
         &self.pathname
+    }
+
+    pub fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    /// a git build's repository and the ref it was asked for
+    pub fn git(&self) -> Option<(&str, Option<&str>)> {
+        self.git.as_deref().map(|g| (g, self.git_ref.as_deref()))
     }
 
     pub fn provides(&self) -> &BTreeMap<String, Option<String>> {

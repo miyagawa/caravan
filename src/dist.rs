@@ -25,6 +25,9 @@ pub struct Dist {
     pub version: String,
     /// sha256 of the downloaded archive
     pub sha256: Option<String>,
+    /// a git checkout's repository and the ref asked for (recorded in install.json, PER-90)
+    pub git: Option<String>,
+    pub git_ref: Option<String>,
 }
 
 impl Dist {
@@ -42,6 +45,8 @@ impl Dist {
             dist: String::new(),
             version: String::new(),
             sha256: None,
+            git: None,
+            git_ref: None,
         }
     }
 
