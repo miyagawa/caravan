@@ -180,13 +180,17 @@ fn decimal(v: &[u64]) -> String {
     format!("{}.{:03}{:03}", v.first().unwrap_or(&5), v.get(1).unwrap_or(&0), v.get(2).unwrap_or(&0))
 }
 
-/// With no pin: if ./cpanfile has `requires 'perl', R` and `current` (a perl version like
-/// "5.034001") doesn't satisfy R, the highest installed perl that does, else (when
+/// With no pin: if the project's cpanfile (./cpanfile outside a project) has
+/// `requires 'perl', R` and `current` (a perl version like "5.034001") doesn't satisfy R,
+/// the highest installed perl that does, else (when
 /// allowed) the newest relocatable-perl release that does, installed.
 /// `perl` is the current perl, which evaluates the cpanfile (its plenv shim resolved: a
 /// version-manager shim can be slow).
 pub fn for_cpanfile(perl: &Path, current: &str) -> Option<PathBuf> {
-    let cf = crate::cpanfile::CpanFile::load(Path::new("cpanfile"), Some(perl)).ok()?;
+    // the project's cpanfile, wherever in it bead runs (exec and run stay in the invocation
+    // directory): ./cpanfile in a subdirectory isn't there, and picked the PATH perl
+    let file = PIN_BASE.get().map_or_else(|| PathBuf::from("cpanfile"), |root| root.join("cpanfile"));
+    let cf = crate::cpanfile::CpanFile::load(&file, Some(perl)).ok()?;
     let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
     let ok = |v: &str| crate::engine::satisfy_version(v, &want);
     if ok(current) {
