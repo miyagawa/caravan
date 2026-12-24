@@ -60,7 +60,7 @@ One crate at first with internal modules; split into a workspace if build times 
 cli/        clap subcommands, plus the cpanm/carmel/cpm wrapper front ends mapped to one Request type
 perl/       find perl, read %Config once (perl -V:... / -MConfig), cache it per perl binary
 version/    Perl version semantics (version.pm: decimal, dotted v-strings, _ alpha), ranges, CPAN::Meta::Requirements merging
-cpanfile/   parser + writer (see below)
+cpanfile/   evaluation through perl, writer (see below)
 snapshot/   cpanfile.snapshot reader + writer
 meta/       META.json / META.yml / MYMETA.* parsing, prereqs by phase/relationship, provides
 index/      resolvers: 02packages (local mirror or CPAN), MetaCPAN API (version ranges, history), cpanmetadb, snapshot, darkpan
@@ -79,6 +79,31 @@ backend, bzip2-rs or a pure-Rust bzip2, tar, zip, serde + serde_json, a pure-Rus
 (yaml-rust2/saphyr) for META.yml, sha2, crossbeam-channel, anyhow/thiserror. No tokio: the work
 is mostly subprocesses and a bounded number of downloads, so plain threads are simpler and fast
 enough. Release builds use `x86_64/aarch64-unknown-linux-musl` and macOS targets, statically linked.
+
+## Perl reimplemented in Rust
+
+Where bead does in Rust what a Perl module does for cpanm, Carton, Carmel or cpm. Each one
+can drift from the module it copies, so each needs a reason to exist (usually: it's on a hot
+path) and a way to check it against the real thing. This doesn't cover the cpanm, Carton
+and Carmel logic bead ports (that's the product), only the Perl libraries under it.
+**Keep this list current**: add a row when bead takes over something a Perl module did,
+remove it when the work goes back to perl.
+
+| bead | reimplements | why native | checked by | notes |
+|---|---|---|---|---|
+| `store.rs` `rollout_to` | ExtUtils::Install::install (blib → lib) | speed: 0.2s vs 0.9s for a warm `-L local` of Dist::Zilla | xt/diff (PER-69) | INSTALL.SKIP added late (ed3e82e); PER-98 moves it to ExtUtils::Install |
+| `store.rs` `install` | the packlist and `.meta/<dist>/install.json` that `make install` and Menlo write | goes with rollout | xt suites | |
+| `static_install.rs` | a Module::Build::Tiny-style build for `x_static_install: 1`; ExtUtils::MakeMaker's `fixin` (`#!perl` lines) | it's the static install spec; cpm does the same | xt/cpm `25_static_install.t`, xt/diff | man pages go through perl's pod2man |
+| `version.rs` | version.pm (parse, compare) | every resolution step compares versions | xt/version-diff (PER-99) | lenient on purpose: version.pm rejects `1.23-TRIAL`, bead reads 1.23 |
+| `requirements.rs` | CPAN::Meta::Requirements (ranges, `==`, `!=`, merging) | same | xt/version-diff (PER-99) | |
+| `meta.rs` | CPAN::Meta / CPAN::Meta::Converter (META v1 → v2 prereqs) | read for every dist | xt suites | PER-100 (differential test) is in the backlog |
+| `pmfile.rs` `static_version` | Module::Metadata (`$VERSION` of an installed module) | hundreds of installed-module checks per install | unit tests, xt suites | plain literals only; anything else (`version->declare`, `eval`, expressions) asks Module::Metadata in perl. PER-102 |
+| `pmfile.rs` `extract_packages` | Parse::PMFile (`provides` when META has none) | | xt suites | the perl fallback is `MM->parse_version`, not Parse::PMFile's own evaluation. PER-102 |
+| `dist.rs` | CPAN::DistnameInfo | | unit tests | |
+| `index.rs` | 02packages and MetaDB readers | simple formats | unit tests, xt suites | |
+| `snapshot.rs` | Carton::Snapshot (parser and emitter) | | unit round trip, xt/carton and xt/carmel suites | the emitter follows Carton::Snapshot::Emitter's layout |
+| `unpack.rs` | Archive::Tar / `tar`, Archive::Zip | no tar binary needed; parallel unpack | unit tests, xt suites, xt/diff | path sanitizing; `BEAD_DISABLE=par-unpack` |
+| `perl.rs` `Layout`, `.bead/Bead/Setup.pm` | local::lib's paths and env; Carmel::Setup | | xt suites | |
 
 ## Artifact store
 
@@ -213,14 +238,13 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
 
 ## cpanfile
 
-cpanfile is Perl code. bead parses the declarative DSL directly in Rust: `requires`,
-`recommends`, `suggests`, `conflicts`, `on 'phase' => sub {}`, `configure_requires`,
-`build_requires`, `test_requires`, `author_requires`, `feature 'x', 'desc' => sub {}`,
-`osname`, version ranges, and `dist`/`mirror`/`url`/`git`/`ref` options (Carmel/Carton
-extensions). When a file uses Perl the parser does not understand (variables, loops, `if
-($^O ...)`), bead evaluates it with the target perl through a small embedded pure-Perl shim
-that implements the DSL and prints JSON. No CPAN modules are needed. The writer (used by
-`add`/`remove`) edits the text in place and keeps comments and formatting.
+cpanfile is Perl code, and perl evaluates it (PER-101): a small embedded pure-Perl shim
+implements Module::CPANfile's DSL (`requires`, `recommends`, `suggests`, `conflicts`,
+`on 'phase' => sub {}`, `configure_requires`, `build_requires`, `test_requires`,
+`author_requires`, `feature 'x', 'desc' => sub {}`, `osname`, `mirror`, and the
+`dist`/`mirror`/`url`/`git`/`ref`/`configure_args`/`env` options) and prints JSON. No CPAN
+modules are needed. As in Module::CPANfile, a module declared twice keeps the last line. The
+writer (used by `add`/`remove`) edits the text in place and keeps comments and formatting.
 
 ## cpanfile.snapshot
 
