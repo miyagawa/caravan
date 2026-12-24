@@ -130,6 +130,7 @@ fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Foun
 
 /// The default mirrors a release's date is read from, after the run's own
 pub const BACKPAN: &str = "https://backpan.perl.org";
+const METACPAN_FILES: &str = "https://cpan.metacpan.org";
 
 fn cache_file(cache_dir: &Path, pathname: &str) -> std::path::PathBuf {
     cache_dir.join("release-dates").join(pathname.replace('/', "%"))
@@ -143,7 +144,7 @@ fn remember(cache_dir: &Path, pathname: &str, t: u64) {
     let _ = std::fs::write(&file, t.to_string());
 }
 
-/// Where `pathname` was found with its date: the mirror base it's on (None: BackPAN only)
+/// `pathname`'s date and where it can be downloaded: the base it was found on (None: BackPAN)
 fn dated(http: &Http, cache_dir: &Path, mirrors: &[String], pathname: &str) -> Option<(u64, Option<String>)> {
     for m in mirrors {
         let base = m.trim_end_matches('/');
@@ -156,19 +157,16 @@ fn dated(http: &Http, cache_dir: &Path, mirrors: &[String], pathname: &str) -> O
         remember(cache_dir, pathname, t);
         return Some((t, None));
     }
-    None
+    // cpan.metacpan.org serves BackPAN's files too, from another CDN (a single file can
+    // 404 on one edge); then MetaCPAN's release API for the date alone
+    if let Ok(Some(t)) = http.last_modified(&format!("{METACPAN_FILES}/authors/id/{pathname}")) {
+        remember(cache_dir, pathname, t);
+        return Some((t, Some(METACPAN_FILES.to_string())));
+    }
+    metacpan_date(http, cache_dir, pathname).map(|t| (t, None))
 }
 
-/// When `pathname` (A/AU/AUTHOR/Dist-1.0.tar.gz) was uploaded: the cache, else the
-/// Last-Modified of the tarball on a mirror or BackPAN (CPAN mirrors keep PAUSE's upload
-/// time; a DarkPAN works too), else MetaCPAN's release API
-pub fn release_date(http: &Http, cache_dir: &Path, mirrors: &[String], pathname: &str) -> Option<u64> {
-    if let Some(t) = std::fs::read_to_string(cache_file(cache_dir, pathname)).ok().and_then(|s| s.trim().parse().ok()) {
-        return Some(t);
-    }
-    if let Some((t, _)) = dated(http, cache_dir, mirrors, pathname) {
-        return Some(t);
-    }
+fn metacpan_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
     let parts: Vec<&str> = pathname.split('/').collect();
     let author = parts.get(2)?;
     let release = crate::dist::DistnameInfo::new(pathname).distvname;
@@ -177,6 +175,16 @@ pub fn release_date(http: &Http, cache_dir: &Path, mirrors: &[String], pathname:
     let t = parse_date(v["date"].as_str().or_else(|| v["release"]["date"].as_str())?)?;
     remember(cache_dir, pathname, t);
     Some(t)
+}
+
+/// When `pathname` (A/AU/AUTHOR/Dist-1.0.tar.gz) was uploaded: the cache, else the
+/// Last-Modified of the tarball on a mirror, BackPAN or cpan.metacpan.org (CPAN mirrors keep
+/// PAUSE's upload time; a DarkPAN works too), else MetaCPAN's release API
+pub fn release_date(http: &Http, cache_dir: &Path, mirrors: &[String], pathname: &str) -> Option<u64> {
+    if let Some(t) = std::fs::read_to_string(cache_file(cache_dir, pathname)).ok().and_then(|s| s.trim().parse().ok()) {
+        return Some(t);
+    }
+    dated(http, cache_dir, mirrors, pathname).map(|(t, _)| t)
 }
 
 /// The newest release of `package` that fits `range`, is below `below` (the too-new
