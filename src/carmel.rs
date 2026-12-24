@@ -2031,6 +2031,19 @@ impl App {
         for c in &changes {
             println!("{}", c.summary());
         }
+        match crate::audit::load_data(&cache_dir(), false) {
+            Ok(data) => {
+                let lines = advisory_changes(&data, &changes);
+                if !lines.is_empty() {
+                    println!();
+                    println!("Security advisories:");
+                    for l in &lines {
+                        println!("  {l}");
+                    }
+                }
+            }
+            Err(e) => eprintln!("! Can't check advisories: {e:#}"),
+        }
         if no_changes {
             return Ok(());
         }
@@ -3236,4 +3249,43 @@ fn advisories_then(data: &crate::audit::Data, dist: &str, current: &str, now: &[
         format!("{latest} fixes {} of them", now.len() - left)
     };
     format!("{} {} {current}; {then}", crate::audit::count(now), if now.len() == 1 { "affects" } else { "affect" })
+}
+
+/// bead diff (PER-115): the advisories each change fixes or brings in, by CVE (or CPANSA id
+/// when there's none yet): "Plack 1.0030 -> 1.0057 fixes 4 advisories (...): CVE-...".
+fn advisory_changes(data: &crate::audit::Data, changes: &[SnapshotChange]) -> Vec<String> {
+    let names = |advs: &[&crate::audit::Advisory]| {
+        let mut ids: Vec<String> = vec![];
+        for a in advs {
+            let id = a.cves.first().cloned().unwrap_or_else(|| a.id.clone());
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        const MAX: usize = 6;
+        let more = if ids.len() > MAX { format!(", ... ({} more)", ids.len() - MAX) } else { String::new() };
+        format!("{}{more}", ids.into_iter().take(MAX).collect::<Vec<_>>().join(", "))
+    };
+    let mut out = vec![];
+    for c in changes {
+        let old = c.old.as_ref().map(|o| data.affecting(&c.dist, &o.version)).unwrap_or_default();
+        let new = c.new.as_ref().map(|n| data.affecting(&c.dist, &n.version)).unwrap_or_default();
+        let fixed: Vec<&crate::audit::Advisory> = old.iter().copied().filter(|a| !new.iter().any(|b| b.id == a.id)).collect();
+        let brought: Vec<&crate::audit::Advisory> = new.iter().copied().filter(|a| !old.iter().any(|b| b.id == a.id)).collect();
+        let head = match (&c.old, &c.new) {
+            (Some(o), Some(n)) => format!("{} {} -> {}", c.dist, o.version, n.version),
+            (None, Some(n)) => format!("{} {} (added)", c.dist, n.version),
+            (Some(o), None) => format!("{} {} (removed)", c.dist, o.version),
+            (None, None) => continue,
+        };
+        if !fixed.is_empty() {
+            let verb = if c.new.is_some() { "fixes" } else { "takes away" };
+            out.push(format!("{head} {verb} {}: {}", crate::audit::count(&fixed), names(&fixed)));
+        }
+        if !brought.is_empty() {
+            let verb = if c.old.is_some() { "brings in" } else { "comes with" };
+            out.push(format!("{head} {verb} {}: {}", crate::audit::count(&brought), names(&brought)));
+        }
+    }
+    out
 }
