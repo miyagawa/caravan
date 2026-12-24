@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Benchmark harness (PER-27). Usage: xt/bench/run [target ...]   (default: Plack Moose Dancer2)
 # Scenarios per target, all with tests off and a shared download cache (xt/.tmp/bench/cache):
-#   cold-store   empty artifact store, tarballs + index cached     (configure/build/scheduling)
+#   cold-store   bead cpm install -L, empty artifact store, tarballs + index cached     (configure/build/scheduling)
 #   warm-new     warm store, empty target lib                      (resolution + materialization)
 #   noop         warm store, target already installed               (fixed per-command cost)
 #   carmel-cold  carmel install, empty store                        (Carmel build path)
@@ -24,11 +24,11 @@ printf '%-10s %10s %10s %8s %12s %12s %10s\n' target cold-store warm-new noop ca
 for t in $targets; do
   w=$B/$t; rm -rf $w; mkdir -p $w/p1 $w/p2
   # prime the download cache once (not timed)
-  BEAD_HOME=$w/prime $C install -L $w/prime/l $t >>$B/log 2>&1
+  BEAD_HOME=$w/prime $C cpm install -L $w/prime/l $t >>$B/log 2>&1
   export BEAD_HOME=$w/home
-  cs=$(timeit $C install -L $w/l1 $t)
-  wn=$(best 3 zsh -c "rm -rf $w/l2; $C install -L $w/l2 $t")
-  no=$(best 5 $C install -L $w/l1 $t)
+  cs=$(timeit $C cpm install -L $w/l1 $t)
+  wn=$(best 3 zsh -c "rm -rf $w/l2; $C cpm install -L $w/l2 $t")
+  no=$(best 5 $C cpm install -L $w/l1 $t)
   print "requires '$t';" > $w/p1/cpanfile; print "requires '$t';" > $w/p2/cpanfile
   export BEAD_HOME=$w/carmel
   cc=$(cd $w/p1 && timeit $C carmel install)
