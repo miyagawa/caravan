@@ -259,10 +259,12 @@ impl Meta {
             Value::String(s) => s != "0" && !s.is_empty(),
             _ => true,
         });
-        // Menlo and cpm test `$x && $x == 1`: JSON true, 1.0 and "1.0" opt in too
+        // Menlo and cpm test `$x && $x == 1`: JSON true, 1.0 and "1.0" opt in too, and 1.5
+        // doesn't (PER-116: `as i64` truncated it to 1)
+        let int = |f: f64| if f == 1.0 { 1 } else if f.fract() == 0.0 { f as i64 } else { 0 };
         m.x_static_install = v.get("x_static_install").and_then(|x| match x {
-            Value::Number(n) => n.as_f64().map(|f| if f == 1.0 { 1 } else { f as i64 }),
-            Value::String(s) => s.trim().parse::<f64>().ok().map(|f| if f == 1.0 { 1 } else { f as i64 }),
+            Value::Number(n) => n.as_f64().map(int),
+            Value::String(s) => s.trim().parse::<f64>().ok().map(int),
             Value::Bool(b) => Some(i64::from(*b)),
             _ => None,
         });
@@ -480,6 +482,9 @@ mod tests {
         assert_eq!(x(serde_json::json!(1.0)), Some(1));
         assert_eq!(x(serde_json::json!("1.0")), Some(1));
         assert_eq!(x(serde_json::json!(2)), Some(2));
+        assert_ne!(x(serde_json::json!(1.5)), Some(1));
+        assert_ne!(x(serde_json::json!("1.5")), Some(1));
+        assert_ne!(x(serde_json::json!(0.9)), Some(1));
         assert_eq!(x(serde_json::json!(false)), Some(0));
     }
 
