@@ -143,10 +143,78 @@ fn requires_line(indent: &str, spec: &Spec) -> String {
     l
 }
 
+/// A line without its comment: up to the first `#` outside a quoted string, so that
+/// `url => 'https://host/x.tar.gz#v1';` still ends its statement (PER-116)
+fn code_part(line: &str) -> &str {
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match quote {
+            Some(q) if c == '\\' => escaped = q == '"' || line[i + 1..].starts_with(['\\', '\'']),
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '#' => return &line[..i],
+            None => {}
+        }
+    }
+    line
+}
+
+/// `s` split at each `sep` outside a quoted string
+fn split_code(s: &str, sep: char) -> Vec<&str> {
+    let mut out = vec![];
+    let (mut start, mut quote, mut escaped) = (0, None, false);
+    for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match quote {
+            Some(_) if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == sep => {
+                out.push(&s[start..i]);
+                start = i + c.len_utf8();
+            }
+            None => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// A one-line `on 'test' => sub { requires 'Foo'; requires 'Bar' };` spread over lines, so
+/// that it can be edited as any block; None if line `i` isn't one.
+fn expand_one_line_block(lines: &[&str], i: usize) -> Option<Vec<String>> {
+    let line = lines[i];
+    let code = code_part(line);
+    let open = code.find('{')?;
+    let close = code.rfind('}')?;
+    if close < open || code.matches('{').count() != code.matches('}').count() {
+        return None;
+    }
+    let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+    let comment = line[code.len()..].trim();
+    let head = code[..=open].trim_end();
+    let mut out = vec![if comment.is_empty() { head.to_string() } else { format!("{head} {comment}") }];
+    for st in split_code(&code[open + 1..close], ';').into_iter().map(str::trim).filter(|s| !s.is_empty()) {
+        out.push(format!("{indent}    {st};"));
+    }
+    out.push(format!("{indent}{}", code[close..].trim()));
+    Some(out)
+}
+
 /// The last line of the statement starting at `i`: requires 'Foo',\n  dist => '...';
 fn stmt_end(lines: &[&str], i: usize) -> usize {
     let mut j = i;
-    while j + 1 < lines.len() && !lines[j].split('#').next().unwrap_or("").trim_end().ends_with(';') {
+    while j + 1 < lines.len() && !code_part(lines[j]).trim_end().ends_with(';') {
         j += 1;
     }
     j
@@ -170,7 +238,7 @@ fn phases(lines: &[&str]) -> Vec<String> {
     let mut stack: Vec<(String, i32)> = vec![];
     let mut depth = 0i32;
     for l in lines {
-        let code = l.split('#').next().unwrap_or("");
+        let code = code_part(l);
         out.push(stack.last().map(|(p, _)| p.clone()).unwrap_or_else(|| "runtime".into()));
         let t = code.trim_start();
         if let Some(rest) = t.strip_prefix("on ").or_else(|| t.strip_prefix("on(")) {
@@ -191,6 +259,14 @@ fn phases(lines: &[&str]) -> Vec<String> {
 /// Add (or update) `spec` in `phase` ("runtime", "test", "develop", ...).
 pub fn add(text: &str, spec: &Spec, phase: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
+    if phase != "runtime"
+        && let Some(i) = (0..lines.len()).find(|&i| opens_phase(lines[i], phase))
+        && let Some(expanded) = expand_one_line_block(&lines, i)
+    {
+        let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        out.splice(i..=i, expanded);
+        return add(&finish(out), spec, phase);
+    }
     let ph = phases(&lines);
     let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     // an existing declaration in that phase: rewrite it, keeping its indentation
@@ -208,11 +284,7 @@ pub fn add(text: &str, spec: &Spec, phase: &str) -> String {
         return finish(out);
     }
     // into an existing `on 'phase' => sub {` block, else a new one
-    let opener = (0..lines.len()).find(|&i| {
-        let t = lines[i].trim_start();
-        let names_phase = t.contains(&format!("'{phase}'")) || t.contains(&format!("\"{phase}\""));
-        (t.starts_with("on ") || t.starts_with("on(")) && names_phase && t.contains('{')
-    });
+    let opener = (0..lines.len()).find(|&i| opens_phase(lines[i], phase));
     match opener {
         Some(i) => {
             let last = (i + 1..lines.len()).take_while(|&j| ph[j] == phase).last().unwrap_or(i);
@@ -229,6 +301,15 @@ pub fn add(text: &str, spec: &Spec, phase: &str) -> String {
         }
     }
     finish(out)
+}
+
+/// Whether `line` opens an `on 'phase' => sub {` block
+fn opens_phase(line: &str, phase: &str) -> bool {
+    let t = code_part(line).trim_start();
+    let Some(rest) = t.strip_prefix("on ").or_else(|| t.strip_prefix("on(")) else { return false };
+    // 'test', "test" or a bare test, as phases() reads it
+    let name: String = rest.trim_start().trim_start_matches(['(', '\'', '"']).chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    name == phase && t.contains('{')
 }
 
 /// Remove `module`'s requires lines (in any phase). None if it isn't declared.
@@ -334,5 +415,24 @@ mod tests {
         let cf = "requires 'Moo';\nrequires \"Plack\", '1.0';\n";
         assert_eq!(remove(cf, "Plack").as_deref(), Some("requires 'Moo';\n"));
         assert_eq!(remove(cf, "Nope"), None);
+    }
+
+    #[test]
+    fn hash_inside_quotes() {
+        // PER-116: `#` in a quoted option isn't a comment; removing Foo kept eating lines
+        let cf = "requires 'Foo', url => 'https://example.com/Foo-1.0.tar.gz#v1';\nrequires 'Bar', configure_args => \"CFLAGS=-D#X\";\nrequires 'Baz'; # a comment\n";
+        assert_eq!(remove(cf, "Foo").as_deref(), Some("requires 'Bar', configure_args => \"CFLAGS=-D#X\";\nrequires 'Baz'; # a comment\n"));
+        assert_eq!(remove(cf, "Bar").as_deref(), Some("requires 'Foo', url => 'https://example.com/Foo-1.0.tar.gz#v1';\nrequires 'Baz'; # a comment\n"));
+        assert_eq!(code_part("requires 'It\\'s#here'; # c"), "requires 'It\\'s#here'; ");
+    }
+
+    #[test]
+    fn one_line_phase_block() {
+        // PER-116: added into the block, not after it into runtime
+        let cf = "requires 'Try::Tiny';\non 'develop' => sub { requires 'Moo' }; # dev\n";
+        assert_eq!(add(cf, &spec("Role::Tiny"), "develop"), "requires 'Try::Tiny';\non 'develop' => sub { # dev\n    requires 'Moo';\n    requires 'Role::Tiny';\n};\n");
+        assert_eq!(add(cf, &spec("Moo>=2"), "develop"), "requires 'Try::Tiny';\non 'develop' => sub { # dev\n    requires 'Moo', '2';\n};\n");
+        let two = "on test => sub { requires 'A'; requires 'B', '1.0'; };\n";
+        assert_eq!(add(two, &spec("C"), "test"), "on test => sub {\n    requires 'A';\n    requires 'B', '1.0';\n    requires 'C';\n};\n");
     }
 }
