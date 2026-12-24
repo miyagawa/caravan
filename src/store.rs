@@ -736,6 +736,13 @@ pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Pa
             relink_macho(to, store, &to_dir);
         }
     }
+    if cfg!(target_os = "linux")
+        && let Some(store) = artifact_dir.parent().and_then(Path::parent).and_then(Path::parent)
+    {
+        for (_, to) in pairs.iter().filter(|(_, to)| may_be_macho(to)) {
+            relink_elf(to, store, &to_dir);
+        }
+    }
     for (_, to) in &pairs {
         each(to);
     }
@@ -800,26 +807,7 @@ fn relink_macho(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathB
     let Ok(out) = std::process::Command::new("otool").arg("-l").arg(file).output() else { return };
     let text = String::from_utf8_lossy(&out.stdout);
     let Some(dir) = file.parent() else { return };
-    // the store path's rolled-out location: <store>/<AUTHOR>/<Dist>/blib/<d>/REST -> to_dir(d)/REST
-    let map = |p: &str| -> Option<String> {
-        let rest = Path::new(p).strip_prefix(store).ok()?;
-        let parts: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        let i = parts.iter().position(|c| c == "blib")?;
-        let target = to_dir(parts.get(i + 1)?)?.join(parts[i + 2..].iter().collect::<PathBuf>());
-        let (dir, target) = (std::path::absolute(dir).ok()?, std::path::absolute(&target).ok()?);
-        // the library's dist may not be rolled out: Alien:: dists are often configure-time
-        // requirements only, yet their shared libraries are loaded at run time
-        if !target.exists() && std::fs::symlink_metadata(&target).is_err() {
-            let src = Path::new(p);
-            if src.is_dir() {
-                let _ = copy_tree(src, &target);
-            } else if let Some(parent) = target.parent() {
-                let _ = std::fs::create_dir_all(parent);
-                let _ = copy_tree_file(src, &target);
-            }
-        }
-        Some(format!("@loader_path/{}", relative_path(&dir, &target).display()))
-    };
+    let map = |p: &str| rolled_out(p, store, to_dir, dir).map(|r| format!("@loader_path/{}", r.display()));
     let mut args: Vec<String> = vec![];
     let mut cmd = "";
     for line in text.lines().map(str::trim) {
@@ -845,6 +833,115 @@ fn relink_macho(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathB
         quiet(std::process::Command::new("codesign").args(["-f", "-s", "-"]).arg(file));
         crate::trace::mark(|| format!("relinked {}", file.display()));
     }
+}
+
+/// A store path's rolled-out location (<store>/<AUTHOR>/<Dist>/blib/<d>/REST -> to_dir(d)/REST),
+/// relative to `dir`. The library's dist may not be rolled out: Alien:: dists are often
+/// configure-time requirements only, yet their shared libraries are loaded at run time, so
+/// it's copied there then.
+fn rolled_out(p: &str, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>, dir: &Path) -> Option<PathBuf> {
+    let rest = Path::new(p).strip_prefix(store).ok()?;
+    let parts: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let i = parts.iter().position(|c| c == "blib")?;
+    let target = to_dir(parts.get(i + 1)?)?.join(parts[i + 2..].iter().collect::<PathBuf>());
+    let (dir, target) = (std::path::absolute(dir).ok()?, std::path::absolute(&target).ok()?);
+    if !target.exists() && std::fs::symlink_metadata(&target).is_err() {
+        let src = Path::new(p);
+        if src.is_dir() {
+            let _ = copy_tree(src, &target);
+        } else if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            let _ = copy_tree_file(src, &target);
+        }
+    }
+    Some(relative_path(&dir, &target))
+}
+
+/// Linux's side of relink_macho: an ELF's DT_RUNPATH / DT_RPATH entries into the store become
+/// `$ORIGIN`-relative ones, written in place (padded with NULs) when they fit, which they do
+/// unless the rollout is deeper than the store. 64-bit little-endian ELF only; anything else
+/// stays as it was.
+fn relink_elf(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>) {
+    if file.is_symlink() {
+        return;
+    }
+    let Ok(mut bytes) = std::fs::read(file) else { return };
+    let needle = store.to_string_lossy();
+    if bytes.len() < 64 || bytes[..4] != [0x7f, b'E', b'L', b'F'] || !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()) {
+        return;
+    }
+    let Some(dir) = file.parent() else { return };
+    let edits = elf_rpath_edits(&bytes, &|p| rolled_out(p, store, to_dir, dir).map(|r| format!("$ORIGIN/{}", r.display())));
+    if edits.is_empty() {
+        return;
+    }
+    for (off, new) in edits {
+        bytes[off..off + new.len()].copy_from_slice(&new);
+    }
+    // a fresh file, so a hard link elsewhere keeps its bytes
+    let tmp = file.with_extension("bead-relink");
+    let mode = std::fs::metadata(file).map(|m| m.permissions());
+    if std::fs::write(&tmp, &bytes).is_ok() {
+        if let Ok(m) = mode {
+            let _ = std::fs::set_permissions(&tmp, m);
+        }
+        if std::fs::rename(&tmp, file).is_ok() {
+            crate::trace::mark(|| format!("relinked {}", file.display()));
+        }
+    }
+}
+
+/// The in-place edits that rewrite `bytes`' DT_RUNPATH / DT_RPATH strings: (offset, new bytes,
+/// as long as the old string, NUL-padded). An entry `map` returns None for is kept; a string
+/// that would grow is left alone.
+fn elf_rpath_edits(bytes: &[u8], map: &dyn Fn(&str) -> Option<String>) -> Vec<(usize, Vec<u8>)> {
+    // ELFCLASS64, little-endian
+    if bytes.len() < 64 || bytes[4] != 2 || bytes[5] != 1 {
+        return vec![];
+    }
+    let u16_at = |o: usize| bytes.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let u32_at = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let u64_at = |o: usize| bytes.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
+    let (Some(phoff), Some(phentsize), Some(phnum)) = (u64_at(0x20), u16_at(0x36), u16_at(0x38)) else { return vec![] };
+    // (vaddr, offset, filesz) of each PT_LOAD; the PT_DYNAMIC segment's file range
+    let mut loads = vec![];
+    let mut dynamic = None;
+    for i in 0..phnum {
+        let ph = phoff + i * phentsize;
+        let (Some(ty), Some(off), Some(vaddr), Some(filesz)) = (u32_at(ph), u64_at(ph + 8), u64_at(ph + 16), u64_at(ph + 32)) else { return vec![] };
+        match ty {
+            1 => loads.push((vaddr, off, filesz)),
+            2 => dynamic = Some((off, filesz)),
+            _ => {}
+        }
+    }
+    let Some((doff, dsize)) = dynamic else { return vec![] };
+    let mut strtab = None;
+    let mut paths = vec![];
+    for e in (doff..doff + dsize).step_by(16) {
+        let (Some(tag), Some(val)) = (u64_at(e), u64_at(e + 8)) else { break };
+        match tag {
+            0 => break,
+            5 => strtab = Some(val),
+            15 | 29 => paths.push(val),
+            _ => {}
+        }
+    }
+    let Some(strtab) = strtab.and_then(|a| loads.iter().find(|(v, _, n)| a >= *v && a < v + n).map(|(v, o, _)| a - v + o)) else { return vec![] };
+    let mut out = vec![];
+    for p in paths {
+        let start = strtab + p;
+        let Some(len) = bytes.get(start..).and_then(|b| b.iter().position(|&c| c == 0)) else { continue };
+        let Ok(old) = std::str::from_utf8(&bytes[start..start + len]) else { continue };
+        let new = old.split(':').map(|e| map(e).unwrap_or_else(|| e.to_string())).collect::<Vec<_>>().join(":");
+        if new == old || new.len() > len {
+            continue;
+        }
+        let mut b = new.into_bytes();
+        b.resize(len, 0);
+        out.push((start, b));
+    }
+    out
 }
 
 /// `to` relative to the directory `from` (both absolute)
@@ -967,5 +1064,59 @@ mod perl_version_tests {
         assert_eq!(d("5.006"), "5.006");
         assert_eq!(d(">= 5.8.1"), ">= 5.8.1");
         assert_eq!(d("0"), "0");
+    }
+}
+
+#[cfg(test)]
+mod elf_tests {
+    use super::elf_rpath_edits;
+
+    /// A minimal ELF64 LE: one PT_LOAD over the whole file, a PT_DYNAMIC with DT_STRTAB and
+    /// DT_RUNPATH, and the string table
+    fn tiny_elf(runpath: &str) -> (Vec<u8>, usize) {
+        let mut b = vec![0u8; 0x200];
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = 2;
+        b[5] = 1;
+        b[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        b[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        b[0x38..0x3a].copy_from_slice(&2u16.to_le_bytes());
+        let ph = |b: &mut Vec<u8>, at: usize, ty: u32, off: u64, vaddr: u64, size: u64| {
+            b[at..at + 4].copy_from_slice(&ty.to_le_bytes());
+            b[at + 8..at + 16].copy_from_slice(&off.to_le_bytes());
+            b[at + 16..at + 24].copy_from_slice(&vaddr.to_le_bytes());
+            b[at + 32..at + 40].copy_from_slice(&size.to_le_bytes());
+        };
+        // loaded at 0x1000: vaddr = offset + 0x1000
+        ph(&mut b, 64, 1, 0, 0x1000, 0x200);
+        ph(&mut b, 120, 2, 0x100, 0x1100, 48);
+        let ent = |b: &mut Vec<u8>, at: usize, tag: u64, val: u64| {
+            b[at..at + 8].copy_from_slice(&tag.to_le_bytes());
+            b[at + 8..at + 16].copy_from_slice(&val.to_le_bytes());
+        };
+        ent(&mut b, 0x100, 5, 0x1180);
+        ent(&mut b, 0x110, 29, 1);
+        b[0x181..0x181 + runpath.len()].copy_from_slice(runpath.as_bytes());
+        (b, 0x181)
+    }
+
+    #[test]
+    fn runpath() {
+        let old = "/store/builds/A/Alien-X-1/blib/arch/auto/share/dist/Alien-X/lib:/usr/lib";
+        let (b, at) = tiny_elf(old);
+        let map = |p: &str| p.starts_with("/store/").then(|| "$ORIGIN/../../share/lib".to_string());
+        let edits = elf_rpath_edits(&b, &map);
+        assert_eq!(edits.len(), 1);
+        let (off, new) = &edits[0];
+        assert_eq!(*off, at);
+        assert_eq!(new.len(), old.len(), "rewritten in place");
+        assert_eq!(std::str::from_utf8(&new[..new.iter().position(|&c| c == 0).unwrap()]).unwrap(), "$ORIGIN/../../share/lib:/usr/lib");
+        // nothing into the store, or a longer string: no edit
+        assert!(elf_rpath_edits(&tiny_elf("/usr/lib").0, &map).is_empty());
+        assert!(elf_rpath_edits(&tiny_elf("/store/x").0, &|_| Some("x".repeat(40))).is_empty());
+        // not ELF64 LE
+        let mut be = b.clone();
+        be[5] = 2;
+        assert!(elf_rpath_edits(&be, &map).is_empty());
     }
 }

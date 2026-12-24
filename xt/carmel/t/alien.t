@@ -1,14 +1,15 @@
 # bead: an XS module linked against an Alien's shared library keeps working when its
 # rollout moves away from the store (Carmel #61): the library path is rewritten to
-# @loader_path and the library is rolled out with it, though HTML::T5 needs
-# Alien::TidyHTML5 only at configure time.
+# @loader_path (macOS) or $ORIGIN (Linux's RUNPATH) and the library is rolled out with it,
+# though HTML::T5 needs Alien::TidyHTML5 only at configure time.
 use strict;
 use Test::More;
 use Bead::XT;
 use Bead::XT::CLI 'carmel';
 
 plan skip_all => "bead only" unless Bead::XT::is_bead();
-plan skip_all => "macOS only (\@loader_path)" unless $^O eq 'darwin';
+plan skip_all => "macOS and Linux only" unless $^O eq 'darwin' || $^O eq 'linux';
+plan skip_all => "needs readelf" if $^O eq 'linux' && !grep { -x "$_/readelf" } split /:/, $ENV{PATH};
 plan skip_all => "needs cmake to build tidy-html5" unless grep { -x "$_/cmake" } split /:/, $ENV{PATH};
 
 my $app = cli();
@@ -25,11 +26,18 @@ if ($app->stdout ne "ok") {
 }
 $app->run_ok("rollout");
 
-my ($bundle) = grep /T5\.bundle$/, map { chomp; $_ } `find @{[ $app->dir ]}/local -name T5.bundle`;
-ok $bundle, "rolled out T5.bundle";
-my $cmds = `otool -l $bundle`;
-like $cmds, qr{path \@loader_path/}, "rpath is relative";
-unlike $cmds, qr{path .*/builds/}, "no rpath into the store";
+my $name = $^O eq 'darwin' ? 'T5.bundle' : 'T5.so';
+my ($bundle) = grep /\Q$name\E$/, map { chomp; $_ } `find @{[ $app->dir ]}/local -name $name`;
+ok $bundle, "rolled out $name";
+if ($^O eq 'darwin') {
+    my $cmds = `otool -l $bundle`;
+    like $cmds, qr{path \@loader_path/}, "rpath is relative";
+    unlike $cmds, qr{path .*/builds/}, "no rpath into the store";
+} else {
+    my $dyn = `readelf -d $bundle`;
+    diag grep { /PATH/ } split /^/m, $dyn;
+    unlike $dyn, qr{R(?:UN)?PATH.*/builds/}, "no RUNPATH into the store";
+}
 
 my $elsewhere = Path::Tiny->tempdir;
 system("cp", "-R", $app->dir->child('local')->stringify, "$elsewhere/") == 0 or die;
