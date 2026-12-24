@@ -49,6 +49,53 @@ pub fn unpack(file: &Path, dest_dir: &Path) -> Result<PathBuf> {
     }
 }
 
+/// The contents of the first file directly under the archive's root directory whose name
+/// `want` accepts (bead diff reads Changes this way, without unpacking).
+pub fn read_top_file(file: &Path, want: impl Fn(&str) -> bool) -> Result<Option<(String, Vec<u8>)>> {
+    let lower = file.to_string_lossy().to_ascii_lowercase();
+    let top = |p: &Path| -> Option<String> {
+        let rel = safe_rel(p)?;
+        let parts: Vec<_> = rel.components().collect();
+        (parts.len() == 2).then(|| parts[1].as_os_str().to_string_lossy().into_owned()).filter(|n| want(n))
+    };
+    if lower.ends_with(".zip") {
+        let mut z = zip::ZipArchive::new(File::open(file)?)?;
+        for i in 0..z.len() {
+            let mut e = z.by_index(i)?;
+            if let Some(n) = e.enclosed_name().as_deref().and_then(top)
+                && e.is_file()
+            {
+                let mut v = vec![];
+                e.read_to_end(&mut v)?;
+                return Ok(Some((n, v)));
+            }
+        }
+        return Ok(None);
+    }
+    let f = BufReader::new(File::open(file).with_context(|| format!("opening {}", file.display()))?);
+    let reader: Box<dyn Read> = if lower.ends_with(".gz") || lower.ends_with(".tgz") {
+        Box::new(flate2::read::GzDecoder::new(f))
+    } else if lower.ends_with(".bz2") || lower.ends_with(".tbz") {
+        Box::new(bzip2_rs::DecoderReader::new(f))
+    } else {
+        Box::new(f)
+    };
+    let mut ar = tar::Archive::new(reader);
+    for e in ar.entries()? {
+        let mut e = e?;
+        if !e.header().entry_type().is_file() {
+            continue;
+        }
+        let path = e.path()?.into_owned();
+        if let Some(n) = top(&path) {
+            let mut v = vec![];
+            e.read_to_end(&mut v)?;
+            return Ok(Some((n, v)));
+        }
+    }
+    Ok(None)
+}
+
 /// A regular file for a writer thread: path, contents, mode, mtime
 struct FileJob {
     out: PathBuf,

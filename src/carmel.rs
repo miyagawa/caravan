@@ -282,6 +282,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         "remove" | "rm" => app.cmd_remove(&args),
         "package" | "bundle" | "vendor" => app.cmd_package(),
         "index" => app.cmd_index(),
+        "diff" if native() => app.cmd_diff_native(&args),
         "diff" => app.cmd_diff(),
         "test-deps" => app.cmd_test_deps(&args),
         "difftool" => app.cmd_difftool(&args),
@@ -1674,16 +1675,120 @@ impl App {
         if self.verbose {
             return self.text_diff(old, new);
         }
-        // dist name => [old, new] as (distvname, version)
-        let mut dists: BTreeMap<String, [Option<(String, String)>; 2]> = BTreeMap::new();
-        for (i, s) in [old, new].iter().enumerate() {
-            for d in &s.dists {
-                let info = crate::dist::DistnameInfo::new(&d.pathname);
-                dists.entry(info.dist.clone()).or_default()[i] = Some((info.distvname, info.version));
+        for c in snapshot_changes(old, new) {
+            println!("{}", c.summary());
+        }
+    }
+
+    /// `bead diff [REF | OLD NEW] [--no-changes]`: what changed in cpanfile.snapshot since
+    /// git's HEAD (or REF, or between two snapshot files), and for each upgraded or
+    /// downgraded dist, what its changelog adds (PER-76).
+    fn cmd_diff_native(&self, args: &[String]) -> Result<()> {
+        let mut no_changes = false;
+        let mut pos = vec![];
+        for a in args {
+            match a.as_str() {
+                "--no-changes" => no_changes = true,
+                s if s.starts_with('-') => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes]\n"),
+                s => pos.push(s.to_string()),
             }
         }
-        let mut keys: Vec<&String> = dists.keys().collect();
-        keys.sort_by_key(|k| k.to_lowercase());
+        let (old, new, against) = match pos.as_slice() {
+            [] => (self.git_snapshot("HEAD")?, Snapshot::load(&self.snapshot_path())?, "HEAD".to_string()),
+            [r] => (self.git_snapshot(r)?, Snapshot::load(&self.snapshot_path())?, r.clone()),
+            [a, b] => (Snapshot::load(Path::new(a))?, Snapshot::load(Path::new(b))?, a.clone()),
+            _ => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes]\n"),
+        };
+        let changes = snapshot_changes(&old, &new);
+        if changes.is_empty() {
+            println!("No changes to the snapshot since {against}");
+            return Ok(());
+        }
+        for c in &changes {
+            println!("{}", c.summary());
+        }
+        if no_changes {
+            return Ok(());
+        }
+        let tmp = bead_home().join("tmp").join(format!("diff-{}", std::process::id()));
+        for c in changes.iter().filter(|c| c.kind == 'M') {
+            let (Some(o), Some(n)) = (&c.old, &c.new) else { continue };
+            println!();
+            let head = format!("{} {} -> {}", c.dist, o.version, n.version);
+            if o.pathname.is_empty() || n.pathname.is_empty() {
+                println!("{head}: not from CPAN, no changelog to compare");
+                continue;
+            }
+            let read = |p: &str| -> Result<Option<(String, String)>> {
+                let file = self.dist_archive(p, &tmp)?;
+                Ok(crate::unpack::read_top_file(&file, is_changelog)?.map(|(name, b)| (name, String::from_utf8_lossy(&b).into_owned())))
+            };
+            match (read(&o.pathname), read(&n.pathname)) {
+                (Ok(old_log), Ok(Some((name, new_text)))) => {
+                    let old_text = old_log.map(|(_, t)| t).unwrap_or_default();
+                    let added = changelog_added(&old_text, &new_text, &o.version, &n.version);
+                    if added.is_empty() {
+                        println!("{head}: nothing new in {name}");
+                        continue;
+                    }
+                    println!("{head} ({name}):");
+                    const MAX: usize = 60;
+                    for l in added.iter().take(MAX) {
+                        println!("  {l}");
+                    }
+                    if added.len() > MAX {
+                        println!("  ... {} more lines", added.len() - MAX);
+                    }
+                }
+                (Ok(_), Ok(None)) => println!("{head}: no changelog"),
+                (Err(e), _) | (_, Err(e)) => println!("{head}: can't read the archives: {e}"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    fn git_snapshot(&self, rev: &str) -> Result<Snapshot> {
+        let rel = relative_to(&self.snapshot_path(), &cwd());
+        let out = std::process::Command::new("git").arg("show").arg(format!("{rev}:{rel}")).stderr(std::process::Stdio::null()).output()?;
+        if !out.status.success() || out.stdout.is_empty() {
+            bail!("Can't read {rel} at {rev}: not in a git repository, or not committed there\n");
+        }
+        parse_snapshot_bytes(&out.stdout)
+    }
+
+    /// A snapshot dist's archive: from the download cache, else downloaded into `tmp`.
+    fn dist_archive(&self, pathname: &str, tmp: &Path) -> Result<PathBuf> {
+        let cache = cache_dir().join("dists");
+        if let Some(p) = std::fs::read_dir(&cache).into_iter().flatten().flatten().map(|e| e.path().join(pathname)).find(|p| p.is_file()) {
+            return Ok(p);
+        }
+        let base = self.mirror().unwrap_or_else(|| "https://cpan.metacpan.org".to_string());
+        let dest = tmp.join(pathname);
+        std::fs::create_dir_all(dest.parent().unwrap())?;
+        let url = format!("{}/authors/id/{pathname}", base.trim_end_matches('/'));
+        if !self.http.download(&url, &dest)? {
+            bail!("{url}: not found");
+        }
+        Ok(dest)
+    }
+}
+
+/// A dist that differs between two snapshots: A(dded), D(eleted) or M(odified)
+struct SnapshotChange {
+    kind: char,
+    dist: String,
+    old: Option<ChangeSide>,
+    new: Option<ChangeSide>,
+}
+
+struct ChangeSide {
+    version: String,
+    pathname: String,
+}
+
+impl SnapshotChange {
+    fn summary(&self) -> String {
         let color = |code: u8, t: &str| {
             if std::io::IsTerminal::is_terminal(&std::io::stdout()) && std::env::var_os("NO_COLOR").is_none() {
                 format!("\x1b[{code}m{t}\x1b[0m")
@@ -1691,16 +1796,124 @@ impl App {
                 t.to_string()
             }
         };
-        for k in keys {
-            match &dists[k] {
-                [Some(o), Some(n)] if o.0 == n.0 => {}
-                [None, Some(n)] => println!("{} {} ({})", color(33, "A"), k, color(32, &n.1)),
-                [Some(o), None] => println!("{} {} ({})", color(33, "D"), k, color(31, &o.1)),
-                [Some(o), Some(n)] => println!("{} {} ({} -> {})", color(32, "M"), k, color(31, &o.1), color(32, &n.1)),
-                _ => {}
+        match (&self.old, &self.new) {
+            (None, Some(n)) => format!("{} {} ({})", color(33, "A"), self.dist, color(32, &n.version)),
+            (Some(o), None) => format!("{} {} ({})", color(33, "D"), self.dist, color(31, &o.version)),
+            (Some(o), Some(n)) => format!("{} {} ({} -> {})", color(32, "M"), self.dist, color(31, &o.version), color(32, &n.version)),
+            _ => String::new(),
+        }
+    }
+}
+
+/// (distvname, version, pathname)
+type SideKey = (String, String, String);
+
+fn snapshot_changes(old: &Snapshot, new: &Snapshot) -> Vec<SnapshotChange> {
+    // dist name => [old, new] as (distvname, version, pathname); a dist from a url or git
+    // has no pathname, so it goes by its snapshot name
+    let mut dists: BTreeMap<String, [Option<SideKey>; 2]> = BTreeMap::new();
+    for (i, s) in [old, new].iter().enumerate() {
+        for d in &s.dists {
+            let info = crate::dist::DistnameInfo::new(if d.pathname.is_empty() { &d.name } else { &d.pathname });
+            let key = if info.dist.is_empty() { d.name.clone() } else { info.dist.clone() };
+            dists.entry(key).or_default()[i] = Some((info.distvname, info.version, d.pathname.clone()));
+        }
+    }
+    let mut keys: Vec<String> = dists.keys().cloned().collect();
+    keys.sort_by_key(|k| k.to_lowercase());
+    let side = |x: &Option<SideKey>| x.as_ref().map(|(_, v, p)| ChangeSide { version: v.clone(), pathname: p.clone() });
+    let mut out = vec![];
+    for k in keys {
+        let [o, n] = &dists[&k];
+        let kind = match (o, n) {
+            (Some(o), Some(n)) if o.0 == n.0 && o.2 == n.2 => continue,
+            (None, Some(_)) => 'A',
+            (Some(_), None) => 'D',
+            (Some(_), Some(_)) => 'M',
+            _ => continue,
+        };
+        out.push(SnapshotChange { kind, dist: k.clone(), old: side(o), new: side(n) });
+    }
+    out
+}
+
+fn is_changelog(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(), "changes" | "changelog" | "changes.md" | "changelog.md" | "changes.txt" | "history" | "history.md" | "news" | "changes.pod")
+}
+
+/// Whether a changelog line starts the entry for `version`: "0.32  2024-08-16",
+/// "v0.32", "## [0.32] - ...", "Version 0.32", "0.32:".
+fn starts_entry(line: &str, version: &str) -> bool {
+    let v = version.trim_start_matches('v');
+    !v.is_empty()
+        && line.split_whitespace().take(3).any(|w| {
+            let w = w.trim_matches(|c: char| matches!(c, '#' | '*' | '-' | '[' | ']' | '(' | ')' | ':' | ',' | '=' | '\'' | '"'));
+            w.strip_prefix('v').unwrap_or(w) == v
+        })
+}
+
+/// What `new` adds over `old`, for a changelog. By version first: from the line that starts
+/// `new_v`'s entry to the one that starts `old_v`'s (newest first or last). Else by text:
+/// past the lines both start with (the title), up to where `new` goes on as `old` did
+/// (three lines in a row).
+fn changelog_added<'a>(old: &str, new: &'a str, old_v: &str, new_v: &str) -> Vec<&'a str> {
+    let o: Vec<&str> = old.lines().collect();
+    let n: Vec<&'a str> = new.lines().collect();
+    let trim = |mut v: Vec<&'a str>| {
+        while v.last().is_some_and(|l| l.trim().is_empty()) {
+            v.pop();
+        }
+        while v.first().is_some_and(|l| l.trim().is_empty()) {
+            v.remove(0);
+        }
+        v
+    };
+    if let (Some(a), Some(b)) = (n.iter().position(|l| starts_entry(l, new_v)), n.iter().position(|l| starts_entry(l, old_v))) {
+        if a < b {
+            return trim(n[a..b].to_vec());
+        }
+        // newest last: from just after the old entry's end, which is the next entry's start
+        let after = (b + 1..n.len()).find(|&i| i >= a || starts_entry_any(n[i])).unwrap_or(a);
+        return trim(n[after.min(a)..].to_vec());
+    }
+    let mut p = 0;
+    while p < o.len() && p < n.len() && o[p].trim_end() == n[p].trim_end() {
+        p += 1;
+    }
+    let rest = &o[p..];
+    let key: Vec<&str> = rest.iter().map(|l| l.trim_end()).filter(|l| !l.trim().is_empty()).take(3).collect();
+    let mut end = n.len();
+    if !key.is_empty() {
+        'scan: for q in p..n.len() {
+            let mut k = 0;
+            for l in &n[q..] {
+                let l = l.trim_end();
+                if l.trim().is_empty() {
+                    continue;
+                }
+                if l != key[k] {
+                    continue 'scan;
+                }
+                k += 1;
+                if k == key.len() {
+                    end = q;
+                    break 'scan;
+                }
             }
         }
     }
+    trim(n[p..end].to_vec())
+}
+
+/// A line that looks like the start of some version's entry: a version number among its
+/// first words
+fn starts_entry_any(line: &str) -> bool {
+    !line.starts_with([' ', '\t'])
+        && line.split_whitespace().take(3).any(|w| {
+            let w = w.trim_matches(|c: char| matches!(c, '#' | '*' | '-' | '[' | ']' | '(' | ')' | ':' | ','));
+            let w = w.strip_prefix('v').unwrap_or(w);
+            w.contains('.') && w.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_')
+        })
 }
 
 impl App {
@@ -2466,4 +2679,34 @@ pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
     let app = App::new(false);
     let repo = app.repo();
     repo.find(module, req).map(|a| a.path.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changelog_newest_first() {
+        let old = "Revision history for Foo\n\n0.30  2017-01-01\n  - old thing\n";
+        let new = "Revision history for Foo\n\n0.32  2024-08-16\n  - newest\n\n0.31  2021-11-23\n  - newer\n\n0.30  2017-01-01\n  - old thing\n";
+        assert_eq!(changelog_added(old, new, "0.30", "0.32"), vec!["0.32  2024-08-16", "  - newest", "", "0.31  2021-11-23", "  - newer"]);
+        // markdown headings, v-prefixed versions
+        let md = "# Changes\n\n## [v2.0] - 2024\n- big\n\n## [v1.9] - 2023\n- small\n";
+        assert_eq!(changelog_added("", md, "1.9", "2.0"), vec!["## [v2.0] - 2024", "- big"]);
+    }
+
+    #[test]
+    fn changelog_newest_last() {
+        let old = "1.0 first\n  - a\n";
+        let new = "1.0 first\n  - a\n1.1 second\n  - b\n";
+        assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["1.1 second", "  - b"]);
+    }
+
+    #[test]
+    fn changelog_without_versions() {
+        // no line starts an entry: the text that's new, up to where the old text goes on
+        let old = "Changes\n\n* fixed x\n* fixed y\n* fixed z\n";
+        let new = "Changes\n\n* added w\n\n* fixed x\n* fixed y\n* fixed z\n";
+        assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["* added w"]);
+    }
 }

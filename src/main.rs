@@ -99,6 +99,13 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// What changed in cpanfile.snapshot since git's HEAD (or REF, or between two snapshot
+    /// files), with what each upgraded dist's changelog adds (--no-changes: the list only)
+    #[command(disable_help_flag = true)]
+    Diff {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// List the project's resolved distributions (by main module, with versions)
     List,
     /// Show the dependency tree, the part under one module, or with --invert who requires it
@@ -725,6 +732,7 @@ fn real_main() -> ExitCode {
         },
         Command::Package => in_project("package", true, || carmel::main_native(vec!["package".into()])),
         Command::List => in_project("list", true, || carmel::main_native(vec!["list".into()])),
+        Command::Diff { args } => in_project("diff", true, || carmel::main_native(std::iter::once("diff".to_string()).chain(args).collect())),
         Command::Tree { module, invert } => in_project("tree", true, || {
             let mut a = vec!["tree".to_string()];
             a.extend(module);
