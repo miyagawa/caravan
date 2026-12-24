@@ -757,10 +757,10 @@ impl App {
             Some(v) if v.trim_start().starts_with("==") => found,
             _ => {
                 let path = crate::dist::expand_pause_path(&found.distfile);
-                match crate::cooldown::release_date(&self.http, &cache_dir(), &path) {
+                match crate::cooldown::release_date(&self.http, &cache_dir(), &self.cooldown_mirrors(), &path) {
                     Some(date) if crate::cooldown::too_new(date) => {
                         let below = found.version.clone().unwrap_or_default();
-                        let older = crate::cooldown::older_release(&self.http, &cache_dir(), module, version, &below);
+                        let older = crate::cooldown::older_release(&self.http, &cache_dir(), &self.cooldown_mirrors(), module, version, &below);
                         let cool = crate::cooldown::human(crate::cooldown::secs());
                         match older {
                             Some(o) => {
@@ -783,6 +783,12 @@ impl App {
         Some((info.distvname, found.version.unwrap_or_else(|| "0".into())))
     }
 
+    /// Where the cooldown reads release dates from (Last-Modified): the project's mirror,
+    /// then CPAN's
+    fn cooldown_mirrors(&self) -> Vec<String> {
+        self.mirror().into_iter().chain(std::iter::once(DEFAULT_MIRROR.to_string())).collect()
+    }
+
     /// bead's own commands: why `module` (wanted as `req`) has no artifact after a build
     fn explain_missing(&self, module: &str, req: &str, mirror: Option<&str>) -> String {
         let req = Requirement::parse(req).unwrap_or_default();
@@ -799,8 +805,8 @@ impl App {
                     let path = crate::dist::expand_pause_path(&f.distfile);
                     let name = crate::dist::DistnameInfo::new(&path).distvname;
                     if crate::cooldown::applies(module)
-                        && crate::cooldown::release_date(&self.http, &cache_dir(), &path).is_some_and(crate::cooldown::too_new)
-                        && crate::cooldown::older_release(&self.http, &cache_dir(), module, Some(&req.as_string()), &v).is_none()
+                        && crate::cooldown::release_date(&self.http, &cache_dir(), &self.cooldown_mirrors(), &path).is_some_and(crate::cooldown::too_new)
+                        && crate::cooldown::older_release(&self.http, &cache_dir(), &self.cooldown_mirrors(), module, Some(&req.as_string()), &v).is_none()
                     {
                         return format!(
                             "error: no release of {module} satisfies {} and is older than the cooldown ({}); the latest, {v}, is too new\n",
@@ -1593,7 +1599,7 @@ impl App {
             }
             // within the cooldown (PER-91): an update won't take it yet
             if crate::cooldown::applies(&pkg)
-                && let Some(date) = crate::cooldown::release_date(&self.http, &cache_dir(), &crate::dist::expand_pause_path(&found.distfile)).filter(|d| crate::cooldown::too_new(*d))
+                && let Some(date) = crate::cooldown::release_date(&self.http, &cache_dir(), &self.cooldown_mirrors(), &crate::dist::expand_pause_path(&found.distfile)).filter(|d| crate::cooldown::too_new(*d))
             {
                 blockers.push(format!("the cooldown ({} old; cooldown {})", crate::cooldown::age(date), crate::cooldown::human(crate::cooldown::secs())));
             }

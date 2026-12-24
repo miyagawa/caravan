@@ -2,7 +2,8 @@
 //! uploaded less than N ago and takes the newest older one that fits, so a compromised or
 //! broken upload has time to be caught first. Set with `--cooldown 7d` or BEAD_COOLDOWN.
 //! It never touches what the snapshot pins, or explicit pins (`== 1.0`, dist, url, git).
-//! Release dates come from MetaCPAN, cached (they never change).
+//! A release's date is its tarball's Last-Modified on the mirror or BackPAN (CPAN mirrors
+//! keep PAUSE's upload time), MetaCPAN's when there's none; cached, since it never changes.
 
 use crate::http::Http;
 use crate::index::Found;
@@ -127,11 +128,45 @@ fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Foun
     Some((Found { package: package.to_string(), version, download_uri: Some(format!("https://cpan.metacpan.org/authors/id/{distfile}")), distfile }, date))
 }
 
-/// When `pathname` (A/AU/AUTHOR/Dist-1.0.tar.gz) was released: the cache, else MetaCPAN's
-/// release API
-pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
-    let file = cache_dir.join("release-dates").join(pathname.replace('/', "%"));
-    if let Some(t) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok()) {
+/// The default mirrors a release's date is read from, after the run's own
+pub const BACKPAN: &str = "https://backpan.perl.org";
+
+fn cache_file(cache_dir: &Path, pathname: &str) -> std::path::PathBuf {
+    cache_dir.join("release-dates").join(pathname.replace('/', "%"))
+}
+
+fn remember(cache_dir: &Path, pathname: &str, t: u64) {
+    let file = cache_file(cache_dir, pathname);
+    if let Some(p) = file.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let _ = std::fs::write(&file, t.to_string());
+}
+
+/// Where `pathname` was found with its date: the mirror base it's on (None: BackPAN only)
+fn dated(http: &Http, cache_dir: &Path, mirrors: &[String], pathname: &str) -> Option<(u64, Option<String>)> {
+    for m in mirrors {
+        let base = m.trim_end_matches('/');
+        if let Ok(Some(t)) = http.last_modified(&format!("{base}/authors/id/{pathname}")) {
+            remember(cache_dir, pathname, t);
+            return Some((t, Some(base.to_string())));
+        }
+    }
+    if let Ok(Some(t)) = http.last_modified(&format!("{BACKPAN}/authors/id/{pathname}")) {
+        remember(cache_dir, pathname, t);
+        return Some((t, None));
+    }
+    None
+}
+
+/// When `pathname` (A/AU/AUTHOR/Dist-1.0.tar.gz) was uploaded: the cache, else the
+/// Last-Modified of the tarball on a mirror or BackPAN (CPAN mirrors keep PAUSE's upload
+/// time; a DarkPAN works too), else MetaCPAN's release API
+pub fn release_date(http: &Http, cache_dir: &Path, mirrors: &[String], pathname: &str) -> Option<u64> {
+    if let Some(t) = std::fs::read_to_string(cache_file(cache_dir, pathname)).ok().and_then(|s| s.trim().parse().ok()) {
+        return Some(t);
+    }
+    if let Some((t, _)) = dated(http, cache_dir, mirrors, pathname) {
         return Some(t);
     }
     let parts: Vec<&str> = pathname.split('/').collect();
@@ -140,16 +175,53 @@ pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64
     let text = http.get_string(&format!("https://fastapi.metacpan.org/v1/release/{author}/{release}")).ok()??;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let t = parse_date(v["date"].as_str().or_else(|| v["release"]["date"].as_str())?)?;
-    if let Some(p) = file.parent() {
-        let _ = std::fs::create_dir_all(p);
-    }
-    let _ = std::fs::write(&file, t.to_string());
+    remember(cache_dir, pathname, t);
     Some(t)
 }
 
-/// The newest release of `package` that fits `range` and is older than the cooldown,
-/// below `below` (the too-new version): MetaCPAN, a few steps back at most
-pub fn older_release(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str) -> Option<Found> {
+/// The newest release of `package` that fits `range`, is below `below` (the too-new
+/// version) and is older than the cooldown. MetaDB's history lists every release, BackPAN's
+/// too; each candidate's date is its tarball's Last-Modified. MetaCPAN's download_url (CPAN
+/// releases only) when the history can't be had.
+pub fn older_release(http: &Http, cache_dir: &Path, mirrors: &[String], package: &str, range: Option<&str>, below: &str) -> Option<Found> {
+    use crate::version::Version;
+    let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
+    let req = crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default();
+    let below_v = Version::parse(below).unwrap_or_else(Version::zero);
+    if let Ok(Some(text)) = http.get_string(&format!("https://cpanmetadb.plackperl.org/v1.0/history/{package}")) {
+        let mut cands: Vec<(Version, String, String)> = text
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                let (p, v, f) = (it.next()?, it.next()?, it.next()?);
+                (p == package).then(|| (Version::parse(v).unwrap_or_else(Version::zero), v.to_string(), f.to_string()))
+            })
+            .filter(|(v, _, _)| *v < below_v && req.accepts(v))
+            .collect();
+        cands.sort_by(|a, b| b.0.cmp(&a.0));
+        cands.dedup_by(|a, b| a.0 == b.0);
+        for (_, v, f) in cands.into_iter().take(12) {
+            let cached = std::fs::read_to_string(cache_file(cache_dir, &f)).ok().and_then(|s| s.trim().parse::<u64>().ok());
+            let (date, on) = match cached {
+                // where it's served from isn't cached: look again only when it's old enough
+                Some(t) if too_new(t) => continue,
+                _ => match dated(http, cache_dir, mirrors, &f) {
+                    Some(x) => x,
+                    None => continue,
+                },
+            };
+            if too_new(date) {
+                continue;
+            }
+            let download_uri = match on {
+                Some(base) if mirrors.first().is_some_and(|m| m.trim_end_matches('/') == base) => None,
+                Some(base) => Some(format!("{base}/authors/id/{f}")),
+                None => Some(format!("{BACKPAN}/authors/id/{f}")),
+            };
+            return Some(Found { package: package.to_string(), version: Some(v), distfile: f, download_uri });
+        }
+        return None;
+    }
     let mut below = below.to_string();
     for _ in 0..8 {
         let r = match range.filter(|r| !r.is_empty() && *r != "0") {
@@ -159,8 +231,7 @@ pub fn older_release(http: &Http, cache_dir: &Path, package: &str, range: Option
             None => format!("< {below}"),
         };
         let (found, date) = download_url(http, package, Some(&r))?;
-        let _ = std::fs::create_dir_all(cache_dir.join("release-dates"));
-        let _ = std::fs::write(cache_dir.join("release-dates").join(found.distfile.replace('/', "%")), date.to_string());
+        remember(cache_dir, &found.distfile, date);
         if !too_new(date) {
             return Some(found);
         }
@@ -183,5 +254,8 @@ mod tests {
         assert_eq!(parse_date("1970-01-01T00:00:00"), Some(0));
         assert_eq!(parse_date("2024-08-16T22:25:06"), Some(1723847106));
         assert_eq!(parse_date("2000-03-01T00:00:00Z"), Some(951868800));
+        assert_eq!(crate::http::parse_httpdate("Fri, 16 Aug 2024 22:25:06 GMT"), Some(1723847106));
+        assert_eq!(crate::http::parse_httpdate("Thu, 1 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(crate::http::parse_httpdate("garbage"), None);
     }
 }

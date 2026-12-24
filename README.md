@@ -178,8 +178,9 @@ and Carmel ignore these keys, so the cpanfile still works there.
 picks a new version, and takes the newest older release on CPAN that fits. That gives the
 community time to catch a compromised or broken upload. It never touches what
 `cpanfile.snapshot` already pins, and never downgrades it, and an exact `== 1.0` is taken
-as asked. `--cooldown-exempt Foo,Bar` (or `BEAD_COOLDOWN_EXEMPT`) lets an urgent fix through. Release dates come from MetaCPAN, cached for good, so a cooldown run needs to
-reach MetaCPAN once per new release.
+as asked. `--cooldown-exempt Foo,Bar` (or `BEAD_COOLDOWN_EXEMPT`) lets an urgent fix through. A release's date is its tarball's `Last-Modified` on the mirror (CPAN mirrors keep PAUSE's
+upload time, and a DarkPAN works too) or BackPAN, from MetaCPAN when there's none, and it's
+cached for good. Older releases come from MetaDB's history, which lists BackPAN's too.
 
 ## Compatibility commands
 
