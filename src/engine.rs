@@ -2304,7 +2304,7 @@ impl Engine {
             // start in a busy moment shouldn't run serially after the others finish
             let j = (extra.len() + 1).max(4.min(self.opts.jobs));
             if j > 1 {
-                let ok = self.build_held(job, dir, meta, vec![self.make.clone(), format!("-j{j}")], depth);
+                let ok = self.build_held(job, dir, meta, self.make_cmd(dir, Some(j)), depth);
                 drop(extra);
                 drop(own);
                 if ok {
@@ -2317,7 +2317,22 @@ impl Engine {
                 drop(own);
             }
         }
-        self.build(job, dir, meta, vec![self.make.clone()], depth)
+        self.build(job, dir, meta, self.make_cmd(dir, None), depth)
+    }
+
+    /// `make [-jN]`, and for a MakeMaker Makefile `MKPATH=mkdir -p`: EUMM's MKPATH is
+    /// `perl -MExtUtils::Command -e mkpath` (File::Path::mkpath, mode 0777 under the umask,
+    /// as mkdir -p), run once per blib directory, ~10 perl start-ups per dist (PER-86).
+    /// A macro on make's command line reaches sub-makes too.
+    fn make_cmd(&self, dir: &Path, j: Option<usize>) -> Vec<String> {
+        let mut cmd = vec![self.make.clone()];
+        if let Some(j) = j {
+            cmd.push(format!("-j{j}"));
+        }
+        if !crate::disabled("mm-shell") && is_makemaker_makefile(dir) {
+            cmd.push("MKPATH=mkdir -p".into());
+        }
+        cmd
     }
 
     fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
@@ -2635,6 +2650,14 @@ fn upgrade_toolchain(deps: &mut Vec<Dep>) {
             d.merge_with(&mut reqs);
         }
     }
+}
+
+/// Whether `dir`'s Makefile was written by ExtUtils::MakeMaker (its header says so).
+fn is_makemaker_makefile(dir: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 512];
+    let n = std::fs::File::open(dir.join("Makefile")).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+    String::from_utf8_lossy(&head[..n]).contains("generated automatically by MakeMaker")
 }
 
 #[cfg(test)]
