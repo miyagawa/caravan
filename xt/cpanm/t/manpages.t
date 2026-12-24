@@ -21,6 +21,10 @@ run("-L", $local_lib, "--man-pages", "Sub::Uplevel");
 ok glob("$local_lib/man/man3/Hash::MultiValue.*");
 ok glob("$local_lib/man/man3/Sub::Uplevel.*");
 
+# a static install makes them too (x_static_install)
+run("-L", $local_lib, "--man-pages", "Filesys::Notify::Simple");
+ok glob("$local_lib/man/man3/Filesys::Notify::Simple.*"), "static install";
+
 done_testing;
 
 

@@ -167,6 +167,60 @@ pub fn build(dir: &Path, meta: &Meta, perl: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether a file has POD, as MakeMaker decides what to manify
+fn has_pod(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    String::from_utf8_lossy(&bytes).lines().any(|l| {
+        l.strip_prefix('=').is_some_and(|r| r.starts_with("pod") || r.starts_with("item") || (r.starts_with("head") && r[4..].starts_with(|c: char| c.is_ascii_digit())))
+    })
+}
+
+/// The man pages, as MakeMaker's manifypods makes them (cpanm --man-pages, or -l): blib/lib's
+/// .pm/.pod files with POD become blib/libdoc/Foo::Bar.$man3ext, blib/script's become
+/// blib/bindoc/foo.$man1ext, through ExtUtils::Command::MM's pod2man (one perl per section).
+pub fn manify(dir: &Path, perl: &Path, man1ext: &str, man3ext: &str) -> std::io::Result<()> {
+    let blib = dir.join("blib");
+    let mut lib = vec![];
+    walk_files(&blib.join("lib"), &mut lib);
+    let mut pairs3 = vec![];
+    for f in lib {
+        let rel = f.strip_prefix(blib.join("lib")).unwrap().to_string_lossy().into_owned();
+        let Some(stem) = rel.strip_suffix(".pm").or_else(|| rel.strip_suffix(".pod")) else { continue };
+        if rel.starts_with("auto/") || !has_pod(&f) {
+            continue;
+        }
+        pairs3.push((f.clone(), blib.join("libdoc").join(format!("{}.{man3ext}", stem.replace('/', "::")))));
+    }
+    let mut scripts = vec![];
+    walk_files(&blib.join("script"), &mut scripts);
+    let pairs1: Vec<(PathBuf, PathBuf)> = scripts
+        .into_iter()
+        .filter(|f| has_pod(f))
+        .filter_map(|f| {
+            let name = f.file_name()?.to_string_lossy().into_owned();
+            Some((f, blib.join("bindoc").join(format!("{name}.{man1ext}"))))
+        })
+        .collect();
+    for (section, pairs) in [(man3ext, pairs3), (man1ext, pairs1)] {
+        if pairs.is_empty() {
+            continue;
+        }
+        if let Some(p) = pairs[0].1.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let st = std::process::Command::new(perl)
+            .args(["-MExtUtils::Command::MM", "-e", "pod2man", "--", &format!("--section={section}"), "--perm_rw=644", "-u"])
+            .args(pairs.iter().flat_map(|(i, o)| [i.as_os_str(), o.as_os_str()]))
+            .current_dir(dir)
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        if !st.success() {
+            return Err(std::io::Error::other(format!("pod2man exited with {st}")));
+        }
+    }
+    Ok(())
+}
+
 /// The test files, as the build tool would pick them: t/**/*.t for a Build.PL dist,
 /// t/*.t for MakeMaker.
 pub fn test_files(dir: &Path, recursive: bool) -> Vec<String> {

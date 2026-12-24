@@ -1720,7 +1720,7 @@ impl Engine {
         let features = self.features_for(&meta, depth);
 
         let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
-        let static_install = self.opts.static_install && !crate::disabled("static") && !self.opts.pod2man && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
+        let static_install = self.opts.static_install && !crate::disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
             deps_from_prereqs(&meta.effective_prereqs(&features), &["configure"], &self.opts.install_types)
         } else {
@@ -1997,6 +1997,12 @@ impl Engine {
     fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str, depth: usize) -> bool {
         if let Err(e) = crate::static_install::build(dir, meta, &self.perl.path) {
             job.fail(&format!("Static build failed: {e}"), true);
+            return false;
+        }
+        if self.opts.pod2man
+            && let Err(e) = crate::static_install::manify(dir, &self.perl.path, Some(self.perl.cfg("man1ext")).filter(|e| !e.is_empty()).unwrap_or("1"), Some(self.perl.cfg("man3ext")).filter(|e| !e.is_empty()).unwrap_or("3pm"))
+        {
+            job.fail(&format!("Static build failed: making man pages: {e}"), true);
             return false;
         }
         self.log.log("Built blib statically\n");
