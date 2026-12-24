@@ -223,7 +223,9 @@ DISTRIBUTIONS
 ...
     my $r = cpm_install "-v", "--resolver", "snapshot", "--snapshot", $snapshot, "common::sense";
     is $r->exit, 0;
-    like $r->out . $r->err, qr/Searching common::sense in \S+cpm-snapshot/; # ported: was cpm's resolver name
+    # ported: was cpm's resolver name; bead reads the snapshot in memory (PER-117)
+    like $r->out . $r->err, qr/Searching common::sense on mirror index cpanfile\.snapshot/;
+    like $r->out . $r->err, qr/common-sense-3\.74/, "the snapshot's version";
 };
 
 subtest '02packages_http' => sub () {

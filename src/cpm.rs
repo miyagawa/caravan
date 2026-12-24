@@ -59,7 +59,6 @@ fn install(args: &[String]) -> ExitCode {
     let mut cpanfile: Option<String> = None;
     let mut metafile: Option<String> = None;
     let mut snapshot_resolver = false;
-    let mut snapshot_file: Option<std::path::PathBuf> = None;
     let mut snapshot = "cpanfile.snapshot".to_string();
     // phases and relationships, cpm's defaults
     // the top level's phases and relationships (cpm: all phases, requires only); they
@@ -98,9 +97,10 @@ fn install(args: &[String]) -> ExitCode {
             "--snapshot" => snapshot = need!(),
             "-r" | "--resolver" => {
                 let spec = need!();
-                // `snapshot`: cpanfile.snapshot as a 02packages file
+                // `snapshot`: the snapshot's packages, looked up where it's listed (PER-117)
                 if spec.eq_ignore_ascii_case("snapshot") {
                     snapshot_resolver = true;
+                    a.resolver.push("snapshot".into());
                 } else {
                     a.resolver.push(spec);
                 }
@@ -170,21 +170,15 @@ fn install(args: &[String]) -> ExitCode {
             },
         }
     }
+    // in memory: no 02packages file written for it (PER-117)
     if snapshot_resolver {
-        let idx = match crate::carmel::snapshot_packages_text(Path::new(&snapshot)) {
-            Ok(t) => t,
+        match crate::carmel::snapshot_index(Path::new(&snapshot)) {
+            Ok(idx) => x.resolver_pins = Some(idx),
             Err(e) => {
                 eprintln!("{e:#}");
                 return ExitCode::from(1);
             }
-        };
-        let file = crate::bead_home().join("tmp").join(format!("cpm-snapshot-{}.txt", std::process::id()));
-        if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(&file, idx)) {
-            eprintln!("! {}: {e}", file.display());
-            return ExitCode::from(1);
         }
-        a.resolver.push(format!("02packages,{}", file.display()));
-        snapshot_file = Some(file);
     }
     // --reinstall installs a target even if what's there satisfies it
     let from_cpanfile = a.targets.is_empty();
@@ -249,11 +243,7 @@ fn install(args: &[String]) -> ExitCode {
     if a.mirror.is_empty() {
         a.mirror.push("https://cpan.metacpan.org/".into());
     }
-    let code = crate::install_with(a, x);
-    if let Some(f) = snapshot_file {
-        let _ = std::fs::remove_file(f);
-    }
-    code
+    crate::install_with(a, x)
 }
 
 /// Where a project's requirements come from, as cpm looks: --cpanfile / --metafile, else

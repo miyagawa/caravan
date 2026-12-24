@@ -2435,14 +2435,12 @@ fn strip_illegal(e: &str) -> String {
 
 /// cpanfile.snapshot as a package index (cpm prefers the snapshot's versions)
 pub(crate) fn snapshot_index(path: &Path) -> Result<crate::index::PackagesIndex> {
-    Ok(crate::index::PackagesIndex::parse(&snapshot_packages_text(path)?))
-}
-
-/// cpanfile.snapshot as a 02packages.details.txt, for bead cpm: a package two dists provide
-/// goes to the first, as cpm's `$snapshot->find` does
-pub(crate) fn snapshot_packages_text(path: &Path) -> Result<String> {
     let s = Snapshot::load(path)?;
-    Ok(packages_index(&snapshot_packages(&s, true), "bead"))
+    // a package two dists provide goes to the first, as cpm's `$snapshot->find` does; one
+    // with no pathname (a url or git dist) isn't indexed, as the 02packages text left it out
+    Ok(crate::index::PackagesIndex::from_entries(
+        snapshot_packages(&s, true).into_iter().filter(|(_, (_, path))| !path.is_empty()).map(|(p, (v, path))| (p, v.filter(|v| !v.is_empty()).unwrap_or_else(|| "undef".into()), path)),
+    ))
 }
 
 /// package -> (version, pathname). `first_wins`: cpm's Snapshot resolver; otherwise the last

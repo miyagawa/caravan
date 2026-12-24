@@ -157,6 +157,8 @@ impl Lookup {
                 }
             }
             "metadb" => Ok(Lookup::MetaDB),
+            // cpm's snapshot resolver: the index bead cpm hands over (Engine::set_pins_index)
+            "snapshot" => Ok(Lookup::Pins { name: "cpanfile.snapshot".into(), strict: false }),
             "metacpan" => Ok(Lookup::MetaCPAN),
             other => Err(format!("unknown resolver '{other}': use 02packages[,URL], metadb or metacpan")),
         }
@@ -990,6 +992,12 @@ impl Engine {
 
     /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
     /// `name` is what the log calls it.
+    /// The index a `snapshot` resolver (Lookup::Pins where it's listed) reads, without the
+    /// pins-first lookup set_local_index adds. Both are the same snapshot when both are set.
+    pub fn set_pins_index(&mut self, index: PackagesIndex) {
+        let _ = self.local_index.set(Some(index));
+    }
+
     pub fn set_local_index(&mut self, name: &str, index: PackagesIndex) {
         self.opts.mirror_index = Some(name.to_string());
         let _ = self.local_index.set(Some(index));

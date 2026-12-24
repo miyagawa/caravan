@@ -411,6 +411,8 @@ pub(crate) struct InstallExtra {
     pub cpanfile: Option<cpanfile::CpanFile>,
     /// `requires 'perl', ...` of that cpanfile
     pub perl_req: Option<String>,
+    /// cpm's `--resolver snapshot`: the snapshot's packages, for its Lookup::Pins
+    pub resolver_pins: Option<index::PackagesIndex>,
     /// a cpanfile with nothing to install but its perl requirement: said once that's checked
     pub nothing_to_install: Option<String>,
     pub no_static_install: bool,
@@ -687,6 +689,9 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         Ok(mut e) => {
             if let Some(idx) = x.pins {
                 e.set_local_index("cpanfile.snapshot", idx);
+            }
+            if let Some(idx) = x.resolver_pins {
+                e.set_pins_index(idx);
             }
             if let Some(cf) = x.cpanfile {
                 e.set_cpanfile_options(cf);
