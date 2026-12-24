@@ -1,0 +1,52 @@
+#!/bin/zsh
+# Quick cold/hot benchmark after each push: xt/bench/quick [target]   (default: Dist::Zilla)
+# Columns: cpm, bead cpm, carmel, bead carmel, bead install (native).
+#   cold  empty home, build store and download cache: everything fetched and built
+#   hot   same home, store and cache, a fresh lib / project (cpanfile.snapshot kept):
+#         what a second checkout or a CI cache hit costs
+# Tests are off (cpm, Carmel and bead don't test by default). Prints a Markdown table of wall
+# seconds; a trailing ! means the command failed (log in $W/<tool>.log). cpm and carmel come
+# from PATH (or ORIG_LIB, as in xt/bench/compare). BEAD=path overrides the binary.
+set -u
+root=${0:A:h:h:h}
+C=${BEAD:-$root/target/release/bead}
+W=${W:-$root/xt/.tmp/quick}
+t=${1:-Dist::Zilla}
+unset PERL_CPANM_OPT PERL5LIB PERL_LOCAL_LIB_ROOT PERL_MM_OPT PERL_MB_OPT PERL_CARTON_PATH PERL_CARMEL_REPO
+zmodload zsh/datetime
+orig() { local tool=$1; shift; if [[ -n ${ORIG_LIB:-} ]]; then perl -I$ORIG_LIB/lib/perl5 $ORIG_LIB/bin/$tool "$@"; else $tool "$@"; fi }
+
+# run NAME PHASE CMD...: in $W/NAME/p, with NAME's own homes and caches
+run() {
+  local name=$1 phase=$2; shift 2
+  local d=$W/$name
+  local s=$EPOCHREALTIME
+  ( cd $d/p && PERL_CPANM_HOME=$d/home/cpanm BEAD_HOME=$d/home/bead BEAD_CACHE_DIR=$d/cache PERL_CARMEL_REPO=$d/home/carmel "$@" ) >>$W/$name.log 2>&1
+  local rc=$? e=$EPOCHREALTIME
+  printf '%.1f' $(( e - s )); (( rc )) && printf '!'
+}
+# fresh NAME: a fresh lib and project state, keeping homes, store, cache and the snapshot
+fresh() { rm -rf $W/$1/p/l $W/$1/p/local $W/$1/p/.carmel $W/$1/p/.bead }
+
+rm -rf $W; mkdir -p $W
+names=(cpm bead-cpm carmel bead-carmel bead-install)
+typeset -A cmd
+cmd[cpm]="orig cpm install -L l --home ../home/cpm $t"
+cmd[bead-cpm]="$C cpm install -L l --home ../home/cpm $t"
+cmd[carmel]="orig carmel install"
+cmd[bead-carmel]="$C carmel install"
+cmd[bead-install]="$C install"
+typeset -A cold hot
+for n in $names; do
+  mkdir -p $W/$n/p $W/$n/home $W/$n/cache
+  print "requires '$t';" > $W/$n/p/cpanfile
+  cold[$n]=$(run $n cold ${=cmd[$n]})
+  fresh $n
+  hot[$n]=$(run $n hot ${=cmd[$n]})
+done
+print "| $t | cpm | bead cpm | carmel | bead carmel | bead install |"
+print "|---|---:|---:|---:|---:|---:|"
+print "| cold | ${cold[cpm]} | ${cold[bead-cpm]} | ${cold[carmel]} | ${cold[bead-carmel]} | ${cold[bead-install]} |"
+print "| hot | ${hot[cpm]} | ${hot[bead-cpm]} | ${hot[carmel]} | ${hot[bead-carmel]} | ${hot[bead-install]} |"
+print
+print "Seconds. perl $(perl -e 'print $^V'), $(uname -sm), $(sysctl -n hw.ncpu) CPUs, bead $(git -C $root rev-parse --short HEAD)"
