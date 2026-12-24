@@ -922,6 +922,39 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // bead debug meta FILE...: each META/MYMETA file as bead reads it, one JSON line (the
+        // shape xt/meta-diff/run compares with CPAN::Meta->load_file)
+        Some("meta") => {
+            fn pj(p: &meta::Prereqs) -> serde_json::Value {
+                let mut o = serde_json::Map::new();
+                for ((phase, rel), mods) in &p.map {
+                    let e = o.entry(phase.clone()).or_insert_with(|| serde_json::json!({}));
+                    e[rel.as_str()] = serde_json::to_value(mods).unwrap_or_default();
+                }
+                serde_json::Value::Object(o)
+            }
+            for f in &args[1..] {
+                match meta::Meta::load(std::path::Path::new(f)) {
+                    Ok(m) => {
+                        let feats: serde_json::Map<String, serde_json::Value> =
+                            m.features.iter().map(|x| (x.name.clone(), serde_json::json!({"description": x.description, "prereqs": pj(&x.prereqs)}))).collect();
+                        println!("{f}\t{}", serde_json::json!({"name": m.name, "version": m.version, "dynamic_config": m.dynamic_config, "prereqs": pj(&m.prereqs), "features": feats}));
+                    }
+                    Err(e) => println!("{f}\t{}", serde_json::json!({"error": e.to_string()})),
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        // bead debug clean-req: each stdin line (a META prereq version) as CPAN::Meta's
+        // Converter cleans it, for comparing with CPAN::Meta::Requirements
+        Some("clean-req") => {
+            for l in std::io::stdin().lines().map_while(Result::ok) {
+                let mut p = meta::Prereqs::default();
+                p.add_version_map("runtime", "requires", &serde_json::json!({"M": l}));
+                println!("{}\t{}", l, p.get("runtime", "requires").and_then(|m| m.get("M")).cloned().unwrap_or_default());
+            }
+            ExitCode::SUCCESS
+        }
         // bead debug yaml FILE...: each YAML file as bead reads it (META.yml), as one JSON
         // line, or "ERR: ..."; for comparing with CPAN::Meta::YAML
         Some("yaml") => {

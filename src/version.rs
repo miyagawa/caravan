@@ -112,8 +112,101 @@ impl fmt::Display for Version {
     }
 }
 
+/// version.pm's `is_lax` (its LAX regex), on the string with surrounding spaces removed as
+/// version->new does: what version->new accepts without dying.
+pub fn is_lax(s: &str) -> bool {
+    let s = s.trim();
+    if s == "undef" {
+        return true;
+    }
+    fn digits(b: &[u8], i: &mut usize) -> bool {
+        let st = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i > st
+    }
+    // a run of `.digits`; returns how many
+    fn dotted(b: &[u8], i: &mut usize) -> usize {
+        let mut n = 0;
+        while *i < b.len() && b[*i] == b'.' {
+            let mut j = *i + 1;
+            if !digits(b, &mut j) {
+                break;
+            }
+            *i = j;
+            n += 1;
+        }
+        n
+    }
+    fn alpha(b: &[u8], i: &mut usize) {
+        if *i < b.len() && b[*i] == b'_' {
+            let mut j = *i + 1;
+            if digits(b, &mut j) {
+                *i = j;
+            }
+        }
+    }
+    let b = s.as_bytes();
+    // LAX_DOTTED_DECIMAL: v INT (DOTTED+ ALPHA?)? | INT? DOTTED{2,} ALPHA?
+    if b.first() == Some(&b'v') {
+        let mut i = 1;
+        if digits(b, &mut i) {
+            if dotted(b, &mut i) > 0 {
+                alpha(b, &mut i);
+            }
+            if i == b.len() {
+                return true;
+            }
+        }
+    }
+    {
+        let mut i = 0;
+        digits(b, &mut i);
+        if dotted(b, &mut i) >= 2 {
+            alpha(b, &mut i);
+            if i == b.len() {
+                return true;
+            }
+        }
+    }
+    // LAX_DECIMAL_VERSION: INT (\. | FRACTION ALPHA?)? | FRACTION ALPHA?
+    let mut i = 0;
+    if digits(b, &mut i) {
+        if i < b.len() && b[i] == b'.' {
+            let mut j = i + 1;
+            if digits(b, &mut j) {
+                i = j;
+                alpha(b, &mut i);
+            } else {
+                i += 1;
+            }
+        }
+        return i == b.len();
+    }
+    if b.first() == Some(&b'.') {
+        let mut i = 1;
+        if digits(b, &mut i) {
+            alpha(b, &mut i);
+            return i == b.len();
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn lax_as_version_pm() {
+        for v in ["1", "1.2", "0.", "1.", ".5", "v1", "v1.2.3_4", "1.2.3", "5.008_001", "010", " 1.2 ", "undef"] {
+            assert!(is_lax(v), "{v}");
+        }
+        for v in ["1.23-TRIAL", "2.0RC1", "1_001", "1..2", "1.2_", "+1", "1e3", "0x10", "v", "V1.2", "_1", ""] {
+            assert!(!is_lax(v), "{v}");
+        }
+    }
+
     use super::*;
 
     fn v(s: &str) -> Version {
@@ -136,3 +229,4 @@ mod tests {
         assert!(v("1.2.3_4") == v("v1.2.34"));
     }
 }
+

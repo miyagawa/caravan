@@ -142,6 +142,19 @@ ls -d ~/.bead/builds/*/*/* | xt/provides-diff/run
 Menlo isn't core: run it with a perl that has it. On the 1,121 PER-69 builds without
 provides, all match.
 
+## Differential test of META loading (`xt/meta-diff/`)
+
+bead reads META.json, META.yml and MYMETA.* itself, upgrading v1 to v2 prereqs and cleaning
+them as CPAN::Meta::Converter does. `run` compares `bead debug meta` with
+`CPAN::Meta->load_file` (name, version, effective prereqs, optional features' prereqs):
+
+```
+find ~/.bead/builds -maxdepth 4 \( -name 'META.*' -o -name 'MYMETA.*' \) | xt/meta-diff/run
+```
+
+A file CPAN::Meta rejects but bead reads is a difference too: bead is lenient on purpose.
+On the 6,830 PER-69 META/MYMETA files, 3 differ, all in requirement strings (PER-108).
+
 ## Differential test of the cpanfile shim (`xt/cpanfile-diff/`)
 
 bead evaluates every cpanfile with perl, through a shim that implements Module::CPANfile's

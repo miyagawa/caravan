@@ -42,16 +42,23 @@ impl Prereqs {
         }
     }
 
+    /// A v2 prereqs hash, cleaned up as CPAN::Meta::Converter does: phases and relationships
+    /// it doesn't know get an x_ prefix, and each module map goes through [`version_map`].
     fn from_v2(v: &Value) -> Prereqs {
         let mut p = Prereqs::default();
         if let Some(phases) = v.as_object() {
             for (phase, rels) in phases {
-                if let Some(rels) = rels.as_object() {
-                    for (rel, mods) in rels {
-                        if let Some(mods) = mods.as_object() {
-                            for (m, r) in mods {
-                                p.add(phase, rel, m, &value_str(r));
-                            }
+                let Some(rels) = rels.as_object() else { continue };
+                let known_phase = ["configure", "build", "test", "runtime", "develop"].contains(&phase.as_str());
+                let phase = if known_phase { phase.clone() } else { prefix_custom(phase) };
+                for (rel, mods) in rels {
+                    if known_phase && ["requires", "recommends", "suggests", "conflicts"].contains(&rel.as_str()) {
+                        p.add_version_map(&phase, rel, mods);
+                    } else if let Some(mods) = mods.as_object() {
+                        // custom: Converter keeps it as is
+                        let rel = if known_phase { prefix_custom(rel) } else { rel.clone() };
+                        for (m, r) in mods {
+                            p.add(&phase, &rel, m, &value_str(r));
                         }
                     }
                 }
@@ -59,6 +66,125 @@ impl Prereqs {
         }
         p
     }
+
+    /// A v1 prereqs set (the top level of a v1 META, or one of its optional_features), as
+    /// Converter's _prereqs_from_1: build_requires, configure_requires, and runtime's requires,
+    /// recommends, conflicts. test_requires isn't a v1 prereq (it becomes x_test_requires).
+    fn from_v1(v: &Value) -> Prereqs {
+        let mut p = Prereqs::default();
+        for (key, phase, rel) in [
+            ("build_requires", "build", "requires"),
+            ("configure_requires", "configure", "requires"),
+            ("requires", "runtime", "requires"),
+            ("recommends", "runtime", "recommends"),
+            ("conflicts", "runtime", "conflicts"),
+        ] {
+            if let Some(x) = v.get(key).filter(|x| truthy(x)) {
+                p.add_version_map(phase, rel, x);
+            }
+        }
+        p
+    }
+
+    /// Converter's _version_map: a module map has keys that aren't module names dropped,
+    /// undef/''/undef/<undef> as 0, a module name given as the version (old bad META.yml:
+    /// `Foo: Bar`) adds both at 0, and a version that doesn't parse is cleaned by its
+    /// bad_version_hook. A list is each module at 0; a single string is that module at 0.
+    pub fn add_version_map(&mut self, phase: &str, rel: &str, v: &Value) {
+        let add = |p: &mut Prereqs, m: &str, r: &str| p.add(phase, rel, m, r);
+        match v {
+            Value::Object(mods) => {
+                for (m, r) in mods {
+                    if !is_module_name(m) {
+                        continue;
+                    }
+                    let r = match r {
+                        Value::Null => "0".to_string(),
+                        r => value_str(r),
+                    };
+                    let r = if r.is_empty() || r == "undef" || r == "<undef>" { "0".to_string() } else { r };
+                    if is_module_name(&r) && !crate::version::is_lax(&r) {
+                        add(self, m, "0");
+                        add(self, &r, "0");
+                    }
+                    add(self, m, &clean_requirement(&r));
+                }
+            }
+            Value::Array(a) => {
+                let mods: serde_json::Map<String, Value> = a.iter().map(|m| (value_str(m), Value::from(0))).collect();
+                self.add_version_map(phase, rel, &Value::Object(mods));
+            }
+            Value::Null => {}
+            other => {
+                let m = value_str(other);
+                if !m.is_empty() {
+                    add(self, &m, "0");
+                }
+            }
+        }
+    }
+}
+
+/// Converter's _is_module_name
+fn is_module_name(s: &str) -> bool {
+    let mut parts = s.split("::");
+    let first = parts.next().unwrap_or("");
+    first.starts_with(|c: char| c.is_ascii_alphabetic())
+        && first.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// Converter's _prefix_custom: `x_` in front, replacing a leading `x-` or `x`
+fn prefix_custom(k: &str) -> String {
+    if k.starts_with("x_") {
+        return k.to_string();
+    }
+    let rest = if k.len() >= 2 && k[..2].eq_ignore_ascii_case("x-") {
+        &k[2..]
+    } else if k.starts_with(['x', 'X']) {
+        &k[1..]
+    } else {
+        k
+    };
+    format!("x_{rest}")
+}
+
+/// Perl truth for a META value
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::String(s) => !(s.is_empty() || s == "0"),
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        _ => true,
+    }
+}
+
+/// A requirement string as CPAN::Meta::Requirements reads it with Converter's
+/// bad_version_hook: each comma-separated part's version, if version->new rejects it, is
+/// trimmed and loses its trailing [a-z]+, and is 0 if that still doesn't parse.
+fn clean_requirement(r: &str) -> String {
+    use crate::version::is_lax;
+    fn hook(v: &str) -> String {
+        let v = v.trim().trim_end_matches(|c: char| c.is_ascii_lowercase()).trim();
+        // version->new takes a lone "." too (.inf becomes 0.)
+        if v == "." || (is_lax(v) && !v.is_empty()) { v.to_string() } else { "0".to_string() }
+    }
+    let parts: Vec<String> = r
+        .split(',')
+        .map(|part| {
+            let part = part.trim();
+            let (op, ver) = ["==", ">=", "<=", "!=", ">", "<"]
+                .iter()
+                .find_map(|op| part.strip_prefix(op).map(|v| (*op, v.trim())))
+                .unwrap_or(("", part));
+            let ver = if is_lax(ver) { ver.to_string() } else { hook(ver) };
+            // Requirements: no leading '.'
+            let ver = if ver.starts_with('.') { format!("0{ver}") } else { ver };
+            if op.is_empty() { ver } else { format!("{op} {ver}") }
+        })
+        .collect();
+    parts.join(", ")
 }
 
 #[derive(Clone, Debug)]
@@ -92,7 +218,11 @@ pub struct Meta {
 fn value_str(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
+        // as perl prints the number JSON::PP read: 1.0 is 1
+        Value::Number(n) => match (n.is_f64(), n.as_f64()) {
+            (true, Some(f)) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
+            _ => n.to_string(),
+        },
         Value::Null => "0".into(),
         Value::Bool(b) => if *b { "1".into() } else { "0".into() },
         other => other.to_string(),
@@ -162,12 +292,22 @@ impl Meta {
             }
         }
 
-        let spec_v2 = v
-            .get("meta-spec")
-            .and_then(|s| s.get("version"))
-            .map(|x| value_str(x).starts_with('2'))
-            .unwrap_or(false)
-            || v.get("prereqs").is_some();
+        // Converter's _extract_spec_version: a known meta-spec version wins; with no meta-spec
+        // hash the file is 1.0; else a prereqs key means 2
+        let spec_v2 = match v.get("meta-spec") {
+            Some(Value::Object(spec)) => {
+                let known = spec.get("version").map(value_str).filter(|x| {
+                    let mut it = x.splitn(2, '.');
+                    it.next().is_some_and(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
+                        && it.next().is_none_or(|b| !b.is_empty() && b.bytes().all(|b| b.is_ascii_digit()))
+                }).and_then(|x| x.parse::<f64>().ok()).filter(|f| [1.0, 1.1, 1.2, 1.3, 1.4, 2.0].contains(f));
+                match known {
+                    Some(f) => f == 2.0,
+                    None => v.get("prereqs").is_some(),
+                }
+            }
+            _ => false,
+        };
 
         m.has_prereqs = !spec_v2 || v.get("prereqs").is_some();
         if spec_v2 {
@@ -184,32 +324,17 @@ impl Meta {
                 }
             }
         } else {
-            // v1.x
-            let mut add = |key: &str, phase: &str, rel: &str| {
-                if let Some(mods) = v.get(key).and_then(|x| x.as_object()) {
-                    for (mm, r) in mods {
-                        m.prereqs.add(phase, rel, mm, &value_str(r));
-                    }
-                }
+            m.prereqs = Prereqs::from_v1(v);
+            // _upgrade_optional_features: a list of one-key maps is a map; no configure phase
+            let feats: Vec<(String, Value)> = match v.get("optional_features") {
+                Some(Value::Object(o)) => o.iter().map(|(k, f)| (k.clone(), f.clone())).collect(),
+                Some(Value::Array(a)) => a.iter().filter_map(|f| f.as_object()?.iter().next().map(|(k, f)| (k.clone(), f.clone()))).collect(),
+                _ => vec![],
             };
-            add("requires", "runtime", "requires");
-            add("recommends", "runtime", "recommends");
-            add("conflicts", "runtime", "conflicts");
-            add("build_requires", "build", "requires");
-            add("test_requires", "test", "requires");
-            add("configure_requires", "configure", "requires");
-            if let Some(feats) = v.get("optional_features").and_then(|f| f.as_object()) {
-                for (name, f) in feats {
-                    let mut p = Prereqs::default();
-                    for (key, phase) in [("requires", "runtime"), ("build_requires", "build"), ("test_requires", "test"), ("configure_requires", "configure")] {
-                        if let Some(mods) = f.get(key).and_then(|x| x.as_object()) {
-                            for (mm, r) in mods {
-                                p.add(phase, "requires", mm, &value_str(r));
-                            }
-                        }
-                    }
-                    m.features.push(Feature { name: name.clone(), description: f.get("description").map(value_str).unwrap_or_default(), prereqs: p });
-                }
+            for (name, f) in feats {
+                let mut prereqs = Prereqs::from_v1(&f);
+                prereqs.map.retain(|(phase, _), _| phase != "configure");
+                m.features.push(Feature { name, description: f.get("description").map(value_str).unwrap_or_default(), prereqs });
             }
         }
 
@@ -317,6 +442,34 @@ mod tests {
         let m = Meta::from_value(&yaml_to_json("---\nname: IPC-ShareLite\nversion: 0.17\nno_index:\n  directory: [t]\nno_index:\n  directory: [inc]\nconfigure_requires:\n  ExtUtils::MakeMaker: 0\n").unwrap());
         assert_eq!(m.no_index_dirs, ["inc"]);
         assert!(m.prereqs.map.contains_key(&("configure".to_string(), "requires".to_string())));
+    }
+
+    #[test]
+    fn prereqs_cleaned_as_converter_does() {
+        // checked against CPAN::Meta 2.150013's load
+        let m = Meta::from_value(&serde_json::json!({"meta-spec": {"version": 2}, "prereqs": {"runtime": {"requires": {
+            "A": "1.23-TRIAL", "B": "1.2beta", "G": "2.0RC1", "N": "<undef>", "M": "Foo::Bar", "Foo-Bar": "1", "1Foo": "1",
+            "Foo::Bar::": "1", "R": ">= 1.2, garbage", "S": ".5", "J": "== 1.0"}}, "weird": {"requires": {"W": "1"}}}}));
+        let r = m.prereqs.get("runtime", "requires").unwrap();
+        let got: Vec<(&str, &str)> = r.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(got, [("A", "0"), ("B", "1.2"), ("Foo::Bar", "0"), ("G", "0"), ("J", "== 1.0"), ("M", "0"), ("N", "0"), ("R", "1.2"), ("S", "0.5")]);
+        assert!(m.prereqs.get("x_weird", "requires").is_some());
+    }
+
+    #[test]
+    fn v1_as_converter_does() {
+        // test_requires isn't a v1 prereq; features take recommends/conflicts, drop configure,
+        // and may be a list of maps; with no meta-spec a file is v1 even with a prereqs key
+        let m = Meta::from_value(&yaml_to_json("---\nmeta-spec:\n  version: 1.4\nrequires:\n  A: 1\ntest_requires:\n  T: 1\nbuild_requires: C::D\noptional_features:\n  - foo:\n      requires:\n        FA: 1\n      recommends:\n        FR: 1\n      configure_requires:\n        FC: 1\n").unwrap());
+        assert!(m.prereqs.get("test", "requires").is_none());
+        assert_eq!(m.prereqs.get("build", "requires").unwrap().get("C::D").map(String::as_str), Some("0"));
+        let f = &m.features[0];
+        assert_eq!(f.name, "foo");
+        assert!(f.prereqs.get("runtime", "recommends").is_some() && f.prereqs.get("configure", "requires").is_none());
+        let m = Meta::from_value(&serde_json::json!({"requires": {"A": 1}, "prereqs": {"runtime": {"requires": {"Z": 9}}}}));
+        assert!(m.prereqs.get("runtime", "requires").unwrap().contains_key("A"));
+        let m = Meta::from_value(&serde_json::json!({"meta-spec": {"version": "1.4"}, "requires": {"A": 1}, "prereqs": {"runtime": {"requires": {"B": 1}}}}));
+        assert!(m.prereqs.get("runtime", "requires").unwrap().contains_key("A"));
     }
 
     #[test]
