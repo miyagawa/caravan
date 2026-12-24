@@ -1,7 +1,18 @@
 # bead
 
-A fast CPAN installer and Perl project manager in one binary, with no runtime
-dependencies. It also stands in for cpanm, Carmel and Carton.
+A fast CPAN installer and Perl project manager in one binary, by the author of cpanm,
+Carton and Carmel. It's written in Rust and needs no Perl modules or shared libraries;
+building still uses perl, make, and a C compiler for XS, as cpanm does.
+
+bead is meant to be a good neighbor to the tools already in use:
+
+* It installs a distribution the way cpanm does: it runs the dist's own `Makefile.PL`
+  or `Build.PL` and `make` or `./Build`, and `-L DIR` writes cpanm's local::lib layout.
+* It reads and writes the same `cpanfile` and `cpanfile.snapshot` as Carton and Carmel,
+  so a project can switch between bead and those tools either way, and teammates can
+  use different ones. It adds no new formats: `.perl-version` is plenv's, `vendor/cache`
+  is Carton's, `local/` is cpanm's.
+* `bead cpanm`, `bead carton`, `bead carmel` and `bead cpm` take those tools' own options.
 
 ```sh
 bead init --perl 5.44     # cpanfile + .perl-version; downloads that perl if needed
@@ -10,7 +21,8 @@ bead exec -- plackup      # runs with exactly the cpanfile's modules, on the pin
 ```
 
 On a checkout of a project like this, `bead install` installs what
-`cpanfile.snapshot` says. That is all a teammate or CI needs.
+`cpanfile.snapshot` says. In CI, `bead install --frozen` also fails if the snapshot
+doesn't match the cpanfile.
 
 ## How it works
 
@@ -21,28 +33,38 @@ copied into the project. `bead exec` puts that set on `@INC`, so modules the
 cpanfile doesn't ask for can't be loaded by accident. This is Carmel's model.
 
 * `cpanfile.snapshot.sha256` locks the sha256 of every archive in the snapshot. Commit
-  it with the snapshot. A download or a store build whose archive doesn't match is
+  it with the snapshot. It's a separate file so that `cpanfile.snapshot` stays exactly
+  what Carton and Carmel read. A download or a store build whose archive doesn't match is
   refused, so every machine installs the same bytes. `BEAD_NO_INTEGRITY=1` turns it
   off.
-* Installing a project whose builds are already in the store takes about 0.05s.
-* Dependencies are fetched and built in parallel.
-* Pure-Perl distributions are built without running `make`.
-* Tests are not run unless you ask for them.
+* Every distribution is configured and built with its own `Makefile.PL`/`Build.PL` and
+  `make`. Only dists whose META.json says `x_static_install: 1` are installed without
+  them, as cpm does.
+* The speed comes from scheduling: many distributions are fetched and built at once, a
+  build starts while its runtime dependencies are still installing, and MakeMaker builds
+  get `make -j`.
+* Tests are not run unless you ask for them (`-t`), as with Carton, Carmel and cpm.
+* Installing a project whose builds are already in the store takes well under 0.1s for
+  a Plack-sized tree.
 
-Cold-store installs of a whole dependency tree on an Apple M5 Max, against
-cpm v1.0.1 on the same machine:
+Installs of a whole dependency tree into an empty store, with tests off, on an Apple M5
+Max with perl 5.34.1 (best of 3, archives already downloaded; cpm v1.0.1 with `-w18`):
 
-| target  | bead | cpm  |
-|---------|-------:|-----:|
-| Plack   | 1.1s   | 2.7s |
-| Moose   | 1.6s   | 8.4s |
-| Dancer2 | 1.7s   | 5.4s |
+| target      | bead  | cpm    |
+|-------------|------:|-------:|
+| Plack       | 1.28s |  3.12s |
+| Moose       | 1.81s |  9.59s |
+| Dancer2     | 2.58s |  6.27s |
+| Dist::Zilla | 6.34s | 15.76s |
+
+With nothing downloaded yet, bead takes 1.50s, 2.07s and 6.55s for Plack, Moose and
+Dist::Zilla, against 11.99s, 12.41s and 55.8s for `cpanm -n`.
 
 ## Commands
 
 | command | what it does |
 |---|---|
-| `bead init [--perl VER]` | writes a cpanfile, pins a perl in `.perl-version`, adds `local/` and `.bead/` to `.gitignore` |
+| `bead init [--perl VER] [--no-pin]` | writes a cpanfile and pins a perl in `.perl-version` (with no `--perl`, the newest perl bead installed); in a git checkout, adds `local/` and `.bead/` to `.gitignore` |
 | `bead add Foo Foo@1.2 'Foo>=1.0,<2'` | adds requirements (`--test`, `--develop`, ... for other phases) and installs |
 | `bead remove Foo` | removes a requirement and installs |
 | `bead update [Foo]` | moves the snapshot to the newest versions the cpanfile allows (all modules, or the ones named), and installs |
@@ -50,7 +72,7 @@ cpm v1.0.1 on the same machine:
 | `bead install -L local` | ... and copies the modules into `local/`, for deploying without bead |
 | `bead package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
 | `bead install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
-| `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; `bead run CMD` is exec |
+| `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; any other command runs as with `bead exec` |
 | `bead exec -- CMD` | runs CMD with the project's modules and perl |
 | `bead install -L DIR Foo` | installs modules into DIR, local::lib layout, in a project or not (never edits a cpanfile: that's `bead add`) |
 | `bead install -g Foo` | installs into the perl's site library, or `~/perl5` if that isn't writable (never edits a cpanfile) |
@@ -60,24 +82,26 @@ cpm v1.0.1 on the same machine:
 
 `bead perl install 5.44` downloads a prebuilt
 [relocatable-perl](https://github.com/skaji/relocatable-perl) into `~/.bead/perls`
-in about a second, and checks it against GitHub's sha256 digest. Older releases with no
+in seconds, with nothing to compile, and checks it against GitHub's sha256 digest. Older releases with no
 published digest are trusted on first use, and refused if they change later.
 
 These perls are used, in this order:
 
-1. The perl given by `--perl`.
+1. The perl given by `--perl` (`bead install -L`/`-g`; a project's perl is its pin).
 2. `$BEAD_PERL`.
-3. The nearest `.perl-version`, the same file plenv reads.
-4. A cpanfile `requires 'perl', '5.040'`.
+3. The nearest `.perl-version`, the same file plenv reads. `bead perl pin` writes the
+   full version (`5.42.3`), as plenv names its perls.
+4. If the perl on `PATH` doesn't satisfy `./cpanfile`'s `requires 'perl', '5.040'`, an
+   installed perl that does.
 5. The perl on `PATH`.
 
 A pinned perl that isn't installed is downloaded. Perls that plenv and perlbrew have
-installed are found too.
+installed are found too. `bead cpanm` uses `--perl` or the perl on `PATH`, as cpanm does.
 
 ## Compatibility commands
 
 `bead cpanm`, `bead carmel`, `bead carton` and `bead cpm` take those tools' own
-options and commands. Linking `bead` to `cpanm`, `carmel`, `carton` or `cpm` and running
+options and commands. Symlinking `bead` to `cpanm`, `carmel`, `carton` or `cpm` and running
 it under that name does the same. They run against the original tools' test suites in `xt/`.
 
 `bead cpm` covers `cpm install` and its common options. cpm.yml, `--target-perl` and
@@ -85,7 +109,6 @@ it under that name does the same. They run against the original tools' test suit
 
 Some behaviours were changed on purpose:
 
-* Tests don't run by default in project installs.
 * `carton install` builds into the shared store and copies from there into `local/`.
 * cpm refuses runtime-only circular dependencies; bead installs them.
 
@@ -96,13 +119,14 @@ release tarball, so the ref must contain a buildable dist: a Makefile.PL or Buil
 ideally META.json. bead doesn't run the author's release tool, so a Dist::Zilla
 repository with only `dist.ini` won't build. Point `ref` at a branch or tag that holds the
 built dist. Minilla repositories usually commit Build.PL and META.json and work as they are.
-A git dependency's version isn't known before it's built, so it's built again on each install.
+A git target's version isn't known before it's built, so `bead install -L`/`-g`, `bead cpanm`
+and `bead cpm` build it again on each install. A project reuses the build its snapshot records.
 
 See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Environment
 
-| variable | |
+| variable | effect |
 |---|---|
 | `BEAD_HOME` | store, perls and state (default `~/.bead`) |
 | `BEAD_CACHE_DIR` | downloads and indexes (default `$BEAD_HOME/cache`) |
@@ -110,11 +134,12 @@ See [docs/DESIGN.md](docs/DESIGN.md).
 | `BEAD_BUILD_LOG_ON_FAILURE` | `1`/`0`: print the end of a failed build's log (default: when stderr isn't a terminal) |
 | `BEAD_NO_INTEGRITY` | `1`: don't write or check `cpanfile.snapshot.sha256` |
 | `BEAD_TRACE` | `1`: timestamped build timeline on stderr |
+| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `speculate`, `xs-promote` (early downloads), `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout` |
 
 ## Building
 
 ```sh
 cargo build --release      # target/release/bead
 cargo test                 # unit tests
-xt/bin/prove carmel -- t   # a ported suite: cpanm, carmel or carton
+xt/bin/prove carmel -- t   # a ported suite: cpanm, carmel, carton or cpm
 ```
