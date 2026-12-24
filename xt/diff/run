@@ -36,7 +36,8 @@ for (( i = 1; i <= $#targets; i += batch )); do
   s=$EPOCHREALTIME
   $root/xt/bin/thread-guard 1000 $cmd >>$w/log 2>&1
   rc=$?
-  printf '%s batch %d-%d: %.1fs%s\n' $mode $i $(( i + $#chunk - 1 )) $(( EPOCHREALTIME - s )) $( (( rc )) && print " (exit $rc)")
+  note=; (( rc )) && note=" (exit $rc: some dists failed, see $w/log)"
+  printf '%s batch %d-%d: %.1fs%s\n' $mode $i $(( i + $#chunk - 1 )) $(( EPOCHREALTIME - s )) "$note"
   (( rc == 99 )) && { print -u2 "thread-guard killed it: stopping"; exit 99 }
 done
 printf '%s total: %.1fs\n' $mode $(( EPOCHREALTIME - total ))

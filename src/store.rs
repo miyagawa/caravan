@@ -509,7 +509,8 @@ pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
 }
 
 /// Copy a build directory into the store, replacing what's there (atomically, by rename).
-pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool) -> Result<PathBuf> {
+/// `skip`: blib files (relative to the build dir) not to install, from the dist's INSTALL.SKIP
+pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool, skip: &[String]) -> Result<PathBuf> {
     let store = &artifact_dir(store, cpanid, distvname).parent().unwrap().to_path_buf();
     std::fs::create_dir_all(store)?;
     let dest = store.join(distvname);
@@ -521,6 +522,9 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
         let _ = std::os::unix::fs::symlink(&dest, build_dir);
     } else {
         copy_tree(build_dir, &tmp)?;
+    }
+    for rel in skip.iter().filter(|r| r.starts_with("blib/") && !r.contains("..")) {
+        let _ = std::fs::remove_file(tmp.join(rel));
     }
     Manifest::scan(&tmp).write(&tmp)?;
     // publish with one rename into a free name; a rebuild swaps atomically with the old one

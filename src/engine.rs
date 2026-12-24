@@ -1554,6 +1554,45 @@ impl Engine {
         !ok
     }
 
+    /// The blib files ExtUtils::Install wouldn't install: those matching a pattern (a Perl
+    /// regex, one a line) in the dist's INSTALL.SKIP, or else in $EU_INSTALL_SITE_SKIPFILE;
+    /// none with $EU_INSTALL_IGNORE_SKIP. bead never runs `make install`, so it applies them.
+    fn install_skip(&self, dir: &Path) -> Vec<String> {
+        if std::env::var_os("EU_INSTALL_IGNORE_SKIP").is_some_and(|v| !v.is_empty() && v != "0") {
+            return vec![];
+        }
+        let file = match dir.join("INSTALL.SKIP") {
+            f if f.is_file() => f,
+            _ => match std::env::var_os("EU_INSTALL_SITE_SKIPFILE").map(PathBuf::from) {
+                Some(f) if f.is_file() => f,
+                _ => return vec![],
+            },
+        };
+        const SKIP: &str = r#"
+            my $file = shift;
+            open my $fh, "<", $file or exit;
+            my @pat = grep { !/^\s*(?:#|$)/ } map { chomp; $_ } <$fh>;
+            require File::Find;
+            for my $d (qw(lib arch script bin libdoc bindoc)) {
+                next unless -d "blib/$d";
+                File::Find::find({ no_chdir => 1, wanted => sub {
+                    return unless -f $_;
+                    my $f = $_;
+                    for my $p (@pat) { if (eval { $f =~ /$p/ }) { print "$f\n"; last } }
+                } }, "blib/$d");
+            }
+        "#;
+        let out = std::process::Command::new(&self.perl.path).arg("-e").arg(SKIP).arg(&file).current_dir(dir).env_remove("PERL5LIB").output();
+        let skip: Vec<String> = match out {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect(),
+            _ => vec![],
+        };
+        if !skip.is_empty() {
+            self.log.log(&format!("Skipping {} file(s) listed by {}: {}\n", skip.len(), file.display(), skip.join(", ")));
+        }
+        skip
+    }
+
     /// cpm's warning for a module that's core in --target-perl's perl but not in this one
     fn warn_removed_core(&self, module: &str) {
         static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -2196,7 +2235,8 @@ impl Engine {
         // a build in our work dir can be moved into the store; the user's own directory is copied
         let copy = !dir.starts_with(&self.base);
         let owner = self.store_owner(dist, if from_cpan { &dist.cpanid } else { "" });
-        let artifact = crate::store::import(dir, repo, &owner, &distvname, copy)?;
+        let skip = self.install_skip(dir);
+        let artifact = crate::store::import(dir, repo, &owner, &distvname, copy, &skip)?;
         self.artifacts.lock().unwrap().push(artifact.clone());
         Ok(Some(artifact))
     }
