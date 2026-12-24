@@ -17,6 +17,14 @@ Status: phases 1 to 4 done; the four ported suites pass. Updated with the user's
 - **CLI:** bead's own CLI (`bead <subcommand>`, uv/npm style) does not have to be
   compatible with cpanm. `bead cpanm`, `bead cpm`, `bead carmel` and `bead carton`
   (or symlinks with those names) take those tools' options.
+- **`bead cpanm -nL DIR Foo`** goes through the store (PER-71): the engine runs with cpanm's
+  options plus a staging lib and DIR as the final lib (what's in DIR satisfies deps, as in
+  cpanm), then every artifact it built or reused is copied into DIR. A reused artifact
+  brings its build and runtime deps, and its configure deps unless it would install
+  statically, so DIR gets what cpanm's own install would put there (checked file for file
+  on Moose, Plack, Dancer2 and Dist::Zilla; EUMM man pages in blib/man* aren't copied).
+  Only module-name targets, -L with no tests, and none of --reinstall, --installdeps,
+  --sudo, --prompt, --man-pages, build args, --save-dists; `BEAD_DISABLE=cpanm-store` opts out.
 - **Logs and output** don't have to match the originals. The ported tests check behavior.
 - **Scope:** cpanm, Carmel and Carton in full, and a thin cpm shim (`cpm install` and its
   common options; no plugins or alternative resolver/builder engines). Their integration

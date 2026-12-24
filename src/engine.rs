@@ -863,8 +863,27 @@ impl Engine {
     fn install_prebuilt(&self, job: &mut Job, id: TaskId, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
         job.chat(&format!("Using the prebuilt artifact {}\n", dir.display()));
         let meta = Meta::load_first(dir, &["blib/meta/MYMETA.json", "MYMETA.json"]).map(|(_, m)| m).unwrap_or_default();
-        // it's built: what its users need is its runtime dependencies, not its build ones
-        let deps = deps_from_prereqs(&meta.effective_prereqs(&[]), &["runtime"], &self.opts.install_types);
+        // it's built: what its users need is its runtime dependencies, not its build ones.
+        // bead cpanm installs what cpanm would have, the build's own dependencies too.
+        let phases: &[&str] = match (self.opts.cpanm_messages, self.opts.notest) {
+            (false, _) => &["runtime"],
+            (true, true) => &["build", "runtime"],
+            (true, false) => &["build", "test", "runtime"],
+        };
+        let mut deps = deps_from_prereqs(&meta.effective_prereqs(&[]), phases, &self.opts.install_types);
+        if self.opts.cpanm_messages {
+            // and its configure deps, unless this install would have been a static one
+            let src = Meta::load(&dir.join("META.json")).ok();
+            let is_static = self.opts.static_install && !crate::disabled("static") && src.as_ref().is_some_and(|m| crate::static_install::opts_in(dir, m));
+            if !is_static {
+                let mut config = src.map(|m| deps_from_prereqs(&m.effective_prereqs(&[]), &["configure"], &self.opts.install_types)).unwrap_or_default();
+                if dir.join("Build.PL").exists() && config.is_empty() {
+                    config.push(Dep::new("Module::Build", "0.38", "requires"));
+                }
+                upgrade_toolchain(&mut config);
+                deps.extend(config);
+            }
+        }
         if !self.install_deps_bailout(job, id, &dist.distvname, depth, &deps) {
             return DepOutcome::Failed;
         }
@@ -877,7 +896,7 @@ impl Engine {
                 return DepOutcome::Failed;
             }
         }
-        let msg = if self.opts.store_install {
+        let msg = if self.opts.store_install && !self.opts.cpanm_messages {
             format!("Using prebuilt {}\n", dist.distvname)
         } else {
             format!("Successfully installed {} (prebuilt)\n", dist.distvname)
@@ -1902,7 +1921,7 @@ impl Engine {
                 None => format!("installed {distname}"),
             };
             job.ok("");
-            if self.opts.store_install {
+            if self.opts.store_install && !self.opts.cpanm_messages {
                 job.diag(&format!("Built {distname}\n"), true);
             } else {
                 job.diag(&format!("Successfully {how}\n"), true);
