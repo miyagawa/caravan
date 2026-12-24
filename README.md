@@ -30,7 +30,9 @@ Every distribution is built once per perl into a shared store,
 `~/.bead/builds/<perl>-<arch>/<AUTHOR>/<Dist-Version>`. A project is a cpanfile plus
 the set of store builds that satisfy it, recorded in `cpanfile.snapshot`. Nothing is
 copied into the project. `bead exec` puts that set on `@INC`, so modules the
-cpanfile doesn't ask for can't be loaded by accident. This is Carmel's model.
+cpanfile doesn't ask for can't be loaded by accident. This is Carmel's model. The site
+library directories are hidden; a `PERL5LIB` you set yourself stays, after the project's
+modules.
 
 * `cpanfile.snapshot.sha256` locks the sha256 of every archive in the snapshot. Commit
   it with the snapshot. It's a separate file so that `cpanfile.snapshot` stays exactly

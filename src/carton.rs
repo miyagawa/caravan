@@ -97,7 +97,8 @@ fn parse(cmd: &str, args: Vec<String>) -> Result<Opts> {
         };
         let mut value = |what: &str| inline.clone().or_else(|| it.next()).ok_or_else(|| anyhow!("Option {what} requires an argument\n"));
         match (cmd, name.as_str()) {
-            ("install" | "check", "--cpanfile") => o.cpanfile = Some(value("cpanfile")?),
+            // every command that reads the cpanfile or its snapshot (bundle too: Carton #286)
+            ("install" | "check" | "update" | "list" | "tree" | "show" | "bundle", "--cpanfile") => o.cpanfile = Some(value("cpanfile")?),
             ("install", "-p" | "--path") => o.path = Some(value("path")?),
             ("install", "--without") => o.without.extend(value("without")?.split(',').map(String::from)),
             ("install", "--deployment") => o.deployment = true,

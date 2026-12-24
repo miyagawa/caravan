@@ -65,7 +65,9 @@ pub fn extract_packages(dir: &Path, meta: &Meta, perl: &Path) -> BTreeMap<String
 /// Packages declared in a file, each with its version (None = undef).
 pub fn parse_file(path: &Path, perl: &Path) -> Vec<(String, Option<String>)> {
     let Ok(bytes) = std::fs::read(path) else { return vec![] };
-    let text = String::from_utf8_lossy(&bytes);
+    // a UTF-8 BOM would hide a `package` on the first line (Module::Find 0.09, Carton #265);
+    // lines() already drops CRLF's \r
+    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes));
     let mut pkgs: Vec<(String, Option<String>)> = vec![];
     let mut in_pod = false;
     let mut file_version: Option<Option<String>> = None;
@@ -234,7 +236,7 @@ pub enum StaticVersion {
 
 pub fn static_version(path: &Path, package: &str) -> StaticVersion {
     let Ok(bytes) = std::fs::read(path) else { return StaticVersion::Dynamic };
-    let text = String::from_utf8_lossy(&bytes);
+    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes));
     let mut current = "main".to_string();
     let mut in_pod = false;
     for line in text.lines() {
@@ -373,5 +375,18 @@ mod static_version_tests {
         assert_eq!(check("package Foo;\n1;\n__END__\nour $VERSION = '3';\n", "Foo"), Found(None));
         let rcs = "package Foo;\nour $VERSION = do { my @r = ( q$Revision: 2.4 $ =~ /\\d+/g ); sprintf \"%d.\" . \"%02d\" x $#r, @r };\n";
         assert_eq!(check(rcs, "Foo"), Found(Some("2.04".into())));
+        // a BOM and CRLF line endings (Module::Find 0.09, Carton #265)
+        assert_eq!(check("\u{feff}package Foo;\r\nour $VERSION = '0.09';\r\n1;\r\n", "Foo"), Found(Some("0.09".into())));
+    }
+
+    #[test]
+    fn bom_package() {
+        let dir = std::env::temp_dir().join(format!("bead-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("Find.pm");
+        std::fs::write(&f, "\u{feff}package Module::Find;\r\n\r\nour $VERSION = '0.09';\r\n1;\r\n").unwrap();
+        let pkgs = parse_file(&f, Path::new("perl"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(pkgs, vec![("Module::Find".to_string(), Some("0.09".to_string()))]);
     }
 }
