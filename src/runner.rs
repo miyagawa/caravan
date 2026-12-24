@@ -146,13 +146,15 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
             return Outcome::Failed;
         }
     };
-    let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
     let started = std::time::Instant::now();
     // when the step last printed anything (ms after start): the timeout counts silence, not
     // total time, so a configure that keeps making progress (IO-Tty compiles hundreds of
     // probes) isn't killed because other builds slow it down; one that hangs still is
     let last_output = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    if let Some(mut r) = reader {
+    // only a reader thread sends: an output the step inherits (-v) has no channel to wait on
+    // (PER-116: the wait below took its full 2s after every verbose step)
+    let out_rx = reader.map(|mut r| {
+        let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
         let last_output = last_output.clone();
         std::thread::spawn(move || {
             let mut buf = vec![];
@@ -168,7 +170,8 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
             }
             let _ = out_tx.send(buf);
         });
-    }
+        out_rx
+    });
     let pid = child.id() as i32;
     let slot = register(pid);
     // wait for it (no polling); a watchdog kills the process group on timeout
@@ -224,7 +227,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     {
         // a process the step left running (a test server) may hold the pipe open: don't wait
         // for it beyond a moment after the step itself is done
-        if let Ok(buf) = out_rx.recv_timeout(Duration::from_secs(2)) {
+        if let Some(Ok(buf)) = out_rx.map(|rx| rx.recv_timeout(Duration::from_secs(2))) {
             log.log_bytes(&buf);
             if failed {
                 let text = String::from_utf8_lossy(&buf);
@@ -243,5 +246,25 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
         Some(st) if st.success() => Outcome::Ok,
         Some(_) => Outcome::Failed,
         None => Outcome::TimedOut,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inherited_output_doesnt_wait() {
+        // PER-116: with -v the step's output isn't captured, and run() waited 2s for it anyway
+        let dir = std::env::temp_dir().join(format!("bead-runner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for verbose in [false, true] {
+            let log = Logger::new(&dir.join("build.log"), true, verbose).unwrap();
+            let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![] };
+            let started = std::time::Instant::now();
+            assert!(matches!(run(&log, &spec, None, &dir), Outcome::Ok));
+            assert!(started.elapsed() < Duration::from_secs(1), "verbose={verbose}: {:?}", started.elapsed());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
