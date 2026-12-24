@@ -77,6 +77,7 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 | `bead update [Foo]` | moves the snapshot to the newest versions the cpanfile allows (all modules, or the ones named), and installs; then lists the security advisories the update fixed and those still open, each with the release that fixes it and what takes it (`bead add 'Foo>=2'`, or `--cooldown-exempt Foo` when the cooldown holds it back) |
 | `bead install` | installs the project; `--frozen` installs exactly the snapshot |
 | `bead install -L local` | ... and copies the modules into `local/`, for deploying without bead |
+| `bead install --feature NAME` | ... with the cpanfile's `feature NAME` too (`--all-features`: all of them), as uv installs extras. `cpanfile.snapshot` pins every feature whichever are installed; `bead update` and `bead add` keep the last install's choice |
 | `bead package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
 | `bead install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
 | `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; any other command runs as with `bead exec` |

@@ -177,7 +177,15 @@ pub struct ProjectOpts {
     pub quiet: bool,
     /// Some(true/false): --show-build-log-on-failure / --no-show-build-log-on-failure
     pub show_build_log: Option<bool>,
+    /// bead install --feature NAME / --all-features: the cpanfile features installed. The
+    /// snapshot pins every feature; these say which go on @INC, as uv sync --extra does.
+    /// None (bead update, add, ...): the features the last install chose
+    pub features: Option<Vec<String>>,
+    pub all_features: bool,
 }
+
+/// the features installed this run (selected_features)
+static FEATURES: OnceLock<Vec<String>> = OnceLock::new();
 
 static PROJECT_OPTS: OnceLock<ProjectOpts> = OnceLock::new();
 
@@ -525,20 +533,49 @@ impl App {
     }
 
     /// cpanfile requires for runtime, test and develop, merged (as `carton`, with every
-    /// feature's too: the snapshot pins all of them).
+    /// feature's too: the snapshot pins all of them; Carmel has no features).
     fn requirements(&self) -> Result<Requirements> {
         self.requirements_without(&[])
+    }
+
+    /// bead's native commands: the cpanfile features installed (on @INC, in local/), as uv
+    /// installs extras: none unless asked for. `bead install --feature NAME` / `--all-features`
+    /// choose them; the other commands keep what the last install chose (.bead/env.json).
+    fn selected_features(&self) -> Result<Vec<String>> {
+        if let Some(f) = FEATURES.get() {
+            return Ok(f.clone());
+        }
+        let names: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).collect();
+        let po = project_opts();
+        let chosen = if po.all_features {
+            names
+        } else if let Some(want) = &po.features {
+            if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
+                bail!(
+                    "The cpanfile has no feature '{bad}'{}\n",
+                    if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) }
+                );
+            }
+            want.clone()
+        } else {
+            let last: Vec<String> = std::fs::read_to_string(in_root(NATIVE_DIR).join("env.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|j| j["features"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()))
+                .unwrap_or_default();
+            last.into_iter().filter(|n| names.contains(n)).collect()
+        };
+        Ok(FEATURES.get_or_init(|| chosen).clone())
     }
 
     /// `requirements`, leaving out the given phases and features (`carton install --without`).
     fn requirements_without(&self, without: &[String]) -> Result<Requirements> {
         let cf = self.cpanfile()?;
-        let prereqs = match &self.carton {
-            Some(_) => {
-                let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !without.contains(n)).collect();
-                cf.prereqs_with(&feats)
-            }
-            None => cf.prereqs.clone(),
+        let prereqs = if self.carton.is_some() || native() {
+            let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !without.contains(n)).collect();
+            cf.prereqs_with(&feats)
+        } else {
+            cf.prereqs.clone()
         };
         let mut reqs = Requirements::default();
         for phase in ["runtime", "test", "develop"] {
@@ -647,6 +684,12 @@ impl App {
     fn runtime_set<'a>(&self, arts: &[&'a Artifact]) -> Result<Vec<&'a Artifact>> {
         let reqs = match &self.carton {
             Some(c) => self.requirements_without(&c.without)?,
+            // the features bead install didn't choose stay in the store and the snapshot
+            None if native() => {
+                let chosen = self.selected_features()?;
+                let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
+                self.requirements_without(&left_out)?
+            }
             None => self.requirements()?,
         };
         let roots: Vec<&Artifact> = arts.iter().copied().filter(|a| reqs.map.keys().any(|m| a.provides_pkg(m))).collect();
@@ -1512,7 +1555,8 @@ impl App {
             let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
             // and the perl it was built for: exec warns when it would run another (PER-81)
             let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname});
-            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with});
+            let features = self.selected_features()?;
+            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features});
             std::fs::create_dir_all(NATIVE_DIR)?;
             let f = Path::new(NATIVE_DIR).join("env.json");
             let text = json.to_string();

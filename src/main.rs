@@ -247,6 +247,13 @@ pub(crate) struct ProjectInstallArgs {
     /// Print only errors
     #[arg(short, long)]
     quiet: bool,
+    /// Also install the cpanfile feature NAME (repeatable). cpanfile.snapshot pins every
+    /// feature; an install puts only the chosen ones on @INC, as uv sync --extra does
+    #[arg(long = "feature", value_name = "NAME")]
+    features: Vec<String>,
+    /// Install every cpanfile feature
+    #[arg(long)]
+    all_features: bool,
 }
 
 /// What `bead cpm install` (and cpm's other front ends) install modules with
@@ -518,7 +525,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, quiet: a.quiet, show_build_log });
+    carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, quiet: a.quiet, show_build_log, features: Some(a.features.clone()), all_features: a.all_features });
     if a.quiet {
         log::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
     }
