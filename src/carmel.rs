@@ -1986,7 +1986,7 @@ impl App {
         let archname = self.perl().archname.clone();
         let announce = (self.carton.is_none() && !native()) || self.verbose;
         // as Carmel's rollout: ExtUtils::Install from each artifact, no packlists
-        let jobs: Vec<crate::store::Rollout> = arts.iter().map(|p| crate::store::Rollout { dir: p.clone(), packlist: None }).collect();
+        let jobs: Vec<crate::store::Rollout> = arts.iter().map(|p| crate::store::Rollout { dir: p.clone(), packlist: None, meta: None }).collect();
         let results = crate::store::rollout_all(&self.perl().path, &jobs, &crate::store::Layout::base(&tmp, &archname));
         for (p, r) in arts.iter().zip(results) {
             let files = r.map_err(|e| anyhow!("installing {}: {e:#}", p.display()))?;

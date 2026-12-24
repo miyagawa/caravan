@@ -758,10 +758,10 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     let perl_path = engine.perl().path.clone();
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
-    let jobs: Vec<store::Rollout> = closure.iter().map(|a| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)) }).collect();
+    let jobs: Vec<store::Rollout> = closure.iter().map(|a| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)), meta: Some(store::meta_dir(a, &layout)) }).collect();
     let mut failed = false;
     for (a, r) in closure.iter().zip(store::rollout_all(&perl_path, &jobs, &layout)) {
-        if let Err(e) = r.and_then(|_| store::write_meta(a, &layout)) {
+        if let Err(e) = r {
             eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
             failed = true;
         }

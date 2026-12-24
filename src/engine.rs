@@ -2067,7 +2067,7 @@ impl Engine {
             self.installed_dists.fetch_add(1, Ordering::SeqCst);
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
             let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(if d.version.is_empty() { "0" } else { d.version.as_str() }))).collect();
-            match self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version, configure) {
+            match self.save_meta(job, stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version, configure) {
                 Ok(Some(artifact)) => {
                     if let Some(ib) = self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
                         crate::store::fix_staging_paths(&artifact, &Path::new(&ib).join("lib/perl5").join(&self.perl.archname), &job.closure);
@@ -2133,7 +2133,25 @@ impl Engine {
         }
     }
 
-    /// cpanm's save_meta: lib/perl5/$archname/.meta/$distvname/{install.json,MYMETA.json}
+    /// cpanm's save_meta: blib/meta installed with ExtUtils::Install into
+    /// lib/perl5/$archname/.meta/$distvname, under sudo with --sudo (PER-103: bead wrote it
+    /// itself, and into a root-owned lib that failed without a word). A failure is logged, as
+    /// in cpanm, and doesn't fail the install.
+    fn install_meta(&self, job: &Job, dir: &Path, distvname: &str) {
+        let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
+            Some(ib) => format!("{ib}/lib/perl5"),
+            None => self.perl.cfg("sitelibexp").to_string(),
+        };
+        let dest = Path::new(&base).join(&self.perl.archname).join(".meta").join(distvname);
+        let mut cmd = vec![self.perl.path.display().to_string(), "-MExtUtils::Install=install".into(), "-e".into(), "install({ 'blib/meta' => shift })".into(), dest.display().to_string()];
+        if self.opts.sudo {
+            cmd.insert(0, "sudo".into());
+        }
+        let spec = self.spec(job, dir, cmd, vec![], None);
+        let _g = self.install_lock.lock().unwrap();
+        runner::run(&self.log, &spec, None, &self.base);
+    }
+
     fn provides_for(&self, dir: &Path, meta: &Meta) -> std::collections::BTreeMap<String, crate::pmfile::Provided> {
         if !meta.provides.is_empty() {
             meta.provides
@@ -2150,6 +2168,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     fn save_meta(
         &self,
+        job: &Job,
         target: &str,
         dist: &Dist,
         dir: &Path,
@@ -2204,27 +2223,18 @@ impl Engine {
             json["build_key"] = o.build_key().into();
             json["build_options"] = o.build_options_json();
         }
-        // a store build's lib is thrown away; rollout writes .meta from the artifact (PER-46)
-        if from_cpan && self.opts.artifact_repo.is_none() {
-            let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
-                Some(ib) => format!("{ib}/lib/perl5"),
-                None => self.perl.cfg("sitelibexp").to_string(),
-            };
-            let dest = Path::new(&base).join(&self.perl.archname).join(".meta").join(&distvname);
-            let _g = self.install_lock.lock().unwrap();
-            if std::fs::create_dir_all(&dest).is_ok() {
-                let _ = std::fs::write(dest.join("install.json"), json.to_string());
-                let _ = std::fs::copy(dir.join("MYMETA.json"), dest.join("MYMETA.json"));
-            }
-        }
-        let Some(repo) = &self.opts.artifact_repo else { return Ok(None) };
-        // blib/meta is what makes the build dir an artifact
+        // blib/meta: what makes the build dir an artifact, and what cpanm installs as .meta
         let blib_meta = dir.join("blib/meta");
         std::fs::create_dir_all(&blib_meta).with_context(|| format!("creating {}", blib_meta.display()))?;
         std::fs::write(blib_meta.join("install.json"), json.to_string())?;
         if dir.join("MYMETA.json").exists() {
             std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json"))?;
         }
+        // a store build's lib is thrown away; rollout installs .meta from the artifact (PER-46)
+        if from_cpan && self.opts.artifact_repo.is_none() {
+            self.install_meta(job, dir, &distvname);
+        }
+        let Some(repo) = &self.opts.artifact_repo else { return Ok(None) };
         // a build in our work dir can be moved into the store; the user's own directory is copied
         let copy = !dir.starts_with(&self.base);
         let owner = self.store_owner(dist, if from_cpan { &dist.cpanid } else { "" });

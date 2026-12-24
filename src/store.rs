@@ -621,7 +621,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 /// Install one artifact's blib into an install base (local::lib layout) with ExtUtils::Install;
 /// `packlist`: write the installed files there. Returns the installed files.
 pub fn rollout(perl: &Path, artifact_dir: &Path, base: &Path, archname: &str, packlist: Option<PathBuf>) -> Result<Vec<PathBuf>> {
-    let job = Rollout { dir: artifact_dir.to_path_buf(), packlist };
+    let job = Rollout { dir: artifact_dir.to_path_buf(), packlist, meta: None };
     rollout_all(perl, std::slice::from_ref(&job), &Layout::base(base, archname)).pop().unwrap_or_else(|| Ok(vec![]))
 }
 
@@ -630,6 +630,9 @@ pub struct Rollout {
     pub dir: PathBuf,
     /// write a .packlist of the installed files here
     pub packlist: Option<PathBuf>,
+    /// install blib/meta's install.json and MYMETA.json here (`<arch>/.meta/<dist>`), as cpm's
+    /// _install_blib_meta does
+    pub meta: Option<PathBuf>,
 }
 
 /// Runs ExtUtils::Install::install from each artifact's directory, as Carmel's rollout does:
@@ -638,6 +641,8 @@ pub struct Rollout {
 const ROLLOUT_PL: &str = r#"
 use strict;
 use ExtUtils::Install ();
+use File::Copy ();
+use File::Temp ();
 use JSON::PP ();
 my $req = JSON::PP::decode_json(do { local $/; <STDIN> });
 my $json = JSON::PP->new->canonical;
@@ -649,7 +654,21 @@ for my $job (@{ $req->{jobs} }) {
     my (%result, $err);
     if (chdir $job->{dir}) {
         my $old = select $null;
-        eval { ExtUtils::Install::install(\%from_to, 0, 0, 0, undef, 1, \%result); 1 } or $err = "$@" || "failed";
+        eval {
+            ExtUtils::Install::install(\%from_to, 0, 0, 0, undef, 1, \%result);
+            if (defined $job->{meta}) {
+                # cpanm's two files, not the rest of blib/meta (bead's manifest of the build)
+                # (a source dir relative to the cwd: ExtUtils::Install chdirs into it)
+                my $tmp = File::Temp::tempdir(CLEANUP => 1);
+                mkdir "$tmp/meta" or die "mkdir $tmp/meta: $!";
+                for my $f (qw(install.json MYMETA.json)) {
+                    File::Copy::copy("blib/meta/$f", "$tmp/meta/$f") or die "copying blib/meta/$f: $!" if -e "blib/meta/$f";
+                }
+                chdir $tmp or die "chdir $tmp: $!";
+                ExtUtils::Install::install({ meta => $job->{meta} }, 0, 0, 0);
+            }
+            1;
+        } or $err = "$@" || "failed";
         select $old;
     } else {
         $err = "chdir $job->{dir}: $!";
@@ -678,7 +697,7 @@ pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout) -> Vec<Result
     let run = |idx: &[usize]| -> Vec<(usize, Result<Vec<PathBuf>>)> {
         let req = serde_json::json!({
             "map": map,
-            "jobs": idx.iter().map(|&i| serde_json::json!({"dir": jobs[i].dir.display().to_string(), "packlist": jobs[i].packlist.as_ref().map(|p| p.display().to_string())})).collect::<Vec<_>>(),
+            "jobs": idx.iter().map(|&i| serde_json::json!({"dir": jobs[i].dir.display().to_string(), "packlist": jobs[i].packlist.as_ref().map(|p| p.display().to_string()), "meta": jobs[i].meta.as_ref().map(|p| p.display().to_string())})).collect::<Vec<_>>(),
         });
         let out = (|| -> Result<std::process::Output> {
             use std::io::Write;
@@ -1263,13 +1282,9 @@ pub fn packlist_path(a: &Artifact, layout: &Layout) -> PathBuf {
 
 /// After rolling an artifact out the way a real install leaves it (files and packlist, see
 /// rollout_all): .meta/<dist>/install.json + MYMETA.json.
-pub fn write_meta(a: &Artifact, layout: &Layout) -> Result<()> {
-    let meta = layout.arch.join(".meta").join(a.path.file_name().unwrap_or_default());
-    std::fs::create_dir_all(&meta)?;
-    for f in ["install.json", "MYMETA.json"] {
-        let _ = std::fs::copy(a.path.join("blib/meta").join(f), meta.join(f));
-    }
-    Ok(())
+/// Where an artifact's install record goes in `layout`: cpanm's `<arch>/.meta/<dist>`
+pub fn meta_dir(a: &Artifact, layout: &Layout) -> PathBuf {
+    layout.arch.join(".meta").join(a.path.file_name().unwrap_or_default())
 }
 
 /// A perl requirement in the decimal form MYMETA has after Makefile.PL (`v5.8.1` and
