@@ -943,6 +943,9 @@ impl App {
         let mirror = self.mirror();
         // what the engine chose, once it ran (PER-52): the next pass resolves against those
         let mut chosen: Option<HashSet<PathBuf>> = None;
+        if let Some(s) = snapshot {
+            self.repo().preload(&s.dists.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
+        }
         loop {
             let pass = |allowed: Option<&HashSet<PathBuf>>| -> Result<(Vec<PathBuf>, Requirements, Vec<String>)> {
                 let mut root = root.clone();
@@ -1161,8 +1164,12 @@ impl App {
             let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide});
             std::fs::create_dir_all(NATIVE_DIR)?;
             let f = Path::new(NATIVE_DIR).join("env.json");
+            let text = json.to_string();
+            if std::fs::read_to_string(&f).is_ok_and(|old| old == text) {
+                return Ok(());
+            }
             let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
-            std::fs::write(&tmp, json.to_string())?;
+            std::fs::write(&tmp, text)?;
             std::fs::rename(&tmp, &f)?;
             return Ok(());
         }
@@ -1843,7 +1850,7 @@ impl<'a> Resolver<'a> {
             }
             let ok = |a: &Artifact| self.allowed.is_none_or(|s| s.contains(&a.path));
             let artifact = match dist {
-                Some(d) => self.repo.find_match(module, |a| a.distname() == d.name && ok(a)).or_else(|| self.repo.find_dist(module, &d.name).filter(|a| ok(a))),
+                Some(d) => self.repo.find_dist_where(module, &d.name, ok).or_else(|| self.repo.find_dist(module, &d.name).filter(|a| ok(a))),
                 None if pin.is_some() => self.repo.find_match(module, |a| Some(&a.distname()) == pin && ok(a)),
                 None => {
                     let floor = self

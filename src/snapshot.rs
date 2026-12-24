@@ -37,8 +37,13 @@ impl Snapshot {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        let text = self.emit();
+        // unchanged: leave the file (and its mtime) alone
+        if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+            return Ok(());
+        }
         let tmp = path.with_extension("snapshot.tmp");
-        std::fs::write(&tmp, self.emit())?;
+        std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     }

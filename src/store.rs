@@ -374,6 +374,23 @@ impl Repository {
         e.artifact.get_or_init(|| Artifact::load(&e.path).ok()).as_ref()
     }
 
+    /// Read the artifacts of these dists (by directory name) on several threads, so the
+    /// resolver finds them parsed: a project's snapshot names them all up front (PER-66).
+    pub fn preload(&self, distnames: &[&str]) {
+        let ix: Vec<usize> = distnames.iter().filter_map(|n| self.by_name.get(*n)).flatten().copied().collect();
+        if ix.len() < 16 {
+            return;
+        }
+        let _ = par_each(&ix, |&i| {
+            // and its MYMETA (the resolver reads the requirements) and file list (for @INC)
+            if let Some(a) = self.get(i) {
+                a.meta();
+                a.manifest();
+            }
+            Ok(())
+        });
+    }
+
     /// The artifact in this directory.
     pub fn by_path(&self, path: &Path) -> Option<&Artifact> {
         self.by_path.get(path).and_then(|&i| self.get(i))
@@ -419,6 +436,18 @@ impl Repository {
             return Some(a);
         }
         self.list(pkg).into_iter().find(|a| a.distname() == distname)
+    }
+
+    /// The first artifact of `distname` providing `pkg` that `cb` accepts, as find_match
+    /// would pick it, but looked up by directory first: a project no-op then reads only its
+    /// snapshot's artifacts, not the whole store (PER-66).
+    pub fn find_dist_where(&self, pkg: &str, distname: &str, cb: impl Fn(&Artifact) -> bool) -> Option<&Artifact> {
+        if let Some(ix) = self.by_name.get(distname)
+            && let Some(a) = ix.iter().filter_map(|&i| self.get(i)).find(|a| a.distname() == distname && a.provides().contains_key(pkg) && cb(a))
+        {
+            return Some(a);
+        }
+        self.find_match(pkg, |a| a.distname() == distname && cb(a))
     }
 
     pub fn find_match(&self, pkg: &str, cb: impl Fn(&Artifact) -> bool) -> Option<&Artifact> {
