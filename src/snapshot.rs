@@ -102,8 +102,15 @@ impl Snapshot {
     }
 }
 
-fn is_req_value(s: &str) -> bool {
-    s == "undef" || (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || "v._,=!<> \t".contains(c)))
+/// Carton's `([v0-9\._,=\!<>\s]+|undef)`, which has no end anchor: the value is the longest
+/// prefix in that class (`1.0-TRIAL` reads as 1.0), else `undef` (`undefined` reads as undef)
+fn req_value(s: &str) -> Option<&str> {
+    let n = s.find(|c: char| !(c.is_ascii_digit() || "v._,=!<>".contains(c) || c.is_whitespace())).unwrap_or(s.len());
+    if n > 0 {
+        Some(s[..n].trim())
+    } else {
+        s.starts_with("undef").then_some("undef")
+    }
 }
 
 /// Parse a snapshot the way Carton::Snapshot::Parser does (a line-based state machine).
@@ -127,7 +134,12 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
     let mut cur: Option<SnapshotDist> = None;
     let mut prop = "";
     let lines: Vec<&str> = data.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
-    let lines = if lines.last() == Some(&"") { &lines[..lines.len() - 1] } else { &lines[..] };
+    // split /\r?\n/ drops every trailing empty line: a snapshot may end in blank lines
+    let mut end = lines.len();
+    while end > 0 && lines[end - 1].is_empty() {
+        end -= 1;
+    }
+    let lines = &lines[..end];
     let indent = |l: &str| l.len() - l.trim_start().len();
     for line in lines.iter().copied().chain(std::iter::once("__EOF__")) {
         loop {
@@ -188,7 +200,8 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                         let ok = !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
                         ok.then_some((m, v))
                     });
-                    if let Some((m, v)) = parsed.filter(|(_, v)| is_req_value(v)) {
+                    if let Some((m, v)) = parsed.and_then(|(m, v)| req_value(v).map(|v| (m, v))) {
+                        let v = if v.is_empty() { if prop == "provides" { "undef" } else { "0" } } else { v };
                         let d = cur.as_mut().unwrap();
                         if prop == "provides" {
                             d.provides.insert(m.to_string(), if v == "undef" { None } else { Some(v.to_string()) });
@@ -257,6 +270,18 @@ DISTRIBUTIONS
         s.add(d("A-1", &["A", "Shared"]));
         assert_eq!(s.find_module("Shared").unwrap().name, "B-1");
         assert_eq!(s.find_module("A").unwrap().name, "A-1");
+    }
+
+    #[test]
+    fn reads_as_carton_does() {
+        // trailing blank lines (a hand edit, a merge): split /\r?\n/ drops them all
+        assert_eq!(parse(&format!("{SAMPLE}\n\n")).unwrap().emit(), SAMPLE);
+        // a value with junk after it: Carton's unanchored regex keeps the prefix
+        let s = SAMPLE.replace("Hash::MultiValue 0.16", "Hash::MultiValue 0.16-TRIAL").replace("Carp 0", "Carp 1.2.3a").replace("Try::Tiny::ScopeGuard undef", "Try::Tiny::ScopeGuard undefined");
+        let out = parse(&s).unwrap().emit();
+        assert!(out.contains("      Hash::MultiValue 0.16\n"), "{out}");
+        assert!(out.contains("      Carp 1.2.3\n"), "{out}");
+        assert!(out.contains("      Try::Tiny::ScopeGuard undef\n"), "{out}");
     }
 
     #[test]
