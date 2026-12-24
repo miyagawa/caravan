@@ -106,6 +106,18 @@ It goes through `bead debug version` (`--accepts` for requirements). bead parses
 purpose ("1.23-TRIAL" is 1.23), so `perl-invalid` lines, strings version.pm rejects, are
 expected; `different` and `bead-invalid` ones are bugs.
 
+## Differential test of CPAN::DistnameInfo (`xt/distname-diff/`)
+
+`src/dist.rs` splits a PAUSE path into cpanid, filename, dist and version the way
+CPAN::DistnameInfo does (PER-106). `run` reads 02packages lines (or bare paths) and
+compares every distinct path with CPAN::DistnameInfo:
+
+```
+gzip -dc ~/.bead/cache/sources/*/02packages.details.txt.gz | xt/distname-diff/run
+```
+
+All 45,289 paths match.
+
 ## Differential test of the static $VERSION reader (`xt/static-version-diff/`)
 
 To check whether an installed module is new enough, bead reads its `$VERSION` without

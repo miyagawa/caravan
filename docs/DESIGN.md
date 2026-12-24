@@ -96,7 +96,7 @@ remove it when the work goes back to perl.
 | `requirements.rs` | CPAN::Meta::Requirements (ranges, `==`, `!=`, merging) | same | xt/version-diff (PER-99) | |
 | `meta.rs` | CPAN::Meta / CPAN::Meta::Converter (META v1 → v2 prereqs) | read for every dist | xt suites | PER-100 (differential test) is in the backlog |
 | `pmfile.rs` `static_version` | Module::Metadata (`$VERSION` of an installed module) | hundreds of installed-module checks per install | unit tests, xt/static-version-diff | Module::Metadata's package, VERSION-assignment and POD rules; plain literals only, anything else (`version->declare`, `eval`, odd literals) asks Module::Metadata in perl (PER-112) |
-| `dist.rs` | CPAN::DistnameInfo | | unit tests | |
+| `dist.rs` | CPAN::DistnameInfo (cpanid, filename, dist and version of a PAUSE path) | every index lookup and snapshot entry | unit tests, xt/distname-diff (all of 02packages, PER-106) | distname_info's backtracking regex ported by hand; same archive types as CPAN::DistnameInfo |
 | `index.rs` | 02packages and MetaDB readers | simple formats | unit tests, xt suites | |
 | `snapshot.rs` | Carton::Snapshot (parser and emitter) | | unit round trip, xt/carton and xt/carmel suites | the emitter follows Carton::Snapshot::Emitter's layout |
 | `unpack.rs` | Archive::Tar / `tar`, Archive::Zip | no tar binary needed; parallel unpack | unit tests, xt suites, xt/diff | path sanitizing; `BEAD_DISABLE=par-unpack` |

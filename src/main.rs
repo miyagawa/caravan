@@ -910,6 +910,17 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // bead debug distname: PAUSE paths on stdin, each printed back with cpanid, filename,
+        // distvname, dist and version, tab-separated, as CPAN::DistnameInfo would give them
+        // ("" for undef). For xt/distname-diff.
+        Some("distname") => {
+            use std::io::BufRead;
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                let i = dist::DistnameInfo::new(&line);
+                println!("{line}\t{}\t{}\t{}\t{}\t{}", i.cpanid, i.filename, i.distvname, i.dist, i.version);
+            }
+            ExitCode::SUCCESS
+        }
         Some("static") => {
             for d in &args[1..] {
                 println!("{}\t{}", d, static_install::explain(std::path::Path::new(d)));
