@@ -1,0 +1,56 @@
+# bead: bead install --frozen against a snapshot the cpanfile has moved away from. It fails
+# (exit 1) and names the requirement and the pin, leaves the snapshot alone, lists no
+# change, and warns when there's no cpanfile.snapshot.sha256 to check the archives against.
+use strict;
+use Test::More;
+use Bead::XT;
+use Bead::XT::CLI 'carmel';
+
+plan skip_all => "bead only" unless Bead::XT::is_bead();
+my $bead = Bead::XT::bead_bin();
+
+my $app = cli(clean => 1);
+my $file = sub { $app->dir->child($_[0]) };
+$app->write_cpanfile("requires 'Test::Fatal';\n");
+$app->cmd_ok($bead, "install");
+$app->cmd_ok($bead, "update", 'Try::Tiny@0.30');
+my $snap = $file->('cpanfile.snapshot')->slurp;
+
+subtest 'a pin the cpanfile rules out' => sub {
+    $app->write_cpanfile("requires 'Test::Fatal';\nrequires 'Try::Tiny', '0.31';\n");
+    $app->cmd($bead, "install", "--frozen");
+    is $app->exit_code, 1;
+    like $app->stderr, qr/cpanfile\.snapshot pins Try-Tiny-0\.30, and the cpanfile needs Try::Tiny >= 0\.31/;
+    is $file->('cpanfile.snapshot')->slurp, $snap, "the snapshot is left alone";
+};
+
+subtest 'a new requirement' => sub {
+    $app->write_cpanfile("requires 'Test::Fatal';\nrequires 'Class::Method::Modifiers';\n");
+    $app->cmd($bead, "install", "--frozen");
+    is $app->exit_code, 1;
+    like $app->stderr, qr/Class::Method::Modifiers \(required by the cpanfile\) isn't in cpanfile\.snapshot/;
+};
+
+subtest 'a dropped requirement' => sub {
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->cmd_ok($bead, "install", "--frozen");
+    unlike $app->stdout, qr/^ - Test-Fatal/m, "no change listed: the snapshot keeps it";
+    is $file->('cpanfile.snapshot')->slurp, $snap;
+};
+
+subtest 'no .sha256' => sub {
+    $app->write_cpanfile("requires 'Test::Fatal';\n");
+    $file->('cpanfile.snapshot.sha256')->remove;
+    $app->cmd_ok($bead, "install", "--frozen");
+    like $app->stderr, qr/There's no cpanfile\.snapshot\.sha256, so the archives aren't checked/;
+    ok !-e $file->('cpanfile.snapshot.sha256'), "--frozen doesn't write it";
+};
+
+subtest 'no snapshot' => sub {
+    $file->('cpanfile.snapshot')->remove;
+    $app->cmd($bead, "install", "--frozen");
+    is $app->exit_code, 1;
+    like $app->stderr, qr/bead install --frozen installs cpanfile\.snapshot, and there's none here/;
+};
+
+done_testing;

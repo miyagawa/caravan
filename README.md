@@ -106,6 +106,44 @@ tools' options and keep their defaults:
 | `bead cpm install -L DIR Foo` | the same, as cpm does, building through bead's shared store |
 | `bead cpm install -g Foo` | installs into the perl's site library |
 
+### install, --frozen and --cached
+
+`bead install` installs what `cpanfile.snapshot` pins. It doesn't move a pinned dist to a
+newer release: only `bead update` does. The two options change different things, and can
+be used together:
+
+* `--frozen` doesn't let the snapshot change. Use it in CI and deploys, where the snapshot
+  is the input.
+* `--cached` doesn't download anything: archives come only from `vendor/cache`, written by
+  `bead package`. Use it on hosts without CPAN access.
+
+When the cpanfile and the snapshot agree, `bead install` and `bead install --frozen` install
+the same thing. They differ when someone changed the cpanfile and didn't commit the new
+snapshot:
+
+| the cpanfile, against the snapshot | `bead install` | `bead install --frozen` |
+|---|---|---|
+| agrees with it | installs the snapshot | the same |
+| asks for a newer version than the pin | takes it, rewrites the snapshot | fails (exit 1), naming the pin and the requirement |
+| has a new requirement | adds it to the snapshot | fails (exit 1) |
+| dropped a requirement | drops it from the snapshot | doesn't install it; the snapshot keeps it |
+| (no `cpanfile.snapshot.sha256`) | writes it | warns, and installs without checking the archives |
+| (no snapshot) | resolves everything, writes one | fails (exit 1) |
+
+So in CI, `--frozen` catches a cpanfile change whose snapshot wasn't committed, instead of
+testing versions nobody locked.
+
+`--cached` alone works like `bead install`, with `vendor/cache` as the only source: a change
+the cache can satisfy updates the snapshot, and one it can't fails ("isn't in
+vendor/cache"). With `--frozen`, it installs exactly the snapshot from the cache.
+
+| where | command |
+|---|---|
+| development | `bead install` (after a pull; `bead add` and `bead update` install too) |
+| CI | `bead install --frozen` |
+| deploy | `bead install --frozen`, with `-L local` if the app runs without bead |
+| deploy without CPAN access | `bead package` where the project installs; ship `vendor/cache` with the project; `bead install --frozen --cached` on the host |
+
 ### Perls
 
 `bead perl install 5.44` downloads a prebuilt

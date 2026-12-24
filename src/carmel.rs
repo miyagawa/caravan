@@ -907,6 +907,9 @@ impl App {
         }
         self.prefer_latest.set(true);
         if self.frozen.get() && self.snapshot()?.is_none() {
+            if native() {
+                bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot.\n");
+            }
             bail!("carmel install --frozen needs cpanfile.snapshot. Run `carmel install` first.\n");
         }
         match self.snapshot()? {
@@ -1233,14 +1236,13 @@ impl App {
             if !project_opts().quiet {
                 println!("Resolved {n} {} ({} needed at run time){built} in {took}", if n == 1 { "dist" } else { "dists" }, runtime.len());
             }
-            // what the snapshot now holds (test pins kept, PER-75), or what resolved (--frozen)
-            let saved = if self.frozen.get() { None } else { self.snapshot().ok().flatten() };
-            let mut after: Vec<String> = match saved {
-                Some(s) => s.dists.iter().map(|d| d.name.clone()).collect(),
-                None => arts.iter().map(|a| a.distname()).collect(),
-            };
-            after.sort();
-            print_changes(&before, &after);
+            // what the snapshot now holds (test pins kept, PER-75); --frozen leaves it as it
+            // was, so there's no change to list (a dist the cpanfile dropped just isn't installed)
+            if !self.frozen.get() {
+                let mut after: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
+                after.sort();
+                print_changes(&before, &after);
+            }
         }
         crate::trace::mark(|| "snapshot written".into());
         let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
@@ -1462,6 +1464,10 @@ impl App {
     /// --frozen: the artifacts must match the lock's hashes; nothing is written
     fn check_integrity_only(&self, artifacts: &[&Artifact]) -> Result<()> {
         if integrity_enabled() {
+            // nothing to check the archives against: say so, a CI run counts on it
+            if native() && !self.integrity_path().exists() {
+                eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `bead install` without --frozen to write it, and commit it.");
+            }
             self.locked_hashes(artifacts)?;
         }
         Ok(())
@@ -2931,6 +2937,27 @@ impl<'a> Resolver<'a> {
                         "{module} {} (required by {by}) isn't in cpanfile.snapshot, which doesn't record core modules, and this perl's core has {module} {core_v}: an older perl than the snapshot was made with? It can't be installed with --frozen. Install without --frozen to add it to the snapshot.\n",
                         show_req(&want)
                     );
+                }
+                // the snapshot has it, at a version a requirement rules out: say which one
+                if native()
+                    && let Some(d) = self.snapshot.and_then(|s| s.find_module(module))
+                {
+                    let pinned = d.provides.get(module).cloned().flatten().filter(|v| !v.is_empty()).unwrap_or_else(|| "0".into());
+                    let why = self.why.borrow().get(module).cloned().unwrap_or_default();
+                    let fails = why.iter().find(|(r, _)| !crate::engine::satisfy_version(&pinned, r)).cloned();
+                    let msg = match fails {
+                        Some((r, who)) => format!(
+                            "cpanfile.snapshot pins {}, and {} needs {module} {}",
+                            d.name,
+                            if who == "cpanfile" { "the cpanfile".to_string() } else { who },
+                            show_req(&r)
+                        ),
+                        None => format!("cpanfile.snapshot pins {}, which isn't the build the cpanfile asks for", d.name),
+                    };
+                    bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it.\n");
+                }
+                if native() {
+                    bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot.\n");
                 }
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
             }
