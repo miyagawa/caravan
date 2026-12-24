@@ -1,0 +1,31 @@
+#!/usr/bin/env perl
+# Differential test of bead's static $VERSION reader against Module::Metadata (PER-112).
+#
+#   find ~/.bead/builds -path '*/blib/lib/*.pm' | xt/static-version-diff/run
+#
+# For each .pm file (one path a line on stdin), every package Module::Metadata finds (but
+# main) is looked up both ways. bead may say DYNAMIC (then bead asks Module::Metadata, so
+# that's never wrong, only slower); any version it does read must compare equal to
+# Module::Metadata's. Prints each wrong answer, then counts. bead is $BEAD, or
+# target/release/bead.
+use strict; use warnings; use FindBin; use Module::Metadata; use version; use File::Temp qw(tempfile);
+my $bead = $ENV{BEAD} // "$FindBin::Bin/../../target/release/bead";
+my (%n, @bad, %mm, @q);
+while (my $f = <STDIN>) { chomp $f;
+  local $SIG{__WARN__} = sub {};
+  my $m = eval { Module::Metadata->new_from_file($f) } or do { $n{mm_fail}++; next };
+  for my $p (grep $_ ne 'main', $m->packages_inside) {
+    my $v = $m->version($p); $mm{"$f\t$p"} = defined $v ? "$v" : undef; push @q, "$f\t$p";
+  }
+}
+my ($tmp, $qf) = tempfile(UNLINK => 1); print $tmp "$_\n" for @q; close $tmp;
+open my $out, "-|", "'$bead' debug static-version < '$qf'" or die $!;
+while (my $l = <$out>) { chomp $l; my ($f, $p, $b) = split /\t/, $l; my $m = $mm{"$f\t$p"};
+  $n{checks}++;
+  if ($b eq 'DYNAMIC') { $n{dynamic}++; next }
+  my $ok = $b eq 'undef' ? !defined $m
+         : defined $m && eval { version->parse($b) == version->parse($m) };
+  if ($ok) { $n{same}++ } else { $n{wrong}++; push @bad, "$f $p: Module::Metadata=".($m // 'undef')." bead=$b" }
+}
+close $out;
+print "$_\n" for @bad; print STDERR join(", ", map "$_=$n{$_}", sort keys %n), "\n";

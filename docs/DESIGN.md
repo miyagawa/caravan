@@ -95,8 +95,7 @@ remove it when the work goes back to perl.
 | `version.rs` | version.pm (parse, compare) | every resolution step compares versions | xt/version-diff (PER-99) | lenient on purpose: version.pm rejects `1.23-TRIAL`, bead reads 1.23 |
 | `requirements.rs` | CPAN::Meta::Requirements (ranges, `==`, `!=`, merging) | same | xt/version-diff (PER-99) | |
 | `meta.rs` | CPAN::Meta / CPAN::Meta::Converter (META v1 → v2 prereqs) | read for every dist | xt suites | PER-100 (differential test) is in the backlog |
-| `pmfile.rs` `static_version` | Module::Metadata (`$VERSION` of an installed module) | hundreds of installed-module checks per install | unit tests, xt suites | plain literals only; anything else (`version->declare`, `eval`, expressions) asks Module::Metadata in perl. PER-102 |
-| `pmfile.rs` `extract_packages` | Parse::PMFile (`provides` when META has none) | | unit tests, xt suites | the perl fallback is `MM->parse_version`, not Parse::PMFile's own evaluation. META no_index `package`/`namespace` filter as `_filter_ppps` (PER-104). PER-102 |
+| `pmfile.rs` `static_version` | Module::Metadata (`$VERSION` of an installed module) | hundreds of installed-module checks per install | unit tests, xt/static-version-diff | Module::Metadata's package, VERSION-assignment and POD rules; plain literals only, anything else (`version->declare`, `eval`, odd literals) asks Module::Metadata in perl (PER-112) |
 | `dist.rs` | CPAN::DistnameInfo | | unit tests | |
 | `index.rs` | 02packages and MetaDB readers | simple formats | unit tests, xt suites | |
 | `snapshot.rs` | Carton::Snapshot (parser and emitter) | | unit round trip, xt/carton and xt/carmel suites | the emitter follows Carton::Snapshot::Emitter's layout |

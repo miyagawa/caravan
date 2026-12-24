@@ -878,6 +878,38 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // bead debug provides DIR...: the provides bead records for a built dist dir, from
+        // META or (with none) Parse::PMFile, as JSON per line; perl from $PATH
+        Some("provides") => {
+            for d in &args[1..] {
+                let dir = std::path::Path::new(d);
+                let meta = meta::Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m).unwrap_or_default();
+                let p = if meta.provides.is_empty() {
+                    pmfile::extract_packages(dir, &meta, std::path::Path::new("perl"))
+                } else {
+                    meta.provides.iter().map(|(k, (f, v))| (k.clone(), pmfile::Provided { file: f.clone(), version: v.clone() })).collect()
+                };
+                let o: serde_json::Map<String, serde_json::Value> = p.into_iter().map(|(k, p)| (k, serde_json::json!({"file": p.file, "version": p.version}))).collect();
+                println!("{}\t{}", d, serde_json::Value::Object(o));
+            }
+            ExitCode::SUCCESS
+        }
+        // bead debug static-version: "FILE<TAB>PACKAGE" lines on stdin, each printed back with
+        // how bead reads that package's $VERSION without perl: the version, "undef" (none set),
+        // or "DYNAMIC" (asks Module::Metadata). For xt/static-version-diff.
+        Some("static-version") => {
+            use std::io::BufRead;
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                let Some((f, pkg)) = line.split_once('\t') else { continue };
+                let r = match pmfile::static_version(std::path::Path::new(f), pkg) {
+                    pmfile::StaticVersion::Found(Some(v)) => v,
+                    pmfile::StaticVersion::Found(None) => "undef".into(),
+                    pmfile::StaticVersion::Dynamic => "DYNAMIC".into(),
+                };
+                println!("{line}\t{r}");
+            }
+            ExitCode::SUCCESS
+        }
         Some("static") => {
             for d in &args[1..] {
                 println!("{}\t{}", d, static_install::explain(std::path::Path::new(d)));

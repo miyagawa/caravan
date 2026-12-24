@@ -106,6 +106,30 @@ It goes through `bead debug version` (`--accepts` for requirements). bead parses
 purpose ("1.23-TRIAL" is 1.23), so `perl-invalid` lines, strings version.pm rejects, are
 expected; `different` and `bead-invalid` ones are bugs.
 
+## Differential test of the static $VERSION reader (`xt/static-version-diff/`)
+
+To check whether an installed module is new enough, bead reads its `$VERSION` without
+perl when the line is a plain literal, and asks Module::Metadata otherwise (PER-112).
+`run` checks every package in the given .pm files against Module::Metadata. A DYNAMIC
+answer is never wrong (bead asks perl), only slower:
+
+```
+find ~/.bead/builds -path '*/blib/lib/*.pm' | xt/static-version-diff/run
+```
+
+## Differential test of provides (`xt/provides-diff/`)
+
+For a dist whose META has no `provides`, bead runs Parse::PMFile (shipped in bead, as cpanm
+fatpacks it) on the dist's .pm files, in the dist's perl (PER-112). `run` compares that with
+Menlo's own extract_packages, on dist directories, such as the store's builds:
+
+```
+ls -d ~/.bead/builds/*/*/* | xt/provides-diff/run
+```
+
+Menlo isn't core: run it with a perl that has it. On the 1,121 PER-69 builds without
+provides, all match.
+
 ## Differential test of the cpanfile shim (`xt/cpanfile-diff/`)
 
 bead evaluates every cpanfile with perl, through a shim that implements Module::CPANfile's
