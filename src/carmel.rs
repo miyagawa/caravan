@@ -544,7 +544,8 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, why: Default::default(), frozen: self.frozen.get(), allowed: None }
+        let build_keys = self.cpanfile().ok().map(|cf| cf.options.iter().filter_map(|(m, o)| Some((m.clone(), o.build_key()?))).collect()).unwrap_or_default();
+        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, build_keys, why: Default::default(), frozen: self.frozen.get(), allowed: None }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -2531,6 +2532,10 @@ struct Resolver<'a> {
     latest_index: OnceLock<Option<std::sync::Arc<crate::index::PackagesIndex>>>,
     /// module -> where the cpanfile says it comes from (`dist`, `url`, `git`)
     pins: HashMap<String, Pin>,
+    /// module -> the key of the cpanfile's build options for it (configure_args, env): a dist
+    /// providing it is used only as a build made with those, and a build made with options
+    /// only where they're asked for (PER-73)
+    build_keys: Vec<(String, String)>,
     /// module -> each requirement merged into it and who asked (a dist, or the cpanfile),
     /// to explain a conflict
     why: std::cell::RefCell<HashMap<String, Vec<(String, String)>>>,
@@ -2587,6 +2592,7 @@ impl<'a> Resolver<'a> {
             // snapshot's (the source changed): it's built again
             let ok = |a: &Artifact| {
                 self.allowed.is_none_or(|s| s.contains(&a.path))
+                    && self.build_ok(a)
                     && match pin {
                         Some(p) => p.matches(a),
                         // and a build from a repo or a patched tarball is only for those asking for it
@@ -2658,6 +2664,13 @@ impl<'a> Resolver<'a> {
             }
             None => false,
         }
+    }
+
+    /// The build was made with the cpanfile's options for what it provides, or with none
+    /// when the cpanfile has none for it (PER-73)
+    fn build_ok(&self, a: &Artifact) -> bool {
+        let want = self.build_keys.iter().find(|(m, _)| a.provides().contains_key(m) || m.replace("::", "-") == a.package().replace("::", "-")).map(|(_, k)| k.as_str());
+        a.build_key() == want
     }
 
     fn find_in_snapshot(&self, module: &str, root: &Requirements) -> Option<&'a SnapshotDist> {

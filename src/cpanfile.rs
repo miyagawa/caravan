@@ -19,6 +19,28 @@ pub struct ModuleOptions {
     pub git_ref: Option<String>,
     /// `dev => 1`: dev (TRIAL) releases count when looking it up
     pub dev: bool,
+    /// `configure_args => 'LIBS=...'`: added to its Makefile.PL / Build.PL (PER-73)
+    pub configure_args: Option<String>,
+    /// `env => { NAME => 'value' }`: set for each of its build steps (PER-73)
+    pub env: BTreeMap<String, String>,
+}
+
+impl ModuleOptions {
+    /// A build made with these options is a different build: this names it in the store
+    /// (`<PAUSEID>@<key>/Dist-1.0`) and install.json. None without build options.
+    pub fn build_key(&self) -> Option<String> {
+        if self.configure_args.is_none() && self.env.is_empty() {
+            return None;
+        }
+        let json = serde_json::json!({"configure_args": self.configure_args, "env": self.env}).to_string();
+        use sha2::Digest;
+        let h = sha2::Sha256::digest(json.as_bytes());
+        Some(h.iter().take(5).map(|b| format!("{b:02x}")).collect())
+    }
+
+    pub fn build_options_json(&self) -> serde_json::Value {
+        serde_json::json!({"configure_args": self.configure_args, "env": self.env})
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -57,6 +79,9 @@ impl CpanFile {
 }
 
 // ---- tokenizer ----------------------------------------------------------------------
+
+/// marks a hash value among the string arguments (then its JSON)
+const HASH: &str = "\u{0}hash:";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -288,6 +313,29 @@ impl Parser {
                 // `requires 'A', '1',\nrequires 'B'`: perl parses a nested call; treat the
                 // trailing comma as the end of the statement
                 Some(Tok::Word(w)) if DSL.contains(&w.as_str()) && !matches!(self.toks.get(self.pos + 1), Some(Tok::FatComma)) => break,
+                // `env => { A => 'b', ... }`: a hash of strings, as one value
+                Some(Tok::LBrace) if matches!(self.toks.get(self.pos.wrapping_sub(1)), Some(Tok::FatComma | Tok::Comma)) && !out.is_empty() => {
+                    self.pos += 1;
+                    let mut h = BTreeMap::new();
+                    while !matches!(self.peek(), Some(Tok::RBrace)) {
+                        let k = match self.next() {
+                            Some(Tok::Str(k) | Tok::Word(k)) => k,
+                            other => bail!("expected a hash key, got {other:?}"),
+                        };
+                        self.expect_comma()?;
+                        let v = match self.next() {
+                            Some(Tok::Str(v)) => v,
+                            Some(Tok::Num(v)) => crate::pmfile::perl_literal(&v),
+                            other => bail!("expected a string, got {other:?}"),
+                        };
+                        h.insert(k, v);
+                        if matches!(self.peek(), Some(Tok::Comma | Tok::FatComma)) {
+                            self.pos += 1;
+                        }
+                    }
+                    self.expect(Tok::RBrace)?;
+                    out.push(format!("{HASH}{}", serde_json::to_string(&h)?));
+                }
                 Some(Tok::Word(w)) if !matches!(w.as_str(), "sub") => {
                     // barewords allowed before => (hash keys) and module names
                     let w = w.clone();
@@ -365,6 +413,11 @@ impl Parser {
                 "git" => opts.git = Some(v),
                 "ref" => opts.git_ref = Some(v),
                 "dev" => opts.dev = !v.is_empty() && v != "0",
+                "configure_args" => opts.configure_args = Some(v),
+                "env" => {
+                    let Some(json) = v.strip_prefix(HASH) else { bail!("env needs a hash: env => {{ NAME => 'value' }}") };
+                    opts.env = serde_json::from_str(json)?;
+                }
                 _ => {}
             }
         }
@@ -555,7 +608,20 @@ fn eval_with_perl(path: &Path, perl: &Path) -> Result<CpanFile> {
     }
     for (m, o) in v["options"].as_object().into_iter().flatten() {
         let s = |k: &str| o.get(k).and_then(|x| x.as_str()).map(String::from);
-        cf.options.insert(m.clone(), ModuleOptions { dist: s("dist"), mirror: s("mirror"), url: s("url"), git: s("git"), git_ref: s("ref"), dev: o.get("dev").is_some_and(|x| x.as_str().map_or(x.as_i64().unwrap_or(0) != 0, |s| !s.is_empty() && s != "0")) });
+        let env = o.get("env").and_then(|e| e.as_object()).map(|e| e.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect()).unwrap_or_default();
+        cf.options.insert(
+            m.clone(),
+            ModuleOptions {
+                dist: s("dist"),
+                mirror: s("mirror"),
+                url: s("url"),
+                git: s("git"),
+                git_ref: s("ref"),
+                dev: o.get("dev").is_some_and(|x| x.as_str().map_or(x.as_i64().unwrap_or(0) != 0, |s| !s.is_empty() && s != "0")),
+                configure_args: s("configure_args"),
+                env,
+            },
+        );
     }
     cf.mirrors = v["mirrors"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
     Ok(cf)
@@ -608,6 +674,27 @@ mirror 'https://cpan.metacpan.org';
 
 #[cfg(test)]
 mod option_keys {
+    #[test]
+    fn build_options() {
+        let text = "requires 'DBD::mysql', '5.0',\n  configure_args => 'LIBS=\"-L/opt/lib\"',\n  env => { MYSQL_CONFIG => '/opt/bin/mysql_config', N => 2, };\nrequires 'Try::Tiny';\n";
+        let native = super::parse(text).unwrap();
+        let o = native.options_for("DBD::mysql").unwrap();
+        assert_eq!(o.configure_args.as_deref(), Some("LIBS=\"-L/opt/lib\""));
+        assert_eq!(o.env.get("MYSQL_CONFIG").map(String::as_str), Some("/opt/bin/mysql_config"));
+        assert_eq!(o.env.get("N").map(String::as_str), Some("2"));
+        assert!(o.build_key().is_some());
+        assert!(native.options_for("Try::Tiny").is_none());
+        assert!(super::parse("requires 'Foo', env => 'x';").is_err(), "env needs a hash");
+        // the perl fallback reads the same
+        let dir = std::env::temp_dir().join(format!("bead-cf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("cpanfile");
+        std::fs::write(&f, text).unwrap();
+        let perl = super::eval_with_perl(&f, std::path::Path::new("perl")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(perl.options_for("DBD::mysql").unwrap().build_key(), o.build_key());
+    }
+
     #[test]
     fn mirror_as_an_option_key() {
         let cf = super::parse("requires 'Cookie::Baker',\n  dist => \"KAZEBURO/Cookie-Baker-0.08.tar.gz\",\n  mirror => \"http://www.cpan.org/\";\nrequires 'Try::Tiny';\n").unwrap();

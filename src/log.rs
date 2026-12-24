@@ -106,11 +106,15 @@ pub struct Job<'a> {
     pub closure: Vec<std::path::PathBuf>,
     /// module -> the artifact this job's dependency on it resolved to (the graph's edges)
     pub providers: Vec<(String, std::path::PathBuf)>,
+    /// the cpanfile's build options for this dist (PER-73): added to Makefile.PL/Build.PL,
+    /// and set for every step
+    pub configure_args: Option<String>,
+    pub build_env: Vec<(String, String)>,
 }
 
 impl<'a> Job<'a> {
     pub fn new(log: &'a Logger) -> Job<'a> {
-        Job { log, progress: None, closure: vec![], providers: vec![] }
+        Job { log, progress: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![] }
     }
 
     pub fn diag(&mut self, msg: &str, always: bool) {

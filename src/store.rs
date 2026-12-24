@@ -23,6 +23,8 @@ pub struct Artifact {
     target: Option<String>,
     git: Option<String>,
     git_ref: Option<String>,
+    /// made with a cpanfile's build options (configure_args, env): their key (PER-73)
+    build_key: Option<String>,
     sha256: Option<String>,
     /// package -> version (None: undef), without stale `Foo.pm` keys or invalid names
     provides: BTreeMap<String, Option<String>>,
@@ -112,6 +114,7 @@ impl Artifact {
             target: s("target"),
             git: s("git"),
             git_ref: s("git_ref"),
+            build_key: s("build_key"),
             sha256: s("sha256"),
             provides,
             configure_requires: install["configure_requires"].as_object().into_iter().flatten().map(|(m, v)| (m.clone(), v.as_str().unwrap_or("0").to_string())).collect(),
@@ -139,6 +142,11 @@ impl Artifact {
 
     pub fn target(&self) -> Option<&str> {
         self.target.as_deref()
+    }
+
+    /// the key of the cpanfile build options it was made with; None for a plain build
+    pub fn build_key(&self) -> Option<&str> {
+        self.build_key.as_deref()
     }
 
     /// a git build's repository and the ref it was asked for

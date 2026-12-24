@@ -153,6 +153,24 @@ https://github.com/me/Try-Tiny.git@fix-x`.
   since the tarball or the ref is in the cpanfile.
 * Carton and Carmel read the same `dist`, `url` and `git` lines.
 
+### Build options for one dist
+
+A dist that needs flags to build (a library in a non-standard place, an `OPTIMIZE` level)
+takes them on its line in the cpanfile, wherever it appears in the dependency tree:
+
+```perl
+requires 'DBD::mysql', '5.0',
+  configure_args => 'LIBS="-L/opt/homebrew/lib -lzstd"',
+  env => { MYSQL_CONFIG => "$ENV{HOMEBREW_PREFIX}/opt/mysql@8.4/bin/mysql_config" };
+```
+
+`configure_args` are added to its `Makefile.PL` or `Build.PL` (before a run's
+`--configure-args`), and `env` is set for each of its build steps. A build made with options
+is a separate build in the store, kept under `PAUSEID@KEY/`. A project gets it only when its
+cpanfile asks for the same options, and other projects keep using the plain build. The
+snapshot doesn't record the options: they live in the cpanfile, which is committed. Carton
+and Carmel ignore these keys, so the cpanfile still works there.
+
 ## Compatibility commands
 
 `bead cpanm`, `bead carmel`, `bead carton` and `bead cpm` take those tools' own

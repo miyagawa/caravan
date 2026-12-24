@@ -891,12 +891,29 @@ impl Engine {
 
     // ---- artifact store -----------------------------------------------------------
 
+    /// The cpanfile's build options (configure_args, env) for this dist, when it has any:
+    /// set on the module the dist is resolved for, or on its main module (DBD::mysql for
+    /// DBD-mysql), wherever it appears in the tree (PER-73)
+    fn build_options(&self, dist: &Dist) -> Option<&crate::cpanfile::ModuleOptions> {
+        let cf = self.cpanfile_global.get()?;
+        cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || m.replace("::", "-") == dist.dist)).map(|(_, o)| o)
+    }
+
+    /// The store's owner directory for a build: the PAUSE id ("" for a git or local build),
+    /// with `@KEY` when it was made with build options, so it never stands in for a plain one
+    fn store_owner(&self, dist: &Dist, cpanid: &str) -> String {
+        match self.build_options(dist).and_then(|o| o.build_key()) {
+            Some(k) => format!("{}@{k}", if cpanid.is_empty() { "_" } else { cpanid }),
+            None => cpanid.to_string(),
+        }
+    }
+
     fn prebuilt(&self, dist: &Dist) -> Option<PathBuf> {
         let repo = self.opts.artifact_repo.as_ref()?;
         if self.opts.rebuild || dist.distvname.is_empty() || dist.source != Source::Cpan {
             return None;
         }
-        let dir = crate::store::artifact_dir(repo, &dist.cpanid, &dist.distvname);
+        let dir = crate::store::artifact_dir(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname);
         dir.join("blib/meta/install.json").is_file().then_some(dir)
     }
 
@@ -1699,6 +1716,12 @@ impl Engine {
     }
 
     fn build_stuff_inner(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
+        let build_opts = self.build_options(dist);
+        if let Some(o) = build_opts {
+            job.configure_args = o.configure_args.clone();
+            job.build_env = o.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            job.chat(&format!("Building with the cpanfile's options: {}\n", o.build_options_json()));
+        }
         let mut has_skeleton = false;
         let (meta, has_meta) = match Meta::load_first(dir, &["META.json", "META.yml"]) {
             Some((file, m)) => {
@@ -1720,7 +1743,8 @@ impl Engine {
         let features = self.features_for(&meta, depth);
 
         let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
-        let static_install = self.opts.static_install && !crate::disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
+        // configure_args go to a Makefile.PL, which a static install doesn't run
+        let static_install = build_opts.is_none() && self.opts.static_install && !crate::disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
             deps_from_prereqs(&meta.effective_prereqs(&features), &["configure"], &self.opts.install_types)
         } else {
@@ -2104,6 +2128,11 @@ impl Engine {
             json["git"] = g.clone().into();
             json["git_ref"] = dist.git_ref.clone().into();
         }
+        // made with the cpanfile's build options: only a project asking for them uses it (PER-73)
+        if let Some(o) = self.build_options(dist) {
+            json["build_key"] = o.build_key().into();
+            json["build_options"] = o.build_options_json();
+        }
         if from_cpan {
             let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
                 Some(ib) => format!("{ib}/lib/perl5"),
@@ -2126,7 +2155,8 @@ impl Engine {
         }
         // a build in our work dir can be moved into the store; the user's own directory is copied
         let copy = !dir.starts_with(&self.base);
-        let artifact = crate::store::import(dir, repo, if from_cpan { &dist.cpanid } else { "" }, &distvname, copy)?;
+        let owner = self.store_owner(dist, if from_cpan { &dist.cpanid } else { "" });
+        let artifact = crate::store::import(dir, repo, &owner, &distvname, copy)?;
         self.artifacts.lock().unwrap().push(artifact.clone());
         Ok(Some(artifact))
     }
@@ -2204,6 +2234,7 @@ impl Engine {
             env.push(("PATH".into(), format!("{}:{}", bin.display(), path)));
         }
         env.extend(extra_env);
+        env.extend(job.build_env.iter().cloned());
         let argv = match args {
             Some(a) if !a.is_empty() => Argv::Shell(format!("{} {}", argv.iter().map(|s| runner::shell_quote(s)).collect::<Vec<_>>().join(" "), a)),
             _ => Argv::List(argv),
@@ -2275,7 +2306,14 @@ impl Engine {
             let old = self.env_get("PERL5OPT").unwrap_or_default();
             env.push(("PERL5OPT".to_string(), format!("{old} -I{} -MBead::HasCompiler", rt.display()).trim_start().to_string()));
         }
-        let args = if depth == 0 { self.opts.build_args.get("configure") } else { None };
+        let run_args = if depth == 0 { self.opts.build_args.get("configure") } else { None };
+        // the cpanfile's configure_args for this dist, then the run's --configure-args
+        let joined = match (&job.configure_args, run_args) {
+            (Some(c), Some(r)) => Some(format!("{c} {r}")),
+            (Some(c), None) => Some(c.clone()),
+            (None, r) => r.cloned(),
+        };
+        let args = joined.as_ref();
         let perl = self.perl.path.to_string_lossy().into_owned();
 
         if dir.join("Build.PL").exists() {
