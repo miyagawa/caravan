@@ -23,21 +23,38 @@ pub mod carton;
 const DEFAULT_MIRROR: &str = "https://cpan.metacpan.org/";
 
 /// `add --help` and friends: the commands bead added to Carmel's.
-fn command_help(cmd: &str) -> Option<&'static str> {
+pub fn command_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
-        "add" => "Usage: add [--test|--develop|--build|--configure|--phase P] MODULE...
+        "add" => "Usage: bead add [--test|--develop|--build|--configure|--phase P] MODULE...
 
 Adds requirements to the cpanfile (creating it if there's none), then installs and writes
 cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
 
   Foo            requires 'Foo';
   Foo@1.2        requires 'Foo', '== 1.2';
-  'Foo>=1.0'      requires 'Foo', '>= 1.0';
+  'Foo>=1.0'     requires 'Foo', '1.0';
   'Foo>=1.0,<2'  requires 'Foo', '>= 1.0, < 2';
 
-A module already in the cpanfile has its version range replaced.
+A module already in that phase of the cpanfile has its version range replaced.
 ",
-        "remove" | "rm" => "Usage: remove MODULE...
+        "update" => "Usage: bead update [MODULE...]
+
+Updates the modules named (all of them, if none) in cpanfile.snapshot to the newest
+versions the cpanfile's ranges allow, then installs. To go past a range, change it with
+`bead add 'Foo>=2'`.
+",
+        "exec" => "Usage: bead exec [--] COMMAND [ARGS...]
+
+Runs COMMAND with the project's perl first in PATH and its modules (from the store) on
+PERL5LIB, as `carmel exec` does. Run `bead install` first.
+",
+        "run" => "Usage: bead run SCRIPT|-e CODE|COMMAND [ARGS...]
+
+Runs a perl script (a .pl or .t file, a file with a perl #!), or perl switches such as
+-e '...' or -MFoo, with the project's perl and modules; anything else runs as with
+`bead exec` (bead run plackup). Run `bead install` first.
+",
+        "remove" | "rm" => "Usage: bead remove MODULE...
 
 Removes the modules' requires lines from the cpanfile (any phase), then installs and
 rewrites cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
@@ -90,6 +107,27 @@ pub fn set_rollout(dir: &str) -> Result<()> {
 /// list leaves the lib alone; the file also marks the lib as made by a rollout.
 const ROLLOUT_MARK: &str = ".bead-rollout";
 
+/// `bead install`'s build options, for a project install
+#[derive(Default)]
+pub struct ProjectOpts {
+    pub jobs: Option<usize>,
+    pub test: bool,
+    pub force: bool,
+    pub quiet: bool,
+    /// Some(true/false): --show-build-log-on-failure / --no-show-build-log-on-failure
+    pub show_build_log: Option<bool>,
+}
+
+static PROJECT_OPTS: OnceLock<ProjectOpts> = OnceLock::new();
+
+pub fn set_project_opts(o: ProjectOpts) {
+    let _ = PROJECT_OPTS.set(o);
+}
+
+fn project_opts() -> &'static ProjectOpts {
+    PROJECT_OPTS.get_or_init(ProjectOpts::default)
+}
+
 pub fn set_cached() {
     CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -139,6 +177,9 @@ fn print_changes(old: &[String], new: &[String]) {
     let news: HashSet<&String> = new.iter().collect();
     let mut lines: Vec<(String, char)> = old.iter().filter(|d| !news.contains(d)).map(|d| (split(d), '-')).chain(new.iter().filter(|d| !olds.contains(d)).map(|d| (split(d), '+'))).collect();
     lines.sort();
+    if project_opts().quiet {
+        return;
+    }
     for (d, c) in lines {
         println!(" {c} {d}");
     }
@@ -494,8 +535,15 @@ impl App {
         let lib = tmp.join("perl5");
 
         let mut args: Vec<String> = vec![];
+        let po = project_opts();
         if !self.verbose {
             args.push("--quiet".into());
+        }
+        if let Some(j) = po.jobs {
+            args.push(format!("--jobs={}", j.max(1)));
+        }
+        if po.force {
+            args.push("--force".into());
         }
         let mirror_only = cached() || std::env::var_os("BEAD_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only);
         match &mirror {
@@ -504,7 +552,10 @@ impl App {
             Some(m) => args.extend(["--mirror".into(), m.clone(), "--mirror".into(), DEFAULT_MIRROR.into()]),
             None => args.extend(["--mirror".into(), DEFAULT_MIRROR.into()]),
         }
-        args.extend(["--notest".into(), "-L".into(), lib.to_string_lossy().into_owned()]);
+        if !po.test {
+            args.push("--notest".into());
+        }
+        args.extend(["-L".into(), lib.to_string_lossy().into_owned()]);
         // the snapshot's pins are searched first (handed over in memory below); past them,
         // the mirrors, unless frozen
         if snapshot.is_some() && !self.frozen.get() {
@@ -545,7 +596,7 @@ impl App {
         let ok = engine.run();
         BUILT.fetch_add(engine.built_count(), std::sync::atomic::Ordering::Relaxed);
         if !ok {
-            crate::log::print_failures(None);
+            crate::log::print_failures(project_opts().show_build_log);
         }
         let artifacts = engine.artifacts();
         let log = engine.log_path();
@@ -827,7 +878,9 @@ impl App {
             let built = if built > 0 { format!(", built {built}") } else { String::new() };
             let n = arts.len();
             let took = if secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
-            println!("Resolved {n} {} ({} needed at run time){built} in {took}", if n == 1 { "dist" } else { "dists" }, runtime.len());
+            if !project_opts().quiet {
+                println!("Resolved {n} {} ({} needed at run time){built} in {took}", if n == 1 { "dist" } else { "dists" }, runtime.len());
+            }
             let mut after: Vec<String> = arts.iter().map(|a| a.distname()).collect();
             after.sort();
             print_changes(&before, &after);
@@ -1289,7 +1342,7 @@ impl App {
             std::fs::write(tmp.join(".carmel"), "")?;
         }
         std::fs::write(tmp.join(ROLLOUT_MARK), &mark)?;
-        if native() && !self.verbose {
+        if native() && !self.verbose && !project_opts().quiet {
             println!("Copied {} {} into {}", arts.len(), if arts.len() == 1 { "dist" } else { "dists" }, base.display());
         }
         if base.exists() {

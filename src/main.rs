@@ -150,9 +150,9 @@ enum Command {
 
 #[derive(clap::Args, Default)]
 pub(crate) struct InstallArgs {
-    /// None: install the project (cpanfile -> store + cpanfile.snapshot). In a project, modules
-    /// named are added to the cpanfile (like bead add). Outside one, with -L DIR or -g: modules
-    /// (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs, tarballs or directories
+    /// None: install the project (cpanfile -> store + cpanfile.snapshot). With -L DIR or -g,
+    /// in a project or not: modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs,
+    /// tarballs or directories. This never changes a cpanfile: `bead add` does
     targets: Vec<String>,
     /// Library directory to install into (self-contained, like cpanm -L); in a project, the
     /// project's modules are copied into it
@@ -167,7 +167,7 @@ pub(crate) struct InstallArgs {
     /// Install into the perl's site library (or ~/perl5 if that isn't writable), like cpm -g
     #[arg(short = 'g', long = "global", conflicts_with = "local_lib")]
     global: bool,
-    /// Run each distribution's tests while installing (off by default; see `carmel test-deps`)
+    /// Run each distribution's tests while installing (off by default; see `bead carmel test-deps`)
     #[arg(long = "test", short = 't')]
     test: bool,
     /// Don't run tests (the default; kept for compatibility)
@@ -192,7 +192,8 @@ pub(crate) struct InstallArgs {
     /// metadb, metacpan. Default: MetaDB, MetaCPAN, then the mirrors' 02packages
     #[arg(long = "resolver", short = 'r', value_name = "SPEC")]
     resolver: Vec<String>,
-    /// perl to build with (default: perl in PATH)
+    /// perl to build with, a version or a path (default: $BEAD_PERL, .perl-version, a perl
+    /// satisfying the cpanfile's `requires 'perl'`, then the perl in PATH)
     #[arg(long)]
     perl: Option<String>,
     /// Also install the targets' and dependencies' recommended modules
@@ -213,8 +214,10 @@ pub(crate) struct InstallArgs {
     /// Don't print build log tails on failure
     #[arg(long)]
     no_show_build_log_on_failure: bool,
+    /// Show each build's output
     #[arg(short, long)]
     verbose: bool,
+    /// Print only errors
     #[arg(short, long)]
     quiet: bool,
 }
@@ -346,6 +349,16 @@ pub(crate) struct InstallExtra {
     pub dev_modules: Vec<String>,
 }
 
+/// `bead exec --help`: the command's own first argument (`bead exec -- prog --help` runs prog)
+fn is_help(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("-h" | "--help"))
+}
+
+fn print_help(cmd: &str) -> ExitCode {
+    print!("{}", carmel::command_help(cmd).unwrap_or_default());
+    ExitCode::SUCCESS
+}
+
 fn install_main(mut a: InstallArgs) -> ExitCode {
     // `bead install Foo` never changes a cpanfile (uv's shape: that's `bead add`); with
     // -L DIR or -g it installs Foo there, in a project or not
@@ -380,7 +393,40 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
             eprintln!("! bead install -g needs modules to install (the project's modules live in the store; use -L DIR to roll them out)");
             return ExitCode::from(2);
         }
+        // options for installing modules by name only
+        let unused: Vec<&str> = [
+            (a.perl.is_some(), "--perl (a project's perl is its pin: bead perl pin VERSION)"),
+            (a.reinstall, "--reinstall"),
+            (!a.mirror.is_empty(), "--mirror (a project's mirror is the cpanfile's)"),
+            (a.mirror_only, "--mirror-only (BEAD_MIRROR_ONLY=1 for the cpanfile's mirror)"),
+            (!a.resolver.is_empty(), "--resolver"),
+            (a.with_recommends, "--with-recommends"),
+            (a.with_suggests, "--with-suggests"),
+            (!a.features.is_empty(), "--feature"),
+            (a.all_features, "--all-features"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect();
+        if !unused.is_empty() {
+            eprintln!("! Not for a project install, only with modules and -L DIR or -g: {}", unused.join(", "));
+            return ExitCode::from(2);
+        }
+        let show_build_log = if a.show_build_log_on_failure {
+            Some(true)
+        } else if a.no_show_build_log_on_failure {
+            Some(false)
+        } else {
+            None
+        };
+        carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, quiet: a.quiet, show_build_log });
+        if a.quiet {
+            log::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut args = vec!["install".to_string()];
+        if a.verbose {
+            args.push("--verbose".into());
+        }
         if a.frozen {
             args.push("--frozen".into());
         }
@@ -620,6 +666,8 @@ fn real_main() -> ExitCode {
         Command::Add { args } => carmel::main_native(std::iter::once("add".to_string()).chain(args).collect()),
         Command::Remove { args } => carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect()),
         Command::Update { args } => carmel::main_native(std::iter::once("update".to_string()).chain(args).collect()),
+        Command::Exec { args } if is_help(&args) => print_help("exec"),
+        Command::Run { args } if is_help(&args) => print_help("run"),
         Command::Exec { args } => carmel::main_native(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect()),
         Command::Run { args } => {
             let args: Vec<String> = args.into_iter().skip_while(|a| a == "--").collect();

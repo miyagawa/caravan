@@ -40,6 +40,9 @@ pub fn print_failures(force: Option<bool>) {
     }
 }
 
+/// `bead install -q`: print errors only (cpanm's -q still prints what it installed)
+pub static ERRORS_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct Logger {
     pub path: PathBuf,
     file: Mutex<File>,
@@ -65,6 +68,9 @@ impl Logger {
     }
 
     fn out(&self, msg: &str, always: bool, error: bool) {
+        if !error && ERRORS_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         if always || self.verbose || !self.quiet {
             let _g = self.term.lock().unwrap();
             if error {

@@ -460,7 +460,7 @@ pub fn main(args: &[String]) -> Result<()> {
                  \x20 pin VERSION            write .perl-version (plenv-compatible; \"system\" for PATH)\n\
                  \x20 uninstall VERSION      remove a bead-managed perl\n\n\
                  bead install / carmel / carton use the pinned perl, downloading it if needed;\n\
-                 --perl takes a version too (bead install --perl 5.44).\n"
+                 --perl takes a version too (bead install --perl 5.44 -L local Plack).\n"
             );
             Ok(())
         }
