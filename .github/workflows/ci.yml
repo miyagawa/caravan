@@ -98,7 +98,7 @@ jobs:
       - run: cargo build --release
       - name: xt/bench/compare
         run: |
-          ORIG_LIB=$PWD/xt/.bench-deps xt/bench/compare | tee -a "$GITHUB_STEP_SUMMARY"
+          ORIG_LIB=$PWD/xt/.bench-deps xt/bench/compare Plack Moose | tee -a "$GITHUB_STEP_SUMMARY"
       - name: logs of the benchmark's installs
         if: always()
         uses: actions/upload-artifact@v4

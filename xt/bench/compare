@@ -1,6 +1,7 @@
 #!/bin/bash
 # Compare bead against the original tools, cold: xt/bench/compare [target ...]
-# (default: Plack Moose Dist::Zilla). For each target, every command starts with an empty
+# (default: Plack Moose; Dist::Zilla adds ~5 min, mostly cpanm, Carton and Carmel).
+# For each target, every command starts with an empty
 # home (build store, work dirs) and an empty download cache, so each one fetches from CPAN
 # itself, as a first install does. Tests are off everywhere (cpanm -n; cpm, Carton and
 # Carmel don't test by default). Prints a Markdown table of wall seconds; a trailing !
@@ -15,7 +16,7 @@ set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 BEAD=${BEAD:-$root/target/release/bead}
 W=${W:-$root/xt/.tmp/compare}
-if (( $# )); then targets=("$@"); else targets=(Plack Moose Dist::Zilla); fi
+if (( $# )); then targets=("$@"); else targets=(Plack Moose); fi
 unset PERL_CPANM_OPT PERL5LIB PERL_LOCAL_LIB_ROOT PERL_MM_OPT PERL_MB_OPT PERL_CARTON_PATH PERL_CARMEL_REPO
 
 orig() {
