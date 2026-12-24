@@ -939,7 +939,7 @@ impl App {
                     Err(_) => format!("file://{}", abs.display()),
                 };
                 let module = if named.is_none() { local_main_module(&abs) } else { None };
-                let fallback = abs.file_name().and_then(|f| f.to_str()).and_then(&from_dist);
+                let fallback = abs.file_name().and_then(|f| f.to_str()).and_then(from_dist);
                 let guess = module.is_none();
                 (vec![("url".into(), rel)], module.or(fallback), guess)
             }
