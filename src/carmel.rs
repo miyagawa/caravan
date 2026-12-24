@@ -1117,23 +1117,36 @@ impl App {
                 }
             }
         } else {
-            let missing = std::cell::RefCell::new(requirements.clone());
-            let mut checks: Vec<String> = vec![];
-            let repo = self.repo();
-            let mut root = requirements.clone();
-            self.resolver(&repo, snapshot).resolve(
-                &mut root,
-                &mut |a, _| {
-                    for pkg in a.provides().keys() {
-                        missing.borrow_mut().map.remove(pkg);
-                    }
-                    checks.push(a.package().to_string());
-                },
-                &mut |m, v, _| missing.borrow_mut().add(m, v),
-            )?;
-            for m in missing.borrow().map.keys() {
-                checks.push(m.clone());
+            // every dist the tree reaches through the store's builds, and the requirements
+            // nothing built provides yet
+            let walk = |requirements: &Requirements| -> Result<(Vec<String>, Requirements)> {
+                let missing = std::cell::RefCell::new(requirements.clone());
+                let mut checks: Vec<String> = vec![];
+                let repo = self.repo();
+                let mut root = requirements.clone();
+                self.resolver(&repo, snapshot).resolve(
+                    &mut root,
+                    &mut |a, _| {
+                        for pkg in a.provides().keys() {
+                            missing.borrow_mut().map.remove(pkg);
+                        }
+                        checks.push(a.package().to_string());
+                    },
+                    &mut |m, v, _| missing.borrow_mut().add(m, v),
+                )?;
+                Ok((checks, missing.into_inner()))
+            };
+            let (mut checks, mut missing) = walk(&requirements)?;
+            // a store without the snapshot's builds (a fresh machine, another perl) stops the walk
+            // at the cpanfile's own requirements, and the update left every other dist where the
+            // snapshot had it: build the snapshot first, then walk the whole tree
+            if let Some(s) = snapshot
+                && missing.map.keys().any(|m| s.find_module(m).is_some())
+            {
+                self.install(requirements.clone(), snapshot)?;
+                (checks, missing) = walk(&requirements)?;
             }
+            checks.extend(missing.map.keys().cloned());
             for m in checks {
                 check(&mut requirements, &m, false, None)?;
             }
