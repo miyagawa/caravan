@@ -17,7 +17,17 @@ my $days = int((time - 1723847106) / 86400) + 30;   # 0.32 is inside it, 0.31 is
 
 $app->write_cpanfile("requires 'Try::Tiny';\n");
 $app->cmd_ok($bead, "install", "--cooldown", "${days}d");
-like $snap->(), qr/^  Try-Tiny-0\.31$/m, "the newest release older than the cooldown";
+like $snap->(), qr/^  Try-Tiny-0\.31$/m, "the newest release older than the cooldown" or do {
+    # which date ruled 0.31 out
+    for my $f (glob "$Bead::XT::XT/.tmp/cache/release-dates/*Try-Tiny*") {
+        open my $fh, '<', $f; my $t = <$fh>; chomp $t;
+        diag "cached: $f => $t (" . scalar(gmtime $t) . ")";
+    }
+    $app->dir->child('cpanfile.snapshot')->remove;
+    local $ENV{BEAD_TRACE} = 1;
+    $app->cmd($bead, "install", "--cooldown", "${days}d");
+    diag join "\n", grep /head |history|Skipping|Try-Tiny/, split /\n/, $app->stderr . $app->stdout;
+};
 
 $app->cmd_ok($bead, "update");
 like $app->stdout, qr/^ \+ Try-Tiny 0\.32$/m, "no cooldown: the latest";
