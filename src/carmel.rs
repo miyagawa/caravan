@@ -728,7 +728,8 @@ impl App {
         if url.contains("://") && !url.starts_with("file://") {
             return url.to_string();
         }
-        let path = url.strip_prefix("file://").unwrap_or(url);
+        // file:///abs, file:rel (as URI::file reads it), or a plain path
+        let path = url.strip_prefix("file://").or_else(|| url.strip_prefix("file:")).unwrap_or(url);
         if path.starts_with('/') {
             return path.to_string();
         }
@@ -939,7 +940,12 @@ impl App {
                 }
                 // written relative to the cpanfile, so the project can move
                 let base = std::path::absolute(cpanfile)?.parent().map(Path::to_path_buf).unwrap_or_else(cwd);
-                let rel = abs.strip_prefix(&base).map(|r| r.display().to_string()).unwrap_or_else(|_| abs.display().to_string());
+                // `file:patches/x.tar.gz`, relative, as URI::file reads it (`file://patches/x`
+                // would name a host); outside the project, `file:///abs/path`
+                let rel = match abs.strip_prefix(&base) {
+                    Ok(r) => format!("file:{}", r.display()),
+                    Err(_) => format!("file://{}", abs.display()),
+                };
                 let module = if named.is_none() { local_main_module(&abs) } else { None };
                 let fallback = abs.file_name().and_then(|f| f.to_str()).and_then(&from_dist);
                 let guess = module.is_none();

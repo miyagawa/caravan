@@ -28,7 +28,7 @@ system("tar", "-C", $dir->child('build'), "-czf", $dir->child('vendor/Bead-XT-Sr
 
 $app->write_cpanfile("# deps\n");
 $app->cmd_ok($bead, "add", "./vendor/Bead-XT-Src-1.tar.gz");
-is $dir->child('cpanfile')->slurp, "# deps\nrequires 'Bead::XT::Src', url => 'vendor/Bead-XT-Src-1.tar.gz';\n", "url relative to the cpanfile";
+is $dir->child('cpanfile')->slurp, "# deps\nrequires 'Bead::XT::Src', url => 'file:vendor/Bead-XT-Src-1.tar.gz';\n", "url relative to the cpanfile";
 $app->cmd_ok($bead, "exec", "perl", "-MBead::XT::Src", "-e", 'print $Bead::XT::Src::VERSION');
 is $app->stdout, "1";
 

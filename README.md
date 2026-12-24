@@ -72,7 +72,7 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 |---|---|
 | `bead init [--perl VER] [--no-pin]` | writes a cpanfile and pins a perl in `.perl-version` (with no `--perl`, the newest perl bead installed); in a git checkout, adds `local/` and `.bead/` to `.gitignore` |
 | `bead add Foo Foo@1.2 'Foo>=1.0,<2'` | adds requirements (`--test`, `--develop`, ... for other phases) and installs |
-| `bead add ./patches/Foo-1.0.tar.gz`, `AUTHOR/Foo-1.0.tar.gz`, `https://.../Foo-1.0.tar.gz`, `https://github.com/me/foo.git@v1` | adds a dist from somewhere other than CPAN's index: writes `url`, `dist` or `git`/`ref` (`--ref` too). The module comes from a local dist's META, else from the name; `Foo::Bar=SOURCE` names it. Paths are written relative to the cpanfile |
+| `bead add ./patches/Foo-1.0.tar.gz`, `AUTHOR/Foo-1.0.tar.gz`, `https://.../Foo-1.0.tar.gz`, `https://github.com/me/foo.git@v1` | adds a dist from somewhere other than CPAN's index: writes `url`, `dist` or `git`/`ref` (`--ref` too). The module comes from a local dist's META, else from the name; `Foo::Bar=SOURCE` names it. Paths are written relative to the cpanfile, as `file:patches/Foo-1.0.tar.gz` |
 | `bead remove Foo` | removes a requirement and installs |
 | `bead update [Foo]` | moves the snapshot to the newest versions the cpanfile allows (all modules, or the ones named), and installs |
 | `bead install` | installs the project; `--frozen` installs exactly the snapshot |
@@ -132,7 +132,7 @@ requires 'Test::Fatal';                 # which requires Try::Tiny 0.07 or later
 
 requires 'Try::Tiny', '== 0.30';        # a version: everything that uses Try::Tiny gets 0.30
 requires 'Try::Tiny', dist => 'ETHER/Try-Tiny-0.29.tar.gz';           # a release
-requires 'Try::Tiny', url => 'patches/Try-Tiny-0.32-patched.tar.gz';  # your patched copy
+requires 'Try::Tiny', url => 'file:patches/Try-Tiny-0.32-patched.tar.gz';  # your patched copy
 requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x';  # a fork
 ```
 
@@ -146,7 +146,7 @@ https://github.com/me/Try-Tiny.git@fix-x`.
   even if the store has another build of the same version. Another project that asks for
   plain `Try::Tiny` doesn't get your patched build.
 * To patch a dist: unpack it, make the change, pack it again (`tar czf`), and commit the
-  tarball with the project. A `url` path is relative to the cpanfile.
+  tarball with the project. A `url` path is relative to the cpanfile: `file:patches/x.tar.gz` (as Perl's URI::file reads it; `file://patches/…` would name a host `patches`), or a plain `patches/x.tar.gz`. Only bead reads relative paths: cpanm, Carton, Carmel and cpm need `file:///` and an absolute path.
 * In `cpanfile.snapshot`, a `dist` pin is an ordinary entry, and its archive's digest goes
   into `cpanfile.snapshot.sha256`. A `url` or `git` build is named after its tarball or
   checkout (`Try-Tiny-0.32-patched`) with an empty `pathname:`, and has no digest line,
