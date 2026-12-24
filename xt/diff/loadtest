@@ -1,0 +1,17 @@
+#!/bin/zsh
+# loadtest LIB: `require` every .pm under LIB/lib/perl5, each in its own perl, with only
+# LIB and perl's own lib on @INC (site_perl off), 8 at a time (PER-69). Prints the
+# modules that fail to load and a count.
+set -u
+(( $# == 1 )) || { print -u2 "usage: loadtest LIB"; exit 2 }
+lib=${1:A}/lib/perl5
+arch=$(perl -MConfig -e 'print $Config{archname}')
+unset PERL5LIB PERL5OPT PERL_LOCAL_LIB_ROOT
+fails=${TMPDIR:-/tmp}/bead-loadtest.$$
+: > $fails
+(cd $lib && find . -name '*.pm' -not -path './.meta/*' | sed -e 's|^\./||' -e "s|^$arch/||" | sort -u) |
+  xargs -P8 -I{} perl ${0:A:h}/require-one $lib/$arch $lib {} $fails < /dev/null
+n=$(cd $lib && find . -name '*.pm' -not -path './.meta/*' | sed -e 's|^\./||' -e "s|^$arch/||" | sort -u | wc -l)
+sort $fails
+printf '%d of %d .pm files failed to load\n' $(wc -l < $fails) $n
+rm -f $fails

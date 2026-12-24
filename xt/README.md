@@ -67,3 +67,25 @@ No test installs into the perl running the tests or into your perl library paths
   inside its own root. Without one they are skipped, and `run` refuses a site install.
 - Carmel tests work in temp dirs. The Carmel repo, bead's cache and cpanm's home go in
   `xt/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
+
+## Differential test against cpanm (`xt/diff/`)
+
+Installs the most-depended-on CPAN dists with cpanm and with bead and compares the results
+(PER-69). Not part of `prove`: it downloads hundreds of dists and takes minutes.
+
+```
+xt/diff/targets 400 > top.txt              # main modules of the top 400 dists by MetaCPAN river
+xt/diff/run OUT cpanm top.txt              # cpanm -n into OUT/cpanm/l; also: bead, bead-off
+xt/diff/compare OUT/cpanm/l OUT/bead/l     # dists, files and file contents that differ
+xt/diff/loadtest OUT/bead/l                # require every .pm with only that lib (site_perl off)
+```
+
+`bead-off` is bead with `BEAD_DISABLE=all`: a difference that it shares with `bead` comes
+from bead's design, not from a shortcut. Every mode resolves from www.cpan.org's 02packages
+and has its own home and download cache under OUT. `run` installs in batches (200 targets
+by default) under `ulimit -u` and `xt/bin/thread-guard`, because a single 1,970-target run
+once reached ~7,800 threads and panicked macOS's kernel.
+
+Expected differences: compiled objects (`.bundle`, `.so`) differ byte-wise between builds,
+so `compare` only checks they exist. bead leaves dists needed only to configure, build or
+test out of the lib; cpanm installs them.

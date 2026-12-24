@@ -1,0 +1,11 @@
+#!/usr/bin/env perl
+# require-one ARCHLIB LIB FILE FAILS: require FILE (Foo/Bar.pm) with only ARCHLIB, LIB and
+# perl's own lib on @INC; on failure append "FILE<TAB>first error line" to FAILS. For loadtest.
+BEGIN { @INC = ((shift), (shift), grep !/site_perl/, @INC) }
+my($file, $fails) = @ARGV;
+eval { local $SIG{__WARN__} = sub {}; require $file; 1 } or do {
+    (my $e = $@) =~ s/\n.*//s;
+    $e =~ s/ \(\@INC (?:contains|entries checked):.*//;
+    open my $o, ">>", $fails or die "$fails: $!";
+    print $o "$file\t$e\n";
+};

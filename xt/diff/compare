@@ -1,0 +1,60 @@
+#!/usr/bin/env perl
+# compare LIB_A LIB_B: what differs between two -L libs from xt/diff/run (PER-69):
+# installed dists (from .meta/*/install.json), files under lib/perl5 and bin (less
+# .packlist, perllocal.pod and .meta), and file contents. Compiled objects (.bundle, .so,
+# .dll) differ byte-wise between builds, so only their presence is compared.
+use strict;
+use warnings;
+use File::Find;
+use Digest::SHA;
+use JSON::PP;
+
+@ARGV == 2 or die "usage: compare LIB_A LIB_B\n";
+my($a, $b) = @ARGV;
+
+sub dists {
+    my $lib = shift;
+    my %d;
+    find(sub {
+        return unless $_ eq 'install.json' && $File::Find::dir =~ m!/\.meta/!;
+        open my $fh, '<', $_ or return;
+        my $j = eval { decode_json(do { local $/; <$fh> }) } or return;
+        $d{$j->{dist} // $j->{name}} = 1;
+    }, "$lib/lib/perl5") if -d "$lib/lib/perl5";
+    \%d;
+}
+
+sub files {
+    my $lib = shift;
+    my %f;
+    for my $top (grep -d, "$lib/lib/perl5", "$lib/bin") {
+        find({ no_chdir => 1, wanted => sub {
+            if (m!/\.meta$!) { $File::Find::prune = 1; return }
+            return unless -f $_;
+            return if m!/(?:\.packlist|perllocal\.pod)$!;
+            (my $rel = $_) =~ s!^\Q$lib\E/!!;
+            $f{$rel} = /\.(?:bundle|so|dll)$/ ? 'object' : Digest::SHA->new(256)->addfile($_)->hexdigest;
+        } }, $top);
+    }
+    \%f;
+}
+
+sub only {
+    my($label, $x, $y) = @_;
+    my @k = sort grep !exists $y->{$_}, keys %$x;
+    printf "%s: %d\n", $label, scalar @k;
+    print "  $_\n" for @k;
+}
+
+my($da, $db) = (dists($a), dists($b));
+printf "dists: %d in A, %d in B\n", scalar keys %$da, scalar keys %$db;
+only("dists only in A", $da, $db);
+only("dists only in B", $db, $da);
+
+my($fa, $fb) = (files($a), files($b));
+printf "files: %d in A, %d in B\n", scalar keys %$fa, scalar keys %$fb;
+only("files only in A", $fa, $fb);
+only("files only in B", $fb, $fa);
+my @diff = sort grep { exists $fb->{$_} && $fa->{$_} ne $fb->{$_} } keys %$fa;
+printf "files that differ: %d\n", scalar @diff;
+print "  $_\n" for @diff;

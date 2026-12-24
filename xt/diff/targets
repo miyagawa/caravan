@@ -1,0 +1,37 @@
+#!/usr/bin/env perl
+# targets N [SKIP]: the main modules of the top N CPAN dists by MetaCPAN river (most
+# depended on), after skipping the first SKIP, one per line. For xt/diff/run (PER-69).
+use strict;
+use warnings;
+use HTTP::Tiny;
+use JSON::PP;
+
+my $n = shift // 400;
+my $skip = shift // 0;
+my $http = HTTP::Tiny->new(agent => "bead-xt-diff/1", timeout => 60);
+my $api = "https://fastapi.metacpan.org/v1";
+
+sub search {
+    my($index, $query) = @_;
+    my $res = $http->post("$api/$index/_search", { content => encode_json($query), headers => { "Content-Type" => "application/json" } });
+    die "$index search: $res->{status} $res->{reason}\n" unless $res->{success};
+    map $_->{_source}, @{ decode_json($res->{content})->{hits}{hits} };
+}
+
+my @dists = map $_->{name},
+  search("distribution", { from => $skip, size => $n, sort => [{ "river.total" => { order => "desc" } }], _source => ["name"] });
+
+# a dist's main module, from its latest release
+my %main;
+while (my @batch = splice @dists, 0, 100) {
+    for my $r (search("release", {
+        size => scalar @batch,
+        query => { bool => { must => [{ terms => { distribution => \@batch } }, { term => { status => "latest" } }] } },
+        _source => ["distribution", "main_module"],
+    })) {
+        $main{$r->{distribution}} = $r->{main_module} if $r->{main_module};
+    }
+    for my $d (@batch) {
+        print exists $main{$d} ? "$main{$d}\n" : do { warn "no main module for $d, skipped\n"; "" };
+    }
+}
