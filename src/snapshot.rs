@@ -71,6 +71,14 @@ impl Snapshot {
         self.dists.push(dist);
     }
 
+    /// Drop the dist that provides `module` (bead add with a new source: it resolves again).
+    pub fn remove_module(&mut self, module: &str) -> bool {
+        let Some(&i) = self.index.get(module) else { return false };
+        self.dists.remove(i);
+        self.reindex();
+        true
+    }
+
     fn reindex(&mut self) {
         self.index.clear();
         for (i, d) in self.dists.iter().enumerate() {

@@ -159,6 +159,23 @@ pub fn main_native(args: Vec<String>) -> ExitCode {
     main(args)
 }
 
+/// A local dist's main module, from its META (a directory, or an archive unpacked into a
+/// temporary directory): the package named after the dist, if META's name is a dist name.
+fn local_main_module(path: &Path) -> Option<String> {
+    let meta = if path.is_dir() {
+        crate::meta::Meta::load_first(path, &["META.json", "META.yml", "MYMETA.json"]).map(|(_, m)| m)
+    } else {
+        let tmp = std::env::temp_dir().join(format!("bead-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).ok()?;
+        let m = crate::unpack::unpack(path, &tmp).ok().and_then(|d| crate::meta::Meta::load_first(&d, &["META.json", "META.yml"]).map(|(_, m)| m));
+        let _ = std::fs::remove_dir_all(&tmp);
+        m
+    }?;
+    let m = meta.name.replace('-', "::");
+    (crate::cpanfile_edit::valid_module(&m) && (meta.provides.is_empty() || meta.provides.contains_key(&m))).then_some(m)
+}
+
 /// A requirement as a person reads it: `>= 0.07`, `< 5`, `any version`
 fn show_req(r: &str) -> String {
     match r.trim() {
@@ -706,8 +723,10 @@ impl App {
     /// `add [--phase P | --test | --develop] SPEC...`: write requires lines into the cpanfile
     /// (made if there's none), then install; the cpanfile is restored if that fails.
     fn cmd_add(&self, args: &[String]) -> Result<()> {
+        const USAGE: &str = "Usage: bead add [--test|--develop|--phase P] [--ref REF] Module[@version|>=range] | [Module=]SOURCE ...\n  SOURCE: ./Foo-1.0.tar.gz, ./dir, AUTHOR/Foo-1.0.tar.gz, https://.../Foo-1.0.tar.gz, https://github.com/me/foo.git[@ref]\n";
         let mut phase = "runtime".to_string();
-        let mut specs = vec![];
+        let mut git_ref = None;
+        let mut raw = vec![];
         let mut it = args.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -716,27 +735,137 @@ impl App {
                 "--build" => phase = "build".into(),
                 "--configure" => phase = "configure".into(),
                 "--phase" => phase = it.next().ok_or_else(|| anyhow!("--phase needs a name\n"))?.clone(),
-                s if s.starts_with('-') => bail!("Usage: carmel add [--test|--develop|--phase P] Module[@version|~range]...\n"),
-                s => specs.push(crate::cpanfile_edit::parse_spec(s)?),
+                "--ref" => git_ref = Some(it.next().ok_or_else(|| anyhow!("--ref needs a branch, tag or commit\n"))?.clone()),
+                s if s.starts_with('-') && !s.starts_with("--ref=") => bail!(USAGE),
+                s if s.starts_with("--ref=") => git_ref = Some(s["--ref=".len()..].to_string()),
+                s => raw.push(s.to_string()),
             }
         }
-        if specs.is_empty() {
-            bail!("Usage: carmel add [--test|--develop|--phase P] Module[@version|~range]...\n");
+        if raw.is_empty() {
+            bail!(USAGE);
         }
         let path = self.cpanfile_path();
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
+        let mut specs = vec![];
+        let mut guessed = vec![];
+        for a in &raw {
+            let (named, src) = match crate::cpanfile_edit::split_named(a) {
+                Some((m, s)) => (Some(m.to_string()), s),
+                None => (None, a.as_str()),
+            };
+            match crate::cpanfile_edit::classify(src) {
+                Some(source) => {
+                    let (spec, guess) = self.source_spec(&path, named, src, source, git_ref.as_deref())?;
+                    if guess {
+                        guessed.push((spec.module.clone(), src.to_string()));
+                    }
+                    specs.push(spec);
+                }
+                None => {
+                    if git_ref.is_some() {
+                        bail!("--ref is for a git repository: bead add --ref v1.2 https://github.com/me/foo.git\n");
+                    }
+                    specs.push(crate::cpanfile_edit::parse_spec(a)?);
+                }
+            }
+        }
         let old = std::fs::read_to_string(&path).ok();
         let mut text = old.clone().unwrap_or_default();
+        let declared = |m: &str| old.as_deref().is_some_and(|o| crate::cpanfile_edit::remove(o, m).is_some());
+        let replaced: Vec<String> = specs.iter().filter(|s| !s.opts.is_empty() && declared(&s.module)).map(|s| s.module.clone()).collect();
         for s in &specs {
             text = crate::cpanfile_edit::add(&text, s, &phase);
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
+            let from = s.opts.first().map(|(_, v)| format!(" from {v}")).unwrap_or_default();
             if native() {
-                println!("Adding {}{v} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
+                println!("Adding {}{v}{from} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
             } else {
-                println!("---> Adding {}{v} to {}", s.module, path.display());
+                println!("---> Adding {}{v}{from} to {}", s.module, path.display());
             }
         }
-        self.edit_and_install(&path, old, &text)
+        // a module whose source is given resolves again: the snapshot's pin would keep the
+        // dist it had (a git ref changed by adding it again)
+        let snap_path = self.snapshot_path();
+        let old_snapshot = std::fs::read_to_string(&snap_path).ok();
+        if let Some(mut snap) = self.snapshot()? {
+            let mut changed = false;
+            for s in specs.iter().filter(|s| !s.opts.is_empty()) {
+                changed |= snap.remove_module(&s.module);
+            }
+            if changed {
+                snap.save(&snap_path)?;
+            }
+        }
+        let res = self.edit_and_install(&path, old, &text);
+        if res.is_ok() {
+            for m in &replaced {
+                // the resolver takes a stored build that meets the version, from any source
+                eprintln!("! {m} had another line in the cpanfile: if the store has a build of {m} that meets its version, that one is used, whatever its source. To be sure of the new one, give its version too: requires '{m}', '== VERSION', ...;");
+            }
+        }
+        if res.is_err() {
+            if let Some(o) = &old_snapshot {
+                std::fs::write(&snap_path, o)?;
+            }
+            for (m, src) in &guessed {
+                eprintln!("! {m} was guessed from {src}'s name; if the dist's main module is another, name it: bead add Its::Module={src}");
+            }
+        }
+        res
+    }
+
+    /// The cpanfile line for a `bead add` SOURCE (PER-82), and whether its module name is a
+    /// guess from a file or repo name (rather than named, or read from the dist's META).
+    fn source_spec(&self, cpanfile: &Path, named: Option<String>, src: &str, source: crate::cpanfile_edit::Source, git_ref: Option<&str>) -> Result<(crate::cpanfile_edit::Spec, bool)> {
+        use crate::cpanfile_edit::Source;
+        let from_dist = |name: &str| -> Option<String> {
+            let d = crate::dist::DistnameInfo::new(name);
+            let m = d.dist.replace('-', "::");
+            crate::cpanfile_edit::valid_module(&m).then_some(m)
+        };
+        let (opts, found, guess): (Vec<(String, String)>, Option<String>, bool) = match source {
+            Source::Url(u) if u.contains("://") => {
+                let file = u.rsplit('/').next().unwrap_or(&u).to_string();
+                (vec![("url".into(), u.clone())], from_dist(&file), true)
+            }
+            Source::Url(p) => {
+                let p = match p.strip_prefix("~/") {
+                    Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+                    None => PathBuf::from(&p),
+                };
+                let abs = std::path::absolute(&p)?;
+                if !abs.exists() {
+                    bail!("{src}: no such file or directory\n");
+                }
+                // written relative to the cpanfile, so the project can move
+                let base = std::path::absolute(cpanfile)?.parent().map(Path::to_path_buf).unwrap_or_else(cwd);
+                let rel = abs.strip_prefix(&base).map(|r| r.display().to_string()).unwrap_or_else(|_| abs.display().to_string());
+                let module = if named.is_none() { local_main_module(&abs) } else { None };
+                let fallback = abs.file_name().and_then(|f| f.to_str()).and_then(&from_dist);
+                let guess = module.is_none();
+                (vec![("url".into(), rel)], module.or(fallback), guess)
+            }
+            Source::Dist(d) => {
+                let file = d.rsplit('/').next().unwrap_or(&d).to_string();
+                (vec![("dist".into(), d.clone())], from_dist(&file), true)
+            }
+            Source::Git { url, git_ref: r } => {
+                let r = git_ref.map(str::to_string).or(r);
+                let repo = url.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or("").trim_end_matches(".git");
+                let repo = repo.strip_prefix("p5-").or_else(|| repo.strip_prefix("perl5-")).or_else(|| repo.strip_prefix("perl-")).unwrap_or(repo);
+                let m = repo.replace('-', "::");
+                let mut opts = vec![("git".to_string(), url.clone())];
+                if let Some(r) = r {
+                    opts.push(("ref".into(), r));
+                }
+                (opts, crate::cpanfile_edit::valid_module(&m).then_some(m), true)
+            }
+        };
+        let (module, guess) = match named {
+            Some(m) => (m, false),
+            None => (found.ok_or_else(|| anyhow!("Can't tell which module {src} provides: name it, as in bead add Foo::Bar={src}\n"))?, guess),
+        };
+        Ok((crate::cpanfile_edit::Spec { module, version: None, opts }, guess))
     }
 
     /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.

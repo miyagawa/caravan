@@ -5,10 +5,76 @@ use anyhow::{bail, Result};
 
 /// A requirement from the command line: `Foo`, `Foo@1.2` (exactly), `Foo>=1.0,<2` (a range,
 /// CPAN::Meta's operators straight after the name, as uv and pip write them).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Spec {
     pub module: String,
     pub version: Option<String>,
+    /// where it comes from, if not CPAN's index: `url`, `dist`, `git`, `ref` (PER-82)
+    pub opts: Vec<(String, String)>,
+}
+
+/// A `bead add` argument that names where a dist comes from rather than a module
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// a local archive or directory (as given), or an http(s) URL of an archive
+    Url(String),
+    /// a PAUSE path, AUTHOR/Foo-1.0.tar.gz
+    Dist(String),
+    Git { url: String, git_ref: Option<String> },
+}
+
+const ARCHIVE: [&str; 5] = [".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".zip"];
+
+fn is_archive(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    ARCHIVE.iter().any(|e| l.ends_with(e))
+}
+
+/// `Foo=SOURCE`: the module named before a source (not `Foo==1.0` or `Foo>=1.0`)
+pub fn split_named(s: &str) -> Option<(&str, &str)> {
+    let i = s.find('=')?;
+    let (m, rest) = (&s[..i], &s[i + 1..]);
+    (valid_module(m) && !rest.starts_with('=') && classify(rest).is_some()).then_some((m, rest))
+}
+
+/// What a `bead add` argument is, when it isn't a module name: a git repo (`URL@REF`), an
+/// archive URL, a PAUSE path, or a local path (anything starting with `.`, `/` or `~`, or
+/// that exists). `exists` is asked about paths.
+pub fn classify_with(s: &str, exists: impl Fn(&str) -> bool) -> Option<Source> {
+    let lower = s.to_ascii_lowercase();
+    let urlish = ["http://", "https://", "git://", "ssh://", "file://"].iter().any(|p| lower.starts_with(p)) || lower.starts_with("git@");
+    if urlish {
+        // a repo: .git, or a forge's repo page; `URL.git@REF` names the ref
+        if let Some(i) = s.find(".git@") {
+            return Some(Source::Git { url: s[..i + 4].to_string(), git_ref: Some(s[i + 5..].to_string()) });
+        }
+        let forge = ["github.com/", "gitlab.com/", "bitbucket.org/", "codeberg.org/"].iter().any(|h| lower.contains(h));
+        if lower.ends_with(".git") || lower.starts_with("git") || lower.starts_with("ssh://") || (forge && !is_archive(s)) {
+            return Some(Source::Git { url: s.to_string(), git_ref: None });
+        }
+        if lower.starts_with("file://") {
+            return Some(Source::Url(s.trim_start_matches("file://").to_string()));
+        }
+        return Some(Source::Url(s.to_string()));
+    }
+    if s.starts_with(['.', '/', '~']) || exists(s) {
+        return Some(Source::Url(s.to_string()));
+    }
+    // AUTHOR/Foo-1.0.tar.gz, or A/AU/AUTHOR/...: PAUSE ids are capitals, digits and -
+    let parts: Vec<&str> = s.split('/').collect();
+    let id = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-');
+    if parts.len() >= 2 && is_archive(s) && id(parts[0]) {
+        let short = match parts.as_slice() {
+            [a, b, c, rest @ ..] if a.len() == 1 && b.len() == 2 && id(c) && !rest.is_empty() => format!("{c}/{}", rest.join("/")),
+            _ => s.to_string(),
+        };
+        return Some(Source::Dist(short));
+    }
+    None
+}
+
+pub fn classify(s: &str) -> Option<Source> {
+    classify_with(s, |p| std::path::Path::new(p).exists())
 }
 
 pub fn parse_spec(s: &str) -> Result<Spec> {
@@ -30,10 +96,10 @@ pub fn parse_spec(s: &str) -> Result<Spec> {
     if !valid_module(module) {
         bail!("not a module name: {module}");
     }
-    Ok(Spec { module: module.to_string(), version: version.filter(|v| !v.is_empty() && v != "0") })
+    Ok(Spec { module: module.to_string(), version: version.filter(|v| !v.is_empty() && v != "0"), opts: vec![] })
 }
 
-fn valid_module(m: &str) -> bool {
+pub fn valid_module(m: &str) -> bool {
     !m.is_empty() && m.split("::").all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) && !m.starts_with(|c: char| c.is_ascii_digit())
 }
 
@@ -62,10 +128,24 @@ fn quote(s: &str) -> String {
 }
 
 fn requires_line(indent: &str, spec: &Spec) -> String {
-    match &spec.version {
-        Some(v) => format!("{indent}requires {}, {};", quote(&spec.module), quote(v)),
-        None => format!("{indent}requires {};", quote(&spec.module)),
+    let mut l = format!("{indent}requires {}", quote(&spec.module));
+    if let Some(v) = &spec.version {
+        l.push_str(&format!(", {}", quote(v)));
     }
+    for (k, v) in &spec.opts {
+        l.push_str(&format!(", {k} => {}", quote(v)));
+    }
+    l.push(';');
+    l
+}
+
+/// The last line of the statement starting at `i`: requires 'Foo',\n  dist => '...';
+fn stmt_end(lines: &[&str], i: usize) -> usize {
+    let mut j = i;
+    while j + 1 < lines.len() && !lines[j].split('#').next().unwrap_or("").trim_end().ends_with(';') {
+        j += 1;
+    }
+    j
 }
 
 /// The module a `requires 'Foo' ...;` line declares, if the line is one.
@@ -112,12 +192,14 @@ pub fn add(text: &str, spec: &Spec, phase: &str) -> String {
     // an existing declaration in that phase: rewrite it, keeping its indentation
     if let Some(i) = (0..lines.len()).find(|&i| ph[i] == phase && requires_module(lines[i]).as_deref() == Some(&spec.module)) {
         let indent: String = lines[i].chars().take_while(|c| c.is_whitespace()).collect();
-        out[i] = requires_line(&indent, spec);
+        out.splice(i..=stmt_end(&lines, i), [requires_line(&indent, spec)]);
         return finish(out);
     }
     if phase == "runtime" {
-        // after the last top-level requires, else at the top
-        let at = (0..lines.len()).rev().find(|&i| ph[i] == "runtime" && requires_module(lines[i]).is_some()).map(|i| i + 1).unwrap_or(0);
+        // after the last top-level requires, else after the comments the file starts with
+        // (bead init's), else at the top
+        let lead = lines.iter().take_while(|l| l.trim_start().starts_with('#')).count();
+        let at = (0..lines.len()).rev().find(|&i| ph[i] == "runtime" && requires_module(lines[i]).is_some()).map(|i| stmt_end(&lines, i) + 1).unwrap_or(lead);
         out.insert(at, requires_line("", spec));
         return finish(out);
     }
@@ -130,7 +212,7 @@ pub fn add(text: &str, spec: &Spec, phase: &str) -> String {
     match opener {
         Some(i) => {
             let last = (i + 1..lines.len()).take_while(|&j| ph[j] == phase).last().unwrap_or(i);
-            let at = (i + 1..=last).rev().find(|&j| requires_module(lines[j]).is_some()).map(|j| j + 1).unwrap_or(i + 1);
+            let at = (i + 1..=last).rev().find(|&j| requires_module(lines[j]).is_some()).map(|j| stmt_end(&lines, j) + 1).unwrap_or(i + 1);
             out.insert(at, requires_line("    ", spec));
         }
         None => {
@@ -148,7 +230,16 @@ pub fn add(text: &str, spec: &Spec, phase: &str) -> String {
 /// Remove `module`'s requires lines (in any phase). None if it isn't declared.
 pub fn remove(text: &str, module: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
-    let keep: Vec<String> = lines.iter().filter(|l| requires_module(l).as_deref() != Some(module)).map(|l| l.to_string()).collect();
+    let mut keep = vec![];
+    let mut i = 0;
+    while i < lines.len() {
+        if requires_module(lines[i]).as_deref() == Some(module) {
+            i = stmt_end(&lines, i) + 1;
+            continue;
+        }
+        keep.push(lines[i].to_string());
+        i += 1;
+    }
     (keep.len() != lines.len()).then(|| finish(keep))
 }
 
@@ -168,7 +259,7 @@ mod tests {
 
     #[test]
     fn specs() {
-        assert_eq!(spec("Plack"), Spec { module: "Plack".into(), version: None });
+        assert_eq!(spec("Plack"), Spec { module: "Plack".into(), version: None, opts: vec![] });
         assert_eq!(spec("Plack@1.0047").version.as_deref(), Some("== 1.0047"));
         assert_eq!(spec("Plack>=1.0,<2").version.as_deref(), Some(">= 1.0, < 2"));
         assert_eq!(spec("Plack >= 1.0, < 2").version.as_deref(), Some(">= 1.0, < 2"));
@@ -197,6 +288,40 @@ mod tests {
         assert_eq!(add("requires 'Moo';\n", &spec("Perl::Tidy"), "develop"), "requires 'Moo';\n\non 'develop' => sub {\n    requires 'Perl::Tidy';\n};\n");
         // a test requirement with the same name doesn't count as the runtime one
         assert_eq!(add(cf, &spec("Test::More"), "runtime"), "requires 'Moo';\nrequires 'Test::More';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n");
+    }
+
+    #[test]
+    fn sources() {
+        let c = |s: &str| classify_with(s, |p| p == "vendor/Foo-1.0.tar.gz");
+        let git = |u: &str, r: Option<&str>| Some(Source::Git { url: u.into(), git_ref: r.map(Into::into) });
+        assert_eq!(c("./patches/PerlIO-eol-0.19.tar.gz"), Some(Source::Url("./patches/PerlIO-eol-0.19.tar.gz".into())));
+        assert_eq!(c("vendor/Foo-1.0.tar.gz"), Some(Source::Url("vendor/Foo-1.0.tar.gz".into())));
+        assert_eq!(c("ETHER/Try-Tiny-0.29.tar.gz"), Some(Source::Dist("ETHER/Try-Tiny-0.29.tar.gz".into())));
+        assert_eq!(c("E/ET/ETHER/Try-Tiny-0.29.tar.gz"), Some(Source::Dist("ETHER/Try-Tiny-0.29.tar.gz".into())));
+        assert_eq!(c("https://example.com/Foo-1.0.tar.gz"), Some(Source::Url("https://example.com/Foo-1.0.tar.gz".into())));
+        assert_eq!(c("https://github.com/me/fork.git@v1.2"), git("https://github.com/me/fork.git", Some("v1.2")));
+        assert_eq!(c("https://github.com/me/fork"), git("https://github.com/me/fork", None));
+        assert_eq!(c("git@github.com:me/fork.git"), git("git@github.com:me/fork.git", None));
+        assert_eq!(c("https://github.com/me/fork/archive/v1.tar.gz"), Some(Source::Url("https://github.com/me/fork/archive/v1.tar.gz".into())));
+        assert_eq!(c("Plack"), None);
+        assert_eq!(c("Plack@1.0"), None);
+        assert_eq!(c("Plack>=1.0"), None);
+        assert_eq!(split_named("Foo::Bar=./x.tar.gz"), Some(("Foo::Bar", "./x.tar.gz")));
+        assert_eq!(split_named("Foo==1.0"), None);
+        assert_eq!(split_named("Foo>=1.0"), None);
+    }
+
+    #[test]
+    fn options_and_continuations() {
+        let s = Spec { module: "Try::Tiny".into(), version: None, opts: vec![("dist".into(), "ETHER/Try-Tiny-0.29.tar.gz".into())] };
+        assert_eq!(add("requires 'Moo';\n", &s, "runtime"), "requires 'Moo';\nrequires 'Try::Tiny', dist => 'ETHER/Try-Tiny-0.29.tar.gz';\n");
+        // a two-line statement is replaced (and removed) whole, and new lines go after it
+        let cf = "requires 'Try::Tiny', '== 0.28',\n  dist => 'ETHER/Try-Tiny-0.28.tar.gz';\nrequires 'Moo';\n";
+        assert_eq!(add(cf, &s, "runtime"), "requires 'Try::Tiny', dist => 'ETHER/Try-Tiny-0.29.tar.gz';\nrequires 'Moo';\n");
+        assert_eq!(remove(cf, "Try::Tiny").as_deref(), Some("requires 'Moo';\n"));
+        let cf2 = "requires 'Moo',\n  '2.0';\n";
+        assert_eq!(add(cf2, &spec("Plack"), "runtime"), "requires 'Moo',\n  '2.0';\nrequires 'Plack';\n");
+        assert_eq!(add("# deps go here\n", &spec("Plack"), "runtime"), "# deps go here\nrequires 'Plack';\n");
     }
 
     #[test]

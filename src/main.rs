@@ -79,7 +79,8 @@ enum Command {
     },
     /// Install the project: cpanfile -> store + cpanfile.snapshot (and -L DIR: a copy there)
     Install(ProjectInstallArgs),
-    /// Add modules to the cpanfile (Foo, Foo@1.2, 'Foo>=1.0,<2') and install
+    /// Add modules to the cpanfile (Foo, Foo@1.2, 'Foo>=1.0,<2'; or a source: ./Foo-1.0.tar.gz,
+    /// AUTHOR/Foo-1.0.tar.gz, a URL, a git repo with @ref, Foo=SOURCE) and install
     #[command(disable_help_flag = true)]
     Add {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
