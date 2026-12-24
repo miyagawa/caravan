@@ -1084,7 +1084,7 @@ impl Engine {
     /// --cooldown / BEAD_COOLDOWN (PER-91): a release uploaded less than that ago is skipped
     /// for the newest older one that fits. An exact version (`== 1.0`) is taken as asked.
     fn cooldown(&self, job: &mut Job, module: &str, version: Option<&str>, dist: Dist) -> Option<Dist> {
-        if !crate::cooldown::active() || version.is_some_and(|v| v.trim_start().starts_with("==")) {
+        if !crate::cooldown::applies(module) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
             return Some(dist);
         }
         let Some(pathname) = dist.pathname.clone() else { return Some(dist) };

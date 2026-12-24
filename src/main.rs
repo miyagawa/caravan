@@ -422,7 +422,7 @@ fn is_help(args: &[String]) -> bool {
 /// `--cooldown 7d` / `--cooldown=7d` (PER-91), for the commands that pick versions: taken out
 /// of the arguments before they're parsed, and set for the run. Nothing after `--` is looked at.
 fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
-    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "update" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps"));
+    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "update" | "list" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps"));
     if !picks {
         return Ok(argv);
     }
@@ -433,6 +433,14 @@ fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
             out.push(a);
             out.extend(it.by_ref());
             break;
+        }
+        if a == "--cooldown-exempt" {
+            cooldown::add_exempt(&it.next().ok_or("--cooldown-exempt needs module names (Foo,Bar)")?);
+            continue;
+        }
+        if let Some(list) = a.strip_prefix("--cooldown-exempt=") {
+            cooldown::add_exempt(list);
+            continue;
         }
         let v = if a == "--cooldown" {
             Some(it.next().ok_or("--cooldown needs a duration (7d, 12h)")?)

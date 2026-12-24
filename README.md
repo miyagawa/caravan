@@ -178,7 +178,7 @@ and Carmel ignore these keys, so the cpanfile still works there.
 picks a new version, and takes the newest older release on CPAN that fits. That gives the
 community time to catch a compromised or broken upload. It never touches what
 `cpanfile.snapshot` already pins, and never downgrades it, and an exact `== 1.0` is taken
-as asked. Release dates come from MetaCPAN, cached for good, so a cooldown run needs to
+as asked. `--cooldown-exempt Foo,Bar` (or `BEAD_COOLDOWN_EXEMPT`) lets an urgent fix through. Release dates come from MetaCPAN, cached for good, so a cooldown run needs to
 reach MetaCPAN once per new release.
 
 ## Compatibility commands

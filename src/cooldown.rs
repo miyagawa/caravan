@@ -49,6 +49,24 @@ pub fn active() -> bool {
     secs() > 0
 }
 
+static EXEMPT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// `--cooldown-exempt Foo,Bar` (repeatable): modules the cooldown doesn't apply to, for an
+/// urgent fix
+pub fn add_exempt(list: &str) {
+    EXEMPT.lock().unwrap().extend(list.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from));
+}
+
+/// Exempt by --cooldown-exempt or BEAD_COOLDOWN_EXEMPT (comma-separated)
+pub fn exempt(module: &str) -> bool {
+    EXEMPT.lock().unwrap().iter().any(|m| m == module) || std::env::var("BEAD_COOLDOWN_EXEMPT").is_ok_and(|v| v.split(',').any(|m| m.trim() == module))
+}
+
+/// Whether the cooldown applies to `module`
+pub fn applies(module: &str) -> bool {
+    active() && !exempt(module)
+}
+
 /// "7d" back from seconds, for messages
 pub fn human(secs: u64) -> String {
     match secs {

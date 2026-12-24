@@ -753,7 +753,7 @@ impl App {
         }?;
         // a cooldown (PER-91): the newest release old enough, unless an exact version was asked
         let found = match version {
-            _ if !crate::cooldown::active() => found,
+            _ if !crate::cooldown::applies(module) => found,
             Some(v) if v.trim_start().starts_with("==") => found,
             _ => {
                 let path = crate::dist::expand_pause_path(&found.distfile);
@@ -798,7 +798,7 @@ impl App {
                 if req.accepts_str(&v) || req.is_any() {
                     let path = crate::dist::expand_pause_path(&f.distfile);
                     let name = crate::dist::DistnameInfo::new(&path).distvname;
-                    if crate::cooldown::active()
+                    if crate::cooldown::applies(module)
                         && crate::cooldown::release_date(&self.http, &cache_dir(), &path).is_some_and(crate::cooldown::too_new)
                         && crate::cooldown::older_release(&self.http, &cache_dir(), module, Some(&req.as_string()), &v).is_none()
                     {
@@ -1590,6 +1590,12 @@ impl App {
                         blockers.push(format!("{}'s {p} {}", other.name, show_req(r)));
                     }
                 }
+            }
+            // within the cooldown (PER-91): an update won't take it yet
+            if crate::cooldown::applies(&pkg)
+                && let Some(date) = crate::cooldown::release_date(&self.http, &cache_dir(), &crate::dist::expand_pause_path(&found.distfile)).filter(|d| crate::cooldown::too_new(*d))
+            {
+                blockers.push(format!("the cooldown ({} old; cooldown {})", crate::cooldown::age(date), crate::cooldown::human(crate::cooldown::secs())));
             }
             rows.push((info.dist.clone(), info.version.clone(), latest.version.clone(), pkg, blockers));
         }

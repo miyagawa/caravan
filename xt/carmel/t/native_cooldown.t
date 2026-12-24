@@ -31,6 +31,13 @@ like $app->stdout, qr/^ \+ Try-Tiny 0\.32$/m, "no cooldown: the latest";
     like $snap->(), qr/^  Try-Tiny-0\.32$/m, "an update never downgrades what the snapshot has";
 }
 
+# bead list --outdated says why the update didn't take 0.32
+$app->dir->child('cpanfile.snapshot')->remove;
+$app->cmd_ok($bead, "install", "--cooldown", "${days}d");
+like $snap->(), qr/^  Try-Tiny-0\.22$/m;
+$app->cmd($bead, "list", "--outdated", "--cooldown", "${days}d");
+like $app->stdout, qr/^Try-Tiny 0\.22 -> 0\.32 +held back by the cooldown \(\d+ days old; cooldown ${days}d\)$/m, "--outdated shows the cooldown";
+
 # an exact version is taken as asked
 $app->write_cpanfile("requires 'Try::Tiny', '== 0.32';\n");
 $app->cmd_ok($bead, "install", "--cooldown", "${days}d");
@@ -42,6 +49,10 @@ $app->write_cpanfile("requires 'Try::Tiny', '> 0.22';\n");
 $app->cmd($bead, "install", "--cooldown", "${days}d");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/no release of Try::Tiny satisfies > 0\.22 and is older than the cooldown/;
+
+# exempt: an urgent fix goes through
+$app->cmd_ok($bead, "install", "--cooldown", "${days}d", "--cooldown-exempt", "Try::Tiny");
+like $snap->(), qr/^  Try-Tiny-0\.32$/m, "--cooldown-exempt";
 
 $app->cmd($bead, "install", "--cooldown", "7w");
 isnt $app->exit_code, 0, "a bad duration";
