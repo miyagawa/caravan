@@ -74,7 +74,7 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 | `bead add Foo Foo@1.2 'Foo>=1.0,<2'` | adds requirements (`--test`, `--develop`, ... for other phases) and installs |
 | `bead add ./patches/Foo-1.0.tar.gz`, `AUTHOR/Foo-1.0.tar.gz`, `https://.../Foo-1.0.tar.gz`, `https://github.com/me/foo.git@v1` | adds a dist from somewhere other than CPAN's index: writes `url`, `dist` or `git`/`ref` (`--ref` too). The module comes from a local dist's META, else from the name; `Foo::Bar=SOURCE` names it. Paths are written relative to the cpanfile, as `file:patches/Foo-1.0.tar.gz` |
 | `bead remove Foo` | removes a requirement and installs |
-| `bead update [Foo]` | moves the snapshot to the newest versions the cpanfile allows (all modules, or the ones named), and installs |
+| `bead update [Foo]` | moves the snapshot to the newest versions the cpanfile allows (all modules, or the ones named), and installs; then lists the security advisories the update fixed and those still open, each with the release that fixes it and what takes it (`bead add 'Foo>=2'`, or `--cooldown-exempt Foo` when the cooldown holds it back) |
 | `bead install` | installs the project; `--frozen` installs exactly the snapshot |
 | `bead install -L local` | ... and copies the modules into `local/`, for deploying without bead |
 | `bead package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
@@ -83,7 +83,7 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 | `bead exec -- CMD` | runs CMD with the project's modules and perl |
 | `perl -I.bead -MBead::Setup app.pl` | the project's modules in a plain perl, with no bead at run time (`use Bead::Setup;` in a script works too): `bead install` writes `.bead/Bead/Setup.pm`, which puts the store's directories on `@INC` and takes site_perl off. The dists' scripts still need `bead exec` |
 | `bead list` | lists the resolved distributions, by main module and version |
-| `bead list --outdated` | dists with a newer release on CPAN: whether `bead update` takes it, or which version range (the cpanfile's, or another dist's) keeps it out; exits 1 if any, for CI |
+| `bead list --outdated` | dists with a newer release on CPAN: whether `bead update` takes it, or which version range (the cpanfile's, or another dist's) or the cooldown keeps it out; the security advisories that affect the pinned version, and whether the newer release fixes them; exits 1 if any, for CI |
 | `bead audit` | checks `cpanfile.snapshot`'s dists against the CPAN Security Group's advisories: id, CVEs, severity, the affected and fixed versions. Exits 1 if any dist is affected, for CI. The data is the advisory release file (every advisory, those against C libraries a dist bundles among them) and the live feed MetaCPAN indexes (new CVEs first), cached for an hour; `--offline` uses the cache, `--json` prints JSON |
 | `bead test-deps [Foo]` | runs the dependencies' test suites (all, or the named ones) against exactly the project's set, in parallel (`-j N`, `--timeout SECONDS` per suite). The suites' own requirements (Test::Time...) are pinned in `cpanfile.snapshot`, so the next run tests against the same set; `bead install` keeps them, and `bead update` lets them go |
 | `bead tree [Foo]` | the dependency tree, or the part under Foo |

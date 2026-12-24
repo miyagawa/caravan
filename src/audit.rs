@@ -272,24 +272,66 @@ fn severity_rank(s: Option<&str>) -> usize {
     }
 }
 
-/// `bead audit [--json] [--offline]`: Ok(true) when a dist is affected
-pub fn run(snapshot: &crate::snapshot::Snapshot, cache: &Path, json_out: bool, offline: bool) -> Result<bool> {
-    let data = load_data(cache, offline)?;
+/// A snapshot dist an advisory affects
+pub struct Hit<'a> {
+    pub dist: String,
+    pub version: String,
+    pub pathname: String,
+    /// most severe first
+    pub advisories: Vec<&'a Advisory>,
+}
+
+impl Data {
+    /// The advisories affecting `version` of `dist`, most severe first
+    pub fn affecting(&self, dist: &str, version: &str) -> Vec<&Advisory> {
+        let mut found: Vec<&Advisory> = self.advisories.get(dist).into_iter().flatten().filter(|a| a.affects(version)).collect();
+        found.sort_by(|a, b| severity_rank(a.severity.as_deref()).cmp(&severity_rank(b.severity.as_deref())).then(b.reported.cmp(&a.reported)).then(a.id.cmp(&b.id)));
+        found
+    }
+}
+
+/// A snapshot dist's name and version (from its pathname, or its name for one from a url)
+pub fn dist_version(d: &crate::snapshot::SnapshotDist) -> (String, String) {
+    let info = if d.pathname.is_empty() { crate::dist::DistnameInfo::new(&format!("{}.tar.gz", d.name)) } else { crate::dist::DistnameInfo::new(&d.pathname) };
+    (info.dist, info.version)
+}
+
+/// The snapshot's affected dists, and how many dists it has
+pub fn affected<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) -> (Vec<Hit<'a>>, usize) {
     let mut hits = vec![];
     let mut checked = 0;
     for d in &snapshot.dists {
-        let info = if d.pathname.is_empty() { crate::dist::DistnameInfo::new(&format!("{}.tar.gz", d.name)) } else { crate::dist::DistnameInfo::new(&d.pathname) };
-        if info.dist.is_empty() {
+        let (dist, version) = dist_version(d);
+        if dist.is_empty() {
             continue;
         }
         checked += 1;
-        let mut found: Vec<&Advisory> = data.advisories.get(&info.dist).into_iter().flatten().filter(|a| a.affects(&info.version)).collect();
-        if found.is_empty() {
-            continue;
+        let advisories = data.affecting(&dist, &version);
+        if !advisories.is_empty() {
+            hits.push(Hit { dist, version, pathname: d.pathname.clone(), advisories });
         }
-        found.sort_by(|a, b| severity_rank(a.severity.as_deref()).cmp(&severity_rank(b.severity.as_deref())).then(b.reported.cmp(&a.reported)).then(a.id.cmp(&b.id)));
-        hits.push((info.dist, info.version, d.pathname.clone(), found));
     }
+    (hits, checked)
+}
+
+/// "12 advisories (2 critical, 4 high, 6 medium)", most severe first
+pub fn count(advisories: &[&Advisory]) -> String {
+    let n = advisories.len();
+    let mut by: BTreeMap<usize, (String, usize)> = BTreeMap::new();
+    for a in advisories {
+        let s = a.severity.as_deref().map(str::to_ascii_lowercase).filter(|s| severity_rank(Some(s)) < 4);
+        let e = by.entry(severity_rank(s.as_deref())).or_insert_with(|| (s.unwrap_or_else(|| "unrated".into()), 0));
+        e.1 += 1;
+    }
+    let parts: Vec<String> = by.values().map(|(s, k)| format!("{k} {s}")).collect();
+    format!("{n} advisor{} ({})", if n == 1 { "y" } else { "ies" }, parts.join(", "))
+}
+
+/// `bead audit [--json] [--offline]`: Ok(true) when a dist is affected
+pub fn run(snapshot: &crate::snapshot::Snapshot, cache: &Path, json_out: bool, offline: bool) -> Result<bool> {
+    let data = load_data(cache, offline)?;
+    let (hits, checked) = affected(&data, snapshot);
+    let hits: Vec<(String, String, String, Vec<&Advisory>)> = hits.into_iter().map(|h| (h.dist, h.version, h.pathname, h.advisories)).collect();
     let sources = json!({"release_file": data.release_date, "live_feed_newest": data.live_newest});
     if json_out {
         let dists: Vec<Value> = hits.iter().map(|(dist, ver, path, adv)| json!({"dist": dist, "version": ver, "pathname": path, "advisories": adv.iter().map(|a| a.to_json()).collect::<Vec<_>>()})).collect();

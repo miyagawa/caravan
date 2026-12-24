@@ -51,7 +51,7 @@ $app->dir->child('cpanfile.snapshot')->remove;
 $app->cmd_ok($bead, "install", "--cooldown", "${days}d");
 like $snap->(), qr/^  Try-Tiny-0\.31$/m;
 $app->cmd($bead, "list", "--outdated", "--cooldown", "${days}d");
-like $app->stdout, qr/^Try-Tiny 0\.31 -> 0\.32 +held back by the cooldown \(\d+ days old; cooldown ${days}d\)$/m, "--outdated shows the cooldown";
+like $app->stdout, qr/^Try-Tiny 0\.31 -> 0\.32 +held back by the cooldown \(\d+ days old; cooldown ${days}d\); `bead update --cooldown-exempt Try::Tiny Try::Tiny` to take it$/m, "--outdated shows the cooldown, and how to take the release";
 
 # an exact version is taken as asked
 $app->write_cpanfile("requires 'Try::Tiny', '== 0.32';\n");
