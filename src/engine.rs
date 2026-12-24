@@ -2004,8 +2004,7 @@ impl Engine {
         }
     }
 
-    /// The hybrid backend applies to builds into the store without tests (nothing is
-    /// installed from the build dir, and `make test` would want make's own blib).
+    /// Build blib for a dist that opts in to static install (x_static_install: 1)
     fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str, depth: usize) -> bool {
         if let Err(e) = crate::static_install::build(dir, meta, &self.perl.path) {
             job.fail(&format!("Static build failed: {e}"), true);
