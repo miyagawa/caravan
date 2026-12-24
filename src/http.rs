@@ -123,24 +123,6 @@ impl Http {
         Ok(true)
     }
 
-    /// A HEAD request's Last-Modified, in seconds since the epoch (a file: URL's mtime);
-    /// Ok(None) when it's missing or there's no such file. CPAN mirrors keep PAUSE's upload
-    /// time there, which the cooldown reads (PER-91).
-    pub fn last_modified(&self, url: &str) -> Result<Option<u64>> {
-        if let Some(p) = file_url_path(url) {
-            return Ok(std::fs::metadata(p).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()));
-        }
-        crate::trace::HTTP_REQUESTS.add(1);
-        crate::trace::mark(|| format!("head {url}"));
-        let r = retrying(url, || match self.agent.head(url).call() {
-            Ok(resp) => Ok(resp.header("Last-Modified").and_then(parse_httpdate)),
-            Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(None),
-            Err(e) => Err(Fail::from(e)),
-        });
-        crate::trace::mark(|| format!("head {url}: {}", match &r { Ok(Some(t)) => t.to_string(), Ok(None) => "none".into(), Err(e) => format!("error {e}") }));
-        r
-    }
-
     /// Conditional download: re-fetch only if the remote is newer than `dest`.
     pub fn mirror(&self, url: &str, dest: &Path) -> Result<bool> {
         if file_url_path(url).is_some() || !dest.exists() {
@@ -173,15 +155,6 @@ impl Http {
 fn filetime_now(p: &Path) -> std::io::Result<()> {
     let f = std::fs::OpenOptions::new().append(true).open(p)?;
     f.set_modified(std::time::SystemTime::now())
-}
-
-/// "Fri, 16 Aug 2024 22:25:06 GMT" -> seconds since the epoch
-pub fn parse_httpdate(s: &str) -> Option<u64> {
-    let parts: Vec<&str> = s.split_whitespace().collect();
-    let [_, day, mon, year, time, ..] = parts.as_slice() else { return None };
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let m = MONTHS.iter().position(|x| x == mon)? + 1;
-    crate::cooldown::parse_date(&format!("{year}-{m:02}-{day:0>2}T{time}"))
 }
 
 pub fn httpdate(t: std::time::SystemTime) -> String {

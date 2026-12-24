@@ -2,8 +2,8 @@
 //! uploaded less than N ago and takes the newest older one that fits, so a compromised or
 //! broken upload has time to be caught first. Set with `--cooldown 7d` or BEAD_COOLDOWN.
 //! It never touches what the snapshot pins, or explicit pins (`== 1.0`, dist, url, git).
-//! A release's date is its tarball's Last-Modified on the mirror or BackPAN (CPAN mirrors
-//! keep PAUSE's upload time), MetaCPAN's when there's none; cached, since it never changes.
+//! Release dates come from MetaCPAN, cached (they never change). Not the tarball's
+//! Last-Modified: a re-copied BackPAN served 2025 for releases from 2014-2021.
 
 use crate::http::Http;
 use crate::index::Found;
@@ -11,6 +11,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 static SET: OnceLock<u64> = OnceLock::new();
+
+/// The longest cooldown: a week catches a bad upload; much longer only holds fixes back
+pub const MAX: u64 = 7 * 86400;
 
 /// `7d`, `12h`, `30m`, `90s`; a bare number is days
 pub fn parse(s: &str) -> Result<u64, String> {
@@ -27,7 +30,11 @@ pub fn parse(s: &str) -> Result<u64, String> {
         "s" => 1,
         _ => return Err(format!("bad cooldown '{s}': use 7d, 12h, 30m or 90s")),
     };
-    Ok(n * mult)
+    let secs = n.saturating_mul(mult);
+    if secs > MAX {
+        return Err(format!("cooldown '{s}' is longer than the most, 7d"));
+    }
+    Ok(secs)
 }
 
 /// `--cooldown` for this run (before anything resolves)
@@ -78,7 +85,12 @@ pub fn human(secs: u64) -> String {
     }
 }
 
+/// BEAD_COOLDOWN_NOW (seconds since the epoch) stands in for the clock, for tests that
+/// need a release to be new
 fn now() -> u64 {
+    if let Some(t) = std::env::var("BEAD_COOLDOWN_NOW").ok().and_then(|v| v.parse().ok()) {
+        return t;
+    }
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -128,12 +140,13 @@ fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Foun
     Some((Found { package: package.to_string(), version, download_uri: Some(format!("https://cpan.metacpan.org/authors/id/{distfile}")), distfile }, date))
 }
 
-/// The default mirrors a release's date is read from, after the run's own
-pub const BACKPAN: &str = "https://backpan.perl.org";
+/// Older releases are downloaded from here: it serves BackPAN's files too
 const METACPAN_FILES: &str = "https://cpan.metacpan.org";
 
+/// The date cache. A date from MetaCPAN never changes. (Not "release-dates": that one
+/// held tarballs' Last-Modified, which a re-copied BackPAN puts years after the upload.)
 fn cache_file(cache_dir: &Path, pathname: &str) -> std::path::PathBuf {
-    cache_dir.join("release-dates").join(pathname.replace('/', "%"))
+    cache_dir.join("release-dates-metacpan").join(pathname.replace('/', "%"))
 }
 
 fn remember(cache_dir: &Path, pathname: &str, t: u64) {
@@ -144,29 +157,12 @@ fn remember(cache_dir: &Path, pathname: &str, t: u64) {
     let _ = std::fs::write(&file, t.to_string());
 }
 
-/// `pathname`'s date and where it can be downloaded: the base it was found on (None: BackPAN)
-fn dated(http: &Http, cache_dir: &Path, mirrors: &[String], pathname: &str) -> Option<(u64, Option<String>)> {
-    for m in mirrors {
-        let base = m.trim_end_matches('/');
-        if let Ok(Some(t)) = http.last_modified(&format!("{base}/authors/id/{pathname}")) {
-            remember(cache_dir, pathname, t);
-            return Some((t, Some(base.to_string())));
-        }
+/// When `pathname` (A/AU/AUTHOR/Dist-1.0.tar.gz) was released: MetaCPAN's release API,
+/// cached. None for a release MetaCPAN doesn't know (a DarkPAN's)
+pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
+    if let Some(t) = std::fs::read_to_string(cache_file(cache_dir, pathname)).ok().and_then(|s| s.trim().parse().ok()) {
+        return Some(t);
     }
-    if let Ok(Some(t)) = http.last_modified(&format!("{BACKPAN}/authors/id/{pathname}")) {
-        remember(cache_dir, pathname, t);
-        return Some((t, None));
-    }
-    // cpan.metacpan.org serves BackPAN's files too, from another CDN (a single file can
-    // 404 on one edge); then MetaCPAN's release API for the date alone
-    if let Ok(Some(t)) = http.last_modified(&format!("{METACPAN_FILES}/authors/id/{pathname}")) {
-        remember(cache_dir, pathname, t);
-        return Some((t, Some(METACPAN_FILES.to_string())));
-    }
-    metacpan_date(http, cache_dir, pathname).map(|t| (t, None))
-}
-
-fn metacpan_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
     let parts: Vec<&str> = pathname.split('/').collect();
     let author = parts.get(2)?;
     let release = crate::dist::DistnameInfo::new(pathname).distvname;
@@ -177,21 +173,11 @@ fn metacpan_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
     Some(t)
 }
 
-/// When `pathname` (A/AU/AUTHOR/Dist-1.0.tar.gz) was uploaded: the cache, else the
-/// Last-Modified of the tarball on a mirror, BackPAN or cpan.metacpan.org (CPAN mirrors keep
-/// PAUSE's upload time; a DarkPAN works too), else MetaCPAN's release API
-pub fn release_date(http: &Http, cache_dir: &Path, mirrors: &[String], pathname: &str) -> Option<u64> {
-    if let Some(t) = std::fs::read_to_string(cache_file(cache_dir, pathname)).ok().and_then(|s| s.trim().parse().ok()) {
-        return Some(t);
-    }
-    dated(http, cache_dir, mirrors, pathname).map(|(t, _)| t)
-}
-
 /// The newest release of `package` that fits `range`, is below `below` (the too-new
 /// version) and is older than the cooldown. MetaDB's history lists every release, BackPAN's
-/// too; each candidate's date is its tarball's Last-Modified. MetaCPAN's download_url (CPAN
-/// releases only) when the history can't be had.
-pub fn older_release(http: &Http, cache_dir: &Path, mirrors: &[String], package: &str, range: Option<&str>, below: &str) -> Option<Found> {
+/// too, each dated by MetaCPAN; MetaCPAN's download_url (CPAN releases only) when the
+/// history can't be had.
+pub fn older_release(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str) -> Option<Found> {
     use crate::version::Version;
     let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
     let req = crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default();
@@ -209,24 +195,13 @@ pub fn older_release(http: &Http, cache_dir: &Path, mirrors: &[String], package:
         cands.sort_by(|a, b| b.0.cmp(&a.0));
         cands.dedup_by(|a, b| a.0 == b.0);
         for (_, v, f) in cands.into_iter().take(12) {
-            let cached = std::fs::read_to_string(cache_file(cache_dir, &f)).ok().and_then(|s| s.trim().parse::<u64>().ok());
-            let (date, on) = match cached {
-                // where it's served from isn't cached: look again only when it's old enough
-                Some(t) if too_new(t) => continue,
-                _ => match dated(http, cache_dir, mirrors, &f) {
-                    Some(x) => x,
-                    None => continue,
-                },
-            };
-            if too_new(date) {
-                continue;
+            match release_date(http, cache_dir, &f) {
+                Some(t) if !too_new(t) => {
+                    let download_uri = Some(format!("{METACPAN_FILES}/authors/id/{f}"));
+                    return Some(Found { package: package.to_string(), version: Some(v), distfile: f, download_uri });
+                }
+                _ => continue,
             }
-            let download_uri = match on {
-                Some(base) if mirrors.first().is_some_and(|m| m.trim_end_matches('/') == base) => None,
-                Some(base) => Some(format!("{base}/authors/id/{f}")),
-                None => Some(format!("{BACKPAN}/authors/id/{f}")),
-            };
-            return Some(Found { package: package.to_string(), version: Some(v), distfile: f, download_uri });
         }
         return None;
     }
@@ -258,12 +233,12 @@ mod tests {
         assert_eq!(parse("7"), Ok(7 * 86400));
         assert_eq!(parse("12h"), Ok(12 * 3600));
         assert!(parse("7w").is_err());
+        assert_eq!(parse("168h"), Ok(MAX));
+        assert!(parse("8d").is_err());
+        assert!(parse("99999999999999d").is_err());
         assert_eq!(human(7 * 86400), "7d");
         assert_eq!(parse_date("1970-01-01T00:00:00"), Some(0));
         assert_eq!(parse_date("2024-08-16T22:25:06"), Some(1723847106));
         assert_eq!(parse_date("2000-03-01T00:00:00Z"), Some(951868800));
-        assert_eq!(crate::http::parse_httpdate("Fri, 16 Aug 2024 22:25:06 GMT"), Some(1723847106));
-        assert_eq!(crate::http::parse_httpdate("Thu, 1 Jan 1970 00:00:00 GMT"), Some(0));
-        assert_eq!(crate::http::parse_httpdate("garbage"), None);
     }
 }

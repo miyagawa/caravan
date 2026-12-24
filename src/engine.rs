@@ -1095,7 +1095,7 @@ impl Engine {
             return Some(dist);
         }
         let Some(pathname) = dist.pathname.clone() else { return Some(dist) };
-        let Some(date) = crate::cooldown::release_date(&self.http, &self.cache_dir, &self.mirrors, &pathname) else {
+        let Some(date) = crate::cooldown::release_date(&self.http, &self.cache_dir, &pathname) else {
             job.chat(&format!("Couldn't find when {pathname} was released; using it\n"));
             return Some(dist);
         };
@@ -1105,7 +1105,7 @@ impl Engine {
         let cool = crate::cooldown::human(crate::cooldown::secs());
         let newest = if dist.version.is_empty() { dist.distvname.clone() } else { format!("{} {}", dist.dist, dist.version) };
         let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
-        match crate::cooldown::older_release(&self.http, &self.cache_dir, &self.mirrors, module, version, &below) {
+        match crate::cooldown::older_release(&self.http, &self.cache_dir, module, version, &below) {
             Some(f) => {
                 let older = self.cpan_module_from(&f, None);
                 job.diag(&format!("Skipping {newest} for {module}, released {} ago (cooldown {cool}): using {}\n", crate::cooldown::age(date), older.distvname), true);

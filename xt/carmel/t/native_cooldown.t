@@ -1,7 +1,7 @@
 # bead: --cooldown / BEAD_COOLDOWN skips releases newer than N days (PER-91).
 # Try-Tiny 0.32 was released on 2024-08-16, 0.31 on 2021-11-23 (it's on BackPAN only: MetaDB's
-# history lists it, and its tarball's Last-Modified dates it). The cooldown is computed from
-# 0.32's date, so the test doesn't age.
+# history lists it, and MetaCPAN dates it). The clock is set by
+# BEAD_COOLDOWN_NOW, so the test doesn't age.
 use strict;
 use Test::More;
 use Bead::XT;
@@ -13,7 +13,9 @@ my $bead = Bead::XT::bead_bin();
 my $app = cli();
 my $snap = sub { $app->dir->child('cpanfile.snapshot')->slurp };
 
-my $days = int((time - 1723847106) / 86400) + 30;   # 0.32 is inside it, 0.31 isn't
+# the clock stands three days after 0.32's release: a 7d cooldown holds it back
+local $ENV{BEAD_COOLDOWN_NOW} = 1723847106 + 3 * 86400;
+my $days = 7;
 
 $app->write_cpanfile("requires 'Try::Tiny';\n");
 {
@@ -24,7 +26,7 @@ $app->write_cpanfile("requires 'Try::Tiny';\n");
 my $ok = $app->exit_code == 0 && -e $app->dir->child('cpanfile.snapshot');
 ok $ok, "install --cooldown";
 like $ok ? $snap->() : '', qr/^  Try-Tiny-0\.31$/m, "the newest release older than the cooldown" or do {
-    for my $f (glob "$Bead::XT::XT/.tmp/cache/release-dates/*Try-Tiny*") {
+    for my $f (glob "$Bead::XT::XT/.tmp/cache/release-dates-metacpan/*Try-Tiny*") {
         open my $fh, '<', $f; my $t = <$fh>; chomp $t;
         diag "cached: $f => $t (" . scalar(gmtime $t) . ")";
     }
@@ -70,5 +72,9 @@ like $snap->(), qr/^  Try-Tiny-0\.32$/m, "--cooldown-exempt";
 $app->cmd($bead, "install", "--cooldown", "7w");
 isnt $app->exit_code, 0, "a bad duration";
 like $app->stderr, qr/bad cooldown '7w'/;
+
+$app->cmd($bead, "install", "--cooldown", "30d");
+isnt $app->exit_code, 0, "longer than 7d";
+like $app->stderr, qr/cooldown '30d' is longer than the most, 7d/;
 
 done_testing;
