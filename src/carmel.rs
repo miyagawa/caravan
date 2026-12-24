@@ -1890,6 +1890,7 @@ impl App {
         if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
             return Ok(());
         }
+        check_rollout_target(&base)?;
         // build next to it and swap in with renames, so local/ is never half-written (Carmel #67)
         let tmp = base.with_file_name(format!(".local.tmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1921,7 +1922,12 @@ impl App {
         if base.exists() {
             let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
             std::fs::rename(&base, &old)?;
-            std::fs::rename(&tmp, &base)?;
+            if let Err(e) = std::fs::rename(&tmp, &base) {
+                // the old lib goes back rather than staying moved aside
+                let _ = std::fs::rename(&old, &base);
+                let _ = std::fs::remove_dir_all(&tmp);
+                bail!("Can't move the new lib into {}: {e}\n", base.display());
+            }
             let _ = std::fs::remove_dir_all(&old);
         } else {
             std::fs::rename(&tmp, &base)?;
@@ -2453,10 +2459,19 @@ pub fn project_cpanfile() -> Option<PathBuf> {
 }
 
 /// A lib a rollout may replace: empty, or made by one
+/// A lib a rollout may replace: missing, empty, made by one, or holding only a Perl lib's
+/// directories (what Carton and cpanm -L leave, so a Carton project's local/ still rolls
+/// out). Checked in rollout_into for every caller, Carton's --path included (PER-116).
 fn check_rollout_target(dir: &Path) -> Result<()> {
-    let empty = std::fs::read_dir(dir).map(|mut d| d.next().is_none()).unwrap_or(true);
-    if !empty && !dir.join(".carmel").exists() && !dir.join(ROLLOUT_MARK).exists() {
-        bail!("{} isn't empty and wasn't made by a rollout; not replacing it\n", dir.display());
+    let names: Vec<String> = match std::fs::read_dir(dir) {
+        Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => bail!("Can't read {}: {e}\n", dir.display()),
+    };
+    let made_by_rollout = dir.join(".carmel").exists() || dir.join(ROLLOUT_MARK).exists();
+    let lib_layout = names.iter().all(|n| matches!(n.as_str(), "lib" | "bin" | "man" | "share" | ".DS_Store"));
+    if !made_by_rollout && !lib_layout {
+        bail!("{} isn't empty and doesn't look like a Perl lib (it has {}); not replacing it\n", dir.display(), names.iter().filter(|n| !matches!(n.as_str(), "lib" | "bin" | "man" | "share")).take(3).cloned().collect::<Vec<_>>().join(", "));
     }
     Ok(())
 }
