@@ -157,7 +157,7 @@ See [docs/DESIGN.md](docs/DESIGN.md).
 | `BEAD_BUILD_LOG_ON_FAILURE` | `1`/`0`: print the end of a failed build's log (default: when stderr isn't a terminal) |
 | `BEAD_NO_INTEGRITY` | `1`: don't write or check `cpanfile.snapshot.sha256` |
 | `BEAD_TRACE` | `1`: timestamped build timeline on stderr |
-| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `speculate`, `xs-promote` (early downloads), `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout`, `config-first`, `mm-shell` (`MKPATH=mkdir -p` for MakeMaker Makefiles) (build slots go first to what a dist needs before it can configure) |
+| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `speculate`, `xs-promote` (early downloads), `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout`, `config-first` (build slots go first to what a dist needs before it can configure), `mm-shell` (`MKPATH=mkdir -p` for MakeMaker Makefiles), `par-unpack` (write an archive's files from several threads) |
 
 ## Building
 

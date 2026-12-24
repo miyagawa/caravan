@@ -284,6 +284,9 @@ pub struct Engine {
     background: Mutex<Option<std::sync::mpsc::Sender<Dep>>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     fetch_sem: Semaphore,
+    /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
+    /// system, and the one a build is waiting on comes out last (PER-58)
+    unpack_sem: Semaphore,
     install_lock: Mutex<()>,
     installed_dists: AtomicUsize,
     local_versions: Mutex<HashMap<String, Option<String>>>,
@@ -373,6 +376,8 @@ impl Engine {
             background: Mutex::new(None),
             task_parents: Mutex::new(HashMap::new()),
             fetch_sem: Semaphore::new(16),
+            // 1-3 measured the same; each unpack also writes with 4 threads (unpack::untar)
+            unpack_sem: Semaphore::new(2),
             opts,
             perl,
             checker,
@@ -1359,7 +1364,11 @@ impl Engine {
                 // each dist unpacks into its own dir to avoid clashes between parallel jobs
                 let udir = self.base.join(format!(".unpack-{}", sanitize(&name)));
                 let _ = std::fs::create_dir_all(&udir);
-                match crate::unpack::unpack(&file, &udir) {
+                let unpacked = {
+                    let _g = self.unpack_sem.acquire_prio(self.is_urgent());
+                    crate::unpack::unpack(&file, &udir)
+                };
+                match unpacked {
                     Ok(d) => {
                         crate::trace::mark(|| format!("unpacked {name}"));
                         d
