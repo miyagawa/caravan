@@ -729,6 +729,13 @@ fn real_main() -> ExitCode {
         "cpm" => return cpm::main(&argv[1..]),
         _ => {}
     }
+    // `bead help CMD` says what `bead CMD --help` does, for the commands with hand-written help
+    if argv.get(1).map(String::as_str) == Some("help")
+        && let Some(text) = argv.get(2).and_then(|c| carmel::command_help(c))
+    {
+        print!("{text}");
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::parse();
     if matches!(cli.command, Command::Cpanm { .. } | Command::Debug { .. }) {
         auto(false);
@@ -750,6 +757,8 @@ fn real_main() -> ExitCode {
             }
             carmel::main_native(a)
         }),
+        Command::TestDeps { args } if is_help(&args) => print_help("test-deps"),
+        Command::Diff { args } if is_help(&args) => print_help("diff"),
         Command::TestDeps { args } => in_project("test-deps", true, || carmel::main_native(std::iter::once("test-deps".to_string()).chain(args).collect())),
         Command::Diff { args } => in_project("diff", true, || carmel::main_native(std::iter::once("diff".to_string()).chain(args).collect())),
         Command::Tree { module, invert } => in_project("tree", true, || {

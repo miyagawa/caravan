@@ -59,6 +59,24 @@ Runs a perl script (a .pl or .t file, a file with a perl #!), or perl switches s
 Removes the modules' requires lines from the cpanfile (any phase), then installs and
 rewrites cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
 ",
+        "diff" => "Usage: bead diff [REF | OLD NEW] [--no-changes]
+
+Shows what changed in cpanfile.snapshot: added, removed and upgraded dists, with what
+each upgraded dist's changelog adds. With no arguments it compares against git's HEAD;
+REF compares against that commit, and OLD NEW compares two snapshot files.
+
+  --no-changes   the list of changes only, without the changelog entries
+",
+        "test-deps" => "Usage: bead test-deps [-j N] [--timeout SECONDS] [MODULE...]
+
+Runs the test suites of the project's dependencies (all of them, or the named modules'
+dists) against exactly the project's set of modules, several at a time. The suites' own
+requirements are pinned in cpanfile.snapshot, so the next run tests against the same set;
+`bead install` keeps them, and `bead update` lets them go.
+
+  -j N               run N suites at a time (default: the number of CPUs)
+  --timeout SECONDS  stop a suite that runs longer than this
+",
         _ => return None,
     })
 }
