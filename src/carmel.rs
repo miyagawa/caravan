@@ -745,7 +745,7 @@ impl App {
         let found = match version {
             // the latest, when it satisfies `v`, is what the history would give (PER-64)
             Some(v) if let Some(f) = latest().filter(|f| Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")))) => Some(f),
-            Some(v) => crate::index::search_cpanmetadb(&self.http, "http://cpanmetadb.plackperl.org/v1.0/", module, Some(v))
+            Some(v) => crate::index::search_cpanmetadb(&self.http, "https://cpanmetadb.plackperl.org/v1.0/", module, Some(v))
                 .ok()
                 .flatten()
                 .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()),

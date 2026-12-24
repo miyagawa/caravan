@@ -122,7 +122,7 @@ impl Default for Options {
             mirrors: vec![],
             mirror_only: false,
             mirror_index: None,
-            cpanmetadb: "http://cpanmetadb.plackperl.org/v1.0/".into(),
+            cpanmetadb: "https://cpanmetadb.plackperl.org/v1.0/".into(),
             cascade_search: false,
             artifact_repo: None,
             rebuild: false,

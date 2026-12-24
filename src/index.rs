@@ -230,7 +230,7 @@ pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&
                 return Ok(Some(Found {
                     package: package.to_string(),
                     version: Some(v),
-                    download_uri: if is_latest { None } else { Some(format!("http://backpan.perl.org/authors/id/{f}")) },
+                    download_uri: if is_latest { None } else { Some(format!("https://backpan.perl.org/authors/id/{f}")) },
                     distfile: strip_leading(&f),
                 }));
             }
@@ -280,7 +280,7 @@ pub fn search_metacpan(http: &Http, package: &str, range: Option<&str>, dev: boo
     Ok(Some(Found {
         package: package.to_string(),
         version,
-        download_uri: Some(format!("http://cpan.metacpan.org/authors/id/{distfile}")),
+        download_uri: Some(format!("https://cpan.metacpan.org/authors/id/{distfile}")),
         distfile,
     }))
 }
