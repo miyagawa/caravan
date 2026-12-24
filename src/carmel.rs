@@ -2948,14 +2948,21 @@ pub(crate) fn runtime_lib(name: &str, files: &[(&str, &str)]) -> Result<PathBuf>
     if dir.join(".complete").exists() {
         return Ok(dir);
     }
-    let tmp = dir.with_extension(format!("tmp-{}", std::process::id()));
+    // one per call, not per process: parallel builds write the same runtime at once
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = dir.with_extension(format!("tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     for (name, body) in files {
         let p = tmp.join(name);
         std::fs::create_dir_all(p.parent().unwrap())?;
         std::fs::write(p, body)?;
     }
     std::fs::write(tmp.join(".complete"), "")?;
-    let _ = std::fs::remove_dir_all(&dir);
+    if dir.join(".complete").exists() {
+        // another call finished first, and may be using it: keep that one
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Ok(dir);
+    }
+    let _ = std::fs::remove_dir_all(&dir); // a leftover without .complete
     std::fs::create_dir_all(dir.parent().unwrap())?;
     if std::fs::rename(&tmp, &dir).is_err() {
         let _ = std::fs::remove_dir_all(&tmp); // someone else won the race
