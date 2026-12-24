@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+const QUIET_CC_FLAG: &str = "-Wno-compound-token-split-by-macro";
+
 #[derive(Clone, Debug)]
 pub struct Dep {
     pub module: String,
@@ -256,6 +258,8 @@ type IndexCell = Arc<OnceLock<Option<Arc<PackagesIndex>>>>;
 pub struct Engine {
     /// can this perl build XS? (probed once per perl, in the background; PER-54)
     cc_ok: std::sync::Arc<OnceLock<Option<PathBuf>>>,
+    /// whether build steps mute clang's -Wcompound-token-split-by-macro (PER-55)
+    cc_quiet: OnceLock<bool>,
     pub opts: Options,
     pub perl: Perl,
     checker: ModuleChecker,
@@ -416,6 +420,7 @@ impl Engine {
             closures: Mutex::new(HashMap::new()),
             edges: Mutex::new(HashMap::new()),
             cc_ok: std::sync::Arc::new(OnceLock::new()),
+            cc_quiet: OnceLock::new(),
             cpanfile_global: OnceLock::new(),
             cpanfile_requirements: Mutex::new(None),
         };
@@ -2450,6 +2455,32 @@ impl Engine {
         cmd
     }
 
+    /// Whether build steps tell clang, through its driver's CCC_OVERRIDE_OPTIONS (a leading
+    /// `#` keeps it silent), not to warn about compound tokens split by a macro. Perl's
+    /// headers set it off (STMT_START/STMT_END as `({ ... })`, the hash macros), and clang
+    /// takes a while to print them all: Moose's make, 851 warnings and a 1.6MB log, takes
+    /// ~0.58s -> ~0.46s at -j8, and each smaller XS dist's 10-40ms less (PER-55). Only for a compiler that takes the
+    /// flag without a word (an older clang would warn about an unknown option, and fail with
+    /// -Werror; gcc ignores the variable), and not over the user's own CCC_OVERRIDE_OPTIONS.
+    fn mute_token_split(&self) -> bool {
+        *self.cc_quiet.get_or_init(|| {
+            if crate::disabled("quiet-cc") || std::env::var_os("CCC_OVERRIDE_OPTIONS").is_some() || self.opts.pure_perl {
+                return false;
+            }
+            let cc = self.perl.cfg("cc");
+            let mut words = cc.split_whitespace();
+            let Some(prog) = words.next() else { return false };
+            std::process::Command::new(prog)
+                .args(words)
+                .args(["-Werror", QUIET_CC_FLAG, "-fsyntax-only", "-x", "c", "/dev/null"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+
     fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
         let _g = self.slot();
         self.build_held(job, dir, meta, cmd, depth)
@@ -2457,7 +2488,10 @@ impl Engine {
 
     /// `build` with the caller holding the step's slot(s)
     fn build_held(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
-        let env = self.base_env(job, meta, false);
+        let mut env = self.base_env(job, meta, false);
+        if self.mute_token_split() {
+            env.push(("CCC_OVERRIDE_OPTIONS".into(), format!("#+{QUIET_CC_FLAG}")));
+        }
         let args = if depth == 0 { self.opts.build_args.get("build") } else { None };
         let spec = self.spec(job, dir, cmd, env, args);
         let t = if self.opts.build_timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(self.opts.build_timeout)) } else { None };
