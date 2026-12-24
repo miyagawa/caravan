@@ -14,11 +14,14 @@ concurrency:
 
 # macOS runs only when started by hand: while the repo is private, Actions minutes come out
 # of the account's monthly allowance and macOS minutes count 10x. Re-enable macOS on every
-# push (os: [ubuntu-latest, macos-latest] in both matrices) once the repo is public.
+# push (os: [ubuntu-latest, macos-latest] in the test matrix) once the repo is public.
 
 jobs:
-  rust:
-    name: build, clippy, unit tests (${{ matrix.os }})
+  # One job for now (Actions minutes are short while the repo is private): build, clippy,
+  # unit tests and the four xt suites one after another, on one runner with one build.
+  # Each suite step runs even when an earlier one fails. Started by hand, it runs on macOS too.
+  test:
+    name: build, clippy, unit tests, xt suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -29,23 +32,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      # ~/.cargo (registry, git deps) and target/, keyed on Cargo.lock and the toolchain;
+      # saved from master runs, and kept even when a later step fails
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release
-      - run: cargo clippy --release -- -D warnings
-      - run: cargo test --release
-
-  xt:
-    name: xt ${{ matrix.suite }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-        suite: [cpanm, carmel, carton, cpm]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - uses: shogo82148/actions-setup-perl@v1
         with:
           perl-version: "5.34"
@@ -55,19 +46,35 @@ jobs:
           key: xt-deps-${{ matrix.os }}-${{ hashFiles('xt/bin/setup-deps') }}
       # downloaded CPAN archives, kept across runs: a run then needs the network only for
       # archives no earlier run fetched (a CDN edge has served 404s for single files)
-      # (one key for every OS and suite: archives are the same everywhere, and a job whose
-      # CDN edge 404s restores what another job fetched)
       - uses: actions/cache/restore@v4
         with:
           path: xt/.tmp/cache
-          key: xt-downloads-${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+          key: xt-downloads-${{ github.run_id }}-${{ strategy.job-index }}
           restore-keys: xt-downloads-
       - name: system libraries some CPAN dists need (DB_File)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y libdb-dev
       - run: cargo build --release
-      - name: xt/bin/prove ${{ matrix.suite }}
-        run: xt/bin/prove ${{ matrix.suite }} -- -j4 -r t
+      - run: cargo clippy --release -- -D warnings
+      - run: cargo test --release
+      - name: xt/bin/prove cpanm
+        if: ${{ !cancelled() }}
+        run: xt/bin/prove cpanm -- -j4 -r t
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: xt/bin/prove carmel
+        if: ${{ !cancelled() }}
+        run: xt/bin/prove carmel -- -j4 -r t
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: xt/bin/prove carton
+        if: ${{ !cancelled() }}
+        run: xt/bin/prove carton -- -j4 -r t
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: xt/bin/prove cpm
+        if: ${{ !cancelled() }}
+        run: xt/bin/prove cpm -- -j4 -r t
         env:
           # bead perl install asks GitHub's API for relocatable-perl releases
           GITHUB_TOKEN: ${{ github.token }}
@@ -75,7 +82,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs-${{ matrix.suite }}-${{ matrix.os }}
+          name: build-logs-${{ matrix.os }}
           path: xt/.tmp/**/build.log
           if-no-files-found: ignore
           include-hidden-files: true
@@ -83,7 +90,7 @@ jobs:
         if: always()
         with:
           path: xt/.tmp/cache
-          key: xt-downloads-${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+          key: xt-downloads-${{ github.run_id }}-${{ strategy.job-index }}
 
   # bead against cpanm, cpm, Carton and Carmel, cold (empty store and download cache for
   # every command), on every push; the table goes to the run's summary page. Informational:
