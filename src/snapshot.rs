@@ -49,9 +49,21 @@ impl Snapshot {
     }
 
     pub fn add(&mut self, dist: SnapshotDist) {
+        let before = self.dists.len();
         self.dists.retain(|d| d.name != dist.name);
+        if self.dists.len() != before {
+            // a replaced dist shifts the indexes after it
+            self.dists.push(dist);
+            self.reindex();
+            return;
+        }
+        // a new dist goes last: only its own packages need indexing (reindexing every time
+        // made save_snapshot quadratic, PER-66); earlier dists keep the packages they provide
+        let i = self.dists.len();
+        for p in dist.provides.keys() {
+            self.index.entry(p.clone()).or_insert(i);
+        }
         self.dists.push(dist);
-        self.reindex();
     }
 
     fn reindex(&mut self) {
@@ -226,6 +238,20 @@ DISTRIBUTIONS
         assert_eq!(s.find_module("Try::Tiny::ScopeGuard").unwrap().name, "Try-Tiny-0.30");
         assert_eq!(s.dists[1].provides["Try::Tiny::ScopeGuard"], None);
         assert_eq!(s.emit(), SAMPLE);
+    }
+
+    #[test]
+    fn add_keeps_the_index() {
+        let d = |name: &str, pkgs: &[&str]| SnapshotDist { name: name.into(), provides: pkgs.iter().map(|p| (p.to_string(), None)).collect(), ..Default::default() };
+        let mut s = Snapshot::new();
+        s.add(d("A-1", &["A", "Shared"]));
+        s.add(d("B-1", &["B", "Shared"]));
+        assert_eq!(s.find_module("Shared").unwrap().name, "A-1");
+        assert_eq!(s.find_module("B").unwrap().name, "B-1");
+        // replacing A moves it last: Shared is B's now, as a fresh index would say
+        s.add(d("A-1", &["A", "Shared"]));
+        assert_eq!(s.find_module("Shared").unwrap().name, "B-1");
+        assert_eq!(s.find_module("A").unwrap().name, "A-1");
     }
 
     #[test]
