@@ -10,60 +10,6 @@ pub fn opts_in(dir: &Path, meta: &Meta) -> bool {
     dir.join("META.json").is_file() && meta.x_static_install == Some(1)
 }
 
-/// `::XS` modules a dynamic Makefile.PL adds to its prereqs when it can build XS:
-/// `requires('Foo::XS'`, `runtime_requires('Foo::XS'` (Module::Install style helpers) and
-/// `{PREREQ_PM}{'Foo::XS'}` (JSON::MaybeXS, Package::Stash, Ref::Util). A guess, for starting
-/// them early: what gets installed still follows MYMETA.
-pub fn xs_promotions(makefile_pl: &str) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for line in code_lines(makefile_pl) {
-        let mut rest = line;
-        while let Some(i) = rest.find(['\'', '"']) {
-            let q = rest.as_bytes()[i] as char;
-            let before = rest[..i].trim_end();
-            let after = &rest[i + 1..];
-            let Some(end) = after.find(q) else { break };
-            let name = &after[..end];
-            rest = &after[end + 1..];
-            // requires / runtime_requires, not test_requires / build_requires
-            let word = before.trim_end_matches(['(', ' ']).rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
-            let call = word == "requires" || word == "runtime_requires";
-            let prereq_pm = before.ends_with("{PREREQ_PM}{");
-            if (call || prereq_pm)
-                && name.ends_with("::XS")
-                && name.split("::").all(|p| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_'))
-                && !out.iter().any(|m| m == name)
-            {
-                out.push(name.to_string());
-            }
-        }
-    }
-    out
-}
-
-fn code_lines(text: &str) -> Vec<&str> {
-    let mut out = vec![];
-    let mut pod = false;
-    for line in text.lines() {
-        if line.starts_with('=') {
-            pod = !line.starts_with("=cut");
-            continue;
-        }
-        if pod {
-            continue;
-        }
-        if line.starts_with("__END__") || line.starts_with("__DATA__") {
-            break;
-        }
-        let l = line.trim();
-        if l.is_empty() || l.starts_with('#') {
-            continue;
-        }
-        out.push(l);
-    }
-    out
-}
-
 /// Why a dist isn't installed statically (for `bead debug static DIR`).
 pub fn explain(dir: &Path) -> String {
     let meta = crate::meta::Meta::load(&dir.join("META.json")).unwrap_or_default();

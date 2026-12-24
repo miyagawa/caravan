@@ -284,7 +284,7 @@ fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
 
-/// BEAD_DISABLE=speculate,xs-promote,static,make-j,split-deps,cc-probe,par-rollout,config-first,mm-shell (or all):
+/// BEAD_DISABLE=static,make-j,split-deps,cc-probe,par-rollout,config-first,mm-shell (or all):
 /// turn off one of bead's departures from cpanm's build, to measure what it's worth
 pub(crate) fn disabled(name: &str) -> bool {
     static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -688,8 +688,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     trace::mark(|| "engine done".into());
     let ok = report.ok();
     if ok && !a.show_build_log_on_failure {
-        // the targets installed: a failure on the way didn't matter (a speculative build of a
-        // dep MYMETA then dropped, PER-44), so its log tail isn't news
+        // the targets installed: a failure on the way didn't matter, so its log tail isn't news
         let _ = log::take_failures();
     } else if !a.verbose {
         log::print_failures(if a.show_build_log_on_failure { Some(true) } else if a.no_show_build_log_on_failure { Some(false) } else { None });

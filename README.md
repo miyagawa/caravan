@@ -226,7 +226,7 @@ See [docs/DESIGN.md](docs/DESIGN.md).
 | `BEAD_COOLDOWN` | `7d`, `12h` (at most 7d): skip CPAN releases younger than that when picking a version, as `--cooldown` does for one run (see below) |
 | `BEAD_NO_INTEGRITY` | `1`: don't write or check `cpanfile.snapshot.sha256` |
 | `BEAD_TRACE` | `1`: timestamped build timeline on stderr |
-| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `speculate`, `xs-promote` (early downloads), `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout`, `config-first` (build slots go first to what a dist needs before it can configure), `mm-shell` (`MKPATH=mkdir -p` for MakeMaker Makefiles), `par-unpack` (write an archive's files from several threads) |
+| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout`, `config-first` (build slots go first to what a dist needs before it can configure), `mm-shell` (`MKPATH=mkdir -p` for MakeMaker Makefiles), `par-unpack` (write an archive's files from several threads) |
 
 ## Building
 
