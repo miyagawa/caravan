@@ -650,58 +650,57 @@ impl App {
         std::fs::create_dir_all(&tmp)?;
         let lib = tmp.join("perl5");
 
-        let mut args: Vec<String> = vec![];
         let po = project_opts();
-        if !self.verbose {
-            args.push("--quiet".into());
-        }
-        if let Some(j) = po.jobs {
-            args.push(format!("--jobs={}", j.max(1)));
-        }
-        if po.force {
-            args.push("--force".into());
-        }
         let mirror_only = cached() || std::env::var_os("BEAD_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only);
-        match &mirror {
-            // the project mirror first, then CPAN (Carmel #55); BEAD_MIRROR_ONLY=1 for DarkPAN-only
-            Some(m) if mirror_only => args.extend(["--mirror".into(), m.clone(), "--mirror-only".into()]),
-            Some(m) => args.extend(["--mirror".into(), m.clone(), "--mirror".into(), DEFAULT_MIRROR.into()]),
-            None => args.extend(["--mirror".into(), DEFAULT_MIRROR.into()]),
-        }
-        if !po.test {
-            args.push("--notest".into());
-        }
-        args.extend(["-L".into(), lib.to_string_lossy().into_owned()]);
-        // the snapshot's pins are searched first (handed over in memory below); past them,
-        // the mirrors, unless frozen
-        if snapshot.is_some() && !self.frozen.get() {
-            args.push("--cascade-search".into());
-        }
+        // the project mirror first, then CPAN (Carmel #55); BEAD_MIRROR_ONLY=1 for DarkPAN-only
+        let mirrors = match &mirror {
+            Some(m) if mirror_only => vec![m.clone()],
+            Some(m) => vec![m.clone(), DEFAULT_MIRROR.into()],
+            None => vec![DEFAULT_MIRROR.into()],
+        };
         // cpanfile dist/url options (Carmel #72, #96): build those from where the cpanfile says
         let cf = self.cpanfile().ok();
+        let mut targets = vec![];
         for (module, req) in &reqs.map {
             if module == "perl" {
                 continue;
             }
             let opt = cf.as_ref().and_then(|c| c.options_for(module));
-            let target = match (opt.and_then(|o| o.url.as_deref()), opt.and_then(|o| o.dist.as_deref())) {
+            targets.push(match (opt.and_then(|o| o.url.as_deref()), opt.and_then(|o| o.dist.as_deref())) {
                 (Some(url), _) => self.local_url(url),
                 (None, Some(dist)) => dist.to_string(),
                 _ if req == "0" || req.is_empty() => module.clone(),
                 _ => format!("{module}~{req}"),
-            };
-            args.push(target);
+            });
         }
-
-        let mut opts = crate::options::Options::parse_with_env(&args, None)?;
-        opts.artifact_repo = Some(self.builds_dir());
-        opts.pin_configure_deps = true;
-        opts.rebuild = rebuild;
-        opts.no_summary = native();
-        opts.mirror_first = mirror.is_some() && !mirror_only;
+        let defaults = crate::options::Options::default();
+        let opts = crate::options::Options {
+            quiet: !self.verbose,
+            jobs: po.jobs.map(|j| j.max(1)).unwrap_or(defaults.jobs),
+            force: po.force,
+            skip_installed: !po.force,
+            mirror_only: mirror.is_some() && mirror_only,
+            mirrors,
+            notest: !po.test,
+            // a lib of its own, which the store build never installs into: dependencies come
+            // from the store, and its path is what fix_staging_paths rewrites
+            local_lib: Some(std::path::absolute(&lib).unwrap_or(lib.clone()).to_string_lossy().into_owned()),
+            self_contained: true,
+            pod2man: false,
+            // the snapshot's pins are searched first (handed over in memory below); past them,
+            // the mirrors, unless frozen
+            cascade_search: snapshot.is_some() && !self.frozen.get(),
+            argv: targets,
+            artifact_repo: Some(self.builds_dir()),
+            pin_configure_deps: true,
+            rebuild,
+            no_summary: native(),
+            mirror_first: mirror.is_some() && !mirror_only,
+            ..defaults
+        };
         let mut engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: Some(self.perl().clone()) })?;
         if let Some(s) = snapshot {
-            engine.set_local_index("cpanfile.snapshot", crate::index::PackagesIndex::parse(&packages_index(&snapshot_packages(s, false), "Carmel")));
+            engine.set_local_index("cpanfile.snapshot", crate::index::PackagesIndex::from_entries(snapshot_packages(s, false).into_iter().map(|(p, (v, path))| (p, v.filter(|v| !v.is_empty()).unwrap_or_else(|| "undef".into()), path))));
         }
         if let Some(cf) = cf {
             engine.set_cpanfile_options(cf);

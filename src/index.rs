@@ -56,6 +56,16 @@ impl PackagesIndex {
         PackagesIndex { map, sorted: None }
     }
 
+    /// An index of (package, version, pathname): what PackagesIndex::parse makes of a
+    /// 02packages listing them, without writing one.
+    pub fn from_entries(entries: impl IntoIterator<Item = (String, String, String)>) -> PackagesIndex {
+        let mut map = HashMap::new();
+        for (pkg, ver, path) in entries {
+            map.entry(pkg).or_insert((ver, path));
+        }
+        PackagesIndex { map, sorted: None }
+    }
+
     pub fn is_empty(&self) -> bool {
         match &self.sorted {
             Some(t) => t.body >= t.map.len(),
