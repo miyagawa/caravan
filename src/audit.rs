@@ -1,0 +1,424 @@
+//! `bead audit` (PER-95): cpanfile.snapshot's dists against the CPAN Security Group's
+//! advisories.
+//!
+//! Two feeds, both the CPAN Security Group's, each cached in bead's cache dir and fetched
+//! again (conditionally) when the copy is more than an hour old:
+//!
+//! * the cpan-security-advisory release file (a GitHub release every week or two): every
+//!   advisory, those against C libraries a dist bundles (DBD-SQLite's sqlite, Tk's libpng)
+//!   among them, with fixed_versions. CPAN::Audit ships the same data.
+//! * the live feed MetaCPAN indexes (butterfly.cpansec.org): new CVEs as they're published,
+//!   some before they have a CPANSA id, but without the bundled-library advisories.
+//!
+//! An advisory in both (the same CPANSA id, or a CVE the same dist already has) comes from
+//! the live feed, the newer of the two.
+//!
+//! A dist is affected as CPAN::Audit decides (Query::advisories_for, Version::in_range):
+//! one of the affected ranges includes its version and none of the fixed ones does; a range
+//! is ANDed comparisons (`>=1.0,<2`), a bare version means `>=`, versions compare as
+//! version.pm does, and a range that doesn't parse includes nothing. The live feed's `=V`
+//! reads as `==V`, as MetaCPAN reads it. Unlike CPAN::Audit, the snapshot's version itself
+//! is checked, not the releases the data lists, so a release newer than the data is still
+//! caught by an open range.
+
+use crate::version::{is_lax, Version};
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const RELEASE_URL: &str = "https://github.com/briandfoy/cpan-security-advisory/releases/latest/download/cpan-security-advisory.json";
+const LIVE_URL: &str = "https://butterfly.cpansec.org/feed/cpansa.json";
+const MAX_AGE: Duration = Duration::from_secs(3600);
+
+#[derive(Clone, Debug)]
+pub struct Advisory {
+    /// the CPANSA id, or the CVE id while there's none yet
+    pub id: String,
+    pub dist: String,
+    pub cves: Vec<String>,
+    pub severity: Option<String>,
+    pub description: String,
+    pub reported: Option<String>,
+    pub affected: Vec<String>,
+    pub fixed: Vec<String>,
+    pub references: Vec<String>,
+    /// "release" or "live"
+    pub source: &'static str,
+}
+
+impl Advisory {
+    pub fn affects(&self, version: &str) -> bool {
+        includes(&self.affected, version) && !includes(&self.fixed, version)
+    }
+
+    /// the description's first line, cut at a word near 110 characters (--json has it all)
+    fn summary(&self) -> String {
+        let line = self.description.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        if line.chars().count() <= 110 {
+            return line.to_string();
+        }
+        let cut: String = line.chars().take(110).collect();
+        format!("{}...", cut.rsplit_once(' ').map_or(cut.as_str(), |(a, _)| a).trim_end_matches([',', ';', ':']))
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.id, "cves": self.cves, "severity": self.severity, "reported": self.reported,
+            "description": self.description, "affected_versions": self.affected,
+            "fixed_versions": self.fixed, "references": self.references, "source": self.source,
+        })
+    }
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    match v {
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        Value::String(s) => vec![s.clone()],
+        _ => vec![],
+    }
+}
+
+fn opt(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| !s.is_empty()).map(String::from)
+}
+
+/// The release file: {"dists": {DIST: {"advisories": [...]}}}
+pub fn from_release(v: &Value) -> Vec<Advisory> {
+    let mut out = vec![];
+    for (dist, d) in v["dists"].as_object().into_iter().flatten() {
+        for a in d["advisories"].as_array().into_iter().flatten() {
+            let Some(id) = opt(&a["id"]) else { continue };
+            out.push(Advisory {
+                id,
+                dist: dist.clone(),
+                cves: strs(&a["cves"]),
+                severity: opt(&a["severity"]),
+                description: a["description"].as_str().unwrap_or_default().to_string(),
+                reported: opt(&a["reported"]),
+                affected: strs(&a["affected_versions"]),
+                fixed: strs(&a["fixed_versions"]),
+                references: strs(&a["references"]),
+                source: "release",
+            });
+        }
+    }
+    out
+}
+
+/// The live feed: {DIST: [...]}
+pub fn from_live(v: &Value) -> Vec<Advisory> {
+    let mut out = vec![];
+    for (dist, list) in v.as_object().into_iter().flatten() {
+        for a in list.as_array().into_iter().flatten() {
+            let Some(id) = opt(&a["cpansa_id"]).or_else(|| opt(&a["cve_id"])) else { continue };
+            let mut cves = strs(&a["cves"]);
+            if let Some(c) = opt(&a["cve_id"]).filter(|c| !cves.contains(c)) {
+                cves.push(c);
+            }
+            out.push(Advisory {
+                id,
+                dist: dist.clone(),
+                cves,
+                severity: opt(&a["severity"]),
+                description: a["description"].as_str().or(a["title"].as_str()).unwrap_or_default().to_string(),
+                reported: opt(&a["reported"]),
+                affected: strs(&a["affected_versions"]),
+                fixed: vec![],
+                references: strs(&a["references"]),
+                source: "live",
+            });
+        }
+    }
+    out
+}
+
+/// The live feed's advisories, then the release file's that it doesn't have.
+pub fn merge(release: Vec<Advisory>, live: Vec<Advisory>) -> Vec<Advisory> {
+    let ids: HashSet<String> = live.iter().map(|a| a.id.clone()).collect();
+    let cves: HashSet<(String, String)> = live.iter().flat_map(|a| a.cves.iter().map(|c| (a.dist.clone(), c.clone()))).collect();
+    let mut out = live;
+    out.extend(release.into_iter().filter(|a| !ids.contains(&a.id) && !a.cves.iter().any(|c| cves.contains(&(a.dist.clone(), c.clone())))));
+    out
+}
+
+/// version->parse: what it accepts, else nothing. Leading space is skipped; the version
+/// may be followed by space or `;`, `{` or `}`, nothing else ("1.0-TRIAL" dies); a dotted
+/// version may end in a bare `_` (`v0.1.5_`, which old PDF-API2 releases have) where
+/// is_lax wants digits after it.
+fn parse(s: &str) -> Option<Version> {
+    let s = s.trim_start();
+    let end = s.find(|c: char| c.is_whitespace() || matches!(c, ';' | '{' | '}')).unwrap_or(s.len());
+    let (core, tail) = s.split_at(end);
+    if !(tail.trim().is_empty() || tail.starts_with([';', '{', '}'])) {
+        return None;
+    }
+    let dotted_bare_alpha = |c: &str| {
+        c.strip_suffix('_').is_some_and(|c| !c.contains('_') && (c.starts_with('v') && c.contains('.') || c.matches('.').count() >= 2) && is_lax(c))
+    };
+    if !core.is_empty() && (is_lax(core) || dotted_bare_alpha(core)) { Version::parse(core) } else { None }
+}
+
+/// CPAN::Audit::Version::in_range, with `=` for `==` as well
+pub fn in_range(version: &str, range: &str) -> bool {
+    let Some(v) = parse(version) else { return false };
+    // split /\s*,\s*/: the whitespace next to a comma goes, the string's own ends keep
+    // theirs; trailing empty fields go, a leading or middle one stays (and matches nothing)
+    let parts: Vec<&str> = range.split(',').collect();
+    let last = parts.len() - 1;
+    let mut ands: Vec<&str> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let p = if i > 0 { p.trim_start() } else { p };
+            if i < last { p.trim_end() } else { p }
+        })
+        .collect();
+    while ands.last().is_some_and(|s| s.is_empty()) {
+        ands.pop();
+    }
+    for and in &ands {
+        // ^(<=|<|>=|>|==|!=)?\s*([^\s]+)$
+        let (op, rest) = ["<=", "<", ">=", ">", "==", "!=", "="]
+            .iter()
+            .find_map(|op| and.strip_prefix(op).map(|r| (*op, r)))
+            .unwrap_or((">=", and));
+        let rest = rest.trim_start();
+        if rest.is_empty() || rest.chars().any(char::is_whitespace) {
+            return false;
+        }
+        let Some(rv) = parse(rest) else { return false };
+        let ok = match op {
+            "<" => v < rv,
+            "<=" => v <= rv,
+            ">" => v > rv,
+            ">=" => v >= rv,
+            "!=" => v != rv,
+            _ => v == rv,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// CPAN::Audit::Query::_includes: any of the ranges includes the version
+pub fn includes(ranges: &[String], version: &str) -> bool {
+    ranges.iter().any(|r| in_range(version, r))
+}
+
+/// A feed's cached copy, fetched again when it's missing or more than an hour old (unless
+/// offline). A failed fetch falls back to the copy there is, with a warning.
+fn load(http: &crate::http::Http, url: &str, file: &Path, offline: bool, what: &str) -> Result<Value> {
+    let stale = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age > MAX_AGE);
+    if stale && !offline {
+        match http.mirror(url, file) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("! {url}: not found"),
+            Err(e) => eprintln!("! Can't fetch {what} ({url}): {e:#}"),
+        }
+    }
+    let text = std::fs::read_to_string(file).map_err(|_| anyhow!("No {what} yet{}", if offline { " (run once without --offline to fetch it)" } else { "" }))?;
+    serde_json::from_str(&text).map_err(|e| anyhow!("{}: {e}", file.display()))
+}
+
+pub struct Data {
+    pub advisories: BTreeMap<String, Vec<Advisory>>,
+    /// the release file's date, and the newest advisory in the live feed
+    pub release_date: Option<String>,
+    pub live_newest: Option<String>,
+}
+
+pub fn load_data(cache: &Path, offline: bool) -> Result<Data> {
+    let http = crate::http::Http::new();
+    let dir = cache.join("audit");
+    let rel_url = std::env::var("BEAD_AUDIT_RELEASE_URL").unwrap_or_else(|_| RELEASE_URL.into());
+    let live_url = std::env::var("BEAD_AUDIT_FEED_URL").unwrap_or_else(|_| LIVE_URL.into());
+    let rel = load(&http, &rel_url, &dir.join("cpan-security-advisory.json"), offline, "advisory release file");
+    let live = load(&http, &live_url, &dir.join("cpansa-feed.json"), offline, "live advisory feed");
+    if rel.is_err() && live.is_err() {
+        if offline {
+            return Err(anyhow!("No advisory data cached yet: run `bead audit` once without --offline\n"));
+        }
+        return Err(anyhow!("Can't get the advisory data\n"));
+    }
+    for e in [rel.as_ref().err(), live.as_ref().err()].into_iter().flatten() {
+        eprintln!("! {e:#}: checking with the other source only");
+    }
+    let release_date = rel.as_ref().ok().and_then(|v| opt(&v["meta"]["date"]));
+    let release = rel.as_ref().map(from_release).unwrap_or_default();
+    let live = live.as_ref().map(from_live).unwrap_or_default();
+    let live_newest = live.iter().filter_map(|a| a.reported.clone()).max();
+    let mut advisories: BTreeMap<String, Vec<Advisory>> = BTreeMap::new();
+    for a in merge(release, live) {
+        advisories.entry(a.dist.clone()).or_default().push(a);
+    }
+    Ok(Data { advisories, release_date, live_newest })
+}
+
+fn dists(n: usize) -> String {
+    if n == 1 { "1 dist in cpanfile.snapshot".into() } else { format!("{n} dists in cpanfile.snapshot") }
+}
+
+fn severity_rank(s: Option<&str>) -> usize {
+    match s.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("critical") => 0,
+        Some("high") => 1,
+        Some("medium" | "moderate") => 2,
+        Some("low" | "minor") => 3,
+        _ => 4,
+    }
+}
+
+/// `bead audit [--json] [--offline]`: Ok(true) when a dist is affected
+pub fn run(snapshot: &crate::snapshot::Snapshot, cache: &Path, json_out: bool, offline: bool) -> Result<bool> {
+    let data = load_data(cache, offline)?;
+    let mut hits = vec![];
+    let mut checked = 0;
+    for d in &snapshot.dists {
+        let info = if d.pathname.is_empty() { crate::dist::DistnameInfo::new(&format!("{}.tar.gz", d.name)) } else { crate::dist::DistnameInfo::new(&d.pathname) };
+        if info.dist.is_empty() {
+            continue;
+        }
+        checked += 1;
+        let mut found: Vec<&Advisory> = data.advisories.get(&info.dist).into_iter().flatten().filter(|a| a.affects(&info.version)).collect();
+        if found.is_empty() {
+            continue;
+        }
+        found.sort_by(|a, b| severity_rank(a.severity.as_deref()).cmp(&severity_rank(b.severity.as_deref())).then(b.reported.cmp(&a.reported)).then(a.id.cmp(&b.id)));
+        hits.push((info.dist, info.version, d.pathname.clone(), found));
+    }
+    let sources = json!({"release_file": data.release_date, "live_feed_newest": data.live_newest});
+    if json_out {
+        let dists: Vec<Value> = hits.iter().map(|(dist, ver, path, adv)| json!({"dist": dist, "version": ver, "pathname": path, "advisories": adv.iter().map(|a| a.to_json()).collect::<Vec<_>>()})).collect();
+        println!("{}", serde_json::to_string_pretty(&json!({"checked": checked, "affected": dists, "sources": sources}))?);
+        return Ok(!hits.is_empty());
+    }
+    for (dist, ver, _, adv) in &hits {
+        println!("{dist} {ver}");
+        for a in adv {
+            let mut tags: Vec<String> = a.cves.clone();
+            if let Some(s) = &a.severity {
+                tags.push(s.clone());
+            }
+            let tags = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
+            println!("  {}{tags}{}", a.id, a.reported.as_ref().map(|r| format!(", reported {r}")).unwrap_or_default());
+            println!("    {}", a.summary());
+            let fixed = if a.fixed.is_empty() { String::new() } else { format!("; fixed: {}", a.fixed.join(" or ")) };
+            println!("    affected: {}{fixed}", a.affected.join(" or "));
+            if let Some(r) = a.references.first() {
+                println!("    {r}");
+            }
+        }
+    }
+    let n: usize = hits.iter().map(|h| h.3.len()).sum();
+    if hits.is_empty() {
+        println!("No known advisories for the {}", dists(checked));
+    } else {
+        println!("{n} advisor{} for {} of the {}", if n == 1 { "y" } else { "ies" }, hits.len(), dists(checked));
+    }
+    let mut src = vec![];
+    if let Some(d) = &data.release_date {
+        src.push(format!("release file of {d}"));
+    }
+    if let Some(d) = &data.live_newest {
+        src.push(format!("live feed to {d}"));
+    }
+    if !src.is_empty() {
+        println!("(CPAN Security Group advisories: {})", src.join(", "));
+    }
+    Ok(!hits.is_empty())
+}
+
+/// `bead debug audit-match FILE`: for each dist in a release file and each release version
+/// it lists, the advisories that affect it, by the rules above (xt/audit-diff compares
+/// these with CPAN::Audit's).
+pub fn debug_match(file: &PathBuf) -> Result<()> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;
+    let mut by_dist: BTreeMap<String, Vec<Advisory>> = BTreeMap::new();
+    for a in from_release(&v) {
+        by_dist.entry(a.dist.clone()).or_default().push(a);
+    }
+    for (dist, advs) in &by_dist {
+        for x in v["dists"][dist]["versions"].as_array().into_iter().flatten() {
+            // a few are JSON numbers, or null (which affects nothing, as undef in CPAN::Audit)
+            let ver = match &x["version"] {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => {
+                    println!("{dist}\t\t");
+                    continue;
+                }
+            };
+            let ver = ver.as_str();
+            let mut ids: Vec<&str> = advs.iter().filter(|a| a.affects(ver)).map(|a| a.id.as_str()).collect();
+            ids.sort();
+            println!("{dist}\t{ver}\t{}", ids.join(","));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_as_cpan_audit_reads_them() {
+        assert!(in_range("1.0030", "<1.0034"));
+        assert!(!in_range("1.0034", "<1.0034"));
+        assert!(in_range("1.5", ">=1.0,<2"));
+        assert!(in_range("1.5", ">= 1.0 , < 2"));
+        assert!(!in_range("2.0", ">=1.0,<2"));
+        assert!(in_range("1.0", "1.0"), "a bare version is >=");
+        assert!(in_range("2.0", "1.0"));
+        assert!(in_range("0.9.13", "==0.9.13"));
+        assert!(!in_range("0.9.13", "==0.9.13,==0.9.13.2"), "commas are AND");
+        assert!(in_range("5.16.1", "=5.16.1"), "the live feed's =");
+        assert!(in_range("v0.5.2", "<=v0.5.2"));
+        assert!(!in_range("1.0", "<1 .0"), "whitespace inside a version: no match");
+        assert!(!in_range("1.0", "~1.0"));
+        assert!(!in_range("junk", "<2"));
+        assert!(in_range("v0.1.5_", "<v0.2"), "a dotted version's bare _, as version->parse takes it");
+        assert!(!in_range("1.2_", "<2"), "but not a decimal one's");
+        assert!(!in_range("1.0-TRIAL", "<2"));
+        assert!(in_range("1.0", "<2;"));
+        assert!(in_range("1.0", ">0,"), "a trailing comma is dropped");
+        assert!(!in_range("1.0", ",>0"), "a leading empty field matches nothing");
+        let a = Advisory {
+            id: "X".into(),
+            dist: "Foo".into(),
+            cves: vec![],
+            severity: None,
+            description: String::new(),
+            reported: None,
+            affected: vec!["<1.5".into(), ">=2.0,<2.3".into()],
+            fixed: vec![">=1.2,<1.5".into()],
+            references: vec![],
+            source: "release",
+        };
+        assert!(a.affects("1.1") && !a.affects("1.3") && a.affects("2.1") && !a.affects("2.3"));
+    }
+
+    #[test]
+    fn live_feed_wins_and_fills_in() {
+        let adv = |id: &str, cve: &str, src: &'static str| Advisory {
+            id: id.into(),
+            dist: "Foo".into(),
+            cves: if cve.is_empty() { vec![] } else { vec![cve.into()] },
+            severity: None,
+            description: String::new(),
+            reported: None,
+            affected: vec![],
+            fixed: vec![],
+            references: vec![],
+            source: src,
+        };
+        let release = vec![adv("CPANSA-Foo-1", "CVE-1", "release"), adv("CPANSA-Foo-2-lib", "CVE-2", "release"), adv("CPANSA-Foo-3", "", "release")];
+        let live = vec![adv("CPANSA-Foo-1", "CVE-1", "live"), adv("CPANSA-Foo-2", "CVE-2", "live"), adv("CVE-4", "CVE-4", "live")];
+        let m: Vec<(String, &str)> = merge(release, live).into_iter().map(|a| (a.id, a.source)).collect();
+        assert_eq!(m, vec![("CPANSA-Foo-1".into(), "live"), ("CPANSA-Foo-2".into(), "live"), ("CVE-4".into(), "live"), ("CPANSA-Foo-3".into(), "release")]);
+    }
+}

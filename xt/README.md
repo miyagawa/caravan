@@ -176,6 +176,21 @@ grep -l '"x_static_install" *: *"\?1' ~/.bead/builds/*/*/*/META.json | xargs -n1
 
 On the 271 PER-69 static dists, all match.
 
+## Differential test of advisory matching (`xt/audit-diff/`)
+
+`bead audit` decides which advisories affect a version as CPAN::Audit does (PER-95). `run`
+takes a CPANSA release file and, for every release version of every dist in it, compares
+the advisories bead finds (`bead debug audit-match`) with CPAN::Audit's (its installed
+Version::in_range, with the current release's Query rules: any range of the list, fixed
+versions excluded). It needs CPAN::Audit installed:
+
+```
+curl -sLO https://github.com/briandfoy/cpan-security-advisory/releases/latest/download/cpan-security-advisory.json
+xt/audit-diff/run cpan-security-advisory.json
+```
+
+On the 2026-12-14 release, all 24,970 match (20,182 affected).
+
 ## Differential test of the cpanfile shim (`xt/cpanfile-diff/`)
 
 bead evaluates every cpanfile with perl, through a shim that implements Module::CPANfile's

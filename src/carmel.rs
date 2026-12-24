@@ -342,6 +342,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         "inject" => app.cmd_inject(&args),
         "reinstall" => app.cmd_reinstall(&args),
         "list" if native() && args.iter().any(|a| a == "--outdated") => app.cmd_list_outdated(),
+        "audit" if native() => app.cmd_audit(&args),
         "list" => app.cmd_list(),
         "tree" => app.cmd_tree_args(&args),
         "show" | "info" => app.cmd_show(args.first().map(|s| s.as_str())),
@@ -1612,6 +1613,18 @@ impl App {
         }
         std::io::Write::flush(&mut std::io::stdout())?;
         std::process::exit(1);
+    }
+
+    /// `bead audit [--json] [--offline]` (PER-95): exits 1 when a dist is affected
+    fn cmd_audit(&self, args: &[String]) -> Result<()> {
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
+        let json = args.iter().any(|a| a == "--json");
+        let offline = args.iter().any(|a| a == "--offline");
+        if crate::audit::run(&snapshot, &cache_dir(), json, offline)? {
+            std::io::Write::flush(&mut std::io::stdout())?;
+            std::process::exit(1);
+        }
+        Ok(())
     }
 
     fn cmd_tree(&self) -> Result<()> {

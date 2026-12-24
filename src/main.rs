@@ -5,6 +5,7 @@
 //!   bead cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
 //!   bead carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
 
+mod audit;
 mod carmel;
 mod cooldown;
 mod cpm;
@@ -121,6 +122,16 @@ enum Command {
         /// which version range keeps it out; exits 1 when any is out of date
         #[arg(long)]
         outdated: bool,
+    },
+    /// Check cpanfile.snapshot's dists against the CPAN Security Group's advisories (its
+    /// release file and live feed, cached for an hour); exits 1 when any dist is affected
+    Audit {
+        /// print the affected dists and their advisories as JSON
+        #[arg(long)]
+        json: bool,
+        /// use the cached advisory data without fetching it
+        #[arg(long)]
+        offline: bool,
     },
     /// Show the dependency tree, the part under one module, or with --invert who requires it
     Tree {
@@ -805,6 +816,16 @@ fn real_main() -> ExitCode {
             }
             carmel::main_native(a)
         }),
+        Command::Audit { json, offline } => in_project("audit", true, || {
+            let mut a = vec!["audit".to_string()];
+            if json {
+                a.push("--json".into());
+            }
+            if offline {
+                a.push("--offline".into());
+            }
+            carmel::main_native(a)
+        }),
         Command::TestDeps { args } if is_help(&args) => print_help("test-deps"),
         Command::Diff { args } if is_help(&args) => print_help("diff"),
         Command::TestDeps { args } => in_project("test-deps", true, || carmel::main_native(std::iter::once("test-deps".to_string()).chain(args).collect())),
@@ -969,6 +990,19 @@ fn debug_main(args: &[String]) -> ExitCode {
         }
         // bead debug static-build DIR...: build blib in each dist dir as a static install
         // does, man pages included, with the perl on $PATH (xt/static-build-diff)
+        // bead debug audit-match FILE: each release version of each dist in a CPANSA release
+        // file, with the advisories bead finds for it (xt/audit-diff)
+        Some("audit-match") => match args.get(1).map(|f| audit::debug_match(&std::path::PathBuf::from(f))) {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            Some(Err(e)) => {
+                eprintln!("{e:#}");
+                ExitCode::from(1)
+            }
+            None => {
+                eprintln!("Usage: bead debug audit-match FILE");
+                ExitCode::from(2)
+            }
+        },
         Some("static-build") => {
             let Ok(perl) = perl::Perl::detect_cached(std::path::Path::new("perl")) else { return ExitCode::from(1) };
             let startperl = perl.cfg("startperl").to_string();
