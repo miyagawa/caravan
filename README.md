@@ -146,12 +146,13 @@ https://github.com/me/Try-Tiny.git@fix-x`.
   even if the store has another build of the same version. Another project that asks for
   plain `Try::Tiny` doesn't get your patched build.
 * To patch a dist: unpack it, make the change, pack it again (`tar czf`), and commit the
-  tarball with the project. A `url` path is relative to the cpanfile, in every bead command including the cpanm, Carton and cpm modes: `file:patches/x.tar.gz` (as Perl's URI::file reads it), or a plain `patches/x.tar.gz`. bead also reads `file://patches/…` that way, but don't write it: to URI::file it names a host `patches`, and cpm reads it relative to the working directory. Only bead reads relative paths so far: Carton, Carmel and cpm need `file:///` and an absolute path, and cpanm (1.7) ignores a cpanfile's `url` altogether.
+  tarball with the project. A `url` path is relative to the cpanfile, in every bead command including the cpanm, Carton and cpm modes: `file:patches/x.tar.gz` (as Perl's URI::file reads it), or a plain `patches/x.tar.gz`. bead also reads `file://patches/…` that way, but don't write it: to URI::file it names a host `patches`, and cpm reads it relative to the working directory. Only bead reads relative paths so far: Carton and cpm need `file:///` and an absolute path, and cpanm (1.7) and released Carmel ignore a cpanfile's `url` altogether.
 * In `cpanfile.snapshot`, a `dist` pin is an ordinary entry, and its archive's digest goes
   into `cpanfile.snapshot.sha256`. A `url` or `git` build is named after its tarball or
   checkout (`Try-Tiny-0.32-patched`) with an empty `pathname:`, and has no digest line,
   since the tarball or the ref is in the cpanfile.
-* Carton and Carmel read the same `dist`, `url` and `git` lines.
+* Carton honors the same `dist` and `url` lines (through cpanm's Menlo), but not `git`.
+  Released Carmel ignores all three: it resolves and builds from CPAN's index.
 
 ### Build options for one dist
 
