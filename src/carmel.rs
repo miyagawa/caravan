@@ -635,15 +635,18 @@ impl App {
 
     /// The distribution on CPAN for a module (latest, or matching `version`).
     fn search_module(&self, module: &str, version: Option<&str>) -> Option<(String, String)> {
+        let latest = || {
+            let from_mirror = self.mirror().and_then(|m| self.mirror_index(&m)?.lookup(module));
+            from_mirror.or_else(|| self.cpan_index()?.lookup(module))
+        };
         let found = match version {
+            // the latest, when it satisfies `v`, is what the history would give (PER-64)
+            Some(v) if let Some(f) = latest().filter(|f| Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")))) => Some(f),
             Some(v) => crate::index::search_cpanmetadb(&self.http, "http://cpanmetadb.plackperl.org/v1.0/", module, Some(v))
                 .ok()
                 .flatten()
                 .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()),
-            None => {
-                let from_mirror = self.mirror().and_then(|m| self.mirror_index(&m)?.lookup(module));
-                from_mirror.or_else(|| self.cpan_index()?.lookup(module))
-            }
+            None => latest(),
         }?;
         let path = crate::dist::expand_pause_path(&found.distfile);
         let info = crate::dist::DistnameInfo::new(&path);
