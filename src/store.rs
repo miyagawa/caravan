@@ -499,9 +499,12 @@ fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
 
 /// Where a distribution's artifact lives: <store>/<PAUSEID>/<Dist-Version>.
 /// A Perl package name: Foo, Foo::Bar, Foo::Bar_2 (what a snapshot's provides may hold)
+/// A package name as Perl takes one: only the first part can't start with a digit, so
+/// Encode::JP::2022_JP is one (PER-116: it was dropped from the artifact's provides)
 pub fn valid_package(s: &str) -> bool {
     !s.is_empty()
-        && s.split("::").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !part.starts_with(|c: char| c.is_ascii_digit()))
+        && !s.starts_with(|c: char| c.is_ascii_digit())
+        && s.split("::").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
 pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
@@ -584,7 +587,10 @@ fn copy_tree_file(from: &Path, to: &Path) -> Result<()> {
         if let (Some(fd), Some(td)) = (from.parent(), to.parent()) {
             copy_tree_file(&fd.join(&link), &td.join(&link))?;
         }
-        std::os::unix::fs::symlink(link, to)?;
+        // a link two files share (libfoo.dylib -> libfoo.1.dylib) may be there already
+        if to.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(link, to)?;
+        }
         return Ok(());
     }
     if !to.exists() {
@@ -1379,5 +1385,20 @@ mod la_tests {
         let out = std::fs::read_to_string(a.join("blib/arch/liba.la")).unwrap();
         assert_eq!(out, format!("# x\ndependency_libs=' -L/nowhere {}/blib/arch/libb.la -lm'\ninstalled=yes\nlibdir='{}/blib/arch'\n", dep.display(), a.display()));
         let _ = std::fs::remove_dir_all(&t);
+    }
+}
+
+#[cfg(test)]
+mod package_tests {
+    use super::valid_package;
+
+    #[test]
+    fn package_names() {
+        for ok in ["Foo", "Foo::Bar", "Encode::JP::2022_JP", "_Private", "Foo::_x"] {
+            assert!(valid_package(ok), "{ok}");
+        }
+        for bad in ["", "2Foo", "Foo::", "Foo::::Bar", "Net::SNMP::Util::OID.pm", "Foo-Bar"] {
+            assert!(!valid_package(bad), "{bad}");
+        }
     }
 }
