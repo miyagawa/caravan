@@ -24,6 +24,37 @@ On a checkout of a project like this, `bead install` installs what
 `cpanfile.snapshot` says. In CI, `bead install --frozen` also fails if the snapshot
 doesn't match the cpanfile.
 
+## What bead adds
+
+Things cpanm, Carton, Carmel and cpm don't do, all working with the same cpanfile and
+`cpanfile.snapshot`:
+
+* **Integrity lock.** `cpanfile.snapshot.sha256` records each archive's sha256, and a
+  download or build that doesn't match is refused, as `Cargo.lock` or `uv.lock` checks do.
+* **Release cooldown.** `--cooldown 7d` (or `BEAD_COOLDOWN`) skips releases younger than that
+  when picking versions, so a compromised or broken upload has time to be caught;
+  `--cooldown-exempt Foo` lets an urgent fix through. See [Cooldown](#cooldown).
+* **Security advisories.** `bead audit` checks the snapshot against the CPAN Security Group's
+  data and exits 1 for CI; `bead audit --fix` takes the fixed releases. `bead update`, `bead
+  list --outdated` and `bead diff` show which advisories a change fixes or brings in.
+* **Reviewing updates.** `bead diff` lists what changed in the snapshot since a git ref, with
+  each dist's new changelog entries, and `--code` diffs the code between releases. `bead tree
+  --invert Foo` shows why Foo is in the tree.
+* **Perls.** `bead perl install 5.44` downloads a prebuilt perl in seconds, and
+  `.perl-version` pins it per project. See [Perls](#perls).
+* **Scripts with their own modules.** A script can declare its modules in a POD block, and
+  `bead run` gives it its own cached environment, as `uv run` does. See
+  [Scripts](#scripts-bead-run).
+* **Isolation.** `bead exec` puts exactly the project's modules on `@INC` and hides
+  site_perl, so a module the cpanfile doesn't list can't be loaded by accident.
+* **Overrides in the cpanfile.** A line for any module in the tree picks its version, a
+  release, a patched tarball in the repo or a git fork, and a dist can take its own build
+  flags. See [Overriding and patching dependencies](#overriding-and-patching-dependencies).
+* **Optional features, uv style.** The snapshot pins every cpanfile `feature`; `bead install
+  --feature NAME` installs one.
+* **Speed.** A shared store builds each dist once per perl, and installs run in parallel:
+  a project whose builds are in the store installs in well under a second.
+
 ## How it works
 
 Every distribution is built once per perl into a shared store,
@@ -143,6 +174,49 @@ vendor/cache"). With `--frozen`, it installs exactly the snapshot from the cache
 | CI | `bead install --frozen` |
 | deploy | `bead install --frozen`, with `-L local` if the app runs without bead |
 | deploy without CPAN access | `bead package` where the project installs; ship `vendor/cache` with the project; `bead install --frozen --cached` on the host |
+
+### Scripts: bead run
+
+`bead run app.pl` runs a script with the project's perl and modules. A script can instead
+declare the modules it needs, in a POD block that perl skips:
+
+```perl
+#!/usr/bin/env -S bead run --script
+use strict;
+use Try::Tiny;
+use JSON::PP;
+
+=begin cpanfile
+
+requires 'Try::Tiny', '0.30';
+requires 'JSON::PP', '4.0';
+
+=end cpanfile
+
+=cut
+
+my $json = try { JSON::PP->new->canonical->encode({ ok => 1 }) } catch { "failed: $_" };
+print "$json\n";
+```
+
+`bead run app.pl` (or `./app.pl`, with that `#!` line) installs those modules into an
+environment of the script's own and runs it, as `uv run` does for a script's inline
+metadata. The modules are built into the store once; the environment is cached under
+`~/.bead/scripts/`, keyed by the block and the perl, so later runs start at once and
+keep the versions they resolved. `--refresh` resolves them again, for newer releases.
+
+`--with` adds modules for one run, with or without a block:
+
+```sh
+bead run --with Plack --with 'JSON::PP>=4' app.pl
+bead run --with Data::Printer -e 'use DDP; p %ENV'
+```
+
+A script with a block, or a run with `--with`, gets this environment even inside a project,
+and the project's modules aren't in it. Outside a project, a script with neither runs with
+core modules only. Options go before the script; anything after it is the script's own.
+The environment's versions aren't committed anywhere: for a lock that the team shares, make
+the script part of a project.
 
 ### Perls
 
