@@ -83,6 +83,30 @@ fn deps_from_prereqs(prereqs: &Prereqs, phases: &[&str], types: &[String]) -> Ve
 
 type TaskId = usize;
 
+thread_local! {
+    /// The task this thread is installing, and whether it was asked for as a configure
+    /// dependency (or by one): its steps then take build slots before others (PER-84).
+    static CUR_TASK: std::cell::Cell<Option<TaskId>> = const { std::cell::Cell::new(None) };
+    static URGENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets this thread's task and urgency, and puts the old ones back when dropped (a dependency
+/// installed inline runs on its parent's thread).
+struct TaskScope(Option<TaskId>, bool);
+
+impl TaskScope {
+    fn enter(task: Option<TaskId>, urgent: bool) -> TaskScope {
+        TaskScope(CUR_TASK.replace(task), URGENT.replace(urgent))
+    }
+}
+
+impl Drop for TaskScope {
+    fn drop(&mut self) {
+        CUR_TASK.set(self.0);
+        URGENT.set(self.1);
+    }
+}
+
 /// One place `search_module` looks a module up (cpm's resolvers).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lookup {
@@ -249,6 +273,9 @@ pub struct Engine {
     state: Mutex<State>,
     cv: Condvar,
     work_sem: Semaphore,
+    /// tasks some dist needs before it can configure, and so everything they need: their
+    /// steps take build slots first (PER-84)
+    urgent: Mutex<HashSet<TaskId>>,
     /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
     scan_nodes: Mutex<Vec<ScanNode>>,
     integrity: OnceLock<HashMap<String, String>>,
@@ -340,6 +367,7 @@ impl Engine {
 
         let mut e = Engine {
             work_sem: Semaphore::new(opts.jobs),
+            urgent: Mutex::new(HashSet::new()),
             scan_nodes: Mutex::new(vec![]),
             integrity: OnceLock::new(),
             background: Mutex::new(None),
@@ -715,6 +743,9 @@ impl Engine {
                 let stale = narrowed && st.chosen.get(module).is_some_and(|v| !st.wanted[module].accepts_str(v));
                 if !stale {
                     drop(st);
+                    if self.is_urgent() {
+                        self.urgent.lock().unwrap().insert(other);
+                    }
                     job.chat(&format!("Already tried {module}. Skipping.\n"));
                     // a cycle: proceed as cpanm does (the dependency check afterwards decides)
                     return self.wait_for(parent, other).unwrap_or(DepOutcome::Satisfied);
@@ -728,6 +759,11 @@ impl Engine {
             }
             id
         };
+        let urgent = self.is_urgent();
+        if urgent {
+            self.urgent.lock().unwrap().insert(id);
+        }
+        let _scope = TaskScope::enter(Some(id), urgent);
         if self.opts.scandeps
             && let Some(p) = parent
         {
@@ -1482,8 +1518,17 @@ impl Engine {
         let outcomes: Vec<DepOutcome> = if install.len() == 1 || self.opts.jobs == 1 {
             install.iter().map(|dep| self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))).collect()
         } else {
+            let urgent = self.is_urgent();
             std::thread::scope(|s| {
-                let hs: Vec<_> = install.iter().map(|dep| s.spawn(move || self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep)))).collect();
+                let hs: Vec<_> = install
+                    .iter()
+                    .map(|dep| {
+                        s.spawn(move || {
+                            let _scope = TaskScope::enter(None, urgent);
+                            self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))
+                        })
+                    })
+                    .collect();
                 hs.into_iter().map(|h| h.join().unwrap_or(DepOutcome::Failed)).collect()
             })
         };
@@ -1696,7 +1741,11 @@ impl Engine {
                 }
             }
         }
-        if !skip_configure && !self.install_deps_bailout(job, id, &target, depth, &config_deps) {
+        if !skip_configure && !{
+            // a dist waits on these before it can configure: they go first
+            let _scope = TaskScope::enter(CUR_TASK.get(), true);
+            self.install_deps_bailout(job, id, &target, depth, &config_deps)
+        } {
             return DepOutcome::Failed;
         }
 
@@ -2135,8 +2184,17 @@ impl Engine {
         Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![] }
     }
 
+    /// Whether the current thread's work is on a configure dependency's path.
+    fn is_urgent(&self) -> bool {
+        !crate::disabled("config-first") && (URGENT.get() || CUR_TASK.get().is_some_and(|t| self.urgent.lock().unwrap().contains(&t)))
+    }
+
+    fn slot(&self) -> crate::sync::SemGuard<'_> {
+        self.work_sem.acquire_prio(self.is_urgent())
+    }
+
     fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
-        let _g = self.work_sem.acquire();
+        let _g = self.slot();
         let t = if timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(timeout)) } else { None };
         runner::run(&self.log, spec, t, &self.base)
     }
@@ -2239,7 +2297,7 @@ impl Engine {
         if self.opts.jobs > 1 && !crate::disabled("make-j") {
             // the step's own slot first, then the free ones on top; the step doesn't take a
             // slot again (taking the extras first could leave none for it: a hang)
-            let own = self.work_sem.acquire();
+            let own = self.slot();
             let extra = self.work_sem.try_acquire_up_to(7);
             // at least -j4 even when every slot is taken: the -j is fixed when make starts,
             // and a long XS build (Moose's make: 0.66s at -j8, 1.7s plain) that happens to
@@ -2263,7 +2321,7 @@ impl Engine {
     }
 
     fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
-        let _g = self.work_sem.acquire();
+        let _g = self.slot();
         self.build_held(job, dir, meta, cmd, depth)
     }
 

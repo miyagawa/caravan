@@ -247,7 +247,7 @@ fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
 
-/// BEAD_DISABLE=speculate,xs-promote,static,make-j,split-deps,cc-probe,par-rollout (or all):
+/// BEAD_DISABLE=speculate,xs-promote,static,make-j,split-deps,cc-probe,par-rollout,config-first (or all):
 /// turn off one of bead's departures from cpanm's build, to measure what it's worth
 pub(crate) fn disabled(name: &str) -> bool {
     static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
