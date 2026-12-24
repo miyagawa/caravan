@@ -41,6 +41,14 @@ like $app->stdout, qr/^ \+ Try-Tiny 0\.32$/m, "no cooldown: the latest";
     $app->cmd_ok($bead, "install");
     like $snap->(), qr/^  Try-Tiny-0\.32$/m, "what the snapshot pins is never cooled down";
 
+    {
+        # PER-116: with an empty store too (a fresh CI machine), not "no older release fits"
+        require File::Temp;
+        local $ENV{BEAD_HOME} = File::Temp::tempdir(CLEANUP => 1);
+        $app->cmd_ok($bead, "install");
+        like $snap->(), qr/^  Try-Tiny-0\.32$/m, "what the snapshot pins is never cooled down, from an empty store";
+    }
+
     $app->cmd_ok($bead, "update");
     like $app->stdout, qr/^Skipping Try::Tiny 0\.32, released \d+ days ago \(cooldown ${days}d\)$/m, "BEAD_COOLDOWN";
     like $snap->(), qr/^  Try-Tiny-0\.32$/m, "an update never downgrades what the snapshot has";

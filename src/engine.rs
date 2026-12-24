@@ -1110,7 +1110,9 @@ impl Engine {
     /// --cooldown / BEAD_COOLDOWN (PER-91): a release uploaded less than that ago is skipped
     /// for the newest older one that fits. An exact version (`== 1.0`) is taken as asked.
     fn cooldown(&self, job: &mut Job, module: &str, version: Option<&str>, dist: Dist) -> Option<Dist> {
-        if !crate::cooldown::applies(module) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
+        // a snapshot pin is the lock's choice: a cold store installs it as a warm one does
+        // (PER-116: it failed, "within the cooldown, and no older release fits")
+        if dist.pinned || !crate::cooldown::applies(module) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
             return Some(dist);
         }
         let Some(pathname) = dist.pathname.clone() else { return Some(dist) };
@@ -1224,7 +1226,8 @@ impl Engine {
                     job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror index {name} ...\n")));
                     let index = self.local_index.get_or_init(|| PackagesIndex::load_file(Path::new(&name)).ok());
                     let found = index.as_ref().and_then(|i| i.lookup(module));
-                    if let Some(d) = self.search_common(job, found, version) {
+                    if let Some(mut d) = self.search_common(job, found, version) {
+                        d.pinned = true;
                         return Some(d);
                     }
                     if strict {
