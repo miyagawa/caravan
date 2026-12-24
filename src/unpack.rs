@@ -54,6 +54,8 @@ fn untar(reader: Box<dyn Read>, dest: &Path) -> Result<Vec<String>> {
     ar.set_preserve_permissions(true);
     ar.set_overwrite(true);
     let mut roots: Vec<String> = vec![];
+    // directories made so far: a create_dir_all per entry is a stat per path component (PER-59)
+    let mut made: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     for entry in ar.entries()? {
         let mut entry = entry?;
         let ty = entry.header().entry_type();
@@ -77,22 +79,26 @@ fn untar(reader: Box<dyn Read>, dest: &Path) -> Result<Vec<String>> {
             roots.push(root);
         }
         let out = dest.join(&rel);
-        if let Some(parent) = out.parent() {
+        if let Some(parent) = out.parent()
+            && !made.contains(parent)
+        {
             std::fs::create_dir_all(parent)?;
+            made.insert(parent.to_path_buf());
         }
         entry.unpack(&out).with_context(|| format!("extracting {}", rel.display()))?;
-        // make sure files are writable/readable by us (some tarballs have 0444 dirs)
+        if ty.is_dir() {
+            made.insert(out.clone());
+        }
+        // make sure files are writable/readable by us (some tarballs have 0444 dirs): the
+        // header has the mode unpack set, so only those need a chmod, not an lstat each
         #[cfg(unix)]
-        {
+        if !ty.is_symlink() && !ty.is_hard_link() {
             use std::os::unix::fs::PermissionsExt;
-            if let Ok(m) = std::fs::symlink_metadata(&out)
-                && !m.file_type().is_symlink() {
-                    let mode = m.permissions().mode();
-                    let want = mode | if m.is_dir() { 0o700 } else { 0o600 };
-                    if want != mode {
-                        let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(want));
-                    }
-                }
+            let mode = entry.header().mode().unwrap_or(0o644) & 0o7777;
+            let want = mode | if ty.is_dir() { 0o700 } else { 0o600 };
+            if want != mode {
+                let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(want));
+            }
         }
     }
     Ok(roots)
@@ -131,4 +137,41 @@ fn unzip(file: &Path, dest: &Path) -> Result<Vec<String>> {
         }
     }
     Ok(roots)
+}
+
+#[cfg(test)]
+mod tests {
+    /// `BEAD_UNPACK_BENCH=DIR cargo test --release unpack_bench -- --ignored --nocapture`:
+    /// unpack every tarball under DIR and print the time (PER-59)
+    #[test]
+    #[ignore]
+    fn unpack_bench() {
+        let Some(dir) = std::env::var_os("BEAD_UNPACK_BENCH") else { return };
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.to_string_lossy().ends_with(".tar.gz") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = vec![];
+        walk(std::path::Path::new(&dir), &mut files);
+        let tmp = std::env::temp_dir().join(format!("bead-unpack-bench-{}", std::process::id()));
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let _ = std::fs::remove_dir_all(&tmp);
+            let t = std::time::Instant::now();
+            for (i, f) in files.iter().enumerate() {
+                let d = tmp.join(i.to_string());
+                std::fs::create_dir_all(&d).unwrap();
+                super::unpack(f, &d).unwrap();
+            }
+            best = best.min(t.elapsed().as_secs_f64());
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        println!("unpacked {} tarballs: best {:.0}ms", files.len(), best * 1000.0);
+    }
 }
