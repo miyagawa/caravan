@@ -134,6 +134,13 @@ impl Http {
         crate::trace::mark(|| format!("mirror {url}"));
         // retried as get/download are (PER-116: a refresh failed on the first 503 or reset)
         retrying(url, || match self.request(url).set("If-Modified-Since", &since).call() {
+            // ureq turns only 4xx/5xx into errors: a 304 comes back as a response with an empty
+            // body, which replaced the cached copy (the advisory file; 02packages, fetched whole
+            // again once its empty copy was noticed)
+            Ok(resp) if resp.status() == 304 => {
+                let _ = filetime_now(dest);
+                Ok(true)
+            }
             Ok(resp) => {
                 let tmp = temp_path(dest);
                 let copied = std::fs::File::create(&tmp).map_err(|e| Fail::Fatal(e.into())).and_then(|mut f| std::io::copy(&mut resp.into_reader(), &mut f).map_err(Fail::Retry));
@@ -142,11 +149,6 @@ impl Http {
                     return Err(e);
                 }
                 std::fs::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
-                Ok(true)
-            }
-            Err(ureq::Error::Status(304, _)) => {
-                // touch so that we don't ask again too soon
-                let _ = filetime_now(dest);
                 Ok(true)
             }
             Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
@@ -200,6 +202,31 @@ mod tests {
     fn date() {
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(784111777);
         assert_eq!(super::httpdate(t), "Sun, 06 Nov 1994 08:49:37 GMT");
+    }
+
+    /// a 304 keeps the cached copy (ureq hands it back as a response, not an error)
+    #[test]
+    fn mirror_not_modified() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            s.write_all(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            req.contains("if-modified-since:")
+        });
+        let dir = std::env::temp_dir().join(format!("bead-http-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("index.json");
+        std::fs::write(&dest, "{\"cached\":true}").unwrap();
+        assert!(super::Http::new().mirror(&format!("http://127.0.0.1:{port}/index.json"), &dest).unwrap());
+        assert!(server.join().unwrap(), "sent If-Modified-Since");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "{\"cached\":true}");
+        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_dir(&dir);
     }
 }
 
