@@ -49,7 +49,8 @@ impl PackagesIndex {
             }
             let mut it = line.split_whitespace();
             if let (Some(pkg), Some(ver), Some(path)) = (it.next(), it.next(), it.next()) {
-                map.insert(pkg.to_string(), (ver.to_string(), path.to_string()));
+                // a package listed twice: the first line, as CPAN::Common::Index and cpm read it
+                map.entry(pkg.to_string()).or_insert((ver.to_string(), path.to_string()));
             }
         }
         PackagesIndex { map, sorted: None }
@@ -208,7 +209,8 @@ fn strip_leading(distfile: &str) -> String {
 }
 
 /// CPAN MetaDB lookup. With a version range, scan the package history.
-pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str>) -> Result<Option<Found>> {
+/// `newest_first`: a tie goes to the newest history line (cpm), not the oldest (Menlo).
+pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str>, newest_first: bool) -> Result<Option<Found>> {
     let base = format!("{}/", base.trim_end_matches('/'));
     if let Some(range) = range {
         let Some(text) = http.get_string(&format!("{base}history/{package}"))? else { return Ok(None) };
@@ -223,6 +225,9 @@ pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&
         }
         let latest = found.last().map(|x| x.2.clone());
         let mut sorted = found.clone();
+        if newest_first {
+            sorted.reverse(); // cpm: `@found = reverse @found` before its (stable) sort
+        }
         sorted.sort_by(|a, b| b.0.cmp(&a.0));
         for (vo, v, f) in sorted {
             if req.accepts(&vo) {
@@ -372,12 +377,14 @@ mod table_tests {
     fn table_lookup_matches_parse() {
         let dir = std::env::temp_dir().join(format!("bead-table-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let text = "File: 02packages.details.txt\nLine-Count: 4\n\nAcme::B 1.0 A/AU/AUTHOR/Acme-B-1.0.tar.gz\nAcme::A undef A/AU/AUTHOR/Acme-A-0.1.tar.gz\nZed 2 Z/ZE/ZED/Zed-2.tar.gz\naaa 3 A/AA/AAA/aaa-3.tar.gz\n";
+        let text = "File: 02packages.details.txt\nLine-Count: 4\n\nAcme::B 1.0 A/AU/AUTHOR/Acme-B-1.0.tar.gz\nAcme::A undef A/AU/AUTHOR/Acme-A-0.1.tar.gz\nZed 2 Z/ZE/ZED/Zed-2.tar.gz\naaa 3 A/AA/AAA/aaa-3.tar.gz\nAcme::B 9.0 B/BO/BOB/Acme-B-9.0.tar.gz\n";
         let gz = dir.join("02packages.details.txt.gz");
         let mut enc = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
         std::io::Write::write_all(&mut enc, text.as_bytes()).unwrap();
         enc.finish().unwrap();
         let parsed = PackagesIndex::parse(text);
+        // listed twice: the first line, as CPAN::Common::Index and cpm read it
+        assert_eq!(parsed.lookup("Acme::B").map(|f| f.distfile).as_deref(), Some("A/AU/AUTHOR/Acme-B-1.0.tar.gz"));
         for round in 0..2 {
             // round 0 builds the table, round 1 reads it back
             let idx = PackagesIndex::load_file(&gz).unwrap();

@@ -1344,11 +1344,14 @@ impl Engine {
         let vs = version.unwrap_or("");
         let ranged = with_version_range(version);
         // Fast path: a plain lookup is answered from the mirror's cached 02packages
-        // index, which is the data cpanmetadb serves. A range the latest release satisfies
-        // too: cpanmetadb's history would give the same highest match (PER-64); only a
-        // range the latest misses (`!= latest`, `< latest`) needs the history.
+        // index, which is the data cpanmetadb serves, when the mirror is CPAN's own (a
+        // DarkPAN's index isn't what cpanmetadb has, and cpanm asks cpanmetadb first). A range
+        // the latest release satisfies too: cpanmetadb's history gives the same highest match
+        // (PER-64) unless versions went backwards on CPAN; only a range the latest misses
+        // (`!= latest`, `< latest`) needs the history.
         if !self.opts.dev_release
             && let Some(mirror) = self.mirrors.first()
+                && is_cpan_mirror(mirror)
                 && let Some(idx) = self.mirror_index(mirror) {
                     job.chat(&format!("Searching {module} ({vs}) on packages index ...\n"));
                     if let Some(found) = idx.lookup(module)
@@ -1360,7 +1363,7 @@ impl Engine {
         job.chat(&format!("Searching {module} ({vs}) on cpanmetadb ...\n"));
         let found = {
             let _g = self.fetch_sem.acquire();
-            index::search_cpanmetadb(&self.http, &self.opts.cpanmetadb, module, if ranged { version } else { None }).ok().flatten()
+            index::search_cpanmetadb(&self.http, &self.opts.cpanmetadb, module, if ranged { version } else { None }, self.opts.metadb_newest_first).ok().flatten()
         };
         if let Some(d) = self.search_common(job, found, version) {
             return Some(d);
@@ -2765,9 +2768,24 @@ fn is_makemaker_makefile(dir: &Path) -> bool {
     String::from_utf8_lossy(&head[..n]).contains("generated automatically by MakeMaker")
 }
 
+/// CPAN itself (www.cpan.org, cpan.metacpan.org), whose 02packages is what cpanmetadb serves;
+/// any other mirror may be a DarkPAN
+fn is_cpan_mirror(url: &str) -> bool {
+    let host = url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or("").to_ascii_lowercase();
+    matches!(host.as_str(), "www.cpan.org" | "cpan.org" | "cpan.metacpan.org")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpan_mirror() {
+        assert!(is_cpan_mirror("https://www.cpan.org/"));
+        assert!(is_cpan_mirror("http://cpan.metacpan.org"));
+        assert!(!is_cpan_mirror("https://darkpan.example.com/"));
+        assert!(!is_cpan_mirror("file:///srv/minicpan"));
+    }
 
     #[test]
     fn normal_version() {

@@ -56,6 +56,9 @@ pub struct Options {
     pub pin_configure_deps: bool,
     /// Search the first mirror's index before CPAN MetaDB (a project mirror with CPAN fallback).
     pub mirror_first: bool,
+    /// a MetaDB history tie (same version twice) goes to the newest line, as cpm's resolver
+    /// does; cpanm (Menlo) takes the oldest
+    pub metadb_newest_first: bool,
     /// Build into the artifact store through a staging lib, then roll out only the targets'
     /// runtime closure into this lib (like `carmel rollout`; cpm's --final-install=runtime).
     pub final_lib: Option<String>,
@@ -131,6 +134,7 @@ impl Default for Options {
             rebuild: false,
             pin_configure_deps: false,
             mirror_first: false,
+            metadb_newest_first: false,
             final_lib: None,
             store_install: false,
             no_staging: false,

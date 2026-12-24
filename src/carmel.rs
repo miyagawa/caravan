@@ -700,7 +700,7 @@ impl App {
         opts.mirror_first = mirror.is_some() && !mirror_only;
         let mut engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: Some(self.perl().clone()) })?;
         if let Some(s) = snapshot {
-            engine.set_local_index("cpanfile.snapshot", crate::index::PackagesIndex::parse(&packages_index(&snapshot_packages(s), "Carmel")));
+            engine.set_local_index("cpanfile.snapshot", crate::index::PackagesIndex::parse(&packages_index(&snapshot_packages(s, false), "Carmel")));
         }
         if let Some(cf) = cf {
             engine.set_cpanfile_options(cf);
@@ -737,7 +737,7 @@ impl App {
         let found = match version {
             // the latest, when it satisfies `v`, is what the history would give (PER-64)
             Some(v) if let Some(f) = latest().filter(|f| Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")))) => Some(f),
-            Some(v) => crate::index::search_cpanmetadb(&self.http, "https://cpanmetadb.plackperl.org/v1.0/", module, Some(v))
+            Some(v) => crate::index::search_cpanmetadb(&self.http, "https://cpanmetadb.plackperl.org/v1.0/", module, Some(v), false)
                 .ok()
                 .flatten()
                 .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()),
@@ -2283,16 +2283,22 @@ pub(crate) fn snapshot_index(path: &Path) -> Result<crate::index::PackagesIndex>
     Ok(crate::index::PackagesIndex::parse(&snapshot_packages_text(path)?))
 }
 
-/// cpanfile.snapshot as a 02packages.details.txt
+/// cpanfile.snapshot as a 02packages.details.txt, for bead cpm: a package two dists provide
+/// goes to the first, as cpm's `$snapshot->find` does
 pub(crate) fn snapshot_packages_text(path: &Path) -> Result<String> {
     let s = Snapshot::load(path)?;
-    Ok(packages_index(&snapshot_packages(&s), "bead"))
+    Ok(packages_index(&snapshot_packages(&s, true), "bead"))
 }
 
-fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)> {
+/// package -> (version, pathname). `first_wins`: cpm's Snapshot resolver; otherwise the last
+/// dist wins, as Carton::Index (Carton's and Carmel's --mirror-index) has it
+fn snapshot_packages(s: &Snapshot, first_wins: bool) -> BTreeMap<String, (Option<String>, String)> {
     let mut m = BTreeMap::new();
     for d in &s.dists {
         for (p, v) in &d.provides {
+            if first_wins && m.contains_key(p) {
+                continue;
+            }
             m.insert(p.clone(), (v.clone(), d.pathname.clone()));
         }
     }

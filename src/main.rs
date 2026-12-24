@@ -645,6 +645,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         dev_release: x.dev,
         pure_perl: x.pure_perl,
         cascade_search: x.cascade,
+        metadb_newest_first: true,
         ..Default::default()
     };
     let mut o = o;
