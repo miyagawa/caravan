@@ -1161,7 +1161,9 @@ impl App {
             // bead exec/run: PERL5LIB, PATH, and the site dirs Bead::Isolate hides
             let perl = self.perl();
             let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
-            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide});
+            // and the perl it was built for: exec warns when it would run another (PER-81)
+            let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname});
+            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with});
             std::fs::create_dir_all(NATIVE_DIR)?;
             let f = Path::new(NATIVE_DIR).join("env.json");
             let text = json.to_string();
@@ -1940,6 +1942,32 @@ fn accepts_all(reqs: &Requirements, provides: &BTreeMap<String, Option<String>>)
 
 // ---- runner (Carmel::Runner) --------------------------------------------------------
 
+/// `bead exec`/`run`: say so when the perl they'd run (the pinned one, else PATH's) isn't the
+/// version and archname the project was installed for, whose builds are on @INC (PER-81;
+/// Carton #98, #128, #213). Only a different path costs a (cached) perl probe.
+fn warn_other_perl(built: &serde_json::Value) {
+    let (Some(path), Some(version), Some(arch)) = (built["path"].as_str(), built["version"].as_str(), built["archname"].as_str()) else { return };
+    let now = match crate::perls::pinned_bin() {
+        Some(bin) => bin.join("perl"),
+        None => match crate::perl::which("perl") {
+            Some(p) => crate::perl::resolve_plenv_shim(&p).unwrap_or(p),
+            None => return,
+        },
+    };
+    if now == Path::new(path) {
+        return;
+    }
+    let Ok(p) = crate::perl::Perl::detect_cached(&now) else { return };
+    if p.cfg("version") != version || p.archname != arch {
+        eprintln!(
+            "! This project was installed for perl {version} ({arch}), but this runs perl {} ({}) at {}; run `bead install` to build its modules for this perl.",
+            p.cfg("version"),
+            p.archname,
+            now.display()
+        );
+    }
+}
+
 /// Where native projects keep what `bead exec` needs (`env.json`); `bead carmel` keeps
 /// Carmel's `.carmel/MySetup.pm`.
 const NATIVE_DIR: &str = ".bead";
@@ -2010,6 +2038,7 @@ impl Runner {
         {
             eprintln!("! cpanfile has changed since the last `bead install`; run it to pick up the changes.");
         }
+        warn_other_perl(&j["perl"]);
         Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: runtime_lib("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])) })
     }
 
