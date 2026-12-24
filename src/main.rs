@@ -980,6 +980,42 @@ fn debug_main(args: &[String]) -> ExitCode {
         Some("version") => {
             use std::io::BufRead;
             let accepts = args.iter().any(|a| a == "--accepts");
+            if args.iter().any(|a| a == "--strings") {
+                // lines: str REQ | add REQ... | tryadd REQ... | merge REQ...: the requirement
+                // string for module M afterwards (xt/version-diff/strings)
+                let mut out = String::new();
+                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                    let f: Vec<&str> = line.split('\t').collect();
+                    let res = match f[0] {
+                        "str" => requirements::Requirement::parse(f.get(1).copied().unwrap_or("")).map(|r| r.as_string()).unwrap_or_else(|_| "ERR".into()),
+                        "add" | "tryadd" => {
+                            let mut r = requirements::Requirements::default();
+                            let mut e = "";
+                            for x in &f[1..] {
+                                if r.try_add("M", x).is_err() {
+                                    e = "ERR:";
+                                }
+                            }
+                            format!("{}{}", if f[0] == "tryadd" { e } else { "" }, r.get("M").unwrap_or(""))
+                        }
+                        "merge" => {
+                            let mut a = requirements::Requirement::default();
+                            let mut err = false;
+                            for x in &f[1..] {
+                                match requirements::Requirement::parse(x) {
+                                    Ok(b) => err |= a.try_merge(&b).is_err(),
+                                    Err(_) => err = true,
+                                }
+                            }
+                            if err { "ERR".into() } else { a.as_string() }
+                        }
+                        _ => continue,
+                    };
+                    out.push_str(&format!("{line}\t=>\t{res}\n"));
+                }
+                print!("{out}");
+                return ExitCode::SUCCESS;
+            }
             let mut out = String::new();
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
                 let res = if accepts {

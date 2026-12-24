@@ -208,7 +208,8 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                         } else {
                             let merged = match d.requirements.get(m) {
                                 Some(old) => crate::requirements::merge_strings(old, v),
-                                None => v.to_string(),
+                                // Carton reads it through CMR: `>= 0, != 1` is `!= 1`
+                                None => crate::requirements::Requirement::parse(v).map(|r| r.as_string()).unwrap_or_else(|_| v.to_string()),
                             };
                             d.requirements.insert(m.to_string(), merged);
                         }
@@ -280,7 +281,7 @@ DISTRIBUTIONS
         let s = SAMPLE.replace("Hash::MultiValue 0.16", "Hash::MultiValue 0.16-TRIAL").replace("Carp 0", "Carp 1.2.3a").replace("Try::Tiny::ScopeGuard undef", "Try::Tiny::ScopeGuard undefined");
         let out = parse(&s).unwrap().emit();
         assert!(out.contains("      Hash::MultiValue 0.16\n"), "{out}");
-        assert!(out.contains("      Carp 1.2.3\n"), "{out}");
+        assert!(out.contains("      Carp v1.2.3\n"), "{out}"); // through CMR, as Carton
         assert!(out.contains("      Try::Tiny::ScopeGuard undef\n"), "{out}");
     }
 

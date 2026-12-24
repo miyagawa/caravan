@@ -30,10 +30,14 @@ impl Requirement {
         if s.is_empty() || s == "undef" {
             return self.add_minimum(Version::zero());
         }
-        for part in s.split(',') {
-            let part = part.trim();
+        // split /\s*,\s*/: trailing empty fields go, any other empty one is an error (CMR)
+        let mut parts: Vec<&str> = s.split(',').map(str::trim).collect();
+        while parts.last().is_some_and(|p| p.is_empty()) {
+            parts.pop();
+        }
+        for part in parts {
             if part.is_empty() {
-                continue;
+                return Err(format!("illegal requirement string: '{s}'"));
             }
             let (op, rest) = if let Some(r) = part.strip_prefix(">=") {
                 (">=", r)
@@ -50,6 +54,9 @@ impl Requirement {
             } else {
                 (">=", part)
             };
+            if rest.trim().is_empty() {
+                return Err(format!("no version after '{op}' in requirement '{s}'"));
+            }
             let v = Version::parse(rest.trim()).ok_or_else(|| format!("invalid version '{}' in requirement '{}'", rest.trim(), s))?;
             match op {
                 ">=" => self.add_minimum(v)?,
@@ -73,8 +80,9 @@ impl Requirement {
         if let Some(e) = &self.exact {
             return if &v <= e { Ok(()) } else { Err(format!("illegal requirements: minimum {v} exceeds exact specification {e}")) };
         }
+        // on a tie the new one wins, as CMR's (stable) sort keeps it first
         match &self.minimum {
-            Some(m) if m >= &v => {}
+            Some(m) if m > &v => {}
             _ => self.minimum = Some(v),
         }
         self.simplify()
@@ -85,7 +93,7 @@ impl Requirement {
             return if &v >= e { Ok(()) } else { Err(format!("illegal requirements: maximum {v} below exact specification {e}")) };
         }
         match &self.maximum {
-            Some(m) if m <= &v => {}
+            Some(m) if m < &v => {}
             _ => self.maximum = Some(v),
         }
         self.simplify()
@@ -95,9 +103,9 @@ impl Requirement {
         if let Some(e) = &self.exact {
             return if &v != e { Ok(()) } else { Err(format!("illegal requirements: excluded exact specification {e}")) };
         }
-        if !self.exclusions.contains(&v) {
+        // in the order given, the same string once (CMR's %seen): != 1.0 and != 1 both stay
+        if !self.exclusions.iter().any(|x| x.canonical() == v.canonical()) {
             self.exclusions.push(v);
-            self.exclusions.sort();
         }
         self.simplify()
     }
@@ -199,6 +207,8 @@ impl Requirement {
         if parts.len() == 1 && parts[0].0 == ">=" {
             return parts[0].1.clone();
         }
+        // CMR drops a ">= 0" (the string '0') from a longer one
+        parts.retain(|(op, v)| !(*op == ">=" && v == "0"));
         parts.iter().map(|(op, v)| format!("{op} {v}")).collect::<Vec<_>>().join(", ")
     }
 }
@@ -281,6 +291,29 @@ mod tests {
         assert!(x.try_merge(&Requirement::parse("2").unwrap()).is_err());
         assert!(x.try_merge(&Requirement::parse("0.5").unwrap()).is_ok());
         assert_eq!(x.as_string(), "== 1.0");
+    }
+
+    #[test]
+    fn strings_as_cmr_prints_them() {
+        // checked against CPAN::Meta::Requirements 2.145 (xt/version-diff/strings)
+        let s = |r: &str| Requirement::parse(r).map(|r| r.as_string()).unwrap_or_else(|_| "ERR".into());
+        assert_eq!(s("v1.2"), "v1.2.0");
+        assert_eq!(s("1.02.03"), "v1.2.3");
+        assert_eq!(s("v1.2_3"), "v1.23.0");
+        assert_eq!(s(".5"), "0.5");
+        assert_eq!(s(">= 0, != 1.25"), "!= 1.25");
+        assert_eq!(s("!= 2, != 1"), "!= 2, != 1");
+        assert_eq!(s("!= 1.0, != 1"), "!= 1.0, != 1");
+        assert_eq!(s(">= 1.0, >= 1"), "1");
+        for bad in [">=", "== ", "1,,2", ",1"] {
+            assert_eq!(s(bad), "ERR", "{bad}");
+        }
+        assert_eq!(s("1, "), "1");
+        assert_eq!(s("1.2.99999999999"), "v1.2.2147483647");
+        let mut r = Requirements::default();
+        r.add("M", "0.90");
+        r.add("M", "0.9");
+        assert_eq!(r.get("M"), Some("0.9"));
     }
 }
 

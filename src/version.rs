@@ -33,7 +33,7 @@ impl Version {
         let parts = if dotted_v || dots >= 2 {
             // dotted-decimal: each component is an integer; an alpha's '_' is dropped, as
             // version.pm (0.9913+) does: v1.2_3 is v1.23
-            s.replace('_', "").split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect()
+            s.replace('_', "").split('.').map(component).collect()
         } else {
             // decimal: integer part, then the fraction in groups of three digits
             let s = s.replace('_', "");
@@ -41,7 +41,7 @@ impl Version {
                 Some((i, f)) => (i.to_string(), f.to_string()),
                 None => (s.clone(), String::new()),
             };
-            let mut parts = vec![int.parse::<u64>().unwrap_or(0)];
+            let mut parts = vec![component(&int)];
             let mut frac = frac;
             while frac.len() % 3 != 0 {
                 frac.push('0');
@@ -58,11 +58,19 @@ impl Version {
         Version { original: "0".into(), parts: vec![0] }
     }
 
-    /// The form CPAN::Meta::Requirements prints: dotted versions get a leading 'v'.
+    /// The form CPAN::Meta::Requirements prints: a dotted version as ->normal (v1.2 is
+    /// v1.2.0, 1.02.03 is v1.2.3, v1.2_3 is v1.23.0), a decimal as written, with a 0 before
+    /// a leading '.'.
     pub fn canonical(&self) -> String {
         let o = self.original.as_str();
-        if !o.starts_with('v') && o.matches('.').count() >= 2 {
-            format!("v{o}")
+        if o.starts_with('v') || o.matches('.').count() >= 2 {
+            let mut p = self.parts.clone();
+            while p.len() < 3 {
+                p.push(0);
+            }
+            format!("v{}", p.iter().map(u64::to_string).collect::<Vec<_>>().join("."))
+        } else if o.starts_with('.') {
+            format!("0{o}")
         } else {
             o.to_string()
         }
@@ -110,6 +118,15 @@ impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.original)
     }
+}
+
+/// A version component: past 2^31-1 it's clamped there, as version.pm does (and not 0 past
+/// u64); an empty one is 0.
+fn component(p: &str) -> u64 {
+    if p.is_empty() {
+        return 0;
+    }
+    p.parse::<u64>().unwrap_or(u64::MAX).min(0x7FFF_FFFF)
 }
 
 /// version.pm's `is_lax` (its LAX regex), on the string with surrounding spaces removed as

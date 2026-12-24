@@ -106,6 +106,14 @@ It goes through `bead debug version` (`--accepts` for requirements). bead parses
 purpose ("1.23-TRIAL" is 1.23), so `perl-invalid` lines, strings version.pm rejects, are
 expected; `different` and `bead-invalid` ones are bugs.
 
+`strings` compares the requirement strings bead prints with CPAN::Meta::Requirements' (PER-108),
+on a built-in list or a file of `str REQ`, `tryadd REQ...` and `merge REQ...` lines. Strings CMR
+dies on but bead reads (`1.2.3-TRIAL`, a component past 2^31-1) are expected differences.
+
+```
+xt/version-diff/strings [CASES]
+```
+
 ## Differential test of CPAN::DistnameInfo (`xt/distname-diff/`)
 
 `src/dist.rs` splits a PAUSE path into cpanid, filename, dist and version the way

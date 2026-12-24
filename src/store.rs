@@ -1154,15 +1154,14 @@ pub fn decimal_perl_version(req: &str) -> String {
     if !(v.starts_with('v') || parts.len() > 2) || parts.iter().any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit())) {
         return req.to_string();
     }
+    // version->new($v)->numify: at least three components (v5.10 is 5.010000)
     let mut out = parts[0].trim_start_matches('0').to_string();
     if out.is_empty() {
         out.push('0');
     }
-    if parts.len() > 1 {
-        out.push('.');
-        for p in &parts[1..] {
-            out.push_str(&format!("{:03}", p.parse::<u32>().unwrap_or(0)));
-        }
+    out.push('.');
+    for i in 1..parts.len().max(3) {
+        out.push_str(&format!("{:03}", parts.get(i).and_then(|p| p.parse::<u32>().ok()).unwrap_or(0)));
     }
     out
 }
@@ -1174,7 +1173,7 @@ mod perl_version_tests {
     fn decimal() {
         assert_eq!(d("v5.8.1"), "5.008001");
         assert_eq!(d("5.8.1"), "5.008001");
-        assert_eq!(d("v5.10"), "5.010");
+        assert_eq!(d("v5.10"), "5.010000");
         assert_eq!(d("v5.36.0"), "5.036000");
         assert_eq!(d("5.008001"), "5.008001");
         assert_eq!(d("5.006"), "5.006");
