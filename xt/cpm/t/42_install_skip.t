@@ -7,8 +7,8 @@ use Bead::XT::Cpm;
 use Path::Tiny;
 use File::pushd 'tempd';
 
-# bead never runs `make install`, so it applies a dist's INSTALL.SKIP itself, as
-# ExtUtils::Install does: Business-ISBN ships one to keep its README.pod out of the lib
+# bead rolls out with ExtUtils::Install (as cpm and Carmel), which applies a dist's
+# INSTALL.SKIP: Business-ISBN ships one to keep its README.pod out of the lib
 my $guard = tempd;
 my $dist = Path::Tiny->new("Skip-Me-0.1");
 $dist->child("lib/Skip")->mkpath;

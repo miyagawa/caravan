@@ -1778,19 +1778,20 @@ impl App {
         let _ = std::fs::remove_dir_all(&tmp);
         let archname = self.perl().archname.clone();
         let announce = (self.carton.is_none() && !native()) || self.verbose;
-        if announce {
-            // one dist after another, so the lines come in order
-            for p in arts {
+        // as Carmel's rollout: ExtUtils::Install from each artifact, no packlists
+        let jobs: Vec<crate::store::Rollout> = arts.iter().map(|p| crate::store::Rollout { dir: p.clone(), packlist: None }).collect();
+        let results = crate::store::rollout_all(&self.perl().path, &jobs, &crate::store::Layout::base(&tmp, &archname));
+        for (p, r) in arts.iter().zip(results) {
+            let files = r.map_err(|e| anyhow!("installing {}: {e:#}", p.display()))?;
+            if announce {
                 let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 println!("Installing {} to {}", name, base.display());
-                crate::store::rollout(p, &tmp, &archname, |f| {
-                    if self.verbose {
+                if self.verbose {
+                    for f in &files {
                         println!("Installing {}", base.join(f.strip_prefix(&tmp).unwrap_or(f)).display());
                     }
-                })?;
+                }
             }
-        } else {
-            crate::store::par_each(arts, |p| crate::store::rollout(p, &tmp, &archname, |_| {}))?;
         }
         std::fs::create_dir_all(&tmp)?;
         if self.carton.is_none() && !native() {

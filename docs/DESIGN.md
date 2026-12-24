@@ -91,8 +91,6 @@ remove it when the work goes back to perl.
 
 | bead | reimplements | why native | checked by | notes |
 |---|---|---|---|---|
-| `store.rs` `rollout_to` | ExtUtils::Install::install (blib → lib) | speed: 0.2s vs 0.9s for a warm `-L local` of Dist::Zilla | xt/diff (PER-69) | INSTALL.SKIP added late (ed3e82e); PER-98 moves it to ExtUtils::Install |
-| `store.rs` `install` | the packlist and `.meta/<dist>/install.json` that `make install` and Menlo write | goes with rollout | xt suites | |
 | `static_install.rs` | a Module::Build::Tiny-style build for `x_static_install: 1`; ExtUtils::MakeMaker's `fixin` (`#!perl` lines) | it's the static install spec; cpm does the same | xt/cpm `25_static_install.t`, xt/diff | man pages go through perl's pod2man |
 | `version.rs` | version.pm (parse, compare) | every resolution step compares versions | xt/version-diff (PER-99) | lenient on purpose: version.pm rejects `1.23-TRIAL`, bead reads 1.23 |
 | `requirements.rs` | CPAN::Meta::Requirements (ranges, `==`, `!=`, merging) | same | xt/version-diff (PER-99) | |

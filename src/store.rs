@@ -509,8 +509,7 @@ pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
 }
 
 /// Copy a build directory into the store, replacing what's there (atomically, by rename).
-/// `skip`: blib files (relative to the build dir) not to install, from the dist's INSTALL.SKIP
-pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool, skip: &[String]) -> Result<PathBuf> {
+pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool) -> Result<PathBuf> {
     let store = &artifact_dir(store, cpanid, distvname).parent().unwrap().to_path_buf();
     std::fs::create_dir_all(store)?;
     let dest = store.join(distvname);
@@ -522,9 +521,6 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
         let _ = std::os::unix::fs::symlink(&dest, build_dir);
     } else {
         copy_tree(build_dir, &tmp)?;
-    }
-    for rel in skip.iter().filter(|r| r.starts_with("blib/") && !r.contains("..")) {
-        let _ = std::fs::remove_file(tmp.join(rel));
     }
     Manifest::scan(&tmp).write(&tmp)?;
     // publish with one rename into a free name; a rebuild swaps atomically with the old one
@@ -616,10 +612,203 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Install an artifact's blib into an install base, the way ExtUtils::Install does with
-/// ExtUtils::InstallPaths' install_map for install_base. Calls `each` with every target.
-pub fn rollout(artifact_dir: &Path, base: &Path, archname: &str, each: impl FnMut(&Path)) -> Result<()> {
-    rollout_to(artifact_dir, &Layout::base(base, archname), each)
+/// Install one artifact's blib into an install base (local::lib layout) with ExtUtils::Install;
+/// `packlist`: write the installed files there. Returns the installed files.
+pub fn rollout(perl: &Path, artifact_dir: &Path, base: &Path, archname: &str, packlist: Option<PathBuf>) -> Result<Vec<PathBuf>> {
+    let job = Rollout { dir: artifact_dir.to_path_buf(), packlist };
+    rollout_all(perl, std::slice::from_ref(&job), &Layout::base(base, archname)).pop().unwrap_or_else(|| Ok(vec![]))
+}
+
+/// One artifact for rollout_all.
+pub struct Rollout {
+    pub dir: PathBuf,
+    /// write a .packlist of the installed files here
+    pub packlist: Option<PathBuf>,
+}
+
+/// Runs ExtUtils::Install::install from each artifact's directory, as Carmel's rollout does:
+/// one JSON request on stdin, one JSON line per artifact on stdout (its output, which
+/// ExtUtils::Install prints, goes to /dev/null).
+const ROLLOUT_PL: &str = r#"
+use strict;
+use ExtUtils::Install ();
+use JSON::PP ();
+my $req = JSON::PP::decode_json(do { local $/; <STDIN> });
+my $json = JSON::PP->new->canonical;
+open my $null, ">", "/dev/null" or die "/dev/null: $!";
+$| = 1;
+for my $job (@{ $req->{jobs} }) {
+    my %from_to = %{ $req->{map} };
+    $from_to{write} = $job->{packlist} if defined $job->{packlist};
+    my (%result, $err);
+    if (chdir $job->{dir}) {
+        my $old = select $null;
+        eval { ExtUtils::Install::install(\%from_to, 0, 0, 0, undef, 1, \%result); 1 } or $err = "$@" || "failed";
+        select $old;
+    } else {
+        $err = "chdir $job->{dir}: $!";
+    }
+    print $json->encode({ dir => $job->{dir}, files => [ sort keys %{ $result{install} || {} } ], error => $err }), "\n";
+}
+"#;
+
+/// Install artifacts' blib directories into `layout` with the perl's own ExtUtils::Install
+/// (PER-98): the dist's INSTALL.SKIP, blib/lib going to the arch dir when blib/arch has files,
+/// modes and mtimes are all ExtUtils::Install's. Then links into the store in XS modules are
+/// rewritten (relink_macho / relink_elf). Returns each artifact's installed files, in order.
+///
+/// A few perls share the work; artifacts that ship the same file go to the same one, in their
+/// order, so the last of them wins as in a one-by-one install.
+pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout) -> Vec<Result<Vec<PathBuf>>> {
+    let manifests: Vec<Manifest> = jobs.iter().map(|j| Manifest::read(&j.dir).unwrap_or_else(|| Manifest::scan(&j.dir))).collect();
+    let n = if crate::disabled("par-rollout") { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4) };
+    let chunks = rollout_chunks(&manifests, n);
+    let mut map = serde_json::Map::new();
+    for (d, to) in [("lib", Some(&layout.lib)), ("arch", Some(&layout.arch)), ("script", Some(&layout.script)), ("bin", Some(&layout.bin)), ("libdoc", layout.man3.as_ref()), ("bindoc", layout.man1.as_ref())] {
+        if let Some(to) = to {
+            map.insert(format!("blib/{d}"), to.display().to_string().into());
+        }
+    }
+    let run = |idx: &[usize]| -> Vec<(usize, Result<Vec<PathBuf>>)> {
+        let req = serde_json::json!({
+            "map": map,
+            "jobs": idx.iter().map(|&i| serde_json::json!({"dir": jobs[i].dir.display().to_string(), "packlist": jobs[i].packlist.as_ref().map(|p| p.display().to_string())})).collect::<Vec<_>>(),
+        });
+        let out = (|| -> Result<std::process::Output> {
+            use std::io::Write;
+            let mut child = std::process::Command::new(perl)
+                .arg("-e")
+                .arg(ROLLOUT_PL)
+                .env_remove("PERL5LIB")
+                .env_remove("DESTDIR")
+                .env_remove("PERL_INSTALL_ROOT")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .with_context(|| format!("running {}", perl.display()))?;
+            child.stdin.take().unwrap().write_all(req.to_string().as_bytes())?;
+            Ok(child.wait_with_output()?)
+        })();
+        let out = match out {
+            Ok(o) => o,
+            Err(e) => return idx.iter().map(|&i| (i, Err(anyhow!("{e:#}")))).collect(),
+        };
+        let mut lines = String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect::<Vec<_>>().into_iter();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        idx.iter()
+            .map(|&i| {
+                let r = match lines.next().and_then(|l| serde_json::from_str::<Value>(&l).ok()) {
+                    Some(v) if v["error"].is_string() => Err(anyhow!("{}", v["error"].as_str().unwrap_or_default().trim())),
+                    Some(v) => Ok(v["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(PathBuf::from)).collect()),
+                    None => Err(anyhow!("ExtUtils::Install didn't finish: {}", if stderr.is_empty() { "no output" } else { &stderr })),
+                };
+                (i, r)
+            })
+            .collect()
+    };
+    let mut results: Vec<Option<Result<Vec<PathBuf>>>> = (0..jobs.len()).map(|_| None).collect();
+    if chunks.len() <= 1 {
+        for (i, r) in chunks.first().map(|c| run(c)).unwrap_or_default() {
+            results[i] = Some(r);
+        }
+    } else {
+        std::thread::scope(|s| {
+            let hs: Vec<_> = chunks.iter().map(|c| s.spawn(|| run(c))).collect();
+            for h in hs {
+                for (i, r) in h.join().unwrap_or_default() {
+                    results[i] = Some(r);
+                }
+            }
+        });
+    }
+    let results: Vec<Result<Vec<PathBuf>>> = results.into_iter().map(|r| r.unwrap_or_else(|| Err(anyhow!("not installed")))).collect();
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        for ((job, manifest), r) in jobs.iter().zip(&manifests).zip(&results) {
+            let (Ok(files), Some(store)) = (r, job.dir.parent().and_then(Path::parent).and_then(Path::parent)) else { continue };
+            let to_dir = blib_targets(manifest, layout);
+            for f in files.iter().filter(|f| may_be_macho(f)) {
+                if cfg!(target_os = "macos") {
+                    relink_macho(f, store, &to_dir);
+                } else {
+                    relink_elf(f, store, &to_dir);
+                }
+            }
+        }
+    }
+    results
+}
+
+/// Where each blib directory of an artifact goes in `layout`, as ExtUtils::Install decides:
+/// when blib/arch has anything, blib/lib goes to the arch dir too.
+fn blib_targets<'a>(manifest: &Manifest, layout: &'a Layout) -> impl Fn(&str) -> Option<PathBuf> + 'a {
+    let lib_to_arch = manifest.files("arch").iter().any(|rel| Path::new(rel).file_name().is_some_and(|n| n != ".exists"));
+    move |d: &str| match d {
+        "lib" if lib_to_arch => Some(layout.arch.clone()),
+        "lib" => Some(layout.lib.clone()),
+        "arch" => Some(layout.arch.clone()),
+        "script" => Some(layout.script.clone()),
+        "bin" => Some(layout.bin.clone()),
+        "libdoc" => layout.man3.clone(),
+        _ => layout.man1.clone(),
+    }
+}
+
+/// Split artifacts into at most `n` lists for parallel rollout. Artifacts that share a file
+/// (same path under lib/arch, bin/script or a man dir) stay in one list, in their order;
+/// the lists are balanced by file count.
+fn rollout_chunks(manifests: &[Manifest], n: usize) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..manifests.len()).collect();
+    fn find(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let mut owner: std::collections::HashMap<String, usize> = Default::default();
+    for (i, m) in manifests.iter().enumerate() {
+        for (d, files) in &m.dirs {
+            let group = match d.as_str() {
+                "lib" | "arch" => "lib",
+                "script" | "bin" => "bin",
+                other => other,
+            };
+            for rel in files {
+                match owner.entry(format!("{group}/{rel}")) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(i);
+                    }
+                    std::collections::hash_map::Entry::Occupied(e) => {
+                        let (a, b) = (find(&mut parent, *e.get()), find(&mut parent, i));
+                        parent[a.max(b)] = a.min(b);
+                    }
+                }
+            }
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..manifests.len() {
+        let r = find(&mut parent, i);
+        groups.entry(r).or_default().push(i);
+    }
+    let size = |g: &[usize]| g.iter().map(|&i| manifests[i].dirs.values().map(Vec::len).sum::<usize>()).sum::<usize>() + 1;
+    let mut gs: Vec<Vec<usize>> = groups.into_values().collect();
+    gs.sort_by_key(|g| std::cmp::Reverse(size(g)));
+    let mut chunks: Vec<(usize, Vec<usize>)> = (0..n.max(1)).map(|_| (0, vec![])).collect();
+    for g in gs {
+        let c = chunks.iter_mut().min_by_key(|(load, _)| *load).unwrap();
+        c.0 += size(&g);
+        c.1.extend(g);
+    }
+    chunks
+        .into_iter()
+        .filter(|(_, c)| !c.is_empty())
+        .map(|(_, mut c)| {
+            c.sort();
+            c
+        })
+        .collect()
 }
 
 /// Where each blib directory installs.
@@ -678,85 +867,6 @@ impl Layout {
             }
         })
     }
-}
-
-pub fn rollout_to(artifact_dir: &Path, layout: &Layout, mut each: impl FnMut(&Path)) -> Result<()> {
-    let blib = artifact_dir.join("blib");
-    let manifest = Manifest::read(artifact_dir).unwrap_or_else(|| Manifest::scan(artifact_dir));
-    // as ExtUtils::Install: when blib/arch has anything, blib/lib goes to the arch dir too,
-    // so an XS dist's .pm files sit next to its .bundle/.so (and shadow no older copy there)
-    let lib_to_arch = manifest.files("arch").iter().any(|rel| Path::new(rel).file_name().is_some_and(|n| n != ".exists"));
-    let to_dir = |d: &str| match d {
-        "lib" if lib_to_arch => Some(layout.arch.clone()),
-        "lib" => Some(layout.lib.clone()),
-        "arch" => Some(layout.arch.clone()),
-        "script" => Some(layout.script.clone()),
-        "bin" => Some(layout.bin.clone()),
-        "libdoc" => layout.man3.clone(),
-        _ => layout.man1.clone(),
-    };
-    let mut pairs: Vec<(PathBuf, PathBuf)> = vec![];
-    for d in BLIB_DIRS {
-        let Some(to) = to_dir(d) else { continue };
-        for rel in manifest.files(d) {
-            pairs.push((blib.join(d).join(rel), to.join(rel)));
-        }
-    }
-    let mut dirs: Vec<&Path> = pairs.iter().filter_map(|(_, t)| t.parent()).collect();
-    dirs.sort();
-    dirs.dedup();
-    for d in dirs {
-        std::fs::create_dir_all(d)?;
-    }
-    let copy = |(from, to): &(PathBuf, PathBuf)| -> Result<()> {
-        crate::trace::FILES_COPIED.add(1);
-        let _ = std::fs::remove_file(to);
-        if from.is_symlink() {
-            return std::os::unix::fs::symlink(std::fs::read_link(from)?, to).with_context(|| format!("installing {}", to.display()));
-        }
-        match clone_file(from, to) {
-            // another dist rolling out in parallel ships the same file: the last one wins, as
-            // when they install one after another
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let _ = std::fs::remove_file(to);
-                clone_file(from, to)
-            }
-            r => r,
-        }
-        .with_context(|| format!("installing {}", to.display()))
-    };
-    // big dists (hundreds of files) copy in parallel
-    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
-    if pairs.len() >= 64 && n > 1 {
-        let chunk = pairs.len().div_ceil(n);
-        std::thread::scope(|s| -> Result<()> {
-            let hs: Vec<_> = pairs.chunks(chunk).map(|c| s.spawn(move || c.iter().try_for_each(copy))).collect();
-            for h in hs {
-                h.join().map_err(|_| anyhow!("copy thread panicked"))??;
-            }
-            Ok(())
-        })?;
-    } else {
-        pairs.iter().try_for_each(copy)?;
-    }
-    if cfg!(target_os = "macos")
-        && let Some(store) = artifact_dir.parent().and_then(Path::parent).and_then(Path::parent)
-    {
-        for (_, to) in pairs.iter().filter(|(_, to)| may_be_macho(to)) {
-            relink_macho(to, store, &to_dir);
-        }
-    }
-    if cfg!(target_os = "linux")
-        && let Some(store) = artifact_dir.parent().and_then(Path::parent).and_then(Path::parent)
-    {
-        for (_, to) in pairs.iter().filter(|(_, to)| may_be_macho(to)) {
-            relink_elf(to, store, &to_dir);
-        }
-    }
-    for (_, to) in &pairs {
-        each(to);
-    }
-    Ok(())
 }
 
 /// Files that can't be Mach-O binaries, by extension, so the rollout doesn't open each one.
@@ -1015,19 +1125,15 @@ pub fn runtime_closure_with<'a>(
     out
 }
 
-/// Install an artifact into an install base the way a real install leaves it: the files,
-/// a .packlist for the main package, and .meta/<dist>/install.json + MYMETA.json.
-pub fn install(a: &Artifact, layout: &Layout) -> Result<()> {
-    let mut files = vec![];
-    rollout_to(&a.path, layout, |f| files.push(f.display().to_string()))?;
-    let arch = &layout.arch;
-    let packlist = arch.join("auto").join(a.package().replace("::", "/")).join(".packlist");
-    if let Some(p) = packlist.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    files.sort();
-    std::fs::write(&packlist, files.iter().map(|f| format!("{f}\n")).collect::<String>())?;
-    let meta = arch.join(".meta").join(a.path.file_name().unwrap_or_default());
+/// The packlist path ExtUtils::MakeMaker uses for an artifact's main package.
+pub fn packlist_path(a: &Artifact, layout: &Layout) -> PathBuf {
+    layout.arch.join("auto").join(a.package().replace("::", "/")).join(".packlist")
+}
+
+/// After rolling an artifact out the way a real install leaves it (files and packlist, see
+/// rollout_all): .meta/<dist>/install.json + MYMETA.json.
+pub fn write_meta(a: &Artifact, layout: &Layout) -> Result<()> {
+    let meta = layout.arch.join(".meta").join(a.path.file_name().unwrap_or_default());
     std::fs::create_dir_all(&meta)?;
     for f in ["install.json", "MYMETA.json"] {
         let _ = std::fs::copy(a.path.join("blib/meta").join(f), meta.join(f));

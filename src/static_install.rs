@@ -186,23 +186,11 @@ pub fn test_files(dir: &Path, recursive: bool) -> Vec<String> {
     out
 }
 
-/// The `install` step: copy blib into the install base and write the .packlist, under the
-/// main module's path as EUMM does (auto/LWP/.packlist for libwww-perl)
-pub fn install(dir: &Path, base: &Path, archname: &str, main_module: &str) -> anyhow::Result<()> {
-    let mut installed = vec![];
-    crate::store::rollout(dir, base, archname, |f| installed.push(f.display().to_string()))?;
-    let module_path = main_module.replace("::", "/");
-    let packlist = base.join("lib/perl5").join(archname).join("auto").join(module_path).join(".packlist");
-    if let Some(p) = packlist.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    installed.sort();
-    installed.dedup();
-    let mut text = installed.join("\n");
-    if !text.is_empty() {
-        text.push('\n');
-    }
-    std::fs::write(packlist, text)?;
+/// The `install` step: ExtUtils::Install copies blib into the install base and writes the
+/// .packlist, under the main module's path as EUMM does (auto/LWP/.packlist for libwww-perl)
+pub fn install(perl: &Path, dir: &Path, base: &Path, archname: &str, main_module: &str) -> anyhow::Result<()> {
+    let packlist = base.join("lib/perl5").join(archname).join("auto").join(main_module.replace("::", "/")).join(".packlist");
+    crate::store::rollout(perl, dir, base, archname, Some(packlist))?;
     Ok(())
 }
 

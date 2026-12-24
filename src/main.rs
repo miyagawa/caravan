@@ -717,17 +717,17 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     }) };
     trace::mark(|| format!("closure: {} of {} dists ({} with edges)", closure.len(), loaded.len(), edges.values().filter(|e| !e.is_empty()).count()));
     let layout = if a.global { layout } else { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) };
+    let perl_path = engine.perl().path.clone();
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
-    let failed = std::sync::atomic::AtomicBool::new(false);
-    let _ = store::par_each(&closure, |a| {
-        if let Err(e) = store::install(a, &layout) {
+    let jobs: Vec<store::Rollout> = closure.iter().map(|a| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)) }).collect();
+    let mut failed = false;
+    for (a, r) in closure.iter().zip(store::rollout_all(&perl_path, &jobs, &layout)) {
+        if let Err(e) = r.and_then(|_| store::write_meta(a, &layout)) {
             eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
-            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            failed = true;
         }
-        Ok(())
-    });
-    let failed = failed.into_inner();
+    }
     trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
     if !closure.is_empty() {

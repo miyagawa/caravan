@@ -194,7 +194,7 @@ it under that name does the same. They run against the original tools' test suit
 
 `bead cpanm` installs the way cpanm does, one build per install. For speed without a
 project, use `bead cpm install -L DIR Foo`: it builds through bead's shared store, so a
-module built once is copied into the next lib instead of built again.
+module built once is installed into the next lib instead of built again.
 
 `bead cpm` covers `cpm install` and its common options, `--target-perl` included (core
 modules and `requires 'perl'` are judged for that perl version, from Module::CoreList).
@@ -202,11 +202,13 @@ cpm.yml and `--sudo` aren't supported, nor are custom resolver or builder plugin
 
 Some behaviours were changed on purpose:
 
-* `carton install` builds into the shared store and copies from there into `local/`, so
-  `local/` has no `.packlist` files and a dist's own `make install` steps don't run. One that
-  matters: XML::SAX's parser list (`XML/SAX/ParserDetails.ini`) is written at install time,
-  so without it XML::SAX falls back to its pure-Perl parser. `bead cpanm` does run
-  `make install`, as cpanm does; `bead cpm`, like cpm, doesn't run those steps either.
+* `carton install` builds into the shared store and installs from there into `local/` with
+  ExtUtils::Install, as Carmel's rollout does, instead of running each dist's `make install`.
+  So `local/` has no `.packlist` files, and a dist's own install steps (Makefile install
+  hooks, install-path overrides, `perllocal.pod`) don't run. One that matters: XML::SAX's
+  parser list (`XML/SAX/ParserDetails.ini`) is written at install time, so without it
+  XML::SAX falls back to its pure-Perl parser. `bead cpm` installs the same way (as cpm does
+  by default; there are packlists); `bead cpanm` runs `make install`, as cpanm does.
 * cpm refuses runtime-only circular dependencies; bead installs them.
 
 ### Git sources
@@ -232,7 +234,7 @@ See [docs/DESIGN.md](docs/DESIGN.md).
 | `BEAD_COOLDOWN` | `7d`, `12h` (at most 7d): skip CPAN releases younger than that when picking a version, as `--cooldown` does for one run (see below) |
 | `BEAD_NO_INTEGRITY` | `1`: don't write or check `cpanfile.snapshot.sha256` |
 | `BEAD_TRACE` | `1`: timestamped build timeline on stderr |
-| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout`, `config-first` (build slots go first to what a dist needs before it can configure), `mm-shell` (`MKPATH=mkdir -p` for MakeMaker Makefiles), `par-unpack` (write an archive's files from several threads) |
+| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout` (one perl process installs from the store instead of up to four), `config-first` (build slots go first to what a dist needs before it can configure), `mm-shell` (`MKPATH=mkdir -p` for MakeMaker Makefiles), `par-unpack` (write an archive's files from several threads) |
 
 ## Building
 
