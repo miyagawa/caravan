@@ -723,18 +723,9 @@ impl App {
         Ok(artifacts)
     }
 
-    /// A `url` option: relative paths and file: URLs are relative to the cpanfile.
+    /// A local cpanfile url as a path; CpanFile::load already made it absolute
     fn local_url(&self, url: &str) -> String {
-        if url.contains("://") && !url.starts_with("file://") {
-            return url.to_string();
-        }
-        // file:///abs, file:rel (as URI::file reads it), or a plain path
-        let path = url.strip_prefix("file://").or_else(|| url.strip_prefix("file:")).unwrap_or(url);
-        if path.starts_with('/') {
-            return path.to_string();
-        }
-        let base = std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(cwd);
-        base.join(path.trim_start_matches("./")).display().to_string()
+        url.strip_prefix("file://").unwrap_or(url).to_string()
     }
 
     /// The distribution on CPAN for a module (latest, or matching `version`).

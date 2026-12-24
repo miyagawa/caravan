@@ -7,7 +7,7 @@
 use crate::meta::{Feature, Prereqs};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -57,10 +57,19 @@ impl CpanFile {
     /// parser read it.
     pub fn load(path: &Path, perl: Option<&Path>) -> Result<CpanFile> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        match perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl")) {
-            Some(perl) => eval_with_perl(path, &perl).map_err(|e| anyhow!("{}: {}", path.display(), e)),
-            None => parse(&text),
+        let mut cf = match perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl")) {
+            Some(perl) => eval_with_perl(path, &perl).map_err(|e| anyhow!("{}: {}", path.display(), e))?,
+            None => parse(&text)?,
+        };
+        let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+        if let Some(dir) = dir {
+            for o in cf.options.values_mut() {
+                if let Some(u) = &o.url {
+                    o.url = Some(local_url(u, &dir));
+                }
+            }
         }
+        Ok(cf)
     }
 
     pub fn prereqs_with(&self, features: &[String]) -> Prereqs {
@@ -506,6 +515,20 @@ impl Parser {
     }
 }
 
+/// A cpanfile `url` that's a local path, made absolute: `file:rel` (as URI::file reads it), a
+/// plain path, or `file://rel` (what cpm reads as relative) are relative to the cpanfile's
+/// directory; `file:/abs` and `file:///abs` are absolute. Every reader of the cpanfile then
+/// gets `file:///abs`, whatever form it was written in. Other urls stay as they are.
+pub fn local_url(url: &str, dir: &Path) -> String {
+    let has_scheme = url.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
+    if has_scheme && !url.starts_with("file:") {
+        return url.to_string();
+    }
+    let path = url.strip_prefix("file://").or_else(|| url.strip_prefix("file:")).unwrap_or(url);
+    let path = if path.starts_with('/') { PathBuf::from(path) } else { dir.join(path.trim_start_matches("./")) };
+    format!("file://{}", path.display())
+}
+
 pub fn parse(text: &str) -> Result<CpanFile> {
     let toks = tokenize(text)?;
     let mut p = Parser { toks, pos: 0, cf: CpanFile::default() };
@@ -629,6 +652,23 @@ fn eval_with_perl(path: &Path, perl: &Path) -> Result<CpanFile> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn local_url() {
+        let d = std::path::Path::new("/proj");
+        for (u, want) in [
+            ("file:patches/x.tar.gz", "file:///proj/patches/x.tar.gz"),
+            ("patches/x.tar.gz", "file:///proj/patches/x.tar.gz"),
+            ("./patches/x.tar.gz", "file:///proj/patches/x.tar.gz"),
+            ("file://patches/x.tar.gz", "file:///proj/patches/x.tar.gz"),
+            ("file:/abs/x.tar.gz", "file:///abs/x.tar.gz"),
+            ("file:///abs/x.tar.gz", "file:///abs/x.tar.gz"),
+            ("/abs/x.tar.gz", "file:///abs/x.tar.gz"),
+            ("https://example.com/x.tar.gz", "https://example.com/x.tar.gz"),
+        ] {
+            assert_eq!(super::local_url(u, d), want, "{u}");
+        }
+    }
     use super::*;
 
     #[test]
