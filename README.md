@@ -227,6 +227,63 @@ and `bead cpm` build it again on each install. A project reuses the build its sn
 
 See [docs/DESIGN.md](docs/DESIGN.md).
 
+## Migrating from Carton, Carmel or cpm
+
+The cpanfile and `cpanfile.snapshot` stay as they are: run `bead install` in the project
+and it installs what the snapshot pins. Then:
+
+* Commit `cpanfile.snapshot.sha256`, which `bead install` writes next to the snapshot, and
+  add `/.bead/` to `.gitignore` (`bead init` does that in a new project).
+* bead builds every dist once into `~/.bead`. The first install builds the project again,
+  even if Carmel's `~/.carmel` already has the builds; later projects reuse bead's.
+* Teammates and deploy scripts that still run Carton or Carmel can keep doing so: they read
+  the same snapshot. Or symlink `bead` to `carton`, `carmel` or `cpm` and keep the scripts
+  unchanged (see [Compatibility commands](#compatibility-commands)).
+
+From **Carton**:
+
+| Carton | bead |
+|---|---|
+| `carton install` | `bead install` |
+| `carton install --deployment` | `bead install --frozen` |
+| `carton exec -- CMD` | `bead exec -- CMD` |
+| `carton update [Foo]` | `bead update [Foo]` |
+| `carton bundle`, then `carton install --cached` | `bead package`, then `bead install --cached` (the same `vendor/cache`) |
+
+bead keeps the modules in its store, not in `local/`. Anything that expects `local/lib/perl5`
+(a Docker image without bead, `perl -Ilocal/lib/perl5`) gets it from `bead install -L
+local`. Carton installs every cpanfile `feature`; `bead install` only installs the ones named
+with `--feature NAME` or `--all-features`, though the snapshot pins all of them.
+
+From **Carmel**:
+
+| Carmel | bead |
+|---|---|
+| `carmel install` | `bead install` |
+| `carmel exec -- CMD` | `bead exec -- CMD` |
+| `carmel update [Foo]` | `bead update [Foo]` |
+| `carmel rollout` | `bead install -L local` |
+| `carmel package` | `bead package` |
+| `use Carmel::Setup;` in the app | `use Bead::Setup;`, run as `perl -I.bead app.pl` |
+| `perl -Ilocal/lib/perl5 ...` after a rollout | the same, after `bead install -L local` |
+
+A `local/` written by `bead install -L local` has no `local/.carmel`, so Carmel's own `carmel
+exec` ignores it and loads its own builds; `bead carmel rollout` writes one, if a Carmel
+teammate needs it.
+
+From **cpm**:
+
+| cpm | bead |
+|---|---|
+| `cpm install` (from a cpanfile, into `local/`) | `bead install`, and `bead install -L local` where something needs `local/` |
+| `cpm install --feature NAME` | `bead install --feature NAME` |
+| `cpm install -L DIR Foo`, `cpm install -g Foo` | `bead cpm install -L DIR Foo`, `bead cpm install -g Foo` (no project) |
+
+cpm writes no lock; `bead install` writes `cpanfile.snapshot` and its `.sha256`, which the
+project commits, so every machine and CI run installs the same versions (`bead install
+--frozen` in CI). `bead cpm install` keeps cpm's behavior, options included, if you'd rather
+not lock yet. cpm.yml, `--sudo` and resolver or builder plugins aren't supported.
+
 ## Environment
 
 | variable | effect |
