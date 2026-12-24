@@ -571,6 +571,12 @@ fn clone_file(from: &Path, to: &Path) -> std::io::Result<()> {
         if unsafe { libc::clonefile(cf.as_ptr(), ct.as_ptr(), 0) } == 0 {
             return Ok(());
         }
+        // another dist rolling out in parallel just made it: say so, for the caller to
+        // retry, instead of copying over a read-only file (EACCES)
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(e);
+        }
     }
     std::fs::copy(from, to).map(|_| ())
 }
