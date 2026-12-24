@@ -1,6 +1,6 @@
 //! HTTP(S) and file:// fetching (rustls, no OpenSSL), with conditional GET for indexes.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
@@ -132,12 +132,16 @@ impl Http {
         let since = httpdate(mtime);
         crate::trace::HTTP_REQUESTS.add(1);
         crate::trace::mark(|| format!("mirror {url}"));
-        match self.agent.get(url).set("If-Modified-Since", &since).call() {
+        // retried as get/download are (PER-116: a refresh failed on the first 503 or reset)
+        retrying(url, || match self.request(url).set("If-Modified-Since", &since).call() {
             Ok(resp) => {
                 let tmp = temp_path(dest);
-                let mut f = std::fs::File::create(&tmp)?;
-                std::io::copy(&mut resp.into_reader(), &mut f)?;
-                std::fs::rename(&tmp, dest)?;
+                let copied = std::fs::File::create(&tmp).map_err(|e| Fail::Fatal(e.into())).and_then(|mut f| std::io::copy(&mut resp.into_reader(), &mut f).map_err(Fail::Retry));
+                if let Err(e) = copied {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+                std::fs::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
                 Ok(true)
             }
             Err(ureq::Error::Status(304, _)) => {
@@ -145,10 +149,9 @@ impl Http {
                 let _ = filetime_now(dest);
                 Ok(true)
             }
-            Err(ureq::Error::Status(404, _)) => Ok(false),
-            Err(ureq::Error::Status(code, r)) => bail!("{} {}", code, r.status_text()),
-            Err(e) => Err(anyhow!("{e}")),
-        }
+            Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
+            Err(e) => Err(Fail::from(e)),
+        })
     }
 }
 
