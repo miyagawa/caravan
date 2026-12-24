@@ -200,7 +200,11 @@ module built once is copied into the next lib instead of built again.
 
 Some behaviours were changed on purpose:
 
-* `carton install` builds into the shared store and copies from there into `local/`.
+* `carton install` builds into the shared store and copies from there into `local/`, so
+  `local/` has no `.packlist` files and a dist's own `make install` steps don't run. One that
+  matters: XML::SAX's parser list (`XML/SAX/ParserDetails.ini`) is written at install time,
+  so without it XML::SAX falls back to its pure-Perl parser. `bead cpanm` does run
+  `make install`, as cpanm does; `bead cpm`, like cpm, doesn't run those steps either.
 * cpm refuses runtime-only circular dependencies; bead installs them.
 
 ### Git sources

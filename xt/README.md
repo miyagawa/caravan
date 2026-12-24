@@ -75,13 +75,14 @@ Installs the most-depended-on CPAN dists with cpanm and with bead and compares t
 
 ```
 xt/diff/targets 400 > top.txt              # main modules of the top 400 dists by MetaCPAN river
-xt/diff/run OUT cpanm top.txt              # cpanm -n into OUT/cpanm/l; also: bead, bead-off
+xt/diff/run OUT cpanm top.txt              # cpanm -n into OUT/cpanm/l; also: bead, bead-off, bead-cpanm
 xt/diff/compare OUT/cpanm/l OUT/bead/l     # dists, files and file contents that differ
 xt/diff/loadtest OUT/bead/l                # require every .pm with only that lib (site_perl off)
 ```
 
 `bead-off` is bead with `BEAD_DISABLE=all`: a difference that it shares with `bead` comes
-from bead's design, not from a shortcut. Every mode resolves from www.cpan.org's 02packages
+from bead's design, not from a shortcut. `bead`/`bead-off` run `bead cpm` (store and
+copy, as cpm: no install hooks); `bead-cpanm` runs `bead cpanm` (a real `make install`). Every mode resolves from www.cpan.org's 02packages
 and has its own home and download cache under OUT. `run` installs in batches (200 targets
 by default) under `ulimit -u` and `xt/bin/thread-guard`, because a single 1,970-target run
 once reached ~7,800 threads and panicked macOS's kernel.

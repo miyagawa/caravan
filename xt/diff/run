@@ -5,6 +5,7 @@
 #   cpanm     cpanm -n (from PATH, or $CPANM)
 #   bead      bead cpm install
 #   bead-off  bead cpm install with BEAD_DISABLE=all (every shortcut off)
+#   bead-cpanm  bead cpanm -n (a real make install, as cpanm)
 # Each mode gets its own home and download cache under OUT/MODE. Every command runs under
 # `ulimit -u` and xt/bin/thread-guard: a 1,970-target bead run once reached ~7,800 threads
 # and panicked macOS's kernel. Prints each batch's wall time; logs go to OUT/MODE/log.
@@ -29,6 +30,7 @@ for (( i = 1; i <= $#targets; i += batch )); do
     cpanm)    cmd=(env PERL_CPANM_HOME=$w/home ${CPANM:-cpanm} -n -q --mirror $mirror --mirror-only -L $w/l $chunk) ;;
     bead)     cmd=(env BEAD_HOME=$w/home BEAD_CACHE_DIR=$w/cache $bead cpm install -r 02packages,$mirror -L $w/l $chunk) ;;
     bead-off) cmd=(env BEAD_DISABLE=all BEAD_HOME=$w/home BEAD_CACHE_DIR=$w/cache $bead cpm install -r 02packages,$mirror -L $w/l $chunk) ;;
+    bead-cpanm) cmd=(env PERL_CPANM_HOME=$w/home BEAD_HOME=$w/bead-home BEAD_CACHE_DIR=$w/cache $bead cpanm -n -q --mirror $mirror --mirror-only -L $w/l $chunk) ;;
     *) print -u2 "unknown mode $mode"; exit 2 ;;
   esac
   s=$EPOCHREALTIME
