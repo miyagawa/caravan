@@ -1,0 +1,41 @@
+# bead: core modules and the snapshot (PER-79, Carton #270 and #125)
+use strict;
+use Test::More;
+use Bead::XT;
+use Bead::XT::CLI 'carmel';
+
+plan skip_all => "bead only" unless Bead::XT::is_bead();
+
+my $bead = Bead::XT::bead_bin();
+
+# Carton #270: a requirement newer than this perl's core goes into the store and the
+# snapshot, and `bead exec` loads it ahead of core
+subtest 'upgrading a core module' => sub {
+    require Time::Local;
+    plan skip_all => "core Time::Local is already 1.35 or newer" if $Time::Local::VERSION >= 1.35;
+    my $app = cli();
+    $app->write_cpanfile("requires 'Time::Local', '1.35';\n");
+    $app->cmd_ok($bead, "install");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Time-Local-1\.35$/m, "the upgrade is in the snapshot";
+    $app->cmd_ok($bead, "exec", "perl", "-MTime::Local", "-e", 'print $Time::Local::VERSION');
+    is $app->stdout, "1.35", "exec loads it ahead of core";
+};
+
+# Carton #125: core satisfies `Carp 1.22`, so the snapshot records nothing; on a perl whose
+# core Carp is too old, --frozen says why it can't install it
+subtest 'a core module this perl has too old' => sub {
+    require Carp;
+    my $app = cli();
+    $app->write_cpanfile("requires 'Carp', '1.22';\n");
+    $app->cmd_ok($bead, "install");
+    unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/Carp/, "core-satisfied: not in the snapshot";
+
+    # as if deploying on an older perl: the cpanfile now wants more than this core has
+    my $newer = sprintf "%.2f", $Carp::VERSION + 0.5;
+    $app->write_cpanfile("requires 'Carp', '$newer';\n");
+    $app->cmd($bead, "install", "--frozen");
+    isnt $app->exit_code, 0, "--frozen refuses";
+    like $app->stderr, qr/Carp >= \Q$newer\E .*doesn't record core modules, and this perl's core has Carp \Q$Carp::VERSION\E/, "and says why";
+};
+
+done_testing;

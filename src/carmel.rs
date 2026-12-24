@@ -1846,6 +1846,15 @@ impl<'a> Resolver<'a> {
             if self.frozen && dist.is_none() && self.snapshot.is_some() {
                 let src = self.why.borrow().get(module).and_then(|w| w.last().map(|(_, who)| who.clone())).unwrap_or_else(|| "cpanfile".into());
                 let by = if src == "cpanfile" { "the cpanfile".to_string() } else { src };
+                // a core module the snapshot's perl had new enough, and this perl doesn't
+                // (Carton #125): the snapshot records no core modules
+                if let Some(core_v) = self.core.get(module) {
+                    let core_v = if core_v.is_empty() { "0" } else { core_v.as_str() };
+                    bail!(
+                        "{module} {} (required by {by}) isn't in cpanfile.snapshot, which doesn't record core modules, and this perl's core has {module} {core_v}: an older perl than the snapshot was made with? It can't be installed with --frozen. Install without --frozen to add it to the snapshot.\n",
+                        show_req(&want)
+                    );
+                }
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
             }
             let ok = |a: &Artifact| self.allowed.is_none_or(|s| s.contains(&a.path));
