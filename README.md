@@ -171,6 +171,16 @@ cpanfile asks for the same options, and other projects keep using the plain buil
 snapshot doesn't record the options: they live in the cpanfile, which is committed. Carton
 and Carmel ignore these keys, so the cpanfile still works there.
 
+### Cooldown
+
+`bead install --cooldown 7d` (also `add`, `update`, `bead cpm install` and `bead cpanm`), or
+`BEAD_COOLDOWN=7d` for every run, skips releases uploaded less than 7 days ago when bead
+picks a new version, and takes the newest older release on CPAN that fits. That gives the
+community time to catch a compromised or broken upload. It never touches what
+`cpanfile.snapshot` already pins, and never downgrades it, and an exact `== 1.0` is taken
+as asked. Release dates come from MetaCPAN, cached for good, so a cooldown run needs to
+reach MetaCPAN once per new release.
+
 ## Compatibility commands
 
 `bead cpanm`, `bead carmel`, `bead carton` and `bead cpm` take those tools' own
@@ -209,6 +219,7 @@ See [docs/DESIGN.md](docs/DESIGN.md).
 | `BEAD_CACHE_DIR` | downloads and indexes (default `$BEAD_HOME/cache`) |
 | `BEAD_PERL` | the perl to use, like `.perl-version` |
 | `BEAD_BUILD_LOG_ON_FAILURE` | `1`/`0`: print the end of a failed build's log (default: when stderr isn't a terminal) |
+| `BEAD_COOLDOWN` | `7d`, `12h`: skip CPAN releases younger than that when picking a version, as `--cooldown` does for one run (see below) |
 | `BEAD_NO_INTEGRITY` | `1`: don't write or check `cpanfile.snapshot.sha256` |
 | `BEAD_TRACE` | `1`: timestamped build timeline on stderr |
 | `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `speculate`, `xs-promote` (early downloads), `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout`, `config-first` (build slots go first to what a dist needs before it can configure), `mm-shell` (`MKPATH=mkdir -p` for MakeMaker Makefiles), `par-unpack` (write an archive's files from several threads) |

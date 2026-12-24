@@ -1,0 +1,50 @@
+# bead: --cooldown / BEAD_COOLDOWN skips releases newer than N days (PER-91).
+# Try-Tiny 0.32 was released on 2024-08-16; the next older one on CPAN (not BackPAN) is 0.22
+# from 2014. The cooldown is computed from 0.32's date, so the test doesn't age.
+use strict;
+use Test::More;
+use Bead::XT;
+use Bead::XT::CLI 'carmel';
+
+plan skip_all => "bead only" unless Bead::XT::is_bead();
+
+my $bead = Bead::XT::bead_bin();
+my $app = cli();
+my $snap = sub { $app->dir->child('cpanfile.snapshot')->slurp };
+
+my $days = int((time - 1723847106) / 86400) + 30;   # 0.32 is inside it, 0.22 isn't
+
+$app->write_cpanfile("requires 'Try::Tiny';\n");
+$app->cmd_ok($bead, "install", "--cooldown", "${days}d");
+like $snap->(), qr/^  Try-Tiny-0\.22$/m, "the newest release older than the cooldown";
+
+$app->cmd_ok($bead, "update");
+like $app->stdout, qr/^ \+ Try-Tiny 0\.32$/m, "no cooldown: the latest";
+
+{
+    local $ENV{BEAD_COOLDOWN} = "${days}d";
+    $app->cmd_ok($bead, "install");
+    like $snap->(), qr/^  Try-Tiny-0\.32$/m, "what the snapshot pins is never cooled down";
+
+    $app->cmd_ok($bead, "update");
+    like $app->stdout, qr/^Skipping Try::Tiny 0\.32, released \d+ days ago \(cooldown ${days}d\)$/m, "BEAD_COOLDOWN";
+    like $snap->(), qr/^  Try-Tiny-0\.32$/m, "an update never downgrades what the snapshot has";
+}
+
+# an exact version is taken as asked
+$app->write_cpanfile("requires 'Try::Tiny', '== 0.32';\n");
+$app->cmd_ok($bead, "install", "--cooldown", "${days}d");
+like $snap->(), qr/^  Try-Tiny-0\.32$/m, "== is never cooled down";
+
+# nothing old enough
+$app->dir->child('cpanfile.snapshot')->remove;
+$app->write_cpanfile("requires 'Try::Tiny', '> 0.22';\n");
+$app->cmd($bead, "install", "--cooldown", "${days}d");
+isnt $app->exit_code, 0;
+like $app->stderr, qr/no release of Try::Tiny satisfies > 0\.22 and is older than the cooldown/;
+
+$app->cmd($bead, "install", "--cooldown", "7w");
+isnt $app->exit_code, 0, "a bad duration";
+like $app->stderr, qr/bad cooldown '7w'/;
+
+done_testing;

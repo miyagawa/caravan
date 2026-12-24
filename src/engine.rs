@@ -1077,7 +1077,38 @@ impl Engine {
         if let Some(path) = pause_path(module) {
             return Some(Dist::cpan(&path, None, &self.mirrors));
         }
-        self.search_module(job, module, version)
+        let found = self.search_module(job, module, version)?;
+        self.cooldown(job, module, version, found)
+    }
+
+    /// --cooldown / BEAD_COOLDOWN (PER-91): a release uploaded less than that ago is skipped
+    /// for the newest older one that fits. An exact version (`== 1.0`) is taken as asked.
+    fn cooldown(&self, job: &mut Job, module: &str, version: Option<&str>, dist: Dist) -> Option<Dist> {
+        if !crate::cooldown::active() || version.is_some_and(|v| v.trim_start().starts_with("==")) {
+            return Some(dist);
+        }
+        let Some(pathname) = dist.pathname.clone() else { return Some(dist) };
+        let Some(date) = crate::cooldown::release_date(&self.http, &self.cache_dir, &pathname) else {
+            job.chat(&format!("Couldn't find when {pathname} was released; using it\n"));
+            return Some(dist);
+        };
+        if !crate::cooldown::too_new(date) {
+            return Some(dist);
+        }
+        let cool = crate::cooldown::human(crate::cooldown::secs());
+        let newest = if dist.version.is_empty() { dist.distvname.clone() } else { format!("{} {}", dist.dist, dist.version) };
+        let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
+        match crate::cooldown::older_release(&self.http, &self.cache_dir, module, version, &below) {
+            Some(f) => {
+                let older = self.cpan_module_from(&f, None);
+                job.diag(&format!("Skipping {newest} for {module}, released {} ago (cooldown {cool}): using {}\n", crate::cooldown::age(date), older.distvname), true);
+                Some(older)
+            }
+            None => {
+                job.fail(&format!("{newest} for {module} was released {} ago, within the cooldown ({cool}), and no older release fits {}", crate::cooldown::age(date), version.filter(|v| !v.is_empty()).unwrap_or("0")), true);
+                None
+            }
+        }
     }
 
     /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work

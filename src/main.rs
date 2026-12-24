@@ -6,6 +6,7 @@
 //!   bead carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
 
 mod carmel;
+mod cooldown;
 mod cpm;
 mod cpanfile;
 mod cpanfile_edit;
@@ -418,6 +419,34 @@ fn is_help(args: &[String]) -> bool {
     matches!(args.first().map(String::as_str), Some("-h" | "--help"))
 }
 
+/// `--cooldown 7d` / `--cooldown=7d` (PER-91), for the commands that pick versions: taken out
+/// of the arguments before they're parsed, and set for the run. Nothing after `--` is looked at.
+fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
+    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "update" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps"));
+    if !picks {
+        return Ok(argv);
+    }
+    let mut out = Vec::with_capacity(argv.len());
+    let mut it = argv.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            out.push(a);
+            out.extend(it.by_ref());
+            break;
+        }
+        let v = if a == "--cooldown" {
+            Some(it.next().ok_or("--cooldown needs a duration (7d, 12h)")?)
+        } else {
+            a.strip_prefix("--cooldown=").map(String::from)
+        };
+        match v {
+            Some(v) => cooldown::set(cooldown::parse(&v)?),
+            None => out.push(a),
+        }
+    }
+    Ok(out)
+}
+
 fn print_help(cmd: &str) -> ExitCode {
     print!("{}", carmel::command_help(cmd).unwrap_or_default());
     ExitCode::SUCCESS
@@ -720,6 +749,13 @@ fn real_main() -> ExitCode {
     runner::install_signal_handlers();
     let argv: Vec<String> = std::env::args().collect();
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
+    let argv = match take_cooldown(argv, &prog) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
     auto(prog != "cpanm");
     match prog.as_str() {
@@ -736,7 +772,7 @@ fn real_main() -> ExitCode {
         print!("{text}");
         return ExitCode::SUCCESS;
     }
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(&argv);
     if matches!(cli.command, Command::Cpanm { .. } | Command::Debug { .. }) {
         auto(false);
     }

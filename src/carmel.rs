@@ -751,6 +751,33 @@ impl App {
                 .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()),
             None => latest(),
         }?;
+        // a cooldown (PER-91): the newest release old enough, unless an exact version was asked
+        let found = match version {
+            _ if !crate::cooldown::active() => found,
+            Some(v) if v.trim_start().starts_with("==") => found,
+            _ => {
+                let path = crate::dist::expand_pause_path(&found.distfile);
+                match crate::cooldown::release_date(&self.http, &cache_dir(), &path) {
+                    Some(date) if crate::cooldown::too_new(date) => {
+                        let below = found.version.clone().unwrap_or_default();
+                        let older = crate::cooldown::older_release(&self.http, &cache_dir(), module, version, &below);
+                        let cool = crate::cooldown::human(crate::cooldown::secs());
+                        match older {
+                            Some(o) => {
+                                // what's used shows in the changes; a newer pin stays (no downgrade)
+                                println!("Skipping {} {below}, released {} ago (cooldown {cool})", module, crate::cooldown::age(date));
+                                o
+                            }
+                            None => {
+                                println!("Skipping {} {below}, released {} ago (cooldown {cool}): no older release fits", module, crate::cooldown::age(date));
+                                return None;
+                            }
+                        }
+                    }
+                    _ => found,
+                }
+            }
+        };
         let path = crate::dist::expand_pause_path(&found.distfile);
         let info = crate::dist::DistnameInfo::new(&path);
         Some((info.distvname, found.version.unwrap_or_else(|| "0".into())))
@@ -771,6 +798,16 @@ impl App {
                 if req.accepts_str(&v) || req.is_any() {
                     let path = crate::dist::expand_pause_path(&f.distfile);
                     let name = crate::dist::DistnameInfo::new(&path).distvname;
+                    if crate::cooldown::active()
+                        && crate::cooldown::release_date(&self.http, &cache_dir(), &path).is_some_and(crate::cooldown::too_new)
+                        && crate::cooldown::older_release(&self.http, &cache_dir(), module, Some(&req.as_string()), &v).is_none()
+                    {
+                        return format!(
+                            "error: no release of {module} satisfies {} and is older than the cooldown ({}); the latest, {v}, is too new\n",
+                            show_req(&req.as_string()),
+                            crate::cooldown::human(crate::cooldown::secs())
+                        );
+                    }
                     match self.build_failure.borrow().as_ref() {
                         Some(log) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", log.display()),
                         None => format!("error: {name} (for {module}) didn't install\n"),
@@ -2602,9 +2639,14 @@ impl<'a> Resolver<'a> {
             let artifact = match dist {
                 Some(d) => self.repo.find_dist_where(module, &d.name, ok).or_else(|| self.repo.find_dist(module, &d.name).filter(|a| ok(a))),
                 None if pin.is_some() => self.repo.find_match(module, ok),
+                // a cooldown: the engine picks each version the snapshot doesn't pin, by date
+                // (PER-91); what's in the store may be too new
+                None if crate::cooldown::active() && self.allowed.is_none() => None,
                 None => {
+                    // CPAN's latest, until the engine has chosen (then its choice stands)
                     let floor = self
                         .latest()
+                        .filter(|_| self.allowed.is_none())
                         .and_then(|i| i.lookup(module))
                         .and_then(|f| f.version)
                         .filter(|v| v != "undef" && root.accepts_module(module, v))
