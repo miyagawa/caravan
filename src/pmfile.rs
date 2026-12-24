@@ -56,10 +56,20 @@ pub fn extract_packages(dir: &Path, meta: &Meta, perl: &Path) -> BTreeMap<String
         .collect();
     for f in files {
         for (pkg, ver) in parse_file(&dir.join(&f), perl) {
+            if no_index_package(meta, &pkg) {
+                continue;
+            }
             provides.entry(pkg).or_insert(Provided { file: f.clone(), version: ver });
         }
     }
     provides
+}
+
+/// META no_index `package` / `namespace` hides a package, as Parse::PMFile's _filter_ppps
+/// does: `package Foo` skips Foo itself, `namespace Foo` skips Foo::* but not Foo.
+fn no_index_package(meta: &Meta, pkg: &str) -> bool {
+    meta.no_index_packages.iter().any(|p| pkg == p.trim_end_matches("::"))
+        || meta.no_index_namespaces.iter().any(|n| pkg.strip_prefix(n.trim_end_matches("::")).is_some_and(|r| r.starts_with("::")))
 }
 
 /// Packages declared in a file, each with its version (None = undef).
@@ -378,5 +388,18 @@ mod static_version_tests {
         let pkgs = parse_file(&f, Path::new("perl"));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(pkgs, vec![("Module::Find".to_string(), Some("0.09".to_string()))]);
+    }
+
+    #[test]
+    fn no_index_package_namespace() {
+        let dir = std::env::temp_dir().join(format!("bead-noindex-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("META.json"), r#"{"name":"Foo","version":"1","no_index":{"package":["Foo::Hidden"],"namespace":["Foo::Internal::"]}}"#).unwrap();
+        std::fs::write(dir.join("lib/Foo.pm"), "package Foo;\npackage Foo::Hidden;\npackage Foo::Hidden::Not;\npackage Foo::Internal;\npackage Foo::Internal::X;\npackage Foo::InternalY;\n1;\n").unwrap();
+        let meta = Meta::load(&dir.join("META.json")).unwrap();
+        let got: Vec<String> = extract_packages(&dir, &meta, Path::new("perl")).into_keys().collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        // as Parse::PMFile: package matches exactly, namespace only below it
+        assert_eq!(got, ["Foo", "Foo::Hidden::Not", "Foo::Internal", "Foo::InternalY"]);
     }
 }

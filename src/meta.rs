@@ -81,6 +81,8 @@ pub struct Meta {
     pub x_use_unsafe_inc: Option<String>,
     pub no_index_dirs: Vec<String>,
     pub no_index_files: Vec<String>,
+    pub no_index_packages: Vec<String>,
+    pub no_index_namespaces: Vec<String>,
 }
 
 fn value_str(v: &Value) -> String {
@@ -133,17 +135,29 @@ impl Meta {
             _ => None,
         });
         m.x_use_unsafe_inc = v.get("x_use_unsafe_inc").map(value_str);
-        if let Some(ni) = v.get("no_index") {
-            let list = |k: &str| -> Vec<String> {
-                match ni.get(k) {
+        // as CPAN::Meta::Converter cleans it up (_no_index_directory, _no_index_1_2): a bare
+        // string or list means both directories and files, `dir` replaces `directory`, `files`
+        // is `file`, and an old META's `private` stands in for a missing no_index
+        if let Some(ni) = v.get("no_index").or_else(|| v.get("private")) {
+            let list = |x: Option<&Value>| -> Vec<String> {
+                match x {
                     Some(Value::Array(a)) => a.iter().map(value_str).collect(),
                     Some(Value::String(s)) => vec![s.clone()],
                     _ => vec![],
                 }
             };
-            m.no_index_dirs = list("directory");
-            m.no_index_dirs.extend(list("dir"));
-            m.no_index_files = list("file");
+            match ni {
+                Value::Object(o) => {
+                    m.no_index_dirs = list(o.get("dir").or_else(|| o.get("directory")));
+                    m.no_index_files = list(o.get("file").or_else(|| o.get("files")));
+                    m.no_index_packages = list(o.get("package"));
+                    m.no_index_namespaces = list(o.get("namespace"));
+                }
+                other => {
+                    m.no_index_dirs = list(Some(other));
+                    m.no_index_files = m.no_index_dirs.clone();
+                }
+            }
         }
 
         let spec_v2 = v
