@@ -2044,6 +2044,9 @@ impl Engine {
             let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(if d.version.is_empty() { "0" } else { d.version.as_str() }))).collect();
             match self.save_meta(stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version, configure) {
                 Ok(Some(artifact)) => {
+                    if let Some(ib) = self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
+                        crate::store::fix_staging_paths(&artifact, &Path::new(&ib).join("lib/perl5").join(&self.perl.archname), &job.closure);
+                    }
                     self.record_closure(&artifact, job);
                     DepOutcome::Artifact(artifact)
                 }

@@ -727,6 +727,17 @@ pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout) -> Vec<Result
         for ((job, manifest), r) in jobs.iter().zip(&manifests).zip(&results) {
             let (Ok(files), Some(store)) = (r, job.dir.parent().and_then(Path::parent).and_then(Path::parent)) else { continue };
             let to_dir = blib_targets(manifest, layout);
+            // libtool archives: store paths in them become the lib's, as cpanm's are (PER-97)
+            for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "la")) {
+                rewrite_la(f, &|p: &str| {
+                    let rest = Path::new(p).strip_prefix(store).ok()?;
+                    let parts: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                    let i = parts.iter().position(|c| c == "blib")?;
+                    let target = to_dir(parts.get(i + 1)?)?.join(parts[i + 2..].iter().collect::<PathBuf>());
+                    let target = std::path::absolute(&target).ok()?;
+                    target.exists().then(|| target.display().to_string())
+                });
+            }
             for f in files.iter().filter(|f| may_be_macho(f)) {
                 if cfg!(target_os = "macos") {
                     relink_macho(f, store, &to_dir);
@@ -919,15 +930,23 @@ fn relink_macho(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathB
     if !matches!(magic, [0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe] | [0xce, 0xfa, 0xed, 0xfe]) {
         return;
     }
+    let Some(dir) = file.parent() else { return };
+    let map = |p: &str| rolled_out(p, store, to_dir, dir).map(|r| format!("@loader_path/{}", r.display()));
+    let id = |p: &str| Path::new(p).starts_with(store).then(|| format!("@rpath/{}", Path::new(p).file_name().unwrap_or_default().to_string_lossy()));
+    edit_macho(file, &store.to_string_lossy(), &map, &id);
+}
+
+/// Change a Mach-O file's load commands that name a path containing `needle`: LC_RPATH and
+/// the LC_*_DYLIB loads through `map`, its own LC_ID_DYLIB through `id` (None keeps one),
+/// with install_name_tool, then re-sign it ad hoc.
+fn edit_macho(file: &Path, needle: &str, map: &dyn Fn(&str) -> Option<String>, id: &dyn Fn(&str) -> Option<String>) {
     let Ok(bytes) = std::fs::read(file) else { return };
-    let needle = store.to_string_lossy();
-    if !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()) {
+    let macho = matches!(bytes.get(..4), Some([0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe] | [0xce, 0xfa, 0xed, 0xfe]));
+    if !macho || !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()) {
         return;
     }
     let Ok(out) = std::process::Command::new("otool").arg("-l").arg(file).output() else { return };
     let text = String::from_utf8_lossy(&out.stdout);
-    let Some(dir) = file.parent() else { return };
-    let map = |p: &str| rolled_out(p, store, to_dir, dir).map(|r| format!("@loader_path/{}", r.display()));
     let mut args: Vec<String> = vec![];
     let mut cmd = "";
     for line in text.lines().map(str::trim) {
@@ -935,11 +954,14 @@ fn relink_macho(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathB
             cmd = c;
         } else if let Some(v) = line.strip_prefix("path ").or_else(|| line.strip_prefix("name ")) {
             let p = v.rsplit_once(" (offset").map_or(v, |(p, _)| p);
-            if let Some(new) = map(p) {
+            if cmd == "LC_ID_DYLIB" {
+                if let Some(new) = id(p) {
+                    args.extend(["-id".into(), new]);
+                }
+            } else if let Some(new) = map(p) {
                 match cmd {
                     "LC_RPATH" => args.extend(["-rpath".into(), p.into(), new]),
                     "LC_LOAD_DYLIB" | "LC_LOAD_WEAK_DYLIB" | "LC_REEXPORT_DYLIB" => args.extend(["-change".into(), p.into(), new]),
-                    "LC_ID_DYLIB" => args.extend(["-id".into(), format!("@rpath/{}", Path::new(p).file_name().unwrap_or_default().to_string_lossy())]),
                     _ => {}
                 }
             }
@@ -952,6 +974,109 @@ fn relink_macho(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathB
     if quiet(std::process::Command::new("install_name_tool").args(&args).arg(file)) {
         quiet(std::process::Command::new("codesign").args(["-f", "-s", "-"]).arg(file));
         crate::trace::mark(|| format!("relinked {}", file.display()));
+    }
+}
+
+/// Rewrite the paths in a libtool archive (.la): its `libdir` and the libraries and `-L`
+/// dirs in `dependency_libs`, through `map` (None keeps a path). Written only on a change.
+pub fn rewrite_la(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
+    let Ok(text) = std::fs::read_to_string(file) else { return };
+    let mut changed = false;
+    let out: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let field = |key: &str| line.strip_prefix(key).and_then(|v| v.strip_prefix('\'')).and_then(|v| v.strip_suffix('\''));
+            if let Some(v) = field("libdir=") {
+                if let Some(n) = map(v) {
+                    changed = true;
+                    return format!("libdir='{}'", trim_slash(&n));
+                }
+            } else if let Some(v) = field("dependency_libs=") {
+                let toks: Vec<String> = v
+                    .split(' ')
+                    .map(|t| {
+                        let (pre, path) = t.strip_prefix("-L").map_or(("", t), |p| ("-L", p));
+                        match (path.starts_with('/'), map(path).map(|n| trim_slash(&n))) {
+                            (true, Some(n)) => {
+                                changed = true;
+                                format!("{pre}{n}")
+                            }
+                            _ => t.to_string(),
+                        }
+                    })
+                    .collect();
+                return format!("dependency_libs='{}'", toks.join(" "));
+            }
+            line.to_string()
+        })
+        .collect();
+    if changed {
+        let tmp = file.with_extension(format!("la.tmp.{}", std::process::id()));
+        let mut body = out.join("\n");
+        if text.ends_with('\n') {
+            body.push('\n');
+        }
+        if std::fs::write(&tmp, body).is_ok() {
+            if let Ok(m) = std::fs::metadata(file) {
+                let _ = std::fs::set_permissions(&tmp, m.permissions());
+            }
+            let _ = std::fs::rename(&tmp, file);
+        }
+    }
+}
+
+/// A path without the trailing '/' that joining an empty one leaves, and with no `//`
+fn trim_slash(p: &str) -> String {
+    let mut s = p.to_string();
+    while s.contains("//") {
+        s = s.replace("//", "/");
+    }
+    if s.len() > 1 { s.trim_end_matches('/').to_string() } else { s }
+}
+
+/// A fresh artifact names the lib it was built for (INSTALL_BASE, bead's staging lib, which
+/// is never filled): libtool writes it as the libdir of its .la files and the install name
+/// of its shared libraries, and the libraries linked against them load them from there; its
+/// .la files also name the dependencies' work dirs. Nothing is there later, so the next link
+/// fails, or the module doesn't load (PER-97). Point them into the store: a path under
+/// `staging_arch` to this artifact's blib/arch when it has it, else to the closure artifact
+/// that has it; a dir that resolves into an artifact (a work dir left as a symlink to the
+/// store) to where it resolves. Rollout then makes them the lib's. ELF RUNPATHs aren't done
+/// yet (a store path is longer than the staging one, and they're rewritten in place).
+pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBuf]) {
+    let arch = artifact.join("blib/arch");
+    let mut files = vec![];
+    walk_files(&arch, &mut files);
+    let (las, others): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|f| f.extension().is_some_and(|e| e == "la"));
+    let in_staging = |p: &str| -> Option<String> {
+        let rel = Path::new(p).strip_prefix(staging_arch).ok()?;
+        let own = arch.join(rel);
+        if own.exists() {
+            return Some(own.display().to_string());
+        }
+        closure.iter().map(|c| c.join("blib/arch").join(rel)).find(|c| c.exists()).map(|c| c.display().to_string())
+    };
+    if cfg!(target_os = "macos") {
+        let needle = staging_arch.to_string_lossy();
+        for f in others.iter().filter(|f| may_be_macho(f) && !f.is_symlink()) {
+            // a library's own install name is where it is in the store
+            let id = |p: &str| Path::new(p).strip_prefix(staging_arch).ok().map(|_| f.display().to_string());
+            edit_macho(f, &needle, &in_staging, &id);
+        }
+    }
+    if las.is_empty() {
+        return;
+    }
+    let map = |p: &str| -> Option<String> {
+        let path = Path::new(p);
+        if path.starts_with(staging_arch) {
+            return in_staging(p);
+        }
+        let real = std::fs::canonicalize(path).ok()?;
+        (real != path && closure.iter().chain(std::iter::once(&artifact.to_path_buf())).any(|c| real.starts_with(c))).then(|| real.display().to_string())
+    };
+    for la in &las {
+        rewrite_la(la, &map);
     }
 }
 
@@ -1233,5 +1358,26 @@ mod elf_tests {
         let mut be = b.clone();
         be[5] = 2;
         assert!(elf_rpath_edits(&be, &map).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod la_tests {
+    use super::fix_staging_paths;
+
+    #[test]
+    fn la_paths_into_the_store() {
+        let t = std::env::temp_dir().join(format!("bead-la-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (staging, a, dep) = (t.join("tmp/install-1/lib/perl5/arch"), t.join("store/A/Alien-A-1"), t.join("store/B/Alien-B-1"));
+        std::fs::create_dir_all(a.join("blib/arch")).unwrap();
+        std::fs::create_dir_all(dep.join("blib/arch")).unwrap();
+        std::fs::write(dep.join("blib/arch/libb.la"), "").unwrap();
+        let s = staging.display();
+        std::fs::write(a.join("blib/arch/liba.la"), format!("# x\ndependency_libs=' -L/nowhere {s}/libb.la -lm'\ninstalled=yes\nlibdir='{s}'\n")).unwrap();
+        fix_staging_paths(&a, &staging, std::slice::from_ref(&dep));
+        let out = std::fs::read_to_string(a.join("blib/arch/liba.la")).unwrap();
+        assert_eq!(out, format!("# x\ndependency_libs=' -L/nowhere {}/blib/arch/libb.la -lm'\ninstalled=yes\nlibdir='{}/blib/arch'\n", dep.display(), a.display()));
+        let _ = std::fs::remove_dir_all(&t);
     }
 }
