@@ -587,7 +587,7 @@ impl App {
             })
             .unwrap_or_default();
         let build_keys = self.cpanfile().ok().map(|cf| cf.options.iter().filter_map(|(m, o)| Some((m.clone(), o.build_key()?))).collect()).unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, build_keys, why: Default::default(), frozen: self.frozen.get(), allowed: None }
+        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, build_keys, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -1246,7 +1246,7 @@ impl App {
             self.repo().preload(&s.dists.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
         }
         loop {
-            let pass = |allowed: Option<&HashSet<PathBuf>>| -> Result<(Vec<PathBuf>, Requirements, Vec<String>)> {
+            let pass = |allowed: Option<&HashSet<PathBuf>>, fallback: Option<&HashSet<PathBuf>>| -> Result<(Vec<PathBuf>, Requirements, Vec<String>)> {
                 let mut root = root.clone();
                 let mut missing = Requirements::default();
                 let mut artifacts = vec![];
@@ -1255,6 +1255,7 @@ impl App {
                 // new requirements (all of them, without a snapshot) resolve to the latest (Carmel #65)
                 let mut resolver = self.resolver(&repo, snapshot);
                 resolver.allowed = allowed;
+                resolver.chosen = fallback;
                 if self.prefer_latest.get() && !self.frozen.get() && !test_deps {
                     let mirror = mirror.clone();
                     resolver.latest = Some(Box::new(move || self.latest_index(mirror.as_deref())));
@@ -1269,12 +1270,12 @@ impl App {
                 )?;
                 Ok((artifacts, missing, using))
             };
-            let (mut artifacts, mut missing, mut using) = pass(chosen.as_ref())?;
+            let (mut artifacts, mut missing, mut using) = pass(chosen.as_ref(), None)?;
             if chosen.is_some() && !missing.map.is_empty() {
                 // the engine counted something as satisfied that this resolver doesn't (a core
                 // module, say): what else in the store satisfies it
                 crate::trace::mark(|| format!("resolver and engine disagree on {:?}", missing.map.keys().collect::<Vec<_>>()));
-                (artifacts, missing, using) = pass(None)?;
+                (artifacts, missing, using) = pass(None, chosen.as_ref())?;
             }
             if missing.map.is_empty() {
                 if !native() && !test_deps {
@@ -2842,6 +2843,10 @@ struct Resolver<'a> {
     /// after the engine resolved the project: only the artifacts it chose, so its choice is
     /// the answer, not whichever other build in the store also satisfies a requirement
     allowed: Option<&'a HashSet<PathBuf>>,
+    /// the fallback pass after the engine ran (resolve_and_build): what it chose, which a
+    /// cooldown takes for a module the snapshot doesn't pin; anything else in the store
+    /// otherwise (a build-only dependency the engine counted as satisfied)
+    chosen: Option<&'a HashSet<PathBuf>>,
 }
 
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
@@ -2900,8 +2905,23 @@ impl<'a> Resolver<'a> {
                 Some(d) => self.repo.find_dist_where(module, &d.name, ok).or_else(|| self.repo.find_dist(module, &d.name).filter(|a| ok(a))),
                 None if pin.is_some() => self.repo.find_match(module, ok),
                 // a cooldown: the engine picks each version the snapshot doesn't pin, by date
-                // (PER-91); what's in the store may be too new
-                None if crate::cooldown::active() && self.allowed.is_none() => None,
+                // (PER-91); what's in the store may be too new. Not for a module the cooldown
+                // exempts: refusing its fresh build failed `bead update --cooldown-exempt Foo Foo`
+                // with "didn't install" (PER-119)
+                None if crate::cooldown::applies(module) && self.allowed.is_none() => match self.chosen {
+                    // before the engine ran: let it pick, by date
+                    None => None,
+                    // the fallback pass (PER-119): the engine's pick, else a build in the store
+                    // released before the cooldown (one with no known date goes, as the
+                    // engine's "Couldn't find when ... was released; using it")
+                    Some(c) => self.repo.find_match(module, |a| ok(a) && c.contains(&a.path) && accepts_all(root, a.provides())).or_else(|| {
+                        let http = Http::new();
+                        self.repo.find_match(module, |a| {
+                            ok(a) && accepts_all(root, a.provides())
+                                && !crate::cooldown::release_date(&http, &cache_dir(), &crate::dist::expand_pause_path(a.pathname())).is_some_and(crate::cooldown::too_new)
+                        })
+                    }),
+                },
                 None => {
                     // CPAN's latest, until the engine has chosen (then its choice stands)
                     let floor = self

@@ -61,6 +61,13 @@ like $snap->(), qr/^  Try-Tiny-0\.31$/m;
 $app->cmd($bead, "list", "--outdated", "--cooldown", "${days}d");
 like $app->stdout, qr/^Try-Tiny 0\.31 -> 0\.32 +held back by the cooldown \(\d+ days old; cooldown ${days}d\); `bead update --cooldown-exempt Try::Tiny Try::Tiny` to take it$/m, "--outdated shows the cooldown, and how to take the release";
 
+# ... and the command it prints takes it (PER-119: "Try-Tiny-0.32 (for Try::Tiny) didn't install")
+$app->cmd($bead, "update", "--cooldown", "${days}d", "--cooldown-exempt", "Try::Tiny", "Try::Tiny");
+is $app->exit_code, 0, "the hint's command" or diag $app->stderr;
+like $snap->(), qr/^  Try-Tiny-0\.32$/m, "takes the release the cooldown held back";
+$app->dir->child('cpanfile.snapshot')->remove;
+$app->cmd_ok($bead, "install", "--cooldown", "${days}d");
+
 # an exact version is taken as asked
 $app->write_cpanfile("requires 'Try::Tiny', '== 0.32';\n");
 $app->cmd_ok($bead, "install", "--cooldown", "${days}d");
