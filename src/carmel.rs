@@ -97,13 +97,34 @@ fn cached_archive_sha256(pathname: &str) -> Option<String> {
     })
 }
 
-/// `<sha256>  <pathname>` lines
-fn read_integrity(path: &Path) -> HashMap<String, String> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once("  ").map(|(h, p)| (p.trim().to_string(), h.trim().to_string())))
-        .collect()
+/// `<sha256>  <pathname>` lines. No file is no lock; any other read error, or a line that
+/// isn't one of those, is an error rather than a lock that checks nothing (PER-116).
+fn read_integrity(path: &Path) -> Result<HashMap<String, String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(e) => bail!("Can't read {}: {e}\n", path.display()),
+    };
+    parse_integrity(&text).map_err(|e| anyhow!("{}: {e}\n", path.display()))
+}
+
+fn parse_integrity(text: &str) -> Result<HashMap<String, String>, String> {
+    let mut m = HashMap::new();
+    for (n, l) in text.lines().enumerate() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let (h, p) = l.split_once("  ").map(|(h, p)| (h.trim(), p.trim())).ok_or_else(|| format!("line {} isn't `<sha256>  <pathname>`", n + 1))?;
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) || p.is_empty() {
+            return Err(format!("line {} isn't `<sha256>  <pathname>`", n + 1));
+        }
+        if let Some(old) = m.insert(p.to_string(), h.to_ascii_lowercase())
+            && old != h.to_ascii_lowercase()
+        {
+            return Err(format!("{p} is listed twice, with different hashes"));
+        }
+    }
+    Ok(m)
 }
 
 /// The native commands (bead install/add/remove) share Carmel's machinery but not its
@@ -706,7 +727,7 @@ impl App {
             engine.set_cpanfile_options(cf);
         }
         if integrity_enabled() {
-            engine.set_integrity(read_integrity(&self.integrity_path()));
+            engine.set_integrity(read_integrity(&self.integrity_path())?);
         }
         let ok = engine.run();
         BUILT.fetch_add(engine.built_count(), std::sync::atomic::Ordering::Relaxed);
@@ -1336,7 +1357,7 @@ impl App {
         if !integrity_enabled() {
             return Ok(BTreeMap::new());
         }
-        let old = read_integrity(&path);
+        let old = read_integrity(&path)?;
         let mut new = BTreeMap::new();
         for a in artifacts {
             let p = a.pathname();
@@ -1431,7 +1452,7 @@ impl App {
             return Ok(());
         }
         let path = self.integrity_path();
-        let old = read_integrity(&path);
+        let old = read_integrity(&path)?;
         let mut new = self.locked_hashes(artifacts)?;
         for p in kept {
             if let Some(h) = old.get(p) {
@@ -3187,6 +3208,17 @@ mod tests {
         assert_eq!(advisories_then(&data, "Plack", "1.0030", &now, "1.0057"), "3 advisories (1 critical, 1 high, 1 unrated) affect 1.0030; 1.0057 fixes 2 of them");
         let now = data.affecting("Plack", "1.0055");
         assert_eq!(advisories_then(&data, "Plack", "1.0055", &now, "1.0057"), "1 advisory (1 high) affects 1.0055; 1.0057 is affected too");
+    }
+
+    #[test]
+    fn integrity_lines() {
+        let h = "a".repeat(64);
+        let ok = parse_integrity(&format!("{h}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n\n{h}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n")).unwrap();
+        assert_eq!(ok.get("E/ET/ETHER/Try-Tiny-0.32.tar.gz"), Some(&h));
+        assert!(parse_integrity("not a hash line\n").unwrap_err().contains("line 1"));
+        assert!(parse_integrity(&format!("{}  X/Foo-1.tar.gz\n", "z".repeat(64))).is_err());
+        let two = format!("{h}  X/Foo-1.tar.gz\n{}  X/Foo-1.tar.gz\n", "b".repeat(64));
+        assert!(parse_integrity(&two).unwrap_err().contains("listed twice"));
     }
 
     #[test]

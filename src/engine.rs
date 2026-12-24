@@ -1436,6 +1436,11 @@ impl Engine {
                     }
                     dist.sha256 = Some(got);
                 }
+                // a locked archive that can't be hashed can't be checked: not installed (PER-116)
+                Err(e) if dist.pathname.as_ref().is_some_and(|p| self.integrity.get().is_some_and(|h| h.contains_key(p))) => {
+                    job.fail(&format!("Can't hash {name} to check it against cpanfile.snapshot.sha256: {e}; refusing to install it"), true);
+                    return None;
+                }
                 Err(e) => self.log.log(&format!("! hashing {}: {e}\n", file.display())),
             }
             job.chat(&format!("Unpacking {name}\n"));
