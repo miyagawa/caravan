@@ -270,6 +270,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         "pin" => Err(anyhow!("carmel pin is deprecated. Use `carmel update {}` instead\n", args.join(" "))),
         "inject" => app.cmd_inject(&args),
         "reinstall" => app.cmd_reinstall(&args),
+        "list" if native() && args.iter().any(|a| a == "--outdated") => app.cmd_list_outdated(),
         "list" => app.cmd_list(),
         "tree" => app.cmd_tree_args(&args),
         "show" | "info" => app.cmd_show(args.first().map(|s| s.as_str())),
@@ -1383,6 +1384,63 @@ impl App {
             println!("{} ({})", a.package(), a.version_str());
         }
         Ok(())
+    }
+
+    /// `bead list --outdated` (PER-77): the snapshot's CPAN dists with a newer release, and
+    /// whether `bead update` takes it or which requirement (the cpanfile's, or another dist's)
+    /// keeps it out. Exits 1 when any is out of date, for CI.
+    fn cmd_list_outdated(&self) -> Result<()> {
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
+        let index = self.latest_index(self.mirror().as_deref()).ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
+        let cpanfile = self.requirements()?;
+        let mut rows = vec![];
+        for d in &snapshot.dists {
+            if d.pathname.is_empty() {
+                continue; // from a url or git: no "latest" to compare with
+            }
+            let info = crate::dist::DistnameInfo::new(&d.pathname);
+            let main = info.dist.replace('-', "::");
+            let pkg = if d.provides.contains_key(&main) { main } else { match d.provides.keys().next() { Some(k) => k.clone(), None => continue } };
+            let Some(found) = index.lookup(&pkg) else { continue };
+            let latest = crate::dist::DistnameInfo::new(&found.distfile);
+            if latest.dist != info.dist || found.distfile.ends_with(&strip_pause_prefix(&d.pathname)) {
+                continue;
+            }
+            if Version::parse(&latest.version).unwrap_or_else(Version::zero) <= Version::parse(&info.version).unwrap_or_else(Version::zero) {
+                continue;
+            }
+            // who keeps the latest out: a requirement on one of the dist's packages that the
+            // latest release's version of that package doesn't meet
+            let mut blockers = vec![];
+            for p in d.provides.keys() {
+                let v = index.lookup(p).filter(|f| f.distfile == found.distfile).and_then(|f| f.version).unwrap_or_else(|| "0".into());
+                if let Some(r) = cpanfile.get(p).filter(|r| !crate::engine::satisfy_version(&v, r)) {
+                    blockers.push(format!("the cpanfile's {p} {}", show_req(r)));
+                }
+                for other in &snapshot.dists {
+                    if let Some(r) = other.requirements.get(p).filter(|r| !crate::engine::satisfy_version(&v, r)) {
+                        blockers.push(format!("{}'s {p} {}", other.name, show_req(r)));
+                    }
+                }
+            }
+            rows.push((info.dist.clone(), info.version.clone(), latest.version.clone(), pkg, blockers));
+        }
+        if rows.is_empty() {
+            println!("Every dist in cpanfile.snapshot is the latest release");
+            return Ok(());
+        }
+        let w = rows.iter().map(|r| r.0.len() + r.1.len() + r.2.len() + 5).max().unwrap_or(0);
+        for (dist, cur, new, pkg, blockers) in &rows {
+            let what = format!("{dist} {cur} -> {new}");
+            if blockers.is_empty() {
+                println!("{what:<w$}  `bead update {pkg}` takes it");
+            } else {
+                let hint = if blockers.iter().any(|b| b.starts_with("the cpanfile")) { format!("; `bead add '{pkg}>={new}'` to take it") } else { String::new() };
+                println!("{what:<w$}  held back by {}{hint}", blockers.join(", "));
+            }
+        }
+        std::io::Write::flush(&mut std::io::stdout())?;
+        std::process::exit(1);
     }
 
     fn cmd_tree(&self) -> Result<()> {

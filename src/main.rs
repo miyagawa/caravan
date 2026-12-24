@@ -107,7 +107,12 @@ enum Command {
         args: Vec<String>,
     },
     /// List the project's resolved distributions (by main module, with versions)
-    List,
+    List {
+        /// show the dists with a newer release on CPAN, and whether `bead update` takes it or
+        /// which version range keeps it out; exits 1 when any is out of date
+        #[arg(long)]
+        outdated: bool,
+    },
     /// Show the dependency tree, the part under one module, or with --invert who requires it
     Tree {
         /// a module: show only its part of the tree
@@ -731,7 +736,13 @@ fn real_main() -> ExitCode {
             }
         },
         Command::Package => in_project("package", true, || carmel::main_native(vec!["package".into()])),
-        Command::List => in_project("list", true, || carmel::main_native(vec!["list".into()])),
+        Command::List { outdated } => in_project("list", true, || {
+            let mut a = vec!["list".to_string()];
+            if outdated {
+                a.push("--outdated".into());
+            }
+            carmel::main_native(a)
+        }),
         Command::Diff { args } => in_project("diff", true, || carmel::main_native(std::iter::once("diff".to_string()).chain(args).collect())),
         Command::Tree { module, invert } => in_project("tree", true, || {
             let mut a = vec!["tree".to_string()];
