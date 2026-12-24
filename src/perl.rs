@@ -251,13 +251,26 @@ pub struct CoreList {
     /// module -> version (None = undef)
     pub versions: HashMap<String, Option<String>>,
     pub deprecated: std::collections::HashSet<String>,
+    /// the perl version it's for, as $] ("5.036000")
+    pub perl_version: String,
 }
 
+// the core modules of this perl, or of the perl version given as an argument (normalized
+// as cpm's --target-perl does: 5.36 means v5.36.0, 5.008000 is 5.008)
 const CORELIST: &str = r#"
-my $ok = eval { require Module::CoreList; exists $Module::CoreList::version{$]+0} };
+my $v = $]+0;
+if (@ARGV) {
+    require version;
+    my $t = shift;
+    $t = "v$t" if $t =~ /^5\.[1-9]\d*$/;
+    $v = eval { version->parse($t)->numify + 0 };
+    print("KNOWN\t0\n"), exit unless defined $v;
+}
+my $ok = eval { require Module::CoreList; exists $Module::CoreList::version{$v} };
 print "KNOWN\t", ($ok ? 1 : 0), "\n";
+print "VERSION\t", sprintf("%.6f", $v), "\n";
 exit unless $ok;
-my $h = $Module::CoreList::version{$]+0};
+my $h = $Module::CoreList::version{$v};
 for my $m (keys %$h) {
     my $d = eval { Module::CoreList::is_deprecated($m) } ? 1 : 0;
     print join("\t", $m, (defined $h->{$m} ? $h->{$m} : "\x02"), $d), "\n";
@@ -266,15 +279,21 @@ for my $m (keys %$h) {
 
 impl CoreList {
     pub fn load(perl: &Perl) -> CoreList {
+        CoreList::load_for(perl, None)
+    }
+
+    /// The core list of another perl version, from this perl's Module::CoreList (cpm's
+    /// --target-perl); `known` is false when Module::CoreList doesn't have it
+    pub fn load_for(perl: &Perl, target: Option<&str>) -> CoreList {
         let mut h = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname), &mut h);
-        let file = crate::cache_dir().join("perl").join(format!("corelist2-{:016x}.tsv", std::hash::Hasher::finish(&h)));
+        std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname, target), &mut h);
+        let file = crate::cache_dir().join("perl").join(format!("corelist3-{:016x}.tsv", std::hash::Hasher::finish(&h)));
         let text = match std::fs::read_to_string(&file) {
             Ok(t) if t.starts_with("KNOWN\t") => t,
             _ => {
                 crate::trace::PERL_SPAWNS.add(1);
                 crate::trace::mark(|| "reading Module::CoreList".into());
-                let out = Command::new(&perl.path).arg("-e").arg(CORELIST).env_remove("PERL5LIB").output();
+                let out = Command::new(&perl.path).arg("-e").arg(CORELIST).args(target).env_remove("PERL5LIB").output();
                 let t = match out {
                     Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
                     _ => return CoreList::default(),
@@ -295,6 +314,7 @@ impl CoreList {
             let f: Vec<&str> = line.split('\t').collect();
             match f.as_slice() {
                 ["KNOWN", k] => c.known = *k == "1",
+                ["VERSION", v] => c.perl_version = v.to_string(),
                 [m, v, d] => {
                     c.versions.insert(m.to_string(), if *v == "\x02" { None } else { Some(v.to_string()) });
                     if *d == "1" {
@@ -321,6 +341,11 @@ pub struct ModuleChecker {
 impl ModuleChecker {
     pub fn spawn(perl: &Perl) -> Result<ModuleChecker> {
         Ok(ModuleChecker { perl: perl.clone(), proc: Mutex::new(None), core: std::sync::OnceLock::new(), verify: std::env::var_os("BEAD_CHECKER_VERIFY").is_some() })
+    }
+
+    /// Is the module core in this perl?
+    pub fn is_core(&self, module: &str) -> bool {
+        self.core().versions.contains_key(module)
     }
 
     fn core(&self) -> &CoreList {

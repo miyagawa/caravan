@@ -3,7 +3,7 @@
 //! A thin shim: cpm's options are mapped onto `bead install -L DIR` / `-g`. With no
 //! modules it installs the cpanfile's requirements (runtime, build and test by default, as
 //! cpm does), preferring the versions in cpanfile.snapshot when there is one. Options
-//! that need machinery bead doesn't have (--target-perl, cpm.yml, --sudo) are refused.
+//! that need machinery bead doesn't have (cpm.yml, --sudo) are refused.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -29,8 +29,9 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-comp
       --top-level-relationship R,...  requires,recommends,suggests (default: requires)
       --with-X / --without-X (deprecated), --feature NAME, --show-build-log-on-failure, -v
       --configure-timeout/--build-timeout/--test-timeout SECS
+      --target-perl VERSION       resolve as if the perl were VERSION (its core modules, requires perl)
   Accepted and ignored: --home, --prebuilt, --retry, --color, --show-progress, --exclude-vendor
-  Not supported: --target-perl, --cpmfile, --sudo
+  Not supported: --cpmfile, --sudo
 ";
 
 pub fn main(argv: &[String]) -> ExitCode {
@@ -138,7 +139,8 @@ fn install(args: &[String]) -> ExitCode {
             "--no-static-install" => x.no_static_install = true,
             "--prebuilt" | "--no-prebuilt" | "--retry" | "--no-retry" | "--color" | "--no-color" | "--show-progress" | "--no-show-progress" | "--exclude-vendor"
             | "--no-exclude-vendor" | "--static-install" => {}
-            "--target-perl" | "--cpmfile" | "--sudo" => {
+            "--target-perl" => x.target_perl = Some(need!()),
+            "--cpmfile" | "--sudo" => {
                 eprintln!("{k} isn't supported by bead's cpm");
                 return ExitCode::from(2);
             }
@@ -191,6 +193,10 @@ fn install(args: &[String]) -> ExitCode {
         (false, true) => KeepSatisfying::All,
         (false, false) => KeepSatisfying::Ranged,
     };
+    if a.global && x.target_perl.is_some() {
+        eprintln!("--target-perl option conflicts with --global option");
+        return ExitCode::from(2);
+    }
     if !a.global {
         a.local_lib = Some(local);
     }

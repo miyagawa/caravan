@@ -259,6 +259,8 @@ pub struct Engine {
     pub opts: Options,
     pub perl: Perl,
     checker: ModuleChecker,
+    /// --target-perl's core list (PER-41)
+    target_core: Option<crate::perl::CoreList>,
     http: Http,
     pub log: Logger,
     pub base: PathBuf,
@@ -319,6 +321,17 @@ impl Engine {
             _ => Perl::find(opts.perl.as_deref())?,
         };
         opts.store_install |= opts.final_lib.is_some();
+        let target_core = match &opts.target_perl {
+            Some(t) => {
+                let c = crate::perl::CoreList::load_for(&perl, Some(t));
+                if !c.known {
+                    anyhow::bail!("Module::CoreList (of {}) does not have target perl {t}", perl.path.display());
+                }
+                opts.self_contained = true;
+                Some(c)
+            }
+            None => None,
+        };
         // cpanm's --verify checked archives against CHECKSUMS from the same mirror, which
         // can't catch a malicious mirror (and its CHECKSUMS signature check was CVE-2020-16154).
         // Accepted for compatibility; it checks nothing.
@@ -381,6 +394,7 @@ impl Engine {
             opts,
             perl,
             checker,
+            target_core,
             http: Http::new(),
             log,
             base,
@@ -1495,10 +1509,21 @@ impl Engine {
     fn check_module(&self, module: &str, want: &str) -> (bool, Option<String>) {
         let found = match self.checker.find(module, &self.search_inc, &self.perl_lib_dirs) {
             Ok(Some(f)) => f,
-            _ => return (false, None),
+            _ => {
+                self.warn_removed_core(module);
+                return (false, None);
+            }
         };
         let mut version = found.version.clone();
-        if self.opts.self_contained && found.from_perl_lib {
+        if let Some(core) = &self.target_core
+            && found.from_perl_lib
+        {
+            // in this perl's own lib: what counts is the target perl's core version
+            match core.versions.get(module) {
+                None => return (false, None),
+                Some(v) => version = v.clone(),
+            }
+        } else if self.opts.self_contained && found.from_perl_lib {
             match &found.core_version {
                 None => return (false, None),
                 Some(v) => version = v.clone(),
@@ -1529,8 +1554,25 @@ impl Engine {
         !ok
     }
 
+    /// cpm's warning for a module that's core in --target-perl's perl but not in this one
+    fn warn_removed_core(&self, module: &str) {
+        static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+        let Some(core) = &self.target_core else { return };
+        if !core.versions.contains_key(module) || self.checker.is_core(module) {
+            return;
+        }
+        if WARNED.lock().unwrap().get_or_insert_with(HashSet::new).insert(module.to_string()) {
+            eprintln!("WARN {module} used to be core in {}, but not in {}, so will be installed", normal_version(&core.perl_version), normal_version(&self.perl.version));
+        }
+    }
+
     fn check_perl_version(&self, want: &str) -> bool {
-        satisfy_version(&self.perl.version, want)
+        satisfy_version(self.perl_version(), want)
+    }
+
+    /// The perl version requirements are checked against: --target-perl's, or this perl's
+    fn perl_version(&self) -> &str {
+        self.target_core.as_ref().map_or(&self.perl.version, |c| &c.perl_version)
     }
 
     /// CPAN::Meta::Check::check_requirements over the requires-type deps.
@@ -1542,13 +1584,24 @@ impl Engine {
         let mut fail = vec![];
         for (module, want) in &reqs.map {
             if module == "perl" {
-                if !satisfy_version(&self.perl.version, want) {
-                    fail.push(format!("Your Perl ({}) is not in the range '{}'", self.perl.version, want));
+                if !satisfy_version(self.perl_version(), want) {
+                    fail.push(format!("Your Perl ({}) is not in the range '{}'", self.perl_version(), want));
                 }
                 continue;
             }
             match self.checker.find(module, &self.search_inc, &self.perl_lib_dirs) {
-                Ok(Some(f)) => {
+                Ok(Some(mut f)) => {
+                    if let Some(core) = &self.target_core
+                        && f.from_perl_lib
+                    {
+                        match core.versions.get(module) {
+                            Some(v) => f.version = v.clone(),
+                            None => {
+                                fail.push(format!("Module '{module}' is not installed"));
+                                continue;
+                            }
+                        }
+                    }
                     let v = f.version.clone().unwrap_or_else(|| "0".into());
                     if !satisfy_version(&v, want) {
                         fail.push(format!("Installed version ({}) of {} is not in range '{}'", f.version.unwrap_or_else(|| "undef".into()), module, want));
@@ -1572,7 +1625,7 @@ impl Engine {
             }
             if dep.module == "perl" {
                 if dep.is_requirement() && !self.check_perl_version(&dep.version) {
-                    job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl.version), false);
+                    job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl_version()), false);
                     fail.push("perl".to_string());
                 }
             } else if self.should_install(job, &dep.module, &dep.version) {
@@ -2717,6 +2770,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn normal_version() {
+        assert_eq!(super::normal_version("5.010001"), "v5.10.1");
+        assert_eq!(super::normal_version("5.034001"), "v5.34.1");
+        assert_eq!(super::normal_version("5.008"), "v5.8.0");
+        assert_eq!(super::normal_version("5.036000"), "v5.36.0");
+    }
+
+    #[test]
     fn cpan_fallback() {
         let u = |s: &str| s.to_string();
         assert_eq!(
@@ -2780,4 +2841,12 @@ fn with_cpan_fallback(uris: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// "5.010001" -> "v5.10.1", as version->parse($])->normal
+fn normal_version(v: &str) -> String {
+    let (major, frac) = v.split_once('.').unwrap_or((v, ""));
+    let frac = format!("{frac:0<6}");
+    let n = |s: &str| s.parse::<u32>().unwrap_or(0);
+    format!("v{}.{}.{}", major, n(&frac[0..3]), n(&frac[3..6]))
 }

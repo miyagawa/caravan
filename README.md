@@ -196,8 +196,9 @@ it under that name does the same. They run against the original tools' test suit
 project, use `bead cpm install -L DIR Foo`: it builds through bead's shared store, so a
 module built once is copied into the next lib instead of built again.
 
-`bead cpm` covers `cpm install` and its common options. cpm.yml, `--target-perl` and
-`--sudo` aren't supported, nor are custom resolver or builder plugins.
+`bead cpm` covers `cpm install` and its common options, `--target-perl` included (core
+modules and `requires 'perl'` are judged for that perl version, from Module::CoreList).
+cpm.yml and `--sudo` aren't supported, nor are custom resolver or builder plugins.
 
 Some behaviours were changed on purpose:
 

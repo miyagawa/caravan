@@ -401,6 +401,8 @@ pub(crate) struct InstallExtra {
     /// `requires 'perl', ...` of that cpanfile
     pub perl_req: Option<String>,
     pub no_static_install: bool,
+    /// cpm's --target-perl
+    pub target_perl: Option<String>,
     pub keep_satisfying_targets: options::KeepSatisfying,
     /// install every artifact built or reused, not just the targets' runtime closure (cpm --final-install=all)
     pub final_install_all: bool,
@@ -660,6 +662,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     }
     o.keep_satisfying_targets = x.keep_satisfying_targets;
     o.dev_modules = x.dev_modules;
+    o.target_perl = x.target_perl;
     if x.no_static_install {
         o.static_install = false;
     }

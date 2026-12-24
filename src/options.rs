@@ -69,6 +69,9 @@ pub struct Options {
     pub perl: Option<String>,
     pub local_lib: Option<String>,
     pub self_contained: bool,
+    /// cpm's --target-perl: resolve as if the perl were this version (core modules and
+    /// `requires 'perl'` from its Module::CoreList entry); implies self_contained
+    pub target_perl: Option<String>,
     pub exclude_vendor: bool,
     pub configure_timeout: u64,
     pub build_timeout: u64,
@@ -135,6 +138,7 @@ impl Default for Options {
             perl: None,
             local_lib: None,
             self_contained: false,
+            target_perl: None,
             exclude_vendor: false,
             configure_timeout: 60,
             build_timeout: 3600,
