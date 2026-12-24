@@ -2184,7 +2184,8 @@ impl Engine {
             json["build_key"] = o.build_key().into();
             json["build_options"] = o.build_options_json();
         }
-        if from_cpan {
+        // a store build's lib is thrown away; rollout writes .meta from the artifact (PER-46)
+        if from_cpan && self.opts.artifact_repo.is_none() {
             let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
                 Some(ib) => format!("{ib}/lib/perl5"),
                 None => self.perl.cfg("sitelibexp").to_string(),
