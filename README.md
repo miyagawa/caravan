@@ -88,7 +88,7 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 | `bead tree [Foo]` | the dependency tree, or the part under Foo |
 | `bead tree --invert Foo` | what requires Foo, every path up to the cpanfile ("why is this here?"); a dist shown before ends in `(*)` |
 | `bead show Foo` | Foo's version, distribution and place in the store |
-| `bead diff [REF]` | what changed in `cpanfile.snapshot` since git's HEAD (or REF; or between two snapshot files), and what each changed dist's changelog adds; `--no-changes` for the list only |
+| `bead diff [REF]` | what changed in `cpanfile.snapshot` since git's HEAD (or REF; or between two snapshot files), and what each changed dist's changelog adds; `--no-changes` for the list only; `--code` (or `--code=Foo`) for the upgraded dists' code diff between releases |
 
 `bead init` starts a project in the current directory. `bead perl list / install / pin /
 find / uninstall` manages perls anywhere.

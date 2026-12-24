@@ -33,6 +33,16 @@ unlike $out, qr/^  0\.30 /m, "not 0.30, which was there before";
 $app->cmd_ok($bead, "diff", "--no-changes");
 unlike $app->stdout, qr/Changes\):/, "--no-changes: the list only";
 
+# --code: the upgraded dists' code diff (Carmel #86)
+$app->cmd_ok($bead, "diff", "--code");
+like $app->stdout, qr{^--- Try-Tiny-0\.30/lib/Try/Tiny\.pm\n\+\+\+ Try-Tiny-0\.32/lib/Try/Tiny\.pm$}m, "--code";
+unlike $app->stdout, qr/Test-Fatal/, "added dists have nothing to compare";
+$app->cmd_ok($bead, "diff", "--code=Try::Tiny");
+like $app->stdout, qr{^\+\+\+ Try-Tiny-0\.32/}m, "--code=MODULE";
+$app->cmd($bead, "diff", "--code=Test::Fatal");
+isnt $app->exit_code, 0;
+like $app->stderr, qr/No upgraded dist providing Test::Fatal/;
+
 # two snapshot files
 my $old = $dir->child('old.snapshot');
 $old->spew(scalar `git -C $dir show HEAD:cpanfile.snapshot`);

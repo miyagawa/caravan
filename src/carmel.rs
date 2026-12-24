@@ -59,13 +59,15 @@ Runs a perl script (a .pl or .t file, a file with a perl #!), or perl switches s
 Removes the modules' requires lines from the cpanfile (any phase), then installs and
 rewrites cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
 ",
-        "diff" => "Usage: bead diff [REF | OLD NEW] [--no-changes]
+        "diff" => "Usage: bead diff [REF | OLD NEW] [--no-changes] [--code[=MODULE,...]]
 
 Shows what changed in cpanfile.snapshot: added, removed and upgraded dists, with what
 each upgraded dist's changelog adds. With no arguments it compares against git's HEAD;
 REF compares against that commit, and OLD NEW compares two snapshot files.
 
-  --no-changes   the list of changes only, without the changelog entries
+  --no-changes            the list of changes only, without the changelog entries
+  --code[=MODULE,...]     the code diff of each upgraded dist (or of the dists providing
+                          MODULEs) between its old and new release, instead of changelogs
 ",
         "test-deps" => "Usage: bead test-deps [-j N] [--timeout SECONDS] [MODULE...]
 
@@ -1871,11 +1873,15 @@ impl App {
     /// downgraded dist, what its changelog adds (PER-76).
     fn cmd_diff_native(&self, args: &[String]) -> Result<()> {
         let mut no_changes = false;
+        // --code: the code diff of the upgraded dists (Some(empty): all of them), Carmel #86
+        let mut code: Option<Vec<String>> = None;
         let mut pos = vec![];
         for a in args {
             match a.as_str() {
                 "--no-changes" => no_changes = true,
-                s if s.starts_with('-') => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes]\n"),
+                "--code" => code = Some(vec![]),
+                s if s.starts_with("--code=") => code = Some(s["--code=".len()..].split(',').filter(|m| !m.is_empty()).map(String::from).collect()),
+                s if s.starts_with('-') => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes] [--code[=MODULE,...]]\n"),
                 s => pos.push(s.to_string()),
             }
         }
@@ -1883,12 +1889,15 @@ impl App {
             [] => (self.git_snapshot("HEAD")?, Snapshot::load(&self.snapshot_path())?, "HEAD".to_string()),
             [r] => (self.git_snapshot(r)?, Snapshot::load(&self.snapshot_path())?, r.clone()),
             [a, b] => (Snapshot::load(Path::new(a))?, Snapshot::load(Path::new(b))?, a.clone()),
-            _ => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes]\n"),
+            _ => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes] [--code[=MODULE,...]]\n"),
         };
         let changes = snapshot_changes(&old, &new);
         if changes.is_empty() {
             println!("No changes to the snapshot since {against}");
             return Ok(());
+        }
+        if let Some(only) = code {
+            return self.code_diff(&changes, &new, &only);
         }
         for c in &changes {
             println!("{}", c.summary());
@@ -1932,6 +1941,57 @@ impl App {
         }
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(())
+    }
+
+    /// bead diff --code: each upgraded dist's old and new archives unpacked side by side and
+    /// compared with `git diff --no-index`, as Dist-1.0/lib/... vs Dist-1.1/lib/...
+    fn code_diff(&self, changes: &[SnapshotChange], new: &Snapshot, only: &[String]) -> Result<()> {
+        let wanted = |c: &SnapshotChange| {
+            only.is_empty()
+                || only.iter().any(|m| m == &c.dist || new.dists.iter().any(|d| d.name.starts_with(&format!("{}-", c.dist)) && d.provides.contains_key(m)))
+        };
+        let picked: Vec<&SnapshotChange> = changes.iter().filter(|c| c.kind == 'M' && wanted(c)).collect();
+        if picked.is_empty() {
+            bail!("No upgraded dist {}to show the code of\n", if only.is_empty() { String::new() } else { format!("providing {} ", only.join(", ")) });
+        }
+        let tmp = bead_home().join("tmp").join(format!("diff-{}", std::process::id()));
+        let result = (|| -> Result<()> {
+            for c in picked {
+                let (Some(o), Some(n)) = (&c.old, &c.new) else { continue };
+                if o.pathname.is_empty() || n.pathname.is_empty() {
+                    println!("{} {} -> {}: not from CPAN, no archives to compare", c.dist, o.version, n.version);
+                    continue;
+                }
+                let work = tmp.join("code").join(&c.dist);
+                let side = |p: &str, label: String, sub: &str| -> Result<String> {
+                    let file = self.dist_archive(p, &tmp)?;
+                    let into = work.join(sub);
+                    std::fs::create_dir_all(&into)?;
+                    let root = crate::unpack::unpack(&file, &into)?;
+                    std::fs::rename(&root, work.join(&label))?;
+                    Ok(label)
+                };
+                let a = side(&o.pathname, format!("{}-{}", c.dist, o.version), "a")?;
+                let b = side(&n.pathname, format!("{}-{}", c.dist, n.version), "b")?;
+                std::io::Write::flush(&mut std::io::stdout())?;
+                let st = std::process::Command::new("git")
+                    .args(["--no-pager", "diff", "--no-index", "--no-prefix", "--"])
+                    .args([&a, &b])
+                    .current_dir(&work)
+                    .status()
+                    .map_err(|e| anyhow!("running git diff: {e}"))?;
+                // 1: they differ; no code: killed, as by SIGPIPE under `| head`
+                if st.code().is_none() {
+                    return Ok(());
+                }
+                if !matches!(st.code(), Some(0 | 1)) {
+                    bail!("git diff failed for {}\n", c.dist);
+                }
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&tmp);
+        result
     }
 
     fn git_snapshot(&self, rev: &str) -> Result<Snapshot> {
