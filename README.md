@@ -117,12 +117,9 @@ installed are found too. `bead cpanm` uses only `--perl` or the perl on `PATH`, 
 options and commands. Symlinking `bead` to `cpanm`, `carmel`, `carton` or `cpm` and running
 it under that name does the same. They run against the original tools' test suites in `xt/`.
 
-`bead cpanm -nL DIR Foo` (or `-L` with `--notest`) builds through bead's shared store, as
-`bead install` and `bead cpm` do, and installs into DIR what cpanm would have, build-only
-dependencies included. A module built once is copied into the next lib instead of built
-again: Moose into a second lib takes 0.03s instead of 3.8s. Other uses (tests on, `-l`,
-`--reinstall`, `--installdeps`, `--sudo`, local directories) run cpanm's own install, and
-`BEAD_DISABLE=cpanm-store` turns the store off.
+`bead cpanm` installs the way cpanm does, one build per install. For speed without a
+project, use `bead cpm install -L DIR Foo`: it builds through bead's shared store, so a
+module built once is copied into the next lib instead of built again.
 
 `bead cpm` covers `cpm install` and its common options. cpm.yml, `--target-perl` and
 `--sudo` aren't supported, nor are custom resolver or builder plugins.
@@ -154,7 +151,7 @@ See [docs/DESIGN.md](docs/DESIGN.md).
 | `BEAD_BUILD_LOG_ON_FAILURE` | `1`/`0`: print the end of a failed build's log (default: when stderr isn't a terminal) |
 | `BEAD_NO_INTEGRITY` | `1`: don't write or check `cpanfile.snapshot.sha256` |
 | `BEAD_TRACE` | `1`: timestamped build timeline on stderr |
-| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `speculate`, `xs-promote` (early downloads), `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout`, `cpanm-store` (`bead cpanm -nL` through the store) |
+| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `speculate`, `xs-promote` (early downloads), `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout` |
 
 ## Building
 

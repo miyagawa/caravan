@@ -54,7 +54,7 @@ Perls, anywhere: bead perl install / pin / list
 
 Modules without a project, with those tools' options and defaults:
   bead cpanm -nL DIR Foo        into DIR, as cpanm does
-  bead cpm install -L DIR Foo   the same, as cpm does
+  bead cpm install -L DIR Foo   the same, as cpm does, through the shared store (faster)
   bead cpm install -g Foo       into the perl's site library
 
 The cpanm, cpm, carmel and carton commands also run as argv0 (link bead to cpanm, cpm,
@@ -273,26 +273,6 @@ fn run_engine(opts: options::Options, home: PathBuf) -> ExitCode {
     if engine.run() { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
-/// bead cpanm -nL DIR Foo builds through bead's store (shared with bead install and bead
-/// cpm, so a module built once is copied, not built again) and installs what it built or
-/// reused into DIR, as cpanm would have. Only for that shape: installing into a
-/// self-contained lib, without tests, and nothing that runs differently per install
-/// (--sudo, --prompt, --installdeps, --reinstall, build args, ...). BEAD_DISABLE=cpanm-store
-/// turns it off.
-fn cpanm_via_store(o: &options::Options) -> bool {
-    !disabled("cpanm-store")
-        && o.cmd == options::Cmd::Install
-        && o.local_lib.is_some()
-        && o.self_contained
-        && o.notest
-        && o.skip_installed
-        && !(o.test_only || o.installdeps || o.sudo || o.interactive || o.showdeps || o.scandeps || o.rebuild)
-        && !(o.skip_configure || o.pod2man || o.uninstall_shadows)
-        && o.save_dists.is_none()
-        && o.build_args.is_empty()
-        && o.artifact_repo.is_none()
-}
-
 fn cpanm_main(args: &[String]) -> ExitCode {
     let opts = match options::Options::parse(args) {
         Ok(o) => o,
@@ -320,15 +300,6 @@ fn cpanm_main(args: &[String]) -> ExitCode {
     if opts.argv.is_empty() && !opts.installdeps {
         print!("{CPANM_USAGE}");
         return ExitCode::from(1);
-    }
-    // targets that are module names: a local directory or archive builds in place, and
-    // gets rebuilt anyway, so it keeps cpanm's own install
-    let modules_only = opts.argv.iter().all(|t| !t.contains('/') && !t.starts_with('.') && !t.contains(".tar") && !t.ends_with(".zip"));
-    if modules_only && cpanm_via_store(&opts) {
-        let lib = opts.local_lib.as_deref().map(|l| options::expand_tilde(if l == "_" { "~/perl5" } else { l }));
-        let a = InstallArgs { local_lib: lib, ..Default::default() };
-        let x = InstallExtra { final_install_all: true, cpanm: Some(opts), ..Default::default() };
-        return install_with(a, x);
     }
     let home = std::env::var_os("PERL_CPANM_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".cpanm"));
     run_engine(opts, home)
@@ -397,8 +368,6 @@ pub(crate) struct InstallExtra {
     /// install every artifact built or reused, not just the targets' runtime closure (cpm --final-install=all)
     pub final_install_all: bool,
     pub dev_modules: Vec<String>,
-    /// bead cpanm: its parsed options, run through the store instead of cpanm's own install
-    pub cpanm: Option<options::Options>,
 }
 
 /// Run a native command in the project (see `enter_project`)
@@ -522,7 +491,8 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<PathBuf, ExitCode>
 
 pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     let Some(local_lib) = a.local_lib.clone().or_else(|| a.global.then(String::new)) else {
-        eprintln!("! Installing modules needs -L DIR (a lib to install into) or -g (the perl's site lib)");
+        eprintln!("! Outside a project (no cpanfile here or above), bead install with modules needs");
+        eprintln!("! -L DIR (a lib to install into) or -g (global). To start a project: bead init");
         return ExitCode::from(2);
     };
     // Like `carmel rollout`: build everything into the artifact store through a staging lib,
@@ -577,15 +547,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         let lib = std::path::absolute(&local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(local_lib.clone());
         (store::Layout::base(std::path::Path::new(&lib), ""), Some(lib.clone()), lib)
     };
-    let cpanm_mode = x.cpanm.is_some();
-    let o = if let Some(mut o) = x.cpanm {
-        // bead cpanm: cpanm's options, with the install going through the store
-        o.local_lib = Some(staging.to_string_lossy().into_owned());
-        o.final_lib = final_lib.clone();
-        o.store_install = true;
-        o.cpanm_messages = true;
-        o
-    } else { options::Options {
+    let o = options::Options {
         local_lib: Some(staging.to_string_lossy().into_owned()),
         final_lib: final_lib.clone(),
         store_install: true,
@@ -609,7 +571,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         pure_perl: x.pure_perl,
         cascade_search: x.cascade,
         ..Default::default()
-    } };
+    };
     let mut o = o;
     if x.man_pages {
         o.pod2man = true;
@@ -623,10 +585,8 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     if let Some(t) = x.test_timeout {
         o.test_timeout = t;
     }
-    if !cpanm_mode {
-        o.keep_satisfying_targets = x.keep_satisfying_targets;
-        o.dev_modules = x.dev_modules;
-    }
+    o.keep_satisfying_targets = x.keep_satisfying_targets;
+    o.dev_modules = x.dev_modules;
     if x.no_static_install {
         o.static_install = false;
     }
@@ -695,13 +655,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     let failed = failed.into_inner();
     trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
-    if cpanm_mode {
-        // as cpanm reports it (the build-only dependencies are installed too, as cpanm does)
-        let n = closure.len();
-        if n > 0 {
-            eprintln!("{} {} installed", n, if n > 1 { "distributions" } else { "distribution" });
-        }
-    } else if !closure.is_empty() {
+    if !closure.is_empty() {
         let n = closure.len();
         let extra = match kept {
             0 => String::new(),

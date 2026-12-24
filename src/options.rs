@@ -89,8 +89,6 @@ pub struct Options {
     pub auto_cleanup: u64,
     /// the caller reports what was installed (bead's own commands)
     pub no_summary: bool,
-    /// a store install that reports as cpanm does (bead cpanm -nL through the store)
-    pub cpanm_messages: bool,
     /// --format for --scandeps: tree (default), dists, json, yaml
     pub format: String,
     pub save_dists: Option<String>,
@@ -154,7 +152,6 @@ impl Default for Options {
             scandeps: false,
             auto_cleanup: 7,
             no_summary: false,
-            cpanm_messages: false,
             format: "tree".into(),
             save_dists: None,
             skip_configure: false,
