@@ -213,6 +213,10 @@ pub fn includes(ranges: &[String], version: &str) -> bool {
 /// offline). A failed fetch falls back to the copy there is, with a warning.
 fn load(http: &crate::http::Http, url: &str, file: &Path, offline: bool, what: &str) -> Result<Value> {
     let stale = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age > MAX_AGE);
+    // the copy we have, kept when a download comes back empty or cut short (it replaced a
+    // good file with an empty one once, and every run after that went without it)
+    let cached = || std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let before = if stale && !offline { cached() } else { None };
     if stale && !offline {
         match http.mirror(url, file) {
             Ok(true) => {}
@@ -221,7 +225,21 @@ fn load(http: &crate::http::Http, url: &str, file: &Path, offline: bool, what: &
         }
     }
     let text = std::fs::read_to_string(file).map_err(|_| anyhow!("No {what} yet{}", if offline { " (run once without --offline to fetch it)" } else { "" }))?;
-    serde_json::from_str(&text).map_err(|e| anyhow!("{}: {e}", file.display()))
+    match serde_json::from_str(&text) {
+        Ok(v) => Ok(v),
+        Err(e) => match before {
+            Some(v) => {
+                eprintln!("! {url}: the download isn't JSON ({e}); using the copy fetched before");
+                let _ = std::fs::write(file, v.to_string());
+                Ok(v)
+            }
+            None => {
+                // nothing to fall back to: drop it, so the next run fetches it again
+                let _ = std::fs::remove_file(file);
+                Err(anyhow!("{}: {e}", file.display()))
+            }
+        },
+    }
 }
 
 pub struct Data {
