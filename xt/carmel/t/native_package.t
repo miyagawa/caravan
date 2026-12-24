@@ -33,4 +33,10 @@ ok !-e $cache->child("dists"), "no archive downloaded" or diag `find $cache`;
 $remote->cmd_ok($bead, "exec", "perl", "-MTry::Tiny", "-MHash::MultiValue", "-e", "print 'ok'");
 is $remote->stdout, "ok";
 
+# a version vendor/cache doesn't have: say it's the cache, not CPAN, that lacks it
+$remote->write_cpanfile("requires 'Hash::MultiValue';\nrequires 'Try::Tiny', '== 0.31';\n");
+$remote->cmd($bead, "install", "--cached");
+isnt $remote->exit_code, 0;
+like $remote->stderr, qr/^error: vendor\/cache has Try::Tiny \S+, which doesn't satisfy == 0\.31/m;
+
 done_testing;

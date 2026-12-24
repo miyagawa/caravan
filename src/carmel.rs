@@ -888,6 +888,12 @@ impl App {
                         Some(log) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", log.display()),
                         None => format!("error: {name} (for {module}) didn't install\n"),
                     }
+                } else if cached() {
+                    // vendor/cache has only what `bead package` copied: not CPAN's latest
+                    format!(
+                        "error: vendor/cache has {module} {v}, which doesn't satisfy {} (run `bead package` where the project installs, to add the release it needs)\n",
+                        show_req(&req.as_string())
+                    )
                 } else {
                     format!("error: no release of {module} satisfies {} (the latest is {v})\n", show_req(&req.as_string()))
                 }
@@ -1345,11 +1351,11 @@ impl App {
                 }
             }
             if !test_deps && prev.as_ref() == Some(&keys) && native() {
-                let mut out = String::new();
-                for (m, v) in &missing.map {
-                    out.push_str(&self.explain_missing(m, v, mirror.as_deref()));
-                }
-                bail!("{out}");
+                // the causes first: a module nothing can satisfy, before the dists that didn't
+                // build (one waiting on it shows up as "failed to build" too)
+                let mut lines: Vec<String> = missing.map.iter().map(|(m, v)| self.explain_missing(m, v, mirror.as_deref())).collect();
+                lines.sort_by_key(|l| l.contains(" failed to build\n") || l.contains(" didn't install\n"));
+                bail!("{}", lines.concat());
             }
             if !test_deps && prev.as_ref() == Some(&keys) {
                 let list = missing.map.iter().map(|(m, v)| format!("{} => {}", m, if v.is_empty() { "0" } else { v })).collect::<Vec<_>>().join(", ");
