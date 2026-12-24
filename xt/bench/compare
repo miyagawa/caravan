@@ -27,7 +27,9 @@ orig() {
     "$tool" "$@"
   fi
 }
-now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+# bash 5's $EPOCHREALTIME takes no perl start-up into the measurement (PER-88); macOS's
+# bash 3.2 lacks it, so fall back to perl there
+now() { if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME"; else perl -MTime::HiRes=time -e 'printf "%.3f", time'; fi; }
 
 # run NAME TARGET CMD...: in a fresh directory with a cpanfile, its own homes and caches
 run() {
@@ -41,8 +43,8 @@ run() {
     export PERL_CPANM_HOME=$d/home/cpanm BEAD_HOME=$d/home/bead BEAD_CACHE_DIR=$d/cache PERL_CARMEL_REPO=$d/home/carmel
     "$@"
   ) > "$W/$name-${t//::/-}.log" 2>&1
-  local rc=$?
-  perl -e "printf '%.1f', $(now) - $s"
+  local rc=$? e; e=$(now)
+  awk -v s="$s" -v e="$e" 'BEGIN { printf "%.1f", e - s }'
   (( rc )) && printf '!'
 }
 

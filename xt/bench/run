@@ -16,9 +16,10 @@ B=$root/xt/.tmp/bench
 if (( $# )); then targets=($@); else targets=(Plack Moose Dancer2); fi
 unset PERL_CPANM_OPT PERL5LIB PERL_LOCAL_LIB_ROOT PERL_MM_OPT PERL_MB_OPT
 export BEAD_CACHE_DIR=$B/cache
-now() { perl -MTime::HiRes=time -e 'printf "%.3f", time' }
-timeit() { local s=$(now); "$@" >>$B/log 2>&1; local rc=$?; perl -e "printf '%.2f', $(now)-$s"; (( rc )) && printf '!'; }
-best() { local n=$1; shift; local b=999 bad=; for i in $(seq $n); do local t=$(timeit "$@"); if [[ $t == *! ]]; then bad='!'; continue; fi; (( t < b )) && b=$t; done; printf '%.2f%s' $b $bad; }
+# $EPOCHREALTIME, not a perl -MTime::HiRes run, so no perl start-up lands in the measurement (PER-88)
+zmodload zsh/datetime
+timeit() { local s=$EPOCHREALTIME; "$@" >>$B/log 2>&1; local rc=$? e=$EPOCHREALTIME; printf '%.3f' $(( e - s )); (( rc )) && printf '!'; }
+best() { local n=$1; shift; local b=999 bad=; for i in $(seq $n); do local t=$(timeit "$@"); if [[ $t == *! ]]; then bad='!'; continue; fi; (( t < b )) && b=$t; done; printf '%.3f%s' $b $bad; }
 mkdir -p $B; : > $B/log
 printf '%-10s %10s %10s %8s %12s %12s %10s\n' target cold-store warm-new noop carmel-cold carmel-warm proj-noop
 for t in $targets; do
