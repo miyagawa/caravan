@@ -1268,12 +1268,16 @@ impl Engine {
         let vs = version.unwrap_or("");
         let ranged = with_version_range(version);
         // Fast path: a plain lookup is answered from the mirror's cached 02packages
-        // index, which is the data cpanmetadb serves.
-        if !ranged && !self.opts.dev_release
+        // index, which is the data cpanmetadb serves. A range the latest release satisfies
+        // too: cpanmetadb's history would give the same highest match (PER-64); only a
+        // range the latest misses (`!= latest`, `< latest`) needs the history.
+        if !self.opts.dev_release
             && let Some(mirror) = self.mirrors.first()
                 && let Some(idx) = self.mirror_index(mirror) {
                     job.chat(&format!("Searching {module} ({vs}) on packages index ...\n"));
-                    if let Some(found) = idx.lookup(module) {
+                    if let Some(found) = idx.lookup(module)
+                        && (!ranged || satisfy_version(found.version.as_deref().unwrap_or(""), vs))
+                    {
                         return self.search_common(job, Some(found), version);
                     }
                 }
