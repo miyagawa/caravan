@@ -1952,21 +1952,37 @@ impl App {
     }
 
     fn cmd_package(&self) -> Result<()> {
-        let pkgs = self.index_packages()?;
+        let mut pkgs = self.index_packages()?;
+        // a dist from a url or git has no PAUSE path to copy or index (PER-116: "<empty> not
+        // found in ..."): it's left out, and still needs its source to install
+        let mut unpackaged: Vec<String> = vec![];
+        self.resolve(|a, _| {
+            if a.pathname().is_empty() && !unpackaged.contains(&a.distname()) {
+                unpackaged.push(a.distname());
+            }
+        })?;
+        pkgs.retain(|_, (_, p)| !p.is_empty());
         let cache = cache_dir().join("dists");
         let target = PathBuf::from("vendor/cache");
+        let locked = if integrity_enabled() { read_integrity(&self.integrity_path())? } else { HashMap::new() };
+        // each mirror caches into its own directory: looked through in order, and when the
+        // lock has the archive's hash, the copy that matches it (PER-116)
+        let mut namespaces: Vec<PathBuf> = std::fs::read_dir(&cache).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        namespaces.sort_by_key(|p| (p.file_name().is_none_or(|n| n != "cpan"), p.clone()));
         let mut done = HashSet::new();
         let mut copies = vec![];
         for (_, (_, pathname)) in sorted_ci(&pkgs) {
             if !done.insert(pathname.clone()) {
                 continue;
             }
-            let source = std::fs::read_dir(&cache)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path().join(pathname))
-                .find(|p| p.is_file())
+            let found: Vec<PathBuf> = namespaces.iter().map(|ns| ns.join(pathname)).filter(|p| p.is_file()).collect();
+            let source = match locked.get(pathname) {
+                Some(want) if !found.is_empty() => Some(found.iter().find(|p| crate::perls::sha256_file(p).is_ok_and(|h| h == *want)).cloned().ok_or_else(|| {
+                    anyhow!("No cached copy of {pathname} matches its hash in {} ({want})\n", self.integrity_path().display())
+                })?),
+                _ => found.into_iter().next(),
+            };
+            let source = source
                 .ok_or_else(|| {
                     anyhow!(
                         "{} not found in {}.\nRun `{}` to fix this. If that didn't resolve the issue, try removing {}\n",
@@ -1996,6 +2012,9 @@ impl App {
         let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
         std::io::Write::write_all(&mut gz, text.as_bytes())?;
         gz.finish()?;
+        for d in &unpackaged {
+            eprintln!("! {d} comes from a url or git, not CPAN: it isn't in vendor/cache, and `install --cached` needs its source");
+        }
         if native() {
             println!("Packaged {} dists and their index into vendor/cache", copies.len());
             println!("Commit it, or copy it with the project; then `bead install --cached` installs from it, without CPAN");
