@@ -889,6 +889,38 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        // bead debug version [--accepts]: for xt/version-diff. Reads lines on stdin and
+        // prints each with how bead reads it: a version's components ("1.2.3", trailing
+        // zeros dropped) or "INVALID"; with --accepts, "REQ<TAB>VERSION" lines get 1, 0 or
+        // "ERR" (a requirement bead can't parse)
+        Some("version") => {
+            use std::io::BufRead;
+            let accepts = args.iter().any(|a| a == "--accepts");
+            let mut out = String::new();
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                let res = if accepts {
+                    let Some((req, v)) = line.split_once('\t') else { continue };
+                    match requirements::Requirement::parse(req) {
+                        Ok(r) => if r.accepts_str(v) { "1" } else { "0" }.to_string(),
+                        Err(_) => "ERR".into(),
+                    }
+                } else {
+                    match version::Version::parse(&line) {
+                        Some(v) => {
+                            let mut p = v.parts().to_vec();
+                            while p.len() > 1 && p.last() == Some(&0) {
+                                p.pop();
+                            }
+                            p.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".")
+                        }
+                        None => "INVALID".into(),
+                    }
+                };
+                out.push_str(&format!("{line}\t{res}\n"));
+            }
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
         // bead debug snapshot FILE: parse and re-emit (round-trip check)
         Some("snapshot") => {
             let Some(file) = args.get(1) else { return ExitCode::from(2) };

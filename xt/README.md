@@ -90,3 +90,18 @@ once reached ~7,800 threads and panicked macOS's kernel.
 Expected differences: compiled objects (`.bundle`, `.so`) differ byte-wise between builds,
 so `compare` only checks they exist. bead leaves dists needed only to configure, build or
 test out of the lib; cpanm installs them.
+
+## Differential test of version parsing and requirements (`xt/version-diff/`)
+
+bead's `version.rs` and `requirements.rs` port version.pm and CPAN::Meta::Requirements
+(PER-99). `run` parses every distinct version in an 02packages index, plus a list of edge
+cases, with both, and checks requirement strings from stored builds' MYMETA.json files
+against nearby versions:
+
+```
+xt/version-diff/run ~/.cache/bead/.../02packages.details.txt.gz $BEAD_HOME/builds
+```
+
+It goes through `bead debug version` (`--accepts` for requirements). bead parses leniently on
+purpose ("1.23-TRIAL" is 1.23), so `perl-invalid` lines, strings version.pm rejects, are
+expected; `different` and `bead-invalid` ones are bugs.

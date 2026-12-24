@@ -31,8 +31,9 @@ impl Version {
         let s = s.trim_end_matches(['.', '_']);
         let dots = s.matches('.').count();
         let parts = if dotted_v || dots >= 2 {
-            // dotted-decimal: each component is an integer; '_' is a separator for alpha
-            s.split(['.', '_']).map(|p| p.parse::<u64>().unwrap_or(0)).collect()
+            // dotted-decimal: each component is an integer; an alpha's '_' is dropped, as
+            // version.pm (0.9913+) does: v1.2_3 is v1.23
+            s.replace('_', "").split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect()
         } else {
             // decimal: integer part, then the fraction in groups of three digits
             let s = s.replace('_', "");
@@ -65,6 +66,11 @@ impl Version {
         } else {
             o.to_string()
         }
+    }
+
+    /// The numeric components it compares by (decimal fractions in groups of three)
+    pub fn parts(&self) -> &[u64] {
+        &self.parts
     }
 
     pub fn is_zero(&self) -> bool {
@@ -126,5 +132,7 @@ mod tests {
         assert!(v("undef") == v("0"));
         assert!(v("1.0") == v("1"));
         assert!(v("5.010001") == v("v5.10.1"));
+        assert!(v("v3.2_1") == v("v3.21"));
+        assert!(v("1.2.3_4") == v("v1.2.34"));
     }
 }
