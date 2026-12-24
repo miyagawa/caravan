@@ -4,6 +4,17 @@ on:
   push:
     branches: [master]
   pull_request:
+  # Run by hand (Actions > CI > Run workflow) to include the macOS jobs.
+  workflow_dispatch:
+
+# A newer push to the same branch or PR cancels the run it supersedes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# macOS runs only when started by hand: while the repo is private, Actions minutes come out
+# of the account's monthly allowance and macOS minutes count 10x. Re-enable macOS on every
+# push (os: [ubuntu-latest, macos-latest] in both matrices) once the repo is public.
 
 jobs:
   rust:
@@ -12,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -29,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
         suite: [cpanm, carmel, carton, cpm]
     steps:
       - uses: actions/checkout@v4
