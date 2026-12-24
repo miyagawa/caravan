@@ -73,3 +73,36 @@ jobs:
         with:
           path: xt/.tmp/cache
           key: xt-downloads-${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+
+  # bead against cpanm, cpm, Carton and Carmel, cold (empty store and download cache for
+  # every command), on every push; the table goes to the run's summary page. Informational:
+  # it doesn't fail the build.
+  bench:
+    name: benchmark vs cpanm, cpm, Carton, Carmel
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: "5.34"
+      - uses: actions/cache@v4
+        with:
+          path: xt/.bench-deps
+          key: bench-deps-${{ runner.os }}-v1
+      - name: the original tools, into their own local::lib
+        run: |
+          [ -x xt/.bench-deps/bin/carmel ] || cpanm --notest --quiet -L xt/.bench-deps App::cpm Carton Carmel
+      - run: cargo build --release
+      - name: xt/bench/compare
+        run: |
+          ORIG_LIB=$PWD/xt/.bench-deps xt/bench/compare | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: logs of the benchmark's installs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-logs
+          path: xt/.tmp/compare/*.log
+          if-no-files-found: ignore
