@@ -106,6 +106,13 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Run the dependencies' test suites (all, or the named modules') against exactly the
+    /// project's set, in parallel: -j N, --timeout SECONDS (per suite)
+    #[command(name = "test-deps", disable_help_flag = true)]
+    TestDeps {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// List the project's resolved distributions (by main module, with versions)
     List {
         /// show the dists with a newer release on CPAN, and whether `bead update` takes it or
@@ -198,7 +205,7 @@ pub(crate) struct ProjectInstallArgs {
     #[arg(short = 'g', long = "global", hide = true)]
     global: bool,
     /// Run the tests of the distributions being built (builds already in the store aren't
-    /// tested again; `bead carmel test-deps` tests the whole set)
+    /// tested again; `bead test-deps` tests the whole set)
     #[arg(long = "test", short = 't')]
     test: bool,
     /// Number of parallel build jobs (default: CPU count)
@@ -233,7 +240,7 @@ pub(crate) struct InstallArgs {
     local_lib: Option<String>,
     /// Install into the perl's site library (or ~/perl5 if that isn't writable), like cpm -g
     global: bool,
-    /// Run each distribution's tests while installing (off by default; see `bead carmel test-deps`)
+    /// Run each distribution's tests while installing (off by default; see `bead test-deps`)
     test: bool,
     /// Don't run tests (the default; kept for compatibility)
     no_test: bool,
@@ -743,6 +750,7 @@ fn real_main() -> ExitCode {
             }
             carmel::main_native(a)
         }),
+        Command::TestDeps { args } => in_project("test-deps", true, || carmel::main_native(std::iter::once("test-deps".to_string()).chain(args).collect())),
         Command::Diff { args } => in_project("diff", true, || carmel::main_native(std::iter::once("diff".to_string()).chain(args).collect())),
         Command::Tree { module, invert } => in_project("tree", true, || {
             let mut a = vec!["tree".to_string()];

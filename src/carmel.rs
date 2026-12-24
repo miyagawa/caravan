@@ -2187,15 +2187,26 @@ impl App {
             .filter_map(find)
             .filter(|a| selected(a))
             .collect();
+        if native() {
+            let missing: Vec<&str> = only.iter().filter(|o| !targets.iter().any(|a| a.provides_pkg(o) || &a.distname() == *o)).map(|s| s.as_str()).collect();
+            if !missing.is_empty() {
+                bail!("No test suite for {} in the project's dependencies\n", missing.join(", "));
+            }
+        }
         if targets.is_empty() {
             println!("No test suites to run.");
             return Ok(());
         }
+        let jobs = jobs.min(targets.len()).max(1);
 
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let logdir = bead_home().join("work").join(format!("test-deps-{}.{}", now, std::process::id()));
         std::fs::create_dir_all(&logdir)?;
-        println!("---> Testing {} distributions ({} jobs), logs in {}", targets.len(), jobs, logdir.display());
+        if native() {
+            println!("Testing {} {} ({} at a time); logs in {}", targets.len(), if targets.len() == 1 { "dist" } else { "dists" }, jobs, logdir.display());
+        } else {
+            println!("---> Testing {} distributions ({} jobs), logs in {}", targets.len(), jobs, logdir.display());
+        }
 
         let perl = self.perl().path.clone();
         let env_path = format!("{}{}", path.iter().map(|p| format!("{p}:")).collect::<String>(), std::env::var("PATH").unwrap_or_default());
@@ -2238,8 +2249,14 @@ impl App {
         });
         let failed = failed.into_inner().unwrap();
         if failed.is_empty() {
-            println!("---> All {} distributions passed.", targets.len());
+            if native() {
+                println!("All {} passed", targets.len());
+            } else {
+                println!("---> All {} distributions passed.", targets.len());
+            }
             Ok(())
+        } else if native() {
+            bail!("{} of {} failed: {}\n", failed.len(), targets.len(), failed.join(", "));
         } else {
             bail!("---> {} of {} distributions failed: {}\n", failed.len(), targets.len(), failed.join(", "));
         }
