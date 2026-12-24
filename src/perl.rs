@@ -53,7 +53,7 @@ impl Perl {
         // no pin: a cpanfile `requires 'perl'` the PATH perl doesn't meet picks another perl
         let path = if explicit.is_none() && crate::perls::AUTO_INSTALL.load(std::sync::atomic::Ordering::Relaxed) && crate::perls::pinned().is_none() {
             let p = resolve_plenv_shim(&path).unwrap_or(path);
-            match Perl::detect_cached(&p).ok().and_then(|perl| crate::perls::for_cpanfile(&perl.version)) {
+            match Perl::detect_cached(&p).ok().and_then(|perl| crate::perls::for_cpanfile(&p, &perl.version)) {
                 Some(other) => other,
                 None => p,
             }

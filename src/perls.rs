@@ -165,7 +165,7 @@ pub fn pinned_bin() -> Option<PathBuf> {
             let current = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))?;
             let version = crate::perl::Perl::detect_cached(&current).ok()?.version;
             QUIET.store(true, Ordering::Relaxed);
-            let p = for_cpanfile(&version);
+            let p = for_cpanfile(&current, &version);
             QUIET.store(false, Ordering::Relaxed);
             p?
         }
@@ -183,14 +183,10 @@ fn decimal(v: &[u64]) -> String {
 /// With no pin: if ./cpanfile has `requires 'perl', R` and `current` (a perl version like
 /// "5.034001") doesn't satisfy R, the highest installed perl that does, else (when
 /// allowed) the newest relocatable-perl release that does, installed.
-pub fn for_cpanfile(current: &str) -> Option<PathBuf> {
-    // only `requires 'perl'` matters here, before a perl is chosen: the native parser reads
-    // it without starting one (the perl in PATH can be a slow version-manager shim)
-    let text = std::fs::read_to_string("cpanfile").ok()?;
-    let cf = match crate::cpanfile::parse(&text) {
-        Ok(cf) => cf,
-        Err(_) => crate::cpanfile::CpanFile::load(Path::new("cpanfile"), None).ok()?,
-    };
+/// `perl` is the current perl, which evaluates the cpanfile (its plenv shim resolved: a
+/// version-manager shim can be slow).
+pub fn for_cpanfile(perl: &Path, current: &str) -> Option<PathBuf> {
+    let cf = crate::cpanfile::CpanFile::load(Path::new("cpanfile"), Some(perl)).ok()?;
     let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
     let ok = |v: &str| crate::engine::satisfy_version(v, &want);
     if ok(current) {

@@ -848,16 +848,11 @@ fn real_main() -> ExitCode {
 
 fn debug_main(args: &[String]) -> ExitCode {
     match args.first().map(|s| s.as_str()) {
-        // bead debug cpanfile FILE [--native]: parse and dump as JSON
+        // bead debug cpanfile FILE: evaluate and dump as JSON
         Some("cpanfile") => {
             let Some(file) = args.get(1) else { return ExitCode::from(2) };
-            let native = args.iter().any(|a| a == "--native");
-            let res = if native {
-                std::fs::read_to_string(file).map_err(anyhow::Error::from).and_then(|t| cpanfile::parse(&t))
-            } else {
-                let perl = perl::Perl::find(None).ok();
-                cpanfile::CpanFile::load(std::path::Path::new(file), perl.as_ref().map(|p| p.path.as_path()))
-            };
+            let perl = perl::Perl::find(None).ok();
+            let res = cpanfile::CpanFile::load(std::path::Path::new(file), perl.as_ref().map(|p| p.path.as_path()));
             match res {
                 Ok(cf) => {
                     let mut prereqs = serde_json::Map::new();

@@ -1,11 +1,11 @@
-//! cpanfile (Module::CPANfile) parsing.
+//! cpanfile (Module::CPANfile) loading.
 //!
-//! cpanfile is Perl code. The common, declarative form is parsed natively here; a file
-//! that uses real Perl (variables, conditionals, loops, `use`...) is evaluated by the
-//! target perl through a small shim that implements the DSL with core modules only.
+//! cpanfile is Perl code, so perl evaluates it, through a small shim that implements the
+//! DSL with core modules only (PER-101: there was a native parser for the declarative form;
+//! the cpanfile is read once per command, so perl's ~14ms isn't worth a second parser).
 
 use crate::meta::{Feature, Prereqs};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,15 +52,16 @@ pub struct CpanFile {
 }
 
 impl CpanFile {
-    /// A cpanfile is Perl, so perl evaluates it: `perl`, else the perl in PATH. Only with no
-    /// perl at all (choosing which perl to install for `requires 'perl'`) does the native
-    /// parser read it.
+    /// A cpanfile is Perl, so perl evaluates it (PER-101): `perl`, else the perl in PATH,
+    /// through a shim that implements Module::CPANfile's DSL with core modules only.
     pub fn load(path: &Path, perl: Option<&Path>) -> Result<CpanFile> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let mut cf = match perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl")) {
-            Some(perl) => eval_with_perl(path, &perl).map_err(|e| anyhow!("{}: {}", path.display(), e))?,
-            None => parse(&text)?,
+        if !path.is_file() {
+            bail!("reading {}: no such file", path.display());
+        }
+        let Some(perl) = perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl")) else {
+            bail!("reading {}: no perl to evaluate it", path.display());
         };
+        let mut cf = eval_with_perl(path, &perl).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
         let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
         if let Some(dir) = dir {
             for o in cf.options.values_mut() {
@@ -87,434 +88,6 @@ impl CpanFile {
     }
 }
 
-// ---- tokenizer ----------------------------------------------------------------------
-
-/// marks a hash value among the string arguments (then its JSON)
-const HASH: &str = "\u{0}hash:";
-
-#[derive(Clone, Debug, PartialEq)]
-enum Tok {
-    Str(String),
-    Word(String),
-    Num(String),
-    Comma,
-    FatComma, // =>: the word before it is a hash key, even `mirror`
-    Semi,
-    LBrace,
-    RBrace,
-    LParen,
-    RParen,
-}
-
-fn tokenize(src: &str) -> Result<Vec<Tok>> {
-    let b: Vec<char> = src.chars().collect();
-    let mut i = 0;
-    let mut out = vec![];
-    let n = b.len();
-    let mut line_start = true;
-    while i < n {
-        let c = b[i];
-        if c == '\n' {
-            line_start = true;
-            i += 1;
-            continue;
-        }
-        if c.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        // POD block
-        if line_start && c == '=' && i + 1 < n && b[i + 1].is_alphabetic() {
-            // skip until a line starting with =cut
-            loop {
-                while i < n && b[i] != '\n' {
-                    i += 1;
-                }
-                if i >= n {
-                    break;
-                }
-                i += 1;
-                if b[i..].iter().collect::<String>().starts_with("=cut") {
-                    while i < n && b[i] != '\n' {
-                        i += 1;
-                    }
-                    break;
-                }
-            }
-            continue;
-        }
-        line_start = false;
-        if c == '#' {
-            while i < n && b[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if b[i..].iter().take(7).collect::<String>() == "__END__" || b[i..].iter().take(8).collect::<String>() == "__DATA__" {
-            break;
-        }
-        match c {
-            ',' => {
-                out.push(Tok::Comma);
-                i += 1;
-            }
-            '=' if i + 1 < n && b[i + 1] == '>' => {
-                out.push(Tok::FatComma);
-                i += 2;
-            }
-            ';' => {
-                out.push(Tok::Semi);
-                i += 1;
-            }
-            '{' => {
-                out.push(Tok::LBrace);
-                i += 1;
-            }
-            '}' => {
-                out.push(Tok::RBrace);
-                i += 1;
-            }
-            '(' => {
-                out.push(Tok::LParen);
-                i += 1;
-            }
-            ')' => {
-                out.push(Tok::RParen);
-                i += 1;
-            }
-            '\'' | '"' => {
-                let q = c;
-                i += 1;
-                let mut s = String::new();
-                while i < n && b[i] != q {
-                    if b[i] == '\\' && i + 1 < n {
-                        let e = b[i + 1];
-                        if q == '"' {
-                            if e == '$' || e == '@' || e == '"' || e == '\\' {
-                                s.push(e);
-                            } else if e == 'n' {
-                                s.push('\n');
-                            } else if e == 't' {
-                                s.push('\t');
-                            } else {
-                                s.push(e);
-                            }
-                        } else if e == '\'' || e == '\\' {
-                            s.push(e);
-                        } else {
-                            s.push('\\');
-                            s.push(e);
-                        }
-                        i += 2;
-                        continue;
-                    }
-                    if q == '"' && (b[i] == '$' || b[i] == '@') {
-                        bail!("interpolation in a double-quoted string");
-                    }
-                    s.push(b[i]);
-                    i += 1;
-                }
-                if i >= n {
-                    bail!("unterminated string");
-                }
-                i += 1;
-                out.push(Tok::Str(s));
-            }
-            c if c.is_ascii_digit() || (c == 'v' && i + 1 < n && b[i + 1].is_ascii_digit()) || (c == '.' && i + 1 < n && b[i + 1].is_ascii_digit()) => {
-                let start = i;
-                i += 1;
-                while i < n && (b[i].is_ascii_alphanumeric() || b[i] == '.' || b[i] == '_') {
-                    i += 1;
-                }
-                out.push(Tok::Num(b[start..i].iter().collect()));
-            }
-            c if c.is_alphabetic() || c == '_' => {
-                let start = i;
-                while i < n && (b[i].is_alphanumeric() || b[i] == '_' || (b[i] == ':' && i + 1 < n && b[i + 1] == ':')) {
-                    if b[i] == ':' {
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                let w: String = b[start..i].iter().collect();
-                // q{...} / q(...) / qq / qw are Perl quoting; accept q and qq with simple delimiters
-                if (w == "q" || w == "qq") && i < n && "{([<|/!".contains(b[i]) {
-                    let open = b[i];
-                    let close = match open {
-                        '{' => '}',
-                        '(' => ')',
-                        '[' => ']',
-                        '<' => '>',
-                        o => o,
-                    };
-                    i += 1;
-                    let mut s = String::new();
-                    while i < n && b[i] != close {
-                        if w == "qq" && (b[i] == '$' || b[i] == '@') {
-                            bail!("interpolation in qq");
-                        }
-                        s.push(b[i]);
-                        i += 1;
-                    }
-                    i += 1;
-                    out.push(Tok::Str(s));
-                } else {
-                    out.push(Tok::Word(w));
-                }
-            }
-            other => bail!("unsupported syntax near '{other}'"),
-        }
-    }
-    Ok(out)
-}
-
-// ---- parser -------------------------------------------------------------------------
-
-struct Parser {
-    toks: Vec<Tok>,
-    pos: usize,
-    cf: CpanFile,
-}
-
-const PHASES: &[&str] = &["configure", "build", "test", "runtime", "develop"];
-
-const DSL: &[&str] = &[
-    "requires", "recommends", "suggests", "conflicts", "configure_requires", "build_requires",
-    "test_requires", "author_requires", "on", "feature", "mirror",
-];
-
-impl Parser {
-    fn peek(&self) -> Option<&Tok> {
-        self.toks.get(self.pos)
-    }
-
-    fn next(&mut self) -> Option<Tok> {
-        let t = self.toks.get(self.pos).cloned();
-        self.pos += 1;
-        t
-    }
-
-    fn expect(&mut self, t: Tok) -> Result<()> {
-        match self.next() {
-            Some(x) if x == t => Ok(()),
-            other => bail!("expected {t:?}, got {other:?}"),
-        }
-    }
-
-    /// A list of scalar arguments up to ';' or '}' (optionally in parens).
-    fn args(&mut self) -> Result<Vec<String>> {
-        let mut out = vec![];
-        let paren = matches!(self.peek(), Some(Tok::LParen));
-        if paren {
-            self.pos += 1;
-        }
-        loop {
-            match self.peek() {
-                Some(Tok::Str(_)) | Some(Tok::Num(_)) => {
-                    match self.next() {
-                        Some(Tok::Str(s)) => out.push(s),
-                        // an unquoted number is a perl number: 0.90 is 0.9, 5.008_005 is 5.008005
-                        Some(Tok::Num(s)) => out.push(crate::pmfile::perl_literal(&s)),
-                        _ => unreachable!(),
-                    }
-                }
-                // `requires 'A', '1',\nrequires 'B'`: perl parses a nested call; treat the
-                // trailing comma as the end of the statement
-                Some(Tok::Word(w)) if DSL.contains(&w.as_str()) && !matches!(self.toks.get(self.pos + 1), Some(Tok::FatComma)) => break,
-                // `env => { A => 'b', ... }`: a hash of strings, as one value
-                Some(Tok::LBrace) if matches!(self.toks.get(self.pos.wrapping_sub(1)), Some(Tok::FatComma | Tok::Comma)) && !out.is_empty() => {
-                    self.pos += 1;
-                    let mut h = BTreeMap::new();
-                    while !matches!(self.peek(), Some(Tok::RBrace)) {
-                        let k = match self.next() {
-                            Some(Tok::Str(k) | Tok::Word(k)) => k,
-                            other => bail!("expected a hash key, got {other:?}"),
-                        };
-                        self.expect_comma()?;
-                        let v = match self.next() {
-                            Some(Tok::Str(v)) => v,
-                            Some(Tok::Num(v)) => crate::pmfile::perl_literal(&v),
-                            other => bail!("expected a string, got {other:?}"),
-                        };
-                        h.insert(k, v);
-                        if matches!(self.peek(), Some(Tok::Comma | Tok::FatComma)) {
-                            self.pos += 1;
-                        }
-                    }
-                    self.expect(Tok::RBrace)?;
-                    out.push(format!("{HASH}{}", serde_json::to_string(&h)?));
-                }
-                Some(Tok::Word(w)) if !matches!(w.as_str(), "sub") => {
-                    // barewords allowed before => (hash keys) and module names
-                    let w = w.clone();
-                    self.pos += 1;
-                    out.push(w);
-                }
-                _ => break,
-            }
-            match self.peek() {
-                Some(Tok::Comma | Tok::FatComma) => {
-                    self.pos += 1;
-                }
-                _ => break,
-            }
-        }
-        if paren {
-            self.expect(Tok::RParen)?;
-        }
-        Ok(out)
-    }
-
-    fn expect_comma(&mut self) -> Result<()> {
-        match self.next() {
-            Some(Tok::Comma | Tok::FatComma) => Ok(()),
-            other => bail!("expected ',' or '=>', got {other:?}"),
-        }
-    }
-
-    fn end_statement(&mut self) -> Result<()> {
-        match self.peek() {
-            Some(Tok::Semi) => {
-                self.pos += 1;
-                Ok(())
-            }
-            Some(Tok::RBrace) | None => Ok(()),
-            other => bail!("expected ';', got {other:?}"),
-        }
-    }
-
-    fn block(&mut self, phase: Option<&str>, feature: Option<usize>) -> Result<()> {
-        if let Some(Tok::Word(w)) = self.peek()
-            && w == "sub" {
-                self.pos += 1;
-            }
-        self.expect(Tok::LBrace)?;
-        while !matches!(self.peek(), Some(Tok::RBrace)) {
-            if self.peek().is_none() {
-                bail!("unterminated block");
-            }
-            self.statement(phase, feature)?;
-        }
-        self.expect(Tok::RBrace)?;
-        Ok(())
-    }
-
-    fn add_req(&mut self, phase: &str, rel: &str, args: Vec<String>, feature: Option<usize>) -> Result<()> {
-        let Some(module) = args.first().cloned() else { bail!("{rel} without a module name") };
-        let mut rest = &args[1..];
-        let version = if rest.len() % 2 == 1 {
-            let v = rest[0].clone();
-            rest = &rest[1..];
-            v
-        } else {
-            "0".to_string()
-        };
-        let mut opts = ModuleOptions::default();
-        let mut has_opts = false;
-        for kv in rest.chunks(2) {
-            let (k, v) = (kv[0].as_str(), kv[1].clone());
-            has_opts = true;
-            match k {
-                "dist" => opts.dist = Some(v),
-                "mirror" => opts.mirror = Some(v),
-                "url" => opts.url = Some(v),
-                "git" => opts.git = Some(v),
-                "ref" => opts.git_ref = Some(v),
-                "dev" => opts.dev = !v.is_empty() && v != "0",
-                "configure_args" => opts.configure_args = Some(v),
-                "env" => {
-                    let Some(json) = v.strip_prefix(HASH) else { bail!("env needs a hash: env => {{ NAME => 'value' }}") };
-                    opts.env = serde_json::from_str(json)?;
-                }
-                _ => {}
-            }
-        }
-        match feature {
-            Some(i) => self.cf.features[i].prereqs.add(phase, rel, &module, &version),
-            None => self.cf.prereqs.add(phase, rel, &module, &version),
-        }
-        if has_opts {
-            self.cf.options.insert(module, opts);
-        }
-        Ok(())
-    }
-
-    fn statement(&mut self, phase: Option<&str>, feature: Option<usize>) -> Result<()> {
-        let Some(Tok::Word(w)) = self.next() else {
-            if matches!(self.toks.get(self.pos - 1), Some(Tok::Semi)) {
-                return Ok(());
-            }
-            bail!("unexpected token {:?}", self.toks.get(self.pos - 1));
-        };
-        let cur = phase.unwrap_or("runtime");
-        match w.as_str() {
-            "requires" | "recommends" | "suggests" | "conflicts" => {
-                let args = self.args()?;
-                self.add_req(cur, &w, args, feature)?;
-                self.end_statement()?;
-            }
-            "configure_requires" | "build_requires" | "test_requires" | "author_requires" => {
-                let ph = match w.as_str() {
-                    "configure_requires" => "configure",
-                    "build_requires" => "build",
-                    "test_requires" => "test",
-                    _ => "develop",
-                };
-                let args = self.args()?;
-                self.add_req(ph, "requires", args, feature)?;
-                self.end_statement()?;
-            }
-            "on" => {
-                let ph = match self.next() {
-                    Some(Tok::Str(s)) | Some(Tok::Word(s)) => s,
-                    other => bail!("on: expected a phase, got {other:?}"),
-                };
-                // like CPAN::Meta::Prereqs, only the known phases (and x_*) count
-                // (Module::CPANfile drops the rest: parse the block and throw it away)
-                if !(PHASES.contains(&ph.as_str()) || ph.starts_with("x_")) {
-                    let saved = std::mem::take(&mut self.cf);
-                    self.expect_comma()?;
-                    self.block(Some(&ph), None)?;
-                    self.cf = saved;
-                    self.end_statement()?;
-                    return Ok(());
-                }
-                self.expect_comma()?;
-                self.block(Some(&ph), feature)?;
-                self.end_statement()?;
-            }
-            "feature" => {
-                let mut names = vec![];
-                loop {
-                    match self.peek() {
-                        Some(Tok::Str(_)) | Some(Tok::Word(_)) if !matches!(self.peek(), Some(Tok::Word(w)) if w == "sub") => {
-                            if let Some(Tok::Str(s)) | Some(Tok::Word(s)) = self.next() {
-                                names.push(s);
-                            }
-                            self.expect_comma()?;
-                        }
-                        _ => break,
-                    }
-                }
-                let Some(name) = names.first().cloned() else { bail!("feature without a name") };
-                let description = names.get(1).cloned().unwrap_or_else(|| name.clone());
-                self.cf.features.push(Feature { name, description, prereqs: Prereqs::default() });
-                let idx = self.cf.features.len() - 1;
-                self.block(phase, Some(idx))?;
-                self.end_statement()?;
-            }
-            "mirror" => {
-                let args = self.args()?;
-                self.cf.mirrors.extend(args);
-                self.end_statement()?;
-            }
-            other => bail!("unsupported statement '{other}'"),
-        }
-        Ok(())
-    }
-}
-
 /// A cpanfile `url` that's a local path, made absolute: `file:rel` (as URI::file reads it), a
 /// plain path, or `file://rel` (what cpm reads as relative) are relative to the cpanfile's
 /// directory; `file:/abs` and `file:///abs` are absolute. Every reader of the cpanfile then
@@ -529,21 +102,6 @@ pub fn local_url(url: &str, dir: &Path) -> String {
     format!("file://{}", path.display())
 }
 
-pub fn parse(text: &str) -> Result<CpanFile> {
-    let toks = tokenize(text)?;
-    let mut p = Parser { toks, pos: 0, cf: CpanFile::default() };
-    while p.peek().is_some() {
-        if matches!(p.peek(), Some(Tok::Semi)) {
-            p.pos += 1;
-            continue;
-        }
-        p.statement(None, None)?;
-    }
-    Ok(p.cf)
-}
-
-// ---- perl fallback ------------------------------------------------------------------
-
 const SHIM: &str = r#"
 use strict;
 use JSON::PP ();
@@ -556,8 +114,8 @@ sub _add {
     $ver = sprintf "v%vd", $ver if ref \$ver eq 'VSTRING';   # requires 'A', v1.45.0
     my %opt = @rest;
     my $t = $feature ? $feature->{prereqs} : $r{prereqs};
-    my $cur = $t->{$ph}{$rel}{$mod};
-    $t->{$ph}{$rel}{$mod} = defined $cur && $cur ne '0' ? "$cur, $ver" : "$ver";
+    # a module declared again replaces the earlier line, as in Module::CPANfile
+    $t->{$ph}{$rel}{$mod} = "$ver";
     $r{options}{$mod} = \%opt if %opt;
 }
 package Module::CPANfile::Environment;
@@ -611,10 +169,7 @@ fn eval_with_perl(path: &Path, perl: &Path) -> Result<CpanFile> {
             for (phase, rels) in ph {
                 for (rel, mods) in rels.as_object().into_iter().flatten() {
                     for (m, r) in mods.as_object().into_iter().flatten() {
-                        // the shim joins repeated requirements with ", "
-                        for part in r.as_str().unwrap_or("0").split(", ") {
-                            p.add(phase, rel, m, part);
-                        }
+                        p.add(phase, rel, m, r.as_str().unwrap_or("0"));
                     }
                 }
             }
@@ -652,6 +207,19 @@ fn eval_with_perl(path: &Path, perl: &Path) -> Result<CpanFile> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// evaluate a cpanfile's text with the perl in PATH, as `load` does
+    fn eval(text: &str) -> Result<CpanFile> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("bead-cf-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("cpanfile");
+        std::fs::write(&f, text).unwrap();
+        let r = CpanFile::load(&f, None);
+        let _ = std::fs::remove_dir_all(&dir);
+        r
+    }
 
     #[test]
     fn local_url() {
@@ -669,16 +237,18 @@ mod tests {
             assert_eq!(super::local_url(u, d), want, "{u}");
         }
     }
-    use super::*;
 
     #[test]
     fn basic() {
-        let cf = parse(
+        let cf = eval(
             r#"
 # comment
 requires 'Plack', '1.0';
 requires "JSON";
 requires 'DBI', '>= 1.0, < 2.0';
+requires 'Moo', 2.004;
+requires 'Foo', '1.0';
+requires 'Foo', '0.5';
 recommends 'JSON::XS';
 on test => sub {
     requires 'Test::More', '0.98';
@@ -690,11 +260,16 @@ feature 'sqlite', 'SQLite support' => sub {
 };
 requires 'Cookie::Baker', dist => 'KAZEBURO/Cookie-Baker-0.08.tar.gz';
 mirror 'https://cpan.metacpan.org';
+if ($^O ne 'MSWin32') { requires 'IO::Pty' }
 "#,
         )
         .unwrap();
-        assert_eq!(cf.prereqs.get("runtime", "requires").unwrap().get("Plack").unwrap(), "1.0");
-        assert_eq!(cf.prereqs.get("runtime", "requires").unwrap().get("DBI").unwrap(), ">= 1.0, < 2.0");
+        let rt = cf.prereqs.get("runtime", "requires").unwrap();
+        assert_eq!(rt.get("Plack").unwrap(), "1.0");
+        assert_eq!(rt.get("DBI").unwrap(), ">= 1.0, < 2.0");
+        assert_eq!(rt.get("Moo").unwrap(), "2.004");
+        assert!(rt.contains_key("IO::Pty"));
+        assert_eq!(rt.get("Foo").unwrap(), "0.5", "the last line for a module wins, as in Module::CPANfile");
         assert_eq!(cf.prereqs.get("test", "requires").unwrap().get("Test::More").unwrap(), "0.98");
         assert!(cf.prereqs.get("develop", "requires").unwrap().contains_key("Perl::Critic"));
         assert!(cf.prereqs.get("configure", "requires").unwrap().contains_key("Module::Build::Tiny"));
@@ -706,38 +281,25 @@ mirror 'https://cpan.metacpan.org';
     }
 
     #[test]
-    fn perl_code_is_rejected() {
-        assert!(parse("my $x = 1; requires 'Foo', $x;").is_err());
-        assert!(parse("if ($^O eq 'MSWin32') { requires 'Win32' }").is_err());
+    fn errors() {
+        assert!(eval("requires 'Foo' 'bar';").is_err(), "a syntax error");
+        assert!(CpanFile::load(Path::new("/nonexistent/cpanfile"), None).is_err());
     }
-}
 
-#[cfg(test)]
-mod option_keys {
     #[test]
     fn build_options() {
-        let text = "requires 'DBD::mysql', '5.0',\n  configure_args => 'LIBS=\"-L/opt/lib\"',\n  env => { MYSQL_CONFIG => '/opt/bin/mysql_config', N => 2, };\nrequires 'Try::Tiny';\n";
-        let native = super::parse(text).unwrap();
-        let o = native.options_for("DBD::mysql").unwrap();
+        let cf = eval("requires 'DBD::mysql', '5.0',\n  configure_args => 'LIBS=\"-L/opt/lib\"',\n  env => { MYSQL_CONFIG => '/opt/bin/mysql_config', N => 2, };\nrequires 'Try::Tiny';\n").unwrap();
+        let o = cf.options_for("DBD::mysql").unwrap();
         assert_eq!(o.configure_args.as_deref(), Some("LIBS=\"-L/opt/lib\""));
         assert_eq!(o.env.get("MYSQL_CONFIG").map(String::as_str), Some("/opt/bin/mysql_config"));
         assert_eq!(o.env.get("N").map(String::as_str), Some("2"));
         assert!(o.build_key().is_some());
-        assert!(native.options_for("Try::Tiny").is_none());
-        assert!(super::parse("requires 'Foo', env => 'x';").is_err(), "env needs a hash");
-        // the perl fallback reads the same
-        let dir = std::env::temp_dir().join(format!("bead-cf-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("cpanfile");
-        std::fs::write(&f, text).unwrap();
-        let perl = super::eval_with_perl(&f, std::path::Path::new("perl")).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(perl.options_for("DBD::mysql").unwrap().build_key(), o.build_key());
+        assert!(cf.options_for("Try::Tiny").is_none());
     }
 
     #[test]
     fn mirror_as_an_option_key() {
-        let cf = super::parse("requires 'Cookie::Baker',\n  dist => \"KAZEBURO/Cookie-Baker-0.08.tar.gz\",\n  mirror => \"http://www.cpan.org/\";\nrequires 'Try::Tiny';\n").unwrap();
+        let cf = eval("requires 'Cookie::Baker',\n  dist => \"KAZEBURO/Cookie-Baker-0.08.tar.gz\",\n  mirror => \"http://www.cpan.org/\";\nrequires 'Try::Tiny';\n").unwrap();
         let o = cf.options_for("Cookie::Baker").unwrap();
         assert_eq!(o.dist.as_deref(), Some("KAZEBURO/Cookie-Baker-0.08.tar.gz"));
         assert_eq!(o.mirror.as_deref(), Some("http://www.cpan.org/"));

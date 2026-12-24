@@ -105,3 +105,15 @@ xt/version-diff/run ~/.cache/bead/.../02packages.details.txt.gz $BEAD_HOME/build
 It goes through `bead debug version` (`--accepts` for requirements). bead parses leniently on
 purpose ("1.23-TRIAL" is 1.23), so `perl-invalid` lines, strings version.pm rejects, are
 expected; `different` and `bead-invalid` ones are bugs.
+
+## Differential test of the cpanfile shim (`xt/cpanfile-diff/`)
+
+bead evaluates every cpanfile with perl, through a shim that implements Module::CPANfile's
+DSL with core modules only (PER-101). `run` loads cpanfiles with both and compares prereqs
+and features:
+
+```
+find ~/dev -name cpanfile -not -path '*/local/*' | xt/cpanfile-diff/run
+```
+
+Module::CPANfile isn't core: run it with a perl that has it.

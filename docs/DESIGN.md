@@ -291,11 +291,10 @@ the same. Output and logs are not part of parity. Intentional differences are li
 - `bead install Foo` with no project: cpanm behavior (site lib) or uv behavior (refuse
   unless `-L`/`--global`)? Proposed: cpanm mode does cpanm behavior; `bead install` with no
   cpanfile and no `-L` installs into `~/.bead/global` like `uv tool`, and prints how to use it.
-- cpanfile evaluation: bead parses the declarative DSL natively and falls back to evaluating
-  the file with perl (a core-only shim implementing the DSL) when it contains real Perl code.
-  The native parser matches Module::CPANfile on 409 real cpanfiles. Since the perl fallback
-  has to exist anyway, should bead always evaluate with perl? That costs one perl start
-  (~20 ms) but gives exact semantics (`requires 'X' if $] < ...`). Decide later.
+- cpanfile evaluation: decided (PER-101). Perl always evaluates the cpanfile, through a
+  core-only shim implementing the DSL; the native Rust parser is gone. The cpanfile is read
+  once per command, so one perl start (~14 ms) buys exact semantics. `xt/cpanfile-diff`
+  checks the shim against Module::CPANfile (878 of 895 cpanfiles in ~/dev compared; all match).
 
 ## Carmel issue tracker (github.com/miyagawa/Carmel, open as of 2026-12-23)
 

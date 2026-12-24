@@ -176,16 +176,6 @@ fn rcs_version(line: &str) -> Option<String> {
     Some(format!("{}.{}", first, more.iter().map(|n| format!("{n:02}")).collect::<String>()).trim_end_matches('.').to_string())
 }
 
-/// An unquoted version literal in Perl source: v-strings and dotted stay as written,
-/// decimal numbers are perl numbers.
-pub fn perl_literal(lit: &str) -> String {
-    if lit.starts_with('v') || lit.matches('.').count() >= 2 {
-        lit.to_string()
-    } else {
-        perl_number(lit).unwrap_or_else(|| lit.to_string())
-    }
-}
-
 /// Stringify a decimal numeric literal the way perl does.
 fn perl_number(lit: &str) -> Option<String> {
     let s = lit.replace('_', "");
