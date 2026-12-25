@@ -1473,6 +1473,7 @@ impl App {
                 let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
                 return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
             }
+            let src = crate::log::mask_uri_passwords(&src);
             return match self.build_failure.borrow().as_ref() {
                 Some(log) => format!("error: {module} (from {src}) failed to build\n  build log: {}\n", log.display()),
                 None => format!("error: {module} (from {src}) didn't install\n"),

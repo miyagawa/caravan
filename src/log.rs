@@ -66,10 +66,12 @@ impl Logger {
         self.sink.finish();
     }
 
-    /// Raw text into build.log only (a command's output, notes for the log)
+    /// Raw text into build.log only (a command's output, notes for the log), passwords in
+    /// URLs masked
     pub fn log(&self, msg: &str) {
+        let masked = masked(msg);
         let mut f = self.file.lock().unwrap();
-        let _ = f.write_all(msg.as_bytes());
+        let _ = f.write_all(masked.as_deref().unwrap_or(msg).as_bytes());
     }
 
     pub fn log_bytes(&self, b: &[u8]) {
@@ -79,7 +81,65 @@ impl Logger {
 
     /// An event: its text into build.log, and to the renderer. A failed command's log
     /// tail goes in the failure list too, under the step (or what failed).
+    /// An event: its text into build.log, and to the renderer, with passwords and tokens in
+    /// URLs masked (a git URL from the command line or the cpanfile, say)
     pub fn emit(&self, job: u64, ev: &Event) {
+        let m = |s: &str| masked(s);
+        let ms = |s: &Step| mask_step(s);
+        match *ev {
+            Event::Resolving { module, via } => {
+                if let Some(module) = m(module) {
+                    return self.emit_masked(job, &Event::Resolving { module: &module, via });
+                }
+            }
+            Event::Resolved { module, dist, pathname } => {
+                if let Some(module) = m(module) {
+                    return self.emit_masked(job, &Event::Resolved { module: &module, dist, pathname });
+                }
+            }
+            Event::ResolveFailed { module } => {
+                if let Some(module) = m(module) {
+                    return self.emit_masked(job, &Event::ResolveFailed { module: &module });
+                }
+            }
+            Event::Satisfied { module, version, latest, quiet } => {
+                if let Some(module) = m(module) {
+                    return self.emit_masked(job, &Event::Satisfied { module: &module, version, latest, quiet });
+                }
+            }
+            Event::Working { module } => {
+                if let Some(module) = m(module) {
+                    return self.emit_masked(job, &Event::Working { module: &module });
+                }
+            }
+            Event::Started(step) => {
+                if let Some(step) = ms(step) {
+                    return self.emit_masked(job, &Event::Started(&step));
+                }
+            }
+            Event::Ended { step, result } => {
+                if let Some(step) = step.and_then(ms) {
+                    return self.emit_masked(job, &Event::Ended { step: Some(&step), result });
+                }
+            }
+            Event::Failed { step, msg, always, log } => {
+                let (s2, m2, l2) = (step.and_then(ms), m(msg), log.and_then(m));
+                if s2.is_some() || m2.is_some() || l2.is_some() {
+                    let step = s2.as_ref().or(step);
+                    return self.emit_masked(job, &Event::Failed { step, msg: m2.as_deref().unwrap_or(msg), always, log: l2.as_deref().or(log) });
+                }
+            }
+            Event::Message { level, text } => {
+                if let Some(text) = m(text) {
+                    return self.emit_masked(job, &Event::Message { level, text: &text });
+                }
+            }
+            _ => {}
+        }
+        self.emit_masked(job, ev)
+    }
+
+    fn emit_masked(&self, job: u64, ev: &Event) {
         if let Event::Failed { step, msg, log: Some(tail), .. } = ev {
             let label = step.map(Step::label).unwrap_or_else(|| msg.trim_end().to_string());
             FAILURES.lock().unwrap().push((label, tail.to_string()));
@@ -171,7 +231,26 @@ impl<'a> Job<'a> {
     }
 }
 
-/// Hide passwords in URLs: http://user:secret@host -> http://user:*****@host
+/// `s` with passwords in URLs masked, if it has any
+fn masked(s: &str) -> Option<String> {
+    if !(s.contains("://") && s.contains('@')) {
+        return None;
+    }
+    let m = mask_uri_passwords(s);
+    (m != s).then_some(m)
+}
+
+fn mask_step(s: &Step) -> Option<Step> {
+    match s {
+        Step::Fetch(u) => masked(u).map(Step::Fetch),
+        Step::Clone(u) => masked(u).map(Step::Clone),
+        Step::Checkout(r) => masked(r).map(Step::Checkout),
+        _ => None,
+    }
+}
+
+/// Hide passwords in URLs: http://user:secret@host -> http://user:*****@host; an http(s)
+/// URL's user alone is often a token (https://TOKEN@github.com/...), and is masked whole
 pub fn mask_uri_passwords(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -189,10 +268,32 @@ pub fn mask_uri_passwords(s: &str) -> String {
                 rest = &rest[end..];
                 continue;
             }
+            let scheme = out[..out.len() - 3].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-')).next().unwrap_or("");
+            if !userinfo.is_empty() && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
+                out.push_str("*****");
+                out.push_str(&authority[at..]);
+                rest = &rest[end..];
+                continue;
+            }
         }
         out.push_str(authority);
         rest = &rest[end..];
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_passwords_and_tokens() {
+        assert_eq!(mask_uri_passwords("Cloning https://alice:s3cret@host/priv.git"), "Cloning https://alice:*****@host/priv.git");
+        assert_eq!(mask_uri_passwords("at https://ghp_TOKEN@github.com/a/b.git and http://u:p@x/"), "at https://*****@github.com/a/b.git and http://u:*****@x/");
+        // an ssh user is a login name, not a secret
+        assert_eq!(mask_uri_passwords("ssh://git@github.com/a/b.git"), "ssh://git@github.com/a/b.git");
+        assert_eq!(mask_uri_passwords("no url, a@b"), "no url, a@b");
+        assert_eq!(masked("https://host/x.git"), None);
+    }
 }

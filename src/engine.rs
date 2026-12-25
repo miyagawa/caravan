@@ -1577,15 +1577,20 @@ impl Engine {
     /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work
     /// directory, then built like a local directory.
     fn git_clone(&self, job: &mut Job, url: &str, rev: Option<&str>) -> Option<Dist> {
-        let dir = self.base.join(format!(".git-{}", sanitize(url)));
+        // the URL may have credentials: they're masked wherever it's shown, and not in the
+        // directory's name, which the build's output shows
+        let shown = mask_uri_passwords(url);
+        let name = if shown == url { sanitize(url) } else { format!("{}-{}", sanitize(&shown).replace("_____", ""), crate::index::short_hash(url)) };
+        let dir = self.base.join(format!(".git-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
-        job.start(Step::Clone(url.to_string()));
+        job.start(Step::Clone(shown.clone()));
         let git = |args: &[&str], cwd: &Path| -> bool {
             let out = std::process::Command::new("git").args(args).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output();
             match out {
                 Ok(o) => {
-                    self.log.log_bytes(&o.stdout);
-                    self.log.log_bytes(&o.stderr);
+                    // git may say the URL
+                    self.log.log(&String::from_utf8_lossy(&o.stdout));
+                    self.log.log(&String::from_utf8_lossy(&o.stderr));
                     o.status.success()
                 }
                 Err(e) => {
@@ -1601,7 +1606,7 @@ impl Engine {
         }
         args.extend([url, &dirs]);
         if !git(&args, &self.base) {
-            job.fail(&format!("Failed cloning git repository {url}"), true);
+            job.fail(&format!("Failed cloning git repository {shown}"), true);
             return None;
         }
         job.ok("");
