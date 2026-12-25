@@ -671,6 +671,8 @@ fn add_main(args: Vec<String>) -> ExitCode {
     if args.iter().take_while(|a| *a != "--").any(|a| matches!(a.as_str(), "-h" | "--help" | "--version")) {
         return carmel::main_native(std::iter::once("add".to_string()).chain(args).collect());
     }
+    // local SOURCEs are where bead was started from; the add runs from the project's root
+    let args = absolute_sources(args);
     // -q and -v first: what starting a project says follows them
     carmel::set_native_verbosity(&args);
     let named = project_state::named().is_some();
@@ -698,6 +700,55 @@ fn add_main(args: Vec<String>) -> ExitCode {
         s.undo();
     }
     code
+}
+
+/// `bead add`'s local SOURCE arguments (`./Foo-1.0.tar.gz`, `file:x`, `Foo=../dir`) made
+/// absolute against the working directory, which they're given from: the add then runs from
+/// the project's root and writes them relative to its cpanfile.
+fn absolute_sources(args: Vec<String>) -> Vec<String> {
+    use cpanfile_edit::Source;
+    let Ok(cwd) = std::env::current_dir() else { return args };
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if matches!(a.as_str(), "--phase" | "--ref") {
+            out.push(a);
+            out.extend(it.next());
+            continue;
+        }
+        if a == "--" {
+            out.push(a);
+            out.extend(it);
+            break;
+        }
+        if a.starts_with('-') {
+            out.push(a);
+            continue;
+        }
+        let (named, src) = match cpanfile_edit::split_named(&a) {
+            Some((m, s)) => (Some(m.to_string()), s.to_string()),
+            None => (None, a.clone()),
+        };
+        let local = match cpanfile_edit::classify(&src) {
+            Some(Source::Url(u)) if !(u.contains("://") && http::file_url_path(&u).is_none()) && !u.starts_with("~/") => match http::file_url_path(&u) {
+                Some(Ok(p)) => Some(p),
+                Some(Err(_)) => None,
+                None => Some(PathBuf::from(&u)),
+            },
+            _ => None,
+        };
+        match local.filter(|p| p.is_relative()) {
+            Some(p) => {
+                let abs = cwd.join(p.strip_prefix("./").unwrap_or(&p)).display().to_string();
+                out.push(match named {
+                    Some(m) => format!("{m}={abs}"),
+                    None => abs,
+                });
+            }
+            None => out.push(a),
+        }
+    }
+    out
 }
 
 /// What a front end other than bead's own CLI (cpm) adds to an install of modules
@@ -772,7 +823,7 @@ fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), Str
             continue;
         }
         // exec: --cpanfile comes first; run: among its own options, before what it runs
-        let run_opt = cmd == "run" && (matches!(a.as_str(), "--with" | "--refresh" | "--script" | "--frozen") || a.starts_with("--with="));
+        let run_opt = cmd == "run" && (matches!(a.as_str(), "--with" | "--refresh" | "--script" | "--frozen" | "-q" | "--quiet" | "-v" | "--verbose" | "-vv") || a.starts_with("--with="));
         let done = a == "--" || (leading && !run_opt);
         let with = a == "--with" && run_opt;
         out.push(a);
@@ -1400,6 +1451,7 @@ fn real_main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            script::set_run_verbosity(&r);
             // the script's own environment, as uv run gives a script with inline metadata (PER-72)
             let block = r.rest.first().filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
             // --cpanfile names the project's environment: a script's own isn't it

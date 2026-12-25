@@ -19,11 +19,15 @@ pub struct RunArgs {
     /// `--frozen`: a project's run installs only what cpanfile.snapshot pins, and fails
     /// rather than write it (PER-136)
     pub frozen: bool,
+    /// bead's `-q` and `-v`/`-vv`, for the install a run may make first
+    pub quiet: bool,
+    pub verbose: u8,
     /// the target and its arguments
     pub rest: Vec<String>,
 }
 
 /// bead run's own options come first; the target and everything after it are the command's.
+/// (`bead run -q -- -e ...` gives perl's -e, after bead's own options, as `--` ends them)
 pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
     let mut r = RunArgs::default();
     let mut it = args.into_iter();
@@ -34,6 +38,9 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
             "--refresh" => r.refresh = true,
             "--script" => r.script = true,
             "--frozen" => r.frozen = true,
+            "-q" | "--quiet" => r.quiet = true,
+            "-v" | "--verbose" => r.verbose += 1,
+            "-vv" => r.verbose += 2,
             _ if a.starts_with("--with=") => r.with.push(a["--with=".len()..].to_string()),
             _ => {
                 r.rest.push(a);
@@ -166,7 +173,13 @@ fn install_for(dir: &Path, perl: Option<PathBuf>) -> ExitCode {
 pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     let mut cpanfile = String::from("# bead run's environment for a script (PER-72)\n");
     if let Some(b) = &block {
-        cpanfile.push_str(b);
+        // its relative urls and mirrors are next to the script, not in the environment's
+        // directory; made absolute, they name the environment too
+        let dir = r.rest.first().and_then(|t| std::fs::canonicalize(t).ok()).and_then(|p| p.parent().map(Path::to_path_buf));
+        match dir {
+            Some(d) => cpanfile.push_str(&crate::cpanfile_edit::absolute_paths(b, &d)),
+            None => cpanfile.push_str(b),
+        }
     }
     for spec in &r.with {
         match with_line(spec) {
@@ -239,9 +252,9 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
 }
 
 /// What runs `target` under exec: perl for a perl script (`script`: it is one), and for a
-/// file whose #! isn't perl's (bead's own shebang) `perl -e DO_SCRIPT`: perl would hand it
-/// back to that interpreter, and the kernel would run bead again, so `do` loads it instead,
-/// with $0 and @ARGV as perl sets them. Nothing for a command.
+/// file whose #! isn't perl's (bead's own shebang) `perl -e RUN_SCRIPT`: perl would hand it
+/// back to that interpreter, and the kernel would run bead again, so RUN_SCRIPT runs perl on
+/// it with an argv[0] perl doesn't hand off from. Nothing for a command.
 pub(crate) fn perl_for(target: &str, script: bool) -> Vec<String> {
     let path = Path::new(target);
     let file = path.is_file();
@@ -249,7 +262,7 @@ pub(crate) fn perl_for(target: &str, script: bool) -> Vec<String> {
     if !perl {
         vec![]
     } else if file && !perl_shebang(path) {
-        vec!["perl".into(), "-e".into(), DO_SCRIPT.into()]
+        vec!["perl".into(), "-e".into(), RUN_SCRIPT.into()]
     } else {
         vec!["perl".into()]
     }
@@ -266,9 +279,12 @@ pub(crate) fn bead_shebang(path: &Path) -> Option<bool> {
     Some(words[i + 2..].contains(&"--script"))
 }
 
-/// `perl -e DO_SCRIPT FILE ARGS`: run FILE as the program, without perl's #! hand-off.
-/// (`do` searches @INC for a bare relative path, so it gets a ./)
-const DO_SCRIPT: &str = r#"$0 = shift; my $f = $0 =~ m{^\.{0,2}/} ? $0 : "./$0"; unless (defined(do $f)) { die $@ if $@; die "$0: $!\n" if $! }"#;
+/// `perl -e RUN_SCRIPT FILE ARGS`: run FILE as perl's main program, without perl's #! hand-off.
+/// perl hands a script whose #! line doesn't name perl to the interpreter that line names only
+/// when its own argv[0] has "perl" in it (toke.c), so this perl runs itself again as
+/// `bead-run`. The script is the program, as `perl FILE` makes it: $0, `caller`, `__END__`'s
+/// DATA and the exit status are what they'd be.
+const RUN_SCRIPT: &str = r#"exec { $^X } "bead-run", @ARGV; die "$^X: $!\n""#;
 
 /// Whether the file's #! line names perl (or it has none), so perl runs it itself.
 fn perl_shebang(path: &Path) -> bool {
@@ -294,9 +310,25 @@ pub(crate) fn enter_env(dir: &Path) {
     crate::perls::set_pin_base(dir);
 }
 
+/// `bead run`'s -q / -v, as the install it makes first takes them
+static RUN_VERBOSITY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Set once, from `bead run`'s options: the installs it makes say as much as they say
+pub fn set_run_verbosity(r: &RunArgs) {
+    let mut flags = vec![];
+    if r.quiet {
+        flags.push("-q".to_string());
+    }
+    flags.extend(std::iter::repeat_n("-v".to_string(), r.verbose as usize));
+    crate::carmel::set_native_verbosity(&flags);
+    let _ = RUN_VERBOSITY.set(flags);
+}
+
 /// An install in `dir` (`args`: bead install's), with what it prints on stderr: stdout is the
-/// script's. For a script's environment, and `bead run` installing its project first.
-pub(crate) fn install_quietly(dir: &Path, args: Vec<String>) -> ExitCode {
+/// script's. For a script's environment, and `bead run` installing its project first; with
+/// `bead run`'s -q or -v.
+pub(crate) fn install_quietly(dir: &Path, mut args: Vec<String>) -> ExitCode {
+    args.extend(RUN_VERBOSITY.get().into_iter().flatten().cloned());
     let cwd = std::env::current_dir().ok();
     if let Err(e) = std::env::set_current_dir(dir) {
         eprintln!("! {}: {e}", dir.display());
@@ -364,6 +396,11 @@ mod tests {
         assert!(parse(v(&["--with"])).is_err());
         assert!(parse(v(&["--frozen", "app.pl", "--frozen"])).unwrap().frozen, "--frozen before the target is bead's");
         assert_eq!(parse(v(&["app.pl", "--frozen"])).unwrap().rest, v(&["app.pl", "--frozen"]));
+        // bead's -q and -v before the target; after it they're the script's
+        let r = parse(v(&["-q", "-vv", "--verbose", "s.pl", "-q", "-v"])).unwrap();
+        assert!(r.quiet && r.verbose == 3);
+        assert_eq!(r.rest, v(&["s.pl", "-q", "-v"]));
+        assert_eq!(parse(v(&["-q", "--", "-e", "1"])).unwrap().rest, v(&["-e", "1"]));
     }
 
     #[test]
@@ -418,12 +455,28 @@ mod tests {
         assert_eq!(bead_shebang(Path::new(&bead)), Some(true));
         assert_eq!(bead_shebang(Path::new(&f("tool5", "#!/usr/bin/env -S /opt/bin/bead run\n"))), Some(false));
         assert_eq!(bead_shebang(Path::new(&sh)), None);
-        assert_eq!(perl_for(&bead, false)[..2], v(&["perl", "-e"]), "bead's own #! is loaded with do, not run again");
+        assert_eq!(perl_for(&bead, false)[..2], v(&["perl", "-e"]), "bead's own #! is run by a perl that won't hand it back");
         assert_eq!(perl_for(&plain, true), v(&["perl"]), "a script (a block) without a #!");
         assert!(perl_for(&plain, false).is_empty() && perl_for(&sh, false).is_empty(), "a command");
         assert_eq!(perl_for(&perl, false), v(&["perl"]));
         assert_eq!(perl_for("-e", false), v(&["perl"]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// B13: a `#!/usr/bin/env -S bead run --script` file runs as perl's main program
+    #[test]
+    fn run_script_as_main() {
+        let dir = std::env::temp_dir().join(format!("bead-run-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("t1.pl");
+        let text = "#!/usr/bin/env -S bead run --script\nprint \"$0 @ARGV\\n\";\nprint caller() ? \"caller\\n\" : \"main\\n\";\nprint scalar <DATA>;\n$! = 2;\nundef\n__END__\ndata\n";
+        std::fs::write(&f, text).unwrap();
+        let perl = crate::perl::which("perl").unwrap();
+        let out = std::process::Command::new(perl).arg("-e").arg(RUN_SCRIPT).arg(&f).arg("a").output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{} a\nmain\ndata\n", f.display()));
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]

@@ -73,6 +73,19 @@ CF
     like $app->stderr, qr/bead\.toml:2: the cpanfile has no feature 'nope' \(its features: tf\)/, "an unknown feature names the line";
 };
 
+subtest 'features: a name given twice' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\nfeature 'tf', 'TF' => sub { requires 'Test::Fatal' };\n");
+    $app->write_file('bead.toml', "[install]\nfeatures = [\"tf\", \"tf\"]\n");
+    $app->cmd_ok($bead, "install");
+    is_deeply decode_json($app->dir->child('.bead/env.json')->slurp)->{features}, ["tf"], "recorded once";
+    $app->cmd($bead, "exec", "perl", "-e1");
+    is $app->stderr, "", "exec finds the install up to date";
+    $app->cmd($bead, "run", "perl", "-e1");
+    is $app->exit_code, 0 or diag $app->stderr;
+    unlike $app->stderr, qr/installing the project first/, "run doesn't install again";
+};
+
 subtest 'unknown and refused keys' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");

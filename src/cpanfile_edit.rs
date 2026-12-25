@@ -1,5 +1,6 @@
-//! Editing a cpanfile's requirements in place (`bead add` / `bead remove`): only the
-//! `requires` statements change; comments, layout and everything else are kept.
+//! Editing a cpanfile's requirements in place (`bead add` / `bead remove`): perl says which
+//! lines declare what, only those lines change, and the edit is evaluated before it's
+//! written. Comments, layout and everything else are kept.
 
 use anyhow::{bail, Result};
 
@@ -59,6 +60,10 @@ pub fn classify_with(s: &str, exists: impl Fn(&str) -> bool) -> Option<Source> {
     if s.starts_with("file:") && !s.starts_with("file::") {
         return Some(Source::Url(s.to_string()));
     }
+    // a module name is a module, even with a directory of that name here (./Foo is the path)
+    if valid_module(s) {
+        return None;
+    }
     if s.starts_with(['.', '/', '~']) || exists(s) {
         return Some(Source::Url(s.to_string()));
     }
@@ -100,7 +105,7 @@ pub fn parse_spec(s: &str) -> Result<Spec> {
     }
     // a range CPAN::Meta::Requirements can't read is refused here, before the cpanfile changes
     if let Some(v) = &version
-        && let Err(e) = crate::requirements::Requirement::parse(v)
+        && let Err(e) = crate::requirements::check_versions(v).and_then(|()| crate::requirements::Requirement::parse(v).map(|_| ()))
     {
         bail!("{module}: {e}");
     }
@@ -148,367 +153,157 @@ pub(crate) fn requires_stmt(keyword: &str, spec: &Spec) -> String {
     l
 }
 
-// The cpanfile is read as Perl statements, so that an edit changes exactly one statement and
-// knows which block it's in. Tokens: quoted strings (also q qq qw qr m, and a `=~ /.../`),
-// comments and POD (skipped), barewords, braces, semicolons, other punctuation. Heredocs
-// aren't read; a cpanfile has none.
+// The cpanfile is Perl, and only perl reads it: the shim (`cpanfile::declaration_lines`) says
+// on which line each declaration is, and an edit changes only such a line, and only when the
+// line is one plain literal statement (`requires 'Foo', '1.0', dist => '...'; # comment`).
+// Anything else (a variable, a loop, a statement modifier, two statements, a statement over
+// several lines) is refused, naming the line, for the user to change by hand.
 
+/// The keywords that declare a module
+const DECLARE: &[&str] = &["requires", "recommends", "suggests", "conflicts", "test_requires", "build_requires", "configure_requires", "author_requires"];
+
+/// A literal on a plain line: a quoted string, a number (version), or a bareword (an option's key)
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
-    Word(String),
+enum Lit {
     Str(String),
-    Open,
-    Close,
-    Semi,
-    Punct(u8),
+    Num(String),
+    Word(String),
 }
 
-struct Token {
-    tok: Tok,
-    start: usize,
-    end: usize,
+/// One plain statement on a line: `KEYWORD(ARGS);` or `KEYWORD ARGS;`, then nothing but a comment
+#[derive(Debug)]
+struct Plain<'a> {
+    indent: &'a str,
+    keyword: &'a str,
+    /// the arguments, each with its byte range in the line
+    args: Vec<(Lit, (usize, usize))>,
+    /// the separator before each argument after the first: `,` (false) or `=>` (true)
+    fat: Vec<bool>,
+    /// what follows the `;` (spaces, a comment)
+    tail: &'a str,
 }
 
-/// Where the string whose body starts at `i` ends: its closing delimiter and just past it (the
-/// end of the text if it isn't closed); brackets nest
-fn string_end(b: &[u8], mut i: usize, open: u8) -> (usize, usize) {
-    let close = match open {
-        b'(' => b')',
-        b'[' => b']',
-        b'{' => b'}',
-        b'<' => b'>',
-        c => c,
-    };
-    let mut depth = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 1,
-            c if c == close && depth == 0 => return (i, i + 1),
-            c if c == close => depth -= 1,
-            c if c == open && open != close => depth += 1,
-            _ => {}
-        }
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\t') {
         i += 1;
     }
-    (b.len(), b.len())
+    i
 }
 
-/// A quoted string's value: `\\` and `\'` in single quotes, any `\x` as x in double ones
-/// (near enough for module names and URLs)
-fn unescape(s: &str, q: u8) -> String {
-    let mut out = String::new();
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        match it.peek() {
-            Some(&n) if c == '\\' && (q != b'\'' || n == '\\' || n == '\'') => {
-                out.push(n);
-                it.next();
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-fn tokenize(text: &str) -> (Vec<Token>, Vec<(usize, usize)>) {
-    let b = text.as_bytes();
-    let (mut toks, mut comments) = (vec![], vec![]);
-    let mut i = 0;
-    let skip_ws = |mut j: usize| {
-        while j < b.len() && b[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        j
-    };
-    while i < b.len() {
-        let c = b[i];
-        let start = i;
-        let tok = match c {
-            c if c.is_ascii_whitespace() => {
-                i += 1;
-                continue;
-            }
-            b'#' => {
-                i = text[i..].find('\n').map_or(b.len(), |n| i + n);
-                comments.push((start, i));
-                continue;
-            }
-            // POD: from a line starting with =word to the =cut line
-            b'=' if (i == 0 || b[i - 1] == b'\n') && b.get(i + 1).is_some_and(u8::is_ascii_alphabetic) => {
-                loop {
-                    let le = text[i..].find('\n').map_or(b.len(), |n| i + n);
-                    let cut = text[i..le].starts_with("=cut");
-                    i = (le + 1).min(b.len());
-                    if cut || i >= b.len() {
-                        break;
+/// A literal starting at `i`, and where it ends
+fn literal(line: &str, i: usize) -> Option<(Lit, usize)> {
+    let b = line.as_bytes();
+    match *b.get(i)? {
+        b'\'' => {
+            let mut v = String::new();
+            let mut j = i + 1;
+            loop {
+                match *b.get(j)? {
+                    b'\\' if matches!(b.get(j + 1), Some(b'\\' | b'\'')) => {
+                        v.push(b[j + 1] as char);
+                        j += 2;
+                    }
+                    b'\'' => return Some((Lit::Str(v), j + 1)),
+                    _ => {
+                        let c = line[j..].chars().next()?;
+                        v.push(c);
+                        j += c.len_utf8();
                     }
                 }
-                comments.push((start, i));
-                continue;
             }
-            b'\'' | b'"' | b'`' => {
-                let (body, end) = string_end(b, i + 1, c);
-                i = end;
-                Tok::Str(unescape(&text[start + 1..body], c))
+        }
+        b'"' => {
+            let end = i + 1 + line[i + 1..].find('"')?;
+            let v = &line[i + 1..end];
+            // interpolation and escapes aren't plain
+            (!v.contains(['$', '@', '\\'])).then(|| (Lit::Str(v.to_string()), end + 1))
+        }
+        c if c.is_ascii_digit() || (c == b'v' && b.get(i + 1).is_some_and(u8::is_ascii_digit)) => {
+            let mut j = i + 1;
+            while j < b.len() && (b[j].is_ascii_alphanumeric() || matches!(b[j], b'.' | b'_')) {
+                j += 1;
             }
-            b'{' => {
-                i += 1;
-                Tok::Open
+            Some((Lit::Num(line[i..j].to_string()), j))
+        }
+        c if c.is_ascii_alphabetic() || c == b'_' => {
+            let mut j = i + 1;
+            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                j += 1;
             }
-            b'}' => {
-                i += 1;
-                Tok::Close
-            }
-            b';' => {
-                i += 1;
-                Tok::Semi
-            }
-            c if c.is_ascii_alphanumeric() || c == b'_' => {
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b':' | b'.')) {
-                    i += 1;
-                }
-                let w = &text[start..i];
-                if w == "__END__" || w == "__DATA__" {
-                    break;
-                }
-                let j = skip_ws(i);
-                match b.get(j) {
-                    // q(...), qw/.../, m{...}: a string, unless it's `q => 1` or `q, ...`
-                    Some(&d) if matches!(w, "q" | "qq" | "qw" | "qr" | "m") && !d.is_ascii_alphanumeric() && !matches!(d, b'_' | b',' | b'=' | b';' | b')') && d < 0x80 => {
-                        let (body, end) = string_end(b, j + 1, d);
-                        i = end;
-                        Tok::Str(text[j + 1..body].to_string())
-                    }
-                    _ => Tok::Word(w.to_string()),
-                }
-            }
-            // =~ /regex/
-            b'~' if i > 0 && matches!(b[i - 1], b'=' | b'!') && b.get(skip_ws(i + 1)) == Some(&b'/') => {
-                let j = skip_ws(i + 1);
-                toks.push(Token { tok: Tok::Punct(b'~'), start, end: i + 1 });
-                let (body, end) = string_end(b, j + 1, b'/');
-                i = end;
-                toks.push(Token { tok: Tok::Str(text[j + 1..body].to_string()), start: j, end: i });
-                continue;
-            }
-            c if c >= 0x80 => {
-                i += 1;
-                while i < b.len() && (0x80..0xc0).contains(&b[i]) {
-                    i += 1;
-                }
-                Tok::Punct(0x80)
-            }
-            c => {
-                i += 1;
-                Tok::Punct(c)
-            }
-        };
-        toks.push(Token { tok, start, end: i });
-    }
-    (toks, comments)
-}
-
-/// A block a statement is in: `on 'test' => sub { ... }`, or one whose contents may not
-/// apply (feature, if, unless, osname, anything else)
-#[derive(Debug, Clone, PartialEq)]
-enum Block {
-    Phase(String),
-    Cond,
-}
-
-#[derive(Debug)]
-struct Stmt {
-    /// from its first token to just past its `;` (or its last token, at a block's end)
-    start: usize,
-    end: usize,
-    /// the blocks it's in, outermost first
-    ctx: Vec<Block>,
-    /// its first tokens, before any block
-    toks: Vec<Tok>,
-    /// the first block it opens: its `{` and `}`, and which kind
-    body: Option<(usize, usize, Block)>,
-}
-
-/// The phase a requires-like keyword names (`test_requires` is `on 'test' => sub { requires }`)
-fn requires_keyword(kw: &str) -> Option<Option<&'static str>> {
-    match kw {
-        "requires" => Some(None),
-        "test_requires" => Some(Some("test")),
-        "author_requires" => Some(Some("develop")),
-        "build_requires" => Some(Some("build")),
-        "configure_requires" => Some(Some("configure")),
+            Some((Lit::Word(line[i..j].to_string()), j))
+        }
         _ => None,
     }
 }
 
-impl Stmt {
-    fn keyword(&self) -> Option<&str> {
-        match self.toks.first() {
-            Some(Tok::Word(w)) => Some(w),
-            _ => None,
+/// The line (without its line ending) as one plain statement, if it is one
+fn plain(line: &str) -> Option<Plain<'_>> {
+    let b = line.as_bytes();
+    let start = skip_ws(b, 0);
+    let mut i = start;
+    while i < b.len() && (b[i].is_ascii_lowercase() || b[i] == b'_') {
+        i += 1;
+    }
+    let keyword = &line[start..i];
+    if keyword.is_empty() {
+        return None;
+    }
+    i = skip_ws(b, i);
+    let paren = b.get(i) == Some(&b'(');
+    if paren {
+        i = skip_ws(b, i + 1);
+    }
+    let (mut args, mut fat) = (vec![], vec![]);
+    loop {
+        let (lit, end) = literal(line, i)?;
+        args.push((lit, (i, end)));
+        i = skip_ws(b, end);
+        if b.get(i) == Some(&b',') {
+            fat.push(false);
+            i = skip_ws(b, i + 1);
+        } else if line[i..].starts_with("=>") {
+            fat.push(true);
+            i = skip_ws(b, i + 2);
+        } else {
+            break;
         }
     }
-
-    /// The module of a `requires 'Foo' ...` (or `requires("Foo", ...)`) statement
-    fn module(&self) -> Option<&str> {
-        requires_keyword(self.keyword()?)?;
-        self.first_arg()
-    }
-
-    /// The module of a `requires`, `recommends` or `suggests` statement
-    fn any_module(&self) -> Option<&str> {
-        match self.keyword()? {
-            "recommends" | "suggests" => self.first_arg(),
-            _ => self.module(),
-        }
-    }
-
-    fn first_arg(&self) -> Option<&str> {
-        match self.toks[1..].iter().find(|t| **t != Tok::Punct(b'(')) {
-            Some(Tok::Str(s)) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// Which phase it's a requirement of; None inside a feature, `if` or other block
-    fn phase(&self) -> Option<String> {
-        if self.ctx.contains(&Block::Cond) {
+    if paren {
+        if b.get(i) != Some(&b')') {
             return None;
         }
-        if let Some(Some(p)) = self.keyword().and_then(requires_keyword) {
-            return Some(p.to_string());
-        }
-        Some(self.ctx.iter().rev().find_map(|b| if let Block::Phase(p) = b { Some(p.clone()) } else { None }).unwrap_or_else(|| "runtime".into()))
+        i = skip_ws(b, i + 1);
     }
-
-    /// The version argument of a requires statement: the one after the module, unless that's
-    /// an option (`dist => ...`)
-    fn version(&self) -> Option<String> {
-        let i = self.toks.iter().position(|t| matches!(t, Tok::Str(_)))?;
-        match &self.toks[i + 1..] {
-            [Tok::Punct(b','), Tok::Str(v) | Tok::Word(v), rest @ ..] if rest.first() != Some(&Tok::Punct(b'=')) => Some(v.clone()),
-            _ => None,
-        }
+    if b.get(i) != Some(&b';') {
+        return None;
     }
-
-    fn ends_with_semi(&self, text: &str) -> bool {
-        text[..self.end].ends_with(';')
-    }
+    let tail = &line[i + 1..];
+    let t = tail.trim();
+    (t.is_empty() || t.starts_with('#')).then_some(Plain { indent: &line[..start], keyword, args, fat, tail })
 }
 
-struct Cur {
-    start: usize,
-    end: usize,
-    toks: Vec<Tok>,
-    body: Option<(usize, Option<usize>, Block)>,
-    /// its block just closed: the statement ends there unless it goes on (`else`, `,`)
-    after_block: bool,
-}
-
-/// What a `{` opens, from the statement's tokens before it
-fn block_kind(toks: &[Tok]) -> Block {
-    if toks.first() == Some(&Tok::Word("on".into()))
-        && let Some(Tok::Str(p) | Tok::Word(p)) = toks[1..].iter().find(|t| **t != Tok::Punct(b'('))
-    {
-        return Block::Phase(p.clone());
-    }
-    Block::Cond
-}
-
-/// The cpanfile's statements, nested ones included, in order of where they start
-fn scan(text: &str) -> (Vec<Stmt>, Vec<(usize, usize)>) {
-    let (tokens, comments) = tokenize(text);
-    let mut out = vec![];
-    let mut ctx: Vec<Block> = vec![];
-    let mut suspended: Vec<Option<Cur>> = vec![];
-    let mut cur: Option<Cur> = None;
-    let finish = |c: Cur, ctx: &[Block], out: &mut Vec<Stmt>| {
-        let body = c.body.map(|(o, cl, k)| (o, cl.unwrap_or(text.len()), k));
-        out.push(Stmt { start: c.start, end: c.end, ctx: ctx.to_vec(), toks: c.toks, body });
-    };
-    for t in tokens {
-        if cur.as_ref().is_some_and(|c| c.after_block)
-            && !matches!(&t.tok, Tok::Semi | Tok::Punct(b',' | b'=' | b'-' | b'.'))
-            && !matches!(&t.tok, Tok::Word(w) if w == "else" || w == "elsif")
-        {
-            finish(cur.take().unwrap(), &ctx, &mut out);
+impl Plain<'_> {
+    /// A declaration's module: a quoted name, then an optional version, then `key => value`
+    /// options; barewords only as keys
+    fn module(&self) -> Option<&str> {
+        if !DECLARE.contains(&self.keyword) {
+            return None;
         }
-        match t.tok {
-            Tok::Semi => {
-                if let Some(mut c) = cur.take() {
-                    c.end = t.end;
-                    finish(c, &ctx, &mut out);
-                }
+        let Lit::Str(m) = &self.args[0].0 else { return None };
+        let mut k = 1;
+        // the version: followed by nothing or a `,`
+        if k < self.args.len() && matches!(self.args[k].0, Lit::Str(_) | Lit::Num(_)) && self.fat.get(k) != Some(&true) {
+            k += 1;
+        }
+        while k < self.args.len() {
+            let key = matches!(self.args[k].0, Lit::Word(_) | Lit::Str(_)) && self.fat.get(k) == Some(&true);
+            let value = self.args.get(k + 1).is_some_and(|a| matches!(a.0, Lit::Str(_) | Lit::Num(_)));
+            if !key || !value || (k + 2 < self.args.len() && self.fat.get(k + 1) == Some(&true)) {
+                return None;
             }
-            Tok::Open => {
-                let c = cur.get_or_insert_with(|| Cur { start: t.start, end: t.end, toks: vec![], body: None, after_block: false });
-                c.after_block = false;
-                let kind = if c.body.is_none() {
-                    let k = block_kind(&c.toks);
-                    c.body = Some((t.start, None, k.clone()));
-                    k
-                } else {
-                    Block::Cond
-                };
-                ctx.push(kind);
-                suspended.push(cur.take());
-            }
-            Tok::Close => {
-                if let Some(c) = cur.take() {
-                    finish(c, &ctx, &mut out);
-                }
-                let Some(outer) = suspended.pop() else { continue };
-                ctx.pop();
-                cur = outer;
-                if let Some(c) = &mut cur {
-                    if let Some((_, cl @ None, _)) = &mut c.body {
-                        *cl = Some(t.start);
-                    }
-                    c.end = t.end;
-                    c.after_block = true;
-                }
-            }
-            tok => {
-                let c = cur.get_or_insert_with(|| Cur { start: t.start, end: t.end, toks: vec![], body: None, after_block: false });
-                c.after_block = false;
-                if c.body.is_none() && c.toks.len() < 8 {
-                    c.toks.push(tok);
-                }
-                c.end = t.end;
-            }
+            k += 2;
         }
-    }
-    if let Some(c) = cur {
-        finish(c, &ctx, &mut out);
-    }
-    // blocks never closed
-    while let Some(s) = suspended.pop() {
-        ctx.pop();
-        if let Some(mut c) = s {
-            c.end = text.len();
-            finish(c, &ctx, &mut out);
-        }
-    }
-    out.sort_by_key(|s| s.start);
-    (out, comments)
-}
-
-fn line_start(text: &str, i: usize) -> usize {
-    text[..i].rfind('\n').map_or(0, |n| n + 1)
-}
-
-/// Where the line holding `i` ends: its `\n` (or `\r\n`), or the end of the text
-fn line_end(text: &str, i: usize) -> usize {
-    let e = text[i..].find('\n').map_or(text.len(), |n| i + n);
-    if e > i && text.as_bytes()[e - 1] == b'\r' { e - 1 } else { e }
-}
-
-/// Past the line ending at `le` (from line_end)
-fn next_line(text: &str, le: usize) -> usize {
-    if text[le..].starts_with("\r\n") {
-        le + 2
-    } else {
-        (le + 1).min(text.len())
+        Some(m)
     }
 }
 
@@ -517,150 +312,371 @@ fn blank_or_comment(s: &str) -> bool {
     t.is_empty() || t.starts_with('#')
 }
 
-fn newline(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
+/// `on 'P' => sub {` alone on its line (a comment may follow)
+fn opens_phase(line: &str, phase: &str) -> bool {
+    let rest = line.trim_start();
+    let Some(rest) = rest.strip_prefix("on") else { return false };
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix('(').unwrap_or(rest).trim_start();
+    let quoted = [format!("'{phase}'"), format!("\"{phase}\""), phase.to_string()];
+    let Some(rest) = quoted.iter().find_map(|q| rest.strip_prefix(q.as_str())) else { return false };
+    let rest = rest.trim_start();
+    let Some(rest) = rest.strip_prefix("=>").or_else(|| rest.strip_prefix(',')) else { return false };
+    let Some(rest) = rest.trim_start().strip_prefix("sub") else { return false };
+    let Some(rest) = rest.trim_start().strip_prefix('{') else { return false };
+    let t = rest.trim();
+    t.is_empty() || t.starts_with('#')
 }
 
-fn indent_at(text: &str, i: usize) -> &str {
-    let ls = line_start(text, i);
-    let line = &text[ls..];
-    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+/// A declaration, as the shim saw perl make it
+#[derive(Debug, Clone, PartialEq)]
+struct Decl {
+    file: String,
+    line: usize,
+    phase: String,
+    rel: String,
+    module: String,
+    /// the feature it's in ("" for an unknown phase's throwaway one)
+    feature: Option<String>,
+    in_on: bool,
 }
 
-/// `stmt` put after the statement ending at `end` (given a `;` if it has none): on a line of
-/// its own when nothing but a comment follows on that line, else on the same line
-fn insert_after(text: &str, s: &Stmt, stmt: &str) -> String {
-    let (head, tail) = text.split_at(s.end);
-    let semi = if s.ends_with_semi(text) { "" } else { ";" };
-    let le = line_end(text, s.end);
-    if blank_or_comment(&text[s.end..le]) {
-        let (rest, after) = tail.split_at(le - s.end);
-        format!("{head}{semi}{rest}{}{}{stmt}{after}", newline(text), indent_at(text, s.start))
-    } else {
-        format!("{head}{semi} {stmt}{tail}")
-    }
+/// A top-level `on` call: the line its statement ends on
+#[derive(Debug, Clone, PartialEq)]
+struct On {
+    file: String,
+    line: usize,
+    phase: String,
 }
 
-fn terminated(mut s: String) -> String {
-    if !s.is_empty() && !s.ends_with('\n') {
-        s.push('\n');
-    }
-    s
+/// The shim's `--lines` output: this OS's declarations and `on`s, and every OS's declarations
+#[derive(Debug, Default)]
+struct Lines {
+    current: Vec<Decl>,
+    ons: Vec<On>,
+    all: Vec<Decl>,
 }
 
-/// A one-line `on 'test' => sub { requires 'Foo'; requires 'Bar' };` spread over lines, so
-/// that it can be added to as any block; None if it has a comment inside.
-fn expand_one_line_block(text: &str, stmts: &[Stmt], comments: &[(usize, usize)], o: &Stmt) -> Option<String> {
-    let (open, close, _) = o.body.clone()?;
-    if comments.iter().any(|&(s, _)| s > open && s < close) {
-        return None;
-    }
-    let nl = newline(text);
-    let le = line_end(text, close);
-    let indent = indent_at(text, open);
-    let comment = comments.iter().find(|&&(s, _)| s > close && s < le);
-    let mut out = text[..=open].to_string();
-    if let Some(&(s, e)) = comment {
-        out.push(' ');
-        out.push_str(text[s..e].trim_end());
-    }
-    for k in stmts.iter().filter(|s| s.start > open && s.end <= close && s.ctx.len() == o.ctx.len() + 1) {
-        out.push_str(&format!("{nl}{indent}    {}{}", &text[k.start..k.end], if k.ends_with_semi(text) { "" } else { ";" }));
-    }
-    out.push_str(&format!("{nl}{indent}{}", text[close..comment.map_or(le, |c| c.0)].trim_end()));
-    out.push_str(&text[le..]);
-    Some(out)
-}
-
-/// Add (or update) `spec` in `phase` ("runtime", "test", "develop", ...). Only a declaration
-/// that always applies counts: one in a `feature`, `if` or other block is left as it is, and
-/// a new statement never goes into such a block.
-pub fn add(text: &str, spec: &Spec, phase: &str) -> String {
-    let text = &terminated(text.to_string());
-    let (stmts, comments) = scan(text);
-    // an existing declaration in that phase: rewrite that statement, with its keyword
-    if let Some(s) = stmts.iter().find(|s| s.module() == Some(&spec.module) && s.phase().as_deref() == Some(phase)) {
-        let kw = s.keyword().unwrap_or("requires");
-        return terminated(format!("{}{}{}", &text[..s.start], requires_stmt(kw, spec), &text[s.end..]));
-    }
-    let new = requires_stmt("requires", spec);
-    if phase == "runtime" {
-        // after the last top-level requires, else after the comments the file starts with
-        // (bead init's), else at the top
-        if let Some(s) = stmts.iter().rfind(|s| s.ctx.is_empty() && s.keyword() == Some("requires") && s.module().is_some()) {
-            return terminated(insert_after(text, s, &new));
-        }
-        let mut at = 0;
-        while at < text.len() && text[at..].trim_start_matches([' ', '\t']).starts_with('#') {
-            at = next_line(text, line_end(text, at));
-        }
-        return terminated(format!("{}{new}{}{}", &text[..at], newline(text), &text[at..]));
-    }
-    // into the top-level `on 'phase' => sub {` block, else a new one
-    let opener = stmts.iter().find(|s| s.ctx.is_empty() && matches!(&s.body, Some((_, c, Block::Phase(p))) if p == phase && *c < text.len()));
-    let Some(o) = opener else {
-        // after a blank line
-        let nl = newline(text);
-        let sep = if text.is_empty() || text.ends_with(&format!("{nl}{nl}")) { "" } else { nl };
-        return format!("{text}{sep}on '{phase}' => sub {{{nl}    {new}{nl}}};{nl}");
-    };
-    let (open, close, _) = o.body.clone().unwrap();
-    let one_line = !text[open..close].contains('\n');
-    if one_line && let Some(t) = expand_one_line_block(text, &stmts, &comments, o) {
-        return add(&t, spec, phase);
-    }
-    let depth = o.ctx.len() + 1;
-    match stmts.iter().rfind(|s| s.start > open && s.end <= close && s.ctx.len() == depth && s.module().is_some()) {
-        Some(k) => terminated(insert_after(text, k, &new)),
-        None if one_line => terminated(format!("{} {new}{}", &text[..=open], &text[open + 1..])),
-        None => {
-            let le = line_end(text, open);
-            terminated(format!("{}{}{}    {new}{}", &text[..le], newline(text), indent_at(text, o.start), &text[le..]))
-        }
-    }
-}
-
-/// Where `module` is declared outside any feature or conditional block: each phase, with the
-/// version requirement written there (None: any version)
-pub fn declarations(text: &str, module: &str) -> Vec<(String, Option<String>)> {
-    scan(text).0.iter().filter(|s| s.module() == Some(module)).filter_map(|s| Some((s.phase()?, s.version()))).collect()
-}
-
-/// Remove `module`'s requires statements, and its recommends and suggests (in any phase or
-/// block). None if it isn't declared.
-pub fn remove(text: &str, module: &str) -> Option<String> {
-    let text = &terminated(text.to_string());
-    let (stmts, _) = scan(text);
-    let mut ranges: Vec<(usize, usize)> = vec![];
-    for s in stmts.iter().filter(|s| s.any_module() == Some(module)) {
-        let ls = line_start(text, s.start);
-        let le = line_end(text, s.end);
-        let alone_before = text[ls..s.start].trim().is_empty();
-        let alone_after = blank_or_comment(&text[s.end..le]);
-        let r = if alone_before && alone_after {
-            // the whole line (lines), its comment too
-            (ls, next_line(text, le))
-        } else if alone_after {
-            (s.start - (text[..s.start].len() - text[..s.start].trim_end_matches([' ', '\t']).len()), s.end)
-        } else {
-            (s.start, s.end + (text[s.end..].len() - text[s.end..].trim_start_matches([' ', '\t']).len()))
+impl Lines {
+    fn from_json(v: &serde_json::Value) -> Lines {
+        let s = |x: &serde_json::Value, k: &str| x[k].as_str().unwrap_or("").to_string();
+        let decls = |o: &serde_json::Value| -> Vec<Decl> {
+            o["decls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|d| Decl {
+                    file: s(d, "file"),
+                    line: d["line"].as_u64().unwrap_or(0) as usize,
+                    phase: s(d, "phase"),
+                    rel: s(d, "rel"),
+                    module: s(d, "module"),
+                    feature: d["feature"].as_str().map(String::from),
+                    in_on: d["in_on"].as_u64() == Some(1),
+                })
+                .collect()
         };
-        match ranges.last_mut() {
-            Some(last) if r.0 <= last.1 => last.1 = last.1.max(r.1),
-            _ => ranges.push(r),
+        let current = v["current"].as_str().unwrap_or("");
+        let by_os = &v["by_os"];
+        let mut l = Lines { current: decls(&by_os[current]), ..Lines::default() };
+        l.ons = by_os[current]["ons"].as_array().into_iter().flatten().map(|o| On { file: s(o, "file"), line: o["line"].as_u64().unwrap_or(0) as usize, phase: s(o, "phase") }).collect();
+        for os in by_os.as_object().into_iter().flatten().map(|(_, o)| o) {
+            for d in decls(os) {
+                if !l.all.contains(&d) {
+                    l.all.push(d);
+                }
+            }
+        }
+        l
+    }
+}
+
+/// What happens to a line of the cpanfile
+#[derive(Default)]
+struct Plan {
+    replace: Option<String>,
+    delete: bool,
+    after: Vec<String>,
+}
+
+/// `bead add`'s and `bead remove`'s edit of the cpanfile at `path` (its text: `text`, "" when
+/// there's none yet), read with `perl`: each `(phase, spec)` added (or the phase's
+/// declaration of it replaced), each module in `removes` removed (its requires, recommends
+/// and suggests, in every phase, feature and OS branch). Err names the line it won't change.
+pub fn edit(path: &std::path::Path, text: &str, perl: &std::path::Path, adds: &[(String, Spec)], removes: &[String]) -> Result<String, String> {
+    let lines = if path.is_file() {
+        Lines::from_json(&crate::cpanfile::declaration_lines(path, perl).map_err(|e| format!("{e:#}"))?)
+    } else {
+        Lines::default()
+    };
+    edit_with(&path.display().to_string(), text, &lines, adds, removes)
+}
+
+fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, Spec)], removes: &[String]) -> Result<String, String> {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let body: Vec<&str> = text.split_inclusive('\n').map(|l| l.trim_end_matches('\n').trim_end_matches('\r')).collect();
+    let n = body.len();
+    let refuse = |d: &Decl, why: &str| format!("{}:{}: bead can't edit {} there, {why}; change it by hand", d.file, d.line, d.module);
+    // the line of the plain statement declaring d's module. perl gives the first statement
+    // of an `if` block the `if`'s line, so after a line that opens a block, it's the next
+    // line that isn't blank or a comment
+    let line_of = |d: &Decl| -> Result<usize, String> {
+        if d.file != file {
+            return Err(refuse(d, &format!("outside {file}")));
+        }
+        let declares = |l: usize| plain(body[l - 1]).is_some_and(|p| p.module() == Some(d.module.as_str()));
+        if d.line >= 1 && d.line <= n {
+            if declares(d.line) {
+                return Ok(d.line);
+            }
+            if body[d.line - 1].trim_end().ends_with('{')
+                && let Some(next) = (d.line + 1..=n).find(|&l| !blank_or_comment(body[l - 1]))
+                && declares(next)
+            {
+                return Ok(next);
+            }
+        }
+        Err(refuse(d, "as the line isn't one plain statement such as requires 'Foo', '1.0'"))
+    };
+    let editable = |d: &Decl| -> Result<(usize, Plain<'_>), String> {
+        let l = line_of(d)?;
+        Ok((l, plain(body[l - 1]).expect("a plain line")))
+    };
+    let mut plans: std::collections::BTreeMap<usize, Plan> = Default::default();
+    let mut top: Vec<String> = vec![];
+    let mut blocks: Vec<(String, Vec<String>)> = vec![];
+    for (phase, spec) in adds {
+        let mine = |d: &&Decl| d.phase == *phase && d.rel == "requires" && d.feature.is_none();
+        // the phase's declaration in effect (the last one perl made): rewritten
+        if let Some(d) = decls.current.iter().filter(mine).rfind(|d| d.module == spec.module) {
+            let (l, p) = editable(d)?;
+            plans.entry(l).or_default().replace = Some(format!("{}{}{}", p.indent, requires_stmt(p.keyword, spec), p.tail));
+            continue;
+        }
+        let stmt = requires_stmt("requires", spec);
+        // a new one after the phase's last plain declaration: a top-level one for runtime
+        // (not indented, so not inside an `if`), else one in its top-level `on` block
+        let anchor = |lo: usize, hi: usize, in_on: bool, indent: Option<&str>| {
+            decls
+                .current
+                .iter()
+                .filter(mine)
+                .filter(|d| d.in_on == in_on && d.file == file)
+                .filter_map(|d| editable(d).ok().filter(|(l, p)| *l > lo && *l < hi && indent.is_none_or(|i| p.indent == i)).map(|(l, p)| (l, p.indent.to_string())))
+                .max_by_key(|(l, _)| *l)
+        };
+        if phase == "runtime" {
+            match anchor(0, usize::MAX, false, Some("")) {
+                Some((l, _)) => plans.entry(l).or_default().after.push(stmt),
+                None => top.push(stmt),
+            }
+            continue;
+        }
+        // the block: from its `on 'P' => sub {` line to the `};` the shim says it ends on
+        let block = decls.ons.iter().find(|o| o.phase == *phase && o.file == file && o.line >= 1 && o.line <= n).and_then(|o| {
+            let end = body[o.line - 1];
+            let indent = &end[..end.len() - end.trim_start().len()];
+            if !end.trim_start().starts_with('}') {
+                return None;
+            }
+            let open = (1..o.line).rev().find(|&k| {
+                let l = body[k - 1];
+                !l.trim().is_empty() && l.len() - l.trim_start().len() <= indent.len()
+            })?;
+            opens_phase(body[open - 1], phase).then_some((open, o.line, indent.to_string()))
+        });
+        match block {
+            Some((open, close, indent)) => match anchor(open, close, true, None) {
+                Some((l, _)) => plans.entry(l).or_default().after.push(stmt),
+                None => plans.entry(open).or_default().after.push(format!("{indent}    {stmt}")),
+            },
+            None => match blocks.iter_mut().find(|(p, _)| p == phase) {
+                Some((_, v)) => v.push(stmt),
+                None => blocks.push((phase.clone(), vec![stmt])),
+            },
         }
     }
-    if ranges.is_empty() {
-        return None;
+    for m in removes {
+        let ds: Vec<&Decl> = decls.all.iter().filter(|d| d.module == *m && matches!(d.rel.as_str(), "requires" | "recommends" | "suggests")).collect();
+        if ds.is_empty() {
+            return Err(format!("{m} isn't in {file}"));
+        }
+        for d in ds {
+            let (l, _) = editable(d)?;
+            plans.entry(l).or_default().delete = true;
+        }
     }
+    // an insert after a line keeps that line's indentation
+    for (l, p) in plans.iter_mut() {
+        let indent = plain(body[l - 1]).map(|p| p.indent.to_string());
+        for a in p.after.iter_mut() {
+            if let Some(i) = &indent
+                && !a.starts_with([' ', '\t'])
+            {
+                *a = format!("{i}{a}");
+            }
+        }
+    }
+    // new runtime ones go after the comments the file starts with (bead init's)
+    let at = body.iter().position(|l| !l.trim_start_matches([' ', '\t']).starts_with('#')).unwrap_or(n);
     let mut out = String::new();
-    let mut at = 0;
-    for (a, b) in ranges {
-        out.push_str(&text[at..a]);
-        at = b;
+    let push = |out: &mut String, l: &str| {
+        out.push_str(l);
+        out.push_str(nl);
+    };
+    for (i, l) in body.iter().enumerate() {
+        if i == at {
+            top.iter().for_each(|t| push(&mut out, t));
+        }
+        let plan = plans.get(&(i + 1));
+        match plan {
+            Some(p) if p.delete => {}
+            Some(Plan { replace: Some(r), .. }) => push(&mut out, r),
+            _ => push(&mut out, l),
+        }
+        plan.into_iter().flat_map(|p| &p.after).for_each(|a| push(&mut out, a));
     }
-    out.push_str(&text[at..]);
-    Some(terminated(out))
+    if at == n {
+        top.iter().for_each(|t| push(&mut out, t));
+    }
+    for (phase, stmts) in blocks {
+        if !out.is_empty() && !out.ends_with(&format!("{nl}{nl}")) {
+            out.push_str(nl);
+        }
+        push(&mut out, &format!("on '{phase}' => sub {{"));
+        stmts.iter().for_each(|s| push(&mut out, &format!("    {s}")));
+        push(&mut out, "};");
+    }
+    Ok(out)
+}
+
+/// The cpanfile with its relative local paths made absolute against `dir`: `url => '...'`
+/// values, and `file:` mirrors (`mirror 'file:darkpan'`, `mirror => '...'`), as the
+/// cpanfile's own directory would read them. For a script's inline block, which is evaluated
+/// elsewhere. Only plain lines (see `plain`) are read.
+pub fn absolute_paths(text: &str, dir: &std::path::Path) -> String {
+    let mut out = String::new();
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim_end_matches('\n').trim_end_matches('\r');
+        let Some(p) = plain(line) else {
+            out.push_str(raw);
+            continue;
+        };
+        // the string values to read: a mirror statement's, or url/mirror options'
+        let mut spans = vec![];
+        for (k, (lit, span)) in p.args.iter().enumerate() {
+            let Lit::Str(v) = lit else { continue };
+            let key = k.checked_sub(1).filter(|&j| p.fat[j]).map(|j| &p.args[j].0);
+            let url = key == Some(&Lit::Word("url".into())) || key == Some(&Lit::Str("url".into()));
+            let mirror = key == Some(&Lit::Word("mirror".into())) || key == Some(&Lit::Str("mirror".into())) || (p.keyword == "mirror" && key.is_none());
+            if (url || (mirror && crate::http::file_url_path(v).is_some()))
+                && let Ok(abs) = crate::cpanfile::local_url(v, dir)
+                && abs != *v
+            {
+                spans.push((*span, abs));
+            }
+        }
+        let mut l = line.to_string();
+        for ((a, b), v) in spans.into_iter().rev() {
+            l.replace_range(a..b, &quote(&v));
+        }
+        out.push_str(&l);
+        out.push_str(&raw[line.len()..]);
+    }
+    out
+}
+
+/// One requirement change `bead add` or `bead remove` means to make
+#[derive(Debug, Clone)]
+pub enum Change {
+    /// `spec` is `phase`'s requirement (it replaces what was there)
+    Add { phase: String, spec: Spec },
+    /// the module's requires, recommends and suggests go, in every phase and feature
+    Remove(String),
+}
+
+impl Change {
+    fn module(&self) -> &str {
+        match self {
+            Change::Add { spec, .. } => &spec.module,
+            Change::Remove(m) => m,
+        }
+    }
+}
+
+/// The edit's check (the token scanner above can't read every Perl a cpanfile may hold): the
+/// old and the new text evaluated with `perl`, as the cpanfile is, and Ok only when the
+/// requirements changed exactly as `changes` say, and nothing else did. Err says which
+/// modules came out otherwise; `name` is the cpanfile's, for messages.
+pub fn verify(old: &str, new: &str, perl: &std::path::Path, name: &str, changes: &[Change]) -> Result<(), String> {
+    use crate::meta::Prereqs;
+    use std::collections::BTreeSet;
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // both evaluated as one file, so relative urls read the same
+    let dir = std::env::temp_dir().join(format!("bead-edit-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let f = dir.join("cpanfile");
+    let eval = |text: &str| -> Result<crate::cpanfile::CpanFile, String> {
+        // the same path twice, maybe within one mtime tick at one size: not load's kept copy
+        let r = std::fs::write(&f, text).map_err(|e| e.to_string()).and_then(|()| {
+            crate::cpanfile::CpanFile::forget(&f);
+            crate::cpanfile::CpanFile::load(&f, Some(perl)).map_err(|e| format!("{e:#}"))
+        });
+        r.map_err(|e| e.replace(&f.display().to_string(), name))
+    };
+    let (before, after) = (eval(old), eval(new));
+    crate::cpanfile::CpanFile::forget(&f);
+    let _ = std::fs::remove_dir_all(&dir);
+    let (before, after) = (before?, after?);
+    // what the edit means the prereqs to become
+    let kept = |p: &Prereqs| -> BTreeSet<(String, String, String, String)> {
+        p.map.iter().flat_map(|((ph, rel), m)| m.iter().map(move |(m, v)| (ph.clone(), rel.clone(), m.clone(), v.clone()))).collect()
+    };
+    let mut want = before.prereqs.clone();
+    let mut want_features: Vec<Prereqs> = before.features.iter().map(|f| f.prereqs.clone()).collect();
+    for c in changes {
+        match c {
+            Change::Add { phase, spec } => {
+                if let Some(m) = want.map.get_mut(&(phase.clone(), "requires".into())) {
+                    m.remove(&spec.module);
+                }
+                want.try_add(phase, "requires", &spec.module, spec.version.as_deref().unwrap_or("0")).map_err(|e| format!("{}: {e}", spec.module))?;
+            }
+            Change::Remove(module) => {
+                for p in std::iter::once(&mut want).chain(want_features.iter_mut()) {
+                    for ((_, rel), m) in p.map.iter_mut() {
+                        if matches!(rel.as_str(), "requires" | "recommends" | "suggests") {
+                            m.remove(module);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // the modules whose requirements (or options) came out otherwise
+    let mut off: BTreeSet<String> = BTreeSet::new();
+    let mut differ = |a: &Prereqs, b: &Prereqs| {
+        off.extend(kept(a).symmetric_difference(&kept(b)).map(|(_, _, m, _)| m.clone()));
+    };
+    differ(&want, &after.prereqs);
+    let names = |cf: &crate::cpanfile::CpanFile| cf.features.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    let features_same = names(&before) == names(&after);
+    if features_same {
+        for (w, f) in want_features.iter().zip(&after.features) {
+            differ(w, &f.prereqs);
+        }
+    }
+    let touched: BTreeSet<&str> = changes.iter().map(Change::module).collect();
+    for m in before.options.keys().chain(after.options.keys()) {
+        if !touched.contains(m.as_str()) && before.options.get(m) != after.options.get(m) {
+            off.insert(m.clone());
+        }
+    }
+    if off.is_empty() && features_same && before.mirrors == after.mirrors {
+        return Ok(());
+    }
+    let what = if off.is_empty() { "its features or mirrors".to_string() } else { off.into_iter().collect::<Vec<_>>().join(", ") };
+    Err(format!("{name} declares {what} in a way bead can't edit (a loop, a variable or a condition)"))
 }
 
 #[cfg(test)]
@@ -690,24 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn add_runtime() {
-        assert_eq!(add("", &spec("Plack"), "runtime"), "requires 'Plack';\n");
-        let cf = "# deps\nrequires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n";
-        assert_eq!(add(cf, &spec("Plack"), "runtime"), "# deps\nrequires 'Moo';\nrequires 'Plack';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n");
-        assert_eq!(add(cf, &spec("Moo@2.0"), "runtime"), "# deps\nrequires 'Moo', '== 2.0';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n");
-    }
-
-    #[test]
-    fn add_phase() {
-        let cf = "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n";
-        assert_eq!(add(cf, &spec("Test::Deep"), "test"), "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More';\n    requires 'Test::Deep';\n};\n");
-        assert_eq!(add(cf, &spec("Test::More>=0.98"), "test"), "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More', '0.98';\n};\n");
-        assert_eq!(add("requires 'Moo';\n", &spec("Perl::Tidy"), "develop"), "requires 'Moo';\n\non 'develop' => sub {\n    requires 'Perl::Tidy';\n};\n");
-        // a test requirement with the same name doesn't count as the runtime one
-        assert_eq!(add(cf, &spec("Test::More"), "runtime"), "requires 'Moo';\nrequires 'Test::More';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n");
-    }
-
-    #[test]
     fn sources() {
         let c = |s: &str| classify_with(s, |p| p == "vendor/Foo-1.0.tar.gz");
         let git = |u: &str, r: Option<&str>| Some(Source::Git { url: u.into(), git_ref: r.map(Into::into) });
@@ -730,118 +728,184 @@ mod tests {
         assert_eq!(split_named("Foo>=1.0"), None);
     }
 
-    #[test]
-    fn options_and_continuations() {
-        let s = Spec { module: "Try::Tiny".into(), version: None, opts: vec![("dist".into(), "ETHER/Try-Tiny-0.29.tar.gz".into())] };
-        assert_eq!(add("requires 'Moo';\n", &s, "runtime"), "requires 'Moo';\nrequires 'Try::Tiny', dist => 'ETHER/Try-Tiny-0.29.tar.gz';\n");
-        // a two-line statement is replaced (and removed) whole, and new lines go after it
-        let cf = "requires 'Try::Tiny', '== 0.28',\n  dist => 'ETHER/Try-Tiny-0.28.tar.gz';\nrequires 'Moo';\n";
-        assert_eq!(add(cf, &s, "runtime"), "requires 'Try::Tiny', dist => 'ETHER/Try-Tiny-0.29.tar.gz';\nrequires 'Moo';\n");
-        assert_eq!(remove(cf, "Try::Tiny").as_deref(), Some("requires 'Moo';\n"));
-        let cf2 = "requires 'Moo',\n  '2.0';\n";
-        assert_eq!(add(cf2, &spec("Plack"), "runtime"), "requires 'Moo',\n  '2.0';\nrequires 'Plack';\n");
-        assert_eq!(add("# deps go here\n", &spec("Plack"), "runtime"), "# deps go here\nrequires 'Plack';\n");
+    /// The edit of `text` as a cpanfile, read by the PATH perl
+    fn ed(text: &str, adds: &[(&str, &str)], removes: &[&str]) -> Result<String, String> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("bead-ed-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("cpanfile");
+        if !text.is_empty() {
+            std::fs::write(&f, text).unwrap();
+        }
+        let perl = crate::perl::which("perl").unwrap();
+        let adds: Vec<(String, Spec)> = adds.iter().map(|(p, s)| (p.to_string(), spec(s))).collect();
+        let removes: Vec<String> = removes.iter().map(|s| s.to_string()).collect();
+        let r = edit(&f, text, &perl, &adds, &removes);
+        let _ = std::fs::remove_dir_all(&dir);
+        r.map_err(|e| e.replace(&f.display().to_string(), "cpanfile"))
+    }
+    fn add(text: &str, s: &str, phase: &str) -> String {
+        ed(text, &[(phase, s)], &[]).unwrap()
+    }
+    fn remove(text: &str, m: &str) -> Result<String, String> {
+        ed(text, &[], &[m])
     }
 
     #[test]
-    fn remove_recommends_and_suggests() {
-        let cf = "requires 'Moo';\nrecommends 'Plack';\non test => sub {\n    requires 'Plack';\n    suggests 'Plack', '1.0';\n};\n";
-        assert_eq!(remove(cf, "Plack").as_deref(), Some("requires 'Moo';\non test => sub {\n};\n"));
-        assert_eq!(remove("requires 'A';\nsuggests('B');\n", "B").as_deref(), Some("requires 'A';\n"));
+    fn add_runtime() {
+        assert_eq!(add("", "Plack", "runtime"), "requires 'Plack';\n");
+        let cf = "# deps\nrequires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n";
+        assert_eq!(add(cf, "Plack", "runtime"), "# deps\nrequires 'Moo';\nrequires 'Plack';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n");
+        assert_eq!(add(cf, "Moo@2.0", "runtime"), "# deps\nrequires 'Moo', '== 2.0';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n");
+        assert_eq!(add("# deps go here\n", "Plack", "runtime"), "# deps go here\nrequires 'Plack';\n");
+        // two at once
+        assert_eq!(ed("requires 'A';\n", &[("runtime", "B"), ("runtime", "A@2")], &[]).unwrap(), "requires 'A', '== 2';\nrequires 'B';\n");
+    }
+
+    #[test]
+    fn add_phase() {
+        let cf = "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n";
+        assert_eq!(add(cf, "Test::Deep", "test"), "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More';\n    requires 'Test::Deep';\n};\n");
+        assert_eq!(add(cf, "Test::More>=0.98", "test"), "requires 'Moo';\n\non 'test' => sub {\n    requires 'Test::More', '0.98';\n};\n");
+        assert_eq!(add("requires 'Moo';\n", "Perl::Tidy", "develop"), "requires 'Moo';\n\non 'develop' => sub {\n    requires 'Perl::Tidy';\n};\n");
+        // a test requirement with the same name doesn't count as the runtime one
+        assert_eq!(add(cf, "Test::More", "runtime"), "requires 'Moo';\nrequires 'Test::More';\n\non 'test' => sub {\n    requires 'Test::More';\n};\n");
+        // an `on` block written in other styles, and one with nothing in it yet
+        assert_eq!(add("on(\"test\", sub {\n    requires 'T';\n});\n", "U", "test"), "on(\"test\", sub {\n    requires 'T';\n    requires 'U';\n});\n");
+        assert_eq!(add("on 'test' => sub {\n};\n", "U", "test"), "on 'test' => sub {\n    requires 'U';\n};\n");
+        // a one-line block isn't added to: a block of its own follows
+        assert_eq!(add("on 'test' => sub { requires 'T' };\n", "U", "test"), "on 'test' => sub { requires 'T' };\n\non 'test' => sub {\n    requires 'U';\n};\n");
+        // test_requires is the test phase's: updated in place, keeping its keyword
+        let cf = "requires 'A';\ntest_requires 'T', '1';\n";
+        assert_eq!(add(cf, "T>=2", "test"), "requires 'A';\ntest_requires 'T', '2';\n");
+        assert_eq!(remove(cf, "T").unwrap(), "requires 'A';\n");
+    }
+
+    #[test]
+    fn plain_lines() {
+        // options, parens, double quotes, a comment, CRLF
+        assert_eq!(add("requires('A', '1');\n", "A>=2", "runtime"), "requires 'A', '2';\n");
+        assert_eq!(add("requires \"A\", 1.0, dist => 'X/A-1.tar.gz'; # pinned\n", "A>=2", "runtime"), "requires 'A', '2'; # pinned\n");
+        assert_eq!(add("requires 'A';\r\n", "B", "runtime"), "requires 'A';\r\nrequires 'B';\r\n");
+        assert_eq!(add("# deps", "B", "runtime"), "# deps\nrequires 'B';\n");
+        // `#` and `;` inside quotes
+        let cf = "requires 'Foo', url => 'https://example.com/Foo-1.0.tar.gz#v1';\nrequires 'Bar', configure_args => \"CFLAGS=-D#X;\";\nrequires 'Baz'; # a comment\n";
+        assert_eq!(remove(cf, "Foo").unwrap(), "requires 'Bar', configure_args => \"CFLAGS=-D#X;\";\nrequires 'Baz'; # a comment\n");
+        assert_eq!(remove(cf, "Bar").unwrap(), "requires 'Foo', url => 'https://example.com/Foo-1.0.tar.gz#v1';\nrequires 'Baz'; # a comment\n");
+        assert_eq!(remove("requires 'It\\'s#here'; # c\nrequires 'B';\n", "It's#here").unwrap(), "requires 'B';\n");
+        for (line, ok) in [
+            ("requires 'A';", true),
+            ("  requires 'A', '1.0', dist => 'X', mirror => \"http://m\"; # c", true),
+            ("requires 'A' => '1.0';", true),
+            ("requires 'A', v1.2.3;", true),
+            ("requires 'A'", false),
+            ("requires 'A'; requires 'B';", false),
+            ("requires 'A' if $^O eq 'MSWin32';", false),
+            ("requires $_ for qw(A B);", false),
+            ("requires A => '1.0';", false),
+            ("requires \"$x\";", false),
+            ("requires 'A', env => { X => 1 };", false),
+            ("requires 'A',", false),
+            ("requires q{A};", false),
+            ("feature 'x' => sub { requires 'A' };", false),
+        ] {
+            assert_eq!(plain(line).and_then(|p| p.module().map(String::from)).is_some(), ok, "{line}");
+        }
+    }
+
+    #[test]
+    fn removes() {
+        let cf = "requires 'Moo';\nrecommends 'Plack';\non test => sub {\n    requires 'Plack';\n    suggests 'Plack', '1.0';\n};\nfeature 'f' => sub {\n    requires 'Plack';\n};\n";
+        assert_eq!(remove(cf, "Plack").unwrap(), "requires 'Moo';\non test => sub {\n};\nfeature 'f' => sub {\n};\n");
+        assert_eq!(remove("requires 'A';\nsuggests('B');\n", "B").unwrap(), "requires 'A';\n");
         // only conflicts: not a declaration remove takes
-        assert_eq!(remove("conflicts 'B', '< 1';\n", "B"), None);
-    }
-
-    #[test]
-    fn remove_module() {
-        let cf = "requires 'Moo';\nrequires \"Plack\", '1.0';\n";
-        assert_eq!(remove(cf, "Plack").as_deref(), Some("requires 'Moo';\n"));
-        assert_eq!(remove(cf, "Nope"), None);
-    }
-
-    #[test]
-    fn hash_inside_quotes() {
-        // PER-116: `#` in a quoted option isn't a comment; removing Foo kept eating lines
-        let cf = "requires 'Foo', url => 'https://example.com/Foo-1.0.tar.gz#v1';\nrequires 'Bar', configure_args => \"CFLAGS=-D#X\";\nrequires 'Baz'; # a comment\n";
-        assert_eq!(remove(cf, "Foo").as_deref(), Some("requires 'Bar', configure_args => \"CFLAGS=-D#X\";\nrequires 'Baz'; # a comment\n"));
-        assert_eq!(remove(cf, "Bar").as_deref(), Some("requires 'Foo', url => 'https://example.com/Foo-1.0.tar.gz#v1';\nrequires 'Baz'; # a comment\n"));
-        assert_eq!(remove("requires 'It\\'s#here'; # c\nrequires 'B';\n", "It's#here").as_deref(), Some("requires 'B';\n"));
-    }
-
-    #[test]
-    fn one_line_phase_block() {
-        // PER-116: added into the block, not after it into runtime
-        let cf = "requires 'Try::Tiny';\non 'develop' => sub { requires 'Moo' }; # dev\n";
-        assert_eq!(add(cf, &spec("Role::Tiny"), "develop"), "requires 'Try::Tiny';\non 'develop' => sub { # dev\n    requires 'Moo';\n    requires 'Role::Tiny';\n};\n");
-        // updated in place
-        assert_eq!(add(cf, &spec("Moo>=2"), "develop"), "requires 'Try::Tiny';\non 'develop' => sub { requires 'Moo', '2'; }; # dev\n");
-        let two = "on test => sub { requires 'A'; requires 'B', '1.0'; };\n";
-        assert_eq!(add(two, &spec("C"), "test"), "on test => sub {\n    requires 'A';\n    requires 'B', '1.0';\n    requires 'C';\n};\n");
-    }
-
-    #[test]
-    fn statements_on_one_line() {
-        // only the statement goes, not the line
-        let cf = "requires 'Good'; requires 'Tbb';\n";
-        assert_eq!(remove(cf, "Tbb").as_deref(), Some("requires 'Good';\n"));
-        assert_eq!(remove(cf, "Good").as_deref(), Some("requires 'Tbb';\n"));
-        assert_eq!(remove("requires 'A'; requires 'B'; # c\n", "B").as_deref(), Some("requires 'A'; # c\n"));
-        assert_eq!(remove("on test => sub { requires 'A'; requires 'B' };\n", "B").as_deref(), Some("on test => sub { requires 'A'; };\n"));
-        // the statement is rewritten in place
-        assert_eq!(add(cf, &spec("Tbb>=2"), "runtime"), "requires 'Good'; requires 'Tbb', '2';\n");
-        // a new one goes after the last, on that line when something follows it there
-        assert_eq!(add("requires 'A'; feature 'x' => sub { requires 'B' };\n", &spec("C"), "runtime"), "requires 'A'; requires 'C'; feature 'x' => sub { requires 'B' };\n");
+        assert_eq!(remove("conflicts 'B', '< 1';\n", "B").unwrap_err(), "B isn't in cpanfile");
+        assert_eq!(remove("requires 'A';\n", "Nope").unwrap_err(), "Nope isn't in cpanfile");
+        // every OS's branch
+        let cf = "requires 'A';\nif ($^O eq 'MSWin32') {\n    requires 'Win32::API';\n}\nosname 'darwin', sub {\n    requires 'Win32::API';\n};\n";
+        assert_eq!(remove(cf, "Win32::API").unwrap(), "requires 'A';\nif ($^O eq 'MSWin32') {\n}\nosname 'darwin', sub {\n};\n");
     }
 
     #[test]
     fn conditional_blocks() {
-        // a top-level requires never goes into a trailing feature, if or osname block
+        // a top-level requires never goes into a trailing feature or if block
         let cf = "mirror 'file://vendor/cache';\nfeature 'opt' => sub {\n    requires 'AstraFoo';\n};\n";
-        assert_eq!(add(cf, &spec("AstraBar"), "runtime"), "requires 'AstraBar';\nmirror 'file://vendor/cache';\nfeature 'opt' => sub {\n    requires 'AstraFoo';\n};\n");
-        let cf = "requires 'Core::One';\n\nfeature 'extra', 'Extra' => sub {\n    requires 'Opt::Two';\n};\n";
-        assert_eq!(add(cf, &spec("Added::Three"), "runtime"), "requires 'Core::One';\nrequires 'Added::Three';\n\nfeature 'extra', 'Extra' => sub {\n    requires 'Opt::Two';\n};\n");
-        let cf = "requires 'A';\nif ($^O eq 'MSWin32') {\n    requires 'Win32::API';\n}\nosname 'darwin' => sub { requires 'Mac::X' };\n";
-        let out = add(cf, &spec("B"), "runtime");
-        assert_eq!(out, "requires 'A';\nrequires 'B';\nif ($^O eq 'MSWin32') {\n    requires 'Win32::API';\n}\nosname 'darwin' => sub { requires 'Mac::X' };\n");
+        assert_eq!(add(cf, "AstraBar", "runtime"), "requires 'AstraBar';\nmirror 'file://vendor/cache';\nfeature 'opt' => sub {\n    requires 'AstraFoo';\n};\n");
+        let cf = "requires 'A';\nif ($^O ne 'MSWin32') {\n    requires 'Unix::X';\n}\n";
+        assert_eq!(add(cf, "B", "runtime"), "requires 'A';\nrequires 'B';\nif ($^O ne 'MSWin32') {\n    requires 'Unix::X';\n}\n");
         // a declaration only inside a feature isn't the top-level one: that's added
         let cf = "requires 'A';\nfeature 'opt' => sub {\n    requires 'Foo', '1.0';\n};\n";
-        assert_eq!(add(cf, &spec("Foo>=2"), "runtime"), "requires 'A';\nrequires 'Foo', '2';\nfeature 'opt' => sub {\n    requires 'Foo', '1.0';\n};\n");
+        assert_eq!(add(cf, "Foo>=2", "runtime"), "requires 'A';\nrequires 'Foo', '2';\nfeature 'opt' => sub {\n    requires 'Foo', '1.0';\n};\n");
         // nor is an `on 'test'` inside a feature the test phase's block
         let cf = "feature 'opt' => sub {\n    on 'test' => sub {\n        requires 'T';\n    };\n};\n";
-        assert_eq!(add(cf, &spec("T"), "test"), format!("{cf}\non 'test' => sub {{\n    requires 'T';\n}};\n"));
-        // braces and semicolons in strings, comments and POD don't count
-        let cf = "requires 'A', url => 'https://h/x{1}.tar.gz;v';  # }\n=pod\n\n{ requires 'Nope';\n\n=cut\nfeature 'x' => sub {\n  requires 'B' };\n";
-        assert_eq!(add(cf, &spec("C"), "runtime"), "requires 'A', url => 'https://h/x{1}.tar.gz;v';  # }\nrequires 'C';\n=pod\n\n{ requires 'Nope';\n\n=cut\nfeature 'x' => sub {\n  requires 'B' };\n");
-        assert_eq!(remove(cf, "Nope"), None);
-        let cf = "requires 'X';\non test => sub { requires 'X', '< 2' };\nfeature f => sub { on develop => sub { requires 'X' } };\non build => sub { requires 'X', dist => 'A/X-1.tar.gz'; requires 'X', 1.5 }\n";
-        let d = |p: &str, v: Option<&str>| (p.to_string(), v.map(str::to_string));
-        assert_eq!(declarations(cf, "X"), vec![d("runtime", None), d("test", Some("< 2")), d("build", None), d("build", Some("1.5"))]);
+        assert_eq!(add(cf, "T", "test"), format!("{cf}\non 'test' => sub {{\n    requires 'T';\n}};\n"));
+        // POD isn't code
+        let cf = "requires 'A';\n=pod\n\nrequires 'Nope';\n\n=cut\n";
+        assert_eq!(remove(cf, "Nope").unwrap_err(), "Nope isn't in cpanfile");
     }
 
+    /// B12: what isn't one plain statement is refused, naming its line
     #[test]
-    fn keywords_and_phases() {
-        // test_requires is the test phase's: updated in place, keeping its keyword
-        let cf = "requires 'A';\ntest_requires 'T', '1';\n";
-        assert_eq!(add(cf, &spec("T>=2"), "test"), "requires 'A';\ntest_requires 'T', '2';\n");
-        assert_eq!(remove(cf, "T").as_deref(), Some("requires 'A';\n"));
-        // requires('Foo') and "Foo"
-        assert_eq!(add("requires('A', '1');\n", &spec("A>=2"), "runtime"), "requires 'A', '2';\n");
-        // an `on` block written in other styles, and one with nothing in it yet
-        assert_eq!(add("on(\"test\", sub {\n    requires 'T';\n});\n", &spec("U"), "test"), "on(\"test\", sub {\n    requires 'T';\n    requires 'U';\n});\n");
-        assert_eq!(add("on 'test' => sub {\n};\n", &spec("U"), "test"), "on 'test' => sub {\n    requires 'U';\n};\n");
-        assert_eq!(add("on 'test' => sub {};\n", &spec("U"), "test"), "on 'test' => sub {\n    requires 'U';\n};\n");
-        // the last statement of a block may lack its ;
-        assert_eq!(add("on 'test' => sub {\n    requires 'T'\n};\n", &spec("U"), "test"), "on 'test' => sub {\n    requires 'T';\n    requires 'U';\n};\n");
-        // CRLF stays CRLF
-        assert_eq!(add("requires 'A';\r\n", &spec("B"), "runtime"), "requires 'A';\r\nrequires 'B';\r\n");
-        // no trailing newline
-        assert_eq!(add("# deps", &spec("B"), "runtime"), "# deps\nrequires 'B';\n");
-        // unbalanced or odd input doesn't panic
-        for cf in ["on 'test' => sub {\n requires 'A';\n", "}}; requires 'A", "requires 'caf\u{e9}", "q", "requires q{A};"] {
-            let _ = add(cf, &spec("B"), "test");
-            let _ = add(cf, &spec("B"), "runtime");
-            let _ = remove(cf, "A");
-        }
-        assert_eq!(remove("requires q{A};\nrequires 'B';\n", "A").as_deref(), Some("requires 'B';\n"));
+    fn refused() {
+        let e = add_err("requires 'A';\nrequires 'X', '0.014' if $^O ne 'MSWin32';\n", "X>=0.016");
+        assert!(e.starts_with("cpanfile:2: bead can't edit X there") && e.ends_with("change it by hand"), "{e}");
+        assert!(add_err("requires $_ for qw(X Y);\n", "X@2").starts_with("cpanfile:1: "));
+        assert!(add_err("requires 'A'; requires 'X';\n", "X@2").starts_with("cpanfile:1: "), "two statements on a line");
+        assert!(add_err("requires 'X',\n  '1.0';\n", "X@2").starts_with("cpanfile:1: "), "a statement over two lines");
+        assert!(add_err("requires X => '1.0';\n", "X@2").starts_with("cpanfile:1: "), "a bareword module");
+        assert!(remove("requires 'A'; requires 'X';\n", "X").unwrap_err().starts_with("cpanfile:1: "));
+        assert!(remove("requires $_ for qw(X);\n", "X").unwrap_err().starts_with("cpanfile:1: "));
+    }
+    fn add_err(text: &str, s: &str) -> String {
+        ed(text, &[("runtime", s)], &[]).unwrap_err()
+    }
+
+    /// B30
+    #[test]
+    fn add_arguments() {
+        let e = parse_spec("Try::Tiny@0.30@2").unwrap_err().to_string();
+        assert!(e.contains("invalid version '0.30@2'"), "{e}");
+        assert_eq!(classify_with("Importer", |_| true), None, "a module name, even with a directory of that name");
+        assert_eq!(classify_with("./Importer", |_| true), Some(Source::Url("./Importer".into())));
+        assert_eq!(classify_with("vendor-dir", |_| true), Some(Source::Url("vendor-dir".into())));
+    }
+
+    /// B21
+    #[test]
+    fn absolute_paths_in_a_block() {
+        let dir = std::path::Path::new("/s/dir");
+        let cf = "requires 'Try::Tiny', url => 'file:Try-Tiny-0.32.tar.gz';\nrequires 'A', url => \"vendor/A-1.tar.gz\", mirror => 'file:pan';\nmirror 'file:darkpan', 'https://cpan.org';\nrequires 'B', url => 'https://x/B-1.tar.gz';\nrequires 'C', url => \"$dir/C.tar.gz\";\nrequires 'D', url => 'file:///abs/D-1.tar.gz';\n";
+        assert_eq!(
+            absolute_paths(cf, dir),
+            "requires 'Try::Tiny', url => 'file:///s/dir/Try-Tiny-0.32.tar.gz';\nrequires 'A', url => 'file:///s/dir/vendor/A-1.tar.gz', mirror => 'file:///s/dir/pan';\nmirror 'file:///s/dir/darkpan', 'https://cpan.org';\nrequires 'B', url => 'https://x/B-1.tar.gz';\nrequires 'C', url => \"$dir/C.tar.gz\";\nrequires 'D', url => 'file:///abs/D-1.tar.gz';\n"
+        );
+    }
+
+    /// D7: the edit evaluated against what it was meant to do
+    #[test]
+    fn verified_edits() {
+        let perl = crate::perl::which("perl").unwrap();
+        let add_x = |v: &str| [Change::Add { phase: "runtime".into(), spec: spec(&format!("X{v}")) }];
+        let ok = |old: &str, new: &str, c: &[Change]| verify(old, new, &perl, "cpanfile", c);
+        assert!(ok("requires 'A';\n", "requires 'A';\nrequires 'X', '1.0';\n", &add_x(">=1.0")).is_ok());
+        assert!(ok("requires 'X', '0.5';\n", "requires 'X', '== 2';\n", &add_x("@2")).is_ok());
+        // the same size: read again, not load's copy of the old text
+        assert!(ok("requires 'X', '1';\n", "requires 'X', '2';\n", &add_x(">=2")).is_ok());
+        // a later declaration the scanner can't read still wins
+        let looped = "requires $_ for qw(X);\n";
+        let e = ok(looped, &format!("requires 'X', '2';\n{looped}"), &add_x(">=2")).unwrap_err();
+        assert!(e.contains("declares X in a way bead can't edit"), "{e}");
+        // an edit that changes another module
+        assert!(ok("requires 'A';\n", "requires 'X';\n", &add_x("")).unwrap_err().contains("declares A"));
+        // remove: every phase and feature
+        let rm = [Change::Remove("X".into())];
+        assert!(ok("requires 'X';\nfeature 'f' => sub { recommends 'X' };\n", "feature 'f' => sub { };\n", &rm).is_ok());
+        assert!(ok(looped, looped, &rm).is_err());
+        assert!(ok("requires 'A';\n", "requires 'A';\n", &rm).is_ok(), "not declared: nothing to change");
+        let url = "requires 'A', url => 'file:a.tar.gz';\n";
+        assert!(ok(&format!("{url}requires 'X';\n"), url, &rm).is_ok(), "relative urls read alike");
+        // the old cpanfile's error names it
+        let e = ok("requires 'A' 'B';\n", "", &rm).unwrap_err();
+        assert!(e.contains("at cpanfile line 1"), "{e}");
     }
 }

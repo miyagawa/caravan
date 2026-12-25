@@ -180,6 +180,7 @@ core modules.
   --cpanfile FILE
                  Run with FILE (and FILE.snapshot) instead of the project's
                  cpanfile, installing it first as above
+  -q, -v, -vv    Less or more output from the install a run makes first
 ",
         "perl" => crate::perls::HELP,
         _ => return None,
@@ -579,6 +580,12 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
                 }
                 specs.push(crate::cpanfile_edit::parse_spec(a).map_err(|e| anyhow!("{e:#}\n"))?);
             }
+        }
+    }
+    // one requirement per module: two would leave only the last
+    for (i, s) in specs.iter().enumerate() {
+        if specs[..i].iter().any(|o| o.module == s.module) {
+            bail!("{} is given more than once: give one requirement for it, as in bead add '{}>=1.0,<2'\n", s.module, s.module);
         }
     }
     Ok(AddArgs { phase, specs, guessed })
@@ -1573,9 +1580,12 @@ impl App {
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
         let AddArgs { phase, specs, guessed } = parse_add(args, &path)?;
         let old = read_cpanfile(&path)?;
-        let mut text = old.as_ref().map(|o| o.text.clone()).unwrap_or_default();
+        let old_text = old.as_ref().map_or("", |o| o.text.as_str());
+        let adds: Vec<(String, crate::cpanfile_edit::Spec)> = specs.iter().map(|s| (phase.clone(), s.clone())).collect();
+        let text = crate::cpanfile_edit::edit(&path, old_text, &self.edit_perl()?.path, &adds, &[]).map_err(|e| anyhow!("{e}\n"))?;
+        let changes: Vec<_> = specs.iter().map(|s| crate::cpanfile_edit::Change::Add { phase: phase.clone(), spec: s.clone() }).collect();
+        self.verify_edit(&path, old.as_ref().map_or("", |o| o.text.as_str()), &text, &changes, "add")?;
         for s in &specs {
-            text = crate::cpanfile_edit::add(&text, s, &phase);
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
             let from = s.opts.first().map(|(_, v)| format!(" from {v}")).unwrap_or_default();
             if native() {
@@ -1583,6 +1593,10 @@ impl App {
             } else {
                 println!("---> Adding {}{v}{from} to {}", s.module, path.display());
             }
+        }
+        if native() && matches!(phase.as_str(), "build" | "configure") {
+            let them = if specs.len() == 1 { "it" } else { "them" };
+            crate::event::say(&format!("A project install uses only runtime, test and develop requirements, so it doesn't install {them}: {phase} requirements are for a dist's own build"));
         }
         let res = self.edit_and_install(&path, old, &text);
         if res.is_err() {
@@ -1670,9 +1684,10 @@ impl App {
         }
         let path = self.cpanfile_path();
         let old = read_cpanfile(&path)?.ok_or_else(|| anyhow!("Can't read {}: no such file\n", path.display()))?;
-        let mut text = old.text.clone();
+        let text = crate::cpanfile_edit::edit(&path, &old.text, &self.edit_perl()?.path, &[], args).map_err(|e| anyhow!("{e}\n"))?;
+        let changes: Vec<_> = args.iter().map(|m| crate::cpanfile_edit::Change::Remove(m.clone())).collect();
+        self.verify_edit(&path, &old.text, &text, &changes, "remove")?;
         for m in args {
-            text = crate::cpanfile_edit::remove(&text, m).ok_or_else(|| anyhow!("{m} isn't in {}\n", path.display()))?;
             if native() {
                 crate::event::say(&format!("Removing {m} from {}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
             } else {
@@ -1680,6 +1695,22 @@ impl App {
             }
         }
         self.edit_and_install(&path, Some(old), &text)
+    }
+
+    /// `bead add`/`remove`'s edit checked before it's written (cpanfile_edit::verify): the
+    /// cpanfile is left as it is when the edit wouldn't do what was asked
+    fn verify_edit(&self, path: &Path, old: &str, new: &str, changes: &[crate::cpanfile_edit::Change], cmd: &str) -> Result<()> {
+        let name = path.display().to_string();
+        crate::cpanfile_edit::verify(old, new, &self.edit_perl()?.path, &name, changes)
+            .map_err(|e| anyhow!("{}.\nbead {cmd} left {name} as it is; edit it by hand, then run bead install.\n", e.trim_end_matches('.')))
+    }
+
+    /// The perl that reads the cpanfile for an edit: the project's, found without exiting
+    fn edit_perl(&self) -> Result<&Perl> {
+        if self.perl.get().is_none() {
+            let _ = self.perl.set(Perl::find(None).map_err(|e| anyhow!("{e:#}\n"))?);
+        }
+        Ok(self.perl())
     }
 
     fn edit_and_install(&self, path: &Path, old: Option<CpanfileText>, new: &str) -> Result<()> {
@@ -2752,10 +2783,11 @@ impl App {
         if !add.is_empty() {
             // widening the cpanfile's range: bead add writes it, installs and rewrites the
             // snapshot; in each phase whose requirement keeps the fix out (runtime, if none does)
-            let text = read_cpanfile(&self.cpanfile_path())?.map(|c| c.text).unwrap_or_default();
+            let cf = self.cpanfile()?;
             let mut by_phase: Vec<(String, Vec<String>)> = vec![];
             for (pkg, latest) in &add {
-                let mut phases: Vec<String> = crate::cpanfile_edit::declarations(&text, pkg).into_iter().filter(|(_, v)| v.as_deref().is_some_and(|v| !crate::engine::satisfy_version(latest, v))).map(|(p, _)| p).collect();
+                // the phases whose own requirement (outside any feature) is what keeps it out
+                let mut phases: Vec<String> = cf.prereqs.map.iter().filter(|((_, rel), _)| rel == "requires").filter_map(|((p, _), m)| m.get(pkg).filter(|v| !crate::engine::satisfy_version(latest, v)).map(|_| p.clone())).collect();
                 if phases.is_empty() {
                     phases.push("runtime".into());
                 }

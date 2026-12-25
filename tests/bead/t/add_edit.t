@@ -35,14 +35,16 @@ subtest 'a top-level add after a feature block is top-level' => sub {
     is $app->stdout, "1", "and loadable";
 };
 
-subtest 'remove takes one statement of a line' => sub {
+subtest 'a line bead can\'t edit alone is refused, naming it' => sub {
     my $app = cli();
     dist($app, $_) for qw(Bead::Test::EdA Bead::Test::EdB);
-    $app->write_cpanfile("requires 'Bead::Test::EdA', url => 'file:vendor/Bead-Test-EdA-1'; requires 'Bead::Test::EdB', url => 'file:vendor/Bead-Test-EdB-1';\n");
+    my $cf = "requires 'Bead::Test::EdA', url => 'file:vendor/Bead-Test-EdA-1'; requires 'Bead::Test::EdB', url => 'file:vendor/Bead-Test-EdB-1';\n";
+    $app->write_cpanfile($cf);
     $app->cmd_ok($bead, "install");
-    $app->cmd_ok($bead, "remove", "Bead::Test::EdB");
-    is $app->dir->child('cpanfile')->slurp, "requires 'Bead::Test::EdA', url => 'file:vendor/Bead-Test-EdA-1';\n";
-    $app->cmd_ok($bead, "exec", "perl", "-MBead::Test::EdA", "-e", 'print 1');
+    $app->cmd($bead, "remove", "Bead::Test::EdB");
+    isnt $app->exit_code, 0, "two statements on a line";
+    like $app->stderr, qr/cpanfile:1: bead can't edit Bead::Test::EdB there.*change it by hand/;
+    is $app->dir->child('cpanfile')->slurp, $cf, "the cpanfile is as it was";
 };
 
 # PER-189: recommends and suggests go too, in every phase
@@ -112,6 +114,56 @@ subtest 'Ctrl-C during the install restores the cpanfile' => sub {
     is $? & 127, POSIX::SIGINT(), "bead died of the SIGINT";
     is $app->dir->child('cpanfile')->slurp, "# deps\n", "the cpanfile is as it was";
     like $app->dir->child('err')->slurp, qr/! Restored .*cpanfile/;
+};
+
+# bead edits only a line perl says declares the module, and only one plain statement there;
+# the edit is evaluated before it's written, and one that wouldn't change the requirements as
+# asked is refused, with the cpanfile left as it is
+subtest 'statement modifiers, loops and barewords are refused' => sub {
+    my $app = cli();
+    for my $cf ("requires 'Importer', '0.014' if \$^O ne 'MSWin32';\n", "requires \$_ for qw(Importer);\n", "requires Importer => '0.020';\n") {
+        $app->write_cpanfile($cf);
+        $app->cmd($bead, "add", 'Importer@0.025');
+        isnt $app->exit_code, 0, "add: $cf";
+        like $app->stderr, qr/cpanfile:1: bead can't edit Importer there.*change it by hand/;
+        unlike $app->stdout . $app->stderr, qr/Adding/;
+        is $app->dir->child('cpanfile')->slurp, $cf, "the cpanfile is as it was";
+        $app->cmd($bead, "remove", 'Importer');
+        isnt $app->exit_code, 0, "remove: $cf";
+        like $app->stderr, qr/cpanfile:1: bead can't edit Importer there/;
+        is $app->dir->child('cpanfile')->slurp, $cf;
+    }
+};
+
+subtest 'a SOURCE path from a subdirectory' => sub {
+    my $app = cli();
+    dist($app, 'Bead::Test::EdSub');
+    $app->write_cpanfile("# deps\n");
+    $app->dir->child('sub')->mkpath;
+    $app->cmd_in_dir('sub', $bead, "add", "../vendor/Bead-Test-EdSub-1");
+    is $app->exit_code, 0, "found from where bead was run" or diag $app->stderr;
+    is $app->dir->child('cpanfile')->slurp, "# deps\nrequires 'Bead::Test::EdSub', url => 'file:vendor/Bead-Test-EdSub-1';\n", "written relative to the cpanfile";
+};
+
+subtest 'add arguments' => sub {
+    my $app = cli();
+    $app->write_cpanfile("# deps\n");
+    $app->cmd($bead, "add", 'Try::Tiny@0.30@2');
+    isnt $app->exit_code, 0, "a version version.pm can't read";
+    like $app->stderr, qr/invalid version '0\.30\@2'/;
+    unlike $app->stdout . $app->stderr, qr/Adding|Restored/, "refused before the cpanfile is written";
+    $app->cmd($bead, "add", 'Try::Tiny==0.30', 'Try::Tiny>=0.31');
+    isnt $app->exit_code, 0, "one module twice";
+    like $app->stderr, qr/Try::Tiny is given more than once/;
+    unlike $app->stdout . $app->stderr, qr/Adding/;
+    is $app->dir->child('cpanfile')->slurp, "# deps\n";
+
+    # a module name is a module, even with a directory of that name
+    $app->dir->child('Importer')->mkpath;
+    $app->cmd_ok($bead, "add", "--build", "Importer");
+    unlike $app->stderr, qr/Can't tell which module/, "Importer is the module, not ./Importer";
+    like $app->dir->child('cpanfile')->slurp, qr/requires 'Importer'/;
+    like $app->stderr . $app->stdout, qr/doesn't install it: build requirements are for a dist's own build/, "--build says it installs nothing";
 };
 
 done_testing;

@@ -209,10 +209,13 @@ pub fn local_url(url: &str, dir: &Path) -> Result<String> {
 const SHIM: &str = r#"
 use strict;
 use JSON::PP ();
-# the cpanfile, then optionally OS names: evaluate it once per OS with $^O set to it
+# the cpanfile, then optionally OS names: evaluate it once per OS with $^O set to it.
+# --lines first: where each declaration and top-level `on` is, for bead add/remove
+my $lines = @ARGV && $ARGV[0] eq '--lines' ? shift @ARGV : 0;
 my($file, @os) = @ARGV;
 my %r;
-our($phase, $feature) = ('runtime', undef);
+our($phase, $feature, $in_on) = ('runtime', undef, 0);
+our(@decls, @ons);
 sub _add {
     my($ph, $rel, $mod, @rest) = @_;
     my $ver = @rest % 2 ? shift(@rest) : 0;
@@ -222,6 +225,11 @@ sub _add {
     # a module declared again replaces the earlier line, as in Module::CPANfile
     $t->{$ph}{$rel}{$mod} = "$ver";
     $r{options}{$mod} = \%opt if %opt;
+    if ($lines) {
+        # the requires (or other) call's own file and line: _add's caller's caller
+        my(undef, $f, $l) = caller(1);
+        push @decls, { file => $f, line => $l, phase => $ph, rel => $rel, module => $mod, in_on => $in_on ? 1 : 0, feature => $feature ? (defined $feature->{name} ? $feature->{name} : '') : undef };
+    }
 }
 package Module::CPANfile::Environment;
 no strict 'refs';
@@ -235,6 +243,11 @@ for my $rel (qw(requires recommends suggests conflicts)) {
 # like CPAN::Meta::Prereqs, only the known phases (and x_*) count; the rest are dropped
 *on = sub {
     my($p, $code) = @_;
+    if ($lines && !$feature && !$in_on) {
+        my(undef, $f, $l) = caller(0);
+        push @ons, { file => $f, line => $l, phase => $p };
+    }
+    local $in_on = 1;
     if (grep({ $_ eq $p } qw(configure build test runtime develop)) or $p =~ /^x_/) {
         local $phase = $p;
         return $code->();
@@ -255,30 +268,80 @@ for my $rel (qw(requires recommends suggests conflicts)) {
 *mirror = sub { push @{$r{mirrors}}, @_ };
 *osname = sub { my $code = pop; $code->() if grep { $_ eq $^O } @_ };
 package main;
-my $code = do { open my $fh, "<", $file or die "$file: $!"; local $/; <$fh> };
+# the result goes to the shim's own stdout, saved here; the cpanfile's prints go to stderr
+open my $result, ">&", \*STDOUT or die "stdout: $!";
+open STDOUT, ">&", \*STDERR or die "stderr: $!";
+my $json = JSON::PP->new->canonical;
+my $code = do { open my $fh, "<", $file or do { print $result $json->encode({ error => "$!" }); exit 0 }; local $/; <$fh> };
+# evaluated as Module::CPANfile::Environment->parse does: `# line 1` on a line of its own, so
+# errors name the file and line, and the code ends in a newline, so a last comment without
+# one (or __END__) ends there; it failed when $@ is set, whatever the code returned
 sub run {
     %r = (prereqs => {}, features => [], options => {}, mirrors => []);
-    my $ok = eval "package Module::CPANfile::Environment; no warnings; #line 1 \"$file\"\n$code; 1";
-    return $ok ? +{%r} : undef;
+    @decls = @ons = ();
+    my $err;
+    {
+        local $@;
+        eval "package Module::CPANfile::Environment;\nno warnings;\n# line 1 \"$file\"\n$code;\n";
+        $err = $@;
+    }
+    return $err ? (undef, $err) : (+{%r});
 }
-my $json = JSON::PP->new->canonical;
-if (@os) {
-    # another OS's evaluation can fail here (it loads a module only that OS has): left out
+if ($lines) {
+    # this OS's, then (where they evaluate) the others' bead knows, so a removal finds the
+    # lines of every OS's branch
     my %by;
-    for my $os (@os) { local $^O = $os; my $r = run(); $by{$os} = $r if $r }
-    print $json->encode(\%by);
+    my $current = $^O;
+    {
+        my($r, $err) = run();
+        if (!$r) { print $result $json->encode({ error => $err }); exit 0 }
+        $by{$current} = { decls => [@decls], ons => [@ons] };
+    }
+    local $SIG{__WARN__} = sub {};
+    for my $os (grep { $_ ne $current } qw(linux darwin MSWin32 freebsd)) {
+        local $^O = $os;
+        my($r) = run();
+        $by{$os} = { decls => [@decls], ons => [@ons] } if $r;
+    }
+    print $result $json->encode({ current => $current, by_os => \%by });
+} elsif (@os) {
+    # another OS's evaluation can fail here (it loads a module only that OS has): left out.
+    # Its warnings were the cpanfile's own evaluation's too, so they're said once, there
+    my %by;
+    local $SIG{__WARN__} = sub {};
+    for my $os (@os) { local $^O = $os; my($r) = run(); $by{$os} = $r if $r }
+    print $result $json->encode(\%by);
 } else {
-    my $r = run() or die $@;
-    print $json->encode($r);
+    my($r, $err) = run();
+    print $result $json->encode($r || { error => $err });
 }
 "#;
 
+/// The shim's JSON on its stdout; the cpanfile's own output (`print`, `warn`) on stderr, passed
+/// through. An evaluation that dies comes back as `{"error": ...}`.
 fn run_shim(path: &Path, perl: &Path, os: &[&str]) -> Result<serde_json::Value> {
-    let out = Command::new(perl).arg("-e").arg(SHIM).arg(path).args(os).output()?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    run_shim_with(path, perl, os, false)
+}
+
+/// Where the cpanfile declares what (`bead add`/`remove`, cpanfile_edit): the shim's
+/// `--lines` mode. `{"current": OS, "by_os": {OS: {"decls": [...], "ons": [...]}}}`: each
+/// requires/recommends/suggests/conflicts call's file, line, phase, relationship, module,
+/// feature (null outside one) and whether it's inside an `on` block; each top-level `on`'s
+/// file, line and phase. This perl's OS first, then the other OSes that evaluate.
+pub fn declaration_lines(path: &Path, perl: &Path) -> Result<serde_json::Value> {
+    run_shim_with(path, perl, &[], true).map_err(|e| anyhow!("{}: {}", path.display(), e))
+}
+
+fn run_shim_with(path: &Path, perl: &Path, os: &[&str], lines: bool) -> Result<serde_json::Value> {
+    let out = Command::new(perl).arg("-e").arg(SHIM).arg("--").args(lines.then_some("--lines")).arg(path).args(os).stderr(std::process::Stdio::inherit()).output()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        bail!("evaluating it with {} failed ({})", perl.display(), out.status);
     }
-    Ok(serde_json::from_slice(&out.stdout)?)
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
+        bail!("{}", e.trim_end());
+    }
+    Ok(v)
 }
 
 fn from_json(v: &serde_json::Value) -> Result<CpanFile> {
@@ -486,6 +549,23 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
         assert!(rt(0).contains_key("Mac::Foo") && !rt(0).contains_key("Win32::Foo"));
         assert!(rt(1).contains_key("Win32::Foo") && !rt(1).contains_key("Mac::Foo"));
         assert!(rt(0).contains_key("Try::Tiny") && rt(1).contains_key("Try::Tiny"));
+    }
+
+    /// read as Module::CPANfile reads it (B7)
+    #[test]
+    fn as_module_cpanfile_reads_it() {
+        let rt = |cf: &CpanFile| cf.prereqs.get("runtime", "requires").map(|r| r.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        // a last comment without a newline, and __END__
+        assert_eq!(rt(&eval("requires 'Try::Tiny';\n# vim: ft=perl").unwrap()), ["Try::Tiny"]);
+        assert_eq!(rt(&eval("requires 'Try::Tiny';\n__END__\nrequires 'Not::This';\n").unwrap()), ["Try::Tiny"]);
+        // a cpanfile that prints, and one whose last statement is false
+        assert_eq!(rt(&eval("print \"debug\\n\";\nrequires 'Try::Tiny';\nprint STDOUT \"{}\";\n").unwrap()), ["Try::Tiny"]);
+        assert_eq!(rt(&eval("requires 'Try::Tiny';\n0\n").unwrap()), ["Try::Tiny"]);
+        // errors name the file and its line
+        let e = eval("requires 'A';\n\nrequires 'Foo' 'bar';\n").unwrap_err().to_string();
+        assert!(e.contains("cpanfile line 3") && !e.contains("(eval"), "{e}");
+        let e = eval("requires 'A';\ndie \"nope\\n\";\n").unwrap_err().to_string();
+        assert!(e.ends_with(": nope"), "{e}");
     }
 
     #[test]

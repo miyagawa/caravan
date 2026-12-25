@@ -386,10 +386,16 @@ count as the section's: `bead add` writes the section's own requirement and
 never puts one inside such a block.
 
 `bead remove` drops the module's `requires`, `recommends` and `suggests`
-statements from all sections, leaving the rest of their lines. Another dependency may keep it in the
+statements from all sections. Another dependency may keep it in the
 snapshot. Both commands run `bead install` and restore the original cpanfile
 if installation fails or is interrupted (Ctrl-C). `bead add` checks its
-arguments before it changes anything.
+arguments before it changes anything. Both change only a line that holds one
+plain statement such as `requires 'Foo', '1.0';` (a comment may follow). For a
+module declared in a loop, with `if` after it, or over several lines, they name
+the line and leave the cpanfile for you to change by hand. They also read the
+cpanfile before and after the edit, and refuse if the requirements wouldn't
+change exactly as asked. Paths to local dists are read from the directory you
+run `bead add` in.
 
 ### See what's installed and why
 
@@ -549,8 +555,9 @@ print "$json\n";
 
 Save this as `report.pl` and run `bead run report.pl`. With the first line
 above you can also make it executable and run `./report.pl` where `env -S`
-is available. Put bead options before the filename. Later arguments go to
-the script.
+is available. Put bead options, `-q` and `-v` included, before the filename.
+Later arguments go to the script. Relative `url => 'file:...'` paths in the
+block are read from the script's directory.
 
 A blank line ends the `=for cpanfile` paragraph. Use `=begin cpanfile` and
 `=end cpanfile` for longer blocks. You can write several names on a line,

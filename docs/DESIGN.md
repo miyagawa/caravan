@@ -616,9 +616,19 @@ implements Module::CPANfile's DSL (`requires`, `recommends`, `suggests`, `confli
 `author_requires`, `feature 'x', 'desc' => sub {}`, `osname`, `mirror`, and the
 `dist`/`mirror`/`url`/`git`/`ref`/`configure_args`/`env` options) and prints JSON. No CPAN
 modules are needed. As in Module::CPANfile, a module declared twice keeps the last line.
+The code is evaluated as Module::CPANfile's `parse` does it: `# line 1 "FILE"` on a line of
+its own (errors name the cpanfile and its line) and a newline after the code (a last comment
+without one, or `__END__`, ends it), and it failed when `$@` is set, whatever it returned.
+The JSON goes to the shim's own stdout, saved before the evaluation, which runs with STDOUT
+pointed at stderr: what the cpanfile prints or warns is shown on stderr and never mixes
+with the result. An error comes back as `{"error": ...}`.
 Given OS names after the file, the shim evaluates it once per OS with `local $^O` set to
-each (so `osname` follows too) and prints them keyed by OS (`CpanFile::load_for_os`). The
-writer (used by `add`/`remove`) edits the text in place and keeps comments and formatting.
+each (so `osname` follows too) and prints them keyed by OS (`CpanFile::load_for_os`). With
+`--lines` first (`cpanfile::declaration_lines`, for `add`/`remove` only), it reports where
+each declaration is instead: `caller` gives each requires/recommends/suggests/conflicts call's
+file and line, with its phase, relationship, feature and whether it's in an `on` block, and
+each top-level `on`'s line; for this perl's OS, then for linux, darwin, MSWin32 and freebsd
+where they evaluate. The writer edits those lines of the text and keeps everything else.
 A command evaluates each cpanfile once per perl (`CpanFile::load` keeps it, keyed by the
 cpanfile's real path, mtime and size and the perl's device and inode, so `bin/perl` and
 `bin/perl5.34.1` are one perl): perl selection and the install read the same evaluation, and
@@ -994,11 +1004,34 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   - The arguments (options, versions, sources) are all checked before the cpanfile or a new
     project is written: `bead add --test --help` prints the help, and a range
     CPAN::Meta::Requirements can't read (`Foo@`, `Foo>=2,<1`) fails up front.
-  - Edits go through a small Perl statement scanner (strings, `q{}`-style quotes, comments,
-    POD, braces): each change replaces or inserts one statement, so two statements on a line
-    stay two. It knows which block a statement is in: only `on 'P' => sub { }` blocks (and
-    `test_requires`-style keywords) are phases, and a declaration inside a `feature`, `if`,
-    `osname` or other block is never updated or used as the place to add one.
+  - perl finds the statements, not a Rust reading of Perl: the shim's `--lines` mode says
+    which line declares what (above). bead changes only such a line, and only when it is one
+    plain literal statement: a keyword, a quoted module, an optional quoted (or numeric)
+    version, `key => 'value'` options, `;`, and an optional comment. Anything else on that
+    line (a variable, a loop, a statement modifier, two statements, a statement over several
+    lines, a bareword module) is refused with `cpanfile:LINE: bead can't edit Foo there ...;
+    change it by hand`. perl gives the first statement of an `if` block the `if`'s line, so
+    after a line that opens a block the next code line is the one read.
+  - add rewrites the phase's declaration in effect (the last one perl made, outside any
+    feature), keeping its keyword (`test_requires`) and comment. A new runtime one goes after
+    the last plain top-level, unindented runtime line (so never into an `if` or a feature),
+    else after the comments the file starts with. Another phase's goes into the top-level
+    `on 'P' => sub {` block: the shim gives the line the `on` statement ends on, a `}` line,
+    and the opener is the line above it with no deeper indentation, if it's `on 'P' => sub {`
+    alone; after the block's last plain declaration, or first in it. Otherwise a new block
+    is appended. remove deletes every line declaring the module's requires, recommends and
+    suggests, in every phase, feature and OS branch.
+  - The edit is checked before it's written (`cpanfile_edit::verify`): the old and the new
+    text are both evaluated, and
+    the requirements must have changed exactly as asked (the phase's requirement for each
+    added module, every requires/recommends/suggests of a removed one gone) with nothing else
+    changed (other modules, their options, features, mirrors). Otherwise add and remove fail
+    naming the modules, and leave the cpanfile as it is to be edited by hand.
+  - A module given twice is an error; a version version.pm can't read (`Foo@1.0@2`) is
+    refused up front; a bare module name is a module even when a directory of that name is
+    there (`./Foo` names the directory). Local SOURCE paths are read from the directory bead
+    was started in, then written relative to the cpanfile. `--build` and `--configure` say
+    that the project install doesn't install what they add.
   - `bead audit --fix --force` widens the requirement in the phase that caps the fix.
 - `bead remove Foo` drops `Foo`'s requires statements, and its recommends and suggests
   (PER-189), in any block, and installs.
@@ -1036,9 +1069,15 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   the artifact repository); otherwise it's installed again from its snapshot, saying why.
   `--refresh` resolves again. `--with` specs are read by `bead add`'s parser (`Foo`,
   `Foo@1.0`, `Foo>=1.0,<2`; `Foo~1.0` and bad names are refused). Outside a project, a script
-  without a block gets core modules only. `--script` is for `#!/usr/bin/env -S bead run --script`:
-  perl hands a `#!` line without "perl" in it back to that interpreter, so such a script is
-  loaded with `perl -e 'do FILE'` instead (`$0`, `@ARGV` and FindBin as usual). The same goes
+  without a block gets core modules only. A block's relative `url`s and `file:` mirrors are
+  made absolute against the script's directory before the environment is named, so they find
+  the files next to the script, and the same block in two directories is two environments.
+  `--script` is for `#!/usr/bin/env -S bead run --script`:
+  perl hands a `#!` line without "perl" in it back to that interpreter, but only when its own
+  argv[0] has "perl" in it (toke.c), so such a script runs under `perl -e 'exec { $^X }
+  "bead-run", @ARGV' FILE`: it's perl's main program, with `$0`, `caller`, `__END__`'s DATA,
+  FindBin and the exit status as `perl FILE` gives them. bead run's own `-q`, `-v` and `-vv`
+  come before the script, and the install a run makes first follows them. The same goes
   for `bead run ./tool` when the file has a block or a `bead run` `#!` line, so bead doesn't
   run again from the `#!`; a file with a block and no `#!` runs with perl, not the shell, and a
   `bead run --script` `#!` gives it its own environment in a project too.

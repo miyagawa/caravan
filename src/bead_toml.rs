@@ -138,7 +138,13 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                     _ => errors.push(bad("a duration such as \"3d\" or \"12h\"")),
                 },
                 "cooldown-exempt" | "features" => match strings(val) {
-                    Some(list) => {
+                    Some(mut list) => {
+                        // features are a set: once each, sorted, so what an install records
+                        // from them compares equal to them on the next run
+                        if key == "features" {
+                            list.sort();
+                            list.dedup();
+                        }
                         let s = Some(Setting { value: list, line: kline });
                         if key == "features" { c.features = s } else { c.cooldown_exempt = s }
                     }
@@ -206,6 +212,8 @@ mod tests {
         // dotted keys are the same keys
         assert!(!p("install.test = false\n").unwrap().test.unwrap().value);
         assert_eq!(p("[install]\nfeatures = []\n").unwrap().features.unwrap().value, Vec::<String>::new());
+        // a set: once each, sorted (an install's record of them then matches)
+        assert_eq!(p("[install]\nfeatures = [\"rt\", \"pg\", \"rt\"]\n").unwrap().features.unwrap().value, vec!["pg", "rt"]);
     }
 
     #[test]
