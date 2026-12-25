@@ -571,6 +571,13 @@ cpanfile finds `file:patches/x` next to the file it links to (as cpanm does, cpa
 writes them encoded. `file://rel` is also read relative to the cpanfile: cpm reads it from the
 working directory, and URI as the host `rel`.
 
+A relative `file:` mirror written in the cpanfile (`mirror 'file:darkpan'`, or a module's
+`dist => ..., mirror => 'file:...'`) is made absolute the same way, for bead's project
+commands and `bead carmel` (Carmel #91 read it from the cpanfile's directory; PER-189 from
+its real path): `CpanFile::absolute_mirrors`, called by `App::cpanfile`. `--mirror` on the
+command line stays relative to the working directory, as in cpanm, and `bead cpm` reads a
+cpanfile's mirror from the working directory, as cpm does.
+
 ## Distroprefs
 
 CPAN.pm's build recipes (`distroprefs.rs`). bead reads every `*.yml` under the project's

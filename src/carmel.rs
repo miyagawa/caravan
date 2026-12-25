@@ -850,7 +850,10 @@ impl App {
                 if !path.exists() {
                     return Err("Can't locate 'cpanfile' to load module list.\n".into());
                 }
-                CpanFile::load(&path, Some(&self.perl().path)).map_err(|e| e.to_string())
+                let mut cf = CpanFile::load(&path, Some(&self.perl().path)).map_err(|e| e.to_string())?;
+                // a relative file: mirror is relative to the cpanfile's real path (Carmel #91, PER-189)
+                cf.absolute_mirrors(&path).map_err(|e| e.to_string())?;
+                Ok(cf)
             })
             .clone()
             .map_err(|e| anyhow!(e))
@@ -1089,13 +1092,8 @@ impl App {
         if let Some(m) = self.carton.as_ref().and_then(|c| c.mirror.clone()) {
             return Some(m);
         }
-        let m = self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())?;
-        // a relative file:// mirror is relative to the cpanfile (Carmel #91)
-        if crate::http::file_url_path(&m).is_some() {
-            let base = std::path::absolute(self.cpanfile_path()).ok()?.parent()?.to_path_buf();
-            return Some(crate::cpanfile::local_url(&m, &base).unwrap_or(m));
-        }
-        Some(m)
+        // made absolute when the cpanfile is read: see App::cpanfile
+        self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())
     }
 
     /// Build what's missing into the artifact repository (Carmel::Builder->install).

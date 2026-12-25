@@ -100,6 +100,30 @@ impl CpanFile {
         Ok(())
     }
 
+    /// Relative `file:` mirrors (`mirror 'file:darkpan'`, and a module's `mirror =>` option)
+    /// made absolute against the directory of the cpanfile's real path, as `url`s are. bead's
+    /// project commands only: cpm reads them from the working directory, as `--mirror` is.
+    pub(crate) fn absolute_mirrors(&mut self, path: &Path) -> Result<()> {
+        let Some(dir) = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).ok().and_then(|p| p.parent().map(Path::to_path_buf)) else {
+            return Ok(());
+        };
+        let fix = |m: &mut String| -> Result<()> {
+            if crate::http::file_url_path(m).is_some() {
+                *m = local_url(m, &dir).map_err(|e| anyhow!("{}: mirror {m}: {e}", path.display()))?;
+            }
+            Ok(())
+        };
+        for m in self.mirrors.iter_mut() {
+            fix(m)?;
+        }
+        for o in self.options.values_mut() {
+            if let Some(m) = o.mirror.as_mut() {
+                fix(m)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn prereqs_with(&self, features: &[String]) -> Prereqs {
         let mut p = self.prereqs.clone();
         for f in &self.features {
