@@ -1,7 +1,8 @@
 # bead: a BEAD_HOME with a space in its path works for install (a Makefile.PL build with
 # Bead::HasCompiler), exec and run. perl splits PERL5OPT on whitespace, so bead's runtime
-# goes on PERL5LIB and PERL5OPT holds only -M switches without paths. A ':' in it, which
-# PERL5LIB can't hold, is refused by exec with what to do.
+# goes first on PERL5LIB and PERL5OPT holds only -M switches when the path has a space. A ':' in it, which
+# PERL5LIB can't hold, is refused by exec with what to do. Without whitespace, PERL5OPT
+# keeps -I<runtime> as well, so it works on its own.
 use strict;
 use Test::More;
 use Path::Tiny;
@@ -77,6 +78,16 @@ is $app->stdout, "isolated\n", "run app.pl";
 $app->cmd(@env, $bead, "exec", "--", "perl", "-T", "-MTry::Tiny", "-e", 'print $INC{"Bead/Isolate.pm"} ? "isolated\n" : "not\n"');
 is $app->exit_code, 0 or diag $app->stderr;
 is $app->stdout, "isolated\n", "exec perl -T";
+
+# the harness's BEAD_HOME has no whitespace: PERL5OPT carries -I<runtime> too, so a perl
+# started with PERL5LIB cleared still loads Bead::Isolate (the project's modules are gone)
+$app->cmd($bead, "install");
+is $app->exit_code, 0, "install, BEAD_HOME without a space" or diag $app->stderr;
+$app->cmd($bead, "exec", "--", "sh", "-c", q{env -u PERL5LIB perl -e 'print $INC{"Bead/Isolate.pm"} ? "isolated\n" : "not\n"; print grep(/site_perl/, @INC) ? "site\n" : "nosite\n"'});
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "isolated\nnosite\n", "PERL5LIB cleared: PERL5OPT alone loads Bead::Isolate";
+$app->cmd($bead, "exec", "--", "perl", "-e", 'print "$ENV{PERL5OPT}\n"');
+like $app->stdout, qr/^-I\S+ -MBead::Isolate$/, "PERL5OPT has -I<runtime>";
 
 # a ':' can't be on PERL5LIB
 my $colon = $dir->child('state:colon');

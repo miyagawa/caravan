@@ -2916,8 +2916,8 @@ impl Engine {
     }
 
     /// A configure step's spec with Bead::HasCompiler loaded, once the probe found a compiler.
-    /// Its runtime goes first on PERL5LIB, not as -I in PERL5OPT: perl splits PERL5OPT on
-    /// whitespace, so a BEAD_HOME with a space in it would break every Makefile.PL. A ':' in
+    /// Its runtime goes first on PERL5LIB, and as -I in PERL5OPT only when its path has no
+    /// whitespace: perl splits PERL5OPT on it, which broke every Makefile.PL there. A ':' in
     /// it (PERL5LIB's separator) leaves the step without it: it only saves time.
     fn with_has_compiler(&self, mut spec: Spec) -> Spec {
         let Some(Some(rt)) = self.cc_ok.get() else { return spec };
@@ -2926,10 +2926,12 @@ impl Engine {
             return spec;
         }
         let last = |env: &[(String, String)], key: &str| env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| std::env::var(key).ok()).unwrap_or_default();
+        // -I too when the path allows it (no whitespace), so a step that resets PERL5LIB still finds it
+        let inc = if rt.contains(char::is_whitespace) { String::new() } else { format!(" -I{rt}") };
         let lib = last(&spec.env, "PERL5LIB");
         let opt = last(&spec.env, "PERL5OPT");
         spec.env.push(("PERL5LIB".into(), if lib.is_empty() { rt.into_owned() } else { format!("{rt}{}{lib}", path_sep()) }));
-        spec.env.push(("PERL5OPT".into(), format!("{opt} -MBead::HasCompiler").trim_start().to_string()));
+        spec.env.push(("PERL5OPT".into(), format!("{opt}{inc} -MBead::HasCompiler").trim_start().to_string()));
         spec
     }
 

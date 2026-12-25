@@ -4083,13 +4083,24 @@ impl Runner {
         }
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
         // `bead exec perl -MPlack -e ...` needs the closure on @INC without it. The runtime
-        // (Bead::Isolate, Carmel::Setup) comes first there, not as -I in PERL5OPT: perl splits
-        // PERL5OPT on whitespace, so a BEAD_HOME with a space in it would break every perl
+        // (Bead::Isolate, Carmel::Setup) comes first there: perl splits PERL5OPT on
+        // whitespace, so a -I in it breaks every perl when BEAD_HOME has a space in it
         let mut lib = vec![self.runtime.display().to_string()];
         match &self.local {
             Some(l) => lib.push(format!("{l}/lib/perl5")),
             None => lib.extend(self.inc.iter().cloned()),
         }
+        // PERL5OPT also gets -I<runtime> when the path has no whitespace, so a program that
+        // clears PERL5LIB but keeps PERL5OPT still loads the hook; with whitespace, PERL5LIB only
+        let opt = |m: &str| {
+            let rt = self.runtime.to_string_lossy();
+            let mut v = vec![];
+            if !rt.contains(char::is_whitespace) {
+                v.push(format!("-I{rt}"));
+            }
+            v.push(m.to_string());
+            join(" ", "PERL5OPT", v)
+        };
         if let Some(hide) = &self.hide_inc {
             // the shell's PERL5LIB (a ~/perl5 local::lib, say) would let modules the cpanfile
             // doesn't declare load, as site_perl would: dropped unless BEAD_KEEP_PERL5LIB is set
@@ -4105,15 +4116,15 @@ impl Runner {
             return vec![
                 ("PATH".into(), join(":", "PATH", path)),
                 ("PERL5LIB".into(), lib),
-                // the runtime is PERL5LIB's first entry: no paths here (see above)
-                ("PERL5OPT".into(), join(" ", "PERL5OPT", vec!["-MBead::Isolate".into()])),
+                // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
+                ("PERL5OPT".into(), opt("-MBead::Isolate")),
                 ("BEAD_HIDE_INC".into(), hide.join(":")),
             ];
         }
         vec![
             ("PATH".into(), join(":", "PATH", path)),
             ("PERL5LIB".into(), join(":", "PERL5LIB", lib)),
-            ("PERL5OPT".into(), join(" ", "PERL5OPT", vec!["-MCarmel::Setup".into()])),
+            ("PERL5OPT".into(), opt("-MCarmel::Setup")),
             ("PERL_CARMEL_PATH".into(), self.base.clone()),
         ]
     }

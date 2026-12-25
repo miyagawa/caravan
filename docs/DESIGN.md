@@ -836,12 +836,15 @@ added, and a `.bead/` or snapshot that wasn't there before.
   `install` writes `.bead/env.json` (the artifacts' lib and script dirs, and the perl's
   site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MBead::Isolate`, an
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.
-  Bead::Isolate's directory (bead's runtime, under BEAD_HOME) is PERL5LIB's first entry, not
-  a `-I` in PERL5OPT: perl splits PERL5OPT on whitespace, so a path there breaks every perl
-  when BEAD_HOME (or HOME) has a space in it. PERL5OPT holds only `-M` switches (configure
-  steps' `-MBead::HasCompiler` too, its directory likewise first on their PERL5LIB). A `:`
-  in the runtime's path can't be on PERL5LIB: exec and run refuse it and ask for another
-  BEAD_HOME; configure steps go without Bead::HasCompiler.
+  Bead::Isolate's directory (bead's runtime, under BEAD_HOME) is PERL5LIB's first entry, and
+  also a `-I<runtime>` ahead of `-MBead::Isolate` in PERL5OPT when its path has no
+  whitespace, so a program that clears PERL5LIB but keeps PERL5OPT still gets an isolated
+  perl (a duplicate @INC entry is harmless). perl splits PERL5OPT on whitespace, so when
+  BEAD_HOME (or HOME) has a space in it PERL5OPT holds only the `-M` switch and the runtime
+  comes from PERL5LIB alone. Configure steps' `-MBead::HasCompiler` follows the same rule,
+  its directory first on their PERL5LIB. A `:` in the runtime's path can't be on PERL5LIB:
+  exec and run refuse it and ask for another BEAD_HOME; configure steps go without
+  Bead::HasCompiler.
   For the same reason the shell's PERL5LIB (a ~/perl5 local::lib) is dropped, not appended
   (BEAD_TRACE notes it; `BEAD_KEEP_PERL5LIB=1` appends it). The shell's PERL5OPT stays in
   front of Bead::Isolate's: it holds per-run switches such as `-d` or `-MDevel::Cover`.
@@ -920,7 +923,7 @@ added, and a `.bead/` or snapshot that wasn't there before.
   stay on it unless `--perl` rebinds them, `tool list` flags one that's gone, and `bead perl
   uninstall` names the tools that used it. A launcher is a POSIX sh script with a
   `# bead-tool: <Dist>` marker; it unsets PERL5LIB and BEAD_HIDE_INC, strips an inherited
-  `-MBead::Isolate` from PERL5OPT (so tools run inside `bead exec`), and execs
+  `-I<runtime> -MBead::Isolate` (or just `-MBead::Isolate`) from PERL5OPT (so tools run inside `bead exec`), and execs
   the recorded perl with `-I<tool>/.bead -MBead::Setup` and the script in the artifact
   repository (`-T` added when the script's `#!` has it; a non-perl script is exec'd
   directly). bead never replaces or removes a file without its marker for that dist unless
