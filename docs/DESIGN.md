@@ -646,6 +646,11 @@ installed. Only the runtime closure of the targets goes into the lib:
 - `bead carmel`: the snapshot keeps everything (build deps stay pinned for reproducible
   builds); MySetup's @INC (`exec`) and `rollout` get the runtime closure of the cpanfile's
   requirements.
+- For the project front ends (`bead install`, `bead carmel`, `bead carton`) that closure is
+  read off the resolver's graph: each edge carries the phases that ask for it, and the
+  closure follows the runtime ones (`ResolvedGraph::runtime_closure`). cpm and `-L` follow
+  the engine's edges (`store::runtime_closure_with`) until the engine uses the same graph
+  ([RESOLVER.md](RESOLVER.md), step 4).
 
 This also drops test modules that dists misdeclare as build requires (HTTP-MultiPartParser
 lists Test::Deep there). cpm has no heuristic for that; it falls out of the same rule.

@@ -128,6 +128,15 @@ Each step keeps the four suites green on its own.
    This can be split in two: first the engine calls the `Picker` with today's logic moved
    unchanged (engine-only, suites green), then the Carmel front end moves onto it.
 
+   **4.0 done:** the Carmel resolver's candidate order is explicit and unchanged:
+   `ArtifactSource::ORDER` (Snapshot, CpanfilePin, Cooldown, Artifacts), each asked through
+   `Resolver::lookup` with a `Query` (module, merged requirement, snapshot dist, pin, root);
+   the first source that applies decides, with a build or with none (missing). `Resolver::usable`
+   is the shared "this build counts" test (allowed, build key, pin). The engine's
+   `Vec<Lookup>` is the tail to append once the engine half (4a) moves `State.wanted` /
+   `State.chosen` behind the `Picker`. Not done yet: 4a, 4b, so `allowed`, `chosen`, `prev`
+   and the second engine round are still there.
+
 5. **Projections.** With one graph carrying phases, the snapshot writer, env.json / MySetup,
    rollout, the test-deps overlay and a dist's build PERL5LIB are all closures of it. Removes:
    `keep_other_platform_pins`' second graph walk over the old snapshot, the engine's own

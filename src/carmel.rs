@@ -3433,6 +3433,37 @@ impl ResolvedGraph {
     }
 }
 
+/// Where the project resolver looks for a module's build, in `ORDER`; the first source that
+/// applies decides, with a build or with none (the module is missing, and the engine builds
+/// it). The step towards one resolver (docs/RESOLVER.md, step 4): the engine's lookups
+/// (pins, mirror, MetaDB, MetaCPAN, 02packages) are to come after these.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ArtifactSource {
+    /// the snapshot pins the module: that dist's build
+    Snapshot,
+    /// the cpanfile's `dist`, `url` or `git` for it (or for a dist that provides it)
+    CpanfilePin,
+    /// a cooldown: the engine picks by release date, then its pick
+    Cooldown,
+    /// the artifact repository: the newest build that fits, at the index's latest version
+    /// when there's a "latest" floor (Carmel #65), and not one too new for the perl ceiling
+    Artifacts,
+}
+
+impl ArtifactSource {
+    const ORDER: [ArtifactSource; 4] = [ArtifactSource::Snapshot, ArtifactSource::CpanfilePin, ArtifactSource::Cooldown, ArtifactSource::Artifacts];
+}
+
+/// One lookup of the walk: the module, its merged requirement, the snapshot's dist for it
+/// (when that dist fits), the cpanfile's pin, and every requirement merged so far
+struct Query<'q, 'a> {
+    module: &'q str,
+    want: &'q str,
+    dist: Option<&'a SnapshotDist>,
+    pin: Option<&'q Pin>,
+    root: &'q Requirements,
+}
+
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
 type MissingCb<'b> = dyn FnMut(&str, &str, usize) + 'b;
 
@@ -3519,62 +3550,8 @@ impl<'a> Resolver<'a> {
                 }
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
             }
-            // a build from another source than the cpanfile's doesn't count, even the
-            // snapshot's (the source changed): it's built again
-            let ok = |a: &Artifact| {
-                self.allowed.is_none_or(|s| s.contains(&a.path))
-                    && self.build_ok(a)
-                    && match pin {
-                        Some(p) => p.matches(a),
-                        // and a build from a repo or a patched tarball is only for those asking for it
-                        None => !Pin::from_elsewhere(a),
-                    }
-            };
-            let artifact = match dist {
-                Some(d) => self.repo.find_dist_where(module, &d.name, ok).or_else(|| self.repo.find_dist(module, &d.name).filter(|a| ok(a))),
-                None if pin.is_some() => self.repo.find_match(module, ok),
-                // a cooldown: the engine picks each version the snapshot doesn't pin, by date
-                // (PER-91); what's in the artifact repository may be too new. Not for a module the cooldown
-                // exempts: refusing its fresh build failed `bead update --cooldown-exempt Foo Foo`
-                // with "didn't install" (PER-119)
-                None if crate::cooldown::applies(module) && self.allowed.is_none() => match self.chosen {
-                    // before the engine ran: let it pick, by date
-                    None => None,
-                    // the fallback pass (PER-119): the engine's pick, else a build in the artifact repository
-                    // released before the cooldown (one with no known date goes, as the
-                    // engine's "Couldn't find when ... was released; using it")
-                    Some(c) => self.repo.find_match(module, |a| ok(a) && c.contains(&a.path) && accepts_all(root, a.provides())).or_else(|| {
-                        let http = Http::new();
-                        self.repo.find_match(module, |a| {
-                            ok(a) && accepts_all(root, a.provides())
-                                && !crate::cooldown::release_date(&http, &cache_dir(), &crate::dist::expand_pause_path(a.pathname())).is_some_and(crate::cooldown::too_new)
-                        })
-                    }),
-                },
-                None => {
-                    // CPAN's latest, until the engine has chosen (then its choice stands)
-                    let latest = self.latest().filter(|_| self.allowed.is_none()).and_then(|i| i.lookup(module)).and_then(|f| f.version).filter(|v| v != "undef" && root.accepts_module(module, v));
-                    let floor = latest.as_deref().and_then(Version::parse);
-                    let pick = |floor: Option<&Version>, fits: &dyn Fn(&Artifact) -> bool| {
-                        self.repo.find_match(module, |a| ok(a) && accepts_all(root, a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
-                    };
-                    // before the engine runs, not a release that needs a newer perl than the
-                    // cpanfile's (PER-35): the engine would pass it over, in a round of its own
-                    let ceiling = self.perl_ceiling.as_ref().filter(|_| self.allowed.is_none() && self.chosen.is_none() && !want.trim_start().starts_with("=="));
-                    match ceiling {
-                        None => pick(floor.as_ref(), &|_| true),
-                        Some(c) => {
-                            let fits = |a: &Artifact| artifact_perl_too_new(a, c).is_none();
-                            pick(floor.as_ref(), &fits).or_else(|| {
-                                // the latest needs a newer perl: the newest release that fits
-                                pick(floor.as_ref(), &|_| true)?;
-                                let older = crate::cooldown::older_release_for_perl(&Http::new(), &cache_dir(), module, Some(&want), latest.as_deref()?, c)?;
-                                pick(Some(&Version::parse(older.version.as_deref()?)?), &fits)
-                            })
-                        }
-                    }
-                }
-            };
+            let q = Query { module, want: &want, dist, pin, root };
+            let artifact = ArtifactSource::ORDER.iter().find_map(|&src| self.lookup(src, &q)).flatten();
             match artifact {
                 Some(a) => {
                     let node = {
@@ -3619,6 +3596,83 @@ impl<'a> Resolver<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A build from another source than the cpanfile's doesn't count, even the snapshot's
+    /// (the source changed): it's built again. Nor one the engine didn't choose, once it has
+    /// (`allowed`), nor one made with other build options or distroprefs.
+    fn usable(&self, a: &Artifact, pin: Option<&Pin>) -> bool {
+        self.allowed.is_none_or(|s| s.contains(&a.path))
+            && self.build_ok(a)
+            && match pin {
+                Some(p) => p.matches(a),
+                // and a build from a repo or a patched tarball is only for those asking for it
+                None => !Pin::from_elsewhere(a),
+            }
+    }
+
+    /// Ask one source for a build of `q.module`: None when it doesn't apply (the next one is
+    /// asked), Some(None) when it applies and has none (the module is missing)
+    fn lookup(&self, src: ArtifactSource, q: &Query<'_, 'a>) -> Option<Option<&'a Artifact>> {
+        let (module, want, root) = (q.module, q.want, q.root);
+        let ok = |a: &Artifact| self.usable(a, q.pin);
+        let repo: &'a Repository = self.repo;
+        match src {
+            ArtifactSource::Snapshot => {
+                let d = q.dist?;
+                Some(repo.find_dist_where(module, &d.name, ok).or_else(|| repo.find_dist(module, &d.name).filter(|a| ok(a))))
+            }
+            ArtifactSource::CpanfilePin => {
+                q.pin?;
+                Some(repo.find_match(module, ok))
+            }
+            // a cooldown: the engine picks each version the snapshot doesn't pin, by date
+            // (PER-91); what's in the artifact repository may be too new. Not for a module the
+            // cooldown exempts: refusing its fresh build failed `bead update --cooldown-exempt
+            // Foo Foo` with "didn't install" (PER-119)
+            ArtifactSource::Cooldown => {
+                if !(crate::cooldown::applies(module) && self.allowed.is_none()) {
+                    return None;
+                }
+                Some(match self.chosen {
+                    // before the engine ran: let it pick, by date
+                    None => None,
+                    // the fallback pass (PER-119): the engine's pick, else a build in the
+                    // artifact repository released before the cooldown (one with no known date
+                    // goes, as the engine's "Couldn't find when ... was released; using it")
+                    Some(c) => repo.find_match(module, |a| ok(a) && c.contains(&a.path) && accepts_all(root, a.provides())).or_else(|| {
+                        let http = Http::new();
+                        repo.find_match(module, |a| {
+                            ok(a) && accepts_all(root, a.provides())
+                                && !crate::cooldown::release_date(&http, &cache_dir(), &crate::dist::expand_pause_path(a.pathname())).is_some_and(crate::cooldown::too_new)
+                        })
+                    }),
+                })
+            }
+            ArtifactSource::Artifacts => {
+                // CPAN's latest, until the engine has chosen (then its choice stands)
+                let latest = self.latest().filter(|_| self.allowed.is_none()).and_then(|i| i.lookup(module)).and_then(|f| f.version).filter(|v| v != "undef" && root.accepts_module(module, v));
+                let floor = latest.as_deref().and_then(Version::parse);
+                let pick = |floor: Option<&Version>, fits: &dyn Fn(&Artifact) -> bool| {
+                    repo.find_match(module, |a| ok(a) && accepts_all(root, a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
+                };
+                // before the engine runs, not a release that needs a newer perl than the
+                // cpanfile's (PER-35): the engine would pass it over, in a round of its own
+                let ceiling = self.perl_ceiling.as_ref().filter(|_| self.allowed.is_none() && self.chosen.is_none() && !want.trim_start().starts_with("=="));
+                Some(match ceiling {
+                    None => pick(floor.as_ref(), &|_| true),
+                    Some(c) => {
+                        let fits = |a: &Artifact| artifact_perl_too_new(a, c).is_none();
+                        pick(floor.as_ref(), &fits).or_else(|| {
+                            // the latest needs a newer perl: the newest release that fits
+                            pick(floor.as_ref(), &|_| true)?;
+                            let older = crate::cooldown::older_release_for_perl(&Http::new(), &cache_dir(), module, Some(want), latest.as_deref()?, c)?;
+                            pick(Some(&Version::parse(older.version.as_deref()?)?), &fits)
+                        })
+                    }
+                })
+            }
+        }
     }
 
     fn latest(&self) -> Option<&crate::index::PackagesIndex> {
