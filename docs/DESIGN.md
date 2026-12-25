@@ -948,12 +948,20 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
 - Scripts (PER-72), as `uv run` does with inline metadata: a script with a
   `=begin cpanfile` ... `=end cpanfile` POD block, or a run with `--with Foo>=1`, gets its own
   environment, in a project or not (the project's modules aren't in it). It is a hidden project
-  in `$BEAD_HOME/scripts/<hash of its cpanfile and BEAD_PERL>`, installed with the native
-  install (its output on stderr), then run as exec runs; a second run finds its env.json and
-  starts at once, `--refresh` resolves again. Outside a project, a script without a block gets
-  core modules only. `--script` is for `#!/usr/bin/env -S bead run --script`: perl hands a
-  `#!` line without "perl" in it back to that interpreter, so such a script is loaded with
-  `perl -e 'do FILE'` instead (`$0`, `@ARGV` and FindBin as usual).
+  in `$BEAD_HOME/scripts/<hash>`, the hash of its cpanfile and the perl that would run it
+  (`BEAD_PERL` as set, else the PATH perl through a plenv shim: its path, version and archname, so
+  another perl gets another environment), installed with the native install (its output on
+  stderr), then run as exec runs. A second run starts at once when the environment passes the
+  project check `bead run` makes (env.json's inputs, the perl, every build it lists still in
+  the artifact repository); otherwise it's installed again from its snapshot, saying why.
+  `--refresh` resolves again. `--with` specs are read by `bead add`'s parser (`Foo`,
+  `Foo@1.0`, `Foo>=1.0,<2`; `Foo~1.0` and bad names are refused). Outside a project, a script
+  without a block gets core modules only. `--script` is for `#!/usr/bin/env -S bead run --script`:
+  perl hands a `#!` line without "perl" in it back to that interpreter, so such a script is
+  loaded with `perl -e 'do FILE'` instead (`$0`, `@ARGV` and FindBin as usual). The same goes
+  for `bead run ./tool` when the file has a block or a `bead run` `#!` line, so bead doesn't
+  run again from the `#!`; a file with a block and no `#!` runs with perl, not the shell, and a
+  `bead run --script` `#!` gives it its own environment in a project too.
   `install` writes `.bead/env.json` (the artifacts' lib and script dirs, and the perl's
   site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MBead::Isolate`, an
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.

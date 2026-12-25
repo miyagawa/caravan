@@ -166,7 +166,7 @@ pub(crate) enum Stale {
 }
 
 impl Stale {
-    fn reason(&self) -> String {
+    pub(crate) fn reason(&self) -> String {
         let snap = project().snapshot_name();
         match self {
             Stale::NotInstalled => "the project isn't installed yet".into(),

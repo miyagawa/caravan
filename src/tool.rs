@@ -206,7 +206,7 @@ fn using_perl_in(dir: &Path, prefix: &Path) -> Vec<String> {
 
 /// `App-Ack` (a distribution name) as a module name; anything else as it is
 fn normalize(spec: &str) -> String {
-    let cut = spec.find(['<', '>', '=', '!', '~', ' ', ',']).unwrap_or(spec.len());
+    let cut = spec.find(['<', '>', '=', '!', '~', '@', ' ', ',']).unwrap_or(spec.len());
     let name = &spec[..cut];
     if !name.contains("::") && name.contains('-') && name.starts_with(|c: char| c.is_ascii_uppercase()) {
         return format!("{}{}", name.replace('-', "::"), &spec[cut..]);
@@ -215,7 +215,7 @@ fn normalize(spec: &str) -> String {
 }
 
 fn module_of(spec: &str) -> &str {
-    let cut = spec.find(['<', '>', '=', '!', '~', ' ', ',']).unwrap_or(spec.len());
+    let cut = spec.find(['<', '>', '=', '!', '~', '@', ' ', ',']).unwrap_or(spec.len());
     &spec[..cut]
 }
 

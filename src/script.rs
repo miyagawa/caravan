@@ -9,7 +9,8 @@ use std::process::ExitCode;
 /// What `bead run` takes before its target.
 #[derive(Debug, Default, PartialEq)]
 pub struct RunArgs {
-    /// `--with SPEC`: modules on top of the script's block, `Foo` or `Foo>=1.0`
+    /// `--with SPEC`: modules on top of the script's block, as `bead add` takes them: `Foo`,
+    /// `Foo@1.0`, `Foo>=1.0,<2`
     pub with: Vec<String>,
     /// `--refresh`: resolve again instead of the cached environment's snapshot
     pub refresh: bool,
@@ -91,17 +92,11 @@ fn compact_line(line: &str) -> String {
     each.map(|v| v.concat()).or_else(|| with_line(t).ok()).unwrap_or_else(|| format!("{line}\n"))
 }
 
-/// `--with Foo>=1.0` as a cpanfile line: `requires 'Foo', '>=1.0';`
+/// `--with Foo>=1.0` as a cpanfile line: `requires 'Foo', '1.0';`. The spec is read as
+/// `bead add` reads one: `Foo`, `Foo@1.0` (exactly), `Foo>=1.0,<2`.
 pub fn with_line(spec: &str) -> Result<String, String> {
-    let spec = spec.trim();
-    let cut = spec.find(['<', '>', '=', '!', '~', ' ', ',']).unwrap_or(spec.len());
-    let (name, range) = (&spec[..cut], spec[cut..].trim_start_matches([' ', ',']).trim());
-    let valid = !name.is_empty() && name.split("::").all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-    if !valid {
-        return Err(format!("--with {spec}: not a module name (Foo::Bar, or Foo::Bar>=1.0)"));
-    }
-    let q = |s: &str| s.replace('\\', "\\\\").replace('\'', "\\'");
-    Ok(if range.is_empty() { format!("requires '{name}';\n") } else { format!("requires '{name}', '{}';\n", q(range)) })
+    let s = crate::cpanfile_edit::parse_spec(spec).map_err(|e| format!("--with {}: {e:#}", spec.trim()))?;
+    Ok(format!("{}\n", crate::cpanfile_edit::requires_stmt("requires", &s)))
 }
 
 /// Whether `bead run` gives the target its own environment: an inline block, `--with` or
@@ -110,15 +105,31 @@ pub fn wanted(r: &RunArgs, block: Option<&str>, in_project: bool) -> bool {
     block.is_some() || !r.with.is_empty() || r.script || !in_project
 }
 
-/// The environment's directory: its cpanfile and the perl it's for name it.
+/// The environment's directory: its cpanfile and the perl it's for name it: `$BEAD_PERL`
+/// when it's set, else the PATH perl (through a plenv shim) by its path, version and
+/// archname, so switching perls gets another environment. The up-to-date check in `run`
+/// still compares the perl env.json records.
 fn env_dir(cpanfile: &str) -> PathBuf {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
     h.update(cpanfile.as_bytes());
     h.update(b"\0");
-    h.update(std::env::var("BEAD_PERL").unwrap_or_default().as_bytes());
+    match std::env::var("BEAD_PERL").ok().filter(|v| !v.is_empty()) {
+        Some(v) => h.update(v.as_bytes()),
+        None => h.update(path_perl().as_bytes()),
+    }
     let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
     crate::bead_home().join("scripts").join(hex)
+}
+
+/// The PATH perl, as a script environment's name: its path, version and archname ("" when
+/// there's none; the install says so)
+fn path_perl() -> String {
+    let Some(path) = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p)) else { return String::new() };
+    match crate::perl::Perl::detect_cached(&path) {
+        Ok(p) => format!("perl\0{}\0{}\0{}", path.display(), p.version, p.archname),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 /// Run `r` in a script environment: the target's block and `--with` modules, installed
@@ -160,29 +171,56 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
         let _ = std::fs::remove_file(&env);
     }
     enter_env(&dir);
-    if !env.exists() {
+    // installed, and still as installed: the project check (inputs, the perl, every build
+    // still in the artifact repository), else installed again
+    let recorded = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    if let Some(stale) = crate::project_state::check(recorded.as_ref(), true) {
+        if stale != crate::project_state::Stale::NotInstalled {
+            eprintln!("bead run: the script's environment is out of date: {}; installing it again", stale.reason());
+        }
         let code = install_quietly(&dir, vec!["install".into()]);
         if code != ExitCode::SUCCESS {
             return code;
         }
     }
     drop(_lock);
+    let Some(target) = r.rest.first() else {
+        eprintln!("error: bead run needs a script or a command to run.");
+        return ExitCode::from(2);
+    };
+    // a file with a block is a perl script, whatever its name and #! line
     let mut args = vec!["exec".to_string()];
-    match r.rest.first() {
-        None => {
-            eprintln!("error: bead run needs a script or a command to run.");
-            return ExitCode::from(2);
-        }
-        // a script whose #! isn't perl's (bead's own shebang): perl would hand it back to that
-        // interpreter, so `do` loads it instead, with $0 and @ARGV as perl sets them
-        Some(t) if Path::new(t).is_file() && !perl_shebang(Path::new(t)) && (r.script || crate::runs_with_perl(t)) => {
-            args.extend(["perl".into(), "-e".into(), DO_SCRIPT.into()]);
-        }
-        Some(t) if r.script || crate::runs_with_perl(t) => args.push("perl".into()),
-        Some(_) => {}
-    }
+    args.extend(perl_for(target, r.script || block.is_some()));
     args.extend(r.rest);
     crate::carmel::main_native(args)
+}
+
+/// What runs `target` under exec: perl for a perl script (`script`: it is one), and for a
+/// file whose #! isn't perl's (bead's own shebang) `perl -e DO_SCRIPT`: perl would hand it
+/// back to that interpreter, and the kernel would run bead again, so `do` loads it instead,
+/// with $0 and @ARGV as perl sets them. Nothing for a command.
+pub(crate) fn perl_for(target: &str, script: bool) -> Vec<String> {
+    let path = Path::new(target);
+    let file = path.is_file();
+    let perl = script || (file && bead_shebang(path).is_some()) || crate::runs_with_perl(target);
+    if !perl {
+        vec![]
+    } else if file && !perl_shebang(path) {
+        vec!["perl".into(), "-e".into(), DO_SCRIPT.into()]
+    } else {
+        vec!["perl".into()]
+    }
+}
+
+/// A `#!/usr/bin/env -S bead run [--script]` line: Some(whether it has --script)
+pub(crate) fn bead_shebang(path: &Path) -> Option<bool> {
+    let mut head = [0u8; 256];
+    let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).ok()?;
+    let text = String::from_utf8_lossy(&head[..n]);
+    let line = text.strip_prefix("#!")?.lines().next()?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let i = words.windows(2).position(|w| Path::new(w[0]).file_name().is_some_and(|f| f == "bead") && w[1] == "run")?;
+    Some(words[i + 2..].contains(&"--script"))
 }
 
 /// `perl -e DO_SCRIPT FILE ARGS`: run FILE as the program, without perl's #! hand-off.
@@ -298,23 +336,51 @@ mod tests {
         let begin = "=begin cpanfile\nDBI==3\nPlack >= 1.005, < 2\nperl>=5.036\nrequires 'JSON::PP', url => 'file:x.tar.gz';\n=end cpanfile\n=cut\n";
         assert_eq!(
             inline_block(begin).as_deref(),
-            Some("requires 'DBI', '==3';\nrequires 'Plack', '>= 1.005, < 2';\nrequires 'perl', '>=5.036';\nrequires 'JSON::PP', url => 'file:x.tar.gz';\n")
+            Some("requires 'DBI', '== 3';\nrequires 'Plack', '>= 1.005, < 2';\nrequires 'perl', '5.036';\nrequires 'JSON::PP', url => 'file:x.tar.gz';\n")
         );
         let one = "use strict;\n\n=for cpanfile DBI==3 Plack>=1.005\n\n=cut\n\nprint 1;\n";
-        assert_eq!(inline_block(one).as_deref(), Some("requires 'DBI', '==3';\nrequires 'Plack', '>=1.005';\n"));
+        assert_eq!(inline_block(one).as_deref(), Some("requires 'DBI', '== 3';\nrequires 'Plack', '1.005';\n"));
         let para = "=for cpanfile\nDBI==3\nTry::Tiny\n\nnot this\n=cut\n";
-        assert_eq!(inline_block(para).as_deref(), Some("\nrequires 'DBI', '==3';\nrequires 'Try::Tiny';\n"));
+        assert_eq!(inline_block(para).as_deref(), Some("\nrequires 'DBI', '== 3';\nrequires 'Try::Tiny';\n"));
         assert_eq!(inline_block("=for cpanfiles X\n"), None, "another format");
     }
 
     #[test]
     fn with_lines() {
         assert_eq!(with_line("Plack").unwrap(), "requires 'Plack';\n");
-        assert_eq!(with_line("JSON::PP>=4").unwrap(), "requires 'JSON::PP', '>=4';\n");
+        assert_eq!(with_line("JSON::PP>=4").unwrap(), "requires 'JSON::PP', '4';\n");
         assert_eq!(with_line("Foo == 1.0").unwrap(), "requires 'Foo', '== 1.0';\n");
-        assert_eq!(with_line("Foo, >= 1, < 2").unwrap(), "requires 'Foo', '>= 1, < 2';\n");
+        assert_eq!(with_line("Foo>=1,<2").unwrap(), "requires 'Foo', '>= 1, < 2';\n");
+        assert_eq!(with_line("Foo@1.0").unwrap(), "requires 'Foo', '== 1.0';\n", "as bead add reads it");
+        let tilde = with_line("Foo~1.0").unwrap_err();
+        assert!(tilde.contains("'Foo>=1.0'"), "{tilde}");
+        assert!(with_line("1Foo").is_err(), "not a module name");
         assert!(with_line("Foo'; system('x'); '").is_err());
         assert!(with_line(">=1").is_err());
+    }
+
+    #[test]
+    fn perl_for_targets() {
+        let dir = std::env::temp_dir().join(format!("bead-perl-for-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = |name: &str, text: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, text).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let bead = f("tool", "#!/usr/bin/env -S bead run --script\nprint 1;\n");
+        let plain = f("tool2", "print 1;\n");
+        let sh = f("tool3", "#!/bin/sh\necho\n");
+        let perl = f("tool4", "#!/usr/bin/perl\nprint 1;\n");
+        assert_eq!(bead_shebang(Path::new(&bead)), Some(true));
+        assert_eq!(bead_shebang(Path::new(&f("tool5", "#!/usr/bin/env -S /opt/bin/bead run\n"))), Some(false));
+        assert_eq!(bead_shebang(Path::new(&sh)), None);
+        assert_eq!(perl_for(&bead, false)[..2], v(&["perl", "-e"]), "bead's own #! is loaded with do, not run again");
+        assert_eq!(perl_for(&plain, true), v(&["perl"]), "a script (a block) without a #!");
+        assert!(perl_for(&plain, false).is_empty() && perl_for(&sh, false).is_empty(), "a command");
+        assert_eq!(perl_for(&perl, false), v(&["perl"]));
+        assert_eq!(perl_for("-e", false), v(&["perl"]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

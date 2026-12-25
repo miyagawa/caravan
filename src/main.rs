@@ -1307,6 +1307,11 @@ fn real_main() -> ExitCode {
                 return ExitCode::from(2);
             }
             let block = block.filter(|_| !project_state::named_by_arg());
+            // `bead run ./tool` for a `#!/usr/bin/env -S bead run --script` tool: as its #! runs it
+            let mut r = r;
+            if !project_state::named_by_arg() && r.rest.first().and_then(|t| script::bead_shebang(std::path::Path::new(t))) == Some(true) {
+                r.script = true;
+            }
             if script::wanted(&r, block.as_deref(), find_project().is_some()) {
                 if r.frozen {
                     eprintln!("error: bead run --frozen is for a project's cpanfile.snapshot, not a script's own modules.");
@@ -1323,10 +1328,8 @@ fn real_main() -> ExitCode {
             if let Err(code) = project_state::prepare_run(&root, r.frozen) {
                 return code;
             }
-            {
-                let perl = r.rest.first().is_some_and(|a| runs_with_perl(a));
-                carmel::main_native(["exec".to_string()].into_iter().chain(perl.then(|| "perl".to_string())).chain(r.rest).collect())
-            }
+            let perl = r.rest.first().map(|t| script::perl_for(t, false)).unwrap_or_default();
+            carmel::main_native(["exec".to_string()].into_iter().chain(perl).chain(r.rest).collect())
         }
         Command::Lib { cmd } => libs::main(cmd),
         Command::Tool { cmd } => tool::main(cmd),

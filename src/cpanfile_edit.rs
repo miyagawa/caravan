@@ -136,7 +136,7 @@ fn quote(s: &str) -> String {
 }
 
 /// `requires 'Foo', '1.0', dist => '...';`, with the keyword given (`requires`, `test_requires`, ...)
-fn requires_stmt(keyword: &str, spec: &Spec) -> String {
+pub(crate) fn requires_stmt(keyword: &str, spec: &Spec) -> String {
     let mut l = format!("{keyword} {}", quote(&spec.module));
     if let Some(v) = &spec.version {
         l.push_str(&format!(", {}", quote(v)));

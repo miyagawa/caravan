@@ -453,7 +453,8 @@ bead run --with Plack -e 'use Plack; print "$Plack::VERSION\n"'
 ```
 
 Use `--with` to try a module without editing a cpanfile. Repeat it to include
-more modules. For a script you share, put the requirements in POD so perl
+more modules. It takes the same forms as `bead add`: `Foo`, `Foo@1.0` for
+exactly that version, or a range such as `'Foo>=1.0,<2'`. For a script you share, put the requirements in POD so perl
 skips them and bead can read them.
 
 ```perl
@@ -484,7 +485,8 @@ include `perl>=5.036` or use cpanfile syntax such as `requires 'DBI', '1.643';`.
 
 With a block, `--with` or `--script`, bead gives the script its own modules
 even inside a project. Include everything it needs. bead keeps the selected
-versions under `~/.bead/scripts/`. Run `bead run --refresh report.pl` to check
+versions under `~/.bead/scripts/`, one environment per perl, and installs
+again when one of its builds is gone. Run `bead run --refresh report.pl` to check
 for newer versions. To share exact versions with teammates, use a project
 and commit its snapshot.
 
