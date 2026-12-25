@@ -661,6 +661,9 @@ and parallel make. Here are the other shortcuts you can turn off.
 |---|---|
 | `split-deps` | Start a build while modules needed only at run time are still installing. |
 | `config-first` | Give priority to modules needed to run `Makefile.PL` or `Build.PL`. |
+| `discover-first` | After those, give priority to running `Makefile.PL` or `Build.PL`, which finds more requirements. |
+| `xs-first` | After those, give priority to builds that compile C code, which take longest. |
+| `static-early` | Start installing a distribution's requirements while it configures, when its META says they can't change (`dynamic_config: 0`). |
 | `cc-probe` | Reuse the C compiler check across XS builds for the same perl and compiler. |
 | `mm-shell` | Have MakeMaker create directories with `mkdir -p` instead of Perl. |
 | `quiet-cc` | Suppress a repeated clang warning triggered by Perl headers. |
@@ -682,7 +685,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. |
 | `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
 | `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal. |
-| `BEAD_TRACE` | Set to `1` to print build timings on stderr. |
+| `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot, and done. |
 | `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
 
 ## Working on bead

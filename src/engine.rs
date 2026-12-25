@@ -323,6 +323,11 @@ pub struct Paths {
     pub perl: Option<Perl>,
 }
 
+/// A dist's name in BEAD_TRACE lines: its build directory's, as the runner's `start`/`step` use
+fn trace_name(dir: &Path) -> String {
+    dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 fn path_sep() -> &'static str {
     ":"
 }
@@ -954,7 +959,9 @@ impl Engine {
             return if ok { DepOutcome::Satisfied } else { DepOutcome::Failed };
         }
 
-        self.build_stuff(job, id, module, &dist, &dir, depth)
+        let outcome = self.build_stuff(job, id, module, &dist, &dir, depth);
+        crate::trace::mark(|| format!("done {}", trace_name(&dir)));
+        outcome
     }
 
     // ---- artifact repository -----------------------------------------------------------
@@ -1912,6 +1919,7 @@ impl Engine {
         } {
             return DepOutcome::Failed;
         }
+        crate::trace::mark(|| format!("configurable {}", trace_name(dir)));
 
         let state = if static_install {
             job.chat("Distribution opts in x_static_install: 1\n");
@@ -2012,6 +2020,7 @@ impl Engine {
         if !self.install_deps_bailout(job, id, &distname, depth, &deps) {
             return DepOutcome::Failed;
         }
+        crate::trace::mark(|| format!("buildable {}", trace_name(dir)));
 
         if self.opts.scandeps {
             if !state.configured_ok && !skip_configure {
@@ -2394,12 +2403,15 @@ impl Engine {
         !crate::disabled("config-first") && (URGENT.get() || CUR_TASK.get().is_some_and(|t| self.urgent.lock().unwrap().contains(&t)))
     }
 
-    fn slot(&self) -> crate::sync::SemGuard<'_> {
+    /// A build slot for a step in `dir` (BEAD_TRACE marks when it starts waiting: the gap to
+    /// the step's `start` is time spent queued for a slot)
+    fn slot(&self, dir: &Path) -> crate::sync::SemGuard<'_> {
+        crate::trace::mark(|| format!("wait {}", trace_name(dir)));
         self.work_sem.acquire_prio(self.is_urgent())
     }
 
     fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
-        let _g = self.slot();
+        let _g = self.slot(&spec.cwd);
         let t = if timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(timeout)) } else { None };
         runner::run(&self.log, spec, t, &self.base)
     }
@@ -2510,7 +2522,7 @@ impl Engine {
         if self.opts.jobs > 1 && !crate::disabled("make-j") {
             // the step's own slot first, then the free ones on top; the step doesn't take a
             // slot again (taking the extras first could leave none for it: a hang)
-            let own = self.slot();
+            let own = self.slot(dir);
             let extra = self.work_sem.try_acquire_up_to(7);
             // at least -j4 even when every slot is taken: the -j is fixed when make starts,
             // and a long XS build (Moose's make: 0.66s at -j8, 1.7s plain) that happens to
@@ -2575,7 +2587,7 @@ impl Engine {
     }
 
     fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
-        let _g = self.slot();
+        let _g = self.slot(dir);
         self.build_held(job, dir, meta, cmd, depth)
     }
 
