@@ -85,7 +85,7 @@ impl PackagesIndex {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let text = if path.extension().map(|e| e == "gz").unwrap_or(false) || bytes.starts_with(&[0x1f, 0x8b]) {
             let mut s = String::new();
-            flate2::read::GzDecoder::new(&bytes[..]).read_to_string(&mut s)?;
+            flate2::read::MultiGzDecoder::new(&bytes[..]).read_to_string(&mut s)?;
             s
         } else {
             String::from_utf8_lossy(&bytes).into_owned()
@@ -112,7 +112,7 @@ impl PackagesIndex {
         }
         // build it: gunzip, sort the records, write atomically
         let mut text = String::new();
-        flate2::read::GzDecoder::new(std::fs::File::open(gz)?).read_to_string(&mut text)?;
+        flate2::read::MultiGzDecoder::new(std::fs::File::open(gz)?).read_to_string(&mut text)?;
         let mut recs: Vec<(&str, &str, &str)> = vec![];
         let mut in_body = false;
         for line in text.lines() {
@@ -426,6 +426,31 @@ mod table_tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// an index gzipped in two members (as pigz or `cat a.gz b.gz` make) is read to the end,
+    /// both through the table and parsed directly
+    #[test]
+    fn multi_member_gzip() {
+        let dir = std::env::temp_dir().join(format!("bead-table-multigz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = vec![];
+        for part in ["File: 02packages.details.txt\nLine-Count: 2\n\nAcme::A 1.0 A/AU/AUTHOR/Acme-A-1.0.tar.gz\n", "Zed 2 Z/ZE/ZED/Zed-2.tar.gz\n"] {
+            let mut enc = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+            std::io::Write::write_all(&mut enc, part.as_bytes()).unwrap();
+            bytes.extend(enc.finish().unwrap());
+        }
+        let gz = dir.join("02packages.details.txt.gz");
+        std::fs::write(&gz, &bytes).unwrap();
+        let plain = dir.join("02packages.details.txt");
+        std::fs::write(&plain, &bytes).unwrap();
+        for f in [&gz, &plain] {
+            let idx = PackagesIndex::load_file(f).unwrap();
+            assert_eq!(idx.lookup("Zed").map(|f| f.distfile).as_deref(), Some("Z/ZE/ZED/Zed-2.tar.gz"), "{}", f.display());
+            assert!(idx.lookup("Acme::A").is_some());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -457,7 +482,7 @@ mod table_real_tests {
         let copy = dir.join("02packages.details.txt.gz");
         std::fs::copy(&gz, &copy).unwrap();
         let mut text = String::new();
-        flate2::read::GzDecoder::new(std::fs::File::open(&copy).unwrap()).read_to_string(&mut text).unwrap();
+        flate2::read::MultiGzDecoder::new(std::fs::File::open(&copy).unwrap()).read_to_string(&mut text).unwrap();
         let parsed = PackagesIndex::parse(&text);
         let table = PackagesIndex::load_file(&copy).unwrap();
         assert!(table.sorted.is_some());

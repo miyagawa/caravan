@@ -1812,6 +1812,9 @@ impl Engine {
                 match unpacked {
                     Ok(d) => {
                         crate::trace::mark(|| format!("unpacked {name}"));
+                        for w in crate::unpack::take_warnings(&d) {
+                            job.diag(&format!("! {w}\n"), false);
+                        }
                         break d;
                     }
                     Err(e) if !refetched && self.evict_cached(dist, &uri, &work) => {
