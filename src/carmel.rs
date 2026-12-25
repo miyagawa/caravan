@@ -4030,6 +4030,9 @@ impl Runner {
             c
         } else {
             let mut c = std::process::Command::new(prog);
+            if self.hide_inc.is_some() && is_perl(prog) {
+                c.args(self.isolate_switches(rest));
+            }
             c.args(rest);
             c
         };
@@ -4037,6 +4040,30 @@ impl Runner {
             c.env(k, v);
         }
         Some(c)
+    }
+
+    /// Switches for a perl bead starts itself, put before the command's own (PER-145): perl
+    /// runs PERL5OPT's -M after the command line's, so `perl -MFoo` would load Foo from
+    /// site_perl before Bead::Isolate hid it. Under taint (-T or -t, on the command line or
+    /// the script's #! line) perl ignores PERL5OPT and PERL5LIB, so the project's libs come
+    /// as -I too, and a #! -T the command line lacks is added, as the kernel would.
+    fn isolate_switches(&self, rest: &[String]) -> Vec<String> {
+        let mut out = vec![format!("-I{}", self.runtime.display()), "-MBead::Isolate".into()];
+        let line = PerlCmdline::parse(rest);
+        let mut taint = line.taint.is_some();
+        if !taint
+            && !line.x
+            && let Some(t) = line.script.and_then(|s| shebang_taint(Path::new(s)))
+        {
+            out.push(format!("-{t}"));
+            taint = true;
+        }
+        if taint {
+            let env = self.env();
+            let lib = env.iter().find(|(k, _)| k == "PERL5LIB").map(|(_, v)| v.as_str()).unwrap_or("");
+            out.extend(lib.split(':').filter(|d| !d.is_empty()).map(|d| format!("-I{d}")));
+        }
+        out
     }
 
     fn execute(&self, cmd: &[String]) -> Result<u8> {
@@ -4057,6 +4084,107 @@ impl Runner {
             }
         }
     }
+}
+
+/// Whether a command is a perl: `perl`, `perl5`, `perl5.34.1`, by name or path.
+fn is_perl(prog: &str) -> bool {
+    let name = prog.rsplit('/').next().unwrap_or(prog);
+    name.strip_prefix("perl").is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// What a perl command line says about taint and the program, as perl reads its switches.
+#[derive(Debug, Default, PartialEq)]
+struct PerlCmdline<'a> {
+    /// 'T' or 't', when a switch turns taint mode on
+    taint: Option<char>,
+    /// -x: the program's #! line is further down
+    x: bool,
+    /// the program file, when it isn't -e/-E code or stdin
+    script: Option<&'a str>,
+}
+
+impl<'a> PerlCmdline<'a> {
+    fn parse(args: &'a [String]) -> PerlCmdline<'a> {
+        let mut line = PerlCmdline::default();
+        let mut code = false;
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--" => {
+                    line.script = it.next().map(|s| s.as_str()).filter(|_| !code);
+                    break;
+                }
+                "-" => break,
+                s if s.starts_with('-') => match switch_cluster(&s[1..], &mut line) {
+                    Cluster::Done => {}
+                    Cluster::NextIsArg => {
+                        it.next();
+                    }
+                    Cluster::NextIsCode => {
+                        code = true;
+                        it.next();
+                    }
+                    Cluster::Code => code = true,
+                },
+                s => {
+                    line.script = (!code).then_some(s);
+                    break;
+                }
+            }
+        }
+        line
+    }
+}
+
+enum Cluster {
+    Done,
+    /// -I DIR: the next argument is the switch's
+    NextIsArg,
+    /// -e CODE
+    NextIsCode,
+    /// -eCODE
+    Code,
+}
+
+/// One switch cluster (`wT`, `Mstrict`, `l0`), after its dash
+fn switch_cluster(s: &str, line: &mut PerlCmdline) -> Cluster {
+    for (i, c) in s.char_indices() {
+        let rest = &s[i + c.len_utf8()..];
+        match c {
+            'T' | 't' => {
+                line.taint.get_or_insert(c);
+            }
+            'e' | 'E' => return if rest.is_empty() { Cluster::NextIsCode } else { Cluster::Code },
+            'I' => return if rest.is_empty() { Cluster::NextIsArg } else { Cluster::Done },
+            'x' => {
+                line.x = true;
+                return Cluster::Done;
+            }
+            // the rest of the cluster is the switch's argument
+            'M' | 'm' | 'd' | 'D' | 'i' | 'l' | '0' | 'C' | 'F' | 'V' => return Cluster::Done,
+            _ => {}
+        }
+    }
+    Cluster::Done
+}
+
+/// 'T' or 't' when the script's #! line names perl with a taint switch.
+fn shebang_taint(path: &Path) -> Option<char> {
+    let mut head = [0u8; 256];
+    let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).ok()?;
+    let text = String::from_utf8_lossy(&head[..n]);
+    let first = text.strip_prefix("#!")?.lines().next()?;
+    let mut words = first.split_whitespace().skip_while(|w| !w.contains("perl"));
+    words.next()?;
+    let mut line = PerlCmdline::default();
+    for w in words {
+        let Some(s) = w.strip_prefix('-') else { break };
+        if s.is_empty() || s.starts_with('-') {
+            break;
+        }
+        switch_cluster(s, &mut line);
+    }
+    line.taint
 }
 
 // ---- perl runtime (Carmel::Setup, Carmel::Runtime, Carmel::Preload) ------------------
@@ -4280,6 +4408,51 @@ fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perl_commands() {
+        for p in ["perl", "/usr/bin/perl", "perl5", "perl5.34.1", "/opt/perl/bin/perl5.40"] {
+            assert!(is_perl(p), "{p}");
+        }
+        for p in ["perldoc", "perlbrew", "prove", "/usr/bin/perl-x", "sh"] {
+            assert!(!is_perl(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn perl_cmdlines() {
+        let parse = |a: &[&str]| {
+            let v: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            let l = PerlCmdline::parse(&v);
+            (l.taint, l.x, l.script.map(String::from))
+        };
+        assert_eq!(parse(&["-MFoo", "-e", "1"]), (None, false, None));
+        assert_eq!(parse(&["-wT", "app.pl", "-T"]), (Some('T'), false, Some("app.pl".into())));
+        assert_eq!(parse(&["-t", "-Ilib", "app.pl"]), (Some('t'), false, Some("app.pl".into())));
+        assert_eq!(parse(&["-I", "-T", "app.pl"]), (None, false, Some("app.pl".into())), "-I's dir");
+        assert_eq!(parse(&["-Mstrict", "-d", "app.pl"]), (None, false, Some("app.pl".into())), "-Mstrict isn't -t");
+        assert_eq!(parse(&["-eprint 1", "x.pl"]), (None, false, None), "after -e, arguments");
+        assert_eq!(parse(&["-x", "--", "app"]), (None, true, Some("app".into())));
+        assert_eq!(parse(&["-", "app.pl"]), (None, false, None), "stdin");
+    }
+
+    #[test]
+    fn shebang_taints() {
+        let dir = std::env::temp_dir().join(format!("bead-shebang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let check = |text: &str| {
+            let f = dir.join("s");
+            std::fs::write(&f, text).unwrap();
+            shebang_taint(&f)
+        };
+        assert_eq!(check("#!/usr/bin/perl -wT\n1;\n"), Some('T'));
+        assert_eq!(check("#!/usr/bin/env perl -t\n"), Some('t'));
+        assert_eq!(check("#!/usr/bin/perl -Mstrict\n"), None);
+        assert_eq!(check("#!/usr/bin/perl\n# -T\n"), None);
+        assert_eq!(check("#!/bin/sh -T\n"), None);
+        assert_eq!(check("print 1;\n"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn outdated_hints() {

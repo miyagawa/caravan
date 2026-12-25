@@ -823,6 +823,19 @@ added, and a `.bead/` or snapshot that wasn't there before.
   For the same reason the shell's PERL5LIB (a ~/perl5 local::lib) is dropped, not appended
   (BEAD_TRACE notes it; `BEAD_KEEP_PERL5LIB=1` appends it). The shell's PERL5OPT stays in
   front of Bead::Isolate's: it holds per-run switches such as `-d` or `-MDevel::Cover`.
+  perl applies PERL5OPT's `-M` after the command line's, so when the command is a perl
+  (`perl`, `perl5.x.y`, by name or path: `bead exec perl ...`, and everything `bead run` hands
+  to perl, scripts and script environments included) exec also puts
+  `-I<runtime> -MBead::Isolate` first on its command line, and `perl -MFoo` can't load Foo
+  from site_perl (PER-145). Under taint (`-T`/`-t` on the command line or the script's `#!`
+  line) perl ignores PERL5OPT and PERL5LIB, so the project's lib dirs come as `-I` too, and a
+  `#!` `-T` the command line lacks is added, as the kernel would. Limits: a perl the program
+  starts (`$^X -MFoo`, `system "perl -MFoo ..."`) gets only PERL5OPT, so its own `-M` still
+  runs before Bead::Isolate (its `require`s are isolated); a hook that runs earlier would be
+  `sitecustomize.pl`, which needs a perl built with `-Dusesitecustomize` and a file in the
+  perl's own site lib, so bead doesn't use it. `-d:Foo` loads Devel::Foo through PERL5DB,
+  before any `-M`; and a `#! -T` script exec'd directly (`bead exec ./script`) is started by
+  the kernel with no PERL5LIB, as before (`bead run script` handles it).
   `bead carmel exec` appends the shell's PERL5LIB as Carmel does; `bead carton exec` sets
   PERL5LIB to local/lib/perl5 alone, as Carton does.
   `bead carmel` keeps Carmel's `.carmel/MySetup.pm`, Carmel::Setup (with its

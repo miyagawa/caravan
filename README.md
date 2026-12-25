@@ -819,7 +819,10 @@ only to build dependencies stay off `@INC`. So do unrelated builds from
 other projects.
 
 perl's core modules remain available. bead removes `site_perl`, where
-globally installed modules live, from `@INC`.
+globally installed modules live, from `@INC`. That holds for `-M` switches
+and taint-mode (`-T`) scripts when bead starts the perl. A perl your program
+starts itself, such as `$^X -MFoo`, can still load Foo from `site_perl` with
+its own `-M`, though a `require` in its code can't.
 The shell's `PERL5LIB`, such as a `~/perl5` local::lib, is left out for the
 same reason; set `BEAD_KEEP_PERL5LIB=1` to keep it after the project's
 modules. Programs the command starts, such as `prove` running tests, see the
