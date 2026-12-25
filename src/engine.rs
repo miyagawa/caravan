@@ -708,7 +708,7 @@ impl Engine {
                     let install = move || {
                         self.install_dep(&dep.module, 1, Some(&dep.version), None, Some(&dep));
                     };
-                    match crate::threads::slot() {
+                    match crate::threads::slot("queued dependency") {
                         Some(slot) => {
                             s.spawn(move || {
                                 let _slot = slot;
@@ -725,6 +725,7 @@ impl Engine {
             *self.background.lock().unwrap() = None;
             report
         });
+        crate::threads::trace_summary();
         self.log.finish();
         report
     }
@@ -757,7 +758,7 @@ impl Engine {
             // a test hook: makes discovery order deterministic (xt/carmel/t/global_merge.t)
             && std::env::var_os("BEAD_SERIAL_ROOTS").is_none();
         let outcomes: Vec<DepOutcome> = if parallel {
-            crate::threads::par_map(&targets, || DepOutcome::Failed, |(m, v)| self.install_module(m, 0, v.as_deref(), None))
+            crate::threads::par_map(&targets, "target", |(m, _)| self.started(m), || DepOutcome::Failed, |(m, v)| self.install_module(m, 0, v.as_deref(), None))
         } else {
             targets
                 .iter()
@@ -956,6 +957,11 @@ impl Engine {
         let outcome = self.install_module_inner(&mut job, id, module, depth, version, dep);
         self.finish(id, outcome.clone());
         outcome
+    }
+
+    /// Has a thread started on `module`? Then another asking for it only waits for it
+    fn started(&self, module: &str) -> bool {
+        self.state.lock().unwrap().modules.contains_key(module)
     }
 
     /// Installs into the artifact repository merge requirements across the whole tree, as Carmel and cpm do (a
@@ -1999,7 +2005,7 @@ impl Engine {
             install.iter().map(|dep| self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))).collect()
         } else {
             let urgent = self.is_urgent();
-            crate::threads::par_map(&install, || DepOutcome::Failed, |dep| {
+            crate::threads::par_map(&install, "dependency", |dep| self.started(&dep.module), || DepOutcome::Failed, |dep| {
                 let _scope = TaskScope::enter(None, urgent);
                 self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))
             })
@@ -2135,8 +2141,9 @@ impl Engine {
         // installed when the dist asks for it
         let urgent = self.is_urgent();
         std::thread::scope(|s| {
-            for dep in &early {
-                crate::threads::spawn(s, move || {
+            // one another thread has started needs no head start
+            for dep in early.iter().filter(|d| !self.started(&d.module)) {
+                crate::threads::spawn(s, "static-early dependency", move || {
                     let _scope = TaskScope::enter(None, urgent);
                     self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
                 });
@@ -2394,12 +2401,15 @@ impl Engine {
                 let ok = self.install_deps_bailout(&mut rj, id, &distname, depth, &later);
                 (ok, rj.closure, rj.providers)
             };
-            let (built, (later_ok, rj_closure, rj_providers)) = std::thread::scope(|s| match crate::threads::spawn(s, later_deps) {
+            // when other threads have started them all, there's nothing to do alongside the
+            // build but wait
+            let only_waits = later.iter().all(|d| self.started(&d.module));
+            let (built, (later_ok, rj_closure, rj_providers)) = std::thread::scope(|s| match (!only_waits).then(|| crate::threads::spawn(s, "split-deps runtime dependencies", later_deps)).flatten() {
                 Some(h) => {
                     let built = run_build(job);
                     (built, h.join().unwrap_or((false, vec![], vec![])))
                 }
-                // no thread to spare: the build, then its later dependencies
+                // no thread to spare (or no need for one): the build, then its later dependencies
                 None => {
                     let built = run_build(job);
                     (built, later_deps())

@@ -346,6 +346,14 @@ goes to the step with the longest estimated chain of unfinished tasks waiting on
 (`dynamic_config: 0`) starts its build and runtime requirements as soon as it is unpacked,
 while it configures (`static-early`), since MYMETA can't change them.
 
+Past the thread budget the work runs on the thread that asked for it: a dist's
+dependencies one after another, the runtime requirements of a `split-deps` dist after its
+build, and no `static-early` head start, so a long chain (IO-Socket-SSL and Net-SSLeay
+under LWP-Protocol-https) starts late. A requirement another thread has already started
+gets no thread of its own, since it would only wait (PER-135): cold Dist::Zilla wanted up
+to 589 threads, now 227, Dancer2 167, now 98, so the default 256 no longer refuses any.
+`BEAD_TRACE` marks each refusal (`thread budget full`) and ends with the peak.
+
 **Measuring.** `BEAD_TRACE=1` prints, per dist: `fetched`, `unpacked`, `configurable`
 (configure requirements done), `buildable` (MYMETA's requirements done), `wait` (queued for
 a build slot), `start`/`step` with each command's duration, and `done`. A trace plus the
