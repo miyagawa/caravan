@@ -6,6 +6,7 @@
 //!   bead carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
 
 mod audit;
+mod bead_toml;
 mod carmel;
 mod cooldown;
 mod cpm;
@@ -128,6 +129,7 @@ files you add there by hand are lost when it's replaced.
 The snapshot covers all features. Only the ones you select go on @INC.
 Tests are off by default. Use bead test-deps to test previously built distributions.
 Later installs keep the project's local/ copy up to date.
+A bead.toml next to the cpanfile can set defaults for the features, tests and cooldown.
 
 Other options
 
@@ -314,13 +316,16 @@ pub(crate) struct ProjectInstallArgs {
     #[arg(short = 'g', long = "global", hide = true)]
     global: bool,
     /// Run tests for distributions built during this install
-    #[arg(long = "test", short = 't')]
+    #[arg(long = "test", short = 't', overrides_with = "no_test")]
     test: bool,
+    /// Don't run tests, whatever bead.toml says
+    #[arg(long)]
+    no_test: bool,
     /// Build this many distributions at once (default is CPU count)
     #[arg(short = 'j', long)]
     jobs: Option<usize>,
     /// With -t, install even if tests fail
-    #[arg(short = 'f', long, requires = "test")]
+    #[arg(short = 'f', long)]
     force: bool,
     /// Print the end of the build log on failure
     #[arg(long, overrides_with = "no_show_build_log_on_failure")]
@@ -340,6 +345,9 @@ pub(crate) struct ProjectInstallArgs {
     /// Install every cpanfile feature
     #[arg(long)]
     all_features: bool,
+    /// Install no cpanfile features, whatever bead.toml says
+    #[arg(long, conflicts_with_all = ["features", "all_features"])]
+    no_features: bool,
     /// With -L, also copy the test requirements into DIR
     #[arg(long)]
     with_test: bool,
@@ -823,7 +831,28 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, show_build_log, features: Some(a.features.clone()), all_features: a.all_features, with_test: a.with_test, with_develop: a.with_develop });
+    // the command line, else bead.toml (`[install] features`, `test`), else the default
+    let features = if a.all_features {
+        carmel::FeatureChoice::All
+    } else if a.no_features {
+        carmel::FeatureChoice::Explicit(vec![])
+    } else if !a.features.is_empty() {
+        carmel::FeatureChoice::Explicit(a.features.clone())
+    } else {
+        carmel::FeatureChoice::Default
+    };
+    let test = if a.test {
+        Some(true)
+    } else if a.no_test {
+        Some(false)
+    } else {
+        None
+    };
+    carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test, force: a.force, show_build_log, features, with_test: a.with_test, with_develop: a.with_develop });
+    if a.force && !carmel::tests_on() {
+        eprintln!("error: -f/--force installs a distribution whose tests fail, and tests are off: add --test (-t)");
+        return ExitCode::from(2);
+    }
     let mut args = vec!["install".to_string()];
     if a.quiet {
         args.push("-q".into());
@@ -888,6 +917,15 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<PathBuf, ExitCode>
     };
     carmel::set_project_root(&root);
     perls::set_pin_base(&root);
+    // the project's bead.toml, next to its cpanfile: before anything resolves
+    match bead_toml::load(&root) {
+        Ok(c) => bead_toml::set(c),
+        Err(e) => {
+            eprintln!("error: {e}");
+            return Err(ExitCode::from(2));
+        }
+    }
+    cooldown::trace_policy();
     if chdir && let Err(e) = std::env::set_current_dir(&root) {
         eprintln!("! {}: {e}", root.display());
         return Err(ExitCode::from(1));

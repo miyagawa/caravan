@@ -357,23 +357,82 @@ fn rolled_out_for(p: &crate::project_state::Project, dir: &Path) -> bool {
 #[derive(Default)]
 pub struct ProjectOpts {
     pub jobs: Option<usize>,
-    pub test: bool,
+    /// --test / --no-test; None: bead.toml's `test`, else off (`run_tests`)
+    pub test: Option<bool>,
     pub force: bool,
     /// Some(true/false): --show-build-log-on-failure / --no-show-build-log-on-failure
     pub show_build_log: Option<bool>,
-    /// bead install --feature NAME / --all-features: the cpanfile features installed. The
-    /// snapshot pins every feature; these say which go on @INC, as uv sync --extra does.
-    /// None (bead update, add, ...): the features the last install chose
-    pub features: Option<Vec<String>>,
-    pub all_features: bool,
+    /// the cpanfile features installed. The snapshot pins every feature; these say which go
+    /// on @INC, as uv sync --extra does (`selected_features`)
+    pub features: FeatureChoice,
     /// bead install -L DIR --with-test / --with-develop: also copy the test or develop
     /// requirements into DIR, which otherwise gets the runtime ones only (`deploy_set`)
     pub with_test: bool,
     pub with_develop: bool,
 }
 
-/// the features installed this run (selected_features)
-static FEATURES: OnceLock<Vec<String>> = OnceLock::new();
+/// Which cpanfile features a native command installs
+#[derive(Default)]
+pub enum FeatureChoice {
+    /// bead update, add, run...: what the last install chose, when it was chosen explicitly;
+    /// otherwise what it inherited, as it reads now (`Default`)
+    #[default]
+    Keep,
+    /// a plain bead install: bead.toml's `features`, else none
+    Default,
+    /// bead install --feature NAME (repeated) / --no-features
+    Explicit(Vec<String>),
+    /// bead install --all-features
+    All,
+}
+
+/// Where a feature selection came from, as env.json's `features_from` records it: chosen on
+/// the command line ("explicit"), or inherited ("bead.toml", or "default": none). An
+/// inherited one follows bead.toml when it changes; an explicit one stays until the next
+/// bead install chooses again.
+pub(crate) const FEATURES_EXPLICIT: &str = "explicit";
+
+/// the features installed this run and where they came from (selected_features)
+static FEATURES: OnceLock<(Vec<String>, &'static str)> = OnceLock::new();
+
+/// Whether a native install runs the tests of what it builds: --test / --no-test, else
+/// bead.toml's `test`, else not
+pub fn tests_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let file = crate::bead_toml::get().and_then(|c| c.test.as_ref().map(|t| (t.value, c.at(t.line))));
+        let (on, from) = match (project_opts().test, file) {
+            (Some(t), _) => (t, if t { "--test".to_string() } else { "--no-test".to_string() }),
+            (None, Some((t, at))) => (t, at),
+            (None, None) => (false, "default".to_string()),
+        };
+        crate::trace::mark(|| format!("setting install.test = {on} ({from})"));
+        on
+    })
+}
+
+/// The features a project inherits: bead.toml's `features` (each one the cpanfile's), else
+/// none
+fn default_features(names: &[String]) -> Result<(Vec<String>, &'static str, String)> {
+    let Some((want, at)) = crate::bead_toml::get().and_then(|c| c.features.as_ref().map(|f| (f.value.clone(), c.at(f.line)))) else {
+        return Ok((vec![], "default", "default".into()));
+    };
+    if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
+        bail!("{at}: the cpanfile has no feature '{bad}'{}\n", if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) });
+    }
+    Ok((want, "bead.toml", at))
+}
+
+/// The features env.json records and whether they were chosen explicitly; an env.json from
+/// before `features_from` counts a selection as explicit, unless it's empty (the default)
+pub(crate) fn recorded_features(env: &serde_json::Value) -> (Vec<String>, bool) {
+    let list: Vec<String> = env["features"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    let explicit = match env["features_from"].as_str() {
+        Some(f) => f == FEATURES_EXPLICIT,
+        None => !list.is_empty(),
+    };
+    (list, explicit)
+}
 
 static PROJECT_OPTS: OnceLock<ProjectOpts> = OnceLock::new();
 
@@ -432,6 +491,10 @@ pub fn main_native(args: Vec<String>) -> ExitCode {
         Some(c) if takes_verbosity(c) => set_native_verbosity(&args[1..]),
         // `bead run` installs what's missing first: quietly, as it does
         _ => crate::event::set_verbosity(crate::event::Verbosity::Normal),
+    }
+    // BEAD_TRACE: the commands that install say whether they test, and why, up front
+    if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "audit")) {
+        let _ = tests_on();
     }
     main(args)
 }
@@ -881,33 +944,42 @@ impl App {
     }
 
     /// bead's native commands: the cpanfile features installed (on @INC, in local/), as uv
-    /// installs extras: none unless asked for. `bead install --feature NAME` / `--all-features`
-    /// choose them; the other commands keep what the last install chose (.bead/env.json).
+    /// installs extras: bead.toml's `features`, else none, unless asked for. `bead install
+    /// --feature NAME` / `--all-features` / `--no-features` choose them; the other commands
+    /// keep what the last install chose explicitly (.bead/env.json), and follow bead.toml
+    /// when the last install inherited them (`FeatureChoice`).
     fn selected_features(&self) -> Result<Vec<String>> {
+        Ok(self.selected_features_from()?.0)
+    }
+
+    /// `selected_features`, and env.json's `features_from` for them
+    fn selected_features_from(&self) -> Result<(Vec<String>, &'static str)> {
         if let Some(f) = FEATURES.get() {
             return Ok(f.clone());
         }
         let names: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).collect();
-        let po = project_opts();
-        let chosen = if po.all_features {
-            names
-        } else if let Some(want) = &po.features {
-            if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
-                bail!(
-                    "The cpanfile has no feature '{bad}'{}\n",
-                    if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) }
-                );
+        let (chosen, from, why) = match &project_opts().features {
+            FeatureChoice::All => (names, FEATURES_EXPLICIT, "--all-features".to_string()),
+            FeatureChoice::Explicit(want) => {
+                if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
+                    bail!(
+                        "The cpanfile has no feature '{bad}'{}\n",
+                        if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) }
+                    );
+                }
+                (want.clone(), FEATURES_EXPLICIT, if want.is_empty() { "--no-features" } else { "--feature" }.to_string())
             }
-            want.clone()
-        } else {
-            let last: Vec<String> = std::fs::read_to_string(crate::project_state::project().env_json())
-                .ok()
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .and_then(|j| j["features"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()))
-                .unwrap_or_default();
-            last.into_iter().filter(|n| names.contains(n)).collect()
+            FeatureChoice::Default => default_features(&names)?,
+            FeatureChoice::Keep => {
+                let env = std::fs::read_to_string(crate::project_state::project().env_json()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+                match env.as_ref().map(recorded_features) {
+                    Some((last, true)) => (last.into_iter().filter(|n| names.contains(n)).collect(), FEATURES_EXPLICIT, "chosen by an earlier bead install, in env.json".to_string()),
+                    _ => default_features(&names)?,
+                }
+            }
         };
-        Ok(FEATURES.get_or_init(|| chosen).clone())
+        crate::trace::mark(|| format!("setting install.features = [{}] ({why})", chosen.join(", ")));
+        Ok(FEATURES.get_or_init(|| (chosen, from)).clone())
     }
 
     /// `requirements`, leaving out the given phases and features. Kept apart, so a cpanfile
@@ -1142,7 +1214,7 @@ impl App {
             quiet_satisfied_targets: true,
             mirror_only: mirror.is_some() && mirror_only,
             mirrors,
-            notest: !po.test,
+            notest: !tests_on(),
             // a lib of its own, which the artifact never installs into: dependencies come
             // from the artifact repository, and its path is what fix_staging_paths rewrites
             local_lib: Some(std::path::absolute(&lib).unwrap_or(lib.clone()).to_string_lossy().into_owned()),
@@ -2261,11 +2333,11 @@ impl App {
             let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
             // and the perl it was built for: exec warns when it would run another (PER-81)
             let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname});
-            let features = self.selected_features()?;
+            let (features, features_from) = self.selected_features_from()?;
             // what it was installed from, so `bead run` knows when to install again (PER-136):
             // called once the snapshot is written
             let inputs = crate::project_state::inputs();
-            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "inputs": inputs});
+            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "inputs": inputs});
             // this cpanfile's own: another's install leaves it alone
             let state = crate::project_state::project().state;
             std::fs::create_dir_all(&state)?;

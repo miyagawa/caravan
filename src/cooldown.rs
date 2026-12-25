@@ -1,6 +1,7 @@
 //! The cooldown (PER-91): when bead picks a new version from CPAN, it skips releases
 //! uploaded less than N ago and takes the newest older one that fits, so a compromised or
-//! broken upload has time to be caught first. Set with `--cooldown 7d` or BEAD_COOLDOWN.
+//! broken upload has time to be caught first. Set with `--cooldown 7d`, BEAD_COOLDOWN or
+//! a project's bead.toml (see `resolve` for how they combine).
 //! It never touches what the snapshot pins, or explicit pins (`== 1.0`, dist, url, git).
 //! Release dates come from MetaCPAN, cached (they never change). Not the tarball's
 //! Last-Modified: a re-copied BackPAN served 2025 for releases from 2014-2021.
@@ -12,8 +13,6 @@ use crate::http::Http;
 use crate::index::Found;
 use std::path::Path;
 use std::sync::OnceLock;
-
-static SET: OnceLock<u64> = OnceLock::new();
 
 /// The longest cooldown: a week catches a bad upload; much longer only holds fixes back
 pub const MAX: u64 = 7 * 86400;
@@ -40,37 +39,117 @@ pub fn parse(s: &str) -> Result<u64, String> {
     Ok(secs)
 }
 
-/// `--cooldown` for this run (before anything resolves)
-pub fn set(secs: u64) {
-    let _ = SET.set(secs);
+// The cooldown and its exemptions are two settings, each taken from the highest of three
+// layers that sets it: the command line (--cooldown, --cooldown-exempt), the environment
+// (BEAD_COOLDOWN, BEAD_COOLDOWN_EXEMPT), then the project's bead.toml (`[install]
+// cooldown`, `cooldown-exempt`), as npm takes flags over npm_config_* over a project's
+// .npmrc. A layer's exemption list replaces the lower layers' lists, never adds to them;
+// one set but empty (`BEAD_COOLDOWN_EXEMPT=`, `--cooldown-exempt ''`) clears them.
+
+/// bead.toml's layer: the cooldown and the exemptions it sets, each with where it says so
+/// (`path:line`)
+#[derive(Clone, Debug, Default)]
+pub struct FilePolicy {
+    pub secs: Option<(u64, String)>,
+    pub exempt: Option<(Vec<String>, String)>,
 }
 
-/// The cooldown in seconds: --cooldown, else BEAD_COOLDOWN, else 0 (none)
-pub fn secs() -> u64 {
-    *SET.get_or_init(|| match std::env::var("BEAD_COOLDOWN") {
-        Ok(v) if !v.is_empty() => parse(&v).unwrap_or_else(|e| {
-            eprintln!("! BEAD_COOLDOWN: {e}");
-            std::process::exit(2)
-        }),
-        _ => 0,
+#[derive(Debug)]
+struct Policy {
+    secs: u64,
+    secs_from: String,
+    exempt: Vec<String>,
+    exempt_from: String,
+}
+
+static CLI_SECS: OnceLock<u64> = OnceLock::new();
+static CLI_EXEMPT: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+static FILE: OnceLock<FilePolicy> = OnceLock::new();
+static POLICY: OnceLock<Policy> = OnceLock::new();
+
+/// `--cooldown` for this run (before anything resolves)
+pub fn set(secs: u64) {
+    let _ = CLI_SECS.set(secs);
+}
+
+/// `--cooldown-exempt Foo,Bar` (repeatable): modules the cooldown doesn't apply to, for an
+/// urgent fix. `--cooldown-exempt ''` gives an empty list, which clears the lower layers'.
+pub fn add_exempt(list: &str) {
+    CLI_EXEMPT.lock().unwrap().get_or_insert_with(Vec::new).extend(split(list));
+}
+
+/// bead.toml's cooldown and exemptions, for a native command in a project (before anything
+/// resolves)
+pub fn set_file(p: FilePolicy) {
+    let _ = FILE.set(p);
+}
+
+fn split(list: &str) -> impl Iterator<Item = String> + '_ {
+    list.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from)
+}
+
+fn env_nonempty(var: &str) -> Option<String> {
+    std::env::var(var).ok().filter(|v| !v.is_empty())
+}
+
+fn policy() -> &'static Policy {
+    POLICY.get_or_init(|| {
+        let env_secs = env_nonempty("BEAD_COOLDOWN").map(|v| {
+            parse(&v).unwrap_or_else(|e| {
+                eprintln!("! BEAD_COOLDOWN: {e}");
+                std::process::exit(2)
+            })
+        });
+        // set but empty is a list too: it clears bead.toml's
+        let env_exempt = std::env::var("BEAD_COOLDOWN_EXEMPT").ok().map(|v| split(&v).collect());
+        let cli_exempt = CLI_EXEMPT.lock().unwrap().clone();
+        resolve(CLI_SECS.get().copied(), cli_exempt, env_secs, env_exempt, FILE.get())
     })
+}
+
+/// The cooldown and the exemptions, each from the highest layer that sets it
+fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Option<u64>, env_exempt: Option<Vec<String>>, file: Option<&FilePolicy>) -> Policy {
+    let (secs, secs_from) = if let Some(s) = cli_secs {
+        (s, "--cooldown".to_string())
+    } else if let Some(s) = env_secs {
+        (s, "BEAD_COOLDOWN".to_string())
+    } else if let Some((s, at)) = file.and_then(|f| f.secs.clone()) {
+        (s, at)
+    } else {
+        (0, "default".to_string())
+    };
+    let (exempt, exempt_from) = if let Some(l) = cli_exempt {
+        (l, "--cooldown-exempt".to_string())
+    } else if let Some(l) = env_exempt {
+        (l, "BEAD_COOLDOWN_EXEMPT".to_string())
+    } else if let Some((l, at)) = file.and_then(|f| f.exempt.clone()) {
+        (l, at)
+    } else {
+        (vec![], "default".to_string())
+    };
+    Policy { secs, secs_from, exempt, exempt_from }
+}
+
+/// BEAD_TRACE: the cooldown and its exemptions in effect, and where each came from
+pub fn trace_policy() {
+    crate::trace::mark(|| {
+        let p = policy();
+        format!("setting install.cooldown = {} ({}); install.cooldown-exempt = [{}] ({})", if p.secs == 0 { "none".to_string() } else { human(p.secs) }, p.secs_from, p.exempt.join(", "), p.exempt_from)
+    });
+}
+
+/// The cooldown in seconds: --cooldown, else BEAD_COOLDOWN, else bead.toml's, else 0 (none)
+pub fn secs() -> u64 {
+    policy().secs
 }
 
 pub fn active() -> bool {
     secs() > 0
 }
 
-static EXEMPT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// `--cooldown-exempt Foo,Bar` (repeatable): modules the cooldown doesn't apply to, for an
-/// urgent fix
-pub fn add_exempt(list: &str) {
-    EXEMPT.lock().unwrap().extend(list.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from));
-}
-
-/// Exempt by --cooldown-exempt or BEAD_COOLDOWN_EXEMPT (comma-separated)
+/// Exempt by --cooldown-exempt, else BEAD_COOLDOWN_EXEMPT, else bead.toml's `cooldown-exempt`
 pub fn exempt(module: &str) -> bool {
-    EXEMPT.lock().unwrap().iter().any(|m| m == module) || std::env::var("BEAD_COOLDOWN_EXEMPT").is_ok_and(|v| v.split(',').any(|m| m.trim() == module))
+    policy().exempt.iter().any(|m| m == module)
 }
 
 /// Whether the cooldown applies to `module`
@@ -394,6 +473,37 @@ mod tests {
         assert_eq!(parse_date("1970-01-01T00:00:00"), Some(0));
         assert_eq!(parse_date("2024-08-16T22:25:06"), Some(1723847106));
         assert_eq!(parse_date("2000-03-01T00:00:00Z"), Some(951868800));
+    }
+
+    #[test]
+    fn policy_layers() {
+        let v = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let file = FilePolicy { secs: Some((3 * 86400, "bead.toml:2".into())), exempt: Some((vec!["Internal".into()], "bead.toml:3".into())) };
+        // bead.toml alone
+        let p = resolve(None, None, None, None, Some(&file));
+        assert_eq!((p.secs, p.exempt.clone()), (3 * 86400, vec!["Internal".to_string()]));
+        assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("bead.toml:2", "bead.toml:3"));
+        // bead.toml's cooldown, the command line's exemptions
+        let p = resolve(None, v(&["Foo"]), None, None, Some(&file));
+        assert_eq!((p.secs, p.exempt.clone()), (3 * 86400, vec!["Foo".to_string()]));
+        // independent keys: the environment's cooldown, bead.toml's exemptions
+        let p = resolve(None, None, Some(86400), None, Some(&file));
+        assert_eq!((p.secs, p.exempt.clone()), (86400, vec!["Internal".to_string()]));
+        assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("BEAD_COOLDOWN", "bead.toml:3"));
+        // a higher layer's list replaces a lower one's, never merges
+        let p = resolve(Some(86400), v(&["Bar"]), None, v(&["Foo"]), Some(&file));
+        assert_eq!((p.exempt.clone(), p.exempt_from.as_str()), (vec!["Bar".to_string()], "--cooldown-exempt"));
+        let p = resolve(None, None, None, v(&["Foo"]), Some(&file));
+        assert_eq!(p.exempt, vec!["Foo".to_string()]);
+        // an empty list clears the lower layers'
+        let p = resolve(None, None, None, v(&[]), Some(&file));
+        assert!(p.exempt.is_empty());
+        assert_eq!(p.exempt_from, "BEAD_COOLDOWN_EXEMPT");
+        let p = resolve(None, v(&[]), None, v(&["Foo"]), Some(&file));
+        assert!(p.exempt.is_empty());
+        // nothing set
+        let p = resolve(None, None, None, None, None);
+        assert_eq!((p.secs, p.secs_from.as_str(), p.exempt_from.as_str()), (0, "default", "default"));
     }
 
     #[test]

@@ -287,7 +287,10 @@ bead install --all-features
 The first command makes `DBD::mysql` available to the app. Repeat `--feature`
 to select several features. The second command selects them all.
 The snapshot covers every feature, even those you don't select. Plain
-`bead install` selects none. `bead add` and `bead update` keep your last selection.
+`bead install` selects none, or what [bead.toml](#share-project-settings-in-beadtoml)
+selects. `bead install --no-features` selects none either way. `bead add` and
+`bead update` keep the selection you made last with `--feature`, `--all-features` or
+`--no-features`; a selection that came from bead.toml follows bead.toml when it changes.
 
 ### Several cpanfiles
 
@@ -306,6 +309,41 @@ so switching between them reinstalls nothing, and `bead exec` never runs with th
 other file's modules. Builds are shared. `PERL_CARMEL_CPANFILE` names the file
 too. A `local/` installed from one cpanfile isn't replaced by another's: install
 that one into another directory, as in `bead install --cpanfile cpanfile.worker -L extlib`.
+
+### Share project settings in bead.toml
+
+Commit a `bead.toml` next to the cpanfile to give everyone working on the
+project, and CI, the same defaults for bead's own options:
+
+```toml
+[install]
+cooldown = "3d"                    # as --cooldown 3d
+cooldown-exempt = ["My::Internal"] # as --cooldown-exempt My::Internal
+features = ["postgres"]            # as --feature postgres
+test = true                        # as --test
+```
+
+These four keys are all it takes. Any other key is an error that names the file
+and line, so a typo can't switch a setting off. bead.toml can't turn off integrity
+checks or the security audit, force failed tests to install, or run commands. The
+cpanfile keeps the requirements and mirrors, `.perl-version` the perl.
+
+Command-line options win over the environment, which wins over bead.toml, as
+npm's flags win over its environment and a project's `.npmrc`. Each setting is
+taken on its own from the highest level that sets it, so `cooldown = "3d"` in
+bead.toml with `--cooldown-exempt Foo` on the command line gives a three-day
+cooldown that skips Foo, and `BEAD_COOLDOWN=7d` keeps bead.toml's
+`cooldown-exempt`. A list replaces the lower levels' list rather than adding to
+it, and an empty one clears it: `--no-features` and `--no-test` clear bead.toml's
+features and tests, and a CI that wants no project exemptions sets
+`BEAD_COOLDOWN_EXEMPT=` (empty). `BEAD_TRACE=1` prints each setting and where it
+came from.
+
+bead reads only the bead.toml next to the project's cpanfile (or the one next to
+`--cpanfile FILE`), never a parent directory's, and a bead.toml alone doesn't make
+a directory a project. Only bead's own project commands read it: `bead cpanm`,
+`bead cpm`, `bead carton` and `bead carmel` ignore it, as do script environments,
+`bead lib` and `bead tool`. `bead init` doesn't write one.
 
 ## Everyday tasks
 
@@ -434,7 +472,11 @@ exact requests such as `== 0.30` alone.
 Both `--cooldown` and `--cooldown-exempt` work with `bead install`, `add`,
 `update`, `list --outdated`, `audit --fix` and `test-deps`. They also work
 when `bead cpm`, `bead cpanm`, `bead carmel` or `bead carton` choose versions.
-Set `BEAD_COOLDOWN` to use the same limit across commands.
+Set `BEAD_COOLDOWN` to use the same limit across commands, or set it for the
+project in [bead.toml](#share-project-settings-in-beadtoml).
+`BEAD_COOLDOWN_EXEMPT` lists exemptions the same way. `--cooldown-exempt` replaces
+that list rather than adding to it (earlier versions of bead merged the two), and
+`--cooldown-exempt ''` or `BEAD_COOLDOWN_EXEMPT=` (empty) exempts nothing.
 
 ### Test the project or its dependencies
 
@@ -445,7 +487,8 @@ bead test-deps                     # Dependencies' own suites, including reused 
 bead test-deps -j 2 --timeout 300 Plack URI
 ```
 
-By default `bead install` skips tests. `bead test-deps` runs suites against the
+By default `bead install` skips tests; `test = true` in
+[bead.toml](#share-project-settings-in-beadtoml) runs them, and `--no-test` skips them again. `bead test-deps` runs suites against the
 project's versions. The last example runs up to two suites at once and allows
 each five minutes. Check the snapshot afterwards. bead records extra modules
 the suites need so later runs can use the same versions. A full `bead update`
@@ -980,7 +1023,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl is an error instead. `bead perl install` still works. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | bead sends the token only to GitHub's API, which it queries for perl releases. Useful when CI hits the rate limit. `GITHUB_TOKEN` takes precedence. |
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. |
-| `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. |
+| `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. |
 | `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. |
 | `BEAD_NO_AUDIT` | Set to `1` to skip the security advisory checks in `bead update`, `bead list --outdated` and `bead diff`. `bead audit` still runs. |
 | `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. |
@@ -988,7 +1031,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal, and for bead's own commands on a terminal. |
 | `PERL_CARMEL_CPANFILE` | The cpanfile project commands use, as `--cpanfile` names it. A relative path is from the current directory. |
 | `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out. |
-| `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. |
+| `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. It also prints the cooldown, features and tests in effect and where each came from (the command line, the environment, bead.toml's line, or the default). |
 | `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
 
 ## Working on bead

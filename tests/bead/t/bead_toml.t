@@ -1,0 +1,203 @@
+# bead: bead.toml (PER-144), a project's committed defaults for bead's own options:
+# [install] cooldown, cooldown-exempt, features, test. Any other key is an error naming
+# the file and line; integrity, audit, force and hooks are refused. The command line, then
+# the environment, win over it, each key on its own, and a higher layer's list replaces
+# a lower one's (an empty one clears it). BEAD_TRACE says where each setting came from. Only the
+# bead.toml next to the project's cpanfile counts, only for bead's own commands. env.json
+# records whether the feature selection was explicit or inherited from bead.toml.
+use strict;
+use Test::More;
+use Bead::Test;
+use Bead::Test::CLI 'carmel';
+use JSON::PP;
+
+my $bead = Bead::Test::bead_bin();
+my $setting = sub { my($text, $key) = @_; $text =~ /^\[trace [^\]]*\] setting install\.\Q$key\E = (.*)$/m ? $1 : undef };
+
+subtest 'features: bead.toml, explicit choices and what env.json records' => sub {
+    my $app = cli();
+    $app->write_cpanfile(<<'CF');
+requires 'Try::Tiny';
+feature 'tf', 'Test::Fatal' => sub {
+    requires 'Test::Fatal';
+};
+CF
+    my $has = sub {
+        $app->cmd($bead, "exec", "perl", "-e", 'print eval { require Test::Fatal; 1 } ? "yes" : "no"');
+        $app->stdout;
+    };
+    my $env = sub { decode_json($app->dir->child('.bead/env.json')->slurp) };
+    my $toml = sub { $app->write_file('bead.toml', "[install]\nfeatures = [$_[0]]\n") };
+
+    $toml->('"tf"');
+    {
+        local $ENV{BEAD_TRACE} = 1;
+        $app->cmd_ok($bead, "install");
+    }
+    like $setting->($app->stderr, 'features'), qr/^\[tf\] \(\S+bead\.toml:2\)$/, "traced: from bead.toml's line";
+    is $has->(), "yes", "a plain bead install takes bead.toml's features";
+    is_deeply [$env->()->{features}, $env->()->{features_from}], [["tf"], "bead.toml"], "env.json: inherited from bead.toml";
+
+    $app->cmd_ok($bead, "install", "--no-features");
+    is $has->(), "no", "--no-features clears them";
+    is $env->()->{features_from}, "explicit";
+    $app->cmd_ok($bead, "update");
+    is $has->(), "no", "bead update keeps an explicit selection over bead.toml's";
+
+    $toml->('');
+    $app->cmd_ok($bead, "install", "--feature", "tf");
+    is $has->(), "yes", "--feature replaces bead.toml's list";
+    is $env->()->{features_from}, "explicit";
+    $app->cmd_ok($bead, "update");
+    is $has->(), "yes", "and stays";
+
+    # inherited: follows bead.toml when it changes
+    $toml->('"tf"');
+    $app->cmd_ok($bead, "install");
+    is $env->()->{features_from}, "bead.toml";
+    $toml->('');
+    $app->cmd($bead, "exec", "perl", "-e1");
+    like $app->stderr, qr/bead\.toml's features have changed since the last `bead install`/, "exec warns";
+    $app->cmd($bead, "run", "perl", "-e", 'print eval { require Test::Fatal; 1 } ? "yes" : "no"');
+    is $app->exit_code, 0 or diag $app->stderr;
+    like $app->stderr, qr/^bead run: bead\.toml's features changed since the last install; installing the project first, with cpanfile\.snapshot's versions \(features: none\)$/m, "run reinstalls";
+    is $app->stdout, "no", "with bead.toml's features now";
+    is_deeply $env->()->{features}, [];
+    $toml->('"tf"');
+    $app->cmd_ok($bead, "update");
+    is $has->(), "yes", "bead update follows bead.toml for an inherited selection";
+
+    $toml->('"nope"');
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/bead\.toml:2: the cpanfile has no feature 'nope' \(its features: tf\)/, "an unknown feature names the line";
+};
+
+subtest 'unknown and refused keys' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    my $fails = sub {
+        my($toml, $re, $name) = @_;
+        $app->write_file('bead.toml', $toml);
+        $app->cmd($bead, "install");
+        is $app->exit_code, 2, "$name: exit 2";
+        like $app->stderr, $re, $name;
+        ok !$app->dir->child('cpanfile.snapshot')->exists, "$name: nothing installed";
+    };
+    $fails->("[install]\ntest = true\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; bead\.toml takes install\.cooldown, install\.cooldown-exempt, install\.features, install\.test$}m, "an unknown key");
+    $fails->("[install]\nno-integrity = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off integrity checks}, "no-integrity");
+    $fails->("[install]\ntest = true\nforce = true\n", qr{\S+/bead\.toml:3: bead\.toml can't make failed tests install}, "force");
+    $fails->("[audit]\nignore = [\"CVE-2020-1\"]\n", qr{\S+/bead\.toml:1: bead\.toml can't change or suppress the audit}, "audit suppression");
+    $fails->("[hooks]\npre-install = \"make\"\n", qr{\S+/bead\.toml:1: bead\.toml runs no hooks or commands}, "hooks");
+    $fails->("[install]\ntest = \"yes\"\n", qr{\S+/bead\.toml:2: install\.test must be true or false, not a string}, "a bad value");
+    $fails->("[install\n", qr{\S+/bead\.toml:1: }, "a TOML error");
+
+    $app->cmd($bead, "exec", "perl", "-e1");
+    like $app->stderr, qr{bead\.toml:1: }, "every native project command reads it";
+
+    # the front ends ignore it: a bad bead.toml changes nothing for them
+    $app->write_file('bead.toml', "[install]\njobs = 4\nfeatures = [\"nope\"]\n");
+    $app->cmd_ok($bead, "carton", "install");
+    $app->cmd_ok($bead, "carmel", "install");
+    $app->cmd_ok($bead, "cpm", "install");
+    $app->cmd_ok($bead, "cpanm", "-L", "cpanm-local", "--installdeps", ".");
+    unlike $app->stderr, qr/bead\.toml/, "cpanm too";
+};
+
+subtest 'tests: bead.toml, --test, --no-test' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    local $ENV{BEAD_TRACE} = 1;
+    $app->cmd_ok($bead, "install");
+    is $setting->($app->stderr, 'test'), "false (default)";
+    $app->write_file('bead.toml', "[install]\ntest = true\n");
+    $app->cmd_ok($bead, "install");
+    like $setting->($app->stderr, 'test'), qr/^true \(\S+bead\.toml:2\)$/, "bead.toml turns tests on";
+    $app->cmd_ok($bead, "install", "--no-test");
+    is $setting->($app->stderr, 'test'), "false (--no-test)", "--no-test wins";
+    $app->cmd_ok($bead, "install", "-f");
+    like $setting->($app->stderr, 'test'), qr/^true /, "-f takes tests from bead.toml";
+    $app->cmd($bead, "install", "-f", "--no-test");
+    is $app->exit_code, 2, "-f with tests off";
+    like $app->stderr, qr/-f\/--force installs a distribution whose tests fail, and tests are off/;
+    $app->cmd_ok($bead, "add", "Test::Fatal");
+    like $setting->($app->stderr, 'test'), qr/^true \(\S+bead\.toml:2\)$/, "bead add installs with it too";
+};
+
+subtest 'the cooldown and its exemptions' => sub {
+    # Try-Tiny 0.32 was released on 2024-08-16, 0.31 on 2021-11-23: the clock stands three
+    # days after 0.32's release, so a 7d cooldown takes 0.31
+    local $ENV{BEAD_COOLDOWN_NOW} = 1723847106 + 3 * 86400;
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    my $pick = sub {
+        $app->dir->child('cpanfile.snapshot')->remove;
+        local $ENV{BEAD_TRACE} = 1;
+        $app->cmd_ok(@_);
+        $app->dir->child('cpanfile.snapshot')->slurp =~ /^  Try-Tiny-(\S+)$/m ? $1 : '';
+    };
+    $app->write_file('bead.toml', "[install]\ncooldown = \"7d\"\n");
+    is $pick->($bead, "install"), "0.31", "bead.toml's cooldown";
+    like $setting->($app->stderr, 'cooldown'), qr/^7d \(\S+bead\.toml:2\); install\.cooldown-exempt = \[\] \(default\)$/, "traced";
+
+    is $pick->($bead, "install", "--cooldown-exempt", "Try::Tiny"), "0.32", "bead.toml's cooldown, the command line's exemption";
+    like $setting->($app->stderr, 'cooldown'), qr/^7d \(\S+bead\.toml:2\); install\.cooldown-exempt = \[Try::Tiny\] \(--cooldown-exempt\)$/, "traced, each with its source";
+
+    $app->write_file('bead.toml', "[install]\ncooldown-exempt = [\"Try::Tiny\"]\n");
+    {
+        local $ENV{BEAD_COOLDOWN} = "7d";
+        is $pick->($bead, "install"), "0.32", "the environment's cooldown, bead.toml's exemption: independent keys";
+        like $setting->($app->stderr, 'cooldown'), qr/^7d \(BEAD_COOLDOWN\); install\.cooldown-exempt = \[Try::Tiny\] \(\S+bead\.toml:2\)$/;
+    }
+    {
+        local $ENV{BEAD_COOLDOWN_EXEMPT} = "";
+        is $pick->($bead, "install", "--cooldown", "7d"), "0.31", "BEAD_COOLDOWN_EXEMPT set empty clears bead.toml's list";
+        like $setting->($app->stderr, 'cooldown'), qr/^7d \(--cooldown\); install\.cooldown-exempt = \[\] \(BEAD_COOLDOWN_EXEMPT\)$/;
+    }
+    is $pick->($bead, "install", "--cooldown", "7d", "--cooldown-exempt", ""), "0.31", "--cooldown-exempt '' clears it too";
+    {
+        local $ENV{BEAD_COOLDOWN_EXEMPT} = "Try::Tiny";
+        is $pick->($bead, "install", "--cooldown", "7d"), "0.32", "the environment's list";
+        is $pick->($bead, "install", "--cooldown", "7d", "--cooldown-exempt", "Other"), "0.31", "the command line's list replaces the environment's";
+        like $setting->($app->stderr, 'cooldown'), qr/install\.cooldown-exempt = \[Other\] \(--cooldown-exempt\)$/;
+    }
+    is $pick->($bead, "install", "--cooldown", "7d", "--cooldown-exempt", "Other"), "0.31", "and bead.toml's";
+    $app->write_file('bead.toml', "[install]\ncooldown = \"7d\"\n");
+    is $pick->($bead, "install", "--cooldown", "0"), "0.32", "--cooldown 0 turns it off";
+    # the front ends ignore it
+    $app->dir->child('cpanfile.snapshot')->remove;
+    $app->cmd_ok($bead, "carton", "install");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.32$/m, "bead carton install ignores bead.toml's cooldown";
+};
+
+subtest 'discovery: only the one next to the cpanfile' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->write_file('bead.toml', "[install]\ntest = true\n");
+    $app->path('sub/bead.toml')->spew("[install]\nbogus = 1\n");
+    $app->cmd_ok($bead, "install");
+    {
+        local $ENV{BEAD_TRACE} = 1;
+        $app->cmd_in_dir('sub', $bead, "install");
+    }
+    is $app->exit_code, 0, "a bead.toml without a cpanfile doesn't make a project" or diag $app->stderr;
+    like $setting->($app->stderr, 'test'), qr/^true \(\S+\/bead\.toml:2\)$/, "the project's bead.toml is the one read";
+    unlike $app->stderr, qr{sub/bead\.toml}, "not the one in the subdirectory";
+
+    # --cpanfile FILE: the bead.toml next to FILE, not the invocation directory's
+    $app->path('other/cpanfile.x')->spew("requires 'Try::Tiny';\n");
+    $app->path('other/bead.toml')->spew("[install]\nnope = 1\n");
+    $app->cmd($bead, "install", "--cpanfile", "other/cpanfile.x");
+    like $app->stderr, qr{other/bead\.toml:2: unknown key `install\.nope`}, "--cpanfile: the file next to it";
+
+    # alone, outside any project
+    my $alone = Path::Tiny->tempdir(CLEANUP => 1);
+    $alone->child('.git')->mkpath;
+    $alone->child('bead.toml')->spew("[install]\ntest = true\n");
+    local $app->{dir} = $alone;
+    $app->cmd($bead, "install");
+    is $app->exit_code, 2;
+    like $app->stderr, qr/needs a project, and there's no cpanfile here or above/, "a bead.toml alone isn't a project";
+};
+
+done_testing;

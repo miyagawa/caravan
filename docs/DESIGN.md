@@ -1055,6 +1055,32 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   to run `bead install`; when the cpanfile, snapshot or a build changed, it warns. `bead
   carmel run`/`exec` and `bead carton exec`/`run` keep Carmel's and Carton's behaviour
   (neither installs).
+- bead.toml (PER-144, `src/bead_toml.rs`): committed defaults for bead's own options, read
+  from the project root (the directory of the cpanfile `find_project` found, or of
+  `--cpanfile FILE`) by `enter_project`, so only native project commands see it; the front
+  ends, script environments, `bead lib` and `bead tool` never do, a bead.toml alone doesn't
+  make a project, and no parent directory's is merged. TOML (the `toml` crate, parser only),
+  not YAML: YAML's implicit typing turns `5.40` into a number and `no` into false. A strict
+  allowlist, `[install]` `cooldown`, `cooldown-exempt`, `features`, `test`; any other key is
+  an error with `path:line`, and the ones that would weaken integrity or the audit
+  (`no-integrity`, `[audit]`, `force`) or run commands (hooks) say they're refused. A path
+  key, when one comes, resolves from the file's directory. Precedence: command line >
+  environment > bead.toml > default, a higher layer's list replacing a lower one's
+  (`--no-features`, `--no-test` clear the file's), the order npm uses (flags >
+  `npm_config_*` > a project's `.npmrc`). Each key resolves on its own
+  (`cooldown::resolve`): the cooldown and its exemptions can come from different layers
+  (bead.toml's cooldown with `--cooldown-exempt Foo`; `BEAD_COOLDOWN` with bead.toml's
+  exemptions). A layer that sets a list replaces the lower ones' and never merges, so
+  `--cooldown-exempt` replaces `BEAD_COOLDOWN_EXEMPT` (they used to be unioned); a list set
+  empty clears them (`BEAD_COOLDOWN_EXEMPT=`, set but empty, is distinct from unset, and
+  `--cooldown-exempt ''`), which is how a CI drops the project's exemptions. env.json records
+  `features_from`: `explicit` (`--feature`, `--all-features`, `--no-features`), `bead.toml`
+  or `default`; add, update and run keep an explicit selection and recompute an inherited
+  one, and run's up-to-date check reinstalls when bead.toml now selects other features than
+  an inherited selection (an env.json from before counts a non-empty selection as
+  explicit). `BEAD_TRACE` prints `setting install.X = V (source)` for each. Not in it:
+  requirements, the perl, mirrors, distroprefs, `frozen`/`cached`/rollout, jobs, paths,
+  credentials, logging; `audit.fail-on` is deferred (the audit fails on any open advisory).
 - `bead install` takes no modules: it installs the project (uv's `uv sync`). Modules
   outside a project go through `bead lib install Foo` (the perl's site library), `-l DIR`
   (a local::lib, as cpanm -l) or `-L DIR` (self-contained, as cpanm -L): uv's

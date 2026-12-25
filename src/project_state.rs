@@ -163,6 +163,8 @@ pub(crate) enum Stale {
     Perl(String, String),
     /// a build on @INC or PATH is gone from the artifact repository
     Build(String),
+    /// the install inherited its features, and bead.toml now selects others
+    Features,
 }
 
 impl Stale {
@@ -176,6 +178,7 @@ impl Stale {
             Stale::Snapshot(false) => format!("there's no {snap}"),
             Stale::Perl(now, was) => format!("this is perl {now}, and the project was installed for perl {was}"),
             Stale::Build(p) => format!("a build it uses is gone ({p})"),
+            Stale::Features => format!("{}'s features changed since the last install", crate::bead_toml::NAME),
         }
     }
 }
@@ -197,6 +200,9 @@ pub(crate) fn check(env: Option<&serde_json::Value>, perl: bool) -> Option<Stale
     if recorded["snapshot"].as_str() != snap.as_deref() {
         return Some(Stale::Snapshot(snap.is_some()));
     }
+    if inherited_features_changed(env) {
+        return Some(Stale::Features);
+    }
     if perl && let Some((version, arch, p, _)) = crate::carmel::other_perl(&env["perl"]) {
         return Some(Stale::Perl(format!("{} ({})", p.cfg("version"), p.archname), format!("{version} ({arch})")));
     }
@@ -207,6 +213,20 @@ pub(crate) fn check(env: Option<&serde_json::Value>, perl: bool) -> Option<Stale
         }
     }
     None
+}
+
+/// Whether env.json's features were inherited (from bead.toml, or none by default) and
+/// bead.toml now selects others; an explicit selection stays as chosen
+fn inherited_features_changed(env: &serde_json::Value) -> bool {
+    let (mut had, explicit) = crate::carmel::recorded_features(env);
+    if explicit {
+        return false;
+    }
+    let mut now: Vec<String> = crate::bead_toml::get().and_then(|c| c.features.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
+    had.sort();
+    now.sort();
+    now.dedup();
+    had != now
 }
 
 /// `bead exec`: what it says when the install doesn't match (it never installs). The perl
@@ -220,6 +240,7 @@ pub(crate) fn warn_exec(env: &serde_json::Value) {
         Some(Stale::Cpanfile) => format!("{} has changed", p.name),
         Some(Stale::Snapshot(_)) => format!("{} has changed", p.snapshot_name()),
         Some(Stale::Build(_)) => "a build this project uses is gone".into(),
+        Some(Stale::Features) => format!("{}'s features have changed", crate::bead_toml::NAME),
         _ => return,
     };
     let flag = p.flag();
@@ -251,7 +272,11 @@ pub fn prepare_run(root: &Path, frozen: bool) -> Result<(), ExitCode> {
         eprintln!("error: bead run --frozen installs {snap}'s versions, and there's none here. Run `bead install{flag}` first, and commit the snapshot.");
         return Err(ExitCode::from(1));
     }
-    let features: Vec<&str> = env.as_ref().and_then(|e| e["features"].as_array()).into_iter().flatten().filter_map(|v| v.as_str()).collect();
+    // the last explicit selection, else what bead.toml selects now
+    let features = match env.as_ref().map(crate::carmel::recorded_features) {
+        Some((f, true)) => f,
+        _ => crate::bead_toml::get().and_then(|c| c.features.as_ref()).map(|f| f.value.clone()).unwrap_or_default(),
+    };
     let features = if features.is_empty() { "none".to_string() } else { features.join(", ") };
     // before anything builds: CPAN builds run code
     eprintln!(
