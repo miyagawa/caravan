@@ -13,7 +13,16 @@ bead has two resolvers that decide versions, and a loop between them:
 - **Carmel's `Resolver`** (`src/carmel.rs`) walks the cpanfile over the snapshot and the
   artifact repository (`Resolver::recurse`), with its own notion of core (`should_handle`),
   pins (`Pin`, `pin_for`), build keys, the "latest" floor (Carmel #65), the cooldown and
-  `--frozen`. It records `GraphRec` edges, which tree, show, list and the rest read.
+  `--frozen`. It records `GraphRec` edges, which tree, show, list and the rest read. The walk
+  is greedy, so `Resolver::resolve` runs it to a fixpoint: when a dist reached later rules out
+  a module already picked (the snapshot's Try-Tiny-0.06 for Module::Implementation, then
+  Test::Fatal's `>= 0.07`), it walks again with that module's merged requirement in from the
+  start, as Carmel's root requirements carry over between passes (only for the packages the
+  walk took from that pick, not a stale copy bundled in a dist picked for something else); a pick that still fails (a
+  cpanfile pin) is an error with the requirers. `stage_snapshot` refuses two releases of a dist
+  or a release that fails another's requirement (`check_one_release_each`, PER-199). CPAN's
+  latest is no floor on a module the cpanfile pins with `dist`, `url` or `git`. The
+  worklist (step 4) re-queues such a module instead.
 - **`App::resolve_and_build`** runs the resolver; if something is missing it hands the whole
   project to the engine (`build`, targets encoded as `Module~req` strings), then runs the
   resolver again restricted to the engine's picks (`allowed`), with a fallback pass (`chosen`)

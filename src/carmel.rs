@@ -705,13 +705,77 @@ fn conflict_message(module: &str, lines: &[(String, String)]) -> String {
     out
 }
 
+/// The pick for `module` (`dist`, at `version`) doesn't satisfy every requirement on it, and
+/// walking again picks it again (`pinned`: the cpanfile's `dist`, `url` or `git` for it). One
+/// release of a dist goes on @INC, so the requirers can't each have their own.
+fn not_satisfied_message(module: &str, dist: &str, version: &str, lines: &[(String, String)], pinned: bool) -> String {
+    let mut uniq: Vec<(String, String)> = vec![];
+    for l in lines {
+        if !uniq.contains(l) {
+            uniq.push(l.clone());
+        }
+    }
+    let why = if pinned { format!("the cpanfile pins it to {dist}") } else { format!("{dist} is the only release that can be used for it") };
+    format!("{}  but {why}, which has {module} {version}\n", conflict_message(module, &uniq))
+}
+
+/// `Foo-Bar-1.0` -> (`Foo-Bar`, `1.0`); a name with no version -> (name, None)
+fn split_distvname(d: &str) -> (String, Option<String>) {
+    match d.rsplit_once('-') {
+        Some((n, v)) if v.starts_with(|c: char| c.is_ascii_digit() || c == 'v') => (n.to_string(), Some(v.to_string())),
+        _ => (d.to_string(), None),
+    }
+}
+
+/// Before a snapshot is written: one release of each dist, and each satisfies what the others
+/// require of the packages it provides. Two releases of a dist would both go on @INC, and
+/// the one first there would win whatever the requirements say; the resolver's fixpoint
+/// (`Resolver::resolve`) should never leave that, so it's an error rather than a snapshot.
+/// A stale copy of a package inside a dist counts only when nothing else meets the
+/// requirement: another artifact's copy, or `core`'s (module -> version).
+fn check_one_release_each(artifacts: &[&Artifact], core: &HashMap<String, String>) -> Result<()> {
+    let mut by_name: HashMap<String, &Artifact> = HashMap::new();
+    for a in artifacts {
+        let (name, _) = split_distvname(&a.distname());
+        if let Some(b) = by_name.insert(name.clone(), a)
+            && b.path != a.path
+        {
+            bail!("cpanfile.snapshot isn't written: the resolver picked two releases of {name}, {} and {}. This is a bug in bead.\n", b.distname(), a.distname());
+        }
+    }
+    let mut merged = Requirements::default();
+    let mut why: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for a in artifacts {
+        for (m, r) in &a.requirements().map {
+            let lines = why.entry(m.clone()).or_default();
+            lines.push((r.clone(), a.distname()));
+            if merged.try_add(m, r).is_err() {
+                bail!("{}", conflict_message(m, lines));
+            }
+        }
+    }
+    for a in artifacts {
+        for (pkg, v) in a.provides() {
+            let v = v.as_deref().filter(|s| !s.is_empty()).unwrap_or("0");
+            let fits = |v: &str| merged.accepts_module(pkg, if v.is_empty() { "0" } else { v });
+            let elsewhere = || {
+                core.get(pkg).is_some_and(|c| fits(c))
+                    || artifacts.iter().any(|b| b.path != a.path && b.provides().get(pkg).is_some_and(|bv| fits(bv.as_deref().unwrap_or(""))))
+            };
+            if !merged.accepts_module(pkg, v) && !elsewhere() {
+                let lines = conflict_message(pkg, why.get(pkg).map(Vec::as_slice).unwrap_or_default());
+                let lines = lines.split_once('\n').map_or("", |(_, l)| l);
+                bail!("cpanfile.snapshot isn't written: {} has {pkg} {v}, which doesn't satisfy every requirement on it:\n{lines}This is a bug in bead.\n", a.distname());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What changed in the snapshot, by dist name: added, removed, or another version.
 /// `direct`: the dists (Foo-1.0) of the cpanfile's own requirements.
 fn dist_changes(old: &[String], new: &[String], direct: &HashSet<String>) -> Vec<crate::event::Change> {
-    let split = |d: &str| match d.rsplit_once('-') {
-        Some((n, v)) if v.starts_with(|c: char| c.is_ascii_digit() || c == 'v') => (n.to_string(), Some(v.to_string())),
-        _ => (d.to_string(), None),
-    };
+    let split = split_distvname;
     let olds: HashSet<&String> = old.iter().collect();
     let news: HashSet<&String> = new.iter().collect();
     let mut by_name: BTreeMap<String, crate::event::Change> = BTreeMap::new();
@@ -1650,6 +1714,14 @@ impl App {
             if module == "perl" {
                 return Ok(());
             }
+            // the cpanfile's `dist`, `url` or `git` decides the release: CPAN's latest isn't a
+            // floor on it (one the pinned build doesn't meet would fail the resolve)
+            if version.is_none() {
+                let repo = self.repo();
+                if self.resolver(&repo, None).pin_for(module).is_some() {
+                    return Ok(());
+                }
+            }
             // carton and bead: an update stays within the cpanfile's range rather than
             // conflicting with it (carmel goes to the latest)
             let range = match &version {
@@ -2179,6 +2251,7 @@ impl App {
     /// The snapshot of `artifacts` (with the test and other platforms' pins it keeps) and
     /// its .sha256, staged in `publication`; the snapshot, for what changed
     fn stage_snapshot(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<Snapshot> {
+        check_one_release_each(artifacts, self.core())?;
         // a release that needs a newer perl than the cpanfile allows breaks the snapshot there (PER-47)
         if let Some(min) = self.min_perl() {
             let too_new: Vec<String> = too_new_for_perl(artifacts, &min)
@@ -3996,9 +4069,92 @@ struct Query<'q, 'a> {
 
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
 type MissingCb<'b> = dyn FnMut(&str, &str, usize) + 'b;
+/// module -> the merged requirement an earlier walk ended with, and who asked for it
+type Seeds = BTreeMap<String, (String, Vec<(String, String)>)>;
 
 impl<'a> Resolver<'a> {
+    /// Walk the cpanfile's requirements to a fixpoint. The walk is greedy: a module is
+    /// picked against the requirements merged so far, so a dist reached later can tighten
+    /// the requirement on a module already picked (Module::Implementation's Try::Tiny 0 took
+    /// the snapshot's 0.06, then Test::Fatal asked for >= 0.07). Then the walk starts again
+    /// with each such module's final merged requirement in from the start, as Carmel's root
+    /// requirements carry over from one pass to the next, until every pick satisfies every
+    /// requirement on what the walk took from it (a stale copy of a package inside a dist
+    /// picked for something else, where the walk took that package from another dist or from
+    /// core, isn't checked); `found` and `missing` hear only that last walk. A pick
+    /// that still doesn't (a cpanfile pin) is an error naming the module, the requirers and
+    /// their ranges; under --frozen, the walk itself says the snapshot's pin is ruled out.
     fn resolve(&self, root: &mut Requirements, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
+        let mut seeds = Seeds::new();
+        for round in 0.. {
+            *self.graph.borrow_mut() = GraphRec::default();
+            self.why.borrow_mut().clear();
+            let mut r = root.clone();
+            let mut picks: Vec<(PathBuf, usize)> = vec![];
+            let mut absent: Vec<(String, String, usize)> = vec![];
+            self.walk(&mut r, &seeds, &mut |a, d| picks.push((a.path.clone(), d)), &mut |m, v, d| absent.push((m.to_string(), v.to_string(), d)))?;
+            // what a pick provides that the final requirements rule out
+            let mut tighter = vec![];
+            let mut stuck = vec![];
+            // which node each requirement on a package resolved to (None: core)
+            let targets: HashMap<String, Vec<Option<usize>>> = {
+                let g = self.graph.borrow();
+                let mut t: HashMap<String, Vec<Option<usize>>> = HashMap::new();
+                for e in g.roots.iter().chain(g.edges.iter().flatten()) {
+                    t.entry(e.module.clone()).or_default().push(e.to);
+                }
+                t
+            };
+            for (p, _) in &picks {
+                let Some(a) = self.repo.by_path(p) else { continue };
+                let node = self.graph.borrow().index.get(p).copied();
+                for (pkg, v) in a.provides() {
+                    let v = v.as_deref().filter(|s| !s.is_empty()).unwrap_or("0");
+                    if r.accepts_module(pkg, v) {
+                        continue;
+                    }
+                    // a copy of a package the walk took from another dist or from core,
+                    // inside a dist picked for something else, isn't this pick's to meet
+                    if node.is_none() || !targets.get(pkg).is_some_and(|ts| ts.contains(&node)) {
+                        continue;
+                    }
+                    let want = r.get(pkg).unwrap_or("0").to_string();
+                    let lines = self.why.borrow().get(pkg).cloned().unwrap_or_default();
+                    if seeds.get(pkg).is_some_and(|(s, _)| s == &want) {
+                        stuck.push(not_satisfied_message(pkg, &a.distname(), v, &lines, self.pin_for(pkg).is_some()));
+                    } else {
+                        tighter.push((pkg.clone(), (want, lines)));
+                    }
+                }
+            }
+            if !stuck.is_empty() || (!tighter.is_empty() && round >= 16) {
+                stuck.extend(tighter.iter().filter_map(|(pkg, (_, lines))| {
+                    let (p, _) = picks.iter().find(|(p, _)| self.repo.by_path(p).is_some_and(|a| a.provides_pkg(pkg)))?;
+                    let a = self.repo.by_path(p)?;
+                    Some(not_satisfied_message(pkg, &a.distname(), &a.version_str_for(pkg), lines, self.pin_for(pkg).is_some()))
+                }));
+                bail!("{}", stuck.concat());
+            }
+            if tighter.is_empty() {
+                *root = r;
+                for (p, d) in &picks {
+                    if let Some(a) = self.repo.by_path(p) {
+                        found(a, *d);
+                    }
+                }
+                for (m, v, d) in &absent {
+                    missing(m, v, *d);
+                }
+                return Ok(());
+            }
+            crate::trace::mark(|| format!("resolver: picks ruled out later, walking again with {:?}", tighter.iter().map(|(m, (v, _))| format!("{m} {v}")).collect::<Vec<_>>()));
+            seeds.extend(tighter);
+        }
+        unreachable!()
+    }
+
+    /// One walk of the cpanfile's requirements: `seeds` narrow what's asked for from the start
+    fn walk(&self, root: &mut Requirements, seeds: &Seeds, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
         let clone = root.clone();
         {
             let mut why = self.why.borrow_mut();
@@ -4011,6 +4167,18 @@ impl<'a> Resolver<'a> {
                 lines.push((c.req.clone(), c.why.clone()));
                 if root.try_add(&c.module, &c.req).is_err() {
                     bail!("{}", conflict_message(&c.module, lines));
+                }
+            }
+            // from an earlier walk: who asked, so a conflict names them, not the seed
+            for (m, (req, from)) in seeds {
+                let lines = why.entry(m.clone()).or_default();
+                for l in from {
+                    if !lines.contains(l) {
+                        lines.push(l.clone());
+                    }
+                }
+                if root.try_add(m, req).is_err() {
+                    bail!("{}", conflict_message(m, lines));
                 }
             }
         }
@@ -5318,6 +5486,102 @@ mod resolver_tests {
         let pinned = snapshot(&[("Tiny-0.076", &[("Tiny", "0.076")])]);
         let (found, _) = run(&resolver(&f, &repo, Some(&pinned), &core), &[("App", "0")]).unwrap();
         assert_eq!(found, vec!["App-1.0", "Tiny-0.076"]);
+    }
+
+    /// A dist walked later tightens the requirement on a module already picked: the walk
+    /// starts again with it, so one release of the dist is picked, the one that satisfies
+    /// both (not the snapshot's 1.0 for App and 2.0 for Strict, with 1.0 first on @INC)
+    #[test]
+    fn later_requirement_replaces_a_pick() {
+        let f = Fixture::new("fixpoint");
+        f.artifact("Tiny-1.0", &[("Tiny", "1.0")], &[], &[]);
+        f.artifact("Tiny-2.0", &[("Tiny", "2.0")], &[], &[]);
+        f.artifact("App-1.0", &[("App", "1.0")], &[("Tiny", "0")], &[]);
+        f.artifact("Strict-1.0", &[("Strict", "1.0")], &[("Tiny", "2.0")], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let snap = snapshot(&[("Tiny-1.0", &[("Tiny", "1.0")]), ("App-1.0", &[("App", "1.0")])]);
+        let r = resolver(&f, &repo, Some(&snap), &core);
+        assert_eq!(run(&r, &[("App", "0"), ("Strict", "0")]).unwrap().0, vec!["App-1.0", "Tiny-2.0", "Strict-1.0"]);
+        // the graph is the last walk's: App's edge goes to Tiny-2.0 too
+        let g = r.graph.borrow();
+        assert_eq!(g.nodes.len(), 3);
+        let tiny = g.index[&repo.list("Tiny").into_iter().find(|a| a.distname() == "Tiny-2.0").unwrap().path];
+        assert!(g.edges.iter().flatten().filter(|e| e.module == "Tiny").all(|e| e.to == Some(tiny)));
+        drop(g);
+        // nothing ruled out: one walk, the snapshot's pick stands
+        assert_eq!(run(&resolver(&f, &repo, Some(&snap), &core), &[("App", "0")]).unwrap().0, vec!["App-1.0", "Tiny-1.0"]);
+        // the pick that's ruled out isn't in the artifact repository's builds that fit: missing
+        // at the merged requirement, for the engine to build
+        let f2 = Fixture::new("fixpoint-missing");
+        f2.artifact("Tiny-1.0", &[("Tiny", "1.0")], &[], &[]);
+        f2.artifact("App-1.0", &[("App", "1.0")], &[("Tiny", "0")], &[]);
+        f2.artifact("Strict-1.0", &[("Strict", "1.0")], &[("Tiny", "2.0")], &[]);
+        let repo2 = f2.repo();
+        let (found, missing) = run(&resolver(&f2, &repo2, Some(&snap), &core), &[("App", "0"), ("Strict", "0")]).unwrap();
+        assert_eq!(found, vec!["App-1.0", "Strict-1.0"]);
+        assert_eq!(missing, vec![("Tiny".to_string(), "2.0".to_string()); 2], "for App and for Strict");
+    }
+
+    /// No release satisfies everyone: the cpanfile pins a dist, and another dist needs a newer
+    /// one. An error naming the module, who requires it and how, not a second release.
+    #[test]
+    fn pinned_pick_that_fails_a_later_requirement() {
+        let f = Fixture::new("fixpoint-pin");
+        f.artifact("Tiny-1.0", &[("Tiny", "1.0")], &[], &[]);
+        f.artifact("Tiny-2.0", &[("Tiny", "2.0")], &[], &[]);
+        f.artifact("App-1.0", &[("App", "1.0")], &[("Tiny", "0")], &[]);
+        f.artifact("Strict-1.0", &[("Strict", "1.0")], &[("Tiny", "2.0")], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let mut r = resolver(&f, &repo, None, &core);
+        r.pins.insert("Tiny".into(), Pin::dist("AUTHOR/Tiny-1.0.tar.gz"));
+        let err = run(&r, &[("App", "0"), ("Strict", "0")]).unwrap_err().to_string();
+        assert!(err.contains("no version of Tiny satisfies every requirement on it"), "{err}");
+        assert!(err.contains(">= 2.0  required by Strict-1.0"), "{err}");
+        assert!(err.contains("but the cpanfile pins it to Tiny-1.0, which has Tiny 1.0"), "{err}");
+        assert_eq!(err.matches("required by Strict-1.0").count(), 1, "{err}");
+    }
+
+    /// A dist picked for something else carries an old copy of a package the walk takes from
+    /// another dist, or leaves to core: that copy isn't the pick's to meet, in the resolver
+    /// or in the snapshot check
+    #[test]
+    fn stale_bundled_copy_is_not_the_provider() {
+        let f = Fixture::new("bundled");
+        f.artifact("Bundle-1.0", &[("Bundle", "1.0"), ("Tiny", "0.5")], &[], &[]);
+        f.artifact("Tiny-2.0", &[("Tiny", "2.0")], &[], &[]);
+        f.artifact("Strict-1.0", &[("Strict", "1.0")], &[("Tiny", "2.0")], &[]);
+        let repo = f.repo();
+        let none = HashMap::new();
+        let found = run(&resolver(&f, &repo, None, &none), &[("Bundle", "0"), ("Strict", "0")]).unwrap().0;
+        assert_eq!(found, vec!["Bundle-1.0", "Strict-1.0", "Tiny-2.0"]);
+        let core: HashMap<String, String> = [("Tiny".to_string(), "3.0".to_string())].into();
+        let found = run(&resolver(&f, &repo, None, &core), &[("Bundle", "0"), ("Strict", "0")]).unwrap().0;
+        assert_eq!(found, vec!["Bundle-1.0", "Strict-1.0"], "Tiny left to core");
+        let get = |d: &str| repo.list(d.split('-').next().unwrap()).into_iter().find(|a| a.distname() == d).unwrap();
+        assert!(check_one_release_each(&[get("Bundle-1.0"), get("Strict-1.0"), get("Tiny-2.0")], &none).is_ok());
+        assert!(check_one_release_each(&[get("Bundle-1.0"), get("Strict-1.0")], &core).is_ok());
+        let err = check_one_release_each(&[get("Bundle-1.0"), get("Strict-1.0")], &none).unwrap_err().to_string();
+        assert!(err.contains("Bundle-1.0 has Tiny 0.5"), "{err}");
+    }
+
+    /// The snapshot check: one release per dist, each meeting the others' requirements
+    #[test]
+    fn snapshot_invariant() {
+        let f = Fixture::new("invariant");
+        f.artifact("Tiny-1.0", &[("Tiny", "1.0")], &[], &[]);
+        f.artifact("Tiny-2.0", &[("Tiny", "2.0")], &[], &[]);
+        f.artifact("Strict-1.0", &[("Strict", "1.0")], &[("Tiny", "2.0")], &[]);
+        let repo = f.repo();
+        let get = |d: &str| repo.list(if d.starts_with("Tiny") { "Tiny" } else { "Strict" }).into_iter().find(|a| a.distname() == d).unwrap();
+        let none = HashMap::new();
+        assert!(check_one_release_each(&[get("Strict-1.0"), get("Tiny-2.0")], &none).is_ok());
+        let err = check_one_release_each(&[get("Tiny-1.0"), get("Strict-1.0"), get("Tiny-2.0")], &none).unwrap_err().to_string();
+        assert!(err.contains("two releases of Tiny, Tiny-1.0 and Tiny-2.0"), "{err}");
+        let err = check_one_release_each(&[get("Tiny-1.0"), get("Strict-1.0")], &none).unwrap_err().to_string();
+        assert!(err.contains("Tiny-1.0 has Tiny 1.0, which doesn't satisfy"), "{err}");
+        assert!(err.contains(">= 2.0  required by Strict-1.0"), "{err}");
     }
 
     /// The snapshot's dist wins over a newer build that also satisfies the requirement; one
