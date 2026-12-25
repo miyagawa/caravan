@@ -116,7 +116,8 @@ SKIP: {
         (my $out = $app->stdout) =~ s/\r\n/\n/g;
         my @parts = split /\r\e\[2K/, $out;
         like $parts[-1], qr/^Installed 1 dist in \S+ \(built 1\)\n \+ Bead-OutLv 0\.01\n/m, "the summary on a clean line" or diag explain $out;
-        unlike $out, qr/Successfully installed|Configuring/;
+        # cpanm's per-dist lines, not the status line's "Configuring 0/1 · Foo"
+        unlike $out, qr/Successfully installed|^Configuring \S+ \.\.\./m;
         $app = project();
         $app->cmd_ok("env", "TERM=dumb", $script{$^O}->($bead, "install"));
         unlike $app->stdout, qr/\e\[/, "TERM=dumb: no terminal effects";
