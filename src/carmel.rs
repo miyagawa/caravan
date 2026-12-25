@@ -592,18 +592,17 @@ impl App {
         Ok(reqs)
     }
 
-    /// The lowest perl the cpanfile's `requires 'perl'` allows (5.36 read as v5.36.0, as cpm's
-    /// --target-perl does), for bead's own commands: `bead carmel` and `bead carton` lock as
-    /// Carmel and Carton do. None without one.
+    /// The lowest perl the cpanfile's `requires 'perl'` allows, read as CPAN::Meta and the
+    /// perl selection (perls::for_cpanfile) read it: 5.036 or v5.36.0; 5.36 is 5.360. For
+    /// bead's own commands: `bead carmel` and `bead carton` lock as Carmel and Carton do. None
+    /// without one.
     fn min_perl(&self) -> Option<Version> {
         if !native() {
             return None;
         }
         let cf = self.cpanfile().ok()?;
         let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
-        let m = Requirement::parse(&crate::store::decimal_perl_version(&want)).ok()?.minimum.filter(|v| !v.is_zero())?;
-        let short = m.canonical().strip_prefix("5.").is_some_and(|r| (1..=2).contains(&r.len()) && !r.starts_with('0') && r.chars().all(|c| c.is_ascii_digit()));
-        if short { Version::parse(&format!("v{}", m.canonical())) } else { Some(m) }
+        Requirement::parse(&crate::store::decimal_perl_version(&want)).ok()?.minimum.filter(|v| !v.is_zero())
     }
 
     /// The core modules and their versions ("" for undef) the snapshot can leave out: this

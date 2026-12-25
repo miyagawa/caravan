@@ -256,9 +256,10 @@ pub struct CoreList {
 }
 
 // the core modules of this perl, or of the perl version given as an argument (normalized
-// as cpm's --target-perl does: 5.36 means v5.36.0, 5.008000 is 5.008). With a `+` after it,
-// the modules core in that perl, this one and every stable perl in between or after it that
-// Module::CoreList knows, each at its lowest version among them.
+// as cpm's --target-perl does: 5.36 means v5.36.0, 5.008000 is 5.008). With a `+` after it
+// (a cpanfile's `requires 'perl'`, read as CPAN::Meta reads it: 5.36 is 5.360), the modules core
+// in that perl, this one and every stable perl in between or after it that Module::CoreList
+// knows, each at its lowest version among them.
 const CORELIST: &str = r#"
 my $v = $]+0;
 my $range;
@@ -266,7 +267,7 @@ if (@ARGV) {
     require version;
     my $t = shift;
     $range = $t =~ s/\+$//;
-    $t = "v$t" if $t =~ /^5\.[1-9]\d*$/;
+    $t = "v$t" if !$range && $t =~ /^5\.[1-9]\d*$/;
     $v = eval { version->parse($t)->numify + 0 };
     print("KNOWN\t0\n"), exit unless defined $v;
 }
