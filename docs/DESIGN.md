@@ -227,9 +227,10 @@ resolve → fetch → unpack → [configure_requires ready] → configure → (r
         → [build + runtime requires ready] → build → [test requires ready] → test → stage → done
 ```
 
-- One scheduler thread owns the graph; N worker threads run steps (N = `-j`, default the
+- The target design: one scheduler thread owns the graph; N worker threads run steps (N = `-j`, default the
   number of CPUs). Fetch and unpack go through their own I/O pool (default 16) so they never
-  wait behind builds.
+  wait behind builds. Today each dist is a thread that waits on its dependencies, and steps
+  share `-j` build slots by priority; see "Scheduler: measurements and plan" below.
 - Fetching starts as soon as a dist is known, and it is prefetched speculatively from static
   META prereqs while other dists configure, so downloads are rarely on the critical path.
 - A step becomes ready when its dependencies have reached `stage`. Independent dists
@@ -275,6 +276,112 @@ object is built only when JSON is on. Not on events yet: the front ends' own lin
 "Installing Foo-1.0 to local", the native summaries) and the end-of-run failure summary
 (`log::print_failures`, from the `Failed` events' logs); a uv-style renderer for the native
 commands would go here too.
+
+### Scheduler: measurements and plan (PER-36)
+
+**How the engine schedules today.** Each dist is a thread (budget `BEAD_MAX_THREADS`)
+that resolves, fetches, unpacks, installs its configure requirements, configures, installs
+the requirements MYMETA names, builds and saves its artifact, waiting on other dists' threads
+through a Condvar (`reaches()` turns a wait that would close a cycle into cpanm's "Already
+tried"). Configure, build and test steps take one of `-j` build slots; `make` adds the slots
+free at that moment as `-jN`. The slots go by level (`sync::Semaphore`): first what a dist
+needs before it can configure (PER-84), then configure steps (`discover-first`), then builds
+of dists with C to compile (`xs-first`), then everything else. A dist with a static META
+(`dynamic_config: 0`) starts its build and runtime requirements as soon as it is unpacked,
+while it configures (`static-early`), since MYMETA can't change them.
+
+**Measuring.** `BEAD_TRACE=1` prints, per dist: `fetched`, `unpacked`, `configurable`
+(configure requirements done), `buildable` (MYMETA's requirements done), `wait` (queued for
+a build slot), `start`/`step` with each command's duration, and `done`. A trace plus the
+artifact repository it built (install.json's provides and configure requirements, and the
+saved MYMETA's build/runtime requirements) gives the dependency graph with measured step
+times. From that: the **critical path** (earliest finish with unlimited CPUs and the whole
+graph known up front: configure after the configure requirements, build after configure and
+the build requirements, done after the runtime requirements), and the **throughput bound**
+(the run's CPU time, user + sys from `/usr/bin/time -l`, over the 18 CPUs). The best wall
+time any schedule can reach is the larger of the two.
+
+Cold installs (empty BEAD_HOME, warm download cache), `bead install` of a one-line cpanfile,
+18-CPU M5, medians of 3. The machine was shared with other builds (load average 10-30), which
+inflates every number and the throughput bound most:
+
+| target | dists | wall | CPU (user+sys) | avg CPUs busy | critical path | CPU / 18 | best possible | headroom |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Dist::Zilla | 131 | 4.34s | 45.2s | 10.5 (59%) | 2.49s | 2.51s | ~2.5s | ~40% |
+| Moose | 23 | 1.41s | 9.7s | 6.9 (38%) | 0.92s | 0.54s | ~0.94s | ~33% |
+| Plack | 36 | 1.10s | 7.5s | 6.8 (38%) | 0.66s | 0.42s | ~0.68s | ~38% |
+| Dancer2 | 74 | 2.19s | 19.3s | 8.8 (49%) | 0.94s | 1.07s | ~1.07s | ~50% |
+
+What the traces show:
+
+- **Dist::Zilla** is bound by both. Its critical path is Net-SSLeay (configure 0.2s, `make`
+  2.1s at -j4 under load; 1.25s on its own) then IO-Socket-SSL. Net-SSLeay is found late,
+  at ~1.0s: Dist-Zilla configures → CPAN-Uploader configures → LWP-Protocol-https configures
+  → IO-Socket-SSL's configure requirement. LWP-Protocol-https waited ~300ms for a configure
+  slot among ~100 other dists found in the same burst. From 1s to 3.5s all 18 slots are busy,
+  so starting Net-SSLeay earlier only moves the tail into the saturated middle: with the
+  first step below it starts at ~0.65s, but the run ends at the same time on a loaded
+  machine.
+- **Moose, Plack, Dancer2** use well under half the CPUs: they're chain-bound. Moose's own
+  configure (0.27s) and make (0.52s at -j8) after Dist-CheckConflicts, then its runtime
+  chain (Scalar-List-Utils, Package-Stash-XS), found only after Moose configures. Plack and
+  Dancer2 end on Cpanel-JSON-XS (make 0.5-0.8s), found at 0.3-0.5s, whose configure then
+  waited ~150ms for a slot.
+- Slot waits are long only in Dist::Zilla (~110-120s of waiting summed over ~230 steps,
+  against 2-4s in Moose and Plack): the gap there is the order of the queue, not idle CPUs.
+
+So a perfect scheduler gains at most a third to a half of the wall time, and most of that
+is order: start the long chains (an XS build deep in the tree) first, and find them sooner.
+
+**Step 1 (done): priority levels and the static-META head start.** Interleaved cold runs,
+medians of 5 on the same loaded machine, all three off (`BEAD_DISABLE=discover-first,xs-first,static-early`)
+against all on: Moose 1.46s → 1.27s (-13%), Dancer2 2.43s → 2.21s (-9%), Plack 1.16s →
+1.13s (-3%), Dist::Zilla 5.04s → 5.26s (noise: its spread was 4.7-7.9s; Net-SSLeay starts
+~0.35s sooner but the saturated middle decides). `static-early` is the earlier speculative
+expansion (removed in PER-67) limited to static METAs, where nothing is a guess; it carries
+most of Moose's gain, and the levels most of Dancer2's.
+
+**Target structure**, if the remaining gap is worth it: one scheduler thread owning a graph of
+dist nodes, each going Resolve → Fetch → Unpack → Configure → Build → Publish, with explicit
+per-phase readiness (configure: configure requirements published; build: build requirements
+published; publish: runtime requirements published), a CPU pool of `-j` and an I/O pool
+for fetch/unpack, workers sending phase results back on a channel, and a ready queue ordered by
+level and then by the longest known chain below the node (bottom level, weighted by an
+estimated cost: ~1s for an XS build, ~0.15s for a pure-Perl one, refined by the artifact
+repository's earlier build times). Cycles are handled per phase: an edge that would close a
+cycle is dropped for that phase only (cpanm's "Already tried"), never for the whole node.
+
+**Incremental steps**, each keeping the four suites green:
+
+1. (done) Priority levels for build slots; static META requirements start at unpack.
+2. A bottom-level priority within a level: the semaphore becomes a priority queue keyed by
+   (level, estimated chain below), the estimate from static META edges known so far and an
+   XS flag. Helps Dist::Zilla's LWP-Protocol-https → Net-SSLeay chain only if the chain is
+   visible: needs step 3.
+3. Lookahead without building: when a dist unpacks, resolve its META requirements (dynamic
+   ones too) through the index and fetch/unpack them on the I/O pool, so the graph's shape
+   and the XS dists are known early; nothing is configured or built until MYMETA asks, so
+   nothing is built that the tree doesn't need (the problem with PER-67's speculative builds).
+4. Replace the per-dist threads with phase tasks on a fixed worker pool and a scheduler loop
+   (removes the thread budget and the Condvar waits; `reaches()` becomes a per-phase cycle
+   check in the graph).
+5. Record step times in the artifact repository's install.json, so the estimate is real on
+   the second machine or project (no new local files: the artifact already exists).
+
+**Risks**, and the tests that guard them: cycles (cpm `31_circular_dep.t`, carmel
+`global_merge_inflight.t`), a failing dist failing exactly its dependents (cpm `36_fail.t`,
+cpanm `bailout.t`, carmel `native_build_failure.t`), timeouts (cpm `28_timeout.t`, carmel
+`configure_timeout.t`), the thread budget (carmel `thread_budget.t`), parallel make
+(carmel `parallel_make.t`), configure-requirement ordering (cpanm `config_deps.t`, cpm
+`22_toolchain.t`), MYMETA dropping a META requirement (cpanm `mymeta.t`, `features.t`), and a
+build that needs a runtime requirement it didn't declare (carmel `build_needs_runtime.t`).
+Steps 3 and 4 change the order of log lines, which the suites don't check but users read.
+
+**Recommendation:** not the full rewrite yet. The headroom is real only for chain-bound trees
+(Moose, Plack, Dancer2), and step 1 takes part of it with ~80 lines; Dist::Zilla, the
+largest, is near its throughput bound on a busy machine. Steps 2-3 are the next candidates, to
+be kept only if a quiet-machine benchmark shows Dist::Zilla gaining; step 4 is a refactor for
+maintainability, not speed.
 
 ### Build cache and staged installs (what makes parallel safe and fast)
 
