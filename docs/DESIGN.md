@@ -419,7 +419,7 @@ cycle is dropped for that phase only (cpanm's "Already tried"), never for the wh
    what found it); ties go in arrival order, so with the switch off the order within a
    level is first come, first served instead of whichever thread woke first. It ranks the
    chain *above* a step; what lies below an unconfigured dist (Dist::Zilla's
-   LWP-Protocol-https → Net-SSLeay) is still unknown until step 3.
+   LWP-Protocol-https → Net-SSLeay) is still unknown until step 3 unpacks it.
 
    Interleaved cold runs (empty BEAD_HOME, warm download cache), `BEAD_DISABLE=chain-first`
    against on, medians of 7, each pair under one lock, the same loaded 18-CPU machine (load
@@ -427,10 +427,25 @@ cycle is dropped for that phase only (cpanm's "Already tried"), never for the wh
    of 7), Dancer2 2.05s → 2.00s (5 of 7), Dist::Zilla 4.87s → 4.25s (3 of 7; its spread was
    4.0-6.6s, so noise). A small gain for the chain-bound trees, a few percent, near the
    noise.
-3. Lookahead without building: when a dist unpacks, resolve its META requirements (dynamic
-   ones too) through the index and fetch/unpack them on the I/O pool, so the graph's shape
-   and the XS dists are known early; nothing is configured or built until MYMETA asks, so
-   nothing is built that the tree doesn't need (the problem with PER-67's speculative builds).
+3. (done, PER-131) Lookahead without building: when a dist unpacks, its META's `requires`
+   (dynamic ones too) are resolved from an index already loaded and fetched and unpacked on
+   8 I/O threads (`lookahead`), and theirs in turn; nothing is configured or built until a
+   dependency step asks, so nothing is built that the tree doesn't need (the problem with
+   PER-67's speculative builds). Downloads were never much of the critical path: with an
+   empty download cache an archive takes 15-20ms from CPAN's CDN, and a dist on the
+   critical chain spends 20-50ms (up to ~300ms in Dist::Zilla's burst, waiting to unpack)
+   between being asked for and being unpacked. Interleaved cold runs with an empty
+   BEAD_HOME, medians of 7, load average 8-20, off → on: Dist::Zilla 4.73s → 4.40s (-7%;
+   spread 4.3-8.1s off, 4.2-5.8s on; faster in 6 of 7 pairs), Moose 1.46s → 1.42s, Plack
+   1.37s → 1.36s, Dancer2 2.22s → 2.23s (the last three within noise). Of Dist::Zilla's 131
+   dists 124 came from the lookahead, and none it fetched went unused. The graph it sees
+   isn't yet used for priority (step 2).
+
+   Together (cold runs with an empty BEAD_HOME and download cache, the four combinations
+   of `BEAD_DISABLE=chain-first,lookahead` interleaved, medians of 7): Dist::Zilla 5.14s
+   with neither, 4.54s chain-first only, 4.52s lookahead only, 4.36s with both (-15%);
+   Dancer2 2.34s, 2.22s, 2.29s, 2.08s (-11%); Moose and Plack unchanged within noise
+   (their critical path is serial step time).
 4. Replace the per-dist threads with phase tasks on a fixed worker pool and a scheduler loop
    (removes the thread budget and the Condvar waits; `reaches()` becomes a per-phase cycle
    check in the graph).
