@@ -838,10 +838,9 @@ impl App {
         Ok(self.graph()?.paths())
     }
 
-    /// The runtime closure of the cpanfile's requirements within a resolved set: what goes on
-    /// @INC and into local/. Configure/build-only dependencies (and test modules some dists
-    /// declare as build requires) are left out; they're in the artifact repository and the snapshot only.
-    fn runtime_set<'a>(&self, arts: &[&'a Artifact]) -> Result<Vec<&'a Artifact>> {
+    /// The runtime closure of the cpanfile's requirements in the resolved graph: what goes on
+    /// @INC and into local/ (`ResolvedGraph::runtime_closure`), in the resolver's order.
+    fn runtime_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
         let reqs = match &self.carton {
             Some(c) => self.requirements_without(&c.without)?,
             // the features bead install didn't choose stay in the artifact repository and the snapshot
@@ -852,17 +851,11 @@ impl App {
             }
             None => self.requirements()?,
         };
-        let roots: Vec<&Artifact> = arts.iter().copied().filter(|a| reqs.map.keys().any(|m| a.provides_pkg(m))).collect();
-        let set = crate::store::runtime_closure(&roots, arts);
-        // keep the resolver's order
-        Ok(arts.iter().copied().filter(|a| set.iter().any(|b| b.path == a.path)).collect())
+        Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 
     fn resolved_runtime(&self) -> Result<Vec<PathBuf>> {
-        let paths = self.resolved()?;
-        let repo = self.repo();
-        let arts: Vec<&Artifact> = paths.iter().filter_map(|p| repo.by_path(p)).collect();
-        Ok(self.runtime_set(&arts)?.iter().map(|a| a.path.clone()).collect())
+        self.runtime_set(&self.graph()?)
     }
 
     // ---- building -------------------------------------------------------------------
@@ -1449,22 +1442,22 @@ impl App {
     }
 
     fn update_dependencies(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<()> {
-        let artifacts = self.install(root, snapshot)?;
+        let graph = self.install(root, snapshot)?;
         crate::trace::mark(|| "resolved".into());
         let repo = self.repo();
-        let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.by_path(p)).collect();
+        let arts: Vec<&Artifact> = graph.paths().iter().filter_map(|p| repo.by_path(p)).collect();
         if self.carton.is_some() {
             // carton: no .carmel/; the snapshot (unless deploying) and local/
             if !self.frozen.get() {
                 self.save_snapshot(&arts)?;
             }
-            let runtime: Vec<PathBuf> = self.runtime_set(&arts)?.iter().map(|a| a.path.clone()).collect();
+            let runtime = self.runtime_set(&graph)?;
             drop(repo);
             let base = self.carton.as_ref().map(|c| c.install_path.clone()).unwrap_or_default();
             return self.rollout_into(base, &runtime, false);
         }
         // @INC gets only what's needed at run time; the snapshot pins everything
-        let runtime = self.runtime_set(&arts)?;
+        let runtime: Vec<&Artifact> = self.runtime_set(&graph)?.iter().filter_map(|p| repo.by_path(p)).collect();
         self.dump_bootstrap(&runtime)?;
         crate::trace::mark(|| if native() { ".bead/env.json written".into() } else { "MySetup written".into() });
         let before: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
@@ -1504,29 +1497,28 @@ impl App {
         Ok(())
     }
 
-    fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
-        let artifacts = self.try_install(root, snapshot)?;
+    fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<ResolvedGraph> {
+        let graph = self.try_install(root, snapshot)?;
         {
             // before anything is written (MySetup, snapshot, local/)
-            let repo = self.repo();
-            let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.by_path(p)).collect();
+            let arts: Vec<&Artifact> = graph.artifacts().map(|(a, _)| a).collect();
             self.locked_hashes(&arts)?;
         }
         let n = self.requirements()?.map.keys().filter(|m| m.as_str() != "perl").count();
         if self.carton.is_none() && !native() {
-            println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, artifacts.len());
+            println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, graph.rec.nodes.len());
         }
-        Ok(artifacts)
+        Ok(graph)
     }
 
-    fn try_install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<Vec<PathBuf>> {
+    fn try_install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<ResolvedGraph> {
         self.resolve_and_build(root, snapshot, false)
     }
 
     /// Resolve `root` against the snapshot and the artifact repository; when that falls short, the engine
     /// resolves (and builds) all of it, and its choice is the answer. `test_deps`: the extra
     /// requirements `carmel test-deps` puts on @INC (no "latest" floor, no Using lines).
-    fn resolve_and_build(&self, mut root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<Vec<PathBuf>> {
+    fn resolve_and_build(&self, mut root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<ResolvedGraph> {
         let mut prev: Option<Vec<String>> = None;
         let mirror = self.mirror();
         // what the engine chose, once it ran (PER-52): the next pass resolves against those
@@ -1538,7 +1530,7 @@ impl App {
             self.repo().preload(&s.dists.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
         }
         loop {
-            let pass = |allowed: Option<&HashSet<PathBuf>>, fallback: Option<&HashSet<PathBuf>>| -> Result<(Vec<PathBuf>, Requirements, Vec<String>, GraphRec)> {
+            let pass = |allowed: Option<&HashSet<PathBuf>>, fallback: Option<&HashSet<PathBuf>>| -> Result<(Vec<PathBuf>, Requirements, Vec<String>, ResolvedGraph)> {
                 let mut root = root.clone();
                 let mut missing = Requirements::default();
                 let mut artifacts = vec![];
@@ -1562,7 +1554,8 @@ impl App {
                     },
                     &mut |m, v, _| missing.add(m, v),
                 )?;
-                Ok((artifacts, missing, using, resolver.graph.into_inner()))
+                let rec = resolver.graph.into_inner();
+                Ok((artifacts, missing, using, ResolvedGraph { repo: repo.clone(), rec }))
             };
             let (mut artifacts, mut missing, mut using, mut graph) = pass(chosen.as_ref(), None)?;
             if chosen.is_some() && !missing.map.is_empty() {
@@ -1571,7 +1564,7 @@ impl App {
                 crate::trace::mark(|| format!("resolver and engine disagree on {:?}", missing.map.keys().collect::<Vec<_>>()));
                 (artifacts, missing, using, graph) = pass(None, chosen.as_ref())?;
             }
-            if missing.map.is_empty() && !test_deps && !self.frozen.get() && self.narrow_for_perl(&artifacts, &graph, &mut root, &mut constraints)? {
+            if missing.map.is_empty() && !test_deps && !self.frozen.get() && self.narrow_for_perl(&artifacts, &graph.rec, &mut root, &mut constraints)? {
                 // the engine looks again with the new constraints: it knows what's on CPAN,
                 // where the artifact repository may have no older release at all
                 prev = None;
@@ -1584,7 +1577,7 @@ impl App {
                         println!("{l}");
                     }
                 }
-                return Ok(artifacts);
+                return Ok(graph);
             }
             let keys: Vec<String> = missing.map.keys().cloned().collect();
             if test_deps {
@@ -1767,7 +1760,7 @@ impl App {
         let mut added = false;
         for (a, need) in too_new {
             let Some(&node) = graph.index.get(&a.path) else { continue };
-            let modules: std::collections::BTreeSet<&str> = graph.roots.iter().chain(graph.edges.iter().flatten()).filter(|e| e.to == node).map(|e| e.module.as_str()).collect();
+            let modules: std::collections::BTreeSet<&str> = graph.roots.iter().chain(graph.edges.iter().flatten()).filter(|e| e.to == Some(node)).map(|e| e.module.as_str()).collect();
             for m in modules {
                 let v = a.version_str_for(m);
                 if v == "0" || resolver.pin_for(m).is_some() {
@@ -2328,9 +2321,9 @@ impl App {
         // requirers of node i: (node or None for the cpanfile, the module asked for, its
         // requirement); a dist once, by the first of its requirements that i satisfied
         let requirers = |i: usize| -> Vec<(Option<usize>, &str, &str)> {
-            let mut v: Vec<(Option<usize>, &str, &str)> = g.rec.roots.iter().filter(|e| e.to == i).map(|e| (None, e.module.as_str(), e.req.as_str())).collect();
+            let mut v: Vec<(Option<usize>, &str, &str)> = g.rec.roots.iter().filter(|e| e.to == Some(i)).map(|e| (None, e.module.as_str(), e.req.as_str())).collect();
             for (j, edges) in g.rec.edges.iter().enumerate() {
-                if let Some(e) = edges.iter().find(|e| e.to == i && j != i) {
+                if let Some(e) = edges.iter().find(|e| e.to == Some(i) && j != i) {
                     v.push((Some(j), &e.module, &e.req));
                 }
             }
@@ -3119,7 +3112,7 @@ impl App {
                         }
             }
         }
-        let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), true)?;
+        let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), true)?.paths();
         // pin them: the snapshot gains the test requirements' dists, which installs then keep
         // (PER-75), so the next run tests against the same set
         if native() && !self.frozen.get() {
@@ -3361,11 +3354,14 @@ struct Edge {
     module: String,
     /// as its requirer declared it ("0" or "" for any version)
     req: String,
-    to: usize,
+    /// the requirer's phases that ask for it (`store::phase` bits); 0 for the cpanfile's
+    phases: u8,
+    /// None: left to core (the perl's own copy satisfies it)
+    to: Option<usize>,
 }
 
 /// The resolver's walk: artifacts in the order it first reached them, at that depth, and for
-/// each, what its requirements resolved to. A requirement left to core has no edge.
+/// each, what its requirements resolved to, with the phases that ask for each.
 #[derive(Default)]
 struct GraphRec {
     nodes: Vec<(PathBuf, usize)>,
@@ -3399,6 +3395,42 @@ impl ResolvedGraph {
     fn find(&self, module: &str) -> Option<usize> {
         (0..self.rec.nodes.len()).find(|&i| self.artifact(i).provides_pkg(module))
     }
+
+    /// The runtime closure of the cpanfile's requirements that `wanted` keeps: the nodes
+    /// reached from them through runtime edges only, in walk order. What goes on @INC and
+    /// into local/; configure/build-only dependencies (and test modules some dists declare as
+    /// build requires) stay in the artifact repository and the snapshot.
+    ///
+    /// A requirement the walk left to core still reaches the project's build of the module
+    /// when there is one (another dist needed a newer release than core's), as the closure
+    /// over META did before it read the graph.
+    fn runtime_closure(&self, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+        let rec = &self.rec;
+        let mut by_pkg: Option<HashMap<&str, usize>> = None;
+        let mut target = |e: &Edge| -> Option<usize> {
+            e.to.or_else(|| {
+                let m = by_pkg.get_or_insert_with(|| {
+                    let mut m = HashMap::new();
+                    for i in 0..rec.nodes.len() {
+                        for p in self.artifact(i).provides().keys() {
+                            m.entry(p.as_str()).or_insert(i);
+                        }
+                    }
+                    m
+                });
+                m.get(e.module.as_str()).copied()
+            })
+        };
+        let mut seen = vec![false; rec.nodes.len()];
+        let mut todo: Vec<usize> = rec.roots.iter().filter(|e| wanted(&e.module)).filter_map(&mut target).collect();
+        while let Some(i) = todo.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            todo.extend(rec.edges[i].iter().filter(|e| e.phases & crate::store::phase::RUNTIME != 0).filter_map(&mut target));
+        }
+        (0..rec.nodes.len()).filter(|&i| seen[i]).map(|i| rec.nodes[i].0.clone()).collect()
+    }
 }
 
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
@@ -3422,12 +3454,23 @@ impl<'a> Resolver<'a> {
             }
         }
         let mut seen = HashSet::new();
-        self.recurse(&clone, root, &mut seen, None, 0, found, missing)
+        self.recurse(&clone, &BTreeMap::new(), root, &mut seen, None, 0, found, missing)
     }
 
-    /// `parent`: the node whose requirements `reqs` are; None for the cpanfile's
+    /// Record that `parent`'s requirement on `module` resolved to `to` (None: core)
+    fn add_edge(&self, parent: Option<usize>, module: &str, reqs: &Requirements, phases: &BTreeMap<String, u8>, to: Option<usize>) {
+        let e = Edge { module: module.to_string(), req: reqs.map.get(module).cloned().unwrap_or_default(), phases: phases.get(module).copied().unwrap_or(0), to };
+        let mut g = self.graph.borrow_mut();
+        match parent {
+            Some(p) => g.edges[p].push(e),
+            None => g.roots.push(e),
+        }
+    }
+
+    /// `parent`: the node whose requirements `reqs` are (and `phases`, which of its phases
+    /// ask for each); None for the cpanfile's
     #[allow(clippy::too_many_arguments)]
-    fn recurse(&self, reqs: &Requirements, root: &mut Requirements, seen: &mut HashSet<PathBuf>, parent: Option<usize>, depth: usize, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
+    fn recurse(&self, reqs: &Requirements, phases: &BTreeMap<String, u8>, root: &mut Requirements, seen: &mut HashSet<PathBuf>, parent: Option<usize>, depth: usize, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
         for module in reqs.map.keys() {
             if module == "perl" {
                 continue;
@@ -3435,6 +3478,7 @@ impl<'a> Resolver<'a> {
             let mut want = root.get(module).unwrap_or("0").to_string();
             let dist = self.find_in_snapshot(module, root);
             if !self.should_handle(module, &want, dist) {
+                self.add_edge(parent, module, reqs, phases, None);
                 continue;
             }
             let pin = self.pin_for(module);
@@ -3535,7 +3579,7 @@ impl<'a> Resolver<'a> {
                 Some(a) => {
                     let node = {
                         let mut g = self.graph.borrow_mut();
-                        let node = match g.index.get(&a.path) {
+                        match g.index.get(&a.path) {
                             Some(&i) => i,
                             None => {
                                 let i = g.nodes.len();
@@ -3544,19 +3588,14 @@ impl<'a> Resolver<'a> {
                                 g.edges.push(vec![]);
                                 i
                             }
-                        };
-                        let e = Edge { module: module.clone(), req: reqs.map.get(module).cloned().unwrap_or_default(), to: node };
-                        match parent {
-                            Some(p) => g.edges[p].push(e),
-                            None => g.roots.push(e),
                         }
-                        node
                     };
+                    self.add_edge(parent, module, reqs, phases, Some(node));
                     if !seen.insert(a.path.clone()) {
                         continue;
                     }
                     found(a, depth);
-                    let areqs = a.requirements();
+                    let (areqs, aphases) = a.phased_requirements();
                     for (m, new) in &areqs.map {
                         let old = root.get(m).unwrap_or("0").to_string();
                         root.try_add(m, new).map_err(|e| {
@@ -3569,7 +3608,7 @@ impl<'a> Resolver<'a> {
                         })?;
                         self.why.borrow_mut().entry(m.clone()).or_default().push((new.clone(), a.distname()));
                     }
-                    self.recurse(&areqs, root, seen, Some(node), depth + 1, found, missing)?;
+                    self.recurse(&areqs, &aphases, root, seen, Some(node), depth + 1, found, missing)?;
                 }
                 None => {
                     if let Some(d) = dist {
@@ -4263,7 +4302,7 @@ mod resolver_tests {
         assert!(missing.is_empty());
         // the edges: the cpanfile's two, and Cookie's to the same Uri build
         let g = r.graph.borrow();
-        assert_eq!(g.roots.iter().map(|e| (e.module.as_str(), g.nodes[e.to].0.file_name().unwrap().to_str().unwrap())).collect::<Vec<_>>(), vec![("Cookie", "Cookie-1.0"), ("Uri", "Uri-1.6")]);
+        assert_eq!(g.roots.iter().map(|e| (e.module.as_str(), g.nodes[e.to.unwrap()].0.file_name().unwrap().to_str().unwrap())).collect::<Vec<_>>(), vec![("Cookie", "Cookie-1.0"), ("Uri", "Uri-1.6")]);
         assert_eq!(g.edges[0].len(), 1);
         assert_eq!(g.edges[0][0].to, g.roots[1].to);
     }
@@ -4387,6 +4426,31 @@ mod resolver_tests {
         r = resolver(&f, &repo, None, &core);
         r.pins = [("Sax".to_string(), Pin::Dist("Sax-1.0".into()))].into();
         assert_eq!(run(&r, &[("App", "0"), ("Sax", "0")]).unwrap().0, vec!["App-1.0", "Sax-1.0"]);
+    }
+
+    /// What goes on @INC: the runtime edges' closure, without build-only dependencies; a
+    /// requirement left to core still reaches the project's build of that module
+    #[test]
+    fn runtime_closure_from_the_graph() {
+        let f = Fixture::new("closure");
+        f.artifact("App-1.0", &[("App", "1.0")], &[("Lib", "0"), ("Tiny", "0")], &[("Zbuilder", "0")]);
+        f.artifact("Lib-1.0", &[("Lib", "1.0")], &[], &[]);
+        f.artifact("Zbuilder-1.0", &[("Zbuilder", "1.0")], &[("Helper", "0"), ("Tiny", "0.077")], &[]);
+        f.artifact("Helper-1.0", &[("Helper", "1.0")], &[], &[]);
+        f.artifact("Tiny-0.078", &[("Tiny", "0.078")], &[], &[]);
+        f.artifact("Dev-1.0", &[("Dev", "1.0")], &[], &[]);
+        let repo = std::rc::Rc::new(f.repo());
+        let core: HashMap<String, String> = [("Tiny".to_string(), "0.076".to_string())].into();
+        let r = resolver(&f, &repo, None, &core);
+        let (found, _) = run(&r, &[("App", "0"), ("Dev", "0")]).unwrap();
+        assert_eq!(found, vec!["App-1.0", "Lib-1.0", "Zbuilder-1.0", "Helper-1.0", "Tiny-0.078", "Dev-1.0"]);
+        let g = ResolvedGraph { repo: repo.clone(), rec: r.graph.into_inner() };
+        // App's own requirement on Tiny was left to core when the walk reached it
+        assert!(g.rec.edges[0].iter().any(|e| e.module == "Tiny" && e.to.is_none() && e.phases == crate::store::phase::RUNTIME));
+        let names = |paths: Vec<PathBuf>| paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(g.runtime_closure(|m| m == "App")), vec!["App-1.0", "Lib-1.0", "Tiny-0.078"]);
+        assert_eq!(names(g.runtime_closure(|m| m != "Dev")), vec!["App-1.0", "Lib-1.0", "Tiny-0.078"]);
+        assert_eq!(names(g.runtime_closure(|_| true)), vec!["App-1.0", "Lib-1.0", "Tiny-0.078", "Dev-1.0"]);
     }
 
     /// submodule_dep.t: a package with an undef version comes from the build the other

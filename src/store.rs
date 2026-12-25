@@ -13,6 +13,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// The phases a requirement is for, as bits (`Artifact::phased_requirements`)
+pub mod phase {
+    pub const CONFIGURE: u8 = 1;
+    pub const BUILD: u8 = 2;
+    pub const RUNTIME: u8 = 4;
+}
+
 /// A built distribution in the artifact repository. `blib/meta/install.json` (cpanm's .meta format) is
 /// read once, at load: the known-bad metadata is patched and `provides` cleaned there.
 #[derive(Debug)]
@@ -195,11 +202,17 @@ impl Artifact {
 
     /// configure + build + runtime requires, merged (Carmel's requirements / snapshot's).
     pub fn requirements(&self) -> Requirements {
+        self.phased_requirements().0
+    }
+
+    /// `requirements`, and for each module the phases that require it (`phase::*` bits)
+    pub fn phased_requirements(&self) -> (Requirements, BTreeMap<String, u8>) {
         let mut reqs = Requirements::default();
+        let mut phases: BTreeMap<String, u8> = BTreeMap::new();
         let mut declared_configure = HashMap::new();
         if let Some(meta) = self.meta() {
             let prereqs = meta.effective_prereqs(&[]);
-            for phase in ["configure", "build", "runtime"] {
+            for (phase, bit) in [("configure", phase::CONFIGURE), ("build", phase::BUILD), ("runtime", phase::RUNTIME)] {
                 if let Some(m) = prereqs.get(phase, "requires") {
                     for (module, req) in m {
                         if module == "perl" {
@@ -207,6 +220,7 @@ impl Artifact {
                         } else {
                             reqs.add(module, req);
                         }
+                        *phases.entry(module.clone()).or_default() |= bit;
                         if phase == "configure" {
                             declared_configure.insert(module.clone(), ());
                         }
@@ -223,9 +237,10 @@ impl Artifact {
         for (module, _) in &self.configure_requires {
             if !declared_configure.contains_key(module) && module != "ExtUtils::Install" {
                 reqs.add(module, "0");
+                *phases.entry(module.clone()).or_default() |= phase::CONFIGURE;
             }
         }
-        reqs
+        (reqs, phases)
     }
 
     /// What it needs at run time (what goes on @INC or into local/ with it).
@@ -1285,15 +1300,13 @@ pub(crate) fn relative_path(from: &Path, to: &Path) -> PathBuf {
     out
 }
 
-/// The runtime closure of `roots` within `pool`: the artifacts reachable from them through
-/// runtime requirements only. Configure/build-only (and misdeclared test) dependencies stay
-/// out. A requirement no artifact in the pool provides is satisfied elsewhere (core, or
-/// already installed) and is not followed.
-pub fn runtime_closure<'a>(roots: &[&'a Artifact], pool: &[&'a Artifact]) -> Vec<&'a Artifact> {
-    runtime_closure_with(roots, pool, &["requires"], None, |_| vec![])
-}
-
-/// The runtime closure following `rels` (requires, recommends, suggests) everywhere and
+/// The runtime closure of `roots` within `pool` (`bead install -L`, cpm's final install):
+/// the artifacts reachable from them through runtime requirements only. Configure/build-only
+/// (and misdeclared test) dependencies stay out. A requirement no artifact in the pool
+/// provides is satisfied elsewhere (core, or already installed) and is not followed. The
+/// project front end takes its closure from the resolver's graph instead.
+///
+/// It follows `rels` (requires, recommends, suggests) everywhere and
 /// `root_features(root)` on the roots (cpanm applies --with-feature to the targets only).
 /// `edges`: the engine's graph (artifact -> module -> the artifact that dependency resolved
 /// to), followed first; a module it doesn't name goes to the first artifact in `pool` that

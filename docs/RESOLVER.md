@@ -81,12 +81,20 @@ Each step keeps the four suites green on its own.
    a range only too-new releases fit fails in the engine, before a build (step 6). Guarded by
    `xt/carmel/t/native_core_modules.t` ("an older release when the newest needs a newer perl").
 
-2. **Phase and relationship on edges.** `Artifact::requirements` flattens configure, build and
-   runtime into one `Requirements`. Keep the phase on `Edge` (and on `Resolver.why`, so a
-   conflict says "build requires"). Then `runtime_set` / `store::runtime_closure` read the
-   graph instead of walking META again, and `main.rs`'s cpm path takes the closure from the
-   same edges instead of `Engine::edges` / `record_closure`. Removes: the second closure walk,
-   and `Engine.closure` bookkeeping. Guards: `native_list_tree.t`, `build_needs_runtime.t`,
+2. **Phase and relationship on edges. Done for the project front end.** The project
+   resolver's edges carry the phases that ask for them (`Artifact::phased_requirements`,
+   `Edge.phases`, `store::phase`), and a requirement the walk leaves to core is an edge too
+   (`Edge.to` None). `App::runtime_set` (env.json / MySetup, carton's and rollout's `local/`)
+   is now `ResolvedGraph::runtime_closure`, read off those edges instead of walking META again
+   (`store::runtime_closure` is gone); `resolve_and_build` returns the `ResolvedGraph` of its
+   last pass. Decision: a runtime requirement left to core still reaches the project's build
+   of that module when there is one (another dist needed a newer release than core's), as the
+   META walk did; step 3 decides whether core or the build is meant. Guarded by
+   `resolver_tests::runtime_closure_from_the_graph` and the suites. Left: the phase on
+   `Resolver.why` (a conflict saying "build requires"), and the cpm / `bead install -L`
+   path, which still takes its closure from `Engine::edges` / `record_closure` through
+   `store::runtime_closure_with`: that moves with the engine onto the worklist (step 4).
+   Guards: `native_list_tree.t`, `build_needs_runtime.t`,
    `test_deps.t`, `native_test_deps.t`; carton `without.t`, `deps_phase.t`, `tree.t`; cpm
    `39_final_install.t`, `32_feature.t`.
 
