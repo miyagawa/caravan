@@ -304,17 +304,25 @@ The renderers (`event.rs`):
 The renderer is picked once per logger, so an event costs one virtual call and a JSON
 object is built only when JSON is on.
 
-The native install's summary is printed by carmel.rs after the engine, from the resolved
-artifacts and the engine's build count. With `Live`: `Installed 36 dists in 1.66s (built 7,
-reused 29)`, where reused is every resolved dist not built in this run (already in the
-artifact repository, for this project or another); otherwise, as before, `Resolved 36
-dists (29 needed at run time), built 7 in 1.66s`. Both are followed by the snapshot's
-changes (` + Plack 1.0057`), and `-L DIR` by `Copied N dists into DIR`.
+A front end's lines after the engine are events too, reported outside any job (job 0)
+through `event::report(verbose, live, ev)`, which picks the renderer as a logger does
+(`Live` when `live` and `live_wanted`) and doesn't write build.log:
 
-Not on events yet: the compatibility front ends' own lines (cpm's "---> Installed N
-distributions into DIR", Carmel's rollout "Installing Foo-1.0 to local") and the end-of-run
-failure summary (`log::print_failures`, from the `Failed` events' logs; with the log tails
-by default only when stderr isn't a terminal, in every renderer).
+| event | text |
+|---|---|
+| `Installed { n, into, kept }` | cpm's and `bead install -L`'s `---> Installed 3 distributions into DIR (1 build-only dependency stays ...)` |
+| `Summary { dists, runtime, built, secs, changes }` | a project install's summary, then the snapshot's changes (` + Plack 1.0057`) |
+| `RolledOut { into, dists, lines }` | a rollout: Carmel's `Installing Foo-1.0 to local` (and each file with -v), the native `Copied N dists into DIR`, or nothing (Carton) |
+| `Failures { failures, tails, hint }` | the end-of-run failure summary (`log::print_failures`): each failed step's log tail, then how to narrow it down |
+
+The summary's text depends on the renderer: `Live` says `Installed 36 dists in 1.66s
+(built 7, reused 29)`, where reused is every resolved dist not built in this run (already
+in the artifact repository, for this project or another); `Cpanm`, as before, `Resolved 36
+dists (29 needed at run time), built 7 in 1.66s`. The failure summary shows the log tails
+by default when stderr isn't a terminal or the status line was used. In JSON these are
+`installed` (`count`, `lib`, `kept`), `summary` (`dists`, `runtime`, `built`, `secs`,
+`added`, `removed`), `rolled_out` (`lib`, `dists`: `[{dist, files}]`) and `failures`
+(`failures`: `[{step, log}]`), so `BEAD_EVENTS=json` carries the whole run.
 
 ### Scheduler: measurements and plan (PER-36)
 

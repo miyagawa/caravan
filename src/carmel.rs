@@ -448,20 +448,8 @@ fn conflict_message(module: &str, lines: &[(String, String)]) -> String {
     out
 }
 
-/// The native install's summary on a terminal: "Installed 36 dists in 4.02s (built 7, reused 29)".
-/// `built` counts this run's builds; the rest were in the artifact repository already.
-fn live_summary(n: usize, built: usize, took: &str) -> String {
-    let built = built.min(n);
-    let how = match (built, n - built) {
-        (0, _) => "all reused".to_string(),
-        (b, 0) => format!("built {b}"),
-        (b, r) => format!("built {b}, reused {r}"),
-    };
-    format!("Installed {n} {} in {took} ({how})", if n == 1 { "dist" } else { "dists" })
-}
-
-/// `+ Plack 1.0057` / `- Foo 1.0` for what changed in the snapshot
-fn print_changes(old: &[String], new: &[String]) {
+/// What changed in the snapshot, sorted: ("Plack 1.0057", '+'), ("Foo 1.0", '-')
+fn dist_changes(old: &[String], new: &[String]) -> Vec<(String, char)> {
     let split = |d: &str| match d.rsplit_once('-') {
         Some((n, v)) if v.starts_with(|c: char| c.is_ascii_digit() || c == 'v') => format!("{n} {v}"),
         _ => d.to_string(),
@@ -470,12 +458,7 @@ fn print_changes(old: &[String], new: &[String]) {
     let news: HashSet<&String> = new.iter().collect();
     let mut lines: Vec<(String, char)> = old.iter().filter(|d| !news.contains(d)).map(|d| (split(d), '-')).chain(new.iter().filter(|d| !olds.contains(d)).map(|d| (split(d), '+'))).collect();
     lines.sort();
-    if project_opts().quiet {
-        return;
-    }
-    for (d, c) in lines {
-        println!(" {c} {d}");
-    }
+    lines
 }
 
 pub fn main(mut args: Vec<String>) -> ExitCode {
@@ -1477,27 +1460,18 @@ impl App {
             self.save_snapshot(&arts)?;
         }
         if native() {
-            let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
-            let built_n = built;
-            let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
-            let built = if built > 0 { format!(", built {built}") } else { String::new() };
-            let n = arts.len();
-            let took = if secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
-            if !project_opts().quiet {
-                if crate::event::live_wanted(self.verbose) {
-                    // after the status line: what's installed, and how much of it was built now
-                    println!("{}", live_summary(n, built_n, &took));
-                } else {
-                    println!("Resolved {n} {} ({} needed at run time){built} in {took}", if n == 1 { "dist" } else { "dists" }, runtime.len());
-                }
-            }
             // what the snapshot now holds (test pins kept, PER-75); --frozen leaves it as it
             // was, so there's no change to list (a dist the cpanfile dropped just isn't installed)
-            if !self.frozen.get() {
+            let changes = if self.frozen.get() {
+                vec![]
+            } else {
                 let mut after: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
                 after.sort();
-                print_changes(&before, &after);
-            }
+                dist_changes(&before, &after)
+            };
+            let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
+            let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
+            self.report(&crate::event::Event::Summary { dists: arts.len(), runtime: runtime.len(), built, secs, changes: &changes });
         }
         crate::trace::mark(|| "snapshot written".into());
         let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
@@ -2425,6 +2399,12 @@ impl App {
         self.rollout_into(base, &self.resolved_runtime()?, true)
     }
 
+    /// An event after the engine's run, rendered as the run's are (bead's own commands: the
+    /// status line's summary)
+    fn report(&self, ev: &crate::event::Event) {
+        crate::event::report(self.verbose, native() && !self.verbose, ev);
+    }
+
     /// Copy the artifacts' files into `base` (a local::lib layout), replacing what's there,
     /// unless it already holds exactly these artifacts (`force`: `carmel rollout` asked for it).
     fn rollout_into(&self, base: PathBuf, arts: &[PathBuf], force: bool) -> Result<()> {
@@ -2439,19 +2419,30 @@ impl App {
         let tmp = base.with_file_name(format!(".local.tmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let archname = self.perl().archname.clone();
-        let announce = (self.carton.is_none() && !native()) || self.verbose;
+        use crate::event::RolloutLines;
+        let lines = if (self.carton.is_none() && !native()) || self.verbose {
+            RolloutLines::Each
+        } else if native() {
+            RolloutLines::Count
+        } else {
+            RolloutLines::Nothing
+        };
         // as Carmel's rollout: ExtUtils::Install from each artifact, no packlists
         let jobs: Vec<crate::store::Rollout> = arts.iter().map(|p| crate::store::Rollout { dir: p.clone(), packlist: None, meta: None }).collect();
         let results = crate::store::rollout_all(&self.perl().path, &jobs, &crate::store::Layout::base(&tmp, &archname));
+        let mut done = vec![];
         for (p, r) in arts.iter().zip(results) {
-            let files = r.map_err(|e| anyhow!("installing {}: {e:#}", p.display()))?;
-            if announce {
-                let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                println!("Installing {} to {}", name, base.display());
-                if self.verbose {
-                    for f in &files {
-                        println!("Installing {}", base.join(f.strip_prefix(&tmp).unwrap_or(f)).display());
+            match r {
+                Ok(files) => {
+                    let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    done.push((name, files.iter().map(|f| f.strip_prefix(&tmp).unwrap_or(f).to_path_buf()).collect()));
+                }
+                Err(e) => {
+                    // the dists installed before it are still listed
+                    if lines == RolloutLines::Each {
+                        self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
                     }
+                    bail!("installing {}: {e:#}", p.display());
                 }
             }
         }
@@ -2460,9 +2451,7 @@ impl App {
             std::fs::write(tmp.join(".carmel"), "")?;
         }
         std::fs::write(tmp.join(ROLLOUT_MARK), &mark)?;
-        if native() && !self.verbose && !project_opts().quiet {
-            println!("Copied {} {} into {}", arts.len(), if arts.len() == 1 { "dist" } else { "dists" }, base.display());
-        }
+        self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
         if base.exists() {
             let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
             std::fs::rename(&base, &old)?;
@@ -3128,7 +3117,11 @@ impl App {
             let after: Vec<String> = self.snapshot()?.map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
             if before != after {
                 println!("Pinned the test suites' requirements in cpanfile.snapshot:");
-                print_changes(&before, &after);
+                if !project_opts().quiet {
+                    for (d, c) in dist_changes(&before, &after) {
+                        println!(" {c} {d}");
+                    }
+                }
             }
         }
 
@@ -4020,15 +4013,6 @@ fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn live_summaries() {
-        assert_eq!(live_summary(131, 131, "4.02s"), "Installed 131 dists in 4.02s (built 131)");
-        assert_eq!(live_summary(36, 7, "1.10s"), "Installed 36 dists in 1.10s (built 7, reused 29)");
-        assert_eq!(live_summary(1, 0, "17ms"), "Installed 1 dist in 17ms (all reused)");
-        // a dist built twice (a second pass) isn't counted past the total
-        assert_eq!(live_summary(2, 3, "1.00s"), "Installed 2 dists in 1.00s (built 2)");
-    }
 
     #[test]
     fn outdated_hints() {

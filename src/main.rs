@@ -808,13 +808,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
     if !closure.is_empty() {
-        let n = closure.len();
-        let extra = match kept {
-            0 => String::new(),
-            1 => " (1 build-only dependency stays in the artifact repository)".into(),
-            k => format!(" ({k} build-only dependencies stay in the artifact repository)"),
-        };
-        eprintln!("---> Installed {} {} into {}{}", n, if n == 1 { "distribution" } else { "distributions" }, where_, extra);
+        event::report(a.verbose, false, &event::Event::Installed { n: closure.len(), into: &where_, kept });
     }
     if ok && !failed { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }

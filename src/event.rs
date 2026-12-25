@@ -103,6 +103,30 @@ pub enum Event<'a> {
     Finished { dist: &'a str, how: Done<'a> },
     /// any other line, in cpanm's words
     Message { level: Level, text: &'a str },
+    /// The events below come from a front end after the engine's run ([`report`]).
+    /// cpm's and bead install -L's: `n` dists installed into the lib `into`; `kept`
+    /// build-only dependencies stay in the artifact repository
+    Installed { n: usize, into: &'a str, kept: usize },
+    /// a project's install: `dists` in the snapshot, `runtime` of them on @INC, `built` in this
+    /// run, `secs` since bead started; `changes`: the snapshot's dists added ('+') or removed ('-')
+    Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [(String, char)] },
+    /// artifacts copied into the lib `into` (Carmel's rollout, Carton's and a project's local/):
+    /// each dist and the files it wrote there (relative to `into`)
+    RolledOut { into: &'a Path, dists: &'a [(String, Vec<std::path::PathBuf>)], lines: RolloutLines },
+    /// the failed steps (what was being done, the command and its output's end) at the end of
+    /// a run; `tails`: their log tails are shown; `hint`: say how to narrow it down
+    Failures { failures: &'a [(String, String)], tails: bool, hint: bool },
+}
+
+/// What a rollout prints on the terminal
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RolloutLines {
+    /// "Installing Foo-1.0 to local" for each dist (Carmel), and each file with --verbose
+    Each,
+    /// "Copied 36 dists into local" (bead's own commands)
+    Count,
+    /// nothing (Carton)
+    Nothing,
 }
 
 /// Where events go besides build.log
@@ -131,7 +155,19 @@ pub fn next_job_id() -> u64 {
 /// own commands (`live`) the status line when `live_wanted`
 pub fn sink(quiet: bool, verbose: bool, live: bool) -> Box<dyn Sink> {
     let term: Box<dyn Sink> = if live && live_wanted(verbose) { Box::new(Live::start()) } else { Box::new(Cpanm { quiet, verbose, term: Mutex::new(()) }) };
-    match std::env::var("BEAD_EVENTS").ok().as_deref() {
+    with_json(term, |s| s)
+}
+
+/// An event from a front end outside the engine's run (a summary, a rollout), rendered as the
+/// run's are: `live` for bead's own commands, which show the status line's summary
+pub fn report(verbose: bool, live: bool, ev: &Event) {
+    let term: Box<dyn Sink> = if live && live_wanted(verbose) { Box::new(Live { generation: 0 }) } else { Box::new(Cpanm { quiet: false, verbose, term: Mutex::new(()) }) };
+    with_json(term, |s| s.emit(0, ev));
+}
+
+/// The terminal renderer `term`, or BEAD_EVENTS's JSON in its place or next to it
+fn with_json<T>(term: Box<dyn Sink>, f: impl FnOnce(Box<dyn Sink>) -> T) -> T {
+    f(match std::env::var("BEAD_EVENTS").ok().as_deref() {
         Some("json") => Box::new(Json { out: JsonOut::Stdout }),
         Some(spec) if spec.starts_with("json:") => {
             match std::fs::OpenOptions::new().create(true).append(true).open(&spec[5..]) {
@@ -143,7 +179,7 @@ pub fn sink(quiet: bool, verbose: bool, live: bool) -> Box<dyn Sink> {
             }
         }
         _ => term,
-    }
+    })
 }
 
 /// Set once the status line has been shown: the step lines it replaces aren't on screen,
@@ -188,7 +224,79 @@ pub fn log_text(ev: &Event, out: &mut String) {
         Event::UsingArtifact { dir } => out.push_str(&format!("Using the prebuilt artifact {}\n", dir.display())),
         Event::Finished { dist, how } => out.push_str(&finished_text(dist, *how)),
         Event::Message { text, .. } => out.push_str(text),
+        Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => {}
     }
+}
+
+/// A front end's event ([`report`]) on the terminal: the text, and whether it goes to stderr.
+/// `live`: the status line was used, and the summary says what was reused.
+fn report_text(ev: &Event, verbose: bool, live: bool) -> Option<(String, bool)> {
+    let dists = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    Some(match ev {
+        Event::Installed { n, into, kept } => {
+            let extra = match kept {
+                0 => String::new(),
+                1 => " (1 build-only dependency stays in the artifact repository)".into(),
+                k => format!(" ({k} build-only dependencies stay in the artifact repository)"),
+            };
+            (format!("---> Installed {} into {into}{extra}\n", dists(*n, "distribution")), true)
+        }
+        Event::Summary { dists: n, runtime, built, secs, changes } => {
+            let took = if *secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
+            let mut out = if live {
+                // after the status line: what's installed, and how much of it was built now
+                let built = (*built).min(*n);
+                let how = match (built, n - built) {
+                    (0, _) => "all reused".to_string(),
+                    (b, 0) => format!("built {b}"),
+                    (b, r) => format!("built {b}, reused {r}"),
+                };
+                format!("Installed {} in {took} ({how})\n", dists(*n, "dist"))
+            } else {
+                let built = if *built > 0 { format!(", built {built}") } else { String::new() };
+                format!("Resolved {} ({runtime} needed at run time){built} in {took}\n", dists(*n, "dist"))
+            };
+            for (d, c) in changes.iter() {
+                out.push_str(&format!(" {c} {d}\n"));
+            }
+            (out, false)
+        }
+        Event::RolledOut { into, dists: arts, lines } => {
+            let mut out = String::new();
+            match lines {
+                RolloutLines::Each => {
+                    for (name, files) in arts.iter() {
+                        out.push_str(&format!("Installing {name} to {}\n", into.display()));
+                        if verbose {
+                            for f in files {
+                                out.push_str(&format!("Installing {}\n", into.join(f).display()));
+                            }
+                        }
+                    }
+                }
+                RolloutLines::Count => out = format!("Copied {} into {}\n", dists(arts.len(), "dist"), into.display()),
+                RolloutLines::Nothing => {}
+            }
+            (out, false)
+        }
+        Event::Failures { failures, tails, hint } => {
+            let mut out = String::new();
+            if *tails {
+                for (step, tail) in failures.iter() {
+                    out.push_str(&format!("---> {step} failed. The end of its build log:\n"));
+                    for l in tail.lines() {
+                        out.push_str(&format!("  | {l}\n"));
+                    }
+                }
+            }
+            if *hint && !failures.is_empty() {
+                out.push_str("! If cpanm builds it, try again with BEAD_DISABLE=all (bead's build shortcuts off), then with -j1;\n");
+                out.push_str("! which one fixes it tells what to report.\n");
+            }
+            (out, true)
+        }
+        _ => return None,
+    })
 }
 
 fn finished_text(dist: &str, how: Done) -> String {
@@ -220,15 +328,7 @@ impl Cpanm {
         }
         if always || self.verbose || !self.quiet {
             let _g = self.term.lock().unwrap();
-            if error {
-                let mut e = std::io::stderr();
-                let _ = e.write_all(msg.as_bytes());
-                let _ = e.flush();
-            } else {
-                let mut o = std::io::stdout();
-                let _ = o.write_all(msg.as_bytes());
-                let _ = o.flush();
-            }
+            print_to(msg, error);
         }
     }
 
@@ -277,6 +377,11 @@ impl Sink for Cpanm {
             Event::UsingArtifact { dir } => self.message(Level::Chat, &format!("Using the prebuilt artifact {}\n", dir.display())),
             Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
             Event::Message { level, text } => self.message(*level, text),
+            Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => {
+                if let Some((text, err)) = report_text(ev, self.verbose, false) {
+                    self.out(&text, true, err);
+                }
+            }
         }
     }
 }
@@ -324,6 +429,19 @@ impl Json {
                     Level::Chat => "chat",
                 };
                 json!({"event": "message", "level": level, "text": text})
+            }
+            Event::Installed { n, into, kept } => json!({"event": "installed", "count": n, "lib": into, "kept": kept}),
+            Event::Summary { dists, runtime, built, secs, changes } => {
+                let with = |c: char| changes.iter().filter(|x| x.1 == c).map(|x| x.0.as_str()).collect::<Vec<_>>();
+                json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": with('+'), "removed": with('-')})
+            }
+            Event::RolledOut { into, dists, .. } => {
+                let dists: Vec<serde_json::Value> = dists.iter().map(|(d, files)| json!({"dist": d, "files": files.len()})).collect();
+                json!({"event": "rolled_out", "lib": into.display().to_string(), "dists": dists})
+            }
+            Event::Failures { failures, .. } => {
+                let failures: Vec<serde_json::Value> = failures.iter().map(|(step, log)| json!({"step": step, "log": log})).collect();
+                json!({"event": "failures", "failures": failures})
             }
         };
         v["job"] = job.into();
@@ -462,6 +580,7 @@ impl LiveState {
             }
             Event::Message { level: Level::Diag { always: true }, text } => Some((text.to_string(), false)),
             Event::Message { .. } => None,
+            Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => None,
         }
     }
 
@@ -497,6 +616,18 @@ impl LiveState {
 }
 
 static LIVE: Mutex<Option<LiveState>> = Mutex::new(None);
+
+fn print_to(text: &str, stderr: bool) {
+    if stderr {
+        let mut e = std::io::stderr();
+        let _ = e.write_all(text.as_bytes());
+        let _ = e.flush();
+    } else {
+        let mut o = std::io::stdout();
+        let _ = o.write_all(text.as_bytes());
+        let _ = o.flush();
+    }
+}
 
 /// The terminal's width (stderr), or 80
 fn term_width() -> usize {
@@ -558,6 +689,12 @@ impl Live {
 
 impl Sink for Live {
     fn emit(&self, job: u64, ev: &Event) {
+        if let Some((text, to_stderr)) = report_text(ev, false, true) {
+            if !text.is_empty() {
+                above_line(|| print_to(&text, to_stderr));
+            }
+            return;
+        }
         let mut g = LIVE.lock().unwrap();
         let Some(st) = g.as_mut().filter(|st| st.generation == self.generation) else { return };
         let Some((text, to_stderr)) = st.update(job, ev) else { return };
@@ -567,15 +704,7 @@ impl Sink for Live {
             let _ = e.flush();
             st.shown = false;
         }
-        if to_stderr {
-            let mut e = std::io::stderr();
-            let _ = e.write_all(text.as_bytes());
-            let _ = e.flush();
-        } else {
-            let mut o = std::io::stdout();
-            let _ = o.write_all(text.as_bytes());
-            let _ = o.flush();
-        }
+        print_to(&text, to_stderr);
     }
 
     fn finish(&self) {
@@ -663,6 +792,34 @@ mod tests {
         assert_eq!(short_name("Foo-Bar-v1.2.3"), "Foo-Bar");
         assert_eq!(short_name("https://github.com/me/foo-bar.git"), "foo-bar");
         assert_eq!(short_name("/tmp/Plack-1.0057.tar.gz"), "Plack");
+    }
+
+    #[test]
+    fn summaries() {
+        let summary = |dists, built, secs, live| {
+            let ev = Event::Summary { dists, runtime: 3, built, secs, changes: &[] };
+            report_text(&ev, false, live).unwrap().0
+        };
+        assert_eq!(summary(131, 131, 4.02, true), "Installed 131 dists in 4.02s (built 131)\n");
+        assert_eq!(summary(36, 7, 1.1, true), "Installed 36 dists in 1.10s (built 7, reused 29)\n");
+        assert_eq!(summary(1, 0, 0.017, true), "Installed 1 dist in 17ms (all reused)\n");
+        // a dist built twice (a second pass) isn't counted past the total
+        assert_eq!(summary(2, 3, 1.0, true), "Installed 2 dists in 1.00s (built 2)\n");
+        assert_eq!(summary(36, 7, 1.1, false), "Resolved 36 dists (3 needed at run time), built 7 in 1.10s\n");
+        let changes = [("Plack 1.0057".to_string(), '+')];
+        let ev = Event::Summary { dists: 1, runtime: 1, built: 0, secs: 0.5, changes: &changes };
+        assert_eq!(report_text(&ev, false, false).unwrap().0, "Resolved 1 dist (1 needed at run time) in 500ms\n + Plack 1.0057\n");
+        let ev = Event::Installed { n: 1, into: "/x/local", kept: 2 };
+        assert_eq!(report_text(&ev, false, false), Some(("---> Installed 1 distribution into /x/local (2 build-only dependencies stay in the artifact repository)\n".to_string(), true)));
+        let dists = [("Foo-1.0".to_string(), vec![std::path::PathBuf::from("lib/perl5/Foo.pm")])];
+        let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Each };
+        assert_eq!(report_text(&ev, true, false).unwrap().0, "Installing Foo-1.0 to /x/local\nInstalling /x/local/lib/perl5/Foo.pm\n");
+        let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Count };
+        assert_eq!(report_text(&ev, false, true).unwrap().0, "Copied 1 dist into /x/local\n");
+        let failures = [("Building Foo-1.0".to_string(), "make\nError 1\n".to_string())];
+        let ev = Event::Failures { failures: &failures, tails: true, hint: false };
+        assert_eq!(report_text(&ev, false, false).unwrap().0, "---> Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n");
+        assert_eq!(Json::value(0, &ev)["failures"][0]["step"], "Building Foo-1.0");
     }
 
     #[test]

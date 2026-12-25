@@ -16,12 +16,12 @@ pub fn take_failures() -> Vec<(String, String)> {
     std::mem::take(&mut *FAILURES.lock().unwrap())
 }
 
-/// Print the failed steps' log tails to stderr: when BEAD_BUILD_LOG_ON_FAILURE is 1, or
-/// by default when stderr isn't a terminal (CI) or the status line replaced the step lines,
-/// and it isn't 0. `force` overrides both.
+/// Report the failed steps at the end of a run (event::Event::Failures): their log tails when
+/// BEAD_BUILD_LOG_ON_FAILURE is 1, or by default when stderr isn't a terminal (CI) or the
+/// status line replaced the step lines, and it isn't 0. `force` overrides both.
 pub fn print_failures(force: Option<bool>) {
     let env = std::env::var("BEAD_BUILD_LOG_ON_FAILURE").ok();
-    let show = force.unwrap_or_else(|| match env.as_deref() {
+    let tails = force.unwrap_or_else(|| match env.as_deref() {
         Some("1") => true,
         Some("0") => false,
         _ => !std::io::IsTerminal::is_terminal(&std::io::stderr()) || crate::event::LIVE_USED.load(std::sync::atomic::Ordering::Relaxed),
@@ -40,17 +40,10 @@ pub fn print_failures(force: Option<bool>) {
             new
         });
     }
-    if show {
-        for (step, tail) in &failures {
-            eprintln!("---> {step} failed. The end of its build log:");
-            for l in tail.lines() {
-                eprintln!("  | {l}");
-            }
-        }
-    }
-    if !failures.is_empty() && std::env::var("BEAD_DISABLE").unwrap_or_default().is_empty() {
-        eprintln!("! If cpanm builds it, try again with BEAD_DISABLE=all (bead's build shortcuts off), then with -j1;");
-        eprintln!("! which one fixes it tells what to report.");
+    if !failures.is_empty() {
+        let hint = std::env::var("BEAD_DISABLE").unwrap_or_default().is_empty();
+        // the same on every terminal renderer
+        crate::event::report(false, false, &Event::Failures { failures: &failures, tails, hint });
     }
 }
 
