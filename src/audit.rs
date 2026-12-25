@@ -393,7 +393,7 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, cache: &Path, json_out: bool, o
 }
 
 /// `bead debug audit-match FILE`: for each dist in a release file and each release version
-/// it lists, the advisories that affect it, by the rules above (xt/audit-diff compares
+/// it lists, the advisories that affect it, by the rules above (tests/audit-diff compares
 /// these with CPAN::Audit's).
 pub fn debug_match(file: &PathBuf) -> Result<()> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(file)?)?;

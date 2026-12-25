@@ -1,0 +1,80 @@
+# bead: `bead run` gives a script its own environment, as `uv run` does with inline
+# metadata (PER-72): a =for cpanfile or =begin cpanfile block, or --with, installs into the artifact repository once and runs
+# with exactly those modules, in a project or not; a project's own modules aren't in it.
+use strict;
+use Test::More;
+use Bead::Test;
+use Bead::Test::CLI 'carmel';
+use File::Basename ();
+
+my $bead = Bead::Test::bead_bin();
+
+my $block = sub { "=begin cpanfile\n\n$_[0]\n=end cpanfile\n\n=cut\n\n" };
+my $probe = 'print eval { require Try::Tiny; 1 } ? "Try::Tiny $Try::Tiny::VERSION\n" : "no Try::Tiny\n"; '
+  . 'print eval { require Class::Tiny; 1 } ? "Class::Tiny\n" : "no Class::Tiny\n"; print "args=@ARGV\n";';
+
+# outside a project
+my $app = cli(clean => 1);
+$app->write_file("app.pl", $block->("requires 'Try::Tiny', '0.30';\n") . "$probe\n");
+$app->cmd($bead, "run", "app.pl", "a", "b");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=a b\n", "the block's modules, and only those; stdout is the script's";
+like $app->stderr, qr/Try-Tiny/, "the install reports on stderr";
+ok !$app->dir->child("cpanfile")->exists && !$app->dir->child(".bead")->exists, "nothing written next to the script";
+
+$app->cmd($bead, "run", "app.pl");
+is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "a second run";
+is $app->stderr, "", "a second run uses the cached environment";
+
+$app->cmd($bead, "run", "--refresh", "app.pl");
+is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n";
+like $app->stderr, qr/^Resolved /m, "--refresh resolves again";
+
+$app->cmd($bead, "run", "--with", "Class::Tiny", "app.pl");
+is $app->stdout, "Try::Tiny 0.32\nClass::Tiny\nargs=\n", "--with adds to the block";
+
+# =for cpanfile, compact: one line, or a paragraph
+$app->write_file("one.pl", "=for cpanfile Try::Tiny>=0.30 Class::Tiny\n\n=cut\n\n$probe\n");
+$app->cmd($bead, "run", "one.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "Try::Tiny 0.32\nClass::Tiny\nargs=\n", "=for cpanfile on one line";
+$app->write_file("para.pl", "=for cpanfile\nTry::Tiny >= 0.30, < 1\n\n=cut\n\n$probe\n");
+$app->cmd($bead, "run", "para.pl");
+is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "=for cpanfile as a paragraph, a range with spaces";
+
+$app->write_file("plain.pl", "$probe\n");
+$app->cmd($bead, "run", "plain.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout, qr/^no Try::Tiny$/m, "outside a project, a script without a block gets core modules only";
+
+$app->cmd($bead, "run", "--with", "Try::Tiny==0.31", "-e", 'print "$Try::Tiny::VERSION\n" if require Try::Tiny');
+is $app->stdout, "0.31\n", "--with a version range, with -e";
+
+$app->write_file("exit.pl", $block->("") . "exit 3;\n");
+$app->cmd($bead, "run", "exit.pl");
+is $app->exit_code, 3, "the script's exit code";
+
+# the shebang form: perl would hand a #! that isn't perl's back to it, so bead loads the script itself
+my $bin = Path::Tiny->tempdir;
+symlink $bead, "$bin/bead" or die $!;
+$app->write_file("tool", "#!/usr/bin/env -S bead run --script\n" . $block->("requires 'Try::Tiny';\n") . 'use FindBin; print "$0 $FindBin::Bin\n";' . "$probe\n");
+chmod 0755, $app->dir->child("tool");
+{
+    local $ENV{PATH} = "$bin:$ENV{PATH}";
+    $app->cmd("./tool", "x");
+}
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout, qr{^\./tool \S+\nTry::Tiny 0\.32\nno Class::Tiny\nargs=x\n\z}, "#!/usr/bin/env -S bead run --script";
+
+# inside a project: a block or --with wins over the project; a plain script is the project's
+my $proj = cli();
+$proj->write_cpanfile("requires 'Class::Tiny';\n");
+$proj->cmd_ok($bead, "install");
+$proj->write_file("app.pl", $block->("requires 'Try::Tiny';\n") . "$probe\n");
+$proj->cmd($bead, "run", "app.pl");
+is $proj->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "in a project, a script's block is its environment, without the project's modules";
+$proj->write_file("plain.pl", "$probe\n");
+$proj->cmd($bead, "run", "plain.pl");
+is $proj->stdout, "no Try::Tiny\nClass::Tiny\nargs=\n", "a plain script runs with the project's modules";
+
+done_testing;

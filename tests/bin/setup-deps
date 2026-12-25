@@ -1,0 +1,9 @@
+#!/bin/sh
+# Install the test suite's own Perl dependencies into tests/.deps (a local::lib owned by the
+# test suite; nothing goes into the perl's own library paths).
+set -e
+here=$(cd "$(dirname "$0")/.." && pwd)
+cpanm=${BEAD_TEST_SETUP_CPANM:-cpanm}
+"$cpanm" --notest --quiet -L "$here/.deps" \
+  Capture::Tiny Path::Tiny File::pushd Test::Requires JSON local::lib Module::Metadata \
+  CPAN::Mirror::Tiny HTTP::Tinyish CPAN::Meta::YAML

@@ -923,8 +923,10 @@ See [Install bead](#install-bead) for build instructions and
 [the design notes](docs/DESIGN.md) for implementation details.
 
 ```sh
-cargo test                 # Unit tests
-xt/bin/prove carmel -- t   # Compatibility tests for Carmel
+cargo test                      # Unit tests
+tests/bin/prove carmel -- -r t  # Compatibility tests for Carmel
+tests/bin/prove bead -- -r t    # bead's own integration tests
 ```
 
-The other compatibility suites are `cpanm`, `carton` and `cpm`.
+The other compatibility suites are `cpanm`, `carton` and `cpm`; `tests/bin/prove` with no
+suite runs all five. See [tests/README.md](tests/README.md). Benchmarks are in `bench/`.

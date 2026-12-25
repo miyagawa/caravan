@@ -1,0 +1,109 @@
+#!/usr/bin/env perl
+# Differential test of bead's version.pm and CPAN::Meta::Requirements ports (PER-99).
+#
+#   tests/version-diff/run 02PACKAGES [STORE_DIR...]
+#
+# 02PACKAGES: an 02packages.details.txt(.gz); every distinct version in it is parsed by
+# version.pm and by `bead debug version`, and the components compared.
+# STORE_DIR: artifact store directories (BEAD_HOME/builds/...); the requirement strings in
+# their MYMETA.json files are tried against nearby versions with CPAN::Meta::Requirements
+# and `bead debug version --accepts`.
+# Prints each mismatch, then a count per kind. bead is $BEAD, or target/release/bead.
+# bead parses leniently on purpose ("1.23-TRIAL" is 1.23), so "perl-invalid" lines,
+# strings version.pm rejects, are expected; "different" and "bead-invalid" ones are bugs.
+use v5.24;
+use warnings;
+use version;
+use CPAN::Meta::Requirements;
+use JSON::PP;
+use File::Find;
+use FindBin;
+use IPC::Open2;
+
+my $bead = $ENV{BEAD} // "$FindBin::Bin/../../target/release/bead";
+my ($packages, @stores) = @ARGV or die "usage: $0 02PACKAGES [STORE_DIR...]\n";
+
+sub bead_lines {
+    my ($input, @args) = @_;
+    my $pid = open2(my $out, my $in, $bead, "debug", "version", @args);
+    print $in map "$_\n", @$input;
+    close $in;
+    my %r;
+    while (<$out>) { chomp; my ($k, $v) = /^(.*)\t([^\t]*)$/ or next; $r{$k} = $v }
+    waitpid $pid, 0;
+    \%r;
+}
+
+# version.pm's reading, in bead's form: components, trailing zeros dropped
+sub perl_parts {
+    my $s = shift;
+    my $v = eval { version->parse($s) };
+    return "INVALID" unless defined $v; # (a version object of 0 is false)
+    my @p = split /\./, ($v->normal =~ s/^v//r);
+    pop @p while @p > 1 && $p[-1] == 0;
+    join ".", map { $_ + 0 } @p;
+}
+
+my %count;
+
+# 1. versions
+my %seen;
+{
+    my $fh;
+    if ($packages =~ /\.gz$/) { open $fh, "-|", "gzip", "-dc", $packages or die $! }
+    else { open $fh, "<", $packages or die "$packages: $!" }
+    while (<$fh>) { last if /^$/ }
+    while (<$fh>) { my (undef, $v) = split; $seen{$v}++ if defined $v && $v ne "undef" }
+}
+# edge cases the index rarely has
+$seen{$_}++ for qw(1 1. 1.0 01.02 1.02_03 1.2_3 1_2 0.000_001 v1 v1.2 v1.02 v1.2.3.4 1.2.3
+    1.2.3.4.5 1.1234567 1.10 1.9 0.01 0.1 v0.0.4 0.000004 1.23_01 1.2.3_4 v3.2_1 v1.2_3_4 .5
+    v.1 1e3 1.23-TRIAL 1.23-RC1 1.0.0_1 0x10 v01.02.03 1.002003 5.010_001 5.36 v5.36 1..2
+    1.2. 1._2 _1 -1 +1), '1,2';
+my @versions = sort keys %seen;
+my $b = bead_lines(\@versions);
+for my $v (@versions) {
+    my ($p, $r) = (perl_parts($v), $b->{$v} // "MISSING");
+    next if $p eq $r;
+    my $kind = $p eq "INVALID" ? "perl-invalid" : $r eq "INVALID" ? "bead-invalid" : "different";
+    $count{"version $kind"}++;
+    say "version\t$kind\t$v\tperl=$p\tbead=$r";
+}
+say STDERR scalar(@versions), " versions compared";
+
+# 2. requirements
+my %reqs;
+for my $dir (@stores) {
+    find({ no_chdir => 1, wanted => sub {
+        return unless m{/MYMETA\.json$} && !m{/blib/};
+        my $m = eval { decode_json(do { local (@ARGV, $/) = $_; <> }) } or return;
+        for my $phase (values %{ $m->{prereqs} || {} }) {
+            for my $rel (values %$phase) {
+                $reqs{$_}++ for grep { defined && /\S/ } values %$rel;
+            }
+        }
+    } }, $dir);
+}
+my @pairs;
+my @sample = grep { $_ =~ /^v?[\d._]+$/ } @versions;
+for my $req (sort keys %reqs) {
+    # the versions the requirement names, a step either side, and a few from the index
+    my @vs = $req =~ /(v?\d[\d._]*)/g;
+    my @near = map { my $x = $_; ($x, $x =~ s/(\d)$/$1+1/er, $x =~ s/(\d)$/$1 > 0 ? $1-1 : 0/er) } @vs;
+    push @near, "0", "1", "99", @sample[map { (length($req) * 7919 * $_) % @sample } 1 .. 4];
+    my %u; push @pairs, map "$req\t$_", grep { !$u{$_}++ } @near;
+}
+my $ba = bead_lines(\@pairs, "--accepts");
+for my $pair (@pairs) {
+    my ($req, $v) = split /\t/, $pair;
+    my $cmr = CPAN::Meta::Requirements->new;
+    my $p = eval { $cmr->add_string_requirement(M => $req); $cmr->accepts_module(M => $v) ? 1 : 0 } // "ERR";
+    my $r = $ba->{$pair} // "MISSING";
+    next if $p eq $r;
+    my $kind = $p eq "ERR" ? "perl-error" : $r eq "ERR" ? "bead-error" : "different";
+    $count{"accepts $kind"}++;
+    say "accepts\t$kind\t$req\t$v\tperl=$p\tbead=$r";
+}
+say STDERR scalar(keys %reqs), " requirement strings, ", scalar(@pairs), " pairs compared";
+say STDERR "$_: $count{$_}" for sort keys %count;
+say STDERR "no mismatches" unless %count;

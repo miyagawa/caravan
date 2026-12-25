@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(i.distvname, "Plack-1.0047");
         let (d, v) = distname_info("Perl6-Str-v0.0.4");
         assert_eq!((d.as_str(), v.as_str()), ("Perl6-Str", "v0.0.4"));
-        // CPAN::DistnameInfo's rules (xt/distname-diff checks all of 02packages)
+        // CPAN::DistnameInfo's rules (tests/distname-diff checks all of 02packages)
         let dv = |p: &str| {
             let i = DistnameInfo::new(p);
             (i.dist, i.version)

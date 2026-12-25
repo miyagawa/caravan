@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn strings_as_cmr_prints_them() {
-        // checked against CPAN::Meta::Requirements 2.145 (xt/version-diff/strings)
+        // checked against CPAN::Meta::Requirements 2.145 (tests/version-diff/strings)
         let s = |r: &str| Requirement::parse(r).map(|r| r.as_string()).unwrap_or_else(|_| "ERR".into());
         assert_eq!(s("v1.2"), "v1.2.0");
         assert_eq!(s("1.02.03"), "v1.2.3");

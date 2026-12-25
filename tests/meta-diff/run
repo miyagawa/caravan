@@ -1,0 +1,35 @@
+#!/usr/bin/env perl
+# Compare bead's reading of META/MYMETA files with CPAN::Meta->load_file's: name, version,
+# dynamic_config, prereqs (as_string_hash) and optional features' prereqs.
+#   tests/meta-diff/run [--bead PATH] FILE...      (or a list of files on stdin)
+use strict; use warnings; no warnings 'once';
+use CPAN::Meta; use JSON::PP; use File::Temp;
+my $bead = 'target/release/bead';
+if (@ARGV && $ARGV[0] eq '--bead') { shift; $bead = shift }
+my @files = @ARGV ? @ARGV : map { chomp; $_ } <STDIN>;
+my $J = JSON::PP->new->canonical;
+local $SIG{__WARN__} = sub {};
+my $tmp = File::Temp->new; print $tmp "$_\n" for @files; close $tmp;
+my %b;
+open my $fh, '-|', "xargs $bead debug meta < $tmp" or die;
+while (<$fh>) { chomp; my ($f, $j) = split /\t/, $_, 2; $b{$f} = decode_json($j) }
+my ($same, $diff) = (0, 0);
+sub flat { my ($p) = @_; my %o; for my $ph (keys %{$p||{}}) { for my $r (keys %{$p->{$ph}}) { $o{"$ph.$r.$_"} = "$p->{$ph}{$r}{$_}" for keys %{$p->{$ph}{$r}} } } \%o }
+for my $f (@files) {
+  my $m = eval { CPAN::Meta->load_file($f, { lazy_validation => 1 }) };
+  my $x = $b{$f} || { error => 'no output' };
+  my @d;
+  if (!$m) { push @d, "perl error" unless $x->{error} }
+  elsif ($x->{error}) { push @d, "bead error: $x->{error}" }
+  else {
+    my %feat = map { ($_->identifier => flat($_->prereqs->as_string_hash)) } $m->features;
+    my %p = (name => $m->name, version => "" . $m->version, prereqs => flat($m->effective_prereqs->as_string_hash), features => \%feat);
+    my %r = (name => $x->{name}, version => $x->{version}, prereqs => flat($x->{prereqs}), features => { map { ($_ => flat($x->{features}{$_}{prereqs})) } keys %{$x->{features}} });
+    for my $k (qw(name version prereqs features)) {
+      my ($pe, $re) = ($J->encode([$p{$k}]), $J->encode([$r{$k}]));
+      push @d, "$k: perl $pe bead $re" if $pe ne $re;
+    }
+  }
+  if (@d) { $diff++; print "$f\n", map("  $_\n", @d) } else { $same++ }
+}
+print "same=$same diff=$diff\n";

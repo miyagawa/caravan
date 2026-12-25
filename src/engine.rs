@@ -759,7 +759,7 @@ impl Engine {
             }
         }
         let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Uninstall && targets.len() > 1
-            // a test hook: makes discovery order deterministic (xt/carmel/t/global_merge.t)
+            // a test hook: makes discovery order deterministic (tests/bead/t/global_merge.t)
             && std::env::var_os("BEAD_SERIAL_ROOTS").is_none();
         let outcomes: Vec<DepOutcome> = if parallel {
             crate::threads::par_map(&targets, "target", |(m, _)| self.started(m), || DepOutcome::Failed, |(m, v)| self.install_module(m, 0, v.as_deref(), None))
@@ -952,7 +952,7 @@ impl Engine {
             _ => version,
         };
         // a test hook: holds a module's lookup open, so another requirement on it arrives
-        // while it resolves (xt/carmel/t/global_merge_inflight.t)
+        // while it resolves (tests/bead/t/global_merge_inflight.t)
         if let Some(hold) = std::env::var_os("BEAD_TEST_HOLD_RESOLVE")
             && hold.to_str() == Some(module)
         {

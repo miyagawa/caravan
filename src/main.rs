@@ -1381,7 +1381,7 @@ fn debug_main(args: &[String]) -> ExitCode {
         }
         // bead debug static-version: "FILE<TAB>PACKAGE" lines on stdin, each printed back with
         // how bead reads that package's $VERSION without perl: the version, "undef" (none set),
-        // or "DYNAMIC" (asks Module::Metadata). For xt/static-version-diff.
+        // or "DYNAMIC" (asks Module::Metadata). For tests/static-version-diff.
         Some("static-version") => {
             use std::io::BufRead;
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -1397,7 +1397,7 @@ fn debug_main(args: &[String]) -> ExitCode {
         }
         // bead debug distname: PAUSE paths on stdin, each printed back with cpanid, filename,
         // distvname, dist and version, tab-separated, as CPAN::DistnameInfo would give them
-        // ("" for undef). For xt/distname-diff.
+        // ("" for undef). For tests/distname-diff.
         Some("distname") => {
             use std::io::BufRead;
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -1407,7 +1407,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         // bead debug meta FILE...: each META/MYMETA file as bead reads it, one JSON line (the
-        // shape xt/meta-diff/run compares with CPAN::Meta->load_file)
+        // shape tests/meta-diff/run compares with CPAN::Meta->load_file)
         Some("meta") => {
             fn pj(p: &meta::Prereqs) -> serde_json::Value {
                 let mut o = serde_json::Map::new();
@@ -1452,9 +1452,9 @@ fn debug_main(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         // bead debug static-build DIR...: build blib in each dist dir as a static install
-        // does, man pages included, with the perl on $PATH (xt/static-build-diff)
+        // does, man pages included, with the perl on $PATH (tests/static-build-diff)
         // bead debug audit-match FILE: each release version of each dist in a CPANSA release
-        // file, with the advisories bead finds for it (xt/audit-diff)
+        // file, with the advisories bead finds for it (tests/audit-diff)
         Some("audit-match") => match args.get(1).map(|f| audit::debug_match(&std::path::PathBuf::from(f))) {
             Some(Ok(())) => ExitCode::SUCCESS,
             Some(Err(e)) => {
@@ -1488,7 +1488,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug version [--accepts]: for xt/version-diff. Reads lines on stdin and
+        // bead debug version [--accepts]: for tests/version-diff. Reads lines on stdin and
         // prints each with how bead reads it: a version's components ("1.2.3", trailing
         // zeros dropped) or "INVALID"; with --accepts, "REQ<TAB>VERSION" lines get 1, 0 or
         // "ERR" (a requirement bead can't parse)
@@ -1497,7 +1497,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             let accepts = args.iter().any(|a| a == "--accepts");
             if args.iter().any(|a| a == "--strings") {
                 // lines: str REQ | add REQ... | tryadd REQ... | merge REQ...: the requirement
-                // string for module M afterwards (xt/version-diff/strings)
+                // string for module M afterwards (tests/version-diff/strings)
                 let mut out = String::new();
                 for line in std::io::stdin().lock().lines().map_while(Result::ok) {
                     let f: Vec<&str> = line.split('\t').collect();

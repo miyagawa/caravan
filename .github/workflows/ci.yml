@@ -18,10 +18,10 @@ concurrency:
 
 jobs:
   # One job for now (Actions minutes are short while the repo is private): build, clippy,
-  # unit tests and the four xt suites one after another, on one runner with one build.
+  # unit tests and the five integration suites one after another, on one runner with one build.
   # Each suite step runs even when an earlier one fails. Started by hand, it runs on macOS too.
   test:
-    name: build, clippy, unit tests, xt suites (${{ matrix.os }})
+    name: build, clippy, unit tests, integration suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -42,55 +42,60 @@ jobs:
           perl-version: "5.34"
       - uses: actions/cache@v4
         with:
-          path: xt/.deps
-          key: xt-deps-${{ matrix.os }}-${{ hashFiles('xt/bin/setup-deps') }}
+          path: tests/.deps
+          key: test-deps-${{ matrix.os }}-${{ hashFiles('tests/bin/setup-deps') }}
       # downloaded CPAN archives, kept across runs: a run then needs the network only for
       # archives no earlier run fetched (a CDN edge has served 404s for single files)
       - uses: actions/cache/restore@v4
         with:
-          path: xt/.tmp/cache
-          key: xt-downloads-${{ github.run_id }}-${{ strategy.job-index }}
-          restore-keys: xt-downloads-
+          path: tests/.tmp/cache
+          key: test-downloads-${{ github.run_id }}-${{ strategy.job-index }}
+          restore-keys: test-downloads-
       - name: system libraries some CPAN dists need (DB_File)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y libdb-dev
       - run: cargo build --release
       - run: cargo clippy --release -- -D warnings
       - run: cargo test --release
-      - name: xt/bin/prove cpanm
+      - name: tests/bin/prove cpanm
         if: ${{ !cancelled() }}
-        run: xt/bin/prove cpanm -- -j4 -r t
+        run: tests/bin/prove cpanm -- -j4 -r t
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - name: xt/bin/prove carmel
+      - name: tests/bin/prove carmel
         if: ${{ !cancelled() }}
-        run: xt/bin/prove carmel -- -j4 -r t
+        run: tests/bin/prove carmel -- -j4 -r t
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - name: xt/bin/prove carton
+      - name: tests/bin/prove carton
         if: ${{ !cancelled() }}
-        run: xt/bin/prove carton -- -j4 -r t
+        run: tests/bin/prove carton -- -j4 -r t
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - name: xt/bin/prove cpm
+      - name: tests/bin/prove cpm
         if: ${{ !cancelled() }}
-        run: xt/bin/prove cpm -- -j4 -r t
+        run: tests/bin/prove cpm -- -j4 -r t
         env:
           # bead perl install asks GitHub's API for relocatable-perl releases
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: tests/bin/prove bead
+        if: ${{ !cancelled() }}
+        run: tests/bin/prove bead -- -j4 -r t
+        env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: build logs of failed installs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-logs-${{ matrix.os }}
-          path: xt/.tmp/**/build.log
+          path: tests/.tmp/**/build.log
           if-no-files-found: ignore
           include-hidden-files: true
       - uses: actions/cache/save@v4
         if: always()
         with:
-          path: xt/.tmp/cache
-          key: xt-downloads-${{ github.run_id }}-${{ strategy.job-index }}
+          path: tests/.tmp/cache
+          key: test-downloads-${{ github.run_id }}-${{ strategy.job-index }}
 
   # bead against cpanm, cpm, Carton and Carmel, cold (empty store and download cache for
   # every command), on every push; the table goes to the run's summary page. Informational:
@@ -111,19 +116,19 @@ jobs:
           perl-version: "5.34"
       - uses: actions/cache@v4
         with:
-          path: xt/.bench-deps
+          path: bench/.deps
           key: bench-deps-${{ runner.os }}-v1
       - name: the original tools, into their own local::lib
         run: |
-          [ -x xt/.bench-deps/bin/carmel ] || cpanm --notest --quiet -L xt/.bench-deps App::cpm Carton Carmel
+          [ -x bench/.deps/bin/carmel ] || cpanm --notest --quiet -L bench/.deps App::cpm Carton Carmel
       - run: cargo build --release
-      - name: xt/bench/compare
+      - name: bench/compare
         run: |
-          ORIG_LIB=$PWD/xt/.bench-deps xt/bench/compare Plack Moose | tee -a "$GITHUB_STEP_SUMMARY"
+          ORIG_LIB=$PWD/bench/.deps bench/compare Plack Moose | tee -a "$GITHUB_STEP_SUMMARY"
       - name: logs of the benchmark's installs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: bench-logs
-          path: xt/.tmp/compare/*.log
+          path: bench/.tmp/compare/*.log
           if-no-files-found: ignore

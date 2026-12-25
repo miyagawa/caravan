@@ -1,0 +1,203 @@
+# Integration tests
+
+`tests/cpanm`, `tests/carmel`, `tests/carton` and `tests/cpm` are the integration tests of
+the tools bead replaces, ported to run against either bead or the original Perl tool.
+`tests/bead` is bead's own integration suite: bead's commands and behavior that the
+original tools don't have, run against bead only.
+
+| suite | from | test files |
+|---|---|---|
+| `tests/cpanm/t` | cpanminus `App-cpanminus/xt` @ c034dd1 (1.7907) | 75 |
+| `tests/carmel/t` | Carmel `xt/cli` @ a56da38c | 46 |
+| `tests/carton/t` | Carton `xt/cli`, plus 3 bead-only (`carton_issues.t`, `bundle_cpanfile.t`, `perl_ceiling.t`) | 24 |
+| `tests/cpm/t` | cpm (App::cpm) `xt` @ b6bb35f | 31 |
+| `tests/bead/t` | bead | 64 |
+
+Each ported suite's directory is laid out like the original repo (`testdist/`, `xt/mirror*`), and
+the tests run from it, so the `.t` files are unchanged apart from the harness line and the
+small edits marked `# ported:`.
+
+```
+tests/bin/prove                          # all five suites against bead (target/{release,debug}/bead or $BEAD_BIN)
+tests/bin/prove carton -- t/exec.t       # one suite, given files
+BEAD_TEST_IMPL=orig tests/bin/prove      # against the real cpanm / carton / carmel / cpm (skips tests/bead)
+```
+
+The real tools come from `BEAD_TEST_CPANM`, `BEAD_TEST_CARMEL` and `BEAD_TEST_CPM` (optionally with
+`*_LIB` for a checkout's lib/), or from PATH. cpanm defaults to the fatpacked
+`~/dev/cpanminus/App-cpanminus/cpanm`, the version the tests were written for.
+
+## Logs are not part of the contract
+
+bead's output and logs don't have to match the originals'. Where a test matched a log
+line only to find out what happened (installed, skipped, failed), the assertion is
+rewritten to check the effect, marked `# ported:`. The cpm harness has
+`$r->installed` / `$r->installed_like(qr/.../)` for this. Assertions on log text that
+remain are to be rewritten the same way as each feature lands.
+
+## What bead has to provide for these tests
+
+- `bead cpanm|carmel|cpm <args>`: the compatibility front ends.
+- cpanm mode: work dirs in `$PERL_CPANM_HOME`, with `latest-build/build.log` holding the
+  cpanm log lines the tests assert on (`Checking if you have ...`, `Found X ... doesn't satisfy`,
+  `installed Foo-1.0`, `Unlink: ...`, ...).
+- `bead debug find-build <Module> <requirement>`: prints the build-cache directory of the
+  newest build that matches (the Carmel tests use it to delete an artifact).
+- `bead carmel exec` provides a compatible `Carmel::Preload`.
+
+## Harness
+
+- `lib/Bead/Test/Cpanm.pm` replaces cpanminus's `xt/Run.pm` (`run`, `run_L`, `last_build_log`).
+- `lib/Bead/Test/CLI.pm` replaces Carton's and Carmel's `xt/CLI.pm` (tests/bead uses it too, as `carmel`). The originals ran the
+  tool in-process; this one runs a subprocess (exit status 255 for a die, as before).
+- `lib/Bead/Test/Snapshot.pm` is a strict, independent cpanfile.snapshot reader, used
+  in place of `Carton::Snapshot`.
+- The test suite's own deps go in `tests/.deps` (`tests/bin/setup-deps`). They are stripped from
+  PERL5LIB for the tool under test.
+
+## Safety
+
+No test installs into the perl running the tests or into your perl library paths:
+
+- cpanm tests use `-L $PERL_CPANM_HOME/perl5` (a temp dir), as before.
+- The 41 cpanm tests that install into site_perl call `site_perl_required()`. They re-exec
+  under a throwaway perl, `tests/.scratch-perl` (`tests/bin/build-scratch-perl`) or
+  `BEAD_TEST_SCRATCH_PERL`, which must carry a `.bead-scratch` marker and have its site lib
+  inside its own root. Without one they are skipped, and `run` refuses a site install.
+- Carmel tests work in temp dirs. The Carmel repo, bead's cache and cpanm's home go in
+  `tests/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
+
+## Differential test against cpanm (`tests/diff/`)
+
+Installs the most-depended-on CPAN dists with cpanm and with bead and compares the results
+(PER-69). Not part of `prove`: it downloads hundreds of dists and takes minutes.
+
+```
+tests/diff/targets 400 > top.txt              # main modules of the top 400 dists by MetaCPAN river
+tests/diff/run OUT cpanm top.txt              # cpanm -n into OUT/cpanm/l; also: bead, bead-off, bead-cpanm
+tests/diff/compare OUT/cpanm/l OUT/bead/l     # dists, files and file contents that differ
+tests/diff/loadtest OUT/bead/l                # require every .pm with only that lib (site_perl off)
+```
+
+`bead-off` is bead with `BEAD_DISABLE=all`: a difference that it shares with `bead` comes
+from bead's design, not from a shortcut. `bead`/`bead-off` run `bead cpm` (store and
+copy, as cpm: no install hooks); `bead-cpanm` runs `bead cpanm` (a real `make install`). Every mode resolves from www.cpan.org's 02packages
+and has its own home and download cache under OUT. `run` installs in batches (200 targets
+by default) under `ulimit -u` and `tests/bin/thread-guard`, because a single 1,970-target run
+once reached ~7,800 threads and panicked macOS's kernel.
+
+Expected differences: compiled objects (`.bundle`, `.so`) differ byte-wise between builds,
+so `compare` only checks they exist. bead leaves dists needed only to configure, build or
+test out of the lib; cpanm installs them.
+
+## Differential test of version parsing and requirements (`tests/version-diff/`)
+
+bead's `version.rs` and `requirements.rs` port version.pm and CPAN::Meta::Requirements
+(PER-99). `run` parses every distinct version in an 02packages index, plus a list of edge
+cases, with both, and checks requirement strings from stored builds' MYMETA.json files
+against nearby versions:
+
+```
+tests/version-diff/run ~/.cache/bead/.../02packages.details.txt.gz $BEAD_HOME/builds
+```
+
+It goes through `bead debug version` (`--accepts` for requirements). bead parses leniently on
+purpose ("1.23-TRIAL" is 1.23), so `perl-invalid` lines, strings version.pm rejects, are
+expected; `different` and `bead-invalid` ones are bugs.
+
+`strings` compares the requirement strings bead prints with CPAN::Meta::Requirements' (PER-108),
+on a built-in list or a file of `str REQ`, `tryadd REQ...` and `merge REQ...` lines. Strings CMR
+dies on but bead reads (`1.2.3-TRIAL`, a component past 2^31-1) are expected differences.
+
+```
+tests/version-diff/strings [CASES]
+```
+
+## Differential test of CPAN::DistnameInfo (`tests/distname-diff/`)
+
+`src/dist.rs` splits a PAUSE path into cpanid, filename, dist and version the way
+CPAN::DistnameInfo does (PER-106). `run` reads 02packages lines (or bare paths) and
+compares every distinct path with CPAN::DistnameInfo:
+
+```
+gzip -dc ~/.bead/cache/sources/*/02packages.details.txt.gz | tests/distname-diff/run
+```
+
+All 45,289 paths match.
+
+## Differential test of the static $VERSION reader (`tests/static-version-diff/`)
+
+To check whether an installed module is new enough, bead reads its `$VERSION` without
+perl when the line is a plain literal, and asks Module::Metadata otherwise (PER-112).
+`run` checks every package in the given .pm files against Module::Metadata. A DYNAMIC
+answer is never wrong (bead asks perl), only slower:
+
+```
+find ~/.bead/builds -path '*/blib/lib/*.pm' | tests/static-version-diff/run
+```
+
+## Differential test of provides (`tests/provides-diff/`)
+
+For a dist whose META has no `provides`, bead runs Parse::PMFile (shipped in bead, as cpanm
+fatpacks it) on the dist's .pm files, in the dist's perl (PER-112). `run` compares that with
+Menlo's own extract_packages, on dist directories, such as the store's builds:
+
+```
+ls -d ~/.bead/builds/*/*/* | tests/provides-diff/run
+```
+
+Menlo isn't core: run it with a perl that has it. On the 1,121 PER-69 builds without
+provides, all match.
+
+## Differential test of META loading (`tests/meta-diff/`)
+
+bead reads META.json, META.yml and MYMETA.* itself, upgrading v1 to v2 prereqs and cleaning
+them as CPAN::Meta::Converter does. `run` compares `bead debug meta` with
+`CPAN::Meta->load_file` (name, version, effective prereqs, optional features' prereqs):
+
+```
+find ~/.bead/builds -maxdepth 4 \( -name 'META.*' -o -name 'MYMETA.*' \) | tests/meta-diff/run
+```
+
+A file CPAN::Meta rejects but bead reads is a difference too: bead is lenient on purpose.
+On the 6,830 PER-69 META/MYMETA files, 3 differ, all in requirement strings (PER-108).
+
+## Differential test of the static build (`tests/static-build-diff/`)
+
+For an `x_static_install: 1` dist bead builds blib itself, as App::cpm::Builder::Static does
+after Module::Build::Tiny (PER-110). `run` copies each dist dir twice, builds one with
+`bead debug static-build` and one with MBT's own `Build_PL` and `Build`, man pages on, and
+compares the trees (paths, executable bits, contents, man page titles):
+
+```
+grep -l '"x_static_install" *: *"\?1' ~/.bead/builds/*/*/*/META.json | xargs -n1 dirname | tests/static-build-diff/run
+```
+
+On the 271 PER-69 static dists, all match.
+
+## Differential test of advisory matching (`tests/audit-diff/`)
+
+`bead audit` decides which advisories affect a version as CPAN::Audit does (PER-95). `run`
+takes a CPANSA release file and, for every release version of every dist in it, compares
+the advisories bead finds (`bead debug audit-match`) with CPAN::Audit's (its installed
+Version::in_range, with the current release's Query rules: any range of the list, fixed
+versions excluded). It needs CPAN::Audit installed:
+
+```
+curl -sLO https://github.com/briandfoy/cpan-security-advisory/releases/latest/download/cpan-security-advisory.json
+tests/audit-diff/run cpan-security-advisory.json
+```
+
+On the 2026-12-14 release, all 24,970 match (20,182 affected).
+
+## Differential test of the cpanfile shim (`tests/cpanfile-diff/`)
+
+bead evaluates every cpanfile with perl, through a shim that implements Module::CPANfile's
+DSL with core modules only (PER-101). `run` loads cpanfiles with both and compares prereqs
+and features:
+
+```
+find ~/dev -name cpanfile -not -path '*/local/*' | tests/cpanfile-diff/run
+```
+
+Module::CPANfile isn't core: run it with a perl that has it.

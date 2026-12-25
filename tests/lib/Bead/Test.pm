@@ -1,0 +1,142 @@
+package Bead::Test;
+# Shared harness for the integration tests ported from cpanminus, Carton and Carmel.
+#
+# The same .t files run against bead (BEAD_TEST_IMPL=bead, the default) or against
+# the original Perl tools (BEAD_TEST_IMPL=orig), so every assertion is checked against
+# the behavior we are porting.
+#
+# Safety: nothing here ever installs into the perl running the tests or into the user's
+# perl library paths. Installs go into temp dirs (-L, local/, Carmel repos), or into a
+# throwaway "scratch perl" that the test suite owns (see site_perl_required).
+use strict;
+use warnings;
+use Config;
+use Cwd ();
+use File::Basename ();
+use File::Spec;
+use File::Temp ();
+use Test::More ();
+
+our $ROOT = Cwd::abs_path(File::Spec->catdir(File::Basename::dirname(__FILE__), ('..') x 3));
+our $TESTS = "$ROOT/tests";
+
+sub impl {
+    my $impl = $ENV{BEAD_TEST_IMPL} || 'bead';
+    $impl =~ /^(bead|orig)$/ or die "BEAD_TEST_IMPL must be 'bead' or 'orig', not '$impl'\n";
+    $impl;
+}
+
+sub is_bead { impl() eq 'bead' }
+
+sub bead_bin {
+    return $ENV{BEAD_BIN} if $ENV{BEAD_BIN};
+    for my $p ("$ROOT/target/release/bead", "$ROOT/target/debug/bead") {
+        return $p if -x $p;
+    }
+    die "bead binary not found: run `cargo build` or set BEAD_BIN\n";
+}
+
+sub which {
+    my $name = shift;
+    for my $dir (File::Spec->path) {
+        my $p = "$dir/$name";
+        return $p if -x $p && !-d _;
+    }
+    return;
+}
+
+# Command prefix that runs $tool (cpanm, carton or carmel) under the implementation tested.
+sub tool_cmd {
+    my($tool, %opt) = @_;
+    my $perl = $opt{perl} || $^X;
+
+    if (is_bead()) {
+        return (bead_bin(), $tool);
+    }
+
+    my $env = "BEAD_TEST_" . uc($tool);   # BEAD_TEST_CPANM, _CARTON, _CARMEL, _CPM
+    my $script = $ENV{$env};
+    if (!$script && $tool eq 'cpanm') {
+        my $dev = "$ENV{HOME}/dev/cpanminus/App-cpanminus/cpanm";   # fatpacked, the version these tests target
+        $script = $dev if -e $dev;
+    }
+    $script ||= which($tool) or die "$tool not found: set $env\n";
+    my @lib = $ENV{"${env}_LIB"} ? ("-I" . $ENV{"${env}_LIB"}) : ();
+    return ($perl, @lib, $script);
+}
+
+# PERL5LIB for subprocesses: the harness's own lib dirs must not leak into the tool
+# under test, or modules installed only for the test suite would look installed.
+sub clean_perl5lib {
+    my $lib = shift // $ENV{PERL5LIB} // '';
+    join $Config{path_sep}, grep { length && !m{\Q$TESTS\E/(?:lib|\.deps)} } split /\Q$Config{path_sep}\E/, $lib;
+}
+
+sub tempdir {
+    my $base = $ENV{BEAD_TEST_TMPDIR} || File::Spec->tmpdir;
+    my $dir = File::Temp::tempdir("bead-test-XXXXXX", DIR => $base, CLEANUP => !$ENV{NO_CLEANUP});
+    Cwd::abs_path($dir);
+}
+
+# The user's own distroprefs never reach a test: bead reads only an empty BEAD_DISTROPREFS
+# dir (and a test project's vendor/prefs) unless a test points it at its fixtures.
+$ENV{BEAD_DISTROPREFS} = tempdir();
+
+# A per-run state dir shared by test files (Carmel repo, bead cache) unless TEST_CLEAN.
+sub state_dir {
+    my $name = shift;
+    my $dir = "$TESTS/.tmp/$name";
+    require File::Path;
+    File::Path::make_path($dir);
+    $dir;
+}
+
+# --- scratch perl -----------------------------------------------------------------
+#
+# cpanm tests that install without -L install into the perl's site lib. They only run
+# under a throwaway perl owned by the test suite: BEAD_TEST_SCRATCH_PERL, or
+# tests/.scratch-perl/bin/perl (made by tests/bin/build-scratch-perl). The test file re-execs
+# itself under that perl so in-process checks (Module::Metadata etc.) see its site lib.
+
+sub scratch_perl {
+    my $perl = $ENV{BEAD_TEST_SCRATCH_PERL} || "$TESTS/.scratch-perl/bin/perl";
+    return unless -x $perl;
+    $perl = Cwd::abs_path($perl);
+    my $root = Cwd::abs_path(File::Basename::dirname(File::Basename::dirname($perl)));
+
+    chomp(my $sitelib = `$perl -MConfig -e 'print \$Config{installsitelib}'`);
+    my $runner = Cwd::abs_path($^X);
+    die "scratch perl $perl is the perl running the tests; refusing\n"
+      if $runner eq $perl && !$ENV{BEAD_TEST_IN_SCRATCH};
+    die "scratch perl's site lib ($sitelib) is outside its root ($root); refusing\n"
+      unless index($sitelib, "$root/") == 0;
+    die "scratch perl root $root is not marked as a scratch perl (missing $root/.bead-scratch)\n"
+      unless -e "$root/.bead-scratch";
+    $perl;
+}
+
+# A perl older than 5.010001, for tests of a release that needs a newer perl than the one in
+# use (HTML-Tagset-3.24 needs 5.010001): BEAD_TEST_OLD_PERL, or a 5.8 under plenv. Nothing is
+# installed into it; it only runs builds into the test's own directories.
+sub old_perl {
+    return Cwd::abs_path($ENV{BEAD_TEST_OLD_PERL}) if $ENV{BEAD_TEST_OLD_PERL} && -x $ENV{BEAD_TEST_OLD_PERL};
+    my $root = $ENV{PLENV_ROOT} || "$ENV{HOME}/.plenv";
+    my($perl) = sort { $b cmp $a } grep -x, glob "$root/versions/5.8.*/bin/perl";
+    $perl;
+}
+
+sub site_perl_required {
+    return if $ENV{BEAD_TEST_IN_SCRATCH};
+    my $perl = eval { scratch_perl() };
+    if (!$perl) {
+        Test::More::plan(skip_all => $@ ? "scratch perl: $@" :
+            "installs into site_perl: needs a scratch perl (tests/bin/build-scratch-perl or BEAD_TEST_SCRATCH_PERL)");
+    }
+    local $ENV{BEAD_TEST_IN_SCRATCH} = 1;
+    # tests run `perl` from PATH and expect the perl they run under
+    local $ENV{PATH} = File::Basename::dirname($perl) . ":$ENV{PATH}";
+    exec $perl, (map "-I$_", "$TESTS/lib", "$TESTS/.deps/lib/perl5"), $0, @ARGV;
+    die "exec $perl: $!";
+}
+
+1;

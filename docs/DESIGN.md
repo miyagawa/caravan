@@ -20,7 +20,8 @@ Status: phases 1 to 4 done; the four ported suites pass. Updated with the user's
 - **Logs and output** don't have to match the originals. The ported tests check behavior.
 - **Scope:** cpanm, Carmel and Carton in full, and a thin cpm shim (`cpm install` and its
   common options; no plugins or alternative resolver/builder engines). Their integration
-  tests are ported into xt/ (cpanm, carmel, carton, cpm suites) and all pass.
+  tests are ported into tests/ (cpanm, carmel, carton, cpm suites) and all pass;
+  bead's own integration tests are the tests/bead suite.
 - **Shared builds.** A built distribution is an artifact. Projects share builds in
   the artifact repository, `~/.bead/builds/` by default. `exec` and `run` put the
   project's library directories on `@INC`. `install -L local` or `carmel rollout`
@@ -96,20 +97,20 @@ remove it when the work goes back to perl.
 
 | bead | reimplements | why native | checked by | notes |
 |---|---|---|---|---|
-| `static_install.rs` | Module::Build::Tiny 0.053's build (as App::cpm::Builder::Static) for `x_static_install: 1`: pm_to_blib's copying, ExtUtils::Helpers' make_executable (`#!perl` lines) | it's the static install spec; cpm does the same | xt/cpm `25_static_install.t`, xt/diff; `xt/static-build-diff/run` matches MBT's blib (files, +x, contents, man page titles) on all 271 PER-69 static dists | as decided: plain copies in Rust, perl where Rust stops. A dist whose modules use AutoLoader has its lib copied by pm_to_blib in perl (autosplit); man pages go through perl's pod2man. MBT's lib/*.PL and XS steps are left out, as cpm leaves them (PER-110) |
-| `audit.rs` | CPAN::Audit's matching (Query::advisories_for, Version::in_range): ANDed ranges, any of the list, fixed_versions excluded, versions as version->parse reads them | `bead audit` reads the advisory feeds itself, with no perl or CPAN::Audit to install | unit tests; `xt/audit-diff/run` matches CPAN::Audit on all 24,970 release versions in the advisory release file (PER-95) | the live feed's `=V` reads as `==V`, as MetaCPAN reads it (CPAN::Audit matches nothing); the snapshot's own version is checked, where CPAN::Audit checks the release versions its data lists, so a release newer than the data is caught by an open range |
-| `version.rs` | version.pm (parse, compare) | every resolution step compares versions | xt/version-diff (PER-99) | lenient on purpose: version.pm rejects `1.23-TRIAL`, bead reads 1.23. A component past 2^31-1 is clamped there, as version.pm does (CMR then dies; bead goes on) (PER-108) |
-| `requirements.rs` | CPAN::Meta::Requirements (ranges, `==`, `!=`, merging) | same | xt/version-diff (PER-99); `xt/version-diff/strings` matches CMR's requirement strings on 23,784 of 23,804 audit cases (PER-108) | strings as CMR prints them: a tie keeps the new version, `>= 0` dropped from a longer one, dotted versions as ->normal, exclusions in the order given; empty operands are errors. A requirement is kept as its string, so after `0, != X` the `>= 0` is gone: a later `!= 0` prints `!= 0` (CMR: `> 0`) and `< 0` doesn't conflict; the versions accepted are the same |
-| `meta.rs` | CPAN::Meta / CPAN::Meta::Converter (META v1 → v2 prereqs), CPAN::Meta::YAML | read for every dist | unit tests, xt suites; `bead debug yaml` matched CPAN::Meta::YAML on all 3,416 PER-69 META.yml/MYMETA.yml; `xt/meta-diff/run` matches CPAN::Meta->load_file's prereqs and features on 6,827 of the 6,830 PER-69 META/MYMETA files | YAML scalars kept as written, a repeated key keeps the last, the last document counts. The first META/MYMETA file that exists is the one, as in cpanm (PER-109). Prereqs cleaned as Converter does: bad module names dropped, bad versions through its bad_version_hook, v1 spec rules (PER-105). The 3 left are requirement strings (`>= 0, != 1.25`; PER-108). Lenient on purpose: no CPAN::Meta validation (a META with no name or version, or `dynamic_config: false` in YAML, is still used), and a few YAML forms CPAN::Meta::YAML takes (a tab after `key:`, `\x41` escapes) are errors in bead |
-| `pmfile.rs` `static_version` | Module::Metadata (`$VERSION` of an installed module) | hundreds of installed-module checks per install | unit tests, xt/static-version-diff | Module::Metadata's package, VERSION-assignment and POD rules; plain literals only, anything else (`version->declare`, `eval`, odd literals) asks Module::Metadata in perl (PER-112) |
-| `dist.rs` | CPAN::DistnameInfo (cpanid, filename, dist and version of a PAUSE path) | every index lookup and snapshot entry | unit tests, xt/distname-diff (all of 02packages, PER-106) | distname_info's backtracking regex ported by hand; same archive types as CPAN::DistnameInfo |
-| `cpmfile.rs` | Module::cpmfile 1.0 (`load`, `effective_requirements`) for `bead cpm`'s cpm.yml | cpm.yml is read once per `bead cpm install`, and YAML is already parsed in Rust for META.yml; Module::cpmfile would need YAML::PP installed | unit tests; xt/cpm `19_cpmfile.t`, `39_final_install.t` | read into the same model as a cpanfile. The known phases and relationships only, versions merged through requirements.rs, a module's later options replacing earlier ones, the stream's first document. Scalars kept as written (YAML::PP reads `1.10` as 1.1; the same version either way); `dev: false` is false. A relative `file:` url is taken from the cpm.yml's directory, as bead does for a cpanfile |
-| `index.rs` | 02packages and MetaDB readers | simple formats | unit tests, xt suites | |
-| `snapshot.rs` | Carton::Snapshot (parser and emitter) | | unit round trip, xt/carton and xt/carmel suites; all 22 real snapshots on this machine round-trip as Carton's parser and emitter do | the emitter follows Carton::Snapshot::Emitter's layout; requirements are read through requirements.rs, as Carton reads them through CMR (`>= 0, != 6.04` becomes `!= 6.04`) |
-| `unpack.rs` | Archive::Tar / `tar`, Archive::Zip | no tar binary needed; parallel unpack | unit tests, xt suites, xt/diff | path sanitizing, with a warning in the build log for each entry left out; an archive without a root directory goes in one named after it; `BEAD_DISABLE=par-unpack` |
-| `perl.rs` `Layout`, `.bead/Bead/Setup.pm` | local::lib's paths and env; Carmel::Setup | | xt suites | |
-| `libs.rs` (`bead lib list` / `uninstall`) | ExtUtils::Packlist (reading a .packlist: a path, then ` key=value` attributes), ExtUtils::Installed's view of what's installed where, cpanm -U's packlist-based removal | the records are plain files, read once; no perl or extra module needed | unit tests; xt/carmel `native_lib.t` | only the destination's own records (`.meta/*/install.json`, `auto/**/.packlist` under its arch dir), not everything on `@INC` as ExtUtils::Installed lists. Removal checks every path is under the destination first and keeps files another .packlist lists; empty directories left behind are removed up to the destination's own |
-| `distroprefs.rs` | CPAN::Distroprefs (finding and matching prefs documents) and CPAN::Distribution's patch step (`_patch_p_parameter`'s -p0/-p1 guess, `patch -N --fuzz=3`, plus `-t` so it never prompts) | bead reads the user's CPAN.pm prefs without CPAN.pm, YAML.pm or a perl to run them in | unit tests; xt/carmel `native_distroprefs.t`, `native_distroprefs_patch.t` | patterns are Rust regexes (no look-around or backreferences: such a document is reported and skipped). `module` matches the dist's main module (Dist-Name as Dist::Name), not every package in it, so a document is known to apply before the release is fetched. Patches are local files only (CPAN.pm can download a patch named by a CPAN path) |
+| `static_install.rs` | Module::Build::Tiny 0.053's build (as App::cpm::Builder::Static) for `x_static_install: 1`: pm_to_blib's copying, ExtUtils::Helpers' make_executable (`#!perl` lines) | it's the static install spec; cpm does the same | tests/cpm `25_static_install.t`, tests/diff; `tests/static-build-diff/run` matches MBT's blib (files, +x, contents, man page titles) on all 271 PER-69 static dists | as decided: plain copies in Rust, perl where Rust stops. A dist whose modules use AutoLoader has its lib copied by pm_to_blib in perl (autosplit); man pages go through perl's pod2man. MBT's lib/*.PL and XS steps are left out, as cpm leaves them (PER-110) |
+| `audit.rs` | CPAN::Audit's matching (Query::advisories_for, Version::in_range): ANDed ranges, any of the list, fixed_versions excluded, versions as version->parse reads them | `bead audit` reads the advisory feeds itself, with no perl or CPAN::Audit to install | unit tests; `tests/audit-diff/run` matches CPAN::Audit on all 24,970 release versions in the advisory release file (PER-95) | the live feed's `=V` reads as `==V`, as MetaCPAN reads it (CPAN::Audit matches nothing); the snapshot's own version is checked, where CPAN::Audit checks the release versions its data lists, so a release newer than the data is caught by an open range |
+| `version.rs` | version.pm (parse, compare) | every resolution step compares versions | tests/version-diff (PER-99) | lenient on purpose: version.pm rejects `1.23-TRIAL`, bead reads 1.23. A component past 2^31-1 is clamped there, as version.pm does (CMR then dies; bead goes on) (PER-108) |
+| `requirements.rs` | CPAN::Meta::Requirements (ranges, `==`, `!=`, merging) | same | tests/version-diff (PER-99); `tests/version-diff/strings` matches CMR's requirement strings on 23,784 of 23,804 audit cases (PER-108) | strings as CMR prints them: a tie keeps the new version, `>= 0` dropped from a longer one, dotted versions as ->normal, exclusions in the order given; empty operands are errors. A requirement is kept as its string, so after `0, != X` the `>= 0` is gone: a later `!= 0` prints `!= 0` (CMR: `> 0`) and `< 0` doesn't conflict; the versions accepted are the same |
+| `meta.rs` | CPAN::Meta / CPAN::Meta::Converter (META v1 → v2 prereqs), CPAN::Meta::YAML | read for every dist | unit tests, integration suites; `bead debug yaml` matched CPAN::Meta::YAML on all 3,416 PER-69 META.yml/MYMETA.yml; `tests/meta-diff/run` matches CPAN::Meta->load_file's prereqs and features on 6,827 of the 6,830 PER-69 META/MYMETA files | YAML scalars kept as written, a repeated key keeps the last, the last document counts. The first META/MYMETA file that exists is the one, as in cpanm (PER-109). Prereqs cleaned as Converter does: bad module names dropped, bad versions through its bad_version_hook, v1 spec rules (PER-105). The 3 left are requirement strings (`>= 0, != 1.25`; PER-108). Lenient on purpose: no CPAN::Meta validation (a META with no name or version, or `dynamic_config: false` in YAML, is still used), and a few YAML forms CPAN::Meta::YAML takes (a tab after `key:`, `\x41` escapes) are errors in bead |
+| `pmfile.rs` `static_version` | Module::Metadata (`$VERSION` of an installed module) | hundreds of installed-module checks per install | unit tests, tests/static-version-diff | Module::Metadata's package, VERSION-assignment and POD rules; plain literals only, anything else (`version->declare`, `eval`, odd literals) asks Module::Metadata in perl (PER-112) |
+| `dist.rs` | CPAN::DistnameInfo (cpanid, filename, dist and version of a PAUSE path) | every index lookup and snapshot entry | unit tests, tests/distname-diff (all of 02packages, PER-106) | distname_info's backtracking regex ported by hand; same archive types as CPAN::DistnameInfo |
+| `cpmfile.rs` | Module::cpmfile 1.0 (`load`, `effective_requirements`) for `bead cpm`'s cpm.yml | cpm.yml is read once per `bead cpm install`, and YAML is already parsed in Rust for META.yml; Module::cpmfile would need YAML::PP installed | unit tests; tests/cpm `19_cpmfile.t`, `39_final_install.t` | read into the same model as a cpanfile. The known phases and relationships only, versions merged through requirements.rs, a module's later options replacing earlier ones, the stream's first document. Scalars kept as written (YAML::PP reads `1.10` as 1.1; the same version either way); `dev: false` is false. A relative `file:` url is taken from the cpm.yml's directory, as bead does for a cpanfile |
+| `index.rs` | 02packages and MetaDB readers | simple formats | unit tests, integration suites | |
+| `snapshot.rs` | Carton::Snapshot (parser and emitter) | | unit round trip, tests/carton and tests/carmel suites; all 22 real snapshots on this machine round-trip as Carton's parser and emitter do | the emitter follows Carton::Snapshot::Emitter's layout; requirements are read through requirements.rs, as Carton reads them through CMR (`>= 0, != 6.04` becomes `!= 6.04`) |
+| `unpack.rs` | Archive::Tar / `tar`, Archive::Zip | no tar binary needed; parallel unpack | unit tests, integration suites, tests/diff | path sanitizing, with a warning in the build log for each entry left out; an archive without a root directory goes in one named after it; `BEAD_DISABLE=par-unpack` |
+| `perl.rs` `Layout`, `.bead/Bead/Setup.pm` | local::lib's paths and env; Carmel::Setup | | integration suites | |
+| `libs.rs` (`bead lib list` / `uninstall`) | ExtUtils::Packlist (reading a .packlist: a path, then ` key=value` attributes), ExtUtils::Installed's view of what's installed where, cpanm -U's packlist-based removal | the records are plain files, read once; no perl or extra module needed | unit tests; tests/bead `lib.t` | only the destination's own records (`.meta/*/install.json`, `auto/**/.packlist` under its arch dir), not everything on `@INC` as ExtUtils::Installed lists. Removal checks every path is under the destination first and keeps files another .packlist lists; empty directories left behind are removed up to the destination's own |
+| `distroprefs.rs` | CPAN::Distroprefs (finding and matching prefs documents) and CPAN::Distribution's patch step (`_patch_p_parameter`'s -p0/-p1 guess, `patch -N --fuzz=3`, plus `-t` so it never prompts) | bead reads the user's CPAN.pm prefs without CPAN.pm, YAML.pm or a perl to run them in | unit tests; tests/bead `distroprefs.t`, `distroprefs_patch.t` | patterns are Rust regexes (no look-around or backreferences: such a document is reported and skipped). `module` matches the dist's main module (Dist-Name as Dist::Name), not every package in it, so a document is known to apply before the release is fetched. Patches are local files only (CPAN.pm can download a patch named by a CPAN path) |
 
 ## Artifact repository
 
@@ -331,7 +332,7 @@ The renderers (`event.rs`):
 - `Json`: one object per line, `{"event": "finished", "dist": "Foo-1.0", "how": "built",
   "job": 7, "ms": 1234.5}` (`job` ties a dist's events together, `ms` is since bead
   started). `BEAD_EVENTS=json` prints them on stdout in place of the terminal renderer;
-  `BEAD_EVENTS=json:FILE` appends them to FILE and keeps the terminal as it is. The xt/cpm
+  `BEAD_EVENTS=json:FILE` appends them to FILE and keeps the terminal as it is. The tests/cpm
   harness reads what a run built from this file instead of matching build.log.
 
 The renderer is picked once per logger, so an event costs one virtual call and a JSON
@@ -486,13 +487,13 @@ cycle is dropped for that phase only (cpanm's "Already tried"), never for the wh
 5. Record step times in the artifact repository's install.json, so the estimate is real on
    the second machine or project (no new local files: the artifact already exists).
 
-**Risks**, and the tests that guard them: cycles (cpm `31_circular_dep.t`, carmel
+**Risks**, and the tests that guard them: cycles (cpm `31_circular_dep.t`, bead
 `global_merge_inflight.t`), a failing dist failing exactly its dependents (cpm `36_fail.t`,
-cpanm `bailout.t`, carmel `native_build_failure.t`), timeouts (cpm `28_timeout.t`, carmel
-`configure_timeout.t`), the thread budget (carmel `thread_budget.t`), parallel make
-(carmel `parallel_make.t`), configure-requirement ordering (cpanm `config_deps.t`, cpm
+cpanm `bailout.t`, bead `build_failure.t`), timeouts (cpm `28_timeout.t`, bead
+`configure_timeout.t`), the thread budget (bead `thread_budget.t`), parallel make
+(bead `parallel_make.t`), configure-requirement ordering (cpanm `config_deps.t`, cpm
 `22_toolchain.t`), MYMETA dropping a META requirement (cpanm `mymeta.t`, `features.t`), and a
-build that needs a runtime requirement it didn't declare (carmel `build_needs_runtime.t`).
+build that needs a runtime requirement it didn't declare (bead `build_needs_runtime.t`).
 Steps 3 and 4 change the order of log lines, which the suites don't check but users read.
 
 **Recommendation:** not the full rewrite yet. The headroom is real only for chain-bound trees
@@ -627,7 +628,7 @@ the same. Output and logs are not part of parity. Intentional differences are li
   leaves the file byte-identical.
 - **Benchmarks** (hyperfine): cold and warm cache, `cpanm -L` vs `bead install -L` for the
   dist list above, and `carmel install` vs `bead install` for sample projects, at -j1 and -jN.
-  `xt/bench/run` measures bead's own scenarios.
+  `bench/run` measures bead's own scenarios.
 - **Safety:** every test installs into a temp dir. No test may write to the system perl or the
   user's perl library paths. The test harness sets `PERL5LIB`, `PERL_MM_OPT` and `PERL_MB_OPT` and
   refuses to run if the target dir is outside its temp root.
@@ -639,7 +640,7 @@ the same. Output and logs are not part of parity. Intentional differences are li
 - Default `-j`: number of CPUs, or capped (tests of some dists are heavy and flaky in parallel)?
 - cpanfile evaluation: decided (PER-101). Perl always evaluates the cpanfile, through a
   core-only shim implementing the DSL; the native Rust parser is gone. The cpanfile is read
-  once per command, so one perl start (~14 ms) buys exact semantics. `xt/cpanfile-diff`
+  once per command, so one perl start (~14 ms) buys exact semantics. `tests/cpanfile-diff`
   checks the shim against Module::CPANfile (878 of 895 cpanfiles in ~/dev compared; all match).
 
 ## Carmel issue tracker (github.com/miyagawa/Carmel, open as of 2026-12-23)

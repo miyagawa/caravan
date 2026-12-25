@@ -79,7 +79,7 @@ Each step keeps the four suites green on its own.
    engine looks again. This removes the lock failure in the common case. A cpanfile pin, an
    exact version (`== 3.24`) still fail in `save_snapshot`, with the same message as before;
    a range only too-new releases fit fails in the engine, before a build (step 6). Guarded by
-   `xt/carmel/t/native_core_modules.t` ("an older release when the newest needs a newer perl").
+   `tests/bead/t/core_modules.t` ("an older release when the newest needs a newer perl").
 
 2. **Phase and relationship on edges. Done for the project front end.** The project
    resolver's edges carry the phases that ask for them (`Artifact::phased_requirements`,
@@ -94,8 +94,8 @@ Each step keeps the four suites green on its own.
    `Resolver.why` (a conflict saying "build requires"), and the cpm / `bead install -L`
    path, which still takes its closure from `Engine::edges` / `record_closure` through
    `store::runtime_closure_with`: that moves with the engine onto the worklist (step 4).
-   Guards: `native_list_tree.t`, `build_needs_runtime.t`,
-   `test_deps.t`, `native_test_deps.t`; carton `without.t`, `deps_phase.t`, `tree.t`; cpm
+   Guards: bead `list_tree.t`, `build_needs_runtime.t`,
+   `test_deps_run.t`, `test_deps_snapshot.t`; carton `without.t`, `deps_phase.t`, `tree.t`; cpm
    `39_final_install.t`, `32_feature.t`.
 
 3. **One core rule. Done.** `Resolver::should_handle` and `Engine::check_module` /
@@ -117,9 +117,9 @@ Each step keeps the four suites green on its own.
    `resolve_and_build` no longer has core to reconcile; it stays for the cooldown and for a
    build-only dependency the engine counted as satisfied, until step 4. Guarded by
    `perl::tests::core_count_modes`, `resolver_tests::deprecated_core_is_missing`,
-   `resolver_tests::runtime_closure_from_the_graph`, carmel `native_core_deprecated.t` (a
+   `resolver_tests::runtime_closure_from_the_graph`, bead `core_deprecated.t` (a
    deprecated core module in the snapshot and on `bead exec`'s @INC) and: carmel `core.t`,
-   `core_same.t`, `native_core_modules.t`, `update_core.t`, `perl_count.t`; cpanm
+   `core_same.t`, `update_core.t`, `perl_count.t`; bead `core_modules.t`; cpanm
    `core_contained.t`, `core_new.t`, `self-contained.t`, `deprecated.t`; cpm `24_core.t`,
    `11_target_perl.t`, `14_perl_req.t`.
 
@@ -134,10 +134,10 @@ Each step keeps the four suites green on its own.
    Removes: `Resolver::recurse`, `allowed`, `chosen`, the `prev` stall check, the second engine
    round, `cascade_search` as a separate mode, and `build()`'s target strings. Guards: all of
    them, in particular carmel `resolver.t`, `conflict.t`, `subdep_clobbers_root.t`,
-   `submodule_dep.t`, `global_merge.t`, `global_merge_inflight.t`, `exact.t`, `pin.t`,
-   `update.t`, `native_update.t`, `native_override.t`, `git_other_package.t`,
-   `merge_config.t`, `native_cooldown.t`, `native_cooldown_fallback.t`, `frozen.t`,
-   `native_frozen.t`, `native_platform_pins.t`, `lookup.t`, `version.t`; cpanm
+   `submodule_dep.t`, `exact.t`, `pin.t`, `update.t`, `merge_config.t`, `lookup.t`,
+   `version.t`; bead `global_merge.t`, `global_merge_inflight.t`, `update.t`, `override.t`,
+   `git_other_package.t`, `cooldown.t`, `cooldown_fallback.t`, `frozen.t`,
+   `frozen_mismatch.t`, `platform_pins.t`; cpanm
    `conflict-deps.t`, `dupe.t`, `cascade_search.t`, `mirror-index.t`, `cpanfile_pin.t`,
    `version_range.t`, `module_args_range.t`; cpm `12_range.t`, `15_snapshot.t`,
    `21_resolver_option.t`, `23_same_module.t`, `30_prebuilt.t`, `31_circular_dep.t`.
@@ -182,7 +182,7 @@ Each step keeps the four suites green on its own.
    5.010001"); `App::search_module` leaves that requirement as the cpanfile has it rather than
    raising it to the too-new latest. When step 4 has the Sources in one
    place, this is a filter on the Index/MetaDB/MetaCPAN sources rather than a second look in
-   the engine. Guarded by the same subtest in `native_core_modules.t`, which now checks the
+   the engine. Guarded by the same subtest in bead `core_modules.t`, which now checks the
    `finished` events: 3.24 and 3.22 are never built.
 
 ## Risks
@@ -195,7 +195,7 @@ Each step keeps the four suites green on its own.
   bounded re-plan for it.
 - **Determinism.** `ResolvedGraph::find` takes the first artifact reached. Undef-version
   submodules (`submodule_dep.t`) and duplicate providers depend on the walk order.
-- **Speed.** A hot install takes tens of milliseconds (`xt/bench/quick`). The worklist must
+- **Speed.** A hot install takes tens of milliseconds (`bench/quick`). The worklist must
   not add lookups or allocations on that path, nor any persisted cache: derived state stays
   in memory.
 - **Policies that look alike.** Carmel #65 (a new requirement gets the latest), carton's and

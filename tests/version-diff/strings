@@ -1,0 +1,35 @@
+#!/usr/bin/env perl
+# Compare bead's requirement strings with CPAN::Meta::Requirements' (PER-108).
+#   tests/version-diff/strings [--bead PATH] [CASES]
+# CASES (default: the built-in list) has lines MODE<TAB>REQ...: `str REQ` (one string),
+# `tryadd REQ...` (add_string_requirement in turn, ERR: if one died), `merge REQ...`
+# (add_requirements of each). Prints the lines that differ and a count.
+use strict; use warnings; use CPAN::Meta::Requirements; use File::Temp;
+my $bead = 'target/release/bead';
+if (@ARGV && $ARGV[0] eq '--bead') { shift; $bead = shift }
+my @cases = @ARGV ? do { local @ARGV = @ARGV; map { chomp; $_ } grep /\S/, <> } : map { join "\t", @$_ } (
+  map([str => $_], 'v1.2', 'v1', '1.2.3_4', 'v1.2_3', '1.02.03', '.5', '1.2.3', '>= 0, != 1.25', '>= 0, != 6.04, != 6.05',
+      '!= 2, != 1', '!= 1.0, != 1', '>= 1.0, >= 1', '> 1, < 2', '>= 1, <= 1', '== 1.0', '>=', '== ', '1,,2', ',1', '1,',
+      '1, ', '0', '>= 0', '0.0', '>= 0.0, != 1', 'v5.10.0', '1.10', '010', '99999999999', '1.2.99999999999'),
+  [tryadd => '>= 1.0', '>= 1'], [tryadd => '0.90', '0.9'], [tryadd => '0.7', '0.70'], [tryadd => '<= 2.0', '<= 2'],
+  [tryadd => '!= 2', '!= 1'], [tryadd => '1', '!= 1.0', '!= 1'], [tryadd => '== 1', '2'], [tryadd => '0', '!= 1.25'],
+  [merge => '>= 1.0', '1'], [merge => '!= 3', '!= 1', '!= 2'], [merge => '1.0', '< 2', '!= 1.5'],
+);
+local $SIG{__WARN__} = sub {};
+sub perl_res {
+  my ($m, @f) = @_;
+  my $r = CPAN::Meta::Requirements->new;
+  if ($m eq 'str') { return eval { $r->add_string_requirement(M => $f[0]); $r->requirements_for_module('M') } // 'ERR' }
+  if ($m eq 'merge') { return eval { for (@f) { my $o = CPAN::Meta::Requirements->new; $o->add_string_requirement(M => $_); $r->add_requirements($o) } $r->requirements_for_module('M') } // 'ERR' }
+  my $e = ''; for (@f) { eval { $r->add_string_requirement(M => $_); 1 } or $e = 'ERR:' }
+  return $e . ($r->requirements_for_module('M') // '');
+}
+my $tmp = File::Temp->new; print $tmp "$_\n" for @cases; close $tmp;
+open my $b, '-|', "$bead debug version --strings < $tmp" or die;
+my ($same, $diff) = (0, 0);
+while (<$b>) {
+  chomp; my ($case, $res) = split /\t=>\t/, $_, 2;
+  my $p = perl_res(split /\t/, $case, -1);
+  if ($p eq $res) { $same++ } else { $diff++; print "[$case] perl=[$p] bead=[$res]\n" }
+}
+print "same=$same diff=$diff\n";

@@ -1,0 +1,42 @@
+#!/usr/bin/env perl
+# Compare bead's advisory matching (bead audit) with CPAN::Audit's: for each dist in a CPANSA
+# release file and each release version it lists, which advisories affect that version.
+# CPAN::Audit's rules are taken from its current release: an advisory affects a version when
+# one of its affected_versions ranges includes it (CPAN::Audit::Version::in_range) and none
+# of its fixed_versions does (Query::_includes, which also takes a single string).
+#   tests/audit-diff/run [--bead PATH] FILE    (cpan-security-advisory.json from a CPANSA release)
+use strict; use warnings;
+use CPAN::Audit::Version; use JSON::PP;
+my $bead = 'target/release/bead';
+if (@ARGV && $ARGV[0] eq '--bead') { shift; $bead = shift }
+my $file = shift or die "Usage: $0 [--bead PATH] cpan-security-advisory.json\n";
+my $db = decode_json(do { local $/; open my $f, '<', $file or die "$file: $!"; <$f> });
+local $SIG{__WARN__} = sub {};
+my $v = CPAN::Audit::Version->new;
+sub includes {
+  my ($range, $version) = @_;
+  $range = [$range] unless ref $range;
+  my $rc = 0;
+  $rc += ($v->in_range($version, $_) || 0) for @$range;
+  $rc;
+}
+my %b;
+open my $fh, '-|', $bead, 'debug', 'audit-match', $file or die "$bead: $!";
+while (<$fh>) { chomp; my ($d, $ver, $ids) = split /\t/, $_, 3; $b{"$d\t$ver"} = $ids // '' }
+close $fh or die "$bead debug audit-match failed\n";
+my ($same, $diff, $hit) = (0, 0, 0);
+for my $dist (sort keys %{ $db->{dists} }) {
+  my $d = $db->{dists}{$dist};
+  for my $ver (map { $_->{version} } @{ $d->{versions} || [] }) {
+    my @ids = sort map { $_->{id} } grep {
+      my $f = $_->{fixed_versions};
+      includes($_->{affected_versions}, $ver) && !(defined $f && length $f && includes($f, $ver));
+    } @{ $d->{advisories} || [] };
+    my $p = join ',', @ids;
+    my $r = $b{"$dist\t$ver"};
+    if (!defined $r) { $diff++; print "$dist $ver: bead didn't list it\n"; next }
+    if ($p eq $r) { $same++; $hit++ if @ids } else { $diff++; print "$dist $ver:\n  perl $p\n  bead $r\n" }
+  }
+}
+print "same $same (affected $hit), different $diff\n";
+exit($diff ? 1 : 0);
