@@ -373,7 +373,7 @@ pub struct Engine {
     /// lookahead (PER-131): modules to fetch ahead, while execute() runs
     ahead: lookahead::AheadQueue,
     ahead_seen: Mutex<HashSet<String>>,
-    /// archive name -> its lookahead fetch
+    /// work_name (AUTHOR/Foo-1.0.tar.gz) -> its lookahead fetch
     ahead_cells: Mutex<HashMap<String, lookahead::AheadCell>>,
     install_lock: Mutex<()>,
     installed_dists: AtomicUsize,
@@ -1740,10 +1740,14 @@ impl Engine {
             job.start(Step::Fetch(mask_uri_passwords(&uri)));
             let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.clone() };
             let name = fname.rsplit('/').next().unwrap_or(&fname).to_string();
-            let dest = self.base.join(&name);
+            let work = work_name(dist, &name);
+            let dest = self.base.join(&work);
+            if let Some(parent) = dest.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             // ordinary unpacks go before the lookahead's, urgent ones before both
             let level = if self.is_urgent() { crate::sync::LEVELS - 1 } else { 1 };
-            let ahead = self.fetched_ahead(dist, &uri, &name, level);
+            let ahead = self.fetched_ahead(dist, &uri, &work, level);
 
             let mut file = ahead.is_some().then(|| dest.clone());
             for _try in 0..3 {
@@ -1788,7 +1792,7 @@ impl Engine {
             }
             job.chat(&format!("Unpacking {name}\n"));
             let dir = {
-                let udir = self.unpack_dir(&name);
+                let udir = self.unpack_dir(&work);
                 let _ = std::fs::create_dir_all(&udir);
                 let unpacked = match ahead {
                     Some(d) => Ok(d),
@@ -3161,6 +3165,13 @@ fn cache_namespace(uri: &str) -> String {
     } else {
         sanitize(&host)
     }
+}
+
+/// Where a dist's archive goes in the work directory, and what keys its lookahead fetch:
+/// the author's directory and the file name, so two authors' Foo-1.0.tar.gz don't meet
+/// (PER-147): AUTHOR/Foo-1.0.tar.gz, a directory a file name without an author can't be.
+pub(super) fn work_name(dist: &Dist, name: &str) -> String {
+    if dist.cpanid.is_empty() { name.to_string() } else { format!("{}/{name}", dist.cpanid) }
 }
 
 fn sanitize(s: &str) -> String {

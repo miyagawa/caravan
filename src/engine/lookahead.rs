@@ -80,7 +80,8 @@ impl Engine {
             return;
         }
         let Some(uri) = with_cpan_fallback(&dist.uris).into_iter().next() else { return };
-        let name = dist.filename.clone();
+        let filename = dist.filename.rsplit('/').next().unwrap_or(&dist.filename);
+        let name = work_name(&dist, filename);
         let cell = {
             let mut cells = self.ahead_cells.lock().unwrap();
             if cells.contains_key(&name) {
@@ -125,8 +126,8 @@ impl Engine {
         None
     }
 
-    /// The unpacked archive a lookahead fetched or is fetching for `name`: waits for one in
-    /// progress. None when there's none, or it failed.
+    /// The unpacked archive a lookahead fetched or is fetching for `name` (`work_name`): waits
+    /// for one in progress. None when there's none, or it failed.
     pub(super) fn fetched_ahead(&self, dist: &Dist, uri: &str, name: &str, level: usize) -> Option<PathBuf> {
         let cell = self.ahead_cells.lock().unwrap().get(name)?.clone();
         cell.get_or_init(|| self.fetch_ahead(dist, uri, name, level)).clone()
@@ -135,6 +136,9 @@ impl Engine {
     /// Download (once) and unpack `uri`, quietly: a failure is reported by the dist's own fetch
     fn fetch_ahead(&self, dist: &Dist, uri: &str, name: &str, level: usize) -> Option<PathBuf> {
         let dest = self.base.join(name);
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         if !self.download_cached(dist, uri, &dest).ok()? {
             return None;
         }

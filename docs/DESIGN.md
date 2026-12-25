@@ -576,6 +576,10 @@ sorted by pathname. The file is on by default; `BEAD_NO_INTEGRITY=1` turns it of
   MySetup, the snapshot or local/ are written.
 * Artifacts from before hashes were recorded get theirs from the archive in the
   download cache.
+* A snapshot's dist is reused only from a build of its own pathname: another
+  author's release of the same name and version is another archive. With
+  `--frozen`, a build from another pathname than the snapshot's is refused when
+  the lock has a hash for the snapshot's archive.
 
 cpanm's `--verify` is accepted and ignored with a warning. It compared archives with a
 CHECKSUMS file from the same mirror, which can't catch a tampered mirror, and its
@@ -704,7 +708,8 @@ surface and files and fixes the rest.
 
 Fixed in the shared resolver along the way (Carmel benefits too):
 - A cpanfile `dist => 'AUTHOR/Dist-1.0.tar.gz'` pins the module to that distribution,
-  even when the artifact repository has a newer one that satisfies the version.
+  even when the artifact repository has a newer one that satisfies the version, and to
+  that author's release of it.
 - Requirements new to the snapshot (all of them, without a snapshot) resolve to the
   index's version exactly. The index is the project mirror's if there is one, else
   CPAN's. Before, it was CPAN's only, and as a minimum.

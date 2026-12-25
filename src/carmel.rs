@@ -844,7 +844,7 @@ impl App {
                         } else if let Some(u) = &o.url {
                             Pin::Url(self.local_url(u))
                         } else {
-                            Pin::Dist(crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(o.dist.as_ref()?)).distvname)
+                            Pin::dist(o.dist.as_ref()?)
                         };
                         Some((m.clone(), pin))
                     })
@@ -1829,7 +1829,31 @@ impl App {
             if native() && !self.integrity_path().exists() {
                 eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `bead install` without --frozen to write it, and commit it.");
             }
+            self.check_locked_paths(artifacts)?;
             self.locked_hashes(artifacts)?;
+        }
+        Ok(())
+    }
+
+    /// --frozen: an artifact of a dist the snapshot locks must be built from the snapshot's
+    /// archive. Its hash is locked by that pathname, so a build of another author's dist of
+    /// the same name and version would have nothing to be checked against: refused when the
+    /// lock has a hash for the snapshot's archive (PER-147).
+    fn check_locked_paths(&self, artifacts: &[&Artifact]) -> Result<()> {
+        let Some(snapshot) = self.snapshot()? else { return Ok(()) };
+        let lock = read_integrity(&self.integrity_path())?;
+        let locked: HashMap<&str, String> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty()).map(|d| (d.name.as_str(), crate::dist::expand_pause_path(&d.pathname))).collect();
+        for a in artifacts {
+            let Some(want) = locked.get(a.distname().as_str()) else { continue };
+            if !same_pause_path(a.pathname(), want) && lock.contains_key(want) {
+                let got = if a.pathname().is_empty() { "another source".to_string() } else { a.pathname().to_string() };
+                bail!(
+                    "the artifact {} was built from {got}, but cpanfile.snapshot locks {want} and {} has its hash. `carmel reinstall {}` rebuilds it from the snapshot's archive.\n",
+                    a.distname(),
+                    self.integrity_path().display(),
+                    a.package()
+                );
+            }
         }
         Ok(())
     }
@@ -3382,8 +3406,9 @@ fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &s
 /// Where the cpanfile says a module comes from
 #[derive(Debug, Clone)]
 enum Pin {
-    /// `dist => 'AUTHOR/Foo-1.0.tar.gz'`: the build's Dist-Version
-    Dist(String),
+    /// `dist => 'AUTHOR/Foo-1.0.tar.gz'`: the build's Dist-Version, and its full PAUSE path
+    /// when the pin names the author (another author's Foo-1.0 isn't it)
+    Dist(String, Option<String>),
     /// `url => ...`: what the build was made from (a URL, or an absolute path)
     Url(String),
     /// `git => URL, ref => REF`
@@ -3391,6 +3416,12 @@ enum Pin {
 }
 
 impl Pin {
+    fn dist(path: &str) -> Pin {
+        let path = crate::dist::expand_pause_path(path);
+        let info = crate::dist::DistnameInfo::new(&path);
+        Pin::Dist(info.distvname, (!info.cpanid.is_empty()).then_some(path))
+    }
+
     /// Built from a git repo, a local path or a URL outside CPAN's authors/id, as a cpanfile
     /// `git` or `url` asked: not CPAN's release of that version
     fn from_elsewhere(a: &Artifact) -> bool {
@@ -3399,7 +3430,7 @@ impl Pin {
 
     fn matches(&self, a: &Artifact) -> bool {
         match self {
-            Pin::Dist(d) => &a.distname() == d,
+            Pin::Dist(d, path) => &a.distname() == d && path.as_ref().is_none_or(|p| same_pause_path(a.pathname(), p)),
             Pin::Url(u) => a.target() == Some(u.as_str()),
             Pin::Git(g, r) => a.git() == Some((g.as_str(), r.as_deref())),
         }
@@ -3740,6 +3771,9 @@ impl<'a> Resolver<'a> {
         match src {
             ArtifactSource::Snapshot => {
                 let d = q.dist?;
+                // the snapshot's own release: another author's dist of the same name and
+                // version is another archive (PER-147)
+                let ok = |a: &Artifact| ok(a) && (d.pathname.is_empty() || same_pause_path(a.pathname(), &d.pathname));
                 Some(repo.find_dist_where(module, &d.name, ok).or_else(|| repo.find_dist(module, &d.name).filter(|a| ok(a))))
             }
             ArtifactSource::CpanfilePin => {
@@ -3838,12 +3872,18 @@ impl<'a> Resolver<'a> {
         let d = self.snapshot?.find_module(module)?;
         // pinned elsewhere: the snapshot's dist counts only if its build is from there
         match self.pin_for(module) {
-            Some(Pin::Dist(dv)) if dv != &d.name => return None,
+            Some(Pin::Dist(dv, path)) if dv != &d.name || path.as_ref().is_some_and(|p| !same_pause_path(&d.pathname, p)) => return None,
             Some(p @ (Pin::Url(_) | Pin::Git(..))) if self.repo.find_dist_where(module, &d.name, |a| p.matches(a)).is_none() => return None,
             _ => {}
         }
         accepts_all(root, &d.provides).then_some(d)
     }
+}
+
+/// Two PAUSE paths for the same archive, either written short (AUTHOR/Foo-1.0.tar.gz) or in
+/// full (A/AU/AUTHOR/Foo-1.0.tar.gz)
+fn same_pause_path(a: &str, b: &str) -> bool {
+    a == b || crate::dist::expand_pause_path(a) == crate::dist::expand_pause_path(b)
 }
 
 fn accepts_all(reqs: &Requirements, provides: &BTreeMap<String, Option<String>>) -> bool {
@@ -4813,8 +4853,18 @@ mod resolver_tests {
         let mut r = resolver(&f, &repo, None, &core);
         assert_eq!(run(&r, &[("App", "0")]).unwrap().0, vec!["App-1.0", "Sax-2.0"]);
         r = resolver(&f, &repo, None, &core);
-        r.pins = [("Sax".to_string(), Pin::Dist("Sax-1.0".into()))].into();
+        r.pins = [("Sax".to_string(), Pin::Dist("Sax-1.0".into(), None))].into();
         assert_eq!(run(&r, &[("App", "0"), ("Sax", "0")]).unwrap().0, vec!["App-1.0", "Sax-1.0"]);
+    }
+
+    /// A `dist` pin naming the author keeps it; the snapshot's pathname is compared in full,
+    /// whether written short or not (PER-147)
+    #[test]
+    fn dist_pin_keeps_the_author() {
+        assert!(matches!(Pin::dist("BETA/Foo-1.0.tar.gz"), Pin::Dist(d, Some(p)) if d == "Foo-1.0" && p == "B/BE/BETA/Foo-1.0.tar.gz"));
+        assert!(matches!(Pin::dist("Foo-1.0.tar.gz"), Pin::Dist(d, None) if d == "Foo-1.0"));
+        assert!(same_pause_path("BETA/Foo-1.0.tar.gz", "B/BE/BETA/Foo-1.0.tar.gz"));
+        assert!(!same_pause_path("A/AS/ASTRA/Foo-1.0.tar.gz", "B/BE/BETA/Foo-1.0.tar.gz"));
     }
 
     /// What goes on @INC: the runtime edges' closure, without build-only dependencies; a
