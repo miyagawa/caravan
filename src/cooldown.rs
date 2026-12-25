@@ -4,6 +4,9 @@
 //! It never touches what the snapshot pins, or explicit pins (`== 1.0`, dist, url, git).
 //! Release dates come from MetaCPAN, cached (they never change). Not the tarball's
 //! Last-Modified: a re-copied BackPAN served 2025 for releases from 2014-2021.
+//! The same answer says which perl a release requires, which the perl ceiling (PER-35)
+//! reads to pass over releases that need a newer perl than the cpanfile's `requires 'perl'`;
+//! `older_release_where` serves both.
 
 use crate::http::Http;
 use crate::index::Found;
@@ -126,11 +129,30 @@ pub fn too_new(released: u64) -> bool {
     now().saturating_sub(released) < secs()
 }
 
+static METACPAN_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A GET from MetaCPAN; None for a 404, and for the rest of the run once it couldn't be
+/// reached (offline, each request would wait out its retries)
+fn metacpan_get(http: &Http, url: &str) -> Option<String> {
+    use std::sync::atomic::Ordering;
+    if METACPAN_DOWN.load(Ordering::Relaxed) {
+        return None;
+    }
+    match http.get_string(url) {
+        Ok(t) => t,
+        Err(e) => {
+            crate::trace::mark(|| format!("MetaCPAN can't be reached, not asking it again: {e}"));
+            METACPAN_DOWN.store(true, Ordering::Relaxed);
+            None
+        }
+    }
+}
+
 /// One MetaCPAN download_url answer: the newest release on CPAN providing `package` within
 /// `range`, with its date
 fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Found, u64)> {
     let q = range.map(|r| format!("?version={}", crate::http::uri_escape(r))).unwrap_or_default();
-    let text = http.get_string(&format!("https://fastapi.metacpan.org/v1/download_url/{package}{q}")).ok()??;
+    let text = metacpan_get(http, &format!("https://fastapi.metacpan.org/v1/download_url/{package}{q}"))?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let dl = v["download_url"].as_str()?;
     let idx = dl.find("/authors/id/")?;
@@ -157,20 +179,98 @@ fn remember(cache_dir: &Path, pathname: &str, t: u64) {
     let _ = std::fs::write(&file, t.to_string());
 }
 
+/// The perl cache (PER-35): a release's `requires 'perl'`, "" for none. It never changes
+/// either; filled by the same MetaCPAN answer as the date.
+fn perl_cache_file(cache_dir: &Path, pathname: &str) -> std::path::PathBuf {
+    cache_dir.join("release-perl-metacpan").join(pathname.replace('/', "%"))
+}
+
+/// MetaCPAN's release API for `pathname`, with its date and its perl requirement cached.
+/// None for a release MetaCPAN doesn't know (a DarkPAN's), or when it can't be reached.
+fn fetch_release(http: &Http, cache_dir: &Path, pathname: &str) -> Option<(u64, String)> {
+    let parts: Vec<&str> = pathname.split('/').collect();
+    let author = parts.get(2)?;
+    let release = crate::dist::DistnameInfo::new(pathname).distvname;
+    let text = metacpan_get(http, &format!("https://fastapi.metacpan.org/v1/release/{author}/{release}"))?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    store_release(cache_dir, pathname, if v["release"].is_object() { &v["release"] } else { &v })
+}
+
+/// Cache a MetaCPAN release's date and perl requirement
+fn store_release(cache_dir: &Path, pathname: &str, r: &serde_json::Value) -> Option<(u64, String)> {
+    let t = parse_date(r["date"].as_str()?)?;
+    remember(cache_dir, pathname, t);
+    let perl = dependency_perl(&r["dependency"]);
+    let file = perl_cache_file(cache_dir, pathname);
+    if let Some(p) = file.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let _ = std::fs::write(&file, &perl);
+    Some((t, perl))
+}
+
+/// Ask MetaCPAN once, for many releases (A/AU/AUTHOR/Dist-1.0.tar.gz), for what
+/// `release_perl` and `release_date` answer, so that checking a whole tree is a request or
+/// two rather than one per release. What it doesn't answer is asked one by one later.
+pub fn prefetch(http: &Http, cache_dir: &Path, pathnames: &[String]) {
+    let want: Vec<(&str, String, &String)> = pathnames
+        .iter()
+        .filter(|p| !perl_cache_file(cache_dir, p).exists())
+        .filter_map(|p| Some((*p.split('/').collect::<Vec<_>>().get(2)?, crate::dist::DistnameInfo::new(p).distvname, p)))
+        .filter(|(_, name, _)| !name.is_empty())
+        .collect();
+    for chunk in want.chunks(50) {
+        let names: Vec<&str> = chunk.iter().map(|(_, n, _)| n.as_str()).collect();
+        let q = serde_json::json!({
+            "size": chunk.len() * 2,
+            "query": {"terms": {"name": names}},
+            "_source": ["name", "author", "date", "dependency.module", "dependency.version", "dependency.phase", "dependency.relationship"],
+        });
+        let url = format!("https://fastapi.metacpan.org/v1/release/_search?source={}", crate::http::uri_escape(&q.to_string()));
+        let Some(v) = metacpan_get(http, &url).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return };
+        for hit in v["hits"]["hits"].as_array().into_iter().flatten() {
+            let r = &hit["_source"];
+            if let Some((_, _, p)) = chunk.iter().find(|(a, n, _)| r["author"] == *a && r["name"] == n.as_str()) {
+                store_release(cache_dir, p, r);
+            }
+        }
+    }
+}
+
+/// The perl a release's `dependency` list (MetaCPAN) requires to configure, build or run:
+/// the highest of them, "" for none
+fn dependency_perl(deps: &serde_json::Value) -> String {
+    use crate::version::Version;
+    deps.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["module"] == "perl" && d["relationship"] == "requires" && matches!(d["phase"].as_str(), Some("configure" | "build" | "runtime")))
+        .filter_map(|d| d["version"].as_str().map(String::from))
+        .max_by_key(|v| Version::parse(&crate::store::decimal_perl_version(v)).unwrap_or_else(Version::zero))
+        .unwrap_or_default()
+}
+
 /// When `pathname` (A/AU/AUTHOR/Dist-1.0.tar.gz) was released: MetaCPAN's release API,
 /// cached. None for a release MetaCPAN doesn't know (a DarkPAN's)
 pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
     if let Some(t) = std::fs::read_to_string(cache_file(cache_dir, pathname)).ok().and_then(|s| s.trim().parse().ok()) {
         return Some(t);
     }
-    let parts: Vec<&str> = pathname.split('/').collect();
-    let author = parts.get(2)?;
-    let release = crate::dist::DistnameInfo::new(pathname).distvname;
-    let text = http.get_string(&format!("https://fastapi.metacpan.org/v1/release/{author}/{release}")).ok()??;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let t = parse_date(v["date"].as_str().or_else(|| v["release"]["date"].as_str())?)?;
-    remember(cache_dir, pathname, t);
-    Some(t)
+    fetch_release(http, cache_dir, pathname).map(|(t, _)| t)
+}
+
+/// The perl `pathname` requires (configure, build or runtime), "" for none: MetaCPAN's
+/// release API, cached. None when MetaCPAN doesn't know the release or can't be reached.
+pub fn release_perl(http: &Http, cache_dir: &Path, pathname: &str) -> Option<String> {
+    if let Some(p) = cached_release_perl(cache_dir, pathname) {
+        return Some(p);
+    }
+    fetch_release(http, cache_dir, pathname).map(|(_, p)| p)
+}
+
+/// `release_perl` from the cache only, never the network
+pub fn cached_release_perl(cache_dir: &Path, pathname: &str) -> Option<String> {
+    std::fs::read_to_string(perl_cache_file(cache_dir, pathname)).ok().map(|s| s.trim().to_string())
 }
 
 /// The newest release of `package` that fits `range`, is below `below` (the too-new
@@ -178,6 +278,13 @@ pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64
 /// too, each dated by MetaCPAN; MetaCPAN's download_url (CPAN releases only) when the
 /// history can't be had.
 pub fn older_release(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str) -> Option<Found> {
+    older_release_where(http, cache_dir, package, range, below, &|f| release_date(http, cache_dir, f).is_some_and(|t| !too_new(t)))
+}
+
+/// The newest release of `package` that fits `range`, is below `below` and that `ok` takes
+/// (given its pathname): the cooldown's date, the perl a release needs (PER-35). The 12
+/// newest candidates are tried.
+pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str, ok: &dyn Fn(&str) -> bool) -> Option<Found> {
     use crate::version::Version;
     let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
     let req = crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default();
@@ -195,12 +302,9 @@ pub fn older_release(http: &Http, cache_dir: &Path, package: &str, range: Option
         cands.sort_by(|a, b| b.0.cmp(&a.0));
         cands.dedup_by(|a, b| a.0 == b.0);
         for (_, v, f) in cands.into_iter().take(12) {
-            match release_date(http, cache_dir, &f) {
-                Some(t) if !too_new(t) => {
-                    let download_uri = Some(format!("{METACPAN_FILES}/authors/id/{f}"));
-                    return Some(Found { package: package.to_string(), version: Some(v), distfile: f, download_uri });
-                }
-                _ => continue,
+            if ok(&f) {
+                let download_uri = Some(format!("{METACPAN_FILES}/authors/id/{f}"));
+                return Some(Found { package: package.to_string(), version: Some(v), distfile: f, download_uri });
             }
         }
         return None;
@@ -215,7 +319,7 @@ pub fn older_release(http: &Http, cache_dir: &Path, package: &str, range: Option
         };
         let (found, date) = download_url(http, package, Some(&r))?;
         remember(cache_dir, &found.distfile, date);
-        if !too_new(date) {
+        if ok(&found.distfile) {
             return Some(found);
         }
         below = found.version.clone()?;
@@ -240,5 +344,19 @@ mod tests {
         assert_eq!(parse_date("1970-01-01T00:00:00"), Some(0));
         assert_eq!(parse_date("2024-08-16T22:25:06"), Some(1723847106));
         assert_eq!(parse_date("2000-03-01T00:00:00Z"), Some(951868800));
+    }
+
+    #[test]
+    fn perl_from_dependencies() {
+        let deps = serde_json::json!([
+            {"module": "perl", "phase": "runtime", "relationship": "requires", "version": "5.008001"},
+            {"module": "perl", "phase": "configure", "relationship": "requires", "version": "5.010001"},
+            {"module": "perl", "phase": "test", "relationship": "requires", "version": "5.036"},
+            {"module": "perl", "phase": "runtime", "relationship": "recommends", "version": "5.020"},
+            {"module": "Carp", "phase": "runtime", "relationship": "requires", "version": "0"}
+        ]);
+        assert_eq!(dependency_perl(&deps), "5.010001");
+        assert_eq!(dependency_perl(&serde_json::json!([])), "");
+        assert_eq!(dependency_perl(&serde_json::Value::Null), "");
     }
 }

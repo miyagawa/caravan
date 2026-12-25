@@ -209,9 +209,20 @@ and exits with a failure status if any suite fails.
   cpanfile that branches on `$^O` keeps another OS's pins. An OS whose evaluation dies is
   skipped.
   A release that needs a newer perl than `requires 'perl'` allows is passed over for an older
-  one (PER-35): the lock puts `< V` on the modules it was picked for, and resolves again,
-  until a release fits. Where the cpanfile rules that out (a pin, `== V`, a range only newer
-  releases fit) the snapshot isn't written, and the error says which release needs which perl.
+  one (PER-35), before it's built. The engine reads the perl a release needs from what it
+  already has: the artifact's MYMETA when the release is built, MetaCPAN's answer when it's
+  cached, else the archive's META once fetched (before configure). It then takes the newest
+  older release that fits the requirement and, by MetaCPAN's release API, the perl (and the
+  cooldown, if set), from MetaDB's history as the cooldown does. `bead update` (and an install
+  without a snapshot, which raises each module to the latest) asks the same of the latest it
+  would raise a module to, with one batched MetaCPAN query for the whole tree. MetaCPAN's
+  answers are cached in the download cache (`release-perl-metacpan`, beside the dates), as they
+  never change. Not with `--frozen` or `--cached`; offline, or when nothing older is known to
+  fit, the release is built and the check after the build decides: the lock puts `< V` on the
+  modules it was picked for, and resolves again, until a release fits (that also covers a META
+  that doesn't say what MYMETA does, and a too-new artifact the lock walks to first). Where the
+  cpanfile rules that out (a pin, `== V`, a range only newer releases fit) the snapshot isn't
+  written, and the error says which release needs which perl.
 - **One resolver (PER-35).** The engine and Carmel's resolver both pick versions today; the
   plan to make them one, step by step, is in [RESOLVER.md](RESOLVER.md).
 - **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or

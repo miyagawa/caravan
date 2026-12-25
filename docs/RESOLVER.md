@@ -125,11 +125,24 @@ Each step keeps the four suites green on its own.
    `keep_other_platform_pins`' second graph walk over the old snapshot, the engine's own
    staging-@INC "is it satisfied" scan for artifact-repository builds.
 
-6. **The perl ceiling at lookup time.** Step 1 finds a too-new release after building it, and
-   each one costs an engine round (HTML::Tagset: 3.24, then 3.22, then 3.20). With a `Source`
-   that knows each release's `requires 'perl'` (MetaCPAN's `release.dependency`, or the fetched
-   META before configure), the pick skips them directly. Only worth it once step 4 has the
-   Sources in one place.
+6. **The perl ceiling at lookup time. Done (ahead of step 4).** Step 1 found a too-new release
+   after building it, and each one cost a build and an engine round (HTML::Tagset: 3.24, then
+   3.22, then 3.20: three rounds, three builds). Now the engine checks a pick before it builds
+   it (`Engine::set_perl_ceiling`, `older_for_perl` in `install_module_inner`): the perl it
+   needs comes from the artifact's MYMETA when it's built, MetaCPAN's cached answer, else the
+   fetched archive's META before configure. A too-new pick is swapped for the newest older
+   release that fits the requirement and the perl (`cooldown::older_release_where`: MetaDB's
+   history, each candidate's perl from MetaCPAN's `release.dependency`, cached in
+   `release-perl-metacpan` beside the cooldown's dates). `bead update` and an install without a
+   snapshot raise each module to a floor, the latest; `App::search_module` makes it the newest
+   release that fits instead (one batched MetaCPAN `_search` for the tree, `cooldown::prefetch`).
+   HTML::Tagset now takes one engine round and one build (3.20). Step 1 stays as the backstop:
+   offline (MetaCPAN is asked at most once a run once it fails), `--cached`, a META that
+   doesn't declare it, or a too-new artifact the Carmel resolver walks to first (its
+   "latest" floor, one engine round with nothing built). When step 4 has the Sources in one
+   place, this is a filter on the Index/MetaDB/MetaCPAN sources rather than a second look in
+   the engine. Guarded by the same subtest in `native_core_modules.t`, which now checks the
+   `finished` events: 3.24 and 3.22 are never built.
 
 ## Risks
 
@@ -149,8 +162,8 @@ Each step keeps the four suites green on its own.
   conflict), the cooldown (PER-91/116/119), `--frozen`. Each is a policy bit today, spread over
   `prefer_latest`, `frozen`, `full_update` and `Resolver.latest`. Moving them one at a time,
   with their tests, is safer than all at once.
-- **Step 1.** Each too-new release costs an engine round and a build of a release that's
-  then thrown away. `< V` is put on the module's version: if a module's version stayed the same
+- **Step 1.** Where step 6 can't tell before the build, each too-new release costs an engine
+  round and a build of a release that's then thrown away. `< V` is put on the module's version: if a module's version stayed the same
   across releases, the older ones are ruled out too, and the lock fails with the old message.
   A module whose `bead update` floor conflicts with the constraint goes back to the cpanfile's
   requirement for that run.

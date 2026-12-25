@@ -902,8 +902,9 @@ impl App {
 
     /// Build what's missing into the artifact repository (Carmel::Builder->install).
     /// `constraints`: (module, requirement) pairs that narrow a module without asking for it
-    /// (see `Constraint`)
-    fn build(&self, reqs: &Requirements, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool, constraints: &[Constraint]) -> Result<Vec<PathBuf>> {
+    /// (see `Constraint`). `perl_ceiling`: pass over releases that need a newer perl than
+    /// the cpanfile's `requires 'perl'` before building them (PER-35)
+    fn build(&self, reqs: &Requirements, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool, constraints: &[Constraint], perl_ceiling: bool) -> Result<Vec<PathBuf>> {
         let home = bead_home();
         let tmp = home.join("tmp").join(format!("carmel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -974,6 +975,12 @@ impl App {
             engine.set_integrity(read_integrity(&self.integrity_path())?);
         }
         engine.set_constraints(&constraints.iter().map(|c| (c.module.clone(), c.req.clone())).collect::<Vec<_>>());
+        // the release's META says which perl it needs; MetaCPAN, which perl the older ones
+        // need. Not with --cached (offline, vendor/cache has what it has) or --frozen (the
+        // snapshot decides): the check after the build still stands
+        if perl_ceiling && let Some(v) = self.perl_ceiling() {
+            engine.set_perl_ceiling(v);
+        }
         let ok = engine.run();
         BUILT.fetch_add(engine.built_count(), std::sync::atomic::Ordering::Relaxed);
         if !ok {
@@ -1037,9 +1044,36 @@ impl App {
                 }
             }
         };
+        // PER-35: the newest release that runs on the cpanfile's requires 'perl' (the engine
+        // passes the newer ones over too, but only within what this asks for)
+        let found = match self.perl_ceiling() {
+            Some(min) if !version.is_some_and(|v| v.trim_start().starts_with("==")) => {
+                let (http, cache) = (&self.http, cache_dir());
+                let path = crate::dist::expand_pause_path(&found.distfile);
+                let fits = |pathname: &str| crate::cooldown::release_perl(http, &cache, pathname).is_some_and(|p| p.is_empty() || !crate::engine::perl_too_new(&p, &min));
+                if crate::cooldown::release_perl(http, &cache, &path).is_some_and(|p| !p.is_empty() && crate::engine::perl_too_new(&p, &min)) {
+                    let below = found.version.clone().unwrap_or_default();
+                    let cooldown = crate::cooldown::applies(module);
+                    let ok = |f: &str| fits(f) && (!cooldown || crate::cooldown::release_date(http, &cache, f).is_some_and(|t| !crate::cooldown::too_new(t)));
+                    crate::trace::mark(|| format!("{} needs a newer perl than {}: looking for an older {module}", found.distfile, min.canonical()));
+                    // none known to fit: the newest, and the check after the build says why
+                    crate::cooldown::older_release_where(http, &cache, module, version, &below, &ok).unwrap_or(found)
+                } else {
+                    found
+                }
+            }
+            _ => found,
+        };
         let path = crate::dist::expand_pause_path(&found.distfile);
         let info = crate::dist::DistnameInfo::new(&path);
         Some((info.distvname, found.version.unwrap_or_else(|| "0".into())))
+    }
+
+    /// The cpanfile's `requires 'perl'`, when releases that need a newer perl are passed
+    /// over as they're picked (PER-35): not with --frozen (the snapshot decides) or --cached
+    /// (offline: vendor/cache has what it has)
+    fn perl_ceiling(&self) -> Option<Version> {
+        self.min_perl().filter(|_| !self.frozen.get() && !cached())
     }
 
     /// bead's own commands: why `module` (wanted as `req`) has no artifact after a build
@@ -1401,6 +1435,13 @@ impl App {
                 (checks, missing) = walk(&requirements)?;
             }
             checks.extend(missing.map.keys().cloned());
+            // which perl each release needs, from MetaCPAN in a request or two, not one each
+            if self.perl_ceiling().is_some() {
+                let index = self.mirror().and_then(|m| self.mirror_index(&m)).or_else(|| self.cpan_index());
+                let paths: std::collections::BTreeSet<String> = checks.iter().filter_map(|m| index.as_ref()?.lookup(m)).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect();
+                let paths: Vec<String> = paths.into_iter().collect();
+                crate::cooldown::prefetch(&self.http, &cache_dir(), &paths);
+            }
             for m in checks {
                 check(&mut requirements, &m, false, None)?;
             }
@@ -1544,7 +1585,7 @@ impl App {
                 // the engine looks again with the new constraints: it knows what's on CPAN,
                 // where the artifact repository may have no older release at all
                 prev = None;
-                chosen = Some(self.build(&root, snapshot, mirror.clone(), false, &constraints)?.into_iter().collect());
+                chosen = Some(self.build(&root, snapshot, mirror.clone(), false, &constraints, !test_deps)?.into_iter().collect());
                 continue;
             }
             if missing.map.is_empty() {
@@ -1612,7 +1653,7 @@ impl App {
             for (m, v) in &missing.map {
                 all.add(m, v);
             }
-            chosen = Some(self.build(&all, snapshot, mirror.clone(), false, &constraints)?.into_iter().collect());
+            chosen = Some(self.build(&all, snapshot, mirror.clone(), false, &constraints, !test_deps)?.into_iter().collect());
         }
     }
 
@@ -1625,7 +1666,7 @@ impl App {
             };
             reqs.try_add(m, &v).map_err(|e| anyhow!("{e}\n"))?;
         }
-        let built = self.build(&reqs, None, None, false, &[])?;
+        let built = self.build(&reqs, None, None, false, &[], false)?;
         let arts: Vec<Artifact> = built.iter().filter_map(|p| Artifact::load(p).ok()).collect();
         let mut failed = vec![];
         'module: for (module, want) in &reqs.map {
@@ -1657,7 +1698,7 @@ impl App {
                 bail!("{m} is not found in cpanfile.snapshot\n");
             }
         }
-        self.build(&reqs, Some(&snapshot), self.mirror(), true, &[])?;
+        self.build(&reqs, Some(&snapshot), self.mirror(), true, &[], false)?;
         self.cmd_install(&[])
     }
 

@@ -272,6 +272,9 @@ pub struct Engine {
     /// whether a module from perl's own lib satisfies a requirement, as the project's resolver
     /// decides it
     core_floor: Option<crate::perl::CoreList>,
+    /// the cpanfile's `requires 'perl'` (PER-35): a release from CPAN that needs a newer
+    /// perl is passed over for the newest older one that fits, before it's built
+    perl_ceiling: Option<Version>,
     http: Http,
     pub log: Logger,
     pub base: PathBuf,
@@ -430,6 +433,7 @@ impl Engine {
             checker,
             target_core,
             core_floor: None,
+            perl_ceiling: None,
             http: Http::new(),
             log,
             base,
@@ -907,62 +911,91 @@ impl Engine {
             job.chat(&format!("{module} is in {}, which the cpanfile takes from elsewhere for {pinned}\n", dist.dist));
             return self.install_dep(&pinned, depth, None, Some(id), None);
         }
-        if self.global_merge()
-            && let Some(v) = dist.module_version.clone().or_else(|| (!dist.version.is_empty()).then(|| dist.version.clone()))
-        {
-            self.state.lock().unwrap().chosen.insert(module.to_string(), v);
-        }
-
-        if !dist.distvname.is_empty() {
-            let mut st = self.state.lock().unwrap();
-            if let Some(&other) = st.dists.get(&dist.distvname) {
-                drop(st);
-                job.chat(&format!("Already tried {}. Skipping.\n", dist.distvname));
-                return self.wait_for(Some(id), other).unwrap_or(DepOutcome::Satisfied);
+        // a release that needs a newer perl than the cpanfile's requires 'perl' is passed over
+        // (PER-35), by what's known before it's fetched (the artifact's META when it's built,
+        // else MetaCPAN's answer if it's cached), then by the archive's META. Each pass of
+        // the loop is a release; a few, in case META lies
+        let ceiling = self.perl_ceiling.as_ref().filter(|_| self.perl_ceiling_applies(module, version, &dist, dep));
+        let mut tries = 0;
+        let mut working = false;
+        let dir = loop {
+            if self.global_merge()
+                && let Some(v) = dist.module_version.clone().or_else(|| (!dist.version.is_empty()).then(|| dist.version.clone()))
+            {
+                self.state.lock().unwrap().chosen.insert(module.to_string(), v);
             }
-            st.dists.insert(dist.distvname.clone(), id);
-        }
 
-        if self.opts.cmd == Cmd::Info {
-            println!("{}/{}", dist.cpanid, dist.filename);
-            return DepOutcome::Satisfied;
-        }
-
-        if let Some(dmod) = dist.module.clone() {
-            let mv = dist.module_version.clone().unwrap_or_default();
-            if !satisfy_version(&mv, version.unwrap_or("0")) {
-                job.diag(&format!("Found {} {} which doesn't satisfy {}.\n", dmod, mv, version.unwrap_or("")), !self.opts.no_summary);
-                return DepOutcome::Failed;
+            if !dist.distvname.is_empty() {
+                let mut st = self.state.lock().unwrap();
+                if let Some(&other) = st.dists.get(&dist.distvname) {
+                    drop(st);
+                    job.chat(&format!("Already tried {}. Skipping.\n", dist.distvname));
+                    return self.wait_for(Some(id), other).unwrap_or(DepOutcome::Satisfied);
+                }
+                st.dists.insert(dist.distvname.clone(), id);
             }
-            let requirement = match &dist.module_version {
-                Some(v) if !v.is_empty() => format!("{}{}", if version.is_some() { "==" } else { "" }, v),
-                _ => "0".into(),
-            };
-            let (ok, local) = self.check_module(&dmod, &requirement);
-            if self.opts.skip_installed && ok {
-                job.diag(&format!("{} is up to date. ({})\n", dmod, local.unwrap_or_default()), true);
+
+            if self.opts.cmd == Cmd::Info {
+                println!("{}/{}", dist.cpanid, dist.filename);
                 return DepOutcome::Satisfied;
             }
-        }
 
-        if dist.dist == "perl" {
-            job.diag(&format!("skipping {}\n", dist.pathname.clone().unwrap_or_default()), false);
-            return DepOutcome::Satisfied;
-        }
+            if let Some(dmod) = dist.module.clone() {
+                let mv = dist.module_version.clone().unwrap_or_default();
+                if !satisfy_version(&mv, version.unwrap_or("0")) {
+                    job.diag(&format!("Found {} {} which doesn't satisfy {}.\n", dmod, mv, version.unwrap_or("")), !self.opts.no_summary);
+                    return DepOutcome::Failed;
+                }
+                let requirement = match &dist.module_version {
+                    Some(v) if !v.is_empty() => format!("{}{}", if version.is_some() { "==" } else { "" }, v),
+                    _ => "0".into(),
+                };
+                let (ok, local) = self.check_module(&dmod, &requirement);
+                if self.opts.skip_installed && ok {
+                    job.diag(&format!("{} is up to date. ({})\n", dmod, local.unwrap_or_default()), true);
+                    return DepOutcome::Satisfied;
+                }
+            }
 
-        if let Some(prebuilt) = self.prebuilt(&dist) {
-            return self.install_prebuilt(job, id, &dist, &prebuilt, depth);
-        }
+            if dist.dist == "perl" {
+                job.diag(&format!("skipping {}\n", dist.pathname.clone().unwrap_or_default()), false);
+                return DepOutcome::Satisfied;
+            }
 
-        job.emit(&Event::Working { module });
+            if let Some(c) = ceiling.filter(|_| tries < 4) {
+                let want = match self.prebuilt(&dist) {
+                    Some(p) => Meta::load_first(&p, &["blib/meta/MYMETA.json", "MYMETA.json"]).and_then(|(_, m)| meta_perl(&m)),
+                    None => dist.pathname.as_deref().and_then(|p| crate::cooldown::cached_release_perl(&self.cache_dir, &crate::dist::expand_pause_path(p))),
+                };
+                if let Some(older) = self.older_for_perl(job, module, version, &dist, want, c) {
+                    (dist, tries) = (older, tries + 1);
+                    continue;
+                }
+            }
 
-        let dir = match dist.dir.clone() {
-            Some(d) => Some(d),
-            None => self.fetch_module(job, &mut dist),
-        };
-        let Some(dir) = dir else {
-            job.fail(&format!("Failed to fetch distribution {}", dist.distvname), true);
-            return DepOutcome::Failed;
+            if let Some(prebuilt) = self.prebuilt(&dist) {
+                return self.install_prebuilt(job, id, &dist, &prebuilt, depth);
+            }
+
+            if !std::mem::replace(&mut working, true) {
+                job.emit(&Event::Working { module });
+            }
+
+            let dir = match dist.dir.clone() {
+                Some(d) => Some(d),
+                None => self.fetch_module(job, &mut dist),
+            };
+            let Some(dir) = dir else {
+                job.fail(&format!("Failed to fetch distribution {}", dist.distvname), true);
+                return DepOutcome::Failed;
+            };
+            if let Some(c) = ceiling.filter(|_| tries < 4)
+                && let Some(older) = self.older_for_perl(job, module, version, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m)), c)
+            {
+                (dist, tries) = (older, tries + 1);
+                continue;
+            }
+            break dir;
         };
         job.chat(&format!("Entering {}\n", dir.display()));
 
@@ -1061,8 +1094,12 @@ impl Engine {
         self.core_floor = Some(core);
     }
 
-    /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
-    /// `name` is what the log calls it.
+    /// Pass over releases that need a newer perl than `v` (the cpanfile's `requires 'perl'`)
+    /// for the newest older release that fits (PER-35)
+    pub fn set_perl_ceiling(&mut self, v: Version) {
+        self.perl_ceiling = Some(v);
+    }
+
     /// Requirements that narrow modules without asking for them (an older release where the
     /// newest needs a newer perl than the cpanfile allows): merged into what's wanted of each
     /// from the start, so every lookup of the module sees them (global merge only)
@@ -1073,6 +1110,8 @@ impl Engine {
         }
     }
 
+    /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
+    /// `name` is what the log calls it.
     pub fn set_local_index(&mut self, name: &str, index: PackagesIndex) {
         self.opts.mirror_index = Some(name.to_string());
         let _ = self.local_index.set(Some(index));
@@ -1225,6 +1264,43 @@ impl Engine {
                 None
             }
         }
+    }
+
+    /// Whether the perl ceiling (PER-35) can pass `dist` over for an older release: a
+    /// release found on CPAN for `module`, not one the snapshot pins, the cpanfile takes from
+    /// a dist, url or git, or a requirement asks for exactly (`== 3.24`)
+    fn perl_ceiling_applies(&self, module: &str, version: Option<&str>, dist: &Dist, dep: Option<&Dep>) -> bool {
+        let elsewhere = |dist: &Option<String>, url: &Option<String>, git: &Option<String>| dist.is_some() || url.is_some() || git.is_some();
+        dist.source == Source::Cpan
+            && !dist.pinned
+            && dist.dir.is_none()
+            && dist.pathname.is_some()
+            && !version.is_some_and(|v| v.trim_start().starts_with("=="))
+            && !dep.is_some_and(|d| elsewhere(&d.dist, &d.url, &d.git))
+            && !self.cpanfile_global.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| elsewhere(&o.dist, &o.url, &o.git))
+    }
+
+    /// PER-35: when `want` (`dist`'s requirement on perl) asks for a newer perl than `ceiling`, the newest older
+    /// release of `module` that fits `version` and, by MetaCPAN, the ceiling (and the cooldown,
+    /// when there is one). None to go on with `dist`: it fits, or nothing older is known to
+    /// fit (offline, say), and the lock's check after the build says why.
+    fn older_for_perl(&self, job: &mut Job, module: &str, version: Option<&str>, dist: &Dist, want: Option<String>, ceiling: &Version) -> Option<Dist> {
+        let want = want.filter(|w| perl_too_new(w, ceiling))?;
+        let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
+        let cooldown = crate::cooldown::applies(module);
+        let fits = |pathname: &str| {
+            crate::cooldown::release_perl(&self.http, &self.cache_dir, pathname).is_some_and(|p| p.is_empty() || !perl_too_new(&p, ceiling))
+                && (!cooldown || crate::cooldown::release_date(&self.http, &self.cache_dir, pathname).is_some_and(|t| !crate::cooldown::too_new(t)))
+        };
+        let found = crate::cooldown::older_release_where(&self.http, &self.cache_dir, module, version, &below, &fits);
+        let Some(found) = found else {
+            job.chat(&format!("{} needs perl {want}, newer than the cpanfile's requires 'perl' ({}), and no older {module} is known to fit: using it\n", dist.distvname, ceiling.canonical()));
+            return None;
+        };
+        let older = self.cpan_module_from(&found, None);
+        job.diag(&format!("Skipping {} for {module}: it needs perl {want}, and the cpanfile's requires 'perl' allows {}; using {}\n", dist.distvname, ceiling.canonical(), older.distvname), true);
+        job.emit(&Event::Resolved { module, dist: &older.distvname, pathname: older.pathname.as_deref() });
+        Some(older)
     }
 
     /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work
@@ -2932,6 +3008,22 @@ fn pause_path(s: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// The perl `meta` needs to configure, build or run: the highest of them, as written
+fn meta_perl(meta: &Meta) -> Option<String> {
+    let prereqs = meta.effective_prereqs(&[]);
+    ["configure", "build", "runtime"]
+        .iter()
+        .filter_map(|phase| prereqs.get(phase, "requires")?.get("perl").cloned())
+        .filter_map(|want| Some((Requirement::parse(&crate::store::decimal_perl_version(&want)).ok()?.minimum?, want)))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, w)| w)
+}
+
+/// A requirement on perl (`5.010001`, `v5.10.1`, `>= 5.010`) that asks for a newer perl than `ceiling`
+pub fn perl_too_new(want: &str, ceiling: &Version) -> bool {
+    Requirement::parse(&crate::store::decimal_perl_version(want)).ok().and_then(|r| r.minimum).is_some_and(|v| &v > ceiling)
 }
 
 pub fn satisfy_version(version: &str, want: &str) -> bool {

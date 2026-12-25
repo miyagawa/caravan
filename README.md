@@ -449,8 +449,14 @@ is too old on 5.36. bead records a CPAN version in the snapshot so both perls
 use it. bead checks the stable perls known to Module::CoreList from your
 minimum version up. Without a minimum it uses the current perl's core.
 
-If a distribution requires a newer perl than your minimum, bead stops before
-writing the snapshot. It suggests a cpanfile requirement to keep an older release.
+If the newest release of a distribution requires a newer perl than your
+minimum, bead uses the newest release that runs on it instead, and says which
+release it skipped. It reads the requirement from the release's META before
+building it, and asks MetaCPAN about older releases, so the skipped release
+isn't built. If the cpanfile allows only releases that need a newer perl (a
+`dist` or `url` pin, `== 3.24`, or a range only newer releases meet), bead stops
+before writing the snapshot. It suggests a cpanfile requirement to keep an
+older release.
 
 Some dependencies vary by OS. Run `bead install` once on each platform and
 commit the additions before using `--frozen` everywhere. bead keeps entries
