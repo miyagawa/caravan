@@ -188,7 +188,8 @@ versions the cpanfile's ranges allow, then installs. To go past a range, change 
         "exec" => "Usage: bead exec [--] COMMAND [ARGS...]
 
 Runs COMMAND with the project's perl first in PATH and its modules (from the artifact repository) on
-PERL5LIB, as `carmel exec` does. Run `bead install` first.
+PERL5LIB, as `carmel exec` does, in place of the shell's PERL5LIB (set BEAD_KEEP_PERL5LIB=1 to
+keep it after them). Run `bead install` first.
 ",
         "run" => "Usage: bead run [--with MODULE]... [--refresh] [--script] SCRIPT|-e CODE|COMMAND [ARGS...]
 
@@ -3886,9 +3887,20 @@ impl Runner {
             None => self.inc.clone(),
         };
         if let Some(hide) = &self.hide_inc {
+            // the shell's PERL5LIB (a ~/perl5 local::lib, say) would let modules the cpanfile
+            // doesn't declare load, as site_perl would: dropped unless BEAD_KEEP_PERL5LIB is set
+            let keep = std::env::var_os("BEAD_KEEP_PERL5LIB").is_some_and(|v| !v.is_empty() && v != "0");
+            let lib = if keep {
+                join(":", "PERL5LIB", lib)
+            } else {
+                if let Some(old) = std::env::var_os("PERL5LIB").filter(|v| !v.is_empty()) {
+                    crate::trace::mark(|| format!("exec: dropped the shell's PERL5LIB={} (BEAD_KEEP_PERL5LIB=1 keeps it)", old.to_string_lossy()));
+                }
+                lib.join(":")
+            };
             return vec![
                 ("PATH".into(), join(":", "PATH", path)),
-                ("PERL5LIB".into(), join(":", "PERL5LIB", lib)),
+                ("PERL5LIB".into(), lib),
                 // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
                 ("PERL5OPT".into(), join(" ", "PERL5OPT", vec![format!("-I{}", self.runtime.display()), "-MBead::Isolate".into()])),
                 ("BEAD_HIDE_INC".into(), hide.join(":")),

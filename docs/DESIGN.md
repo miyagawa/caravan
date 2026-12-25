@@ -771,6 +771,11 @@ added, and a `.bead/` or snapshot that wasn't there before.
   `install` writes `.bead/env.json` (the artifacts' lib and script dirs, and the perl's
   site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MBead::Isolate`, an
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.
+  For the same reason the shell's PERL5LIB (a ~/perl5 local::lib) is dropped, not appended
+  (BEAD_TRACE notes it; `BEAD_KEEP_PERL5LIB=1` appends it). The shell's PERL5OPT stays in
+  front of Bead::Isolate's: it holds per-run switches such as `-d` or `-MDevel::Cover`.
+  `bead carmel exec` appends the shell's PERL5LIB as Carmel does; `bead carton exec` sets
+  PERL5LIB to local/lib/perl5 alone, as Carton does.
   `bead carmel` keeps Carmel's `.carmel/MySetup.pm`, Carmel::Setup (with its
   module map) and Carmel::Preload.
 - `bead run` prepares the project; `bead exec` stays literal (PER-136). In a project, run

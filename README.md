@@ -697,7 +697,10 @@ other projects.
 
 perl's core modules remain available. bead removes `site_perl`, where
 globally installed modules live, from `@INC`.
-Directories you set in `PERL5LIB` follow the project's modules. If you made
+The shell's `PERL5LIB`, such as a `~/perl5` local::lib, is left out for the
+same reason; set `BEAD_KEEP_PERL5LIB=1` to keep it after the project's
+modules. Programs the command starts, such as `prove` running tests, see the
+project's modules too. If you made
 a `local/` copy with bead, the commands use that copy.
 
 `bead exec` and `bead run` replace themselves with the command. A process
@@ -777,6 +780,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. |
 | `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
 | `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal, and for bead's own commands on a terminal. |
+| `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out. |
 | `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. |
 | `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
 
