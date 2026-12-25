@@ -1,6 +1,6 @@
 //! Distribution identities: CPAN::DistnameInfo-style parsing of PAUSE paths.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -54,8 +54,10 @@ impl Dist {
     }
 
     /// `path` is a PAUSE path with or without the leading "M/MI/": "MIYAGAWA/Plack-1.0.tar.gz".
-    pub fn cpan(path: &str, url: Option<String>, mirrors: &[String]) -> Dist {
-        let path = expand_pause_path(path);
+    /// An error for one that isn't (check_pause_path): it would name a file outside the
+    /// mirror, the download cache or the work directory.
+    pub fn cpan(path: &str, url: Option<String>, mirrors: &[String]) -> anyhow::Result<Dist> {
+        let path = check_pause_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut d = Dist::empty(Source::Cpan);
         let info = DistnameInfo::new(&path);
         d.cpanid = info.cpanid;
@@ -68,9 +70,85 @@ impl Dist {
             None => mirrors.iter().map(|m| format!("{}/authors/id/{}", m.trim_end_matches('/'), path)).collect(),
         };
         d.pathname = Some(path);
-        d
+        Ok(d)
     }
 
+}
+
+/// `path` (from an index, a snapshot, MetaDB or MetaCPAN, or a cpanfile's `dist`) as a
+/// PAUSE path, expanded: "AUTHOR/Foo-1.0.tar.gz" or "A/AU/AUTHOR/Foo-1.0.tar.gz", relative,
+/// with no empty, `.` or `..` component and no backslash or NUL. Such a path is joined to
+/// the download cache, the work directory and `--save-dists`, and to a mirror's URL: one
+/// that isn't could name any file there (PER-200). The error says what's wrong with it.
+pub fn check_pause_path(path: &str) -> Result<String, String> {
+    let bad = |why: &str| Err(format!("Invalid PAUSE path {path:?}: {why}"));
+    if path.is_empty() {
+        return bad("it's empty");
+    }
+    if path.contains(['\\', '\0']) {
+        return bad("it has a backslash or a NUL");
+    }
+    if path.starts_with('/') {
+        return bad("it's absolute");
+    }
+    if let Some(c) = path.split('/').find(|c| c.is_empty() || *c == "." || *c == "..") {
+        return bad(if c.is_empty() { "it has an empty component" } else { "it has a . or .. component" });
+    }
+    let id_ok = |id: &str| id.len() >= 2 && id.bytes().take(2).all(|b| b.is_ascii_uppercase()) && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-');
+    let parts: Vec<&str> = path.split('/').collect();
+    // A/AU/AUTHOR/file..., or AUTHOR/file... (which expand_pause_path makes the former)
+    let full = parts.len() >= 4 && parts[0].len() == 1 && parts[1].len() == 2 && id_ok(parts[2]) && parts[2].starts_with(parts[1]) && parts[1].starts_with(parts[0]);
+    let short = parts.len() >= 2 && id_ok(parts[0]);
+    if !full && !short {
+        return bad("it isn't AUTHOR/... or A/AU/AUTHOR/...");
+    }
+    let expanded = if full { path.to_string() } else { expand_pause_path(path) };
+    // a distvname is a directory name: `...tar.gz` would make it `..`
+    let distvname = DistnameInfo::new(&expanded).distvname;
+    if distvname == "." || distvname == ".." {
+        return bad("its archive is named after . or ..");
+    }
+    Ok(expanded)
+}
+
+/// Whether `s` is one path component and only names something in its directory: not
+/// empty, `.` or `..`, and with no slash, backslash or NUL (a cpanid or distvname that names
+/// an artifact's directory)
+pub fn safe_component(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0'])
+}
+
+/// `path` with `.` and `..` resolved by name (no filesystem access); a `..` with nothing
+/// before it to take away is kept
+pub fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out: Vec<Component> = vec![];
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.last() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(c),
+            },
+            c => out.push(c),
+        }
+    }
+    out.iter().collect()
+}
+
+/// `path`, when it's lexically under `root` (and isn't root itself): what the download
+/// cache, the work directory and the artifact repository check a path made from index data
+/// against before they read, write, rename or delete it. An error names both.
+pub fn contained(root: &Path, path: &Path) -> anyhow::Result<PathBuf> {
+    let (r, p) = (lexical_normalize(root), lexical_normalize(path));
+    // normalized, a `..` is only ever at the front: a path under root has none after it
+    if p != r && p.starts_with(&r) {
+        return Ok(path.to_path_buf());
+    }
+    anyhow::bail!("{} isn't under {}", path.display(), root.display())
 }
 
 /// "MIYAGAWA/Foo-1.0.tar.gz" -> "M/MI/MIYAGAWA/Foo-1.0.tar.gz"
@@ -317,5 +395,56 @@ mod tests {
         assert_eq!((i.cpanid.as_str(), i.filename.as_str()), ("AAMEND", "RADIUS/RADIUS-XMLParser-2.30.tar.gz"));
         assert_eq!(expand_pause_path("MIYAGAWA/Plack-1.0.tar.gz"), "M/MI/MIYAGAWA/Plack-1.0.tar.gz");
         assert_eq!(expand_pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz"), "M/MI/MIYAGAWA/Plack-1.0.tar.gz");
+    }
+
+    /// PER-200: a path from an index or a snapshot that could name a file outside the
+    /// download cache, the work directory or the mirror is refused
+    #[test]
+    fn pause_paths_checked() {
+        for ok in ["M/MI/MIYAGAWA/Plack-1.0.tar.gz", "MIYAGAWA/Plack-1.0.tar.gz", "L/LO/LOCAL/sub/Foo-1.tar.gz", "AB-C9/Foo-1.zip"] {
+            assert!(check_pause_path(ok).is_ok(), "{ok}");
+        }
+        assert_eq!(check_pause_path("MIYAGAWA/Plack-1.0.tar.gz").unwrap(), "M/MI/MIYAGAWA/Plack-1.0.tar.gz");
+        for bad in [
+            "",
+            "../../../evil/Foo-1.0.tar.gz",
+            "A/AU/AUTHOR/../../../../../../evil/Foo-1.0.tar.gz",
+            "AUTHOR/../Foo-1.0.tar.gz",
+            "AUTHOR/./Foo-1.0.tar.gz",
+            "AUTHOR//Foo-1.0.tar.gz",
+            "AUTHOR/Foo-1.0.tar.gz/",
+            "/etc/passwd",
+            "/M/MI/MIYAGAWA/Plack-1.0.tar.gz",
+            "M/MI/MIYAGAWA\\..\\Plack-1.0.tar.gz",
+            "M/MI/MIYAGAWA/Plack\0-1.0.tar.gz",
+            "Foo-1.0.tar.gz",
+            "authors/id/M/MI/MIYAGAWA/Plack-1.0.tar.gz",
+            "M/MX/MIYAGAWA/Plack-1.0.tar.gz",
+            "M/MI/miyagawa/Plack-1.0.tar.gz",
+            "A/AU/AUTHOR",
+            "AUTHOR/...tar.gz",
+        ] {
+            assert!(check_pause_path(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_pause_path("../x/Foo.tar.gz").unwrap_err().contains("\"../x/Foo.tar.gz\""));
+        for c in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+            assert!(!safe_component(c), "{c:?}");
+        }
+        assert!(safe_component("MIYAGAWA@1a2b") && safe_component("Plack-1.0"));
+    }
+
+    #[test]
+    fn contained_paths() {
+        let root = Path::new("/c/dists");
+        assert!(contained(root, Path::new("/c/dists/ns/M/MI/MIYAGAWA/Foo.tar.gz")).is_ok());
+        assert!(contained(root, Path::new("/c/dists/ns/./A/../B")).is_ok());
+        for bad in ["/c/dists", "/c/dists/ns/../../evil", "/c/dists/../dists2/x", "/elsewhere/x", "/c/dists/ns/../.."] {
+            assert!(contained(root, Path::new(bad)).is_err(), "{bad}");
+        }
+        // a relative root: a leading .. isn't dropped
+        assert!(contained(Path::new("cache"), Path::new("cache/../../x")).is_err());
+        assert!(contained(Path::new("../cache"), Path::new("../cache/x")).is_ok());
+        assert_eq!(lexical_normalize(Path::new("/a/../../b/./c")), Path::new("/b/c"));
+        assert_eq!(lexical_normalize(Path::new("a/../../b")), Path::new("../b"));
     }
 }

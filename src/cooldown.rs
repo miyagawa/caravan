@@ -245,6 +245,9 @@ fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Foun
     let dl = v["download_url"].as_str()?;
     let idx = dl.find("/authors/id/")?;
     let distfile = dl[idx + "/authors/id/".len()..].to_string();
+    if !crate::index::pause_path_ok("MetaCPAN", package, &distfile) {
+        return None;
+    }
     let date = parse_date(v["date"].as_str()?)?;
     let version = v.get("version").map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string()));
     Some((Found { package: package.to_string(), version, download_uri: Some(web(&format!("https://cpan.metacpan.org/authors/id/{distfile}"))), distfile }, date))
@@ -425,7 +428,7 @@ fn history_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<V
         .filter_map(|l| {
             let mut it = l.split_whitespace();
             let (p, v, f) = (it.next()?, it.next()?, it.next()?);
-            (p == package).then(|| (Version::parse(v).unwrap_or_else(Version::zero), v.to_string(), f.to_string()))
+            (p == package && crate::index::pause_path_ok("CPAN MetaDB", package, f)).then(|| (Version::parse(v).unwrap_or_else(Version::zero), v.to_string(), f.to_string()))
         })
         .filter(|(v, _, _)| req.accepts(v))
         .collect();

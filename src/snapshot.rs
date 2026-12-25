@@ -164,7 +164,13 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                 }
                 St::DistMeta => {
                     if let Some(p) = line.strip_prefix("    pathname: ") {
-                        cur.as_mut().unwrap().pathname = p.to_string();
+                        // it names the archive in the download cache and on the mirror
+                        // (PER-200); a dist from git or a URL has none
+                        let d = cur.as_mut().unwrap();
+                        if let Some(e) = (!p.is_empty()).then(|| crate::dist::check_pause_path(p).err()).flatten() {
+                            bail!("Could not parse snapshot file: {}'s pathname: {e}", d.name);
+                        }
+                        d.pathname = p.to_string();
                     } else if indent(line) == 4 && line.trim() == "provides:" {
                         prop = "provides";
                         st = St::Props;
@@ -237,6 +243,15 @@ DISTRIBUTIONS
       Carp 0
       ExtUtils::MakeMaker 0
 ";
+
+    /// PER-200: a pathname that isn't a PAUSE path is an error naming the dist; none is fine
+    #[test]
+    fn bad_pathname_refused() {
+        let e = parse(&SAMPLE.replace("E/ET/ETHER/Try-Tiny-0.30.tar.gz", "E/ET/ETHER/../../../../evil.tar.gz")).unwrap_err().to_string();
+        assert!(e.contains("Try-Tiny-0.30's pathname") && e.contains("../../../../evil.tar.gz"), "{e}");
+        assert!(parse(&SAMPLE.replace("E/ET/ETHER/Try-Tiny-0.30.tar.gz", "/etc/passwd")).is_err());
+        assert_eq!(parse(&SAMPLE.replace("E/ET/ETHER/Try-Tiny-0.30.tar.gz", "")).unwrap().dists[1].pathname, "");
+    }
 
     #[test]
     fn round_trip() {

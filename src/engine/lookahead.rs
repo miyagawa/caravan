@@ -136,7 +136,7 @@ impl Engine {
 
     /// Download (once) and unpack `uri`, quietly: a failure is reported by the dist's own fetch
     fn fetch_ahead(&self, dist: &Dist, uri: &str, name: &str, level: usize) -> Option<PathBuf> {
-        let dest = self.base.join(name);
+        let dest = self.work_path(name).ok()?;
         if let Some(parent) = dest.parent() {
             let _ = std::fs::create_dir_all(parent);
         }

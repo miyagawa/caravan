@@ -1229,7 +1229,9 @@ impl Engine {
         if dist.distvname.is_empty() || dist.source != Source::Cpan {
             return None;
         }
-        let path = crate::store::BuildLock::path(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname);
+        let path = crate::store::BuildLock::path(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname)
+            .map_err(|e| self.log.log(&format!("-> no build lock: {e}\n")))
+            .ok()?;
         self.take_build_lock(job, &path, &dist.distvname)
     }
 
@@ -1253,7 +1255,7 @@ impl Engine {
         if !self.reuses_artifact(dist) {
             return None;
         }
-        let dir = crate::store::artifact_dir(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname);
+        let dir = crate::store::artifact_dir(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname).ok()?;
         dir.join("blib/meta/install.json").is_file().then_some(dir)
     }
 
@@ -1409,7 +1411,7 @@ impl Engine {
             }
             if let Some(url) = &dep.url {
                 if let Some(i) = url.find("authors/id/") {
-                    return Some(Dist::cpan(&url[i + "authors/id/".len()..], Some(url.clone()), &self.mirrors));
+                    return cpan_dist(job, &format!("{module}'s url"), &url[i + "authors/id/".len()..], Some(url.clone()), &self.mirrors);
                 }
                 let mut d = Dist::empty(Source::Cpan);
                 d.uris = vec![url.clone()];
@@ -1420,7 +1422,7 @@ impl Engine {
                     Some(m) => vec![m.trim_end_matches('/').to_string()],
                     None => self.mirrors.clone(),
                 };
-                return Some(Dist::cpan(dist, None, &mirrors));
+                return cpan_dist(job, &format!("{module}'s dist"), dist, None, &mirrors);
             }
         }
         // git
@@ -1430,7 +1432,7 @@ impl Engine {
         // URL
         if module.starts_with("http://") || module.starts_with("https://") || module.starts_with("ftp://") || module.starts_with("file:") {
             if let Some(i) = module.find("authors/id/") {
-                return Some(Dist::cpan(&module[i + "authors/id/".len()..], Some(module.to_string()), &self.mirrors));
+                return cpan_dist(job, module, &module[i + "authors/id/".len()..], Some(module.to_string()), &self.mirrors);
             }
             let mut d = Dist::empty(Source::Cpan);
             d.uris = vec![module.to_string()];
@@ -1451,11 +1453,11 @@ impl Engine {
             return Some(d);
         }
         if let Some(rest) = module.strip_prefix("cpan:///distfile/") {
-            return Some(Dist::cpan(rest, None, &self.mirrors));
+            return cpan_dist(job, module, rest, None, &self.mirrors);
         }
         // PAUSEID/foo or P/PA/PAUSEID/foo
         if let Some(path) = pause_path(module) {
-            return Some(Dist::cpan(&path, None, &self.mirrors));
+            return cpan_dist(job, module, &path, None, &self.mirrors);
         }
         let found = self.search_module(job, module, version)?;
         self.cooldown(job, module, version, found)
@@ -1609,7 +1611,12 @@ impl Engine {
             (None, Some(m)) => std::iter::once(m.to_string()).chain(self.mirrors.iter().filter(|x| x.as_str() != m).cloned()).collect(),
             (None, None) => self.mirrors.clone(),
         };
-        let mut d = Dist::cpan(&found.distfile, None, &mirrors);
+        // a Found's path was checked where it was made (index.rs, cooldown.rs); one that
+        // wasn't is a dist with nothing to download
+        let mut d = Dist::cpan(&found.distfile, None, &mirrors).unwrap_or_else(|e| {
+            self.log.log(&format!("-> {}: {e}\n", found.package));
+            Dist::empty(Source::Cpan)
+        });
         d.module = Some(found.package.clone());
         if let Some(v) = &found.version
             && v != "undef" {
@@ -1819,7 +1826,13 @@ impl Engine {
                 _ => name,
             };
             let work = work_name(dist, &name);
-            let dest = self.base.join(&work);
+            let dest = match self.work_path(&work) {
+                Ok(d) => d,
+                Err(e) => {
+                    job.fail(&format!("Not fetching {uri}: {e}"), false);
+                    continue 'uris;
+                }
+            };
             if let Some(parent) = dest.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -1914,11 +1927,16 @@ impl Engine {
                     Some(p) => format!("{save}/authors/id/{p}"),
                     None => format!("{save}/vendor/{name}"),
                 };
-                job.chat(&format!("Copying {name} to {path}\n"));
-                if let Some(parent) = Path::new(&path).parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                match crate::dist::contained(Path::new(save), Path::new(&path)) {
+                    Ok(_) => {
+                        job.chat(&format!("Copying {name} to {path}\n"));
+                        if let Some(parent) = Path::new(&path).parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::copy(&dest, &path);
+                    }
+                    Err(e) => job.diag(&format!("Not saving {name}: {e}\n"), true),
                 }
-                let _ = std::fs::copy(&dest, &path);
             }
 
             // dist name/version from the directory if we didn't know it (URL / file)
@@ -1933,15 +1951,27 @@ impl Engine {
         None
     }
 
+    /// Where the archive named `work` (work_name) goes in the work directory: an error for
+    /// one that would leave it
+    fn work_path(&self, work: &str) -> Result<PathBuf> {
+        crate::dist::contained(&self.base, &self.base.join(work))
+    }
+
     /// Where an archive unpacks: each dist into its own dir, to avoid clashes between parallel jobs
     fn unpack_dir(&self, name: &str) -> PathBuf {
         self.base.join(format!(".unpack-{}", sanitize(name)))
     }
 
     /// The download cache's copy of `uri`'s archive: PAUSE paths are immutable, so it's
-    /// reused across runs. None for an archive that isn't cached (file:, no PAUSE path)
+    /// reused across runs. None for an archive that isn't cached (file:, no PAUSE path), or
+    /// whose path would leave the cache (PER-200: a PAUSE path is checked when it's made,
+    /// this is checked again before anything is read, written or deleted)
     fn cache_entry(&self, dist: &Dist, uri: &str) -> Option<PathBuf> {
-        dist.pathname.as_ref().filter(|_| !uri.starts_with("file:")).map(|p| self.cache_dir.join("dists").join(cache_namespace(uri)).join(p))
+        let p = dist.pathname.as_ref().filter(|_| !uri.starts_with("file:"))?;
+        let root = self.cache_dir.join("dists");
+        crate::dist::contained(&root, &root.join(cache_namespace(uri)).join(p))
+            .map_err(|e| self.log.log(&format!("-> not caching {p}: {e}\n")))
+            .ok()
     }
 
     /// Download through the content cache. A download goes in only once it unpacked and
@@ -1980,7 +2010,9 @@ impl Engine {
     fn evict_cached(&self, dist: &Dist, uri: &str, name: &str) -> bool {
         let Some(c) = self.cache_entry(dist, uri) else { return false };
         let _ = std::fs::remove_file(&c);
-        let _ = std::fs::remove_file(self.base.join(name));
+        if let Ok(w) = self.work_path(name) {
+            let _ = std::fs::remove_file(w);
+        }
         let _ = std::fs::remove_dir_all(self.unpack_dir(name));
         true
     }
@@ -3458,6 +3490,17 @@ fn cache_namespace(uri: &str) -> String {
     let key = format!("{}://{}{host}/{path}", scheme.to_ascii_lowercase(), userinfo.map(|u| format!("{u}@")).unwrap_or_default());
     let readable: String = sanitize(&format!("{host}/{path}")).chars().take(64).collect();
     format!("{readable}-{}", crate::index::short_hash(&key))
+}
+
+/// `Dist::cpan`, or the job fails with what's wrong with `path` (`what` gave it)
+fn cpan_dist(job: &mut Job, what: &str, path: &str, url: Option<String>, mirrors: &[String]) -> Option<Dist> {
+    match Dist::cpan(path, url, mirrors) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            job.fail(&format!("{what}: {e}"), true);
+            None
+        }
+    }
 }
 
 /// Where a dist's archive goes in the work directory, and what keys its lookahead fetch:

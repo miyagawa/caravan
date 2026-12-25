@@ -67,7 +67,11 @@ version/    Perl version semantics (version.pm: decimal, dotted v-strings, _ alp
 cpanfile/   evaluation through perl, writer (see below)
 snapshot/   cpanfile.snapshot reader + writer
 meta/       META.json / META.yml / MYMETA.* parsing, prereqs by phase/relationship, provides
-index/      resolvers: 02packages (local mirror or CPAN), MetaCPAN API (version ranges, history), cpanmetadb, snapshot, darkpan
+index/      resolvers: 02packages (local mirror or CPAN), MetaCPAN API (version ranges, history), cpanmetadb, snapshot, darkpan;
+            every PAUSE path is checked (dist::check_pause_path: AUTHOR/... or A/AU/AUTHOR/..., relative, no
+            empty, . or .. component, no backslash or NUL). A bad index line is skipped with one warning per
+            index, a bad snapshot pathname or cpanfile `dist` is an error. The download cache, the work dir,
+            --save-dists and the artifact repository check again that a path made from one is under their root
 fetch/      HTTP (ureq + rustls), conditional GET, tarball/zip/git/file sources, content-addressed download cache
 unpack/     tar.gz / tar.bz2 / tar / zip (by content, as tar does; multi-member gzip and bzip2),
             path sanitising (no absolute paths, no .., symlinks only within the archive;

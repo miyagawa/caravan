@@ -507,7 +507,7 @@ fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
     let pathname = v["pathname"].as_str().unwrap_or("");
     let cpanid = pathname.split('/').nth(2).filter(|_| pathname.split('/').count() > 3).unwrap_or("");
     let name = dir.file_name()?.to_string_lossy().into_owned();
-    let dest = artifact_dir(store, cpanid, &name);
+    let dest = artifact_dir(store, cpanid, &name).ok()?;
     if dest.exists() {
         let _ = std::fs::remove_dir_all(dir);
         return Some(dest);
@@ -527,8 +527,16 @@ pub fn valid_package(s: &str) -> bool {
         && s.split("::").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
-    store.join(if cpanid.is_empty() { "_" } else { cpanid }).join(distvname)
+/// An error when `cpanid` or `distvname` isn't one safe path component: they come from an
+/// index or a dist's META, and must not name a directory outside the repository (PER-200).
+pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> Result<PathBuf> {
+    let owner = if cpanid.is_empty() { "_" } else { cpanid };
+    for c in [owner, distvname] {
+        if !crate::dist::safe_component(c) {
+            anyhow::bail!("{c:?} can't name a directory in the artifact repository {}", store.display());
+        }
+    }
+    crate::dist::contained(store, &store.join(owner).join(distvname))
 }
 
 /// An artifact a build may stand in for: imported whole (its manifest is written last
@@ -543,7 +551,7 @@ fn complete(dir: &Path) -> bool {
 /// `replace` (a forced rebuild, `--reinstall`, or a build that wasn't asked to reuse
 /// artifacts), which swaps it in atomically, by rename.
 pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool, replace: bool) -> Result<(PathBuf, bool)> {
-    let store = &artifact_dir(store, cpanid, distvname).parent().unwrap().to_path_buf();
+    let store = &artifact_dir(store, cpanid, distvname)?.parent().unwrap().to_path_buf();
     std::fs::create_dir_all(store)?;
     let dest = store.join(distvname);
     if !replace && complete(&dest) {
@@ -592,8 +600,8 @@ pub struct BuildLock {
 }
 
 impl BuildLock {
-    pub fn path(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
-        artifact_dir(store, cpanid, distvname).with_file_name(format!(".{distvname}.lock"))
+    pub fn path(store: &Path, cpanid: &str, distvname: &str) -> Result<PathBuf> {
+        Ok(artifact_dir(store, cpanid, distvname)?.with_file_name(format!(".{distvname}.lock")))
     }
 
     /// Take the lock at `path`; without `wait`, None when another process holds it
@@ -1805,11 +1813,24 @@ mod import_tests {
         let _ = std::fs::remove_dir_all(&t);
     }
 
+    /// PER-200: a cpanid or distvname from an index or a META names one directory in the
+    /// repository, never one outside it
+    #[test]
+    fn artifact_dir_components() {
+        let repo = Path::new("/r/builds");
+        assert_eq!(super::artifact_dir(repo, "AU", "Foo-1").unwrap(), repo.join("AU/Foo-1"));
+        assert_eq!(super::artifact_dir(repo, "", "Foo-1").unwrap(), repo.join("_/Foo-1"));
+        for (id, name) in [("AU", ".."), ("AU", "../../x"), ("..", "Foo-1"), ("A/B", "Foo-1"), ("AU", ""), ("AU", "a\\b")] {
+            assert!(super::artifact_dir(repo, id, name).is_err(), "{id} {name}");
+            assert!(BuildLock::path(repo, id, name).is_err(), "{id} {name}");
+        }
+    }
+
     #[test]
     fn build_lock() {
         let t = std::env::temp_dir().join(format!("bead-buildlock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
-        let path = BuildLock::path(&t, "AU", "Foo-1");
+        let path = BuildLock::path(&t, "AU", "Foo-1").unwrap();
         assert_eq!(path, t.join("AU/.Foo-1.lock"));
         let held = BuildLock::take(&path, "Foo-1", false).unwrap().expect("free");
         // flock is per open file: a second take is another holder, as another process is

@@ -25,6 +25,10 @@ pub struct PackagesIndex {
     map: HashMap<String, (String, String)>, // package -> (version, path)
     /// a big index (CPAN's 02packages): a sorted "pkg\tver\tpath\n" table, mmap'd
     sorted: Option<Table>,
+    /// what the warning about a line whose path isn't a PAUSE path calls the index
+    name: String,
+    /// that warning was given: once per index
+    warned: std::sync::atomic::AtomicBool,
 }
 
 /// The sidecar lookup table written next to a downloaded 02packages.details.txt.gz, so
@@ -37,6 +41,16 @@ struct Table {
 const TABLE_MAGIC: &str = "bead-02packages-table v1";
 
 impl PackagesIndex {
+    fn new(map: HashMap<String, (String, String)>, sorted: Option<Table>) -> PackagesIndex {
+        PackagesIndex { map, sorted, name: "the index".into(), warned: Default::default() }
+    }
+
+    /// The index as its warnings name it: its file, or its mirror's URL
+    pub fn named(mut self, name: &str) -> PackagesIndex {
+        self.name = name.to_string();
+        self
+    }
+
     pub fn parse(text: &str) -> PackagesIndex {
         let mut map = HashMap::new();
         let mut in_body = false;
@@ -53,7 +67,7 @@ impl PackagesIndex {
                 map.entry(pkg.to_string()).or_insert((ver.to_string(), path.to_string()));
             }
         }
-        PackagesIndex { map, sorted: None }
+        PackagesIndex::new(map, None)
     }
 
     /// An index of (package, version, pathname): what PackagesIndex::parse makes of a
@@ -63,7 +77,7 @@ impl PackagesIndex {
         for (pkg, ver, path) in entries {
             map.entry(pkg).or_insert((ver, path));
         }
-        PackagesIndex { map, sorted: None }
+        PackagesIndex::new(map, None)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -80,7 +94,7 @@ impl PackagesIndex {
             && let Ok(idx) = Self::load_table(path)
         {
             crate::trace::mark(|| "index table ready".into());
-            return Ok(idx);
+            return Ok(idx.named(&path.display().to_string()));
         }
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let text = if path.extension().map(|e| e == "gz").unwrap_or(false) || bytes.starts_with(&[0x1f, 0x8b]) {
@@ -90,7 +104,7 @@ impl PackagesIndex {
         } else {
             String::from_utf8_lossy(&bytes).into_owned()
         };
-        Ok(PackagesIndex::parse(&text))
+        Ok(PackagesIndex::parse(&text).named(&path.display().to_string()))
     }
 
     /// Use (or build) the sorted table next to a .gz index. The table is valid for the .gz
@@ -108,7 +122,7 @@ impl PackagesIndex {
         if let Ok(m) = Mmap::open(&table)
             && valid(&m)
         {
-            return Ok(PackagesIndex { map: HashMap::new(), sorted: Some(Table { body: stamp.len() + 1, map: m }) });
+            return Ok(PackagesIndex::new(HashMap::new(), Some(Table { body: stamp.len() + 1, map: m })));
         }
         // build it: gunzip, sort the records, write atomically
         let mut text = String::new();
@@ -143,23 +157,27 @@ impl PackagesIndex {
         if !valid(&m) {
             anyhow::bail!("index table changed while writing");
         }
-        Ok(PackagesIndex { map: HashMap::new(), sorted: Some(Table { body: stamp.len() + 1, map: m }) })
+        Ok(PackagesIndex::new(HashMap::new(), Some(Table { body: stamp.len() + 1, map: m })))
     }
 
+    /// `package`'s line. One whose path isn't a PAUSE path (check_pause_path: `..`, an
+    /// absolute path, ...) is skipped, as if it weren't there, with one warning per index
     pub fn lookup(&self, package: &str) -> Option<Found> {
-        if let Some(t) = &self.sorted {
-            let (v, p) = t.find(package)?;
-            return Some(Found {
-                package: package.to_string(),
-                version: if v == "undef" { None } else { Some(v.to_string()) },
-                distfile: p.to_string(),
-                download_uri: None,
-            });
+        let (v, p) = match &self.sorted {
+            Some(t) => t.find(package)?,
+            None => self.map.get(package).map(|(v, p)| (v.as_str(), p.as_str()))?,
+        };
+        if let Err(e) = crate::dist::check_pause_path(p) {
+            if !self.warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let name = crate::log::mask_uri_passwords(&self.name);
+                crate::event::above_line(|| eprintln!("! Skipping {package} in {name}: {e}. Other such lines in it are skipped too."));
+            }
+            return None;
         }
-        self.map.get(package).map(|(v, p)| Found {
+        Some(Found {
             package: package.to_string(),
-            version: if v == "undef" { None } else { Some(v.clone()) },
-            distfile: p.clone(),
+            version: if v == "undef" { None } else { Some(v.to_string()) },
+            distfile: p.to_string(),
             download_uri: None,
         })
     }
@@ -182,7 +200,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
         anyhow::bail!("Cannot fetch {url}");
     }
     match PackagesIndex::load_file(&local) {
-        Ok(idx) if !idx.is_empty() => Ok(idx),
+        Ok(idx) if !idx.is_empty() => Ok(idx.named(mirror)),
         // a truncated or empty cached copy: drop it and fetch it once more
         _ => {
             let _ = std::fs::remove_file(&local);
@@ -194,7 +212,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
                 let _ = std::fs::remove_file(&local);
                 anyhow::bail!("{url} has no packages");
             }
-            Ok(idx)
+            Ok(idx.named(mirror))
         }
     }
 }
@@ -230,6 +248,18 @@ pub(crate) fn short_hash(s: &str) -> String {
     Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
+/// Whether `distfile`, `source`'s answer for `package`, is a PAUSE path (check_pause_path);
+/// a warning when it isn't, and the answer is taken as none
+pub(crate) fn pause_path_ok(source: &str, package: &str, distfile: &str) -> bool {
+    match crate::dist::check_pause_path(distfile) {
+        Ok(_) => true,
+        Err(e) => {
+            crate::event::above_line(|| eprintln!("! Skipping {source}'s answer for {package}: {e}"));
+            false
+        }
+    }
+}
+
 fn strip_leading(distfile: &str) -> String {
     // "M/MI/MIYAGAWA/..." stays; cpanm strips "./../" prefixes from metadb output
     distfile.to_string()
@@ -246,7 +276,8 @@ pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&
         for line in text.lines() {
             let mut it = line.split_whitespace();
             if let (Some(p), Some(v), Some(f), None) = (it.next(), it.next(), it.next(), it.next())
-                && p == package {
+                && p == package
+                && pause_path_ok("CPAN MetaDB", package, f) {
                     found.push((Version::parse(v).unwrap_or_else(Version::zero), v.to_string(), f.to_string()));
                 }
         }
@@ -279,7 +310,7 @@ pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&
                 version = Some(v.trim().trim_matches(['\'', '"']).to_string());
             }
         }
-        Ok(distfile.map(|d| Found { package: package.to_string(), version, distfile: strip_leading(&d), download_uri: None }))
+        Ok(distfile.filter(|d| pause_path_ok("CPAN MetaDB", package, d)).map(|d| Found { package: package.to_string(), version, distfile: strip_leading(&d), download_uri: None }))
     }
 }
 
@@ -305,6 +336,9 @@ pub fn search_metacpan(http: &Http, package: &str, range: Option<&str>, dev: boo
     let Some(dl) = v.get("download_url").and_then(|d| d.as_str()) else { return Ok(None) };
     let Some(idx) = dl.find("/authors/id/") else { return Ok(None) };
     let distfile = dl[idx + "/authors/id/".len()..].to_string();
+    if !pause_path_ok("MetaCPAN", package, &distfile) {
+        return Ok(None);
+    }
     let version = v.get("version").map(|x| match x {
         serde_json::Value::String(s) => s.clone(),
         other => other.to_string(),
@@ -399,6 +433,20 @@ impl Drop for Mmap {
 #[cfg(test)]
 mod table_tests {
     use super::*;
+
+    /// PER-200: a line whose path isn't a PAUSE path is skipped, the index's other lines kept
+    #[test]
+    fn bad_paths_skipped() {
+        let text = "File: 02packages.details.txt\n\nGood 1 A/AU/AUTHOR/Good-1.tar.gz\nUp 1 ../../../evil/Up-1.tar.gz\nDeep 1 A/AU/AUTHOR/../../../../../../evil/Deep-1.tar.gz\nAbs 1 /tmp/evil/Abs-1.tar.gz\n";
+        let idx = PackagesIndex::parse(text).named("test");
+        for pkg in ["Up", "Deep", "Abs"] {
+            assert!(idx.lookup(pkg).is_none(), "{pkg}");
+        }
+        assert_eq!(idx.lookup("Good").unwrap().distfile, "A/AU/AUTHOR/Good-1.tar.gz");
+        assert!(idx.warned.load(std::sync::atomic::Ordering::Relaxed));
+        let idx = PackagesIndex::from_entries([("X".into(), "1".into(), "X/../../x.tar.gz".into())]);
+        assert!(idx.lookup("X").is_none());
+    }
 
     #[test]
     fn table_lookup_matches_parse() {
