@@ -247,6 +247,10 @@ pub fn read_top_file(file: &Path, want: impl Fn(&str) -> bool) -> Result<Option<
     Ok(None)
 }
 
+/// Regular files up to this size go to the writer threads in memory; bigger ones are
+/// written as they're read, on the unpacking thread
+const IN_MEMORY: u64 = 8 << 20;
+
 /// A regular file for a writer thread: path, contents, mode, mtime
 struct FileJob {
     out: PathBuf,
@@ -489,11 +493,18 @@ impl Untar<'_, '_> {
             add_top(&mut tops, &rel, ty.is_dir());
             let out = dest.join(&rel);
             self.mkparent(&rel, &mut made)?;
+            // the header's size is the archive's claim: a file is read to memory only when
+            // it's small, and either way one cut short is an error
+            let size = entry.header().size().unwrap_or(0);
             if let Some(tx) = self.tx
                 && ty.is_file()
+                && size <= IN_MEMORY
             {
-                let mut data = Vec::with_capacity(entry.header().size().unwrap_or(0) as usize);
+                let mut data = Vec::with_capacity(size as usize);
                 entry.read_to_end(&mut data).with_context(|| format!("extracting {}", rel.display()))?;
+                if data.len() as u64 != size {
+                    bail!("extracting {}: the archive ends inside it ({} of {size} bytes)", rel.display(), data.len());
+                }
                 let mode = entry.header().mode().unwrap_or(0o644);
                 let mtime = entry.header().mtime().unwrap_or(0);
                 if tx.send(FileJob { out, data, mode, mtime }).is_err() {
@@ -502,6 +513,9 @@ impl Untar<'_, '_> {
                 continue;
             }
             entry.unpack(&out).with_context(|| format!("extracting {}", rel.display()))?;
+            if ty.is_file() && std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) != size {
+                bail!("extracting {}: the archive ends inside it ({size} bytes claimed)", rel.display());
+            }
             if ty.is_dir() {
                 made.insert(out.clone());
             }
@@ -808,6 +822,30 @@ mod tests {
         } else {
             assert_eq!(std::fs::read_link(dir.join("out")).unwrap(), Path::new("a/../../.."));
         }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// a header claiming more data than the archive holds fails the unpack with an error,
+    /// without trying to allocate that much (an allocation failure aborts the process)
+    #[test]
+    fn huge_size_header() {
+        let tmp = tmpdir("huge");
+        let mut t = tar_bytes(&[("Foo-1.0/Makefile.PL", F, b"1;", None), ("Foo-1.0/big", F, b"x", None)]);
+        // the second header: size 2^62, in GNU's base-256 form
+        let h = &mut t[1024..1536];
+        h[124..136].copy_from_slice(&[0x80, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0, 0]);
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u32 = h.iter().map(|&b| b as u32).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        let f = tmp.join("Foo-1.0.tar.gz");
+        std::fs::write(&f, gz(&t)).unwrap();
+        let e = super::unpack(&f, &tmp.join("out")).unwrap_err();
+        assert!(format!("{e:#}").contains("Foo-1.0/big"), "{e:#}");
+        // a file past the in-memory size is written as it's read
+        let big = vec![b'y'; (super::IN_MEMORY + 1) as usize];
+        let t = tar_bytes(&[("Bar-1.0/Makefile.PL", F, b"1;", None), ("Bar-1.0/big", F, &big, None)]);
+        let (dir, _) = unpack_bytes(&tmp, "Bar-1.0.tar.gz", &gz(&t));
+        assert_eq!(std::fs::read(dir.join("big")).unwrap(), big);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
