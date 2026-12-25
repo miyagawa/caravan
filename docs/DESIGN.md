@@ -345,11 +345,12 @@ The renderers (`event.rs`):
   (using prebuilt)` for a reused build, `FAIL <phase> Foo-1.0` at a job's failure (the
   phase of the step that failed or ended N/A; a combined build-and-test step failed in
   `test` when the failed command was the tests), `FAIL resolve Foo::Bar` for a module that
-  wasn't found, `DONE install Foo is up to date. (1.0)`; a dist that wasn't built because a
+  wasn't found (`ResolveFailed`), `DONE install Foo is up to date. (1.0)` and `DONE
+  install Foo, you already have 1.0` (`Satisfied`); a dist that wasn't built because a
   dependency failed gets no line until the end. A target given as a path, URL or git
   repository is named by its URI, as cpm names it. -v prints every step instead, with the
   process id, the step's time and the resolver (`51234 DONE configure (0.301sec)
-  Foo-1.0`, `... (from MetaDB)`), and doesn't stream the commands' output (cpm's -v
+  Foo-1.0`, `... (from MetaDB)`, from the job's last `Resolving`), and doesn't stream the commands' output (cpm's -v
   doesn't). `--progress tty` (auto: stderr a terminal over 60 columns, no CI, no -v)
   draws cpm's worker lines (`| building    Foo-1.0`, `--- 3/12 ---`) every 250ms in place
   of the lines, cleared at `finish`. After the engine, `RolledOut` is `Installing
@@ -374,7 +375,11 @@ cpanm's `Successfully installed` for them, as the tools printed. Native progress
 summaries go to stderr (`event::say`); stdout is for what a command was asked for.
 - `Json`: one object per line, `{"event": "finished", "dist": "Foo-1.0", "how": "built",
   "job": 7, "ms": 1234.5}` (`job` ties a dist's events together, `ms` is since bead
-  started). `BEAD_EVENTS=json` prints them on stdout in place of the terminal renderer;
+  started). The lookups are typed too, next to cpanm's text for them, so no renderer
+  parses messages: `resolving` (`module`, `via`: metadb, metacpan, pins, mirror or file,
+  and the `source` of the last three), `resolve_failed` (`module`) and `satisfied`
+  (`module`, `version` installed, `latest`: cpanm's "is up to date" rather than "You
+  have"). `BEAD_EVENTS=json` prints them on stdout in place of the terminal renderer;
   `BEAD_EVENTS=json:FILE` appends them to FILE and keeps the terminal as it is. The tests/cpm
   harness reads what a run built from this file instead of matching build.log.
 
@@ -387,7 +392,7 @@ commands and as `Cpanm` for the front ends (`Cpm` for cpm), and doesn't write bu
 
 | event | text |
 |---|---|
-| `Installed { n, into, kept }` | cpm's `3 distributions installed.` (`Cpm`; `Cpanm` would say `---> Installed 3 distributions into DIR (1 build-only dependency stays ...)`); `bead lib install`'s `Installed 3 dists into ~/perl5` |
+| `Installed { n, into, kept }` | cpm's `3 distributions installed.` (`Cpm`); `bead lib install`'s `Installed 3 dists into ~/perl5` |
 | `Summary { dists, runtime, built, secs, changes }` | a project install's summary, then the snapshot's changes (` + Plack 1.0057`, ` - Foo 1.0`, ` ~ URI 5.30 -> 5.40`) |
 | `RolledOut { into, dists, lines }` | a rollout: Carmel's `Installing Foo-1.0 to local` (and each file with -v), the native `Copied N dists into DIR`, or nothing (Carton) |
 | `Failures { failures, tails, hint }` | the end-of-run failure summary (`log::print_failures`): each failed step's log tail, then how to narrow it down (the native commands: with -v only) |

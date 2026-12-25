@@ -13,7 +13,7 @@ use crate::cpanfile::CpanFile;
 use crate::dist::{Dist, Source};
 use crate::http::Http;
 use crate::index::{self, Found, PackagesIndex};
-use crate::event::{Done, Event, Step};
+use crate::event::{Done, Event, Step, Via};
 use crate::log::{mask_uri_passwords, Job, Logger};
 use crate::meta::{Meta, Prereqs};
 use crate::options::{Cmd, KeepSatisfying, Options};
@@ -985,8 +985,11 @@ impl Engine {
         if self.opts.skip_satisfied || (depth == 0 && keep) {
             let (ok, local) = self.check_module(module, version.unwrap_or("0"));
             if ok {
-                let msg = format!("You have {} ({})\n", module, local.unwrap_or_default());
-                if self.opts.quiet_satisfied_targets && depth == 0 {
+                let installed = local.unwrap_or_default();
+                let quiet = self.opts.quiet_satisfied_targets && depth == 0;
+                job.emit(&Event::Satisfied { module, version: &installed, latest: false, quiet });
+                let msg = format!("You have {module} ({installed})\n");
+                if quiet {
                     job.chat(&msg);
                 } else {
                     job.diag(&msg, true);
@@ -1000,6 +1003,7 @@ impl Engine {
                 Some(v) => format!("{module} ({v})"),
                 None => module.to_string(),
             };
+            job.emit(&Event::ResolveFailed { module });
             // bead's own commands explain a missing module themselves
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
             return DepOutcome::Failed;
@@ -1067,7 +1071,9 @@ impl Engine {
                 };
                 let (ok, local) = self.check_module(&dmod, &requirement);
                 if self.opts.skip_installed && ok {
-                    let msg = format!("{} is up to date. ({})\n", dmod, local.unwrap_or_default());
+                    let installed = local.unwrap_or_default();
+                    job.emit(&Event::Satisfied { module: &dmod, version: &installed, latest: true, quiet: self.opts.quiet_satisfied_targets });
+                    let msg = format!("{dmod} is up to date. ({installed})\n");
                     if self.opts.quiet_satisfied_targets {
                         job.chat(&msg);
                     } else {
@@ -1617,6 +1623,7 @@ impl Engine {
         for src in self.lookups() {
             match src {
                 Lookup::Pins { name, strict } => {
+                    job.emit(&Event::Resolving { module, via: Via::Pins(&mask_uri_passwords(&name)) });
                     job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror index {name} ...\n")));
                     let index = self.local_index.get_or_init(|| PackagesIndex::load_file(Path::new(&name)).ok());
                     let found = index.as_ref().and_then(|i| i.lookup(module));
@@ -1630,6 +1637,7 @@ impl Engine {
                     }
                 }
                 Lookup::Preferred(mirror) => {
+                    job.emit(&Event::Resolving { module, via: Via::Mirror(&mask_uri_passwords(&mirror)) });
                     job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
                     if let Some(f) = self.mirror_index(&mirror).and_then(|i| i.lookup(module))
                         && satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))
@@ -1648,6 +1656,7 @@ impl Engine {
                     }
                 }
                 Lookup::Index(mirror) => {
+                    job.emit(&Event::Resolving { module, via: Via::Mirror(&mask_uri_passwords(&mirror)) });
                     job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
                     let found = self.mirror_index(&mirror).and_then(|i| i.lookup(module));
                     if let Some(f) = &found
@@ -1665,6 +1674,7 @@ impl Engine {
                     }
                 }
                 Lookup::IndexFile(file, mirror) => {
+                    job.emit(&Event::Resolving { module, via: Via::File(&file) });
                     job.chat(&format!("Searching {module} in {} ...\n", file.display()));
                     let found = self.file_index(&file).and_then(|i| i.lookup(module));
                     if let Some(f) = &found
@@ -1755,6 +1765,7 @@ impl Engine {
             && let Some(mirror) = self.mirrors.first()
                 && is_cpan_mirror(mirror)
                 && let Some(idx) = self.mirror_index(mirror) {
+                    job.emit(&Event::Resolving { module, via: Via::MetaDB });
                     job.chat(&format!("Searching {module} ({vs}) on packages index ...\n"));
                     if let Some(found) = idx.lookup(module)
                         && (!ranged || satisfy_version(found.version.as_deref().unwrap_or(""), vs))
@@ -1762,6 +1773,7 @@ impl Engine {
                         return self.search_common(job, Some(found), version);
                     }
                 }
+        job.emit(&Event::Resolving { module, via: Via::MetaDB });
         job.chat(&format!("Searching {module} ({vs}) on cpanmetadb ...\n"));
         let found = {
             let _g = self.fetch_sem.acquire();
@@ -1780,6 +1792,7 @@ impl Engine {
 
     fn search_metacpan_dev(&self, job: &mut Job, module: &str, version: Option<&str>, dev: bool) -> Option<Dist> {
         let vs = version.unwrap_or("");
+        job.emit(&Event::Resolving { module, via: Via::MetaCPAN });
         job.chat(&format!("Searching {module} ({vs}) on metacpan ...\n"));
         let found = {
             let _g = self.fetch_sem.acquire();

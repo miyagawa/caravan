@@ -212,10 +212,45 @@ impl Change {
 /// and a count of the rest (all of them with -v)
 const CHANGES_SHOWN: usize = 10;
 
+/// Where a module is looked up (cpanm says "Searching Foo on ...")
+#[derive(Clone, Copy, Debug)]
+pub enum Via<'a> {
+    /// a mirror index file of pinned versions (cpanm's --mirror-index, a cpanfile.snapshot)
+    Pins(&'a str),
+    /// cpanmetadb, or the cached 02packages of CPAN's own mirror (the same data)
+    MetaDB,
+    MetaCPAN,
+    /// a mirror's 02packages (URL, passwords masked)
+    Mirror(&'a str),
+    /// a 02packages file on disk
+    File(&'a Path),
+}
+
+impl Via<'_> {
+    fn kind(&self) -> &'static str {
+        match self {
+            Via::Pins(_) => "pins",
+            Via::MetaDB => "metadb",
+            Via::MetaCPAN => "metacpan",
+            Via::Mirror(_) => "mirror",
+            Via::File(_) => "file",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Event<'a> {
+    /// a requirement is looked up (cpanm's "Searching ..." chat line says it too)
+    Resolving { module: &'a str, via: Via<'a> },
     /// a requirement resolved to a dist (nothing on cpanm's terminal)
     Resolved { module: &'a str, dist: &'a str, pathname: Option<&'a str> },
+    /// no dist has the module (a Failed with cpanm's "Couldn't find ..." follows)
+    ResolveFailed { module: &'a str },
+    /// a requirement is met by the installed `version` and nothing is built (a Message with
+    /// cpanm's words follows). `latest`: the release it resolved to is the one installed
+    /// ("Foo is up to date."), else the installed one meets it without a lookup ("You have
+    /// Foo"); `quiet`: the run says it in build.log only
+    Satisfied { module: &'a str, version: &'a str, latest: bool, quiet: bool },
     /// a module's dist is to be fetched and built
     Working { module: &'a str },
     Started(&'a Step),
@@ -360,7 +395,7 @@ pub fn live_wanted() -> bool {
 /// An event's build.log text (cpanm's words), whatever the terminal shows
 pub fn log_text(ev: &Event, out: &mut String) {
     match ev {
-        Event::Resolved { .. } => {}
+        Event::Resolving { .. } | Event::Resolved { .. } | Event::ResolveFailed { .. } | Event::Satisfied { .. } => {}
         Event::Working { module } => {
             out.push_str("--> Working on ");
             out.push_str(module);
@@ -397,14 +432,6 @@ fn dists(n: usize, word: &str) -> String {
 /// A front end's event ([`report`]) on the terminal: the text, and whether it goes to stderr
 fn report_text(ev: &Event, verbose: bool) -> Option<(String, bool)> {
     Some(match ev {
-        Event::Installed { n, into, kept } => {
-            let extra = match kept {
-                0 => String::new(),
-                1 => " (1 build-only dependency stays in the artifact repository)".into(),
-                k => format!(" ({k} build-only dependencies stay in the artifact repository)"),
-            };
-            (format!("---> Installed {} into {into}{extra}\n", dists(*n, "distribution")), true)
-        }
         Event::Summary { .. } => (native_report_text(ev)?.0, false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbose), false),
         Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint), true),
@@ -576,7 +603,7 @@ impl Cpanm {
 impl Sink for Cpanm {
     fn emit(&self, _job: u64, ev: &Event) {
         match ev {
-            Event::Resolved { .. } => {}
+            Event::Resolving { .. } | Event::Resolved { .. } | Event::ResolveFailed { .. } | Event::Satisfied { .. } => {}
             Event::Working { module } => self.message(Level::Diag { always: false }, &format!("--> Working on {module}\n")),
             Event::Started(step) => {
                 if self.verbose {
@@ -648,7 +675,18 @@ impl Json {
     fn value(job: u64, ev: &Event) -> serde_json::Value {
         use serde_json::json;
         let mut v = match ev {
+            Event::Resolving { module, via } => {
+                let mut v = json!({"event": "resolving", "module": module, "via": via.kind()});
+                match via {
+                    Via::Pins(s) | Via::Mirror(s) => v["source"] = (*s).into(),
+                    Via::File(p) => v["source"] = p.display().to_string().into(),
+                    Via::MetaDB | Via::MetaCPAN => {}
+                }
+                v
+            }
             Event::Resolved { module, dist, pathname } => json!({"event": "resolved", "module": module, "dist": dist, "pathname": pathname}),
+            Event::ResolveFailed { module } => json!({"event": "resolve_failed", "module": module}),
+            Event::Satisfied { module, version, latest, .. } => json!({"event": "satisfied", "module": module, "version": version, "latest": latest}),
             Event::Working { module } => json!({"event": "working", "module": module}),
             Event::Started(step) => {
                 let mut v = json!({"event": "started", "step": step.kind(), "subject": step.subject()});
@@ -1105,8 +1143,7 @@ mod tests {
         assert_eq!(change_lines(&many, false), " + D03 1\n + D07 1\n … and 10 more\n");
         assert_eq!(change_lines(&many, true).lines().count(), 12);
         assert_eq!(change_lines(&many[..10], false).lines().count(), 10);
-        let ev = Event::Installed { n: 1, into: "/x/local", kept: 2 };
-        assert_eq!(report_text(&ev, false), Some(("---> Installed 1 distribution into /x/local (2 build-only dependencies stay in the artifact repository)\n".to_string(), true)));
+        assert_eq!(report_text(&Event::Installed { n: 1, into: "/x/local", kept: 2 }, false), None);
         assert_eq!(native_report_text(&Event::Installed { n: 2, into: "/x/local", kept: 0 }), Some(("Installed 2 dists into /x/local\n".to_string(), false)));
         let dists = [("Foo-1.0".to_string(), vec![std::path::PathBuf::from("lib/perl5/Foo.pm")])];
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Each };

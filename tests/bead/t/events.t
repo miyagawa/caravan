@@ -1,6 +1,7 @@
 # bead: BEAD_EVENTS=json carries the whole run, the front ends' lines after the engine's
 # included: a project install's summary, a rollout, cpm's "N distributions installed." and the
-# failed steps' log tails at the end
+# failed steps' log tails at the end; and the lookups, a module not found and a requirement
+# already met
 use strict;
 use Test::More;
 use File::Temp ();
@@ -81,6 +82,22 @@ subtest 'cpm: the dists installed into the lib' => sub {
     like $app->stderr, qr/^1 distribution installed\.$/m, "cpm's line on the terminal";
     my ($i) = @{ events()->{installed} || [] };
     is_deeply [ @$i{qw(count lib kept)} ], [ 1, $lib, 0 ], "the installed event";
+};
+
+subtest 'cpm: lookups, a module not found and a requirement met, as events' => sub {
+    my $app = cli(clean => 1);
+    my $lib = File::Temp::tempdir(CLEANUP => 1);
+    $app->cmd("env", "BEAD_EVENTS=json:$events", $bead, "cpm", "install", "-L", $lib, "Carp~1.0", "Bead::NoSuchModule");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/^DONE install Carp, you already have \S+$/m, "cpm's line for the met requirement";
+    like $app->stderr, qr/^FAIL resolve Bead::NoSuchModule$/m, "and for the missing module";
+    my $ev = events();
+    my ($s) = @{ $ev->{satisfied} || [] };
+    is_deeply [ @$s{qw(module latest)} ], [ "Carp", JSON::PP::false ], "satisfied: by the installed version" or diag explain $ev->{satisfied};
+    like $s->{version}, qr/^\d/, "which it names";
+    is_deeply [ map $_->{module}, @{ $ev->{resolve_failed} || [] } ], ["Bead::NoSuchModule"], "resolve_failed";
+    my @via = map $_->{via}, grep $_->{module} eq "Bead::NoSuchModule", @{ $ev->{resolving} || [] };
+    ok( (grep $_ eq "metadb", @via), "resolving: where it was looked up" ) or diag explain $ev->{resolving};
 };
 
 done_testing;

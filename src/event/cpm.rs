@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use super::{Done, Event, Level, Sink, Step, print_to, term_width};
+use super::{Done, Event, Level, Sink, Step, Via, print_to, term_width};
 
 /// How the cpm front end prints, set once before the run
 #[derive(Clone, Debug, Default)]
@@ -81,6 +81,10 @@ struct Job {
     bad: Option<&'static str>,
     /// its FAIL line is out
     failed: bool,
+    /// no dist has its module
+    unresolved: bool,
+    /// its requirement is satisfied: the cpanm message that comes next isn't printed
+    satisfied: bool,
     /// what the progress shows it doing ("building"), and its worker line
     ing: Option<&'static str>,
     slot: Option<usize>,
@@ -179,24 +183,14 @@ fn ing(step: &Step) -> &'static str {
     }
 }
 
-/// cpm's name for the resolver a "Searching Foo (1.0) on cpanmetadb ..." line asks
-fn resolver(text: &str) -> Option<&'static str> {
-    let rest = text.strip_prefix("Searching ")?;
-    Some(if rest.contains(" on cpanmetadb") || rest.contains(" on packages index") {
-        "MetaDB"
-    } else if rest.contains(" on metacpan") {
-        "MetaCPAN"
-    } else if rest.contains(" on mirror index ") && rest.contains("snapshot") {
-        "Snapshot"
-    } else {
-        "02Packages"
-    })
-}
-
-/// The module a "Couldn't find module or a distribution Foo (1.0)" is about
-fn unresolved_module(msg: &str) -> Option<&str> {
-    let rest = msg.strip_prefix("Couldn't find module or a distribution ")?;
-    rest.split_whitespace().next()
+/// cpm's name for a resolver
+fn resolver(via: &Via) -> &'static str {
+    match via {
+        Via::MetaDB => "MetaDB",
+        Via::MetaCPAN => "MetaCPAN",
+        Via::Pins(name) if name.contains("snapshot") => "Snapshot",
+        Via::Pins(_) | Via::Mirror(_) | Via::File(_) => "02Packages",
+    }
 }
 
 /// The engine's events, as cpm prints its tasks
@@ -352,13 +346,9 @@ impl Cpm {
                     if let Some(k) = kind {
                         j.bad = Some(k);
                     }
-                    if let Some(module) = unresolved_module(msg) {
-                        j.module.get_or_insert_with(|| module.to_string());
-                    }
                     return;
                 }
-                if let Some(module) = unresolved_module(msg).filter(|_| j.name().is_none()) {
-                    let module = module.to_string();
+                if let Some(module) = j.module.clone().filter(|_| j.unresolved && j.name().is_none()) {
                     st.unresolved.insert(module.clone());
                     if !std::mem::replace(&mut j.failed, true) {
                         let text = line(m, m.verbose, "FAIL", Some("resolve"), &module, None);
@@ -398,26 +388,31 @@ impl Cpm {
                 self.say(st, &text);
             }
             // a lookup: the progress shows the job resolving; -v names the resolver
-            Event::Message { level: Level::Chat, text } => {
-                if let Some(from) = resolver(text) {
-                    let j = st.jobs.entry(job).or_default();
-                    j.from = Some(from);
-                    if let Some(module) = text.strip_prefix("Searching ").and_then(|r| r.split_whitespace().next()) {
-                        j.module.get_or_insert_with(|| module.to_string());
-                    }
-                    if m.tty {
-                        Self::busy(st, job, "resolving");
-                    }
+            Event::Resolving { module, via } => {
+                let j = st.jobs.entry(job).or_default();
+                j.from = Some(resolver(via));
+                j.module.get_or_insert_with(|| module.to_string());
+                if m.tty {
+                    Self::busy(st, job, "resolving");
                 }
+            }
+            Event::ResolveFailed { module } => {
+                let j = st.jobs.entry(job).or_default();
+                j.module.get_or_insert_with(|| module.to_string());
+                j.unresolved = true;
+            }
+            // in build.log only (its message is cpanm's chat)
+            Event::Satisfied { quiet: true, .. } => {}
+            Event::Satisfied { module, version, latest, .. } => {
+                st.jobs.entry(job).or_default().satisfied = true;
+                let msg = if *latest { format!("{module} is up to date. ({version})") } else { format!("{module}, you already have {version}") };
+                let text = line(m, m.verbose, "DONE", Some("install"), &msg, None);
+                self.say(st, &text);
             }
             Event::Message { level: Level::Diag { always: true }, text } => {
                 let t = text.trim_end_matches('\n');
-                if t.contains(" is up to date. (") {
-                    let text = line(m, m.verbose, "DONE", Some("install"), t, None);
-                    self.say(st, &text);
-                } else if let Some((module, v)) = t.strip_prefix("You have ").and_then(|r| r.split_once(" (")) {
-                    let text = line(m, m.verbose, "DONE", Some("install"), &format!("{module}, you already have {}", v.trim_end_matches(')')), None);
-                    self.say(st, &text);
+                if st.jobs.get_mut(&job).is_some_and(|j| std::mem::take(&mut j.satisfied)) {
+                    // cpanm's words for the Satisfied just said
                 } else if !t.is_empty() {
                     // bead's own (distroprefs, a cooldown, a warning): as cpm's WARN when it's one
                     let text = match t.strip_prefix("! ") {
@@ -569,11 +564,9 @@ mod tests {
         let c = Mode { color: true, ..Default::default() };
         assert_eq!(line(&c, false, "FAIL", Some("test"), "Foo-1.0", None), "\x1b[31mFAIL\x1b[m \x1b[36mtest\x1b[m Foo-1.0\n");
         assert_eq!(dist_of("https://cpan.example/authors/id/A/AB/ABC/Foo-Bar-1.0.tar.gz"), "Foo-Bar-1.0");
-        assert_eq!(resolver("Searching Foo (1.0) on packages index ...\n"), Some("MetaDB"));
-        assert_eq!(resolver("Searching Foo on mirror index cpanfile.snapshot ...\n"), Some("Snapshot"));
-        assert_eq!(resolver("Searching Foo on mirror https://cpan.example ...\n"), Some("02Packages"));
-        assert_eq!(resolver("Unpacking Foo-1.0.tar.gz\n"), None);
-        assert_eq!(unresolved_module("Couldn't find module or a distribution Foo::Bar (1.0)"), Some("Foo::Bar"));
+        assert_eq!(resolver(&Via::MetaDB), "MetaDB");
+        assert_eq!(resolver(&Via::Pins("/x/cpanfile.snapshot")), "Snapshot");
+        assert_eq!(resolver(&Via::Mirror("https://cpan.example")), "02Packages");
     }
 
     #[test]
@@ -595,11 +588,15 @@ mod tests {
                 (1, Event::Started(&conf)),
                 (1, Event::Ended { step: Some(&conf), result: "N/A" }),
                 (1, Event::Failed { step: None, msg: "Configure failed for Bad-1.0.", always: true, log: None }),
+                (2, Event::Resolving { module: "No::Such", via: Via::MetaDB }),
+                (2, Event::ResolveFailed { module: "No::Such" }),
                 (2, Event::Failed { step: None, msg: "Couldn't find module or a distribution No::Such", always: true, log: None }),
                 (3, Event::Started(&fetch)),
                 (3, Event::Ended { step: Some(&fetch), result: "OK" }),
                 (3, Event::Failed { step: None, msg: "Installing the dependencies failed: Bad failed", always: true, log: None }),
                 (4, Event::Finished { dist: "Good-1.0", how: Done::Built }),
+                (5, Event::Satisfied { module: "Carp", version: "1.52", latest: true, quiet: false }),
+                (5, Event::Message { level: Level::Diag { always: true }, text: "Carp is up to date. (1.52)\n" }),
             ],
         );
         // the configure failure, and the dist whose dependency failed
@@ -607,5 +604,6 @@ mod tests {
         assert_eq!(st.unresolved.iter().collect::<Vec<_>>(), ["No::Such"]);
         assert!(st.done.contains("Good-1.0"));
         assert!(st.jobs[&1].failed, "its FAIL line is out");
+        assert!(!st.jobs[&5].satisfied, "cpanm's message for it was taken as said");
     }
 }
