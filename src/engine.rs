@@ -29,6 +29,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+mod lookahead;
+
 const QUIET_CC_FLAG: &str = "-Wno-compound-token-split-by-macro";
 
 #[derive(Clone, Debug)]
@@ -365,6 +367,11 @@ pub struct Engine {
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
     /// system, and the one a build is waiting on comes out last (PER-58)
     unpack_sem: Semaphore,
+    /// lookahead (PER-131): modules to fetch ahead, while execute() runs
+    ahead: lookahead::AheadQueue,
+    ahead_seen: Mutex<HashSet<String>>,
+    /// archive name -> its lookahead fetch
+    ahead_cells: Mutex<HashMap<String, lookahead::AheadCell>>,
     install_lock: Mutex<()>,
     installed_dists: AtomicUsize,
     /// dists that weren't built because their dependencies failed: name => what failed
@@ -508,6 +515,9 @@ impl Engine {
             fetch_sem: Semaphore::new(16),
             // 1-3 measured the same; each unpack also writes with 4 threads (unpack::untar)
             unpack_sem: Semaphore::new(2),
+            ahead: Mutex::new(None),
+            ahead_seen: Mutex::new(HashSet::new()),
+            ahead_cells: Mutex::new(HashMap::new()),
             opts,
             perl,
             checker,
@@ -709,7 +719,7 @@ impl Engine {
                     }
                 }
             });
-            let report = self.execute_roots();
+            let report = self.with_lookahead(s, || self.execute_roots());
             // closes the channel: the worker ends once the queue is drained, and the scope
             // waits for the builds still running
             *self.background.lock().unwrap() = None;
@@ -1714,9 +1724,15 @@ impl Engine {
             let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.clone() };
             let name = fname.rsplit('/').next().unwrap_or(&fname).to_string();
             let dest = self.base.join(&name);
+            // ordinary unpacks go before the lookahead's, urgent ones before both
+            let level = if self.is_urgent() { crate::sync::LEVELS - 1 } else { 1 };
+            let ahead = self.fetched_ahead(dist, &uri, &name, level);
 
-            let mut file = None;
+            let mut file = ahead.is_some().then(|| dest.clone());
             for _try in 0..3 {
+                if file.is_some() {
+                    break;
+                }
                 let why = match self.download_cached(dist, &uri, &dest) {
                     Ok(true) => {
                         file = Some(dest.clone());
@@ -1755,12 +1771,14 @@ impl Engine {
             }
             job.chat(&format!("Unpacking {name}\n"));
             let dir = {
-                // each dist unpacks into its own dir to avoid clashes between parallel jobs
-                let udir = self.base.join(format!(".unpack-{}", sanitize(&name)));
+                let udir = self.unpack_dir(&name);
                 let _ = std::fs::create_dir_all(&udir);
-                let unpacked = {
-                    let _g = self.unpack_sem.acquire_prio(self.is_urgent());
-                    crate::unpack::unpack(&file, &udir)
+                let unpacked = match ahead {
+                    Some(d) => Ok(d),
+                    None => {
+                        let _g = self.unpack_sem.acquire_at(level);
+                        crate::unpack::unpack(&file, &udir)
+                    }
                 };
                 match unpacked {
                     Ok(d) => {
@@ -1796,6 +1814,11 @@ impl Engine {
             return Some(dir);
         }
         None
+    }
+
+    /// Where an archive unpacks: each dist into its own dir, to avoid clashes between parallel jobs
+    fn unpack_dir(&self, name: &str) -> PathBuf {
+        self.base.join(format!(".unpack-{}", sanitize(name)))
     }
 
     /// Download through the content cache: PAUSE paths are immutable, so a cached
@@ -2091,6 +2114,7 @@ impl Engine {
     /// dependency step then finds them done or in progress ("Already tried").
     fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
         self.state.lock().unwrap().builds.insert(id, BuildNode { xs: compiles_c(dir), ..Default::default() });
+        self.queue_requirements(dir);
         let early = self.opts.no_staging
             && self.opts.notest
             && self.opts.jobs > 1

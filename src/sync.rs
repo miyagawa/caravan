@@ -40,11 +40,6 @@ impl Semaphore {
         self.acquire_at(0)
     }
 
-    /// Two classes: urgent (the top level) or ordinary (level 0)
-    pub fn acquire_prio(&self, urgent: bool) -> SemGuard<'_> {
-        self.acquire_at(if urgent { LEVELS - 1 } else { 0 })
-    }
-
     pub fn acquire_at(&self, level: usize) -> SemGuard<'_> {
         self.acquire_ranked(level, 0)
     }

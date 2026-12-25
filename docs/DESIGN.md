@@ -249,8 +249,10 @@ resolve → fetch → unpack → [configure_requires ready] → configure → (r
   number of CPUs). Fetch and unpack go through their own I/O pool (default 16) so they never
   wait behind builds. Today each dist is a thread that waits on its dependencies, and steps
   share `-j` build slots by priority; see "Scheduler: measurements and plan" below.
-- Fetching starts as soon as a dist is known, and it is prefetched speculatively from static
-  META prereqs while other dists configure, so downloads are rarely on the critical path.
+- Fetching starts as soon as a dist is known. Lookahead (`BEAD_DISABLE=lookahead`) also
+  resolves the `requires` a dist's META declares as soon as it's unpacked, and downloads
+  and unpacks them, and theirs, on 8 I/O threads of their own. Nothing is configured or
+  built until a dependency step asks for it, so a dist's fetch is usually done by then.
 - A step becomes ready when its dependencies have reached `stage`. Independent dists
   configure, build and test at the same time. The critical path, not the dist count, decides
   the wall time.

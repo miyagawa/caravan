@@ -740,6 +740,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `xs-first` | After those, give priority to builds that compile C code, which take longest. |
 | `chain-first` | Among steps of the same kind, give priority to the one with the longest chain of unfinished distributions waiting on it. |
 | `static-early` | Start installing a distribution's requirements while it configures, when its META says they can't change (`dynamic_config: 0`). |
+| `lookahead` | Download and unpack the modules a distribution's META requires, and the ones they require, while other builds run. Nothing is built before it's needed. |
 | `cc-probe` | Reuse the C compiler check across XS builds for the same perl and compiler. |
 | `mm-shell` | Have MakeMaker create directories with `mkdir -p` instead of Perl. |
 | `quiet-cc` | Suppress a repeated clang warning triggered by Perl headers. |
