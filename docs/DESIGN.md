@@ -944,7 +944,12 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   sends as `Content-Encoding: x-gzip`). `bead diff` and `audit --offline` read the cache
   only; diff says nothing when there's none. `BEAD_NO_AUDIT=1` turns off the checks update,
   list --outdated and diff make; an explicit `bead audit` still runs. Installs (project,
-  `lib install`, tools, front ends) don't check.
+  `lib install`, tools, front ends) don't check. After update, `audit --fix` and in
+  list --outdated, a dist gets its own advisory line only when a newer release fixes some
+  of them (or is affected too while the advisory names a fix): the dists with no newer
+  release, or whose advisories no release fixes (affected range open above, no fixed
+  range), get one line between them, `! N dists have advisories with no fixed release yet`,
+  as they'd show on every run; `bead audit` lists each.
 - Scripts (PER-72), as `uv run` does with inline metadata: a script with a
   `=begin cpanfile` ... `=end cpanfile` POD block, or a run with `--with Foo>=1`, gets its own
   environment, in a project or not (the project's modules aren't in it). It is a hidden project

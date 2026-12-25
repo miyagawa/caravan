@@ -72,6 +72,12 @@ impl Advisory {
         includes(&self.affected, version) && !includes(&self.fixed, version)
     }
 
+    /// No release fixes it, as far as the advisory says: its affected range is open above
+    /// and no fixed range is given
+    pub fn unfixed(&self) -> bool {
+        self.affects("999999999")
+    }
+
     /// the description's first line, cut at a word near 110 characters (--json has it all)
     fn summary(&self) -> String {
         let line = self.description.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");

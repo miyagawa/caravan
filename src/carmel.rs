@@ -2433,13 +2433,10 @@ impl App {
                 }
             }
         }
-        // affected, and no newer release to take
-        let stuck: Vec<crate::audit::Hit> = data.as_ref().map(|d| crate::audit::affected(d, &snapshot).0).unwrap_or_default().into_iter().filter(|h| !rows.iter().any(|r| r.dist == h.dist)).collect();
-        if !stuck.is_empty() {
-            println!("Affected, with no newer release (see `bead audit`):");
-            for h in &stuck {
-                println!("  {} {}: {}", h.dist, h.version, crate::audit::count(&h.advisories));
-            }
+        // affected, and no newer release to take: one line, `bead audit` lists them
+        let stuck = data.as_ref().map(|d| crate::audit::affected(d, &snapshot).0).unwrap_or_default().into_iter().filter(|h| !rows.iter().any(|r| r.dist == h.dist)).count();
+        if stuck > 0 {
+            println!("{}", no_fix_line(stuck));
         }
         if rows.is_empty() {
             println!("Every dist in cpanfile.snapshot is the latest release");
@@ -2474,21 +2471,15 @@ impl App {
             return;
         }
         let rows = self.outdated_rows(&after).unwrap_or_default();
-        println!("Still affected (see `bead audit`):");
-        for h in &open {
-            let then = match rows.iter().find(|r| r.dist == h.dist) {
-                Some(r) => {
-                    let left = data.affecting(&r.dist, &r.latest).iter().filter(|a| h.advisories.iter().any(|b| b.id == a.id)).count();
-                    if left == h.advisories.len() {
-                        format!("{} is affected too", r.latest)
-                    } else {
-                        let what = if left == 0 { "them".to_string() } else { format!("{} of them", h.advisories.len() - left) };
-                        format!("{} fixes {what}: {}", r.latest, r.hint())
-                    }
-                }
-                None => "no newer release yet".to_string(),
-            };
-            println!("  {} {}: {}; {then}", h.dist, h.version, crate::audit::count(&h.advisories));
+        let (lines, stuck) = still_affected(data, &open, &rows);
+        if !lines.is_empty() {
+            println!("Still affected (see `bead audit`):");
+            for l in &lines {
+                println!("{l}");
+            }
+        }
+        if stuck > 0 {
+            println!("{}", no_fix_line(stuck));
         }
     }
 
@@ -4639,6 +4630,34 @@ impl Outdated {
     }
 }
 
+/// After an update: a line for each affected dist whose newer release fixes some of its
+/// advisories, or is affected too while a later fix is known, with what takes it; and how
+/// many dists have no newer release, or only advisories no release fixes (`bead audit`
+/// lists those, so they don't take a line each on every update)
+fn still_affected(data: &crate::audit::Data, open: &[crate::audit::Hit], rows: &[Outdated]) -> (Vec<String>, usize) {
+    let (mut lines, mut stuck) = (vec![], 0);
+    for h in open {
+        let Some(r) = rows.iter().find(|r| r.dist == h.dist).filter(|_| !h.advisories.iter().all(|a| a.unfixed())) else {
+            stuck += 1;
+            continue;
+        };
+        let left = data.affecting(&r.dist, &r.latest).iter().filter(|a| h.advisories.iter().any(|b| b.id == a.id)).count();
+        let then = if left == h.advisories.len() {
+            format!("{} is affected too", r.latest)
+        } else {
+            let what = if left == 0 { "them".to_string() } else { format!("{} of them", h.advisories.len() - left) };
+            format!("{} fixes {what}: {}", r.latest, r.hint())
+        };
+        lines.push(format!("  {} {}: {}; {then}", h.dist, h.version, crate::audit::count(&h.advisories)));
+    }
+    (lines, stuck)
+}
+
+/// "! 2 dists have advisories with no fixed release yet (see `bead audit`)"
+fn no_fix_line(n: usize) -> String {
+    format!("! {n} {} advisories with no fixed release yet (see `bead audit`)", if n == 1 { "dist has" } else { "dists have" })
+}
+
 /// "4 advisories (1 critical, 1 high, 2 unrated) affect 1.0030; 1.0056 fixes them"
 fn advisories_then(data: &crate::audit::Data, dist: &str, current: &str, now: &[&crate::audit::Advisory], latest: &str) -> String {
     let left = data.affecting(dist, latest).iter().filter(|a| now.iter().any(|b| b.id == a.id)).count();
@@ -4842,6 +4861,26 @@ mod tests {
         assert_eq!(advisories_then(&data, "Plack", "1.0030", &now, "1.0057"), "3 advisories (1 critical, 1 high, 1 unrated) affect 1.0030; 1.0057 fixes 2 of them");
         let now = data.affecting("Plack", "1.0055");
         assert_eq!(advisories_then(&data, "Plack", "1.0055", &now, "1.0057"), "1 advisory (1 high) affects 1.0055; 1.0057 is affected too");
+
+        // after an update: a line for a dist whose newer release fixes some, or is affected
+        // too while a fix is known; one line for the rest
+        let mut data = data;
+        data.advisories.insert("Baz".into(), vec![adv("D", "<2.0", None)]);
+        data.advisories.insert("Bar".into(), vec![adv("E", "<2.0", None)]);
+        let hit = |dist: &str, version: &str| crate::audit::Hit { dist: dist.into(), version: version.into(), pathname: String::new(), advisories: data.affecting(dist, version) };
+        let baz = Outdated { dist: "Baz".into(), current: "1.0".into(), latest: "1.5".into(), pkg: "Baz".into(), blockers: vec![], by_cpanfile: false, by_cooldown: false };
+        let rows = [row(false, false), baz];
+        let (lines, stuck) = still_affected(&data, &[hit("Plack", "1.0030"), hit("Baz", "1.0"), hit("Bar", "1.0")], &rows);
+        assert_eq!(
+            lines,
+            ["  Plack 1.0030: 3 advisories (1 critical, 1 high, 1 unrated); 1.0057 fixes 2 of them: `bead update Plack` takes it", "  Baz 1.0: 1 advisory (1 unrated); 1.5 is affected too"]
+        );
+        assert_eq!(stuck, 1, "Bar has no newer release");
+        let (lines, stuck) = still_affected(&data, &[hit("Plack", "1.0055"), hit("Bar", "1.0")], &rows);
+        assert!(lines.is_empty(), "C has no fixed release, Bar no newer one: {lines:?}");
+        assert_eq!(stuck, 2);
+        assert_eq!(no_fix_line(1), "! 1 dist has advisories with no fixed release yet (see `bead audit`)");
+        assert_eq!(no_fix_line(2), "! 2 dists have advisories with no fixed release yet (see `bead audit`)");
     }
 
     #[test]

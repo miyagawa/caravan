@@ -400,6 +400,8 @@ the cache or `--json` for a JSON report. `--fix` ignores both options.
 `bead update` and `bead list --outdated` also check the advisories, and
 `bead diff` uses the cached data if there is any. Installs don't check them.
 Set `BEAD_NO_AUDIT=1` to turn off these checks; `bead audit` still runs.
+Their reports name each affected dist that a newer release fixes. Dists with
+no fixed release yet share one line; `bead audit` lists them.
 
 `--fix` installs available fixes within the cpanfile's limits. Review any
 remaining issues. If the cpanfile alone blocks a fix, `bead audit --fix --force`
