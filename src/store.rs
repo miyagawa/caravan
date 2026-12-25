@@ -666,26 +666,45 @@ for my $job (@{ $req->{jobs} }) {
     my %from_to = %{ $req->{map} };
     $from_to{write} = $job->{packlist} if defined $job->{packlist};
     my (%result, $err);
-    if (chdir $job->{dir}) {
-        my $old = select $null;
-        eval {
-            ExtUtils::Install::install(\%from_to, 0, 0, 0, undef, 1, \%result) unless $job->{meta_only};
-            if (defined $job->{meta}) {
-                # cpanm's two files, not the rest of blib/meta (bead's manifest of the build)
-                # (a source dir relative to the cwd: ExtUtils::Install chdirs into it)
-                my $tmp = File::Temp::tempdir(CLEANUP => 1);
-                mkdir "$tmp/meta" or die "mkdir $tmp/meta: $!";
-                for my $f (qw(install.json MYMETA.json)) {
-                    File::Copy::copy("blib/meta/$f", "$tmp/meta/$f") or die "copying blib/meta/$f: $!" if -e "blib/meta/$f";
+    # Another process rebuilding the same dist swaps its artifact in and deletes this one
+    # (store::import): then ExtUtils::Install, reading a cwd that's gone, installs nothing
+    # and says nothing. When the artifact's path no longer names the directory read, do it
+    # again from what's there now.
+    ATTEMPT: for my $attempt (1 .. 5) {
+        %result = ();
+        undef $err;
+        if (chdir $job->{dir}) {
+            my @read = (stat ".")[0, 1];
+            my $old = select $null;
+            eval {
+                ExtUtils::Install::install(\%from_to, 0, 0, 0, undef, 1, \%result) unless $job->{meta_only};
+                if (defined $job->{meta}) {
+                    # cpanm's two files, not the rest of blib/meta (bead's manifest of the build)
+                    # (a source dir relative to the cwd: ExtUtils::Install chdirs into it)
+                    my $tmp = File::Temp::tempdir(CLEANUP => 1);
+                    mkdir "$tmp/meta" or die "mkdir $tmp/meta: $!";
+                    for my $f (qw(install.json MYMETA.json)) {
+                        File::Copy::copy("blib/meta/$f", "$tmp/meta/$f") or die "copying blib/meta/$f: $!" if -e "blib/meta/$f";
+                    }
+                    chdir $tmp or die "chdir $tmp: $!";
+                    ExtUtils::Install::install({ meta => $job->{meta} }, 0, 0, 0);
                 }
-                chdir $tmp or die "chdir $tmp: $!";
-                ExtUtils::Install::install({ meta => $job->{meta} }, 0, 0, 0);
+                1;
+            } or $err = "$@" || "failed";
+            select $old;
+            my @now = (stat $job->{dir})[0, 1];
+            chdir "/";
+            if (!@now || "@now" ne "@read") {
+                $err = "$job->{dir} was replaced while it was installed";
+                select undef, undef, undef, 0.05;
+                next ATTEMPT;
             }
-            1;
-        } or $err = "$@" || "failed";
-        select $old;
-    } else {
-        $err = "chdir $job->{dir}: $!";
+        } else {
+            $err = "chdir $job->{dir}: $!";
+            # between the two renames of a replace that couldn't swap
+            if ($attempt < 5) { select undef, undef, undef, 0.05; next ATTEMPT }
+        }
+        last ATTEMPT;
     }
     print $json->encode({ dir => $job->{dir}, files => [ sort keys %{ $result{install} || {} } ], error => $err }), "\n";
 }

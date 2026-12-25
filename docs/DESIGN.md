@@ -551,7 +551,11 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
   from the artifact repository). Nothing is written into the target until the end.
 - **Install** copies the needed builds' blib dirs into the target (`local/`, `-L dir`, or
   site_perl) with the target perl's ExtUtils::Install, as cpm and Carmel's rollout do
-  (`store::rollout_all`), writing packlists in one place. Install never races. A dist's own
+  (`store::rollout_all`), writing packlists in one place. Install never races. Two
+  processes that build the same dist at once both import it, the second swapping its copy
+  in and deleting the first; a rollout reading the deleted one (ExtUtils::Install then
+  installs nothing, without an error) sees that the artifact's path names another directory
+  and installs again from it (`tests/bead/t/rollout_replaced_artifact.t`). A dist's own
   `make install` target doesn't run; `bead cpanm` runs it, as cpanm does.
 - `bead lib install --use-install-command` (cpm's name) runs the dist's own `make install` /
   `./Build install` in its build in the artifact repository instead, through the engine's
