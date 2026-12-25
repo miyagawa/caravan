@@ -446,7 +446,7 @@ fn records(layout: &Layout) -> Vec<Record> {
     out.into_values().collect()
 }
 
-fn packlists(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn packlists(dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
@@ -465,7 +465,7 @@ fn packlists(dir: &Path) -> Vec<PathBuf> {
 
 /// The files a .packlist lists (ExtUtils::Packlist's format: a path, then optional
 /// ` key=value` attributes)
-fn read_packlist(p: &Path) -> Vec<PathBuf> {
+pub(crate) fn read_packlist(p: &Path) -> Vec<PathBuf> {
     let text = std::fs::read_to_string(p).unwrap_or_default();
     text.lines()
         .filter(|l| !l.trim().is_empty())

@@ -1520,6 +1520,12 @@ impl App {
     }
 
     fn update_dependencies(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<()> {
+        // a lib the rollout would refuse to replace stops it before the build and before the
+        // snapshot, checksums and env.json are written (PER-148)
+        if let Some(dir) = self.carton.as_ref().map(|c| &c.install_path).or(ROLLOUT_TO.get()) {
+            self.check_rollout_owner(dir)?;
+            check_rollout_target(dir)?;
+        }
         let graph = self.install(root, snapshot)?;
         crate::trace::mark(|| "resolved".into());
         let repo = self.repo();
@@ -1576,7 +1582,6 @@ impl App {
             Path::new("local/.carmel").exists()
         };
         if let Some(dir) = ROLLOUT_TO.get() {
-            check_rollout_target(dir)?;
             self.rollout_into(dir.clone(), &runtime, false)?;
         } else if sync_local {
             // local/ was rolled out before: keep it in sync (Carmel #93)
@@ -2540,31 +2545,35 @@ impl App {
         crate::event::report(self.verbose, native() && !self.verbose, ev);
     }
 
+    /// One cpanfile's lib: another of the project's cpanfiles doesn't replace it unasked. The
+    /// owner a rollout into `base` records (None: not bead's native commands).
+    fn check_rollout_owner(&self, base: &Path) -> Result<Option<String>> {
+        if !native() {
+            return Ok(None);
+        }
+        let p = crate::project_state::project();
+        let mine = p.owner_for(base);
+        if let Some(o) = rollout_owner(&p, base)
+            && o != mine
+        {
+            bail!(
+                "{} holds the modules rolled out from {o}; not replacing them with {}'s. Roll out somewhere else (bead rollout{} DIR), or remove {} first.\n",
+                base.display(),
+                p.name,
+                p.flag(),
+                base.display()
+            );
+        }
+        Ok(Some(mine))
+    }
+
     /// Copy the artifacts' files into `base` (a local::lib layout), replacing what's there,
     /// unless it already holds exactly these artifacts (`force`: `carmel rollout` asked for it).
     fn rollout_into(&self, base: PathBuf, arts: &[PathBuf], force: bool) -> Result<()> {
         let mut list: Vec<String> = arts.iter().map(|p| p.display().to_string()).collect();
         list.sort();
         let mark = format!("{}\n{}\n", self.perl().archname, list.join("\n"));
-        // one cpanfile's lib: another of the project's cpanfiles doesn't replace it unasked
-        let owner = if native() {
-            let p = crate::project_state::project();
-            let mine = p.owner_for(&base);
-            if let Some(o) = rollout_owner(&p, &base)
-                && o != mine
-            {
-                bail!(
-                    "{} holds the modules rolled out from {o}; not replacing them with {}'s. Roll out somewhere else (bead rollout{} DIR), or remove {} first.\n",
-                    base.display(),
-                    p.name,
-                    p.flag(),
-                    base.display()
-                );
-            }
-            Some(mine)
-        } else {
-            None
-        };
+        let owner = self.check_rollout_owner(&base)?;
         if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
             return Ok(());
         }
@@ -3171,22 +3180,80 @@ pub fn project_cpanfile() -> Option<PathBuf> {
     }
 }
 
-/// A lib a rollout may replace: empty, or made by one
-/// A lib a rollout may replace: missing, empty, made by one, or holding only a Perl lib's
-/// directories (what Carton and cpanm -L leave, so a Carton project's local/ still rolls
-/// out). Checked in rollout_into for every caller, Carton's --path included (PER-116).
+/// A lib a rollout may replace, checked in rollout_into for every caller (Carton's --path
+/// included, PER-116) and before a command writes its lock files: missing, empty (empty
+/// directories only), made by a rollout (`.bead-rollout`, or `.carmel` from Carmel or an older
+/// bead), or a Perl lib an installer made (what Carton and cpanm -L leave, so a Carton
+/// project's local/ still rolls out): only lib/, bin/, man/ and share/, every file under
+/// lib/perl5/ or listed in one of its .packlists. Anything else, such as a lib/Project.pm, is
+/// someone else's, and the lib isn't replaced.
 fn check_rollout_target(dir: &Path) -> Result<()> {
     let names: Vec<String> = match std::fs::read_dir(dir) {
         Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => bail!("Can't read {}: {e}\n", dir.display()),
     };
-    let made_by_rollout = dir.join(".carmel").exists() || dir.join(ROLLOUT_MARK).exists();
-    let lib_layout = names.iter().all(|n| matches!(n.as_str(), "lib" | "bin" | "man" | "share" | ".DS_Store"));
-    if !made_by_rollout && !lib_layout {
-        bail!("{} isn't empty and doesn't look like a Perl lib (it has {}); not replacing it\n", dir.display(), names.iter().filter(|n| !matches!(n.as_str(), "lib" | "bin" | "man" | "share")).take(3).cloned().collect::<Vec<_>>().join(", "));
+    if dir.join(".carmel").exists() || dir.join(ROLLOUT_MARK).exists() {
+        return Ok(());
+    }
+    let foreign = foreign_files(dir, &names);
+    if !foreign.is_empty() {
+        let more = if foreign.len() > 3 { ", ..." } else { "" };
+        bail!(
+            "{} isn't empty and wasn't made by bead or a Perl installer (it has {}{more}); not replacing it. Remove it, or roll out somewhere else.\n",
+            dir.display(),
+            foreign.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+        );
     }
     Ok(())
+}
+
+/// The files in `dir` (top-level `names`) that no Perl installer put there, relative to it
+fn foreign_files(dir: &Path, names: &[String]) -> Vec<String> {
+    fn walk(d: &Path, rel: &str, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(d) else {
+            out.push(rel.to_string());
+            return;
+        };
+        let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = format!("{rel}/{name}");
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&e.path(), &r, out);
+            } else if name != ".DS_Store" {
+                out.push(r);
+            }
+        }
+    }
+    let mut files = vec![];
+    let mut names = names.to_vec();
+    names.sort();
+    for n in &names {
+        let p = dir.join(n);
+        let is_dir = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir());
+        match n.as_str() {
+            ".DS_Store" => {}
+            "lib" | "bin" | "man" | "share" if is_dir => walk(&p, n, &mut files),
+            _ => files.push(if is_dir { format!("{n}/") } else { n.clone() }),
+        }
+    }
+    if files.is_empty() {
+        return files;
+    }
+    // what the .packlists list, by every path suffix: a moved project's lib still matches
+    let mut listed = std::collections::HashSet::new();
+    for pl in crate::libs::packlists(&dir.join("lib/perl5")) {
+        for path in crate::libs::read_packlist(&pl) {
+            let path = path.to_string_lossy();
+            for (i, _) in path.match_indices('/') {
+                listed.insert(path[i + 1..].to_string());
+            }
+        }
+    }
+    files.retain(|f| !(f.starts_with("lib/perl5/") || listed.contains(f)));
+    files
 }
 
 fn sorted_ci(m: &BTreeMap<String, (Option<String>, String)>) -> Vec<(&String, &(Option<String>, String))> {
@@ -4448,6 +4515,39 @@ fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollout_target() {
+        let tmp = std::env::temp_dir().join(format!("bead-rollout-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let w = |p: &str, s: &str| {
+            let p = tmp.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, s).unwrap();
+        };
+        assert!(check_rollout_target(&tmp).is_ok(), "missing");
+        std::fs::create_dir_all(tmp.join("lib/perl5")).unwrap();
+        assert!(check_rollout_target(&tmp).is_ok(), "empty directories");
+        // a cpanm -L or Carton lib, made somewhere else and moved here
+        w("lib/perl5/Foo.pm", "");
+        w("lib/perl5/darwin/auto/Foo/.packlist", "/old/local/bin/foo\n/old/local/man/man3/Foo.3pm type=file\n");
+        w("bin/foo", "");
+        w("man/man3/Foo.3pm", "");
+        w(".DS_Store", "");
+        assert!(check_rollout_target(&tmp).is_ok(), "{:?}", check_rollout_target(&tmp));
+        w("bin/mine", "");
+        let e = check_rollout_target(&tmp).unwrap_err().to_string();
+        assert!(e.contains("bin/mine") && !e.contains("bin/foo"), "{e}");
+        std::fs::remove_file(tmp.join("bin/mine")).unwrap();
+        w("lib/Project.pm", "");
+        assert!(check_rollout_target(&tmp).unwrap_err().to_string().contains("lib/Project.pm"));
+        w(".bead-rollout", "");
+        assert!(check_rollout_target(&tmp).is_ok(), "made by a rollout");
+        std::fs::remove_file(tmp.join(".bead-rollout")).unwrap();
+        w("README", "");
+        assert!(check_rollout_target(&tmp).unwrap_err().to_string().contains("README"));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 
     #[test]
     fn perl_commands() {

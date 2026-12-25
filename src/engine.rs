@@ -3103,14 +3103,20 @@ impl Engine {
 
     fn should_unlink(&self, file: &str) -> bool {
         if let Some(ll) = &self.local_lib {
-            file.starts_with(ll.as_str())
+            path_under(file, ll)
         } else {
             !["installbin", "installscript", "installman1dir", "installman3dir"]
                 .iter()
                 .map(|k| self.perl.cfg(k))
-                .any(|d| !d.is_empty() && file.starts_with(d))
+                .any(|d| !d.is_empty() && path_under(file, d))
         }
     }
+}
+
+/// Whether `file` is in `dir`, by path components: /tmp/l doesn't hold /tmp/lib2/x (cpanm
+/// compares the strings)
+fn path_under(file: &str, dir: &str) -> bool {
+    Path::new(file).starts_with(dir)
 }
 
 fn read_packlist(p: &Path) -> Vec<String> {
@@ -3423,6 +3429,16 @@ fn unique_tmp(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninstall_stays_in_the_lib() {
+        assert!(path_under("/tmp/l/lib/perl5/Foo.pm", "/tmp/l"));
+        assert!(path_under("/tmp/l/lib/perl5/Foo.pm", "/tmp/l/"));
+        assert!(path_under("/tmp/l", "/tmp/l"));
+        assert!(!path_under("/tmp/lib2/lib/perl5/Foo.pm", "/tmp/l"));
+        assert!(!path_under("/tmp/l2", "/tmp/l"));
+        assert!(!path_under("/usr/local/bin/foo", "/usr/local/bin2"));
+    }
 
     #[test]
     fn cpan_mirror() {

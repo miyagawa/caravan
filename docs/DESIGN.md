@@ -791,8 +791,12 @@ added, and a `.bead/` or snapshot that wasn't there before.
   no `local/`. `--frozen` (alias `--deployment`) installs only what the snapshot has.
 - `bead install -L DIR` with no targets does the same, then rolls the project out into DIR.
   DIR is replaced as a whole, so it must be new, empty, or made by an earlier rollout (it has a
-  `.bead-rollout` file listing its artifacts; an install that would write the same list
-  leaves DIR alone).
+  `.bead-rollout` file listing its artifacts, or Carmel's `.carmel`; an install that would
+  write the same list leaves DIR alone). A Perl lib an installer made (Carton's `local/`,
+  `cpanm -L`) is taken too: only `lib/`, `bin/`, `man/` and `share/`, with every file under
+  `lib/perl5/` or listed in one of its `.packlist`s. Any other DIR, such as one with a
+  `lib/Project.pm`, is refused before anything is built or written, the snapshot, its
+  checksums and `.bead/env.json` included.
 - `bead rollout [DIR]` is `bead install --frozen -L DIR`, DIR `local` by default: the deploy
   step. It never resolves or writes the snapshot, fails when there's none or the cpanfile
   needs something it doesn't pin, and reuses builds from the artifact repository. It takes

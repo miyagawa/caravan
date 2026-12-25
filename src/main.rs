@@ -129,7 +129,7 @@ cpanfile.snapshot and never resolves or writes the snapshot. It fails if there's
 snapshot or the cpanfile needs something the snapshot doesn't have. Builds come from
 the artifact repository when they're there. DIR holds the project's runtime modules
 and nothing else: bead replaces it as a whole when they change, so it must be new,
-empty, or made by an earlier rollout.
+empty, made by an earlier rollout, or a lib cpanm -L or Carton installed.
 
   bead rollout                  Into local/
   bead rollout --cached extlib  Into extlib/, with the archives from bead package
