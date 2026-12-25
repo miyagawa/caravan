@@ -437,7 +437,13 @@ fn conflict_message(module: &str, lines: &[(String, String)]) -> String {
     let w = lines.iter().map(|(r, _)| show_req(r).len()).max().unwrap_or(0);
     let mut out = format!("error: no version of {module} satisfies every requirement on it:\n");
     for (r, who) in lines {
-        out.push_str(&format!("  {:<w$}  {}\n", show_req(r), if who == "cpanfile" { "the cpanfile".to_string() } else { format!("required by {who}") }));
+        let who = match who.as_str() {
+            "cpanfile" => "the cpanfile".to_string(),
+            // a constraint says why itself (Constraint::why)
+            w if w.starts_with("the ") => w.to_string(),
+            w => format!("required by {w}"),
+        };
+        out.push_str(&format!("  {:<w$}  {who}\n", show_req(r)));
     }
     out
 }
@@ -777,7 +783,7 @@ impl App {
             })
             .unwrap_or_default();
         let build_keys = self.cpanfile().ok().map(|cf| cf.options.iter().filter_map(|(m, o)| Some((m.clone(), o.build_key()?))).collect()).unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, build_keys, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None, graph: Default::default() }
+        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, build_keys, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None, constraints: vec![], graph: Default::default() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -883,7 +889,9 @@ impl App {
     }
 
     /// Build what's missing into the artifact repository (Carmel::Builder->install).
-    fn build(&self, reqs: &Requirements, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool) -> Result<Vec<PathBuf>> {
+    /// `constraints`: (module, requirement) pairs that narrow a module without asking for it
+    /// (see `Constraint`)
+    fn build(&self, reqs: &Requirements, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool, constraints: &[Constraint]) -> Result<Vec<PathBuf>> {
         let home = bead_home();
         let tmp = home.join("tmp").join(format!("carmel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -952,6 +960,7 @@ impl App {
         if integrity_enabled() {
             engine.set_integrity(read_integrity(&self.integrity_path())?);
         }
+        engine.set_constraints(&constraints.iter().map(|c| (c.module.clone(), c.req.clone())).collect::<Vec<_>>());
         let ok = engine.run();
         BUILT.fetch_add(engine.built_count(), std::sync::atomic::Ordering::Relaxed);
         if !ok {
@@ -1468,16 +1477,19 @@ impl App {
     /// Resolve `root` against the snapshot and the artifact repository; when that falls short, the engine
     /// resolves (and builds) all of it, and its choice is the answer. `test_deps`: the extra
     /// requirements `carmel test-deps` puts on @INC (no "latest" floor, no Using lines).
-    fn resolve_and_build(&self, root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<Vec<PathBuf>> {
+    fn resolve_and_build(&self, mut root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<Vec<PathBuf>> {
         let mut prev: Option<Vec<String>> = None;
         let mirror = self.mirror();
         // what the engine chose, once it ran (PER-52): the next pass resolves against those
         let mut chosen: Option<HashSet<PathBuf>> = None;
+        // what keeps out the releases that need a newer perl than the cpanfile's requires
+        // 'perl', added as the passes find them (PER-35)
+        let mut constraints: Vec<Constraint> = vec![];
         if let Some(s) = snapshot {
             self.repo().preload(&s.dists.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
         }
         loop {
-            let pass = |allowed: Option<&HashSet<PathBuf>>, fallback: Option<&HashSet<PathBuf>>| -> Result<(Vec<PathBuf>, Requirements, Vec<String>)> {
+            let pass = |allowed: Option<&HashSet<PathBuf>>, fallback: Option<&HashSet<PathBuf>>| -> Result<(Vec<PathBuf>, Requirements, Vec<String>, GraphRec)> {
                 let mut root = root.clone();
                 let mut missing = Requirements::default();
                 let mut artifacts = vec![];
@@ -1487,6 +1499,7 @@ impl App {
                 let mut resolver = self.resolver(&repo, snapshot);
                 resolver.allowed = allowed;
                 resolver.chosen = fallback;
+                resolver.constraints = constraints.clone();
                 if self.prefer_latest.get() && !self.frozen.get() && !test_deps {
                     let mirror = mirror.clone();
                     resolver.latest = Some(Box::new(move || self.latest_index(mirror.as_deref())));
@@ -1499,14 +1512,21 @@ impl App {
                     },
                     &mut |m, v, _| missing.add(m, v),
                 )?;
-                Ok((artifacts, missing, using))
+                Ok((artifacts, missing, using, resolver.graph.into_inner()))
             };
-            let (mut artifacts, mut missing, mut using) = pass(chosen.as_ref(), None)?;
+            let (mut artifacts, mut missing, mut using, mut graph) = pass(chosen.as_ref(), None)?;
             if chosen.is_some() && !missing.map.is_empty() {
                 // the engine counted something as satisfied that this resolver doesn't (a core
                 // module, say): what else in the artifact repository satisfies it
                 crate::trace::mark(|| format!("resolver and engine disagree on {:?}", missing.map.keys().collect::<Vec<_>>()));
-                (artifacts, missing, using) = pass(None, chosen.as_ref())?;
+                (artifacts, missing, using, graph) = pass(None, chosen.as_ref())?;
+            }
+            if missing.map.is_empty() && !test_deps && !self.frozen.get() && self.narrow_for_perl(&artifacts, &graph, &mut root, &mut constraints)? {
+                // the engine looks again with the new constraints: it knows what's on CPAN,
+                // where the artifact repository may have no older release at all
+                prev = None;
+                chosen = Some(self.build(&root, snapshot, mirror.clone(), false, &constraints)?.into_iter().collect());
+                continue;
             }
             if missing.map.is_empty() {
                 if !native() && !test_deps {
@@ -1533,7 +1553,15 @@ impl App {
             if !test_deps && prev.as_ref() == Some(&keys) && native() {
                 // the causes first: a module nothing can satisfy, before the dists that didn't
                 // build (one waiting on it shows up as "failed to build" too)
-                let mut lines: Vec<String> = missing.map.iter().map(|(m, v)| self.explain_missing(m, v, mirror.as_deref())).collect();
+                let mut lines: Vec<String> = missing
+                    .map
+                    .iter()
+                    .map(|(m, v)| {
+                        // and why it wants an older release than the latest
+                        let why: String = constraints.iter().filter(|c| &c.module == m).map(|c| format!("  {}: {}\n", show_req(&c.req), c.why)).collect();
+                        self.explain_missing(m, v, mirror.as_deref()) + &why
+                    })
+                    .collect();
                 lines.sort_by_key(|l| {
                     if l.contains(" wasn't built: ") {
                         2
@@ -1565,7 +1593,7 @@ impl App {
             for (m, v) in &missing.map {
                 all.add(m, v);
             }
-            chosen = Some(self.build(&all, snapshot, mirror.clone(), false)?.into_iter().collect());
+            chosen = Some(self.build(&all, snapshot, mirror.clone(), false, &constraints)?.into_iter().collect());
         }
     }
 
@@ -1578,7 +1606,7 @@ impl App {
             };
             reqs.try_add(m, &v).map_err(|e| anyhow!("{e}\n"))?;
         }
-        let built = self.build(&reqs, None, None, false)?;
+        let built = self.build(&reqs, None, None, false, &[])?;
         let arts: Vec<Artifact> = built.iter().filter_map(|p| Artifact::load(p).ok()).collect();
         let mut failed = vec![];
         'module: for (module, want) in &reqs.map {
@@ -1610,7 +1638,7 @@ impl App {
                 bail!("{m} is not found in cpanfile.snapshot\n");
             }
         }
-        self.build(&reqs, Some(&snapshot), self.mirror(), true)?;
+        self.build(&reqs, Some(&snapshot), self.mirror(), true, &[])?;
         self.cmd_install(&[])
     }
 
@@ -1667,16 +1695,55 @@ impl App {
         Ok(())
     }
 
+    /// PER-35: a release in this pass that needs a newer perl than the cpanfile's
+    /// `requires 'perl'` allows gets a constraint below it on each module it was picked for,
+    /// so the next pass picks an older release. Not for a module the cpanfile pins (`dist`,
+    /// `url`, `git`) or asks for at a version only that release has (`== 3.24`): those stay,
+    /// and the snapshot check says why it isn't written. True if a constraint was added.
+    fn narrow_for_perl(&self, artifacts: &[PathBuf], graph: &GraphRec, root: &mut Requirements, constraints: &mut Vec<Constraint>) -> Result<bool> {
+        let Some(min) = self.min_perl() else { return Ok(false) };
+        let repo = self.repo();
+        let arts: Vec<&Artifact> = artifacts.iter().filter_map(|p| repo.by_path(p)).collect();
+        let too_new = too_new_for_perl(&arts, &min);
+        if too_new.is_empty() {
+            return Ok(false);
+        }
+        let cpanfile = self.requirements()?;
+        let resolver = self.resolver(&repo, None);
+        let mut added = false;
+        for (a, need) in too_new {
+            let Some(&node) = graph.index.get(&a.path) else { continue };
+            let modules: std::collections::BTreeSet<&str> = graph.roots.iter().chain(graph.edges.iter().flatten()).filter(|e| e.to == node).map(|e| e.module.as_str()).collect();
+            for m in modules {
+                let v = a.version_str_for(m);
+                if v == "0" || resolver.pin_for(m).is_some() {
+                    continue;
+                }
+                let req = format!("< {v}");
+                if cpanfile.clone().try_add(m, &req).is_err() {
+                    continue;
+                }
+                // `bead update` asked for the latest: back to what the cpanfile asks
+                if root.clone().try_add(m, &req).is_err() {
+                    root.map.insert(m.to_string(), cpanfile.get(m).unwrap_or("0").to_string());
+                }
+                if !project_opts().quiet {
+                    eprintln!("{} needs perl {need}, and the cpanfile's requires 'perl' allows {}: looking for an older {m}", a.distname(), min.canonical());
+                }
+                let why = format!("the cpanfile's requires 'perl' allows {}, and {} needs perl {need}", min.canonical(), a.distname());
+                constraints.push(Constraint { module: m.to_string(), req, why });
+                added = true;
+            }
+        }
+        Ok(added)
+    }
+
     fn save_snapshot(&self, artifacts: &[&Artifact]) -> Result<()> {
         // a release that needs a newer perl than the cpanfile allows breaks the snapshot there (PER-47)
         if let Some(min) = self.min_perl() {
-            let too_new: Vec<String> = artifacts
-                .iter()
-                .filter_map(|a| {
-                    let want = a.requirements().get("perl")?.to_string();
-                    let need = Requirement::parse(&want).ok()?.minimum?;
-                    (need > min).then(|| format!("  {} needs perl {want}; to keep an older release: requires '{}', '< {}';\n", a.distname(), a.package().replace('-', "::"), a.version_str()))
-                })
+            let too_new: Vec<String> = too_new_for_perl(artifacts, &min)
+                .into_iter()
+                .map(|(a, want)| format!("  {} needs perl {want}; to keep an older release: requires '{}', '< {}';\n", a.distname(), a.package().replace('-', "::"), a.version_str()))
                 .collect();
             if !too_new.is_empty() {
                 bail!(
@@ -3181,8 +3248,33 @@ struct Resolver<'a> {
     /// cooldown takes for a module the snapshot doesn't pin; anything else in the artifact repository
     /// otherwise (a build-only dependency the engine counted as satisfied)
     chosen: Option<&'a HashSet<PathBuf>>,
+    /// requirements that narrow a module without asking for it (PER-35)
+    constraints: Vec<Constraint>,
     /// what the walk chose (PER-83): the commands that show the project read it
     graph: std::cell::RefCell<GraphRec>,
+}
+
+/// A requirement on a module that nothing asked for, which narrows it wherever it's asked
+/// for: `< 3.24` when HTML-Tagset-3.24 needs a newer perl than the cpanfile's
+/// `requires 'perl'` allows (PER-35). The resolver and the engine both merge it in.
+#[derive(Clone, Debug)]
+struct Constraint {
+    module: String,
+    req: String,
+    /// why, as a conflict or a missing module explains it
+    why: String,
+}
+
+/// The releases among `artifacts` that need a newer perl than `min`, and the perl each needs
+fn too_new_for_perl<'b>(artifacts: &[&'b Artifact], min: &Version) -> Vec<(&'b Artifact, String)> {
+    artifacts
+        .iter()
+        .filter_map(|a| {
+            let want = a.requirements().get("perl")?.to_string();
+            let need = Requirement::parse(&want).ok()?.minimum?;
+            (&need > min).then_some((*a, want))
+        })
+        .collect()
 }
 
 /// One requirement and the artifact (a node of the graph) that satisfied it
@@ -3240,6 +3332,14 @@ impl<'a> Resolver<'a> {
             let mut why = self.why.borrow_mut();
             for (m, v) in &root.map {
                 why.entry(m.clone()).or_default().push((v.clone(), "cpanfile".into()));
+            }
+            // they narrow what's asked for, and aren't walked themselves
+            for c in &self.constraints {
+                let lines = why.entry(c.module.clone()).or_default();
+                lines.push((c.req.clone(), c.why.clone()));
+                if root.try_add(&c.module, &c.req).is_err() {
+                    bail!("{}", conflict_message(&c.module, lines));
+                }
             }
         }
         let mut seen = HashSet::new();

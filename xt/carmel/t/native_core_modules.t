@@ -80,4 +80,31 @@ subtest 'a release needing a newer perl than the cpanfile allows' => sub {
     $app->cmd_ok($bead, "install");
 };
 
+# PER-35: with no version that rules it out, the lock takes the newest release that runs on
+# the cpanfile's perl. HTML-Tagset-3.24 and 3.22 need 5.010001; 3.20 doesn't.
+subtest 'an older release when the newest needs a newer perl' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset';\n");
+    $app->cmd_ok($bead, "install");
+    like $app->stderr, qr/HTML-Tagset-3\.24 needs perl 5\.010001, and the cpanfile's requires 'perl' allows 5\.008001: looking for an older HTML::Tagset/, "says why";
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.20$/m, "the newest release that fits is pinned";
+    $app->cmd_ok($bead, "exec", "perl", "-MHTML::Tagset", "-e", 'print $HTML::Tagset::VERSION');
+    is $app->stdout, "3.20", "and exec loads it";
+
+    # update looks again, and lands on the same release
+    $app->cmd_ok($bead, "update");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.20$/m, "update keeps it";
+
+    # as a dependency too: HTML::Parser asks for HTML::Tagset
+    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Parser';\n");
+    $app->cmd_ok($bead, "install");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.20$/m, "a dependency gets the older release";
+
+    # a range only too-new releases fit: the lock fails, naming the newest of them
+    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '3.22';\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0, "the lock fails";
+    like $app->stderr, qr/HTML-Tagset-3\.22 needs perl 5\.010001; to keep an older release/, "naming the newest release the range allows";
+};
+
 done_testing;

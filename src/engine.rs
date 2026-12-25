@@ -1041,6 +1041,16 @@ impl Engine {
 
     /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
     /// `name` is what the log calls it.
+    /// Requirements that narrow modules without asking for them (an older release where the
+    /// newest needs a newer perl than the cpanfile allows): merged into what's wanted of each
+    /// from the start, so every lookup of the module sees them (global merge only)
+    pub fn set_constraints(&self, constraints: &[(String, String)]) {
+        let mut st = self.state.lock().unwrap();
+        for (m, r) in constraints {
+            st.want(m, Some(r));
+        }
+    }
+
     pub fn set_local_index(&mut self, name: &str, index: PackagesIndex) {
         self.opts.mirror_index = Some(name.to_string());
         let _ = self.local_index.set(Some(index));
