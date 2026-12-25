@@ -794,8 +794,8 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        let build_keys = self.cpanfile().ok().map(|cf| cf.options.iter().filter_map(|(m, o)| Some((m.clone(), o.build_key()?))).collect()).unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, build_keys, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None, constraints: vec![], graph: Default::default() }
+        let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None, constraints: vec![], graph: Default::default() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -3291,10 +3291,12 @@ struct Resolver<'a> {
     latest_index: OnceLock<Option<std::sync::Arc<crate::index::PackagesIndex>>>,
     /// module -> where the cpanfile says it comes from (`dist`, `url`, `git`)
     pins: HashMap<String, Pin>,
-    /// module -> the key of the cpanfile's build options for it (configure_args, env): a dist
+    /// module -> the cpanfile's build options for it (configure_args, env): a dist
     /// providing it is used only as a build made with those, and a build made with options
     /// only where they're asked for (PER-73)
-    build_keys: Vec<(String, String)>,
+    build_opts: Vec<(String, crate::cpanfile::ModuleOptions)>,
+    /// the perl the builds are for: what distroprefs match on
+    perl: &'a Perl,
     /// module -> each requirement merged into it and who asked (a dist, or the cpanfile),
     /// to explain a conflict
     why: std::cell::RefCell<HashMap<String, Vec<(String, String)>>>,
@@ -3574,10 +3576,12 @@ impl<'a> Resolver<'a> {
     }
 
     /// The build was made with the cpanfile's options for what it provides, or with none
-    /// when the cpanfile has none for it (PER-73)
+    /// when the cpanfile has none for it (PER-73), and with the distroprefs document that
+    /// applies to its release, or with none when none does: the key the engine gives it
     fn build_ok(&self, a: &Artifact) -> bool {
-        let want = self.build_keys.iter().find(|(m, _)| a.provides().contains_key(m) || m.replace("::", "-") == a.package().replace("::", "-")).map(|(_, k)| k.as_str());
-        a.build_key() == want
+        let opts = self.build_opts.iter().find(|(m, _)| a.provides().contains_key(m) || m.replace("::", "-") == a.package().replace("::", "-")).map(|(_, o)| o);
+        let pref = crate::distroprefs::global().for_pathname(Some(a.pathname()), self.perl);
+        a.build_key() == crate::distroprefs::build_key(opts, pref.as_deref()).as_deref()
     }
 
     /// The cpanfile's pin for a module: its own, or else that of a pinned build that provides

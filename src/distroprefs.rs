@@ -1,0 +1,782 @@
+//! CPAN.pm distroprefs: per-user YAML recipes for building particular distributions
+//! (CPAN.pm's "Configuration for individual distributions").
+//!
+//! Every `*.yml` under a prefs directory (subdirectories too, but not ones named `.*` or
+//! `_*`) is read in sorted order, each YAML document a recipe whose `match` block says
+//! which builds it's for; the first document that matches applies, as in CPAN.pm. bead
+//! supports `pl`/`make`/`test`/`install` `args` and `env`, `disabled`, `patches`,
+//! `depends`, a `test` `commandline` that only echoes (skip the tests), and prints
+//! `comment` and `reminder`. Anything else (`expect`, `eexpect`, other `commandline`s,
+//! `cpanconfig`, `goto`, `features`) is reported once and ignored.
+//!
+//! A build made with a recipe is another build: its artifact key covers the recipe's
+//! actions and its patches' contents (`build_key`), so it's used only where the recipe
+//! applies, and a plain build never stands in for it.
+
+use crate::cpanfile::ModuleOptions;
+use crate::perl::Perl;
+use regex::Regex;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// The phases a recipe has instructions for, as CPAN.pm names them
+pub const PHASES: [&str; 4] = ["pl", "make", "test", "install"];
+
+/// One regex match: `key` (or `not_key`), as `qr{...}`
+#[derive(Debug)]
+struct Pat {
+    re: Regex,
+    neg: bool,
+}
+
+/// A hash match (perlconfig, env): each name's value against a pattern; `not_NAME` negates
+#[derive(Debug, Default)]
+struct HashPat(Vec<(String, Regex, bool)>);
+
+impl HashPat {
+    fn matches(&self, get: &dyn Fn(&str) -> String) -> bool {
+        self.0.iter().all(|(k, re, neg)| re.is_match(&get(k)) != *neg)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Matcher {
+    distribution: Vec<Pat>,
+    module: Vec<Pat>,
+    perl: Vec<Pat>,
+    perlconfig: Vec<(HashPat, bool)>,
+    env: Vec<(HashPat, bool)>,
+}
+
+/// One YAML document of a prefs file
+#[derive(Debug)]
+pub struct Doc {
+    /// `FILE.yml[N]`, FILE relative to its prefs directory, N counted from 0 (as CPAN.pm's
+    /// prefs_file_doc)
+    pub label: String,
+    file: PathBuf,
+    root: PathBuf,
+    data: Value,
+    matcher: Matcher,
+}
+
+/// What a build is to be matched by
+pub struct Target<'a> {
+    /// `AUTHOR/Dist-1.0.tar.gz`
+    pub distribution: &'a str,
+    /// the dist's modules, here its main module (Dist-Name -> Dist::Name)
+    pub modules: &'a [String],
+    pub perl: &'a Perl,
+}
+
+/// A patch a recipe names, found (or not) on disk
+#[derive(Clone, Debug)]
+pub struct Patch {
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub sha256: Option<String>,
+}
+
+/// A matched recipe, read into what bead does with it
+#[derive(Debug)]
+pub struct Applied {
+    pub label: String,
+    pub disabled: bool,
+    /// pl.args, joined as CPAN.pm joins them for the shell
+    pub args: BTreeMap<&'static str, String>,
+    pub env: BTreeMap<&'static str, Vec<(String, String)>>,
+    pub skip_test: bool,
+    pub patches: Vec<Patch>,
+    /// (phase, module, version): configure_requires, build_requires and requires as
+    /// configure, build and runtime
+    pub depends: Vec<(&'static str, String, String)>,
+    /// comment and reminder
+    pub notes: Vec<String>,
+    /// the keys bead doesn't act on
+    pub unsupported: Vec<String>,
+    /// sha256 of the actions and the patches' contents: the build's identity
+    pub fingerprint: String,
+}
+
+impl Applied {
+    /// Whether bead builds the dist differently for it (else it only prints notes or
+    /// warns about what bead ignores)
+    pub fn changes_build(&self) -> bool {
+        self.disabled || !self.args.is_empty() || !self.env.is_empty() || self.skip_test || !self.patches.is_empty() || !self.depends.is_empty()
+    }
+
+    pub fn env_for(&self, phase: &str) -> Vec<(String, String)> {
+        self.env.get(phase).cloned().unwrap_or_default()
+    }
+
+    pub fn args_for(&self, phase: &str) -> Option<&String> {
+        self.args.get(phase).filter(|s| !s.is_empty())
+    }
+
+    pub fn info_json(&self) -> Value {
+        serde_json::json!({"file": self.label, "fingerprint": self.fingerprint})
+    }
+}
+
+/// a lookup's answer, by perl and dist
+type Found = Option<Arc<Applied>>;
+
+pub struct Prefs {
+    docs: Vec<Arc<Doc>>,
+    /// problems reading the files: reported once, by the first build that looks
+    load_warnings: Mutex<Vec<String>>,
+    /// perlconfig names some document matches on (perl::Perl has only a few of %Config)
+    config_keys: Vec<String>,
+    cache: Mutex<HashMap<(PathBuf, String), Found>>,
+    config: Mutex<HashMap<PathBuf, Arc<HashMap<String, String>>>>,
+    warned: Mutex<HashSet<String>>,
+}
+
+/// The prefs directories: BEAD_DISTROPREFS (a colon list), else `$BEAD_HOME/prefs` and
+/// CPAN.pm's `~/.cpan/prefs` where they exist. None with BEAD_DISABLE=distroprefs (or
+/// all: cpanm doesn't read them).
+pub fn dirs() -> Vec<PathBuf> {
+    if crate::disabled("distroprefs") {
+        return vec![];
+    }
+    if let Some(v) = std::env::var_os("BEAD_DISTROPREFS") {
+        return std::env::split_paths(&v).filter(|p| !p.as_os_str().is_empty()).collect();
+    }
+    let mut v = vec![crate::bead_home().join("prefs")];
+    if let Some(h) = std::env::var_os("HOME") {
+        v.push(PathBuf::from(h).join(".cpan/prefs"));
+    }
+    v.into_iter().filter(|d| d.is_dir()).collect()
+}
+
+/// The prefs this process reads, loaded on first use
+pub fn global() -> &'static Prefs {
+    static P: OnceLock<Prefs> = OnceLock::new();
+    P.get_or_init(|| Prefs::load(&dirs()))
+}
+
+fn yml_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let p = e.path();
+        if p.is_dir() {
+            if !name.starts_with('.') && !name.starts_with('_') {
+                yml_files(root, &p, out);
+            }
+        } else if name.ends_with(".yml") && p.is_file() {
+            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().into_owned();
+            out.push((rel, p));
+        }
+    }
+}
+
+/// `qr{...}` in Rust's regex: the syntax CPAN prefs use (anchors, classes, `(?i)`, `(?x)`)
+/// is the same; `\Z` becomes its equivalent
+fn pattern(s: &str) -> Result<Regex, String> {
+    Regex::new(&s.replace("\\Z", "(?:\\n?\\z)")).map_err(|e| format!("bad pattern qr{{{s}}}: {}", e.to_string().lines().last().unwrap_or("")))
+}
+
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Null => None,
+        other => Some(other.to_string()),
+    }
+}
+
+fn hash_pat(v: &Value) -> Result<HashPat, String> {
+    let Some(m) = v.as_object() else { return Err("expected a hash".into()) };
+    let mut out = HashPat::default();
+    for (k, v) in m {
+        let (name, neg) = match k.strip_prefix("not_") {
+            Some(n) => (n.to_string(), true),
+            None => (k.clone(), false),
+        };
+        out.0.push((name, pattern(&scalar(v).unwrap_or_default())?, neg));
+    }
+    Ok(out)
+}
+
+fn matcher(m: &serde_json::Map<String, Value>) -> Result<Matcher, String> {
+    let mut out = Matcher::default();
+    let mut any = false;
+    for (k, v) in m {
+        let (name, neg) = match k.strip_prefix("not_") {
+            Some(n) => (n, true),
+            None => (k.as_str(), false),
+        };
+        match name {
+            "distribution" | "module" | "perl" => {
+                let p = Pat { re: pattern(&scalar(v).unwrap_or_default())?, neg };
+                match name {
+                    "distribution" => out.distribution.push(p),
+                    "module" => out.module.push(p),
+                    _ => out.perl.push(p),
+                }
+            }
+            "perlconfig" => out.perlconfig.push((hash_pat(v)?, neg)),
+            "env" => out.env.push((hash_pat(v)?, neg)),
+            _ => continue,
+        }
+        any = true;
+    }
+    if !any {
+        return Err("its match has none of distribution, module, perl, perlconfig, env".into());
+    }
+    Ok(out)
+}
+
+impl Prefs {
+    pub fn load(dirs: &[PathBuf]) -> Prefs {
+        let mut docs = vec![];
+        let mut warnings = vec![];
+        let mut keys = HashSet::new();
+        for root in dirs {
+            let mut files = vec![];
+            yml_files(root, root, &mut files);
+            files.sort();
+            for (rel, path) in files {
+                let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| crate::meta::yaml_documents(&t).map_err(|e| e.to_string()));
+                let values = match parsed {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warnings.push(format!("Error reading distroprefs file {}, skipping: {e}", path.display()));
+                        continue;
+                    }
+                };
+                for (i, data) in values.into_iter().enumerate() {
+                    let label = format!("{rel}[{i}]");
+                    // a document without a match never applies (as in CPAN.pm)
+                    let Some(m) = data.get("match").and_then(Value::as_object) else { continue };
+                    let matcher = match matcher(m) {
+                        Ok(x) => x,
+                        Err(e) => {
+                            warnings.push(format!("distroprefs {label} ({}) is skipped: {e}", path.display()));
+                            continue;
+                        }
+                    };
+                    for (h, _) in &matcher.perlconfig {
+                        keys.extend(h.0.iter().map(|(k, _, _)| k.clone()));
+                    }
+                    docs.push(Arc::new(Doc { label, file: path.clone(), root: root.clone(), data, matcher }));
+                }
+            }
+        }
+        let mut config_keys: Vec<String> = keys.into_iter().collect();
+        config_keys.sort();
+        Prefs { docs, load_warnings: Mutex::new(warnings), config_keys, cache: Default::default(), config: Default::default(), warned: Default::default() }
+    }
+
+    /// Reading the files went wrong: what to say, the first time it's asked
+    pub fn take_load_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut *self.load_warnings.lock().unwrap())
+    }
+
+    /// true the first time `msg` is passed: what's said once per run
+    pub fn once(&self, msg: &str) -> bool {
+        self.warned.lock().unwrap().insert(msg.to_string())
+    }
+
+    /// %Config of `perl` for the names documents match on
+    fn perl_config(&self, perl: &Perl) -> Arc<HashMap<String, String>> {
+        let mut cache = self.config.lock().unwrap();
+        if let Some(c) = cache.get(&perl.path) {
+            return c.clone();
+        }
+        let mut c: HashMap<String, String> = perl.config.clone();
+        let missing: Vec<&String> = self.config_keys.iter().filter(|k| !c.contains_key(*k)).collect();
+        if !missing.is_empty() {
+            let script = r#"use Config; print "$_=", (defined $Config{$_} ? $Config{$_} : ''), "\0" for @ARGV"#;
+            if let Ok(out) = std::process::Command::new(&perl.path).arg("-e").arg(script).args(&missing).stderr(std::process::Stdio::null()).output() {
+                for f in String::from_utf8_lossy(&out.stdout).split('\0') {
+                    if let Some((k, v)) = f.split_once('=') {
+                        c.insert(k.to_string(), v.to_string());
+                    }
+                }
+            }
+        }
+        let c = Arc::new(c);
+        cache.insert(perl.path.clone(), c.clone());
+        c
+    }
+
+    fn doc_matches(&self, d: &Doc, t: &Target) -> bool {
+        let m = &d.matcher;
+        let scalar_ok = |pats: &[Pat], s: &str| pats.iter().all(|p| p.re.is_match(s) != p.neg);
+        if !m.env.iter().all(|(h, neg)| h.matches(&|k| std::env::var(k).unwrap_or_default()) != *neg) {
+            return false;
+        }
+        if !scalar_ok(&m.distribution, t.distribution) {
+            return false;
+        }
+        if !scalar_ok(&m.perl, &t.perl.path.to_string_lossy()) {
+            return false;
+        }
+        if !m.perlconfig.is_empty() {
+            let c = self.perl_config(t.perl);
+            if !m.perlconfig.iter().all(|(h, neg)| h.matches(&|k| c.get(k).cloned().unwrap_or_default()) != *neg) {
+                return false;
+            }
+        }
+        m.module.iter().all(|p| t.modules.iter().any(|x| p.re.is_match(x)) != p.neg)
+    }
+
+    /// The first document that matches, read into what to do
+    pub fn find(&self, t: &Target) -> Option<Arc<Applied>> {
+        if self.docs.is_empty() {
+            return None;
+        }
+        let key = (t.perl.path.clone(), format!("{}\0{}", t.distribution, t.modules.join(",")));
+        if let Some(a) = self.cache.lock().unwrap().get(&key) {
+            return a.clone();
+        }
+        let found = self.docs.iter().find(|d| self.doc_matches(d, t)).map(|d| Arc::new(applied(d)));
+        self.cache.lock().unwrap().insert(key, found.clone());
+        found
+    }
+
+    /// The prefs for a CPAN release, by its PAUSE path: none for one that isn't on CPAN
+    pub fn for_pathname(&self, pathname: Option<&str>, perl: &Perl) -> Option<Arc<Applied>> {
+        let p = pathname.filter(|p| !p.is_empty())?;
+        if self.docs.is_empty() {
+            return None;
+        }
+        let info = crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(p));
+        if info.cpanid.is_empty() {
+            return None;
+        }
+        let distribution = format!("{}/{}", info.cpanid, info.filename);
+        let modules: Vec<String> = if info.dist.is_empty() { vec![] } else { vec![info.dist.replace('-', "::")] };
+        self.find(&Target { distribution: &distribution, modules: &modules, perl })
+    }
+}
+
+/// Is `s` true as Perl reads it
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !(s.is_empty() || s == "0"),
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(_) => true,
+    }
+}
+
+/// A commandline that does nothing but say so (`echo skip`, `true`, `:`, `exit 0`)
+fn is_noop_commandline(c: &str) -> bool {
+    let c = c.trim();
+    let first = c.split_whitespace().next().unwrap_or("");
+    matches!(first, "echo" | "true" | ":") || c == "exit 0" || c.is_empty()
+}
+
+fn patch_candidates(d: &Doc, name: &str) -> Vec<PathBuf> {
+    let p = Path::new(name);
+    if p.is_absolute() {
+        return vec![p.to_path_buf()];
+    }
+    let mut dirs = vec![];
+    if let Some(dir) = d.file.parent() {
+        dirs.push(dir.to_path_buf());
+    }
+    dirs.push(d.root.clone());
+    if let Some(parent) = d.root.parent() {
+        dirs.push(parent.join("patches"));
+    }
+    dirs.push(crate::bead_home().join("patches"));
+    if let Some(h) = std::env::var_os("HOME") {
+        dirs.push(PathBuf::from(h).join(".cpan/patches"));
+    }
+    let mut seen = HashSet::new();
+    dirs.into_iter().filter(|x| seen.insert(x.clone())).map(|x| x.join(name)).collect()
+}
+
+fn applied(d: &Doc) -> Applied {
+    let data = d.data.as_object().cloned().unwrap_or_default();
+    let mut a = Applied {
+        label: d.label.clone(),
+        disabled: truthy(data.get("disabled")),
+        args: BTreeMap::new(),
+        env: BTreeMap::new(),
+        skip_test: false,
+        patches: vec![],
+        depends: vec![],
+        notes: vec![],
+        unsupported: vec![],
+        fingerprint: String::new(),
+    };
+    for (k, v) in &data {
+        match k.as_str() {
+            "match" | "disabled" => {}
+            "comment" | "reminder" => a.notes.extend(scalar(v).filter(|s| !s.trim().is_empty())),
+            "pl" | "make" | "test" | "install" => {
+                let phase = PHASES.iter().copied().find(|p| p == k).unwrap();
+                let Some(m) = v.as_object() else { continue };
+                for (pk, pv) in m {
+                    match pk.as_str() {
+                        "args" => {
+                            let args: Vec<String> = match pv {
+                                Value::Array(xs) => xs.iter().filter_map(scalar).collect(),
+                                other => scalar(other).into_iter().collect(),
+                            };
+                            if !args.is_empty() {
+                                a.args.insert(phase, args.join(" "));
+                            }
+                        }
+                        "env" => {
+                            if let Some(e) = pv.as_object() {
+                                a.env.insert(phase, e.iter().map(|(k, v)| (k.clone(), scalar(v).unwrap_or_default())).collect());
+                            }
+                        }
+                        "commandline" if phase == "test" && scalar(pv).is_some_and(|c| is_noop_commandline(&c)) => a.skip_test = true,
+                        "expect" | "eexpect" if pv.as_array().is_some_and(|x| x.is_empty()) || pv.as_object().is_some_and(|x| x.is_empty()) => {}
+                        other => a.unsupported.push(format!("{k}.{other}")),
+                    }
+                }
+            }
+            "patches" => {
+                for name in v.as_array().map(|xs| xs.iter().filter_map(scalar).collect::<Vec<_>>()).unwrap_or_default() {
+                    let path = patch_candidates(d, &name).into_iter().find(|p| p.is_file());
+                    let sha256 = path.as_ref().and_then(|p| crate::perls::sha256_file(p).ok());
+                    a.patches.push(Patch { name, path, sha256 });
+                }
+            }
+            "depends" => {
+                let Some(m) = v.as_object() else { continue };
+                for (rel, phase) in [("configure_requires", "configure"), ("build_requires", "build"), ("requires", "runtime")] {
+                    if let Some(mods) = m.get(rel).and_then(Value::as_object) {
+                        for (module, ver) in mods {
+                            a.depends.push((phase, module.clone(), scalar(ver).unwrap_or_else(|| "0".into())));
+                        }
+                    }
+                }
+                for other in m.keys().filter(|k| !["configure_requires", "build_requires", "requires"].contains(&k.as_str())) {
+                    a.unsupported.push(format!("depends.{other}"));
+                }
+            }
+            other => a.unsupported.push(other.to_string()),
+        }
+    }
+    // the build's identity: what bead does with the document (not its match, its notes or
+    // what bead ignores), and what each patch says. A document bead does nothing with
+    // leaves the build as it is.
+    if a.changes_build() {
+        let patches: Vec<Value> = a.patches.iter().map(|p| p.sha256.clone().map(Value::from).unwrap_or_else(|| format!("missing:{}", p.name).into())).collect();
+        let json = serde_json::json!({"disabled": a.disabled, "args": a.args, "env": a.env, "skip_test": a.skip_test, "patches": patches, "depends": a.depends}).to_string();
+        a.fingerprint = sha_hex(json.as_bytes(), 32);
+    }
+    a
+}
+
+fn sha_hex(b: &[u8], n: usize) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(b).iter().take(n).map(|x| format!("{x:02x}")).collect()
+}
+
+/// The artifact key of a build: the cpanfile's build options' key, or with a recipe, one
+/// that covers both. None for a plain build.
+pub fn build_key(cf: Option<&ModuleOptions>, pref: Option<&Applied>) -> Option<String> {
+    let Some(p) = pref.filter(|p| p.changes_build()) else { return cf.and_then(ModuleOptions::build_key) };
+    let (configure_args, env) = match cf {
+        Some(o) => (o.configure_args.clone(), o.env.clone()),
+        None => (None, BTreeMap::new()),
+    };
+    let json = serde_json::json!({"configure_args": configure_args, "env": env, "distroprefs": p.fingerprint}).to_string();
+    Some(sha_hex(json.as_bytes(), 5))
+}
+
+/// The bytes of a patch file, gunzipped or bunzipped by its name
+fn read_patch(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let raw = std::fs::read(path)?;
+    let name = path.to_string_lossy();
+    let mut out = vec![];
+    if name.ends_with(".gz") {
+        flate2::read::GzDecoder::new(&raw[..]).read_to_end(&mut out)?;
+    } else if name.ends_with(".bz2") {
+        bzip2_rs::DecoderReader::new(&raw[..]).read_to_end(&mut out)?;
+    } else {
+        out = raw;
+    }
+    Ok(out)
+}
+
+/// `-p0` when every file the patch names exists as written (from `dir`), else `-p1`
+/// (CPAN::Distribution::_patch_p_parameter)
+pub fn strip_level(patch: &[u8], dir: &Path) -> &'static str {
+    let text = String::from_utf8_lossy(patch);
+    let (mut files, mut p0) = (0, 0);
+    for l in text.lines() {
+        let Some(rest) = l.strip_prefix("+++").or_else(|| l.strip_prefix("***")).filter(|r| r.starts_with([' ', '\t'])) else { continue };
+        let Some(f) = rest.split_whitespace().next() else { continue };
+        files += 1;
+        if dir.join(f).is_file() {
+            p0 += 1;
+        }
+    }
+    if files > 0 && files == p0 { "-p0" } else { "-p1" }
+}
+
+/// Apply the recipe's patches in `dir`, in order, with `patch -N [--fuzz=3] -pN` as CPAN.pm
+/// does; `log` gets each command and its output. Err says which patch failed and why.
+pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), String> {
+    use std::io::Write;
+    if a.patches.is_empty() {
+        return Ok(());
+    }
+    let Some(bin) = crate::perl::which("patch") else {
+        return Err("no `patch` program in PATH".into());
+    };
+    static GNU: OnceLock<bool> = OnceLock::new();
+    let gnu = *GNU.get_or_init(|| {
+        std::process::Command::new(&bin).arg("--version").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.starts_with("patch ") && l[6..].starts_with(|c: char| c.is_ascii_digit())))
+    });
+    for p in &a.patches {
+        let Some(path) = &p.path else {
+            return Err(format!("Could not find patch '{}'", p.name));
+        };
+        let body = read_patch(path).map_err(|e| format!("reading patch {}: {e}", path.display()))?;
+        let mut args = vec!["-N".to_string()];
+        if gnu {
+            args.push("--fuzz=3".into());
+        }
+        args.push(strip_level(&body, dir).into());
+        log(&format!("Applying patch {}\n  {} {}\n", path.display(), bin.display(), args.join(" ")));
+        let mut child = std::process::Command::new(&bin)
+            .args(&args)
+            .current_dir(dir)
+            .env("PATCH_GET", "0")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("running {}: {e}", bin.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&body);
+        }
+        let out = child.wait_with_output().map_err(|e| format!("running {}: {e}", bin.display()))?;
+        log(&String::from_utf8_lossy(&out.stdout));
+        log(&String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() {
+            return Err(format!("Could not apply patch '{}'", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Add a recipe's `depends` to the MYMETA a configure wrote (MYMETA.json, from
+/// MYMETA.yml if that's all there is), so every later reader of the build's requirements
+/// (its dependencies, the artifact, the snapshot) sees them. A version in the recipe
+/// replaces the dist's own for that module.
+pub fn add_depends(a: &Applied, dir: &Path) -> std::io::Result<bool> {
+    if a.depends.iter().all(|(p, _, _)| *p == "configure") {
+        return Ok(false);
+    }
+    let json = dir.join("MYMETA.json");
+    let mut v: Value = if json.is_file() {
+        serde_json::from_str(&std::fs::read_to_string(&json)?).map_err(std::io::Error::other)?
+    } else if dir.join("MYMETA.yml").is_file() {
+        crate::meta::yaml_to_json(&std::fs::read_to_string(dir.join("MYMETA.yml"))?).map_err(std::io::Error::other)?
+    } else {
+        return Ok(false);
+    };
+    let v2 = v.get("meta-spec").and_then(|m| m.get("version")).and_then(scalar).is_some_and(|s| s.parse::<f64>().is_ok_and(|n| n >= 2.0));
+    let Some(obj) = v.as_object_mut() else { return Ok(false) };
+    for (phase, module, ver) in &a.depends {
+        let slot = if v2 {
+            obj.entry("prereqs").or_insert_with(|| serde_json::json!({})).as_object_mut().and_then(|p| p.entry(*phase).or_insert_with(|| serde_json::json!({})).as_object_mut()).and_then(|p| p.entry("requires").or_insert_with(|| serde_json::json!({})).as_object_mut())
+        } else {
+            let key = match *phase {
+                "configure" => "configure_requires",
+                "build" => "build_requires",
+                _ => "requires",
+            };
+            obj.entry(key).or_insert_with(|| serde_json::json!({})).as_object_mut()
+        };
+        if let Some(m) = slot {
+            m.insert(module.clone(), ver.clone().into());
+        }
+    }
+    std::fs::write(&json, v.to_string())?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn perl() -> Perl {
+        let mut config = HashMap::new();
+        config.insert("archname".to_string(), "darwin-2level".to_string());
+        config.insert("cc".to_string(), "clang".to_string());
+        Perl { path: PathBuf::from("/opt/perl/bin/perl"), version: "5.040000".into(), archname: "darwin-2level".into(), config, inc: vec![] }
+    }
+
+    fn prefs_with(files: &[(&str, &str)]) -> (tempdir::Dir, Prefs) {
+        let d = tempdir::Dir::new();
+        for (name, body) in files {
+            let p = d.0.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        let prefs = Prefs::load(std::slice::from_ref(&d.0));
+        (d, prefs)
+    }
+
+    mod tempdir {
+        pub struct Dir(pub std::path::PathBuf);
+        impl Dir {
+            pub fn new() -> Dir {
+                static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let p = std::env::temp_dir().join(format!("bead-prefs-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+                let _ = std::fs::remove_dir_all(&p);
+                std::fs::create_dir_all(&p).unwrap();
+                Dir(p)
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    fn label(p: &Prefs, path: &str) -> Option<String> {
+        p.for_pathname(Some(path), &perl()).map(|a| a.label.clone())
+    }
+
+    #[test]
+    fn matches_distribution_module_and_negations() {
+        let (_d, p) = prefs_with(&[(
+            "a.yml",
+            "---\nmatch:\n  distribution: '^KSTEPHENS/Data-Match-0.06.tar.gz'\n  module: 'Data::Match'\npl:\n  args: [X=1]\n---\nmatch:\n  distribution: '^ANDK/'\n  not_distribution: '\\.zip$'\n",
+        )]);
+        assert_eq!(label(&p, "K/KS/KSTEPHENS/Data-Match-0.06.tar.gz").as_deref(), Some("a.yml[0]"));
+        assert_eq!(label(&p, "KSTEPHENS/Data-Match-0.05.tar.gz"), None);
+        assert_eq!(label(&p, "A/AN/ANDK/CPAN-2.0.tar.gz").as_deref(), Some("a.yml[1]"));
+        assert_eq!(label(&p, "A/AN/ANDK/CPAN-2.0.zip"), None);
+        // module is the dist's main module
+        let (_d, p) = prefs_with(&[("m.yml", "---\nmatch:\n  module: '^Foo::Bar$'\n---\nmatch:\n  not_module: 'Foo'\n")]);
+        assert_eq!(label(&p, "X/XY/XYZ/Foo-Bar-1.tar.gz").as_deref(), Some("m.yml[0]"));
+        assert_eq!(label(&p, "X/XY/XYZ/Foo-Baz-1.tar.gz"), None);
+        assert_eq!(label(&p, "X/XY/XYZ/Quux-1.tar.gz").as_deref(), Some("m.yml[1]"));
+        // not on CPAN: no prefs
+        assert!(p.for_pathname(None, &perl()).is_none());
+    }
+
+    #[test]
+    fn perl_perlconfig_and_env() {
+        let (_d, p) = prefs_with(&[(
+            "p.yml",
+            "---\nmatch:\n  distribution: 'One-'\n  perlconfig:\n    archname: 'linux'\n---\nmatch:\n  distribution: 'One-'\n  perlconfig:\n    archname: darwin\n    not_cc: gcc\n  perl: '^/opt/'\n---\nmatch:\n  distribution: 'Two-'\n  env:\n    BEAD_PREFS_TEST_UNSET: '.'\n---\nmatch:\n  distribution: 'Two-'\n  env:\n    not_BEAD_PREFS_TEST_UNSET: '.'\n---\nmatch:\n  distribution: 'Three-'\n  not_perlconfig:\n    cc: clang\n",
+        )]);
+        assert_eq!(label(&p, "A/AB/ABC/One-1.tar.gz").as_deref(), Some("p.yml[1]"));
+        assert_eq!(label(&p, "A/AB/ABC/Two-1.tar.gz").as_deref(), Some("p.yml[3]"));
+        assert_eq!(label(&p, "A/AB/ABC/Three-1.tar.gz"), None);
+    }
+
+    #[test]
+    fn first_match_wins_across_sorted_files() {
+        let (_d, p) = prefs_with(&[
+            ("b.yml", "---\nmatch:\n  distribution: 'Foo-'\npl:\n  args: [B]\n"),
+            ("a.yml", "---\ncomment: no match block\n---\nmatch:\n  distribution: 'Foo-'\npl:\n  args: [A, A2]\n"),
+            ("_hidden/c.yml", "---\nmatch:\n  distribution: 'Foo-'\n"),
+            ("bad.yml", "---\nmatch: [unclosed\n"),
+            ("re.yml", "---\nmatch:\n  distribution: '(?<=x)Foo'\n"),
+        ]);
+        let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
+        assert_eq!(a.label, "a.yml[1]");
+        assert_eq!(a.args_for("pl").map(String::as_str), Some("A A2"));
+        let w = p.take_load_warnings();
+        assert!(w.iter().any(|w| w.contains("bad.yml")), "{w:?}");
+        assert!(w.iter().any(|w| w.contains("re.yml[0]")), "{w:?}");
+    }
+
+    #[test]
+    fn reads_actions() {
+        let (_d, p) = prefs_with(&[(
+            "x.yml",
+            "---\ncomment: needs a lib\nmatch:\n  distribution: 'Foo-'\ndisabled: 0\npl:\n  args: ['--with=x']\n  env:\n    A: '1'\n  expect: []\nmake:\n  args: [all]\ntest:\n  commandline: 'echo SKIPPING tests'\ninstall:\n  expect: ['really?', \"y\\n\"]\ndepends:\n  configure_requires:\n    LWP: 5.8\n  requires:\n    Spiffy: 0.30\ncpanconfig:\n  make: gmake\n---\nmatch:\n  distribution: 'Bar-'\ndisabled: 1\n",
+        )]);
+        let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
+        assert!(!a.disabled && a.skip_test);
+        assert_eq!(a.env_for("pl"), vec![("A".to_string(), "1".to_string())]);
+        assert_eq!(a.args_for("make").map(String::as_str), Some("all"));
+        assert_eq!(a.depends, vec![("configure", "LWP".to_string(), "5.8".to_string()), ("runtime", "Spiffy".to_string(), "0.30".to_string())]);
+        assert_eq!(a.notes, ["needs a lib"]);
+        assert_eq!(a.unsupported, ["cpanconfig", "install.expect"]);
+        assert!(p.for_pathname(Some("A/AB/ABC/Bar-1.tar.gz"), &perl()).unwrap().disabled);
+    }
+
+    #[test]
+    fn build_keys() {
+        let (_d, p) = prefs_with(&[("x.yml", "---\nmatch:\n  distribution: 'Foo-'\ncomment: one\npl:\n  args: [A]\n---\nmatch:\n  distribution: 'Bar-'\ncomment: two\npl:\n  args: [A]\n---\nmatch:\n  distribution: 'Baz-'\npl:\n  args: [B]\n---\nmatch:\n  distribution: 'Qux-'\npl:\n  expect: [question, answer]\n")]);
+        let get = |d: &str| p.for_pathname(Some(&format!("A/AB/ABC/{d}-1.tar.gz")), &perl()).unwrap();
+        // the same actions are the same build, whatever the match or comment
+        assert_eq!(build_key(None, Some(&get("Foo"))), build_key(None, Some(&get("Bar"))));
+        assert_ne!(build_key(None, Some(&get("Foo"))), build_key(None, Some(&get("Baz"))));
+        assert_eq!(build_key(None, None), None);
+        // only what bead ignores: the plain build
+        assert!(!get("Qux").changes_build());
+        assert_eq!(build_key(None, Some(&get("Qux"))), None);
+        let o = ModuleOptions { configure_args: Some("X".into()), ..Default::default() };
+        assert_eq!(build_key(Some(&o), None), o.build_key());
+        assert_ne!(build_key(Some(&o), Some(&get("Foo"))), build_key(None, Some(&get("Foo"))));
+    }
+
+    #[test]
+    fn patches_p0_p1_and_gz() {
+        let (d, _) = prefs_with(&[]);
+        let src = d.0.join("Foo-1");
+        std::fs::create_dir_all(src.join("lib")).unwrap();
+        std::fs::write(src.join("lib/Foo.pm"), "package Foo;\nour $X = 1;\n1;\n").unwrap();
+        std::fs::write(src.join("README"), "old\n").unwrap();
+        let p0 = "--- lib/Foo.pm.orig\n+++ lib/Foo.pm\n@@ -1,3 +1,3 @@\n package Foo;\n-our $X = 1;\n+our $X = 2;\n 1;\n";
+        let p1 = "--- Foo-1.orig/README\n+++ Foo-1/README\n@@ -1 +1 @@\n-old\n+new\n";
+        assert_eq!(strip_level(p0.as_bytes(), &src), "-p0");
+        assert_eq!(strip_level(p1.as_bytes(), &src), "-p1");
+        let prefs = d.0.join("prefs");
+        std::fs::create_dir_all(d.0.join("patches")).unwrap();
+        std::fs::create_dir_all(&prefs).unwrap();
+        std::fs::write(d.0.join("patches/p0.patch"), p0).unwrap();
+        {
+            use std::io::Write;
+            let mut gz = flate2::write::GzEncoder::new(std::fs::File::create(prefs.join("p1.patch.gz")).unwrap(), flate2::Compression::default());
+            gz.write_all(p1.as_bytes()).unwrap();
+            gz.finish().unwrap();
+        }
+        std::fs::write(prefs.join("f.yml"), "---\nmatch:\n  distribution: 'Foo-'\npatches: [p0.patch, p1.patch.gz]\n---\nmatch:\n  distribution: 'Bar-'\npatches: [nope.patch]\n").unwrap();
+        let p = Prefs::load(&[prefs]);
+        let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
+        assert!(a.patches.iter().all(|x| x.sha256.is_some()), "{:?}", a.patches);
+        let log = Mutex::new(String::new());
+        apply_patches(&a, &src, &|s| log.lock().unwrap().push_str(s)).unwrap();
+        assert!(std::fs::read_to_string(src.join("lib/Foo.pm")).unwrap().contains("$X = 2"));
+        assert_eq!(std::fs::read_to_string(src.join("README")).unwrap(), "new\n");
+        // applied already: patch -N refuses, and that's a failure
+        assert!(apply_patches(&a, &src, &|_| {}).is_err());
+        let b = p.for_pathname(Some("A/AB/ABC/Bar-1.tar.gz"), &perl()).unwrap();
+        assert_eq!(apply_patches(&b, &src, &|_| {}).unwrap_err(), "Could not find patch 'nope.patch'");
+    }
+
+    #[test]
+    fn depends_go_into_mymeta() {
+        let (d, p) = prefs_with(&[("x.yml", "---\nmatch:\n  distribution: 'Foo-'\ndepends:\n  build_requires:\n    Test::More: 0.98\n  requires:\n    Spiffy: 0.30\n")]);
+        let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
+        std::fs::write(d.0.join("MYMETA.json"), r#"{"name":"Foo","version":"1","meta-spec":{"version":2},"prereqs":{"runtime":{"requires":{"Carp":"0"}}}}"#).unwrap();
+        assert!(add_depends(&a, &d.0).unwrap());
+        let m = crate::meta::Meta::load(&d.0.join("MYMETA.json")).unwrap();
+        let r = m.prereqs.get("runtime", "requires").unwrap();
+        assert_eq!(r.get("Spiffy").map(String::as_str), Some("0.30"));
+        assert!(r.contains_key("Carp"));
+        assert_eq!(m.prereqs.get("build", "requires").unwrap().get("Test::More").map(String::as_str), Some("0.98"));
+        // a v1 MYMETA.yml
+        std::fs::remove_file(d.0.join("MYMETA.json")).unwrap();
+        std::fs::write(d.0.join("MYMETA.yml"), "---\nname: Foo\nversion: 1\nrequires:\n  Carp: 0\n").unwrap();
+        assert!(add_depends(&a, &d.0).unwrap());
+        let m = crate::meta::Meta::load(&d.0.join("MYMETA.json")).unwrap();
+        assert!(m.prereqs.get("runtime", "requires").unwrap().contains_key("Spiffy"));
+    }
+}

@@ -122,11 +122,13 @@ pub struct Job<'a> {
     /// and set for every step
     pub configure_args: Option<String>,
     pub build_env: Vec<(String, String)>,
+    /// the distroprefs document that applies to this dist's build
+    pub pref: Option<std::sync::Arc<crate::distroprefs::Applied>>,
 }
 
 impl<'a> Job<'a> {
     pub fn new(log: &'a Logger) -> Job<'a> {
-        Job { log, id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![] }
+        Job { log, id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![], pref: None }
     }
 
     pub fn emit(&self, ev: &Event) {

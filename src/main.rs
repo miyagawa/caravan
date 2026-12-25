@@ -13,6 +13,7 @@ mod cpanfile;
 mod cpanfile_edit;
 mod cpmfile;
 mod dist;
+mod distroprefs;
 mod engine;
 mod event;
 mod http;

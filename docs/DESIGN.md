@@ -77,7 +77,7 @@ ui/         events and their renderers (event.rs), ~/.bead/work/<ts>/build.log (
 
 clap (CLI), ureq + rustls + webpki-roots (HTTP, no OpenSSL), flate2 with the miniz_oxide
 backend, bzip2-rs or a pure-Rust bzip2, tar, zip, serde + serde_json, a pure-Rust YAML parser
-(yaml-rust2/saphyr) for META.yml, sha2, crossbeam-channel, anyhow/thiserror. No tokio: the work
+(yaml-rust2/saphyr) for META.yml, regex (distroprefs patterns), sha2, crossbeam-channel, anyhow/thiserror. No tokio: the work
 is mostly subprocesses and a bounded number of downloads, so plain threads are simpler and fast
 enough. Release builds use `x86_64/aarch64-unknown-linux-musl` and macOS targets, statically linked.
 
@@ -104,6 +104,7 @@ remove it when the work goes back to perl.
 | `snapshot.rs` | Carton::Snapshot (parser and emitter) | | unit round trip, xt/carton and xt/carmel suites; all 22 real snapshots on this machine round-trip as Carton's parser and emitter do | the emitter follows Carton::Snapshot::Emitter's layout; requirements are read through requirements.rs, as Carton reads them through CMR (`>= 0, != 6.04` becomes `!= 6.04`) |
 | `unpack.rs` | Archive::Tar / `tar`, Archive::Zip | no tar binary needed; parallel unpack | unit tests, xt suites, xt/diff | path sanitizing; `BEAD_DISABLE=par-unpack` |
 | `perl.rs` `Layout`, `.bead/Bead/Setup.pm` | local::lib's paths and env; Carmel::Setup | | xt suites | |
+| `distroprefs.rs` | CPAN::Distroprefs (finding and matching prefs documents) and CPAN::Distribution's patch step (`_patch_p_parameter`'s -p0/-p1 guess, `patch -N --fuzz=3`) | bead reads the user's CPAN.pm prefs without CPAN.pm, YAML.pm or a perl to run them in | unit tests; xt/carmel `native_distroprefs.t` | patterns are Rust regexes (no look-around or backreferences: such a document is reported and skipped). `module` matches the dist's main module (Dist-Name as Dist::Name), not every package in it, so a document is known to apply before the release is fetched. Patches are local files only (CPAN.pm can download a patch named by a CPAN path) |
 
 ## Artifact repository
 
@@ -450,6 +451,38 @@ modules are needed. As in Module::CPANfile, a module declared twice keeps the la
 Given OS names after the file, the shim evaluates it once per OS with `local $^O` set to
 each (so `osname` follows too) and prints them keyed by OS (`CpanFile::load_for_os`). The
 writer (used by `add`/`remove`) edits the text in place and keeps comments and formatting.
+
+## Distroprefs
+
+CPAN.pm's per-user build recipes (`distroprefs.rs`). bead reads every `*.yml` under
+BEAD_DISTROPREFS (a colon list), or else `$BEAD_HOME/prefs` and `~/.cpan/prefs`, sorted
+by path, each YAML document a recipe; the first whose `match` fits a CPAN release
+(`AUTHOR/Dist-1.0.tar.gz`, its main module, this perl's path and %Config, %ENV, and the
+`not_` forms) applies, as in CPAN.pm. It's looked up from the release's PAUSE path, so
+the engine knows before fetching whether a release is `disabled` or which artifact it
+needs, and the Carmel resolver finds the same answer from an artifact's pathname.
+
+What a recipe does: `pl.args` is the configure arguments unless the cpanfile has
+`configure_args` for the dist (the project's options win); `pl`/`make`/`test`/`install`
+`env` go to that step under the cpanfile's `env`; `make`/`test`/`install` `args` go before
+the run's own; a `test.commandline` that only echoes skips the tests; `patches` are
+applied after unpacking with `patch -N --fuzz=3 -pN`; `depends` is added to
+the configure requirements, and to MYMETA.json after configure, so the
+artifact, its dependents and the snapshot see it. Static install is off for a dist
+with a recipe. Anything else (`expect`, other `commandline`s, `cpanconfig`, `goto`,
+`features`) is reported once per document and ignored.
+
+A build made with a recipe is another artifact: `distroprefs::build_key` hashes the
+cpanfile's build options together with the recipe's fingerprint, a sha256 of what bead
+does with it (args, env, skipped tests, `disabled`, `depends`) and of each patch's
+contents. A recipe with only what bead ignores (andk's `expect` recipes) leaves the
+build as plain, static install included. The key is
+in the repository owner key (`LOCAL@<key>`) and install.json's `build_key`, with the
+document's name under `distroprefs`. The resolver's `build_ok` computes the same key
+for each candidate artifact, so a plain build isn't used where a recipe applies, a
+recipe's build isn't used where none does, and an edited recipe or patch builds again.
+The snapshot doesn't record recipes: they're the user's, and a teammate without
+them builds the plain release.
 
 ## cpanfile.snapshot
 

@@ -973,7 +973,15 @@ impl Engine {
                 }
             }
 
+            let pref = self.pref(&dist);
+            if let Some(a) = pref.as_deref().filter(|a| a.disabled) {
+                job.fail(&format!("{} is disabled by distroprefs {}", dist.distvname, a.label), true);
+                return DepOutcome::Failed;
+            }
             if let Some(prebuilt) = self.prebuilt(&dist) {
+                if let Some(a) = &pref {
+                    self.announce_pref(job, &dist, a);
+                }
                 return self.install_prebuilt(job, id, &dist, &prebuilt, depth);
             }
 
@@ -997,6 +1005,16 @@ impl Engine {
             }
             break dir;
         };
+        if let Some(a) = self.pref(&dist) {
+            self.announce_pref(job, &dist, &a);
+            if !a.patches.is_empty() {
+                job.chat(&format!("Applying {} patch(es) from distroprefs {}\n", a.patches.len(), a.label));
+                if let Err(e) = crate::distroprefs::apply_patches(&a, &dir, &|s| self.log.log(s)) {
+                    job.fail(&format!("{e} to {} (distroprefs {}). See {} for details.", dist.distvname, a.label, self.log.path.display()), true);
+                    return DepOutcome::Failed;
+                }
+            }
+        }
         job.chat(&format!("Entering {}\n", dir.display()));
 
         // cpanm --look: a shell in the unpacked distribution
@@ -1028,9 +1046,35 @@ impl Engine {
     /// The artifact repository's owner directory for a build: the PAUSE id ("" for a git or local build),
     /// with `@KEY` when it was made with build options, so it never stands in for a plain one
     fn store_owner(&self, dist: &Dist, cpanid: &str) -> String {
-        match self.build_options(dist).and_then(|o| o.build_key()) {
+        match crate::distroprefs::build_key(self.build_options(dist), self.pref(dist).as_deref()) {
             Some(k) => format!("{}@{k}", if cpanid.is_empty() { "_" } else { cpanid }),
             None => cpanid.to_string(),
+        }
+    }
+
+    /// The distroprefs document for this dist (CPAN.pm's, for a CPAN release): the first
+    /// that matches its PAUSE path and main module, on this perl
+    fn pref(&self, dist: &Dist) -> Option<std::sync::Arc<crate::distroprefs::Applied>> {
+        if dist.dir.is_some() {
+            return None;
+        }
+        let prefs = crate::distroprefs::global();
+        for w in prefs.take_load_warnings() {
+            self.log.diag(&format!("! {w}\n"), true);
+        }
+        prefs.for_pathname(dist.pathname.as_deref(), &self.perl)
+    }
+
+    /// Say that a build follows a distroprefs document (it depends on the user's own
+    /// files), with its notes, and once per document what bead ignores in it
+    fn announce_pref(&self, job: &mut Job, dist: &Dist, a: &crate::distroprefs::Applied) {
+        let prefs = crate::distroprefs::global();
+        job.diag(&format!("Applying distroprefs {} to {}\n", a.label, dist.distvname), true);
+        for n in &a.notes {
+            job.diag(&format!("  {}\n", n.trim_end().replace('\n', "\n  ")), true);
+        }
+        if !a.unsupported.is_empty() && prefs.once(&a.label) {
+            job.diag(&format!("! distroprefs {}: bead ignores {}\n", a.label, a.unsupported.join(", ")), true);
         }
     }
 
@@ -1984,6 +2028,7 @@ impl Engine {
             job.build_env = o.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             job.chat(&format!("Building with the cpanfile's options: {}\n", o.build_options_json()));
         }
+        job.pref = self.pref(dist);
         let mut has_skeleton = false;
         let (meta, has_meta) = match Meta::load_first(dir, &["META.json", "META.yml"]) {
             Some((file, m)) => {
@@ -2006,7 +2051,7 @@ impl Engine {
 
         let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
         // configure_args go to a Makefile.PL, which a static install doesn't run
-        let static_install = build_opts.is_none() && self.opts.static_install && !crate::disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
+        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && self.opts.static_install && !crate::disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
             deps_from_prereqs(&meta.effective_prereqs(&features), &["configure"], &self.opts.install_types)
         } else {
@@ -2014,6 +2059,12 @@ impl Engine {
         };
         if dir.join("Build.PL").exists() && config_deps.is_empty() {
             config_deps.push(Dep::new("Module::Build", "0.38", "requires"));
+        }
+        if let Some(a) = &job.pref {
+            for (_, m, v) in a.depends.iter().filter(|(p, _, _)| *p == "configure") {
+                config_deps.retain(|d| &d.module != m);
+                config_deps.push(Dep::new(m, v, "requires"));
+            }
         }
         self.merge_with_cpanfile(&mut config_deps, false);
         upgrade_toolchain(&mut config_deps);
@@ -2062,6 +2113,12 @@ impl Engine {
             let st = self.configure_this(job, dist, dir, &meta, depth);
             if !st.configured_ok {
                 job.record_failure(&format!("Configuring {target}"));
+            }
+            if st.configured_ok
+                && let Some(a) = &job.pref
+                && let Err(e) = crate::distroprefs::add_depends(a, dir)
+            {
+                job.fail(&format!("Adding the depends of distroprefs {} to MYMETA.json failed: {e}", a.label), false);
             }
             job.ok(if st.configured_ok { "OK" } else { "N/A" });
             st
@@ -2424,6 +2481,11 @@ impl Engine {
             json["build_key"] = o.build_key().into();
             json["build_options"] = o.build_options_json();
         }
+        // made with a distroprefs document: only where it applies (as the artifact repository's key says)
+        if let Some(a) = self.pref(dist).filter(|a| a.changes_build()) {
+            json["build_key"] = crate::distroprefs::build_key(self.build_options(dist), Some(&a)).into();
+            json["distroprefs"] = a.info_json();
+        }
         // blib/meta: what makes the build dir an artifact, and what cpanm installs as .meta
         let blib_meta = dir.join("blib/meta");
         std::fs::create_dir_all(&blib_meta).with_context(|| format!("creating {}", blib_meta.display()))?;
@@ -2612,8 +2674,13 @@ impl Engine {
             env.push(("PERL5OPT".to_string(), format!("{old} -I{} -MBead::HasCompiler", rt.display()).trim_start().to_string()));
         }
         let run_args = if depth == 0 { self.opts.build_args.get("configure") } else { None };
-        // the cpanfile's configure_args for this dist, then the run's --configure-args
-        let joined = match (&job.configure_args, run_args) {
+        if let Some(a) = &job.pref {
+            env.extend(a.env_for("pl"));
+        }
+        // the cpanfile's configure_args for this dist (else its distroprefs' pl.args), then
+        // the run's --configure-args
+        let own = job.configure_args.clone().or_else(|| job.pref.as_ref().and_then(|a| a.args_for("pl").cloned()));
+        let joined = match (&own, run_args) {
             (Some(c), Some(r)) => Some(format!("{c} {r}")),
             (Some(c), None) => Some(c.clone()),
             (None, r) => r.cloned(),
@@ -2742,8 +2809,11 @@ impl Engine {
         if self.mute_token_split() {
             env.push(("CCC_OVERRIDE_OPTIONS".into(), format!("#+{QUIET_CC_FLAG}")));
         }
-        let args = if depth == 0 { self.opts.build_args.get("build") } else { None };
-        let spec = self.spec(job, dir, cmd, env, args);
+        let args = self.step_args(job, "make", if depth == 0 { self.opts.build_args.get("build") } else { None });
+        if let Some(a) = &job.pref {
+            env.extend(a.env_for("make"));
+        }
+        let spec = self.spec(job, dir, cmd, env, args.as_ref());
         let t = if self.opts.build_timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(self.opts.build_timeout)) } else { None };
         match runner::run(&self.log, &spec, t, &self.base) {
             Outcome::Ok => true,
@@ -2755,13 +2825,29 @@ impl Engine {
         }
     }
 
+    /// A step's extra arguments: its distroprefs' `args` for the phase, then the run's own
+    fn step_args(&self, job: &Job, phase: &str, run: Option<&String>) -> Option<String> {
+        match (job.pref.as_ref().and_then(|a| a.args_for(phase)), run) {
+            (Some(p), Some(r)) => Some(format!("{p} {r}")),
+            (Some(p), None) => Some(p.clone()),
+            (None, r) => r.cloned(),
+        }
+    }
+
     fn test(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, distname: &str, depth: usize) -> bool {
         if self.opts.notest {
             return true;
         }
-        let env = self.base_env(job, meta, true);
-        let args = if depth == 0 { self.opts.build_args.get("test") } else { None };
-        let spec = self.spec(job, dir, cmd, env, args);
+        if let Some(a) = job.pref.clone().filter(|a| a.skip_test) {
+            job.chat(&format!("Skipping the tests of {distname}, as distroprefs {} says\n", a.label));
+            return true;
+        }
+        let mut env = self.base_env(job, meta, true);
+        let args = self.step_args(job, "test", if depth == 0 { self.opts.build_args.get("test") } else { None });
+        if let Some(a) = &job.pref {
+            env.extend(a.env_for("test"));
+        }
+        let spec = self.spec(job, dir, cmd, env, args.as_ref());
         match self.run_step(&spec, self.opts.test_timeout, StepKind::Test) {
             Outcome::Ok => true,
             other => {
@@ -2783,15 +2869,18 @@ impl Engine {
         if (depth == 0 && self.opts.test_only) || self.opts.no_staging {
             return true;
         }
-        let env = vec![("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta))];
+        let mut env = vec![("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta))];
+        if let Some(a) = &job.pref {
+            env.extend(a.env_for("install"));
+        }
         if self.opts.sudo {
             cmd.insert(0, "sudo".into());
         }
         if self.opts.uninstall_shadows && self.env_get("PERL_MM_OPT").is_none() {
             cmd.extend(uninst.iter().map(|s| s.to_string()));
         }
-        let args = if depth == 0 { self.opts.build_args.get("install") } else { None };
-        let spec = self.spec(job, dir, cmd, env, args);
+        let args = self.step_args(job, "install", if depth == 0 { self.opts.build_args.get("install") } else { None });
+        let spec = self.spec(job, dir, cmd, env, args.as_ref());
         let _g = self.install_lock.lock().unwrap();
         matches!(runner::run(&self.log, &spec, None, &self.base), Outcome::Ok)
     }

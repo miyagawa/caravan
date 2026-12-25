@@ -526,6 +526,48 @@ environment variables for each build step. bead keeps this build separate
 and reuses it only for the same options. The options live in the cpanfile,
 so commit it along with the snapshot.
 
+### CPAN.pm distroprefs
+
+bead follows the build recipes CPAN.pm reads from its prefs directory, its
+[distroprefs](https://metacpan.org/pod/CPAN#Configuration-for-individual-distributions).
+Here's a recipe that patches one release:
+
+```yaml
+---
+match:
+  module: "Data::Match"
+  distribution: "^KSTEPHENS/Data-Match-0.06.tar.gz"
+patches:
+  - Data-Match-0.06-BDFOY-01.patch
+```
+
+bead reads every `.yml` file in `~/.bead/prefs` and in CPAN.pm's `~/.cpan/prefs`,
+in sorted order. Set `BEAD_DISTROPREFS` to a directory, or a colon-separated list,
+to read only those. The first document whose `match` fits a release applies.
+bead looks for a patch at an absolute path, or by its name in the recipe file's
+directory and in the `patches` directory next to the prefs directory
+(`~/.cpan/patches`, `~/.bead/patches`).
+
+* **`match`**: `distribution` (a regex for `AUTHOR/Dist-1.0.tar.gz`), `module`,
+  `perl`, `perlconfig`, `env`, and their `not_` forms. `module` matches the
+  distribution's main module, such as `Data::Match` for Data-Match.
+* **Supported**: `pl`, `make`, `test` and `install` with `args` and `env`;
+  `disabled`; `patches`, including `.gz` patches; `depends`; and
+  `test: {commandline: "echo skip"}` to skip the tests. bead prints `comment` and
+  `reminder`.
+* **Ignored with a warning**: `expect`, `eexpect`, other `commandline` values,
+  `cpanconfig`, `goto` and `features`.
+
+bead prints `Applying distroprefs FILE.yml[N] to Dist-1.0` when a recipe changes a
+build. A build made with a recipe is stored separately, like one with cpanfile
+options, so bead never mixes it up with the plain build. If the cpanfile sets
+`configure_args` or `env` for the same distribution, the cpanfile wins.
+
+Recipes are your own settings and aren't recorded in `cpanfile.snapshot`, so your
+teammates and CI don't get them. Put what the project needs in the cpanfile, such as
+build options or a [patched archive](#override-or-patch-a-dependency). To turn
+recipes off for one run, use `BEAD_DISABLE=distroprefs`.
+
 ## Use bead with cpanm, cpm, Carton or Carmel
 
 ### Install modules without a project
@@ -697,6 +739,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `quiet-cc` | Suppress a repeated clang warning triggered by Perl headers. |
 | `par-unpack` | Write several files at once while unpacking a tar archive. |
 | `par-rollout` | Copy several builds into the install directory at once. |
+| `distroprefs` | Apply your [CPAN.pm distroprefs](#cpanpm-distroprefs). cpanm doesn't read them. |
 
 ### Environment variables
 
@@ -711,6 +754,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. |
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. |
 | `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. |
+| `BEAD_DISTROPREFS` | Read [distroprefs](#cpanpm-distroprefs) only from this directory, or a colon-separated list, instead of `$BEAD_HOME/prefs` and `~/.cpan/prefs`. An empty directory turns them off. |
 | `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
 | `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal, and for bead's own commands on a terminal. |
 | `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot, and done. |

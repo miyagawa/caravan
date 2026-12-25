@@ -78,6 +78,10 @@ sub tempdir {
     Cwd::abs_path($dir);
 }
 
+# The user's own distroprefs (~/.cpan/prefs, $BEAD_HOME/prefs) never reach a test: bead
+# reads an empty prefs dir unless a test points BEAD_DISTROPREFS at its fixtures.
+$ENV{BEAD_DISTROPREFS} = tempdir();
+
 # A per-run state dir shared by test files (Carmel repo, bead cache) unless TEST_CLEAN.
 sub state_dir {
     my $name = shift;
