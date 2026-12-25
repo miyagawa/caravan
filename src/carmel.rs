@@ -530,7 +530,7 @@ struct AddArgs {
     guessed: Vec<(String, String)>,
 }
 
-const ADD_USAGE: &str = "Usage: bead add [--test|--develop|--phase P] [--ref REF] Module[@version|>=range] | [Module=]SOURCE ...\n  SOURCE: ./Foo-1.0.tar.gz, ./dir, AUTHOR/Foo-1.0.tar.gz, https://.../Foo-1.0.tar.gz, https://github.com/me/foo.git[@ref]\n";
+const ADD_USAGE: &str = "Usage: bead add [--test|--develop|--dev|--build|--configure|--phase P] [--ref REF] Module[@version|>=range] | [Module=]SOURCE ...\n  SOURCE: ./Foo-1.0.tar.gz, ./dir, AUTHOR/Foo-1.0.tar.gz, https://.../Foo-1.0.tar.gz, https://github.com/me/foo.git[@ref]\n";
 
 /// Read `bead add`'s arguments (`cpanfile`: where relative SOURCE paths are written from).
 /// Everything that can be wrong with them is found here, before anything is written.
@@ -4657,7 +4657,8 @@ impl Runner {
             Some(l) => vec![format!("{}/bin", l)],
             None => self.path.clone(),
         };
-        // the pinned perl comes first, so `perl` is the one the artifacts were built with
+        // the pinned perl's bin dir, after the artifacts' and ahead of the shell's PATH, so
+        // `perl` is the one the artifacts were built with
         if let Some(bin) = crate::perls::pinned_bin_given(self.requires_perl.as_ref().map(|r| r.as_deref())) {
             path.push(bin.display().to_string());
         }

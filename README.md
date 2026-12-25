@@ -48,6 +48,9 @@ same rules apply to every command, including `bead cpanm`, `bead cpm`,
   CI. Bugs on them are fixed when the fix is simple. `bead perl install` accepts
   these versions with a note. The prebuilt perls it downloads start at 5.36, so
   get older versions from plenv or perlbrew.
+- **No HTTP proxy or private CA.** bead connects to mirrors directly. It
+  doesn't read `http_proxy` or `https_proxy`, and it trusts only the root
+  certificates built into it, not ones added to the system.
 - **Perl older than 5.12 is refused.** Every command stops and names the perl it
   found and the minimum version. On those perls, upgraded core modules are
   installed into perl's own library directory. bead can't keep them out of a
@@ -345,9 +348,11 @@ taken on its own from the highest level that sets it, so `cooldown = "3d"` in
 bead.toml with `--cooldown-exempt Foo` on the command line gives a three-day
 cooldown that skips Foo, and `BEAD_COOLDOWN=7d` keeps bead.toml's
 `cooldown-exempt`. A list replaces the lower levels' list rather than adding to
-it, and an empty one clears it: `--no-features` and `--no-test` clear bead.toml's
-features and tests, and a CI that wants no project exemptions sets
-`BEAD_COOLDOWN_EXEMPT=` (empty). `BEAD_TRACE=1` prints each setting and where it
+it, and an empty one clears it. On `bead install`, `--no-features` and
+`--no-test` clear bead.toml's features and tests; `bead add`, `update` and `run`
+have no such options. A CI that wants no project exemptions sets
+`BEAD_COOLDOWN_EXEMPT=` (empty). Only the cooldown settings have environment
+variables. `BEAD_TRACE=1` prints each setting and where it
 came from.
 
 bead reads only the bead.toml next to the project's cpanfile (or the one next to
@@ -497,7 +502,9 @@ modules from a `dist`, `url` or `git` source alone.
 A bad `--cooldown`, `BEAD_COOLDOWN` or bead.toml `cooldown` stops the command
 before it starts, but only the one in effect counts: `--cooldown 1d` runs with
 a broken `BEAD_COOLDOWN`. `BEAD_COOLDOWN=` (empty) is the same as unset, so
-bead.toml's cooldown still applies; `BEAD_COOLDOWN=0` turns it off.
+bead.toml's cooldown still applies; `BEAD_COOLDOWN=0` or `--cooldown 0` turns it
+off. Exemptions match module names exactly. In bead.toml, give one name per
+array element: `["Foo", "Bar"]`, not `["Foo,Bar"]`.
 
 Both `--cooldown` and `--cooldown-exempt` work with `bead install`, `add`,
 `remove`, `update`, `list --outdated`, `audit --fix` and `test-deps`. They also work
@@ -638,8 +645,9 @@ bead tool uninstall ack                        # a module, distribution or comma
 
 Name the module whose distribution has the command (`App::Ack` for `ack`). Only that
 distribution's commands are installed, not its dependencies'. bead puts a small
-launcher for each in `~/.local/bin` (`BEAD_TOOL_BIN_DIR` changes that; with `BEAD_HOME`
-set it's `$BEAD_HOME/bin`), which should be on your `PATH`. The launcher runs the tool
+launcher for each in `~/.local/bin`, which should be on your `PATH`.
+`BEAD_TOOL_BIN_DIR` names another directory. Without it, the directory is
+`$BEAD_HOME/bin` when `BEAD_HOME` is set, else `$XDG_BIN_HOME` when that is set. The launcher runs the tool
 on the perl it was installed with, with only the tool's modules: not the shell's
 `PERL5LIB`, nor a project's modules inside `bead exec`. The tool itself lives in
 `~/.bead/tools/<Dist>/`, built from the artifact repository like a project.
@@ -1076,6 +1084,8 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal, and for bead's own commands on a terminal. |
 | `PERL_CARMEL_CPANFILE` | The cpanfile project commands use, as `--cpanfile` names it. A relative path is from the current directory. |
 | `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out. |
+| `BEAD_TOOL_BIN_DIR` | Where `bead tool install` puts launchers. Defaults to `$BEAD_HOME/bin` when `BEAD_HOME` is set, else `$XDG_BIN_HOME`, else `~/.local/bin`. |
+| `BEAD_MAX_THREADS` | The most threads an install uses at once. Defaults to 256. |
 | `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. It also prints the cooldown, features and tests in effect and where each came from (the command line, the environment, bead.toml's line, or the default). |
 | `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
 

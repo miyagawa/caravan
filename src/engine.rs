@@ -1357,13 +1357,11 @@ impl Engine {
         let _ = self.local_index.set(Some(index));
     }
 
-    /// The project cpanfile's per-module options (dist/url/mirror) for every dependency.
     /// Archive hashes a download must match (cpanfile.snapshot.sha256): pathname => sha256
     pub fn set_integrity(&self, hashes: HashMap<String, String>) {
         let _ = self.integrity.set(hashes);
     }
 
-    /// Distributions built (not reused) in this run
     /// the dists that stopped because their dependencies failed, not their own build
     pub fn bailed(&self) -> BTreeMap<String, Vec<String>> {
         self.bailed.lock().unwrap().clone()
@@ -1375,10 +1373,12 @@ impl Engine {
         self.perl_refused.lock().unwrap().clone()
     }
 
+    /// Distributions built (not reused) in this run
     pub fn built_count(&self) -> usize {
         self.installed_dists.load(Ordering::SeqCst)
     }
 
+    /// The project cpanfile's per-module options (dist/url/mirror) for every dependency.
     pub fn set_cpanfile_options(&self, cf: CpanFile) {
         let _ = self.cpanfile_global.set(cf);
     }
@@ -3441,8 +3441,6 @@ impl Engine {
     }
 }
 
-/// Whether `file` is in `dir`, by path components: /tmp/l doesn't hold /tmp/lib2/x (cpanm
-/// compares the strings)
 /// What a dist without a CPAN name is built from, the same for a path and a `file:` url
 /// naming one archive: its directory or file (real path), else its url
 fn source_key(dist: &Dist) -> Option<String> {
@@ -3458,6 +3456,8 @@ fn source_key(dist: &Dist) -> Option<String> {
     }
 }
 
+/// Whether `file` is in `dir`, by path components: /tmp/l doesn't hold /tmp/lib2/x (cpanm
+/// compares the strings)
 fn path_under(file: &str, dir: &str) -> bool {
     Path::new(file).starts_with(dir)
 }
@@ -3663,7 +3663,6 @@ enum PerlPick {
     Refused,
 }
 
-/// The perl `meta` needs to configure, build or run: the highest of them, as written
 /// blib/meta/MYMETA.json: the configure's MYMETA.json, or its MYMETA.yml converted when
 /// that's all it wrote (an old Module::Install or MakeMaker), so the artifact's readers
 /// (requirements, snapshot, prebuilt reuse, the lib's .meta) see its prereqs either way.
@@ -3678,6 +3677,7 @@ fn save_mymeta(dir: &Path, blib_meta: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The perl `meta` needs to configure, build or run: the highest of them, as written
 fn meta_perl(meta: &Meta) -> Option<String> {
     let prereqs = &meta.prereqs;
     ["configure", "build", "runtime"]

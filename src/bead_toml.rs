@@ -11,8 +11,9 @@
 //!
 //! Only these keys: any other is an error naming the file and line, so a typo never turns a
 //! policy off. What would weaken integrity or the audit (`no-integrity`, audit settings,
-//! `force`) and hooks or commands are refused. The command line, then the environment, win
-//! over the file, and a higher layer's list replaces the file's. Only the native commands of
+//! `force`) and hooks or commands are refused. The command line wins over the file, and so
+//! does the environment for the cooldown keys (BEAD_COOLDOWN, BEAD_COOLDOWN_EXEMPT), the only
+//! ones it sets; a higher layer's list replaces the file's. Only the native commands of
 //! the project read it, and only the bead.toml next to its cpanfile (no parent directories);
 //! a bead.toml alone doesn't make a project. Paths in it, when a key takes one, are relative
 //! to its directory. The compatibility front ends (cpanm, cpm, carton, carmel) ignore it.

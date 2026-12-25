@@ -3,7 +3,7 @@
 //! Front ends:
 //!   bead <subcommand> ...      native CLI
 //!   bead cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
-//!   bead carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
+//!   bead carmel / carton / cpm ...   Carmel / Carton / cpm-compatible wrappers (also by argv[0])
 
 mod atomic;
 mod audit;

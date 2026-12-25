@@ -1,10 +1,10 @@
 # bead — design
 
-bead is a Rust port of cpanm, Carmel and cpm in one fast binary: "uv for Perl".
+bead is a Rust port of cpanm, Carton, Carmel and cpm in one fast binary: "uv for Perl".
 It installs CPAN distributions, manages a project's cpanfile and cpanfile.snapshot,
 and runs code against the project's pinned dependencies.
 
-Status: phases 1 to 4 done; the four ported suites pass. Updated with the user's later decisions below.
+Status: phases 1 to 4 done; the five suites pass (cpanm, carmel, carton and cpm, ported, and bead's own). Updated with the user's later decisions below.
 
 ## Decisions so far (from the user)
 
@@ -26,9 +26,9 @@ Status: phases 1 to 4 done; the four ported suites pass. Updated with the user's
   the artifact repository, `~/.bead/builds/` by default. `exec` and `run` put the
   project's library directories on `@INC`. `install -L local` or `carmel rollout`
   copies the project's modules into `local/` on demand.
-- **Perl management** (`bead perl install`, `.perl-version` pin) is phase 4. The code keeps
-  room for it: every perl-specific value is reached through a `Perl` handle (path, version,
-  archname, Config values), never a global.
+- **Perl management** (`bead perl install`, `.perl-version` pin) is done; see "Perls". Every
+  perl-specific value is reached through a `Perl` handle (path, version, archname, Config
+  values), never a global.
 - **Compatibility, a hard requirement:** bead reads and writes **cpanfile** (full
   Module::CPANfile syntax) and **cpanfile.snapshot** (Carton/Carmel format, byte-for-byte where
   the order is defined). A project can switch between bead and carmel (and carton, which reads the same file) in either
@@ -58,35 +58,50 @@ Carmel's `list`, `tree`, `show`, `diff`, `look`, `index` and `test-deps` are und
 
 ## Architecture
 
-One crate at first with internal modules; split into a workspace if build times hurt.
+One crate, flat modules in `src/`:
 
 ```
-cli/        clap subcommands, plus the cpanm/carmel/cpm wrapper front ends mapped to one Request type
-perl/       find perl, read %Config once (perl -V:... / -MConfig), cache it per perl binary
-version/    Perl version semantics (version.pm: decimal, dotted v-strings, _ alpha), ranges, CPAN::Meta::Requirements merging
-cpanfile/   evaluation through perl, writer (see below)
-snapshot/   cpanfile.snapshot reader + writer
-meta/       META.json / META.yml / MYMETA.* parsing, prereqs by phase/relationship, provides
-index/      resolvers: 02packages (local mirror or CPAN), MetaCPAN API (version ranges, history), cpanmetadb, snapshot, darkpan;
-            every PAUSE path is checked (dist::check_pause_path: AUTHOR/... or A/AU/AUTHOR/..., relative, no
-            empty, . or .. component, no backslash or NUL). A bad index line is skipped with one warning per
-            index, a bad snapshot pathname or cpanfile `dist` is an error. The download cache, the work dir,
-            --save-dists and the artifact repository check again that a path made from one is under their root
-fetch/      HTTP (ureq + rustls), conditional GET, tarball/zip/git/file sources, content-addressed download cache
-unpack/     tar.gz / tar.bz2 / tar / zip (by content, as tar does; multi-member gzip and bzip2),
-            path sanitising (no absolute paths, no .., symlinks only within the archive;
-            each entry left out is warned about)
-build/      configure, build, test, staged install; runs perl subprocesses with a controlled env
-scheduler/  DAG of dist jobs over a worker pool (below)
-store/      the build cache (below), local::lib layout, install/uninstall, packlists
-ui/         events and their renderers (event.rs), ~/.bead/work/<ts>/build.log (log.rs)
+main.rs            the native CLI (clap) and the cpanm/cpm/carmel/carton front ends by argv[0]
+options.rs         cpanm's command line, parsed into Options
+engine.rs          the installer: resolve, fetch, unpack, configure, build, test, import; the scheduler
+index.rs           02packages, MetaCPAN, cpanmetadb, snapshot and darkpan lookups
+dist.rs            PAUSE paths (CPAN::DistnameInfo); every one is checked (check_pause_path)
+http.rs            HTTP(S) (ureq + rustls), conditional GET, file: urls
+unpack.rs          tar.gz / tar.bz2 / tar / zip, with path sanitising
+runner.rs          build commands with a controlled environment, timeouts and bounded output
+static_install.rs  x_static_install builds
+store.rs           the artifact repository, local::lib layout, rollout, packlists
+perl.rs            the target perl: %Config, @INC, version, a helper process
+perls.rs           bead perl: prebuilt perls, .perl-version pins
+version.rs         version.pm semantics
+requirements.rs    CPAN::Meta::Requirements
+meta.rs            META.json / META.yml / MYMETA.*
+pmfile.rs          packages and versions in .pm files (Parse::PMFile)
+cpanfile.rs        cpanfile evaluation through perl (the shim)
+cpanfile_edit.rs   bead add / remove's edits
+cpmfile.rs         cpm.yml
+snapshot.rs        cpanfile.snapshot
+carmel.rs          bead's project commands, and bead carmel
+carton.rs          bead carton
+cpm.rs             bead cpm
+libs.rs            bead lib
+tool.rs            bead tool
+script.rs          bead run for scripts
+project_state.rs   whether .bead/ matches the project
+bead_toml.rs       bead.toml
+cooldown.rs        the release cooldown
+audit.rs           security advisories
+distroprefs.rs     CPAN.pm distroprefs
+event.rs, log.rs   events and their renderers, build.log
+threads.rs, sync.rs, atomic.rs, trace.rs   thread budget, concurrency helpers, atomic writes, BEAD_TRACE
+runtime/           Perl modules bead installs for exec and builds (Bead::Isolate, Carmel::Setup, ...)
 ```
 
 ### Crates
 
-clap (CLI), ureq + rustls + webpki-roots (HTTP, no OpenSSL), flate2 with the miniz_oxide
-backend, bzip2-rs or a pure-Rust bzip2, tar, zip, serde + serde_json, a pure-Rust YAML parser
-(yaml-rust2/saphyr) for META.yml, regex (distroprefs patterns), sha2, crossbeam-channel, anyhow/thiserror. No tokio: the work
+clap (CLI), ureq with rustls and webpki roots (HTTP, no OpenSSL), flate2 with its Rust
+backend, bzip2-rs, tar, zip, serde_json, yaml-rust2 (META.yml, distroprefs), toml (bead.toml),
+regex (distroprefs patterns), sha2, libc and anyhow. No tokio: the work
 is mostly subprocesses and a bounded number of downloads, so plain threads are simpler and fast
 enough. Release builds use `x86_64/aarch64-unknown-linux-musl` and macOS targets, statically linked.
 
@@ -123,12 +138,14 @@ Carmel keeps built distributions in `~/.carmel/<perl-version>-<archname>/builds/
 and cpm keeps prebuilt ones in `~/.perl-cpm/builds/`. bead does the same, and makes it
 the default way of working:
 
-- `~/.bead/builds/<perl-version>-<archname>/<Dist-Version>[-<hash>]/` holds the dist's
-  `blib/` (lib, arch, script, man), its MYMETA.json (converted from MYMETA.yml when the
-  configure wrote only that; an older artifact without the copy is read from its
-  MYMETA.yml), and bead's metadata (provides with versions, resolved requirements, source
-  pathname, build flags). The hash covers whatever
-  changes the build output (configure args, PUREPERL_ONLY, and for XS the perl binary's id).
+- `~/.bead/builds/<perl-version>-<archname>[-pp]/<CPANID>[@<key>]/<Dist-Version>/` is the
+  whole build tree. bead's records are in its `blib/meta/`: install.json (provides with
+  versions, resolved requirements, source pathname, build flags) and MYMETA.json (converted
+  from MYMETA.yml when the configure wrote only that; an older artifact without the copy is
+  read from its MYMETA.yml). `-pp` is a `--pureperl-only` build. `@<key>` is a build with
+  cpanfile build options (`configure_args`, `env`) or a distroprefs recipe that changes the
+  build, the hash `distroprefs::build_key` gives.
+  A dist without a PAUSE id goes under `_`. There's no hash of the perl or the XS deps.
 - Several versions of a dist live side by side. A build is immutable once written, so it can
   be shared by every project that uses that perl.
 - **Resolution against the artifacts:** a requirement that an artifact satisfies (by its
@@ -142,7 +159,8 @@ the default way of working:
   dirs and PATH = their blib/script dirs, from `.bead/env.json`. Nothing is copied.
   (`bead carmel exec` also offers Carmel::Preload, to load them all up front.)
 - **`bead install -L local`** (Carmel's rollout, Carton's local/) copies the runtime
-  artifacts into a lib on demand (clonefile/hardlinks where possible), and
+  artifacts into a lib on demand with the perl's ExtUtils::Install (import into the artifact
+  repository is what clones files, with clonefile on APFS), and
   **`bead package`** puts the archives into vendor/cache for offline installs.
 - **Builds against the artifacts:** a dist being built gets its deps' blib dirs in PERL5LIB, not
   an installed tree. That is also what makes the scheduler fast: a dependent can configure
@@ -164,7 +182,7 @@ Where the time goes, and the order of attack (from the user):
 | Don't run tests while installing (user: a mis-feature). `bead install` skips them by default (`--test` opts in); the cpanm wrapper keeps cpanm's default | done |
 | Skip building (`x_static_install: 1`) and testing (`--no-test`) | done |
 | Skip `make install` (artifacts are copied from the artifact repository, not installed) | done |
-| Build once into blib and load from there (Carmel/cpm artifacts) | in progress |
+| Build once into blib and load from there (Carmel/cpm artifacts) | done |
 
 Static install is opt-in, as in cpm and `cpanm --static-install`: only a dist whose META.json
 says `x_static_install: 1` has its blib built from `lib/`, `script/` and `share/` without
@@ -286,8 +304,8 @@ resolve → fetch → unpack → [configure_requires ready] → configure → (r
 ```
 
 - The target design: one scheduler thread owns the graph; N worker threads run steps (N = `-j`, default the
-  number of CPUs). Fetch and unpack go through their own I/O pool (default 16) so they never
-  wait behind builds. Today each dist is a thread that waits on its dependencies, and steps
+  number of CPUs). Fetches have their own limit (16 at once) and unpacks theirs (2), so they
+  never wait behind builds. Today each dist is a thread that waits on its dependencies, and steps
   share `-j` build slots by priority; see "Scheduler: measurements and plan" below.
 - Fetching starts as soon as a dist is known. Lookahead (`BEAD_DISABLE=lookahead`) also
   resolves the `requires` a dist's META declares as soon as it's unpacked, and downloads
@@ -300,8 +318,9 @@ resolve → fetch → unpack → [configure_requires ready] → configure → (r
   unrelated branches carry on. Each job reports typed events (see "Events and renderers"),
   shown cpanm-style, one line per step (or, for bead's own commands on a terminal, as one
   status line), with the full log in build.log.
-- Cycles (rare, e.g. test-requires loops) are broken as cpanm does: a test-phase edge that would
-  close a cycle is deferred until after install.
+- Cycles (rare, e.g. test-requires loops) are broken as cpanm does: an edge that would close a
+  cycle, of any phase, is skipped and counts as satisfied ("Already tried"); the dependency
+  check afterwards decides.
 
 ### Events and renderers
 
@@ -567,8 +586,8 @@ Parallel `make install` into one local::lib is not safe (perllocal.pod, packlist
 and rebuilding the same dist for every project is slow. bead takes Carmel's approach:
 
 - Every dist builds in its own work dir, and its result (blib/lib, blib/arch, blib/script, man,
-  plus a .packlist and the MYMETA) is stored in `~/.bead/builds/<perl-archname>-<perl-version>/<Dist-Version>-<hash>/`.
-  The key includes the perl binary's version and archname, and the resolved versions of its XS deps.
+  plus a .packlist and the MYMETA) is stored in the artifact repository (layout above),
+  keyed by the perl's version and archname.
 - Dependents are configured, built and tested against their deps' blib dirs (PERL5LIB built
   from the artifact repository). Nothing is written into the target until the end.
 - **Install** copies the needed builds' blib dirs into the target (`local/`, `-L dir`, or
@@ -578,7 +597,9 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
   (`store::BuildLock`, an flock on `<cpanid>/.<Dist-Version>.lock` in the artifact
   repository, removed as it's let go) while it fetches, configures, builds and imports it,
   and lets go of it while it waits for dependencies, so two processes never wait on each
-  other. The other process waits (its status line says "waiting") and uses the artifact
+  other. With split dependencies (`BEAD_DISABLE=split-deps` turns it off) it also lets go
+  after the build, before the import, while the runtime dependencies finish: the first
+  import wins. The other process waits (its status line says "waiting") and uses the artifact
   (`tests/bead/t/build_lock.t`). An import that finds a complete artifact there (its
   manifest and install.json) keeps it unless the build was forced (`--reinstall`, a broken
   artifact, or a build from a url, path or git); else the new copy is swapped in and the
@@ -730,8 +751,8 @@ the same. Output and logs are not part of parity. Intentional differences are li
 1. **MVP:** `bead install Foo` and `cpanm Foo -L dir` from CPAN with recursive deps,
    configure_requires first, MakeMaker and Module::Build, test, install. Parallel scheduler and
    build cache from the start, because retrofitting them is harder than starting with them.
-2. **Project workflow:** cpanfile, snapshot, `install`, `sync`, `lock`, `update`, `pin`,
-   `add`/`remove`, `list`/`tree`/`show`, `exec`, `bundle`/`rollout`.
+2. **Project workflow:** cpanfile, snapshot, `install`, `update`, `add`/`remove`,
+   `list`/`tree`/`show`, `exec`/`run`, `package`, `install -L`.
 3. **cpanm parity:** the full flag set, URL/git/tarball/path targets, uninstall, `--look`,
    `--installdeps .`, mirrors and darkpans, `--self-contained`, `--scandeps` where reasonable.
 4. **Perl management:** `bead perl install 5.40`, `.perl-version`, projects pinned to a perl.
@@ -744,7 +765,7 @@ the same. Output and logs are not part of parity. Intentional differences are li
 - **Hermetic integration:** a fixture mini-CPAN (a handful of tiny dists with configure/build/test
   deps, an XS dist, a Module::Build dist, a dynamic_config dist, a dep cycle, a failing test),
   served from a local directory through `--mirror file://`. These run in CI without network.
-- **Comparison against the real tools** (`xtask compare`, needs network): for a list of popular
+- **Comparison against the real tools** (planned, not built; needs network): for a list of popular
   dists (Moose, Mojolicious, Plack, DBIx::Class, Dancer2, Catalyst::Runtime, DateTime, JSON::XS,
   LWP, Test2::Suite), install with real cpanm and with bead into separate temp local::libs
   and diff the installed module set, versions and file trees.
@@ -761,9 +782,6 @@ the same. Output and logs are not part of parity. Intentional differences are li
 
 ## Open questions
 
-- Integrity hashes in the snapshot: Carton's format has none. Keep a sidecar file, or add a
-  field (and check that carton/carmel ignore unknown fields)?
-- Default `-j`: number of CPUs, or capped (tests of some dists are heavy and flaky in parallel)?
 - cpanfile evaluation: decided (PER-101). Perl always evaluates the cpanfile, through a
   core-only shim implementing the DSL; the native Rust parser is gone. The cpanfile is read
   once per command, so one perl start (~14 ms) buys exact semantics. `tests/cpanfile-diff`
@@ -783,7 +801,8 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
 - Decided (user, 2026-12-23):
   - #55: a cpanfile `mirror` is searched first, CPAN is the fallback, so pins work.
     `BEAD_MIRROR_ONLY=1` keeps DarkPAN-only.
-  - #60: the artifact repository is `builds/<perl>-<arch>/<PAUSEID>/<Dist-Version>`.
+  - #60: the artifact repository is `builds/<perl>-<arch>/<PAUSEID>/<Dist-Version>` (see
+    "Artifact repository" for the `-pp` and `@<key>` variants).
   - #65: in `install`, a requirement that's not in the snapshot resolves to CPAN's latest,
     not whatever satisfying artifact happens to be in the local artifact repository. `update` and pins
     are unaffected. A requirement this perl's core satisfies stays with core on the first
@@ -803,7 +822,7 @@ built (into the artifact repository) and on @INC while their dependents build, b
 installed. Only the runtime closure of the targets goes into the lib:
 
 - `bead install -L dir`: builds into the artifact repository through a staging lib, then installs the
-  targets' runtime closure into `dir` (files, .packlist, .meta). What's already in `dir`
+  targets' runtime closure into `dir` (the files only: no .packlist or .meta). What's already in `dir`
   satisfies dependencies. Prebuilt artifacts are reused, so a second project gets Plack in 0.3s.
 - `bead carmel`: the snapshot keeps everything (build deps stay pinned for reproducible
   builds); MySetup's @INC (`exec`) and `rollout` get the runtime closure of the cpanfile's

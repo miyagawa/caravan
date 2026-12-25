@@ -69,7 +69,7 @@ pub struct Options {
     pub no_staging: bool,
     /// an explicit lookup order (`bead install --resolver`); empty: cpanm's
     pub resolvers: Vec<crate::engine::Lookup>,
-    /// Static install for dists that don't opt in but look safe (bead's opt-out mode).
+    /// --perl: the perl to install for
     pub perl: Option<String>,
     pub local_lib: Option<String>,
     pub self_contained: bool,
@@ -88,6 +88,7 @@ pub struct Options {
     /// targets are a cpanfile's requirements (bead install, carmel, carton): one that's already
     /// satisfied is skipped silently, as `cpanm --installdeps` does, not "is up to date"
     pub quiet_satisfied_targets: bool,
+    /// honor a dist's `x_static_install: 1` (cpanm's --static-install; on by default)
     pub static_install: bool,
     pub pod2man: bool,
     pub install_types: Vec<String>,

@@ -3,7 +3,6 @@
 //! inputs (the cpanfile's and cpanfile.snapshot's sha256), the perl, the builds on @INC and
 //! the feature selection; nothing else is kept. Installs take `.bead/lock`, so concurrent
 //! runs build once, and env.json is written last, so a run never sees a half-built install.
-
 //!
 //! A project may have several cpanfiles (`--cpanfile FILE`, or PERL_CARMEL_CPANFILE): each has
 //! its own snapshot (FILE.snapshot) and its own installed state (`Project::state`), so switching

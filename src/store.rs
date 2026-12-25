@@ -517,7 +517,6 @@ fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
     Some(dest)
 }
 
-/// Where a distribution's artifact lives: <builds>/<PAUSEID>/<Dist-Version>.
 /// A Perl package name: Foo, Foo::Bar, Foo::Bar_2 (what a snapshot's provides may hold)
 /// A package name as Perl takes one: only the first part can't start with a digit, so
 /// Encode::JP::2022_JP is one (PER-116: it was dropped from the artifact's provides)
@@ -527,6 +526,7 @@ pub fn valid_package(s: &str) -> bool {
         && s.split("::").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
+/// Where a distribution's artifact lives: <builds>/<PAUSEID>/<Dist-Version>.
 /// An error when `cpanid` or `distvname` isn't one safe path component: they come from an
 /// index or a dist's META, and must not name a directory outside the repository (PER-200).
 pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> Result<PathBuf> {
@@ -646,7 +646,6 @@ impl Drop for BuildLock {
     }
 }
 
-/// Recursive copy, keeping permissions and symlinks.
 /// Exchange two paths atomically (macOS renamex_np RENAME_SWAP, Linux RENAME_EXCHANGE).
 fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
@@ -704,6 +703,7 @@ fn copy_tree_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Recursive copy, keeping permissions and symlinks.
 pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -1564,8 +1564,6 @@ pub fn packlist_path(a: &Artifact, layout: &Layout) -> PathBuf {
     layout.arch.join("auto").join(a.package().replace("::", "/")).join(".packlist")
 }
 
-/// After rolling an artifact out the way a real install leaves it (files and packlist, see
-/// rollout_all): .meta/<dist>/install.json + MYMETA.json.
 /// Where an artifact's install record goes in `layout`: cpanm's `<arch>/.meta/<dist>`
 pub fn meta_dir(a: &Artifact, layout: &Layout) -> PathBuf {
     layout.arch.join(".meta").join(a.path.file_name().unwrap_or_default())
