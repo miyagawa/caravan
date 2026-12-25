@@ -313,7 +313,9 @@ fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(St
             if !ok {
                 anyhow::bail!("{script} failed");
             }
-            return Ok(from_meta("MYMETA.json", crate::meta::Meta::load(Path::new("MYMETA.json"))?));
+            // MYMETA.yml when that's all the configure wrote (an old Module::Install or MakeMaker)
+            let name = if Path::new("MYMETA.json").is_file() || !Path::new("MYMETA.yml").is_file() { "MYMETA.json" } else { "MYMETA.yml" };
+            return Ok(from_meta(name, crate::meta::Meta::load(Path::new(name))?));
         }
     }
     anyhow::bail!("There's no cpm.yml or cpanfile here (or a static META.json, Build.PL or Makefile.PL) to install from")

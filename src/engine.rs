@@ -1065,7 +1065,7 @@ impl Engine {
 
             if let Some(c) = ceiling.filter(|_| tries < 4) {
                 let want = match self.prebuilt(&dist) {
-                    Some(p) => Meta::load_first(&p, &["blib/meta/MYMETA.json", "MYMETA.json"]).and_then(|(_, m)| meta_perl(&m)),
+                    Some(p) => crate::store::load_meta(&p).and_then(|m| meta_perl(&m)),
                     None => dist.pathname.as_deref().and_then(|p| crate::cooldown::cached_release_perl(&self.cache_dir, &crate::dist::expand_pause_path(p))),
                 };
                 match self.older_for_perl(job, module, version, &dist, want, c) {
@@ -1199,7 +1199,7 @@ impl Engine {
     /// Use a prebuilt artifact: satisfy its dependencies, then copy its blib into the lib.
     fn install_prebuilt(&self, job: &mut Job, id: TaskId, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
         job.emit(&Event::UsingArtifact { dir });
-        let meta = Meta::load_first(dir, &["blib/meta/MYMETA.json", "MYMETA.json"]).map(|(_, m)| m).unwrap_or_default();
+        let meta = crate::store::load_meta(dir).unwrap_or_default();
         // it's built: what its users need is its runtime dependencies, not its build ones
         let deps = deps_from_prereqs(&meta.effective_prereqs(&[]), &["runtime"], &self.opts.install_types);
         if !self.install_deps_bailout(job, id, &dist.distvname, depth, &deps) {
@@ -2663,9 +2663,7 @@ impl Engine {
         let blib_meta = dir.join("blib/meta");
         std::fs::create_dir_all(&blib_meta).with_context(|| format!("creating {}", blib_meta.display()))?;
         std::fs::write(blib_meta.join("install.json"), json.to_string())?;
-        if dir.join("MYMETA.json").exists() {
-            std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json"))?;
-        }
+        save_mymeta(dir, &blib_meta)?;
         // a artifact's lib is thrown away; rollout installs .meta from the artifact (PER-46)
         if from_cpan && self.opts.artifact_repo.is_none() {
             self.install_meta(job, dir, &distvname);
@@ -3341,6 +3339,20 @@ enum PerlPick {
 }
 
 /// The perl `meta` needs to configure, build or run: the highest of them, as written
+/// blib/meta/MYMETA.json: the configure's MYMETA.json, or its MYMETA.yml converted when
+/// that's all it wrote (an old Module::Install or MakeMaker), so the artifact's readers
+/// (requirements, snapshot, prebuilt reuse, the lib's .meta) see its prereqs either way.
+fn save_mymeta(dir: &Path, blib_meta: &Path) -> Result<()> {
+    if dir.join("MYMETA.json").exists() {
+        std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json"))?;
+    } else if dir.join("MYMETA.yml").is_file() {
+        let bytes = std::fs::read(dir.join("MYMETA.yml"))?;
+        let value = crate::meta::yaml_to_json(&String::from_utf8_lossy(&bytes)).with_context(|| format!("reading {}", dir.join("MYMETA.yml").display()))?;
+        std::fs::write(blib_meta.join("MYMETA.json"), serde_json::to_string_pretty(&value)?)?;
+    }
+    Ok(())
+}
+
 fn meta_perl(meta: &Meta) -> Option<String> {
     let prereqs = meta.effective_prereqs(&[]);
     ["configure", "build", "runtime"]
@@ -3479,6 +3491,30 @@ fn unique_tmp(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A configure that writes only MYMETA.yml: blib/meta gets it as MYMETA.json, and an
+    /// artifact without that copy is read from the YAML (PER-152).
+    #[test]
+    fn yaml_only_mymeta_is_saved_as_json() {
+        let d = std::env::temp_dir().join(format!("bead-mymeta-yml-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let blib_meta = d.join("blib/meta");
+        std::fs::create_dir_all(&blib_meta).unwrap();
+        std::fs::write(d.join("MYMETA.yml"), "---\nname: Foo\nversion: '1'\nrequires:\n  Bar: 0\nbuild_requires:\n  Test::More: 0.88\nmeta-spec:\n  version: '1.4'\n").unwrap();
+        let runtime = |m: &Meta| m.effective_prereqs(&[]).get("runtime", "requires").and_then(|r| r.get("Bar")).cloned();
+        // an artifact saved before the conversion: the YAML itself
+        assert_eq!(crate::store::load_meta(&d).as_ref().and_then(runtime).as_deref(), Some("0"));
+        save_mymeta(&d, &blib_meta).unwrap();
+        let saved = Meta::load(&blib_meta.join("MYMETA.json")).unwrap();
+        assert_eq!(runtime(&saved).as_deref(), Some("0"));
+        assert_eq!(saved.effective_prereqs(&[]).get("build", "requires").and_then(|r| r.get("Test::More")).map(String::as_str), Some("0.88"));
+        assert_eq!(saved.name, "Foo");
+        // MYMETA.json, when the configure wrote one, is copied as it is
+        std::fs::write(d.join("MYMETA.json"), r#"{"name":"Foo","version":"1","meta-spec":{"version":2},"prereqs":{"runtime":{"requires":{"Baz":"2"}}}}"#).unwrap();
+        save_mymeta(&d, &blib_meta).unwrap();
+        assert_eq!(std::fs::read(blib_meta.join("MYMETA.json")).unwrap(), std::fs::read(d.join("MYMETA.json")).unwrap());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn uninstall_stays_in_the_lib() {

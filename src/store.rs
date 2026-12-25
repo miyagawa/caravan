@@ -192,11 +192,7 @@ impl Artifact {
 
     pub fn meta(&self) -> Option<&Meta> {
         self.meta
-            .get_or_init(|| {
-                let p = self.path.join("blib/meta/MYMETA.json");
-                let p = if p.exists() { p } else { self.path.join("MYMETA.json") };
-                Meta::load(&p).ok()
-            })
+            .get_or_init(|| load_meta(&self.path))
             .as_ref()
     }
 
@@ -1364,6 +1360,17 @@ pub fn packlist_path(a: &Artifact, layout: &Layout) -> PathBuf {
 /// Where an artifact's install record goes in `layout`: cpanm's `<arch>/.meta/<dist>`
 pub fn meta_dir(a: &Artifact, layout: &Layout) -> PathBuf {
     layout.arch.join(".meta").join(a.path.file_name().unwrap_or_default())
+}
+
+/// Where a build's configured metadata is, in the order it's read: the copy save_meta makes
+/// in blib/meta (always JSON, converted from MYMETA.yml when that's all the configure
+/// wrote), then the build dir's own MYMETA.json, then MYMETA.yml (an artifact saved before
+/// blib/meta got the converted copy).
+pub const META_FILES: &[&str] = &["blib/meta/MYMETA.json", "MYMETA.json", "MYMETA.yml"];
+
+/// A build's (or an artifact's) configured metadata: the first of [`META_FILES`] that exists.
+pub fn load_meta(dir: &Path) -> Option<Meta> {
+    Meta::load_first(dir, META_FILES).map(|(_, m)| m)
 }
 
 /// A perl requirement in the decimal form MYMETA has after Makefile.PL (`v5.8.1` and

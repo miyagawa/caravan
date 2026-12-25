@@ -118,8 +118,10 @@ and cpm keeps prebuilt ones in `~/.perl-cpm/builds/`. bead does the same, and ma
 the default way of working:
 
 - `~/.bead/builds/<perl-version>-<archname>/<Dist-Version>[-<hash>]/` holds the dist's
-  `blib/` (lib, arch, script, man), its MYMETA.json, and bead's metadata (provides with
-  versions, resolved requirements, source pathname, build flags). The hash covers whatever
+  `blib/` (lib, arch, script, man), its MYMETA.json (converted from MYMETA.yml when the
+  configure wrote only that; an older artifact without the copy is read from its
+  MYMETA.yml), and bead's metadata (provides with versions, resolved requirements, source
+  pathname, build flags). The hash covers whatever
   changes the build output (configure args, PUREPERL_ONLY, and for XS the perl binary's id).
 - Several versions of a dist live side by side. A build is immutable once written, so it can
   be shared by every project that uses that perl.
