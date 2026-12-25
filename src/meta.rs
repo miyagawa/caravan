@@ -216,7 +216,7 @@ fn prefix_custom(k: &str) -> String {
     if k.starts_with("x_") {
         return k.to_string();
     }
-    let rest = if k.len() >= 2 && k[..2].eq_ignore_ascii_case("x-") {
+    let rest = if k.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("x-")) {
         &k[2..]
     } else if k.starts_with(['x', 'X']) {
         &k[1..]
@@ -513,6 +513,14 @@ mod tests {
 
     fn prereqs(v: serde_json::Value) -> Prereqs {
         Prereqs::from_v2(&v)
+    }
+
+    #[test]
+    fn custom_prefix_takes_non_ascii_keys() {
+        // the second byte of "xé" is inside the é
+        assert_eq!(prefix_custom("xé"), "x_é");
+        assert_eq!(prefix_custom("X-foo"), "x_foo");
+        assert_eq!(prefix_custom("é"), "x_é");
     }
 
     #[test]

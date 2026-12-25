@@ -38,8 +38,10 @@ impl Engine {
                     let next = rx.lock().unwrap().recv();
                     let Ok((module, version)) = next else { break };
                     // once the install is done the rest of the queue is dropped
+                    // a panic only costs this guess (the dist's own fetch reports it): the
+                    // worker goes on, and the scope doesn't panic again when it ends
                     if self.ahead.lock().unwrap().is_some() {
-                        self.look_ahead(&module, &version);
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.look_ahead(&module, &version)));
                     }
                 }
             });

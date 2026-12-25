@@ -429,6 +429,11 @@ fn compiles_c(dir: &Path) -> bool {
 }
 
 /// A dist's name in BEAD_TRACE lines: its build directory's, as the runner's `start`/`step` use
+/// What a caught panic said
+pub(crate) fn panic_message(p: &(dyn std::any::Any + Send)) -> &str {
+    p.downcast_ref::<&str>().copied().or_else(|| p.downcast_ref::<String>().map(|s| s.as_str())).unwrap_or("no message")
+}
+
 fn trace_name(dir: &Path) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -854,7 +859,8 @@ impl Engine {
     // ---- task bookkeeping -------------------------------------------------------
 
     fn finish(&self, id: TaskId, outcome: DepOutcome) {
-        let mut st = self.state.lock().unwrap();
+        // poisoned by a task that panicked holding it: the others still have to finish
+        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         st.done.insert(id, outcome);
         st.waits.remove(&id);
         drop(st);
@@ -864,7 +870,7 @@ impl Engine {
     /// Wait for `other` on behalf of `me` and return its outcome. None (without waiting)
     /// if that would be a cycle.
     fn wait_for(&self, me: Option<TaskId>, other: TaskId) -> Option<DepOutcome> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(o) = st.done.get(&other) {
             return Some(o.clone());
         }
@@ -875,7 +881,7 @@ impl Engine {
             st.waits.entry(me).or_default().insert(other);
         }
         while !st.done.contains_key(&other) {
-            st = self.cv.wait(st).unwrap();
+            st = self.cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         if let Some(me) = me
             && let Some(w) = st.waits.get_mut(&me) {
@@ -953,7 +959,18 @@ impl Engine {
         {
             std::thread::sleep(Duration::from_secs(3));
         }
-        let outcome = self.install_module_inner(&mut job, id, module, depth, version, dep);
+        // a bug that panics fails this module, not the run: its waiters must wake (PER-163)
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // a test hook: a bug in a task (tests/bead/t/task_panic.t)
+            if std::env::var_os("BEAD_TEST_PANIC_INSTALL").is_some_and(|m| m.to_str() == Some(module)) {
+                panic!("BEAD_TEST_PANIC_INSTALL {module}");
+            }
+            self.install_module_inner(&mut job, id, module, depth, version, dep)
+        }))
+        .unwrap_or_else(|p| {
+            job.fail(&format!("Installing {module} failed: bead panicked ({}). This is a bug in bead.", panic_message(&*p)), true);
+            DepOutcome::Failed
+        });
         self.finish(id, outcome.clone());
         outcome
     }
@@ -2490,7 +2507,7 @@ impl Engine {
                 }
             },
         };
-        if stuff.len() > 8 && stuff[..8].eq_ignore_ascii_case("Bundle::") {
+        if stuff.len() > 8 && stuff.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("Bundle::")) {
             deps.extend(bundle_deps(dir, stuff));
         }
         self.merge_with_cpanfile(&mut deps, state.cpanfile.is_some());
