@@ -44,6 +44,21 @@ fn parse_version(s: &str) -> Option<Vec<u64>> {
     (out.len() >= 2 && out[0] == 5).then_some(out)
 }
 
+/// A release candidate, trial or blead build, by its name ("5.36.0-RC2", "perl-5.38.0-rc1",
+/// "blead"): picked only when its name is asked for
+fn is_prerelease(name: &str) -> bool {
+    let s = name.trim_start_matches("perl-").trim_start_matches('v');
+    let suffix = s.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').to_ascii_lowercase();
+    suffix.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+        w == "trial" || w == "blead" || w.strip_prefix("rc").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// A development perl: an odd minor version (5.37.x)
+fn is_dev(v: &[u64]) -> bool {
+    v.get(1).is_some_and(|m| m % 2 == 1)
+}
+
 /// Does `have` match the requested `want` (a prefix at component boundaries: 5.44 matches 5.44.0.1)?
 fn matches(have: &[u64], want: &[u64]) -> bool {
     have.len() >= want.len() && have[..want.len()] == *want
@@ -71,22 +86,57 @@ pub fn installed() -> Vec<Found> {
         out.extend(v);
     };
     scan(perls_dir(), "bead");
-    let plenv = std::env::var_os("PLENV_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join(".plenv"));
-    scan(plenv.join("versions"), "plenv");
+    scan(plenv_root().join("versions"), "plenv");
     let perlbrew = std::env::var_os("PERLBREW_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join("perl5/perlbrew"));
     scan(perlbrew.join("perls"), "perlbrew");
     out
 }
 
 /// The best installed perl for a version request ("5.44", "5.42.2", "perl-5.36.0"): an
-/// exact name first, then the highest version matching the prefix, managed perls winning ties.
+/// exact name first, then the highest release matching the prefix, managed perls winning ties.
+/// A release candidate (5.36.0-RC2) is picked only by its name, never for 5.36 or 5.36.0.
 pub fn find_installed(spec: &str) -> Option<Found> {
     let all = installed();
     if let Some(f) = all.iter().find(|f| f.name == spec || f.name == format!("perl-{spec}")) {
         return Some(f.clone());
     }
     let want = parse_version(spec)?;
-    all.into_iter().filter(|f| matches(&f.version, &want)).max_by(|a, b| a.version.cmp(&b.version).then((a.source == "bead").cmp(&(b.source == "bead"))))
+    all.into_iter().filter(|f| matches(&f.version, &want) && !is_prerelease(&f.name)).max_by(prefer)
+}
+
+/// Order perls for picking the best one: the higher version, then bead's own
+fn prefer(a: &Found, b: &Found) -> std::cmp::Ordering {
+    a.version.cmp(&b.version).then((a.source == "bead").cmp(&(b.source == "bead")))
+}
+
+fn plenv_root() -> PathBuf {
+    std::env::var_os("PLENV_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join(".plenv"))
+}
+
+/// A plenv perl by a name that isn't a version (plenv names a build anything: "myperl")
+fn plenv_named(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.starts_with('.') || name.contains('/') {
+        return None;
+    }
+    let perl = plenv_root().join("versions").join(name).join("bin/perl");
+    perl.is_file().then_some(perl)
+}
+
+fn downloads_disabled() -> bool {
+    std::env::var_os("BEAD_NO_PERL_DOWNLOAD").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// A perl given by its path (or a command name on PATH): it must exist and run as a perl,
+/// reporting its version (Perl::detect_cached, as every command reads its perl anyway)
+fn perl_at(spec: &str) -> Result<PathBuf> {
+    let path = if spec.contains('/') { PathBuf::from(spec) } else { crate::perl::which(spec).ok_or_else(|| anyhow!("{spec:?} isn't a perl version, an installed perl or a path to one (e.g. 5.44, 5.42.2, /usr/bin/perl)"))? };
+    if !path.is_file() {
+        bail!("no such perl: {spec}");
+    }
+    match crate::perl::Perl::detect_cached(&path) {
+        Ok(p) if !p.version.is_empty() => Ok(path),
+        _ => bail!("{spec} isn't a perl: it doesn't report a perl version"),
+    }
 }
 
 /// What to write in .perl-version for a version request: the full version, as plenv names
@@ -132,28 +182,52 @@ pub fn pinned() -> Option<(String, Option<PathBuf>)> {
     })
 }
 
-/// Turn a --perl value or a pin into a perl binary. A path is used as is; a version is
-/// looked up among installed perls and, when allowed, downloaded.
+/// Turn a --perl value or a pin into a perl binary: "system" (None: the perl on PATH), a
+/// path to a perl, an installed perl's name, or a version, looked up among installed perls
+/// and, when allowed, downloaded. Anything else (abc, /bin/sh, a missing file) is an error.
 pub fn resolve(spec: &str) -> Result<Option<PathBuf>> {
     if spec == "system" {
         return Ok(None);
     }
-    if spec.contains('/') || parse_version(spec).is_none() && spec != "latest" {
-        return Ok(Some(PathBuf::from(spec)));
+    if spec.contains('/') {
+        return perl_at(spec).map(Some);
     }
-    if spec != "latest"
-        && let Some(f) = find_installed(spec)
-    {
-        return Ok(Some(f.perl));
+    if spec != "latest" {
+        if let Some(f) = find_installed(spec) {
+            return Ok(Some(f.perl));
+        }
+        if let Some(p) = plenv_named(spec) {
+            return Ok(Some(p));
+        }
+        if parse_version(spec).is_none() {
+            // a command on PATH, as `--perl perl5.36.0` has always meant
+            return perl_at(spec).map(Some);
+        }
     }
     if !AUTO_INSTALL.load(Ordering::Relaxed) {
         bail!("perl {spec} isn't installed: run `bead perl install {spec}`");
     }
-    if std::env::var_os("BEAD_NO_PERL_DOWNLOAD").is_some_and(|v| !v.is_empty() && v != "0") {
+    if downloads_disabled() {
         bail!("perl {spec} isn't installed and BEAD_NO_PERL_DOWNLOAD is set: run `bead perl install {spec}`");
     }
     eprintln!("---> perl {spec} isn't installed; installing it");
     Ok(Some(install(spec, false)?.perl))
+}
+
+/// Check the pin in effect ($BEAD_PERL or .perl-version) names a perl, without installing
+/// one: "system", a path to a perl, an installed perl, or a version (which installs fetch).
+/// For exec and run, which otherwise fall back to the perl on PATH.
+pub fn check_pin() -> Result<()> {
+    let Some((v, file)) = pinned() else { return Ok(()) };
+    let named = v == "system" || v == "latest" || !v.contains('/') && (find_installed(&v).is_some() || plenv_named(&v).is_some() || parse_version(&v).is_some());
+    if named {
+        return Ok(());
+    }
+    // one line: exec and run print an error without its causes
+    perl_at(&v).map(|_| ()).map_err(|e| match file {
+        Some(f) => anyhow!("the perl pinned in {}: {e}", f.display()),
+        None => anyhow!("BEAD_PERL={v}: {e}"),
+    })
 }
 
 /// The bin directory of the pinned perl, for `exec`/`run` to put first in PATH (so
@@ -170,7 +244,7 @@ pub fn pinned_bin() -> Option<PathBuf> {
             QUIET.store(true, Ordering::Relaxed);
             let p = for_cpanfile(&current, &version);
             QUIET.store(false, Ordering::Relaxed);
-            p?
+            p.ok().flatten()?
         }
     };
     perl.parent().map(Path::to_path_buf)
@@ -185,35 +259,47 @@ fn decimal(v: &[u64]) -> String {
 
 /// With no pin: if the project's cpanfile (./cpanfile outside a project) has
 /// `requires 'perl', R` and `current` (a perl version like "5.034001") doesn't satisfy R,
-/// the highest installed perl that does, else (when
-/// allowed) the newest relocatable-perl release that does, installed.
-/// `perl` is the current perl, which evaluates the cpanfile (its plenv shim resolved: a
-/// version-manager shim can be slow).
-pub fn for_cpanfile(perl: &Path, current: &str) -> Option<PathBuf> {
+/// the highest installed perl that does, else (when allowed) the newest relocatable-perl
+/// release that does, installed. Release candidates and development perls (5.37.x) aren't
+/// picked. When no perl can satisfy R, an error naming R and the perls considered, before
+/// anything is resolved or written. `perl` is the current perl, which evaluates the cpanfile
+/// (its plenv shim resolved: a version-manager shim can be slow).
+/// R compares as CPAN::Meta does, as a decimal number: 5.36 is 5.360, so write 5.036 or v5.36.0.
+pub fn for_cpanfile(perl: &Path, current: &str) -> Result<Option<PathBuf>> {
     // the project's cpanfile, wherever in it bead runs (exec and run stay in the invocation
     // directory): ./cpanfile in a subdirectory isn't there, and picked the PATH perl
     let file = PIN_BASE.get().map_or_else(|| PathBuf::from("cpanfile"), |root| root.join("cpanfile"));
-    let cf = crate::cpanfile::CpanFile::load(&file, Some(perl)).ok()?;
-    let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
+    let Ok(cf) = crate::cpanfile::CpanFile::load(&file, Some(perl)) else { return Ok(None) };
+    let Some(want) = cf.prereqs.get("runtime", "requires").and_then(|r| r.get("perl")).cloned() else { return Ok(None) };
     let ok = |v: &str| crate::engine::satisfy_version(v, &want);
     if ok(current) {
-        return None;
+        return Ok(None);
     }
-    if let Some(f) = installed().into_iter().filter(|f| ok(&decimal(&f.version))).max_by(|a, b| a.version.cmp(&b.version)) {
+    let candidates: Vec<Found> = installed().into_iter().filter(|f| !is_prerelease(&f.name) && !is_dev(&f.version)).collect();
+    if let Some(f) = candidates.iter().filter(|f| ok(&decimal(&f.version))).max_by(|a, b| prefer(a, b)) {
         if !QUIET.load(Ordering::Relaxed) {
             eprintln!("---> cpanfile requires perl {want}: using {} ({})", f.name, f.perl.display());
         }
-        return Some(f.perl);
+        return Ok(Some(f.perl.clone()));
     }
     if !AUTO_INSTALL.load(Ordering::Relaxed) || QUIET.load(Ordering::Relaxed) {
-        return None;
+        return Ok(None);
     }
-    let Some(rel) = releases().ok().and_then(|rs| rs.into_iter().find(|r| ok(&decimal(&r.version)))) else {
-        eprintln!("! cpanfile requires perl {want}, and no installed or prebuilt perl satisfies it; using perl {current}");
-        return None;
+    let considered = std::iter::once(format!("{} ({})", crate::perl::dotted(current), perl.display()))
+        .chain(candidates.iter().map(|f| format!("{} ({})", f.name, f.source)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let none = format!("cpanfile requires perl {want}, and no installed perl satisfies it (considered: {considered})");
+    if downloads_disabled() {
+        bail!("{none}; BEAD_NO_PERL_DOWNLOAD is set, so none is downloaded");
+    }
+    let rels = releases().map_err(|e| anyhow!("{none}, and the prebuilt perls couldn't be listed: {e:#}"))?;
+    let Some(rel) = rels.iter().find(|r| ok(&decimal(&r.version))) else {
+        let newest = rels.first().map_or_else(|| "none for this platform".to_string(), |r| format!("the newest is {}", r.tag));
+        bail!("{none}, and neither does any prebuilt perl ({newest})");
     };
     eprintln!("---> cpanfile requires perl {want}: installing perl {}", rel.tag);
-    install(&rel.tag, false).ok().map(|f| f.perl)
+    install(&rel.tag, false).map(|f| Some(f.perl)).with_context(|| format!("installing perl {} for the cpanfile's requires 'perl', '{want}'", rel.tag))
 }
 
 #[derive(Debug, Clone)]
@@ -452,6 +538,19 @@ on PATH. Its --perl option takes a path or an already installed version.
 /// `bead perl ...`
 pub fn main(args: &[String]) -> Result<()> {
     let (cmd, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("list", &[]));
+    // `bead perl install --help` is a request for help: it never installs, pins or removes
+    if rest.iter().any(|a| a == "-h" || a == "--help") {
+        print!("{HELP}");
+        return Ok(());
+    }
+    let options: &[&str] = match cmd {
+        "list" | "ls" => &["-a", "--available"],
+        "install" => &["-f", "--reinstall", "--no-verify"],
+        _ => &[],
+    };
+    if let Some(o) = rest.iter().find(|a| a.starts_with('-') && !options.contains(&a.as_str())) {
+        bail!("unknown option {o} for bead perl {cmd} (try bead perl --help)");
+    }
     let arg = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
     match cmd {
         "list" | "ls" => {
@@ -483,11 +582,16 @@ pub fn main(args: &[String]) -> Result<()> {
             install_with(&spec, rest.iter().any(|a| a == "--reinstall" || a == "-f"), !rest.iter().any(|a| a == "--no-verify")).map(|_| ())
         }
         "find" | "which" => {
-            let spec = match arg {
-                Some(s) => s.to_string(),
-                None => pinned().map(|(v, _)| v).ok_or_else(|| anyhow!("no perl pinned here (no .perl-version)"))?,
+            let (spec, from) = match arg {
+                Some(s) => (s.to_string(), None),
+                None => pinned().map(|(v, file)| (v, Some(file))).ok_or_else(|| anyhow!("no perl pinned here (no .perl-version)"))?,
             };
-            match resolve(&spec)? {
+            let found = resolve(&spec).map_err(|e| match from {
+                Some(Some(f)) => anyhow!("the perl pinned in {}: {e:#}", f.display()),
+                Some(None) => anyhow!("BEAD_PERL={spec}: {e:#}"),
+                None => e,
+            })?;
+            match found {
                 Some(p) => println!("{}", p.display()),
                 None => println!("{}", crate::perl::which("perl").ok_or_else(|| anyhow!("perl not found in PATH"))?.display()),
             }
@@ -495,11 +599,14 @@ pub fn main(args: &[String]) -> Result<()> {
         }
         "pin" => {
             let spec = arg.ok_or_else(|| anyhow!("usage: bead perl pin VERSION"))?;
+            let mut latest = None;
             if spec != "system" {
                 let p = resolve(spec)?.ok_or_else(|| anyhow!("perl {spec} not found"))?;
-                crate::perl::Perl::detect_cached(&p)?.check_minimum()?;
+                let perl = crate::perl::Perl::detect_cached(&p)?.check_minimum()?;
+                // "latest" pins the version it installed, not a moving target
+                latest = (spec == "latest").then(|| crate::perl::dotted(&perl.version));
             }
-            let spec = &pin_name(spec);
+            let spec = &latest.unwrap_or_else(|| pin_name(spec));
             // in a project, the pin goes at its root (where bead looks for it)
             let file = crate::find_project().unwrap_or_default().join(".perl-version");
             std::fs::write(&file, format!("{spec}\n"))?;
@@ -556,5 +663,17 @@ mod tests {
         assert!(matches(&[5, 44, 0, 1], &[5, 44]));
         assert!(!matches(&[5, 4, 1], &[5, 44]));
         assert!(!matches(&[5, 44], &[5, 44, 0]));
+    }
+
+    #[test]
+    fn prereleases() {
+        for name in ["5.36.0-RC2", "perl-5.38.0-rc1", "5.40.0-RC", "5.36.0-TRIAL", "blead"] {
+            assert!(is_prerelease(name), "{name}");
+        }
+        for name in ["5.36.0", "perl-5.36.0", "5.44.0.1", "5.36.0-procs", "5.38.0-threads"] {
+            assert!(!is_prerelease(name), "{name}");
+        }
+        assert!(is_dev(&[5, 37, 1]));
+        assert!(!is_dev(&[5, 36, 0]));
     }
 }

@@ -860,14 +860,25 @@ upgrades go to site, which Bead::Isolate hides.
   perlbrew (`~/perl5/perlbrew/perls`) have, plus the perl in PATH and the active pin.
 - Pins:
   - `$BEAD_PERL`, or the nearest `.perl-version` (first word, as plenv reads it).
-  - A version like `5.44` matches the highest installed perl with that prefix; managed
-    perls win ties.
+  - A version like `5.44` matches the highest installed release with that prefix; managed
+    perls win ties. A release candidate (`5.36.0-RC2`) is picked only by its full name.
+  - Anything else is refused, naming the value (PER-156): a pin is `system`, a version, an
+    installed perl's name (plenv's too, which can be any name), or a path to a file that runs
+    as perl (`Perl::detect_cached`, so the probe is cached). A name without a slash that is
+    none of those is looked up on PATH (`--perl perl5.36.0`). `exec`, `run` and `carton exec`
+    check the pin (`perls::check_pin`) before falling back to the PATH perl.
   - `bead install`, carmel and carton use the pin and download it if it's missing. The cpanm
     interface ignores pins, and its plenv shim resolution is unchanged.
   - `--perl` takes a version as well as a path.
 - Without a pin, a cpanfile `requires 'perl', R` that the PATH perl doesn't satisfy selects the
-  highest installed perl that does, or installs the newest prebuilt release that does. If none
-  can, bead warns and uses the PATH perl.
+  highest installed perl that does, or installs the newest prebuilt release that does.
+  Release candidates and development perls (odd minor, 5.37.x) aren't candidates. If none can,
+  the command fails in `Perl::find`, before resolving or writing anything, naming R and the
+  perls considered (PER-156). `BEAD_NO_PERL_DOWNLOAD` stops this before the release list is
+  fetched. R compares as CPAN::Meta does, as decimal numbers: `5.36` is 5.360, so
+  `>= 5.36, < 5.38` matches no 5.36.x; `>= 5.036, < 5.038` or `v5.36.0` does.
+- `bead perl COMMAND --help` (or `-h`) prints the help and does nothing else; an unknown
+  option is refused rather than ignored.
 - `carmel exec` and `carton exec` put the selected perl's bin (pinned or cpanfile-selected) first
   in PATH.
 - The artifact repository is keyed by `<perl version>-<archname>`, so several perls share one

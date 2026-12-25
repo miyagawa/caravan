@@ -4288,6 +4288,8 @@ struct Runner {
 
 impl Runner {
     fn new() -> Result<Runner> {
+        // a bad BEAD_PERL or .perl-version fails here, not by running the perl on PATH
+        crate::perls::check_pin()?;
         if native() {
             return Self::new_native();
         }

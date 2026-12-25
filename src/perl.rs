@@ -77,7 +77,7 @@ impl Perl {
                 Some((v, file)) => {
                     let p = crate::perls::resolve(&v).with_context(|| match &file {
                         Some(f) => format!("the perl pinned in {}", f.display()),
-                        None => "the perl in $BEAD_PERL".into(),
+                        None => format!("BEAD_PERL={v}"),
                     })?;
                     match p {
                         Some(p) => p,
@@ -90,10 +90,11 @@ impl Perl {
         // no pin: a cpanfile `requires 'perl'` the PATH perl doesn't meet picks another perl
         let path = if explicit.is_none() && crate::perls::AUTO_INSTALL.load(std::sync::atomic::Ordering::Relaxed) && crate::perls::pinned().is_none() {
             let p = resolve_plenv_shim(&path).unwrap_or(path);
-            match Perl::detect_cached(&p).ok().and_then(|perl| crate::perls::for_cpanfile(&p, &perl.version)) {
-                Some(other) => other,
-                None => p,
-            }
+            let other = match Perl::detect_cached(&p) {
+                Ok(perl) => crate::perls::for_cpanfile(&p, &perl.version)?,
+                Err(_) => None,
+            };
+            other.unwrap_or(p)
         } else {
             path
         };
@@ -124,7 +125,7 @@ impl Perl {
         let env = std::env::var("BEAD_PERL").ok().filter(|v| !v.is_empty());
         let resolved = match (explicit, &env) {
             (Some(p), _) => crate::perls::resolve(p)?,
-            (None, Some(v)) => crate::perls::resolve(v).context("the perl in $BEAD_PERL")?,
+            (None, Some(v)) => crate::perls::resolve(v).with_context(|| format!("BEAD_PERL={v}"))?,
             (None, None) => None,
         };
         let path = match resolved {

@@ -658,7 +658,15 @@ existing `.perl-version`.
    working up. It downloads a missing version if needed.
 3. Without either setting, bead uses the perl on `PATH`. If that perl doesn't
    meet the cpanfile's `requires 'perl'`, bead looks for an installed perl that
-   does, then tries a matching download.
+   does, then tries a matching download. If no perl can meet it, the command
+   fails before installing anything, and names the perls it considered.
+   Release candidates (5.36.0-RC2) and development perls (5.37.x) aren't picked
+   this way. A pin picks one only by its full name.
+
+`BEAD_PERL` and `.perl-version` take a version, `system`, the name of an
+installed perl, or a path to a perl. bead refuses anything else, such as
+`abc` or `/bin/sh`, and names the bad value. `bead perl COMMAND --help` only
+prints help.
 
 `bead cpm`, `bead carmel` and `bead carton` also use the pinned perl for builds
 and can download it. `bead lib` and `bead cpm install -g` don't: they use
@@ -678,7 +686,11 @@ Declare the oldest perl you support in the cpanfile.
 requires 'perl', '5.036';
 ```
 
-This means perl 5.36 or later. Suppose you build on 5.40 and a module in core
+This means perl 5.36 or later. bead compares perl versions as CPAN::Meta does,
+as decimal numbers: `5.36` is 5.360, not 5.36.0. So `>= 5.36, < 5.38` matches no
+5.36.x perl. Write `>= 5.036, < 5.038` or `>= v5.36.0, < v5.38.0`.
+
+Suppose you build on 5.40 and a module in core
 is too old on 5.36. bead records a CPAN version in the snapshot so both perls
 use it. bead checks the stable perls known to Module::CoreList from your
 minimum version up. Without a minimum it uses the current perl's core.
@@ -1020,7 +1032,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_CACHE_DIR` | Downloads and indexes. Defaults to `$BEAD_HOME/cache`. |
 | `BEAD_MIRROR_ONLY` | Set to `1` to install from the project's configured mirror without falling back to the public CPAN mirror. |
 | `BEAD_PERL` | Choose a perl by version or path. |
-| `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl is an error instead. `bead perl install` still works. |
+| `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | bead sends the token only to GitHub's API, which it queries for perl releases. Useful when CI hits the rate limit. `GITHUB_TOKEN` takes precedence. |
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. |
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. |

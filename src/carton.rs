@@ -308,6 +308,9 @@ fn exec(mut args: Vec<String>, verbose: bool) -> ExitCode {
     if let Err(e) = snapshot_required(&app) {
         return fail(e);
     }
+    if let Err(e) = crate::perls::check_pin() {
+        return fail(format!("{e:#}\n"));
+    }
     if args.is_empty() {
         return fail("carton exec needs a command to run.\n");
     }
