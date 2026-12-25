@@ -2,10 +2,9 @@ use v5.24;
 use warnings;
 use experimental qw(lexical_subs signatures);
 use Test::More;
-plan skip_all => "bead's cpm doesn't support cpm.yml (--cpmfile) (PER-15)";
-
 use Bead::XT::Cpm;
 use Path::Tiny;
+use File::pushd 'tempd';
 
 subtest basic => sub () {
     my $cpmfile = Path::Tiny->tempfile;
@@ -93,6 +92,50 @@ ___
         is $r->exit, 0;
         is_deeply [$r->installed], [], 'nothing to install'; # ported: was 'All requirements are satisfied'
     };
+};
+
+# added for bead: with no targets and no --cpmfile/--cpanfile, ./cpm.yml comes before
+# ./cpanfile (App::cpm::CLI's locate_dependency_file), and cpanfile.snapshot still pins
+subtest default_file => sub () {
+    my $guard = tempd;
+    path("cpm.yml")->spew(<<'___');
+prereqs:
+    runtime:
+        requires:
+            File::pushd:
+features:
+    hoge:
+        description: common::sense
+        prereqs:
+            runtime:
+                requires:
+                    common::sense: { version: '== 3.75' }
+___
+    path("cpanfile")->spew("requires 'Try::Tiny';\n");
+    path("cpanfile.snapshot")->spew(<<'___');
+# carton snapshot format: version 1.0
+DISTRIBUTIONS
+  File-pushd-1.014
+    pathname: D/DA/DAGOLDEN/File-pushd-1.014.tar.gz
+    provides:
+      File::pushd 1.014
+    requirements:
+      ExtUtils::MakeMaker 0
+___
+
+    my $r = cpm_install;
+    is $r->exit, 0 or diag $r->err;
+    ok $r->installed_like(qr/^File-pushd-1\.014$/), "the snapshot's version";
+    ok !$r->installed_like(qr/^Try-Tiny-/), "cpanfile isn't read";
+    ok !$r->installed_like(qr/^common-sense-/);
+
+    $r = cpm_install "--feature", "hoge";
+    is $r->exit, 0 or diag $r->err;
+    ok $r->installed_like(qr/^common-sense-3\.75$/);
+
+    $r = cpm_install "--cpanfile", "cpanfile";
+    is $r->exit, 0 or diag $r->err;
+    ok $r->installed_like(qr/^Try-Tiny-/), "--cpanfile picks the cpanfile";
 };
 
 done_testing;

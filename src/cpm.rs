@@ -1,9 +1,9 @@
 //! `bead cpm` (or bead invoked as `cpm`): cpm's `install` command on bead's native install.
 //!
 //! A thin shim: cpm's options are mapped onto `bead install -L DIR` / `-g`. With no
-//! modules it installs the cpanfile's requirements (runtime, build and test by default, as
-//! cpm does), preferring the versions in cpanfile.snapshot when there is one. Options
-//! that need machinery bead doesn't have (cpm.yml, --sudo) are refused.
+//! modules it installs the project's requirements (cpm.yml, cpanfile or META; all phases'
+//! requires by default, as cpm does), preferring the versions in cpanfile.snapshot when
+//! there is one. --sudo, which needs machinery bead doesn't have, is refused.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -19,6 +19,7 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-comp
   -g, --global                    install into the perl's site library
   -w, --workers N                 parallel jobs (default: CPU count)
       --test / --no-test          run tests (default: no)
+      --cpmfile FILE              the cpm.yml to install from (default: cpm.yml)
       --cpanfile FILE             the cpanfile to install from (default: cpanfile)
       --final-install runtime|all  install the targets' runtime closure (default) or all built
       --metafile FILE             or a META.json (default: a static META.json, Build.PL, Makefile.PL)
@@ -31,7 +32,7 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-comp
       --configure-timeout/--build-timeout/--test-timeout SECS
       --target-perl VERSION       resolve as if the perl were VERSION (its core modules, requires perl)
   Accepted and ignored: --home, --prebuilt, --retry, --color, --show-progress, --exclude-vendor
-  Not supported: --cpmfile, --sudo
+  Not supported: --sudo
 ";
 
 pub fn main(argv: &[String]) -> ExitCode {
@@ -56,8 +57,8 @@ fn install(args: &[String]) -> ExitCode {
     let mut a = InstallArgs::default();
     let mut x = InstallExtra { cascade: true, ..Default::default() };
     let mut local = "local".to_string();
-    let mut cpanfile: Option<String> = None;
-    let mut metafile: Option<String> = None;
+    // --cpmfile / --cpanfile / --metafile: as in cpm, the last one given counts
+    let mut dep_file: Option<DepFile> = None;
     let mut snapshot_resolver = false;
     let mut snapshot = "cpanfile.snapshot".to_string();
     // phases and relationships, cpm's defaults
@@ -87,8 +88,9 @@ fn install(args: &[String]) -> ExitCode {
             "-w" | "--workers" => a.jobs = need!().parse().ok(),
             "--test" => a.test = true,
             "--no-test" => a.test = false,
-            "--cpanfile" => cpanfile = Some(need!()),
-            "--metafile" => metafile = Some(need!()),
+            "--cpmfile" => dep_file = Some(DepFile::Cpmfile(need!())),
+            "--cpanfile" => dep_file = Some(DepFile::Cpanfile(need!())),
+            "--metafile" => dep_file = Some(DepFile::Metafile(need!())),
             "--final-install" => match need!().as_str() {
                 "all" => x.final_install_all = true,
                 "runtime" => x.final_install_all = false,
@@ -140,7 +142,7 @@ fn install(args: &[String]) -> ExitCode {
             "--prebuilt" | "--no-prebuilt" | "--retry" | "--no-retry" | "--color" | "--no-color" | "--show-progress" | "--no-show-progress" | "--exclude-vendor"
             | "--no-exclude-vendor" | "--static-install" => {}
             "--target-perl" => x.target_perl = Some(need!()),
-            "--cpmfile" | "--sudo" => {
+            "--sudo" => {
                 eprintln!("{k} isn't supported by bead's cpm");
                 return ExitCode::from(2);
             }
@@ -197,7 +199,7 @@ fn install(args: &[String]) -> ExitCode {
 
     if a.targets.is_empty() {
         // the project's requirements become the targets
-        let (path, prereqs, cf) = match dependency_file(cpanfile, metafile, &a) {
+        let (path, prereqs, cf) = match dependency_file(dep_file, &a) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("{e:#}");
@@ -246,9 +248,17 @@ fn install(args: &[String]) -> ExitCode {
     crate::install_with(a, x)
 }
 
-/// Where a project's requirements come from, as cpm looks: --cpanfile / --metafile, else
+/// A requirements file named on the command line
+enum DepFile {
+    Cpmfile(String),
+    Cpanfile(String),
+    Metafile(String),
+}
+
+/// Where a project's requirements come from, as cpm looks (App::cpm::CLI's
+/// locate_dependency_file): --cpmfile / --cpanfile / --metafile, else ./cpm.yml,
 /// ./cpanfile, a static ./META.json, or Build.PL / Makefile.PL run in place (MYMETA.json).
-fn dependency_file(cpanfile: Option<String>, metafile: Option<String>, a: &InstallArgs) -> anyhow::Result<(String, Prereqs, Option<CpanFile>)> {
+fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(String, Prereqs, Option<CpanFile>)> {
     let perl = a.perl.as_ref().map(std::path::PathBuf::from).or_else(|| crate::perl::which("perl"));
     let from_cpanfile = |path: String| -> anyhow::Result<_> {
         let cf = CpanFile::load(Path::new(&path), perl.as_deref())?;
@@ -265,11 +275,19 @@ fn dependency_file(cpanfile: Option<String>, metafile: Option<String>, a: &Insta
         }
         (path.to_string(), p, None)
     };
-    if let Some(path) = cpanfile {
-        return from_cpanfile(path);
+    // a cpmfile goes into the model a cpanfile does, so its sources, features and pins work the same
+    let from_cpmfile = |path: String| -> anyhow::Result<_> {
+        let cf = crate::cpmfile::load(Path::new(&path))?;
+        Ok((path, cf.prereqs_with(&a.features), Some(cf)))
+    };
+    match file {
+        Some(DepFile::Cpmfile(path)) => return from_cpmfile(path),
+        Some(DepFile::Cpanfile(path)) => return from_cpanfile(path),
+        Some(DepFile::Metafile(path)) => return Ok(from_meta(&path, crate::meta::Meta::load(Path::new(&path))?)),
+        None => {}
     }
-    if let Some(path) = metafile {
-        return Ok(from_meta(&path, crate::meta::Meta::load(Path::new(&path))?));
+    if Path::new("cpm.yml").is_file() {
+        return from_cpmfile("cpm.yml".into());
     }
     if Path::new("cpanfile").is_file() {
         return from_cpanfile("cpanfile".into());
@@ -298,7 +316,7 @@ fn dependency_file(cpanfile: Option<String>, metafile: Option<String>, a: &Insta
             return Ok(from_meta("MYMETA.json", crate::meta::Meta::load(Path::new("MYMETA.json"))?));
         }
     }
-    anyhow::bail!("There's no cpanfile here (or a static META.json, Build.PL or Makefile.PL) to install from")
+    anyhow::bail!("There's no cpm.yml or cpanfile here (or a static META.json, Build.PL or Makefile.PL) to install from")
 }
 
 fn usage(msg: &str) -> ExitCode {

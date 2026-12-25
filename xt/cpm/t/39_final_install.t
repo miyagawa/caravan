@@ -24,7 +24,6 @@ subtest direct_target => sub () {
 };
 
 subtest cpmfile => sub () {
-    plan skip_all => "bead's cpm doesn't support cpm.yml (--cpmfile)";
     my $cpmfile = Path::Tiny->tempfile;
     $cpmfile->spew(<<'EOF');
 prereqs:

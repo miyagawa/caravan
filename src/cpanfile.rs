@@ -85,7 +85,7 @@ impl CpanFile {
             .collect())
     }
 
-    fn absolute_urls(&mut self, path: &Path) {
+    pub(crate) fn absolute_urls(&mut self, path: &Path) {
         let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
         if let Some(dir) = dir {
             for o in self.options.values_mut() {

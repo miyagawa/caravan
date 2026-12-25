@@ -369,6 +369,11 @@ impl Meta {
 /// context). Built on yaml-rust2's event parser, whose loader rejects duplicate keys and
 /// types plain scalars.
 pub fn yaml_to_json(text: &str) -> Result<Value> {
+    Ok(yaml_documents(text)?.pop().unwrap_or(Value::Null))
+}
+
+/// Each document of a YAML stream, converted as [`yaml_to_json`] converts it.
+pub fn yaml_documents(text: &str) -> Result<Vec<Value>> {
     use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
     use yaml_rust2::scanner::{Marker, TScalarStyle};
     enum Frame {
@@ -426,7 +431,7 @@ pub fn yaml_to_json(text: &str) -> Result<Value> {
     }
     let mut rx = Rx::default();
     Parser::new_from_str(text).load(&mut rx, true).map_err(|e| anyhow!("YAML: {e}"))?;
-    Ok(rx.docs.pop().unwrap_or(Value::Null))
+    Ok(rx.docs)
 }
 
 #[cfg(test)]

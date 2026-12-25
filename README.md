@@ -555,8 +555,9 @@ Running it under that name selects the corresponding commands and options.
 
 * `bead cpm` supports `cpm install` and common options. `--target-perl`
   checks core modules and perl requirements for the given version. It
-  doesn't switch interpreters. Custom plugins, `cpm.yml` and `--sudo`
-  aren't supported.
+  doesn't switch interpreters. Custom plugins and `--sudo` aren't supported.
+* `bead cpm install` reads `cpm.yml` as cpm does: `--cpmfile FILE`, or
+  `./cpm.yml` ahead of `./cpanfile` when no modules are given.
 * `bead carton install` and `bead install -L local` copy builds into `local/`.
   They skip `.packlist` files (the lists of installed files used by uninstallers)
   and custom `make install` steps. For example, XML::SAX writes its parser list,
