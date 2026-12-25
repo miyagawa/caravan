@@ -968,7 +968,11 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   in `$BEAD_HOME/scripts/<hash>`, the hash of its cpanfile and the perl that would run it
   (`BEAD_PERL` as set, else the PATH perl through a plenv shim: its path, version and archname, so
   another perl gets another environment), installed with the native install (its output on
-  stderr), then run as exec runs. A second run starts at once when the environment passes the
+  stderr), then run as exec runs. The install runs in the environment's directory, where a
+  plenv shim would read no `.plenv-version` and pick plenv's global perl, so it gets the
+  caller's perl as `BEAD_PERL` (an absolute path, resolved in the caller's directory), unless
+  `BEAD_PERL` or a `.perl-version` already names one; an install that still ends up built for
+  another perl than the one that runs the script stops with an error naming both. A second run starts at once when the environment passes the
   project check `bead run` makes (env.json's inputs, the perl, every build it lists still in
   the artifact repository); otherwise it's installed again from its snapshot, saying why.
   `--refresh` resolves again. `--with` specs are read by `bead add`'s parser (`Foo`,

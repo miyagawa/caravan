@@ -132,6 +132,35 @@ fn path_perl() -> String {
     }
 }
 
+/// The perl a script environment is for: the one that runs the script from the caller's
+/// directory, where a plenv shim reads the caller's .plenv-version. The install runs in the
+/// environment's directory, where the shim would pick plenv's global perl instead. None
+/// when a pin that doesn't depend on the directory ($BEAD_PERL, a .perl-version) names it.
+fn caller_perl() -> Option<PathBuf> {
+    if crate::perls::pinned().is_some_and(|(v, _)| v != "system") {
+        return None;
+    }
+    // as `bead exec` picks it (carmel::other_perl)
+    match crate::perls::pinned_bin() {
+        Some(bin) => Some(bin.join("perl")),
+        None => crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p)),
+    }
+}
+
+/// The script environment's install, for `perl` (as $BEAD_PERL, restored after)
+fn install_for(dir: &Path, perl: Option<PathBuf>) -> ExitCode {
+    let Some(perl) = perl else { return install_quietly(dir, vec!["install".into()]) };
+    let saved = std::env::var_os("BEAD_PERL");
+    // SAFETY: bead runs no other thread between installs
+    unsafe { std::env::set_var("BEAD_PERL", &perl) };
+    let code = install_quietly(dir, vec!["install".into()]);
+    match saved {
+        Some(v) => unsafe { std::env::set_var("BEAD_PERL", v) },
+        None => unsafe { std::env::remove_var("BEAD_PERL") },
+    }
+    code
+}
+
 /// Run `r` in a script environment: the target's block and `--with` modules, installed
 /// when the environment is new (or `--refresh`), then run as `bead exec` does.
 pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
@@ -175,12 +204,26 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     // still in the artifact repository), else installed again
     let recorded = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     if let Some(stale) = crate::project_state::check(recorded.as_ref(), true) {
-        if stale != crate::project_state::Stale::NotInstalled {
-            eprintln!("bead run: the script's environment is out of date: {}; installing it again", stale.reason());
+        use crate::project_state::Stale;
+        match &stale {
+            Stale::NotInstalled => {}
+            Stale::Perl(now, was) => eprintln!("bead run: the script's environment was built for perl {was}, and this is perl {now}; installing it again"),
+            _ => eprintln!("bead run: the script's environment is out of date: {}; installing it again", stale.reason()),
         }
-        let code = install_quietly(&dir, vec!["install".into()]);
+        let code = install_for(&dir, caller_perl());
         if code != ExitCode::SUCCESS {
             return code;
+        }
+        // built for the perl that runs the script, or it doesn't run
+        let built = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        if let Some((version, arch, p, now)) = built.as_ref().and_then(|b| crate::carmel::other_perl(&b["perl"])) {
+            eprintln!(
+                "error: bead run: the script's environment was built for perl {version} ({arch}), but the script would run with perl {} ({}) at {}.",
+                p.cfg("version"),
+                p.archname,
+                now.display()
+            );
+            return ExitCode::from(1);
         }
     }
     drop(_lock);
