@@ -60,7 +60,7 @@ impl Dep {
         self.original_version = Some(self.version.clone());
         if reqs.try_add(&self.module, &self.version).is_err() {
             // a warning; CPAN::Meta::Check reports the real error later
-            eprintln!("Can't merge requirements for {}: '{}' and '{}'", self.module, self.version, reqs.get(&self.module).unwrap_or("0"));
+            crate::event::above_line(|| eprintln!("Can't merge requirements for {}: '{}' and '{}'", self.module, self.version, reqs.get(&self.module).unwrap_or("0")));
         }
         self.version = reqs.map.get(&self.module).cloned().unwrap_or_else(|| self.version.clone());
     }
@@ -401,7 +401,7 @@ impl Engine {
         prune_work_dirs(&home.join("work"), opts.auto_cleanup);
         std::fs::create_dir_all(&base)?;
         let log_path = base.join("build.log");
-        let log = Logger::new(&log_path, opts.quiet, opts.verbose)?;
+        let log = Logger::new(&log_path, opts.quiet, opts.verbose, opts.live)?;
         let latest = home.join("latest-build");
         let _ = std::fs::remove_file(&latest);
         let _ = std::os::unix::fs::symlink(&base, &latest);
@@ -604,7 +604,7 @@ impl Engine {
 
     pub fn execute(&self) -> BuildReport {
         crate::trace::mark(|| "engine run".into());
-        std::thread::scope(|s| {
+        let report = std::thread::scope(|s| {
             let (tx, rx) = std::sync::mpsc::channel::<Dep>();
             *self.background.lock().unwrap() = Some(tx);
             s.spawn(move || {
@@ -629,7 +629,9 @@ impl Engine {
             // waits for the builds still running
             *self.background.lock().unwrap() = None;
             report
-        })
+        });
+        self.log.finish();
+        report
     }
 
     fn execute_roots(&self) -> BuildReport {

@@ -448,6 +448,18 @@ fn conflict_message(module: &str, lines: &[(String, String)]) -> String {
     out
 }
 
+/// The native install's summary on a terminal: "Installed 36 dists in 4.02s (built 7, reused 29)".
+/// `built` counts this run's builds; the rest were in the artifact repository already.
+fn live_summary(n: usize, built: usize, took: &str) -> String {
+    let built = built.min(n);
+    let how = match (built, n - built) {
+        (0, _) => "all reused".to_string(),
+        (b, 0) => format!("built {b}"),
+        (b, r) => format!("built {b}, reused {r}"),
+    };
+    format!("Installed {n} {} in {took} ({how})", if n == 1 { "dist" } else { "dists" })
+}
+
 /// `+ Plack 1.0057` / `- Foo 1.0` for what changed in the snapshot
 fn print_changes(old: &[String], new: &[String]) {
     let split = |d: &str| match d.rsplit_once('-') {
@@ -943,6 +955,7 @@ impl App {
             pin_configure_deps: true,
             rebuild,
             no_summary: native(),
+            live: native() && !self.verbose,
             mirror_first: mirror.is_some() && !mirror_only,
             ..defaults
         };
@@ -1424,12 +1437,18 @@ impl App {
         }
         if native() {
             let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
+            let built_n = built;
             let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
             let built = if built > 0 { format!(", built {built}") } else { String::new() };
             let n = arts.len();
             let took = if secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
             if !project_opts().quiet {
-                println!("Resolved {n} {} ({} needed at run time){built} in {took}", if n == 1 { "dist" } else { "dists" }, runtime.len());
+                if crate::event::live_wanted(self.verbose) {
+                    // after the status line: what's installed, and how much of it was built now
+                    println!("{}", live_summary(n, built_n, &took));
+                } else {
+                    println!("Resolved {n} {} ({} needed at run time){built} in {took}", if n == 1 { "dist" } else { "dists" }, runtime.len());
+                }
             }
             // what the snapshot now holds (test pins kept, PER-75); --frozen leaves it as it
             // was, so there's no change to list (a dist the cpanfile dropped just isn't installed)
@@ -3172,7 +3191,7 @@ impl App {
 }
 
 fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, log: &Path, timeout: std::time::Duration) -> crate::runner::Outcome {
-    let Ok(logger) = crate::log::Logger::new(log, true, false) else { return crate::runner::Outcome::Failed };
+    let Ok(logger) = crate::log::Logger::new(log, true, false, false) else { return crate::runner::Outcome::Failed };
     let mut argv = vec![
         perl.display().to_string(),
         "-MExtUtils::Command::MM".into(),
@@ -3841,6 +3860,15 @@ pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_summaries() {
+        assert_eq!(live_summary(131, 131, "4.02s"), "Installed 131 dists in 4.02s (built 131)");
+        assert_eq!(live_summary(36, 7, "1.10s"), "Installed 36 dists in 1.10s (built 7, reused 29)");
+        assert_eq!(live_summary(1, 0, "17ms"), "Installed 1 dist in 17ms (all reused)");
+        // a dist built twice (a second pass) isn't counted past the total
+        assert_eq!(live_summary(2, 3, "1.00s"), "Installed 2 dists in 1.00s (built 2)");
+    }
 
     #[test]
     fn outdated_hints() {

@@ -58,6 +58,25 @@ and its dependencies. It also writes two files.
 * **`cpanfile.snapshot.sha256`** records a checksum for each CPAN archive.
   bead checks that another download of the same release has the same contents.
 
+While it works, bead shows one status line, redrawn in place, with the number of
+distributions done and the ones in progress, such as
+`Building 12/36 · Plack, HTTP-Message`. When the install finishes, the line goes
+away and bead prints a summary and the snapshot's changes.
+
+```
+Adding Plack to cpanfile
+Installed 36 dists in 1.66s (built 7, reused 29)
+ + Apache-LogFormat-Compiler 0.36
+ + Class-Inspector 1.36
+ ...
+```
+
+"Reused" counts distributions bead had already built, for this project or
+another. Errors still print as they happen. With `-v`, bead prints cpanm's
+lines instead, such as `--> Working on Plack` and
+`Configuring Plack-1.0057 ... OK`. It does the same when stderr isn't a
+terminal, as in CI logs. `-q` prints only errors.
+
 ### Run a one-liner and a web app
 
 ```sh

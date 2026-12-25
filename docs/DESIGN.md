@@ -238,7 +238,8 @@ resolve → fetch → unpack → [configure_requires ready] → configure → (r
   the wall time.
 - Failure: a failing dist marks its dependents as failed (cpanm's "Bailing out" behavior), and
   unrelated branches carry on. Each job reports typed events (see "Events and renderers"),
-  shown cpanm-style, one line per step, with the full log in build.log.
+  shown cpanm-style, one line per step (or, for bead's own commands on a terminal, as one
+  status line), with the full log in build.log.
 - Cycles (rare, e.g. test-requires loops) are broken as cpanm does: a test-phase edge that would
   close a cycle is deferred until after install.
 
@@ -263,19 +264,44 @@ always gets cpanm's text, whatever the renderer, so a log reads the same in ever
 The renderers (`event.rs`):
 
 - `Cpanm`: cpanm's lines, honoring -q/-v and `bead install -q` (errors only). The cpanm,
-  cpm, Carmel and Carton front ends and the native commands all show the engine this way.
+  cpm, Carmel and Carton front ends always show the engine this way; the native commands
+  do with -v, -q, or when stderr isn't a terminal.
+- `Live`: the native commands (`bead install`, `add`, `remove`, `update`, `test-deps`, and
+  `bead run`'s script environments) on a terminal, uv-style: one status line on stderr,
+  `Building 12/131 · Moose, DBI +3`, redrawn in place (`\r` and `\x1b[2K`, no colour, cut
+  to the terminal's width). The count is the jobs done (finished or failed) over the jobs
+  seen so far, so the total grows as requirements are found; the names are the jobs with
+  a step running (fetch, configure, build), building first, and the verb is the most
+  advanced step running. A ticker thread redraws every 80ms when something changed, so a
+  burst of events costs no terminal writes. What `Cpanm` prints even when quiet (failures'
+  `! msg`, always-diags such as "You have Foo") prints above the line; the per-dist
+  `Successfully installed` lines don't. `Sink::finish`, called at the end of
+  `Engine::execute`, clears the line before anything else prints (the failure summary,
+  carmel.rs's summary). `event::above_line` clears it for the engine's few direct prints.
+  The engine uses it when `Options::live` is set (carmel.rs sets it for the native
+  commands without -v) and `event::live_wanted` holds: stderr a terminal, no -v/-q,
+  `TERM` not `dumb`, `BEAD_EVENTS` not `json`. The compatibility front ends never set
+  `live`, so their output is unchanged byte for byte.
 - `Json`: one object per line, `{"event": "finished", "dist": "Foo-1.0", "how": "built",
   "job": 7, "ms": 1234.5}` (`job` ties a dist's events together, `ms` is since bead
-  started). `BEAD_EVENTS=json` prints them on stdout in place of cpanm's lines;
+  started). `BEAD_EVENTS=json` prints them on stdout in place of the terminal renderer;
   `BEAD_EVENTS=json:FILE` appends them to FILE and keeps the terminal as it is. The xt/cpm
   harness reads what a run built from this file instead of matching build.log.
 
 The renderer is picked once per logger, so an event costs one virtual call and a JSON
-object is built only when JSON is on. Not on events yet: the front ends' own lines
-(cpm's and `bead install -L`'s "---> Installed N distributions into DIR", Carmel's rollout
-"Installing Foo-1.0 to local", the native summaries) and the end-of-run failure summary
-(`log::print_failures`, from the `Failed` events' logs); a uv-style renderer for the native
-commands would go here too.
+object is built only when JSON is on.
+
+The native install's summary is printed by carmel.rs after the engine, from the resolved
+artifacts and the engine's build count. With `Live`: `Installed 36 dists in 1.66s (built 7,
+reused 29)`, where reused is every resolved dist not built in this run (already in the
+artifact repository, for this project or another); otherwise, as before, `Resolved 36
+dists (29 needed at run time), built 7 in 1.66s`. Both are followed by the snapshot's
+changes (` + Plack 1.0057`), and `-L DIR` by `Copied N dists into DIR`.
+
+Not on events yet: the compatibility front ends' own lines (cpm's "---> Installed N
+distributions into DIR", Carmel's rollout "Installing Foo-1.0 to local") and the end-of-run
+failure summary (`log::print_failures`, from the `Failed` events' logs; with the log tails
+by default only when stderr isn't a terminal, in every renderer).
 
 ### Scheduler: measurements and plan (PER-36)
 

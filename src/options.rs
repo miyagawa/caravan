@@ -95,6 +95,9 @@ pub struct Options {
     pub auto_cleanup: u64,
     /// the caller reports what was installed (bead's own commands)
     pub no_summary: bool,
+    /// bead's own commands: a live status line on a terminal instead of cpanm's lines
+    /// (event::Live), when `event::live_wanted` says the terminal is right for it
+    pub live: bool,
     /// --format for --scandeps: tree (default), dists, json, yaml
     pub format: String,
     pub save_dists: Option<String>,
@@ -160,6 +163,7 @@ impl Default for Options {
             scandeps: false,
             auto_cleanup: 7,
             no_summary: false,
+            live: false,
             format: "tree".into(),
             save_dists: None,
             skip_configure: false,

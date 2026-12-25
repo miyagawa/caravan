@@ -61,9 +61,15 @@ pub struct Logger {
 }
 
 impl Logger {
-    pub fn new(path: &Path, quiet: bool, verbose: bool) -> std::io::Result<Logger> {
+    /// `live`: bead's own commands, which show a status line on a terminal (event::Live)
+    pub fn new(path: &Path, quiet: bool, verbose: bool, live: bool) -> std::io::Result<Logger> {
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
-        Ok(Logger { path: path.to_path_buf(), file: Mutex::new(file), verbose, sink: crate::event::sink(quiet, verbose) })
+        Ok(Logger { path: path.to_path_buf(), file: Mutex::new(file), verbose, sink: crate::event::sink(quiet, verbose, live) })
+    }
+
+    /// The run is over: a status line is cleared, so what's printed next starts on a clean line
+    pub fn finish(&self) {
+        self.sink.finish();
     }
 
     /// Raw text into build.log only (a command's output, notes for the log)

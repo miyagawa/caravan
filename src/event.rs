@@ -6,7 +6,10 @@
 //! and hands it to the logger's [`Sink`]:
 //!
 //! - [`Cpanm`]: cpanm's terminal lines ("Configuring Foo-1.0 ... OK", "! ..."), which the
-//!   cpanm, cpm, Carmel and Carton front ends and bead's own commands all print today;
+//!   cpanm, cpm, Carmel and Carton front ends print, and bead's own commands with -v or
+//!   when stderr isn't a terminal;
+//! - [`Live`]: bead's own commands on a terminal: one status line redrawn in place
+//!   ("Building 12/131 · Moose, DBI"), cleared when the run ends;
 //! - [`Json`]: one JSON object per line, for tests (`BEAD_EVENTS=json` on stdout in place
 //!   of the terminal lines, or `BEAD_EVENTS=json:FILE` appended to FILE next to them).
 //!
@@ -105,6 +108,17 @@ pub enum Event<'a> {
 /// Where events go besides build.log
 pub trait Sink: Send + Sync {
     fn emit(&self, job: u64, ev: &Event);
+    /// the run is over (a status line is cleared)
+    fn finish(&self) {}
+}
+
+impl Sink for Box<dyn Sink> {
+    fn emit(&self, job: u64, ev: &Event) {
+        (**self).emit(job, ev)
+    }
+    fn finish(&self) {
+        (**self).finish()
+    }
 }
 
 /// A job's id in the events: 0 is the engine itself, outside any job
@@ -113,22 +127,33 @@ pub fn next_job_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The renderer for a logger: BEAD_EVENTS picks JSON, else cpanm's lines
-pub fn sink(quiet: bool, verbose: bool) -> Box<dyn Sink> {
-    let cpanm = Cpanm { quiet, verbose, term: Mutex::new(()) };
+/// The renderer for a logger: BEAD_EVENTS picks JSON, else cpanm's lines, or for bead's
+/// own commands (`live`) the status line when `live_wanted`
+pub fn sink(quiet: bool, verbose: bool, live: bool) -> Box<dyn Sink> {
+    let term: Box<dyn Sink> = if live && live_wanted(verbose) { Box::new(Live::start()) } else { Box::new(Cpanm { quiet, verbose, term: Mutex::new(()) }) };
     match std::env::var("BEAD_EVENTS").ok().as_deref() {
         Some("json") => Box::new(Json { out: JsonOut::Stdout }),
         Some(spec) if spec.starts_with("json:") => {
             match std::fs::OpenOptions::new().create(true).append(true).open(&spec[5..]) {
-                Ok(f) => Box::new(Tee(cpanm, Json { out: JsonOut::File(Mutex::new(f)) })),
+                Ok(f) => Box::new(Tee(term, Json { out: JsonOut::File(Mutex::new(f)) })),
                 Err(e) => {
                     eprintln!("! BEAD_EVENTS: {}: {e}", &spec[5..]);
-                    Box::new(cpanm)
+                    term
                 }
             }
         }
-        _ => Box::new(cpanm),
+        _ => term,
     }
+}
+
+/// Whether bead's own commands show the status line ([`Live`]) rather than cpanm's lines:
+/// on a terminal (stderr), without -v, -q or BEAD_EVENTS=json, and not with TERM=dumb
+pub fn live_wanted(verbose: bool) -> bool {
+    !verbose
+        && !ERRORS_ONLY.load(Ordering::Relaxed)
+        && std::io::IsTerminal::is_terminal(&std::io::stderr())
+        && std::env::var("TERM").map_or(true, |t| t != "dumb")
+        && std::env::var("BEAD_EVENTS").map_or(true, |e| e != "json")
 }
 
 /// An event's build.log text (cpanm's words), whatever the terminal shows
@@ -328,6 +353,244 @@ impl<A: Sink, B: Sink> Sink for Tee<A, B> {
         self.0.emit(job, ev);
         self.1.emit(job, ev);
     }
+    fn finish(&self) {
+        self.0.finish();
+        self.1.finish();
+    }
+}
+
+/// What a dist's job is doing, in the order the status line names them
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Phase {
+    Build,
+    Configure,
+    Fetch,
+    /// between steps: waiting for its dependencies or a build slot (not named)
+    Waiting,
+}
+
+/// The status line's counts: every dist a job worked on, the ones done, and what the
+/// others are doing
+#[derive(Default)]
+struct LiveState {
+    /// the Live that owns the line (a new run takes it over)
+    generation: u64,
+    on: bool,
+    /// the line is on the terminal
+    shown: bool,
+    /// changed since it was drawn
+    dirty: bool,
+    active: std::collections::BTreeMap<u64, (Phase, String)>,
+    seen: std::collections::HashSet<u64>,
+    ended: std::collections::HashSet<u64>,
+    done: usize,
+    built: usize,
+    reused: usize,
+    failed: usize,
+}
+
+/// "Foo-Bar-1.0" -> "Foo-Bar"; a URL or path -> its last part, the same way
+fn short_name(s: &str) -> String {
+    let base = s.trim_end_matches('/').rsplit('/').next().unwrap_or(s);
+    let base = [".tar.gz", ".tgz", ".tar.bz2", ".zip", ".git"].iter().find_map(|x| base.strip_suffix(x)).unwrap_or(base);
+    match base.rsplit_once('-') {
+        Some((n, v)) if !n.is_empty() && (v.starts_with(|c: char| c.is_ascii_digit()) || v.strip_prefix('v').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))) => n.to_string(),
+        _ => base.to_string(),
+    }
+}
+
+impl LiveState {
+    /// Count an event in; what to print above the status line (on stderr if `.1`)
+    fn update(&mut self, job: u64, ev: &Event) -> Option<(String, bool)> {
+        self.dirty = true;
+        match ev {
+            Event::Resolved { .. } => None,
+            Event::Ended { .. } => {
+                if let Some(a) = self.active.get_mut(&job) {
+                    a.0 = Phase::Waiting;
+                }
+                None
+            }
+            Event::Working { module } => {
+                self.seen.insert(job);
+                self.active.entry(job).or_insert((Phase::Fetch, module.to_string()));
+                None
+            }
+            Event::Started(step) => {
+                if job == 0 {
+                    return None;
+                }
+                self.seen.insert(job);
+                let (phase, name) = match step {
+                    Step::Fetch(s) | Step::Clone(s) | Step::Checkout(s) => (Phase::Fetch, self.active.get(&job).map(|(_, n)| n.clone()).unwrap_or_else(|| short_name(s))),
+                    Step::Configure(d) => (Phase::Configure, short_name(d)),
+                    Step::Build { dist, .. } => (Phase::Build, short_name(dist)),
+                };
+                self.active.insert(job, (phase, name));
+                None
+            }
+            Event::UsingArtifact { .. } => {
+                self.seen.insert(job);
+                None
+            }
+            Event::Failed { msg, always, .. } => {
+                self.active.remove(&job);
+                if self.seen.contains(&job) && self.ended.insert(job) {
+                    self.done += 1;
+                    self.failed += 1;
+                }
+                (*always && !msg.is_empty()).then(|| (format!("! {msg}\n"), true))
+            }
+            Event::Finished { how, .. } => {
+                self.active.remove(&job);
+                self.seen.insert(job);
+                if self.ended.insert(job) {
+                    self.done += 1;
+                } else {
+                    // it failed a step and went on (--force)
+                    self.failed = self.failed.saturating_sub(1);
+                }
+                match how {
+                    Done::Prebuilt { .. } => self.reused += 1,
+                    _ => self.built += 1,
+                }
+                None
+            }
+            Event::Message { level: Level::Diag { always: true }, text } => Some((text.to_string(), false)),
+            Event::Message { .. } => None,
+        }
+    }
+
+    /// "Building 12/131 · Moose, DBI +3", at most `width - 1` characters (a full line would wrap)
+    fn status(&self, width: usize) -> String {
+        let total = self.seen.len().max(self.done);
+        let verb = match self.active.values().map(|(p, _)| *p).min() {
+            Some(Phase::Configure) => "Configuring",
+            Some(Phase::Fetch) => "Downloading",
+            None if total == 0 => "Resolving",
+            _ => "Building",
+        };
+        let max = width.saturating_sub(1).max(20);
+        let mut out = format!("{verb} {}/{total}", self.done);
+        let mut names: Vec<(Phase, u64, &str)> = self.active.iter().filter(|(_, (p, _))| *p != Phase::Waiting).map(|(id, (p, n))| (*p, *id, n.as_str())).collect();
+        names.sort();
+        let mut shown = 0;
+        for (i, (_, _, n)) in names.iter().enumerate() {
+            let rest = names.len() - i - 1;
+            let more = if rest > 0 { format!(" +{rest}") } else { String::new() };
+            let next = format!("{out}{}{n}", if i == 0 { " · " } else { ", " });
+            if next.chars().count() + more.len() > max {
+                break;
+            }
+            out = next;
+            shown += 1;
+        }
+        if shown < names.len() {
+            out.push_str(&format!(" +{}", names.len() - shown));
+        }
+        out.chars().take(max).collect()
+    }
+}
+
+static LIVE: Mutex<Option<LiveState>> = Mutex::new(None);
+
+/// The terminal's width (stderr), or 80
+fn term_width() -> usize {
+    // SAFETY: TIOCGWINSZ fills a winsize, which is plain data
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    if unsafe { libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 { ws.ws_col as usize } else { 80 }
+}
+
+const CLEAR: &str = "\r\x1b[2K";
+
+/// Print with `f` without tearing the status line: it's cleared first, and redrawn on the
+/// next tick. For the rare direct prints while the engine runs.
+pub fn above_line(f: impl FnOnce()) {
+    let mut g = LIVE.lock().unwrap();
+    if let Some(st) = g.as_mut().filter(|st| st.shown) {
+        let mut e = std::io::stderr();
+        let _ = e.write_all(CLEAR.as_bytes());
+        let _ = e.flush();
+        st.shown = false;
+        st.dirty = true;
+    }
+    f();
+}
+
+/// bead's own commands on a terminal, as uv shows an install: one status line on stderr,
+/// redrawn in place a few times a second ("Building 12/131 · Moose, DBI"), cleared when the
+/// run ends; the caller prints the summary. Failures and the messages cpanm prints even
+/// with -q still print, above the line. No colour.
+pub struct Live {
+    generation: u64,
+}
+
+impl Live {
+    fn start() -> Live {
+        static GENERATION: AtomicU64 = AtomicU64::new(1);
+        let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+        *LIVE.lock().unwrap() = Some(LiveState { generation, on: true, ..Default::default() });
+        static TICKER: std::sync::Once = std::sync::Once::new();
+        TICKER.call_once(|| {
+            std::thread::spawn(|| {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let mut g = LIVE.lock().unwrap();
+                    if let Some(st) = g.as_mut().filter(|st| st.on && st.dirty) {
+                        let line = format!("{CLEAR}{}", st.status(term_width()));
+                        let mut e = std::io::stderr();
+                        let _ = e.write_all(line.as_bytes());
+                        let _ = e.flush();
+                        st.shown = true;
+                        st.dirty = false;
+                    }
+                }
+            });
+        });
+        Live { generation }
+    }
+}
+
+impl Sink for Live {
+    fn emit(&self, job: u64, ev: &Event) {
+        let mut g = LIVE.lock().unwrap();
+        let Some(st) = g.as_mut().filter(|st| st.generation == self.generation) else { return };
+        let Some((text, to_stderr)) = st.update(job, ev) else { return };
+        if st.shown {
+            let mut e = std::io::stderr();
+            let _ = e.write_all(CLEAR.as_bytes());
+            let _ = e.flush();
+            st.shown = false;
+        }
+        if to_stderr {
+            let mut e = std::io::stderr();
+            let _ = e.write_all(text.as_bytes());
+            let _ = e.flush();
+        } else {
+            let mut o = std::io::stdout();
+            let _ = o.write_all(text.as_bytes());
+            let _ = o.flush();
+        }
+    }
+
+    fn finish(&self) {
+        let mut g = LIVE.lock().unwrap();
+        if let Some(st) = g.as_mut().filter(|st| st.generation == self.generation) {
+            if st.shown {
+                let mut e = std::io::stderr();
+                let _ = e.write_all(CLEAR.as_bytes());
+                let _ = e.flush();
+            }
+            st.on = false;
+            st.shown = false;
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 #[cfg(test)]
@@ -344,6 +607,57 @@ mod tests {
         log_text(&Event::Failed { step: None, msg: "oops", always: true, log: None }, &mut s);
         log_text(&Event::Finished { dist: "Foo-1.0", how: Done::Installed("installed Foo-1.0 (upgraded from 0.9)") }, &mut s);
         assert_eq!(s, "Building and testing Foo-1.0\n-> OK\n-> FAIL oops\nSuccessfully installed Foo-1.0 (upgraded from 0.9)\n");
+    }
+
+    #[test]
+    fn live_counts() {
+        let mut st = LiveState::default();
+        assert_eq!(st.status(80), "Resolving 0/0");
+        st.update(1, &Event::Working { module: "Moose" });
+        let fetch = Step::Fetch("https://cpan.example/authors/id/E/ET/ETHER/Moose-2.2207.tar.gz".into());
+        st.update(1, &Event::Started(&fetch));
+        assert_eq!(st.status(80), "Downloading 0/1 · Moose");
+        st.update(1, &Event::Ended { step: Some(&fetch), result: "OK" });
+        let conf = Step::Configure("Moose-2.2207".into());
+        st.update(1, &Event::Started(&conf));
+        // a prebuilt artifact: reused, not built
+        st.update(2, &Event::Working { module: "Try::Tiny" });
+        st.update(2, &Event::UsingArtifact { dir: Path::new("/x/Try-Tiny-0.32") });
+        assert_eq!(st.status(80), "Configuring 0/2 · Moose, Try::Tiny");
+        st.update(2, &Event::Finished { dist: "Try-Tiny-0.32", how: Done::Prebuilt { into_lib: false } });
+        st.update(1, &Event::Ended { step: Some(&conf), result: "OK" });
+        // between steps (waiting for its requirements): counted, not named
+        assert_eq!(st.status(80), "Building 1/2");
+        let build = Step::Build { dist: "Moose-2.2207".into(), test: false };
+        st.update(1, &Event::Started(&build));
+        assert_eq!(st.status(80), "Building 1/2 · Moose");
+        st.update(3, &Event::Working { module: "DBI" });
+        st.update(3, &Event::Started(&Step::Configure("DBI-1.643".into())));
+        assert_eq!(st.status(80), "Building 1/3 · Moose, DBI");
+        // what cpanm prints even with -q still prints, above the line
+        let shown = st.update(3, &Event::Failed { step: None, msg: "Configure failed for DBI-1.643.", always: true, log: None });
+        assert_eq!(shown, Some(("! Configure failed for DBI-1.643.\n".to_string(), true)));
+        assert_eq!(st.update(1, &Event::Message { level: Level::Chat, text: "chat\n" }), None);
+        assert_eq!(st.update(1, &Event::Message { level: Level::Diag { always: true }, text: "You have Foo\n" }), Some(("You have Foo\n".to_string(), false)));
+        st.update(1, &Event::Finished { dist: "Moose-2.2207", how: Done::Built });
+        assert_eq!(st.status(80), "Building 3/3");
+        assert_eq!((st.done, st.built, st.reused, st.failed), (3, 1, 1, 1));
+    }
+
+    #[test]
+    fn live_line_fits() {
+        let mut st = LiveState::default();
+        for (i, m) in ["Moose", "DBI", "Plack", "HTTP-Message", "Try-Tiny"].iter().enumerate() {
+            let id = i as u64 + 1;
+            st.update(id, &Event::Working { module: m });
+            st.update(id, &Event::Started(&Step::Build { dist: format!("{m}-1.0"), test: false }));
+        }
+        assert_eq!(st.status(200), "Building 0/5 · Moose, DBI, Plack, HTTP-Message, Try-Tiny");
+        assert_eq!(st.status(36), "Building 0/5 · Moose, DBI, Plack +2");
+        assert!(st.status(10).chars().count() <= 20);
+        assert_eq!(short_name("Foo-Bar-v1.2.3"), "Foo-Bar");
+        assert_eq!(short_name("https://github.com/me/foo-bar.git"), "foo-bar");
+        assert_eq!(short_name("/tmp/Plack-1.0057.tar.gz"), "Plack");
     }
 
     #[test]

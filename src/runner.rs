@@ -259,7 +259,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bead-runner-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for verbose in [false, true] {
-            let log = Logger::new(&dir.join("build.log"), true, verbose).unwrap();
+            let log = Logger::new(&dir.join("build.log"), true, verbose, false).unwrap();
             let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![] };
             let started = std::time::Instant::now();
             assert!(matches!(run(&log, &spec, None, &dir), Outcome::Ok));
