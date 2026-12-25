@@ -1545,6 +1545,16 @@ impl App {
                 self.install(requirements.clone(), snapshot)?;
                 (checks, missing) = walk(&requirements)?;
             }
+            // bead and carton: on the first install, a requirement core satisfies stays with core,
+            // as it does on an install with a snapshot (Carton #125), rather than going to CPAN's
+            // latest when that's newer than this perl's core; Carmel takes the latest
+            if snapshot.is_none() && (self.carton.is_some() || native()) {
+                let core = self.core();
+                missing.map.retain(|m, want| {
+                    let Some(v) = core.get(m) else { return true };
+                    !Requirement::parse(want).is_ok_and(|r| r.accepts_str(if v.is_empty() { "0" } else { v }))
+                });
+            }
             checks.extend(missing.map.keys().cloned());
             // which perl each release needs, from MetaCPAN in a request or two, not one each
             if self.perl_ceiling().is_some() {

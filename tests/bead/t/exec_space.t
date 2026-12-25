@@ -49,7 +49,12 @@ my $hc = sub {
     $v;
 };
 if ($hc->() ne '1') {
-    # the compiler probe runs in the background the first time: build again with its answer
+    # the compiler probe runs in the background the first time: build again with its answer,
+    # once it has one (a slow probe, on a busy machine, can outlast the first install)
+    for (1 .. 300) {
+        last if grep { $_->basename =~ /^cc-probe-[0-9a-f]+$/ } (-d "$home/cache" ? $home->child('cache')->children : ());
+        select undef, undef, undef, 0.1;
+    }
     $home->child('builds')->remove_tree({ safe => 0 });
     $app->cmd(@env, $bead, "install");
     is $app->exit_code, 0, "install again" or diag $app->stderr;

@@ -60,6 +60,13 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get install -y libdb-dev
       - run: cargo build --release
+      # for the perls job, which runs suites on other perls with this build
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: bead-linux
+          path: target/release/bead
+          retention-days: 1
       - run: cargo clippy --release -- -D warnings
       - run: cargo test --release
       # cpanm's site-lib tests install into a throwaway perl, tests/.scratch-perl, a prebuilt
@@ -124,6 +131,64 @@ jobs:
         with:
           path: tests/.tmp/cache
           key: test-downloads-${{ github.run_id }}-${{ strategy.job-index }}
+
+  # The carmel, cpm and bead suites on the oldest supported perl and the newest, with the
+  # test job's build (no Rust toolchain here). It runs when that job's suites fail too.
+  perls:
+    name: carmel, cpm and bead suites on perl ${{ matrix.perl }}
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        perl: ["5.24", "latest"]
+    steps:
+      - uses: actions/checkout@v4
+      # where tests/lib/Bead/Test.pm looks for it
+      - uses: actions/download-artifact@v4
+        with:
+          name: bead-linux
+          path: target/release
+      - run: chmod +x target/release/bead
+      - uses: shogo82148/actions-setup-perl@v1
+        id: perl
+        with:
+          perl-version: ${{ matrix.perl }}
+      - uses: actions/cache@v4
+        with:
+          path: tests/.deps
+          key: test-deps-perl-${{ steps.perl.outputs.perl-version }}-${{ hashFiles('tests/bin/setup-deps') }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: tests/.tmp/cache
+          key: test-downloads-${{ github.run_id }}-perl-${{ matrix.perl }}
+          restore-keys: test-downloads-
+      - name: system libraries some CPAN dists need (DB_File)
+        run: sudo apt-get install -y libdb-dev
+      - name: tests/bin/prove carmel
+        if: ${{ !cancelled() }}
+        run: tests/bin/prove carmel -- -j4 -r t
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: tests/bin/prove cpm
+        if: ${{ !cancelled() }}
+        run: tests/bin/prove cpm -- -j4 -r t
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: tests/bin/prove bead
+        if: ${{ !cancelled() }}
+        run: tests/bin/prove bead -- -j4 -r t
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: build logs of failed installs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-perl-${{ matrix.perl }}
+          path: tests/.tmp/**/build.log
+          if-no-files-found: ignore
+          include-hidden-files: true
 
   # bead against cpanm, cpm, Carton and Carmel, cold (empty store and download cache for
   # every command), on every push; the table goes to the run's summary page. Informational:

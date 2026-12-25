@@ -2,18 +2,20 @@
 use strict;
 use File::Temp ();
 use JSON::PP ();
+use Module::CoreList ();
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'carmel';
 
 
 my $bead = Bead::Test::bead_bin();
+# this perl's core versions, as bead counts core (a newer copy in site_perl doesn't count)
+my %core = %{ $Module::CoreList::version{$]} };
 
 # Carton #270: a requirement newer than this perl's core goes into the artifact repository and the
 # snapshot, and `bead exec` loads it ahead of core
 subtest 'upgrading a core module' => sub {
-    require Time::Local;
-    plan skip_all => "core Time::Local is already 1.35 or newer" if $Time::Local::VERSION >= 1.35;
+    plan skip_all => "core Time::Local is already 1.35 or newer" if $core{'Time::Local'} >= 1.35;
     my $app = cli();
     $app->write_cpanfile("requires 'Time::Local', '1.35';\n");
     $app->cmd_ok($bead, "install");
@@ -25,18 +27,27 @@ subtest 'upgrading a core module' => sub {
 # Carton #125: core satisfies `Carp 1.22`, so the snapshot records nothing; on a perl whose
 # core Carp is too old, --frozen says why it can't install it
 subtest 'a core module this perl has too old' => sub {
-    require Carp;
     my $app = cli();
     $app->write_cpanfile("requires 'Carp', '1.22';\n");
     $app->cmd_ok($bead, "install");
     unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/Carp/, "core-satisfied: not in the snapshot";
 
     # as if deploying on an older perl: the cpanfile now wants more than this core has
-    my $newer = sprintf "%.2f", $Carp::VERSION + 0.5;
+    my $newer = sprintf "%.2f", $core{Carp} + 0.5;
     $app->write_cpanfile("requires 'Carp', '$newer';\n");
     $app->cmd($bead, "install", "--frozen");
     isnt $app->exit_code, 0, "--frozen refuses";
-    like $app->stderr, qr/Carp >= \Q$newer\E .*doesn't record core modules, and this perl's core has Carp \Q$Carp::VERSION\E/, "and says why";
+    like $app->stderr, qr/Carp >= \Q$newer\E .*doesn't record core modules, and this perl's core has Carp \Q$core{Carp}\E/, "and says why";
+};
+
+# the first install (no snapshot yet) leaves a requirement core satisfies with core, as later
+# installs do, though CPAN's latest is newer than this perl's core (Time::Local 1.35 is newer
+# than core's before perl 5.40): only Carmel takes the latest for it
+subtest 'core satisfies it: the first install keeps core, not CPAN\'s latest' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Time::Local';\n");
+    $app->cmd_ok($bead, "install");
+    unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/Time-Local/, "not in the snapshot";
 };
 
 # PER-47: with `requires 'perl'`, core counts only if every perl from that one up satisfies

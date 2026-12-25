@@ -38,7 +38,8 @@ bead is one executable, but the projects it builds and runs need a perl. The
 same rules apply to every command, including `bead cpanm`, `bead cpm`,
 `bead carton` and `bead carmel`:
 
-- **Perl 5.24 or newer is supported.** These versions are tested in CI. The
+- **Perl 5.24 or newer is supported.** CI runs the test suites on perl 5.24,
+  5.34 and the newest release. The
   minimum follows the Perl toolchain's
   [Lyon amendment](https://github.com/Perl-Toolchain-Gang/toolchain-site/blob/master/lyon-amendment.md):
   bead may require a perl released at least ten years ago. The minimum is raised

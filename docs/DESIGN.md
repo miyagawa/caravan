@@ -668,7 +668,9 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   - #60: the artifact repository is `builds/<perl>-<arch>/<PAUSEID>/<Dist-Version>`.
   - #65: in `install`, a requirement that's not in the snapshot resolves to CPAN's latest,
     not whatever satisfying artifact happens to be in the local artifact repository. `update` and pins
-    are unaffected.
+    are unaffected. A requirement this perl's core satisfies stays with core on the first
+    install too (bead and carton; Carmel raises it to the latest), as it does once there's a
+    snapshot, so the snapshot doesn't depend on whether core lags CPAN.
 - Later: #86/#83/PR #103/PR #85 (code diff, changes), #104 (rollout --install), #78 (help),
   #61 (Alien relocation: skip artifacts for Alien-based dists), #109 (Net::SNMP::Util
   provides). PR #97 (JSON::MaybeXS) doesn't apply.
@@ -735,7 +737,8 @@ Fixed in the shared resolver along the way (Carmel benefits too):
 `bead perl` manages perls the uv way: no shims, and front ends pick the perl directly.
 
 Minimum perl (PER-146). These rules cover the target perl, not bead, and apply to every
-command and front end alike. 5.24 and newer is supported and tested in CI. Following the
+command and front end alike. 5.24 and newer is supported; CI runs the five suites on 5.34 and the carmel, cpm and bead suites
+on 5.24 and the newest perl (the `perls` job, with the `test` job's build). Following the
 toolchain's Lyon amendment, bead may require a perl that's been out ten years (5.26 from
 mid-2027); the minimum is raised deliberately, at most once a year. 5.12 to 5.22 is expected to
 work: no CI, checked by hand on 5.12.5 (install, exec with isolation holding, and run). Below 5.12

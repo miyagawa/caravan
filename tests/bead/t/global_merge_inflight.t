@@ -18,9 +18,12 @@ my $dist = sub {
     my $build = $dir->child("build/$name-1.0");
     $build->child("lib")->mkpath;
     $build->child("lib/$name.pm")->spew("package $name;\nour \$VERSION = '1.0';\n1;\n");
+    # the requirement goes into MYMETA after WriteMakefile: perl 5.24's ExtUtils::MakeMaker
+    # (7.10) can't parse a range in PREREQ_PM, and writes 0 for it
     $build->child('Makefile.PL')->spew(
         ($sleep ? "sleep $sleep;\n" : "")
-        . qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "$name", VERSION_FROM => "lib/$name.pm", PREREQ_PM => { 'Try::Tiny' => '$req' });\n}
+        . qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "$name", VERSION_FROM => "lib/$name.pm", PREREQ_PM => { 'Try::Tiny' => 0 });\n}
+        . qq{for my \$f ("MYMETA.json", "MYMETA.yml") { local \@ARGV = (\$f); local \$^I = ""; while (<>) { s/(Try::Tiny"?\\s*:\\s*)(["'])0\\2/\$1\$2$req\$2/; print } }\n}
     );
     $dir->child('patches')->mkpath;
     system("tar", "-C", $dir->child('build'), "-czf", $dir->child("patches/$name-1.0.tar.gz"), "$name-1.0") == 0 or die;
