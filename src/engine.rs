@@ -3175,7 +3175,7 @@ fn path_under(file: &str, dir: &str) -> bool {
 }
 
 fn read_packlist(p: &Path) -> Vec<String> {
-    std::fs::read_to_string(p).map(|t| t.lines().map(String::from).collect()).unwrap_or_default()
+    crate::libs::read_packlist(p).into_iter().map(|f| f.to_string_lossy().into_owned()).collect()
 }
 
 fn find_packlist(inc: &[String], module_file: &str) -> Option<PathBuf> {

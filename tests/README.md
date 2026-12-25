@@ -7,7 +7,7 @@ original tools don't have, run against bead only.
 
 | suite | from | test files |
 |---|---|---|
-| `tests/cpanm/t` | cpanminus `App-cpanminus/xt` @ c034dd1 (1.7907) | 75 |
+| `tests/cpanm/t` | cpanminus `App-cpanminus/xt` @ c034dd1 (1.7907) | 75 (255 tests with the scratch perl, 130 without) |
 | `tests/carmel/t` | Carmel `xt/cli` @ a56da38c | 46 |
 | `tests/carton/t` | Carton `xt/cli`, plus 3 bead-only (`carton_issues.t`, `bundle_cpanfile.t`, `perl_ceiling.t`) | 24 |
 | `tests/cpm/t` | cpm (App::cpm) `xt` @ b6bb35f | 31 |
@@ -60,10 +60,22 @@ remain are to be rewritten the same way as each feature lands.
 No test installs into the perl running the tests or into your perl library paths:
 
 - cpanm tests use `-L $PERL_CPANM_HOME/perl5` (a temp dir), as before.
-- The 41 cpanm tests that install into site_perl call `site_perl_required()`. They re-exec
+- The 39 cpanm test files that install into site_perl call `site_perl_required()`. They re-exec
   under a throwaway perl, `tests/.scratch-perl` (`tests/bin/build-scratch-perl`) or
   `BEAD_TEST_SCRATCH_PERL`, which must carry a `.bead-scratch` marker and have its site lib
-  inside its own root. Without one they are skipped, and `run` refuses a site install.
+  inside its own root. `run` refuses a site install outside one.
+  - No scratch perl at all: the tests are skipped, and `tests/bin/prove` ends with
+    `*** N cpanm site-lib tests skipped: no scratch perl ***`. With
+    `BEAD_TEST_REQUIRE_SCRATCH_PERL=1` (as in CI) they fail instead.
+  - A scratch perl that is there but broken (doesn't run, site lib outside its root, no
+    marker): the tests fail, with the reason. Remove it and build it again.
+
+`tests/bin/build-scratch-perl [VERSION]` (default 5.36.0) builds one with perl-build, from PATH
+(plenv) or downloaded, on macOS or Linux, and installs Module::Install into it (the
+testdists `use inc::Module::Install` without bundling it). It's built with
+`-Duserelocatableinc`, plus a fix-up for the paths Configure leaves absolute (installbin,
+installscript, perlpath, startperl), so moving the checkout doesn't break it. About 75s
+on an 18-core Mac. CI caches it by runner image, perl version and the script's hash.
 - Carmel tests work in temp dirs. The Carmel repo, bead's cache and cpanm's home go in
   `tests/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
 

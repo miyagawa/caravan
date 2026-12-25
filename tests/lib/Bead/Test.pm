@@ -97,18 +97,44 @@ sub state_dir {
 # under a throwaway perl owned by the test suite: BEAD_TEST_SCRATCH_PERL, or
 # tests/.scratch-perl/bin/perl (made by tests/bin/build-scratch-perl). The test file re-execs
 # itself under that perl so in-process checks (Module::Metadata etc.) see its site lib.
+#
+# With no scratch perl at all (BEAD_TEST_SCRATCH_PERL unset, no tests/.scratch-perl) the
+# test is skipped, and tests/bin/prove reports how many were. One that is there but
+# broken (doesn't run, site lib outside its root, no marker) fails the test instead, so a
+# moved or half-built scratch perl can't hide the site-lib tests.
 
+our $SCRATCH_HINT = "tests/bin/build-scratch-perl, or set BEAD_TEST_SCRATCH_PERL";
+
+# The scratch perl's path, or undef when there is none at all. Dies if there is one but
+# it can't be used.
 sub scratch_perl {
-    my $perl = $ENV{BEAD_TEST_SCRATCH_PERL} || "$TESTS/.scratch-perl/bin/perl";
-    return unless -x $perl;
+    my $perl = $ENV{BEAD_TEST_SCRATCH_PERL};
+    if (!defined $perl || $perl eq '') {
+        return unless -e "$TESTS/.scratch-perl";
+        $perl = "$TESTS/.scratch-perl/bin/perl";
+    }
+    die "scratch perl $perl doesn't exist or isn't executable ($SCRATCH_HINT)\n"
+      unless -f $perl && -x _;
     $perl = Cwd::abs_path($perl);
     my $root = Cwd::abs_path(File::Basename::dirname(File::Basename::dirname($perl)));
 
-    chomp(my $sitelib = `$perl -MConfig -e 'print \$Config{installsitelib}'`);
+    my $sitelib = do {
+        local $ENV{PERL5LIB};
+        local $ENV{PERL5OPT};
+        open my $fh, '-|', $perl, '-MConfig', '-e', 'print $Config{installsitelib}'
+          or die "scratch perl $perl doesn't run: $!\n";
+        local $/;
+        my $out = <$fh>;
+        close $fh;
+        die "scratch perl $perl doesn't run (`perl -MConfig` exited with status " . ($? >> 8) .
+            "); rebuild it: rm -rf $root, then $SCRATCH_HINT\n" if $?;
+        $out // '';
+    };
     my $runner = Cwd::abs_path($^X);
     die "scratch perl $perl is the perl running the tests; refusing\n"
       if $runner eq $perl && !$ENV{BEAD_TEST_IN_SCRATCH};
-    die "scratch perl's site lib ($sitelib) is outside its root ($root); refusing\n"
+    die "scratch perl's site lib ($sitelib) is outside its root ($root); refusing. " .
+        "Moved since it was built? Rebuild it: rm -rf $root, then $SCRATCH_HINT\n"
       unless index($sitelib, "$root/") == 0;
     die "scratch perl root $root is not marked as a scratch perl (missing $root/.bead-scratch)\n"
       unless -e "$root/.bead-scratch";
@@ -128,9 +154,25 @@ sub old_perl {
 sub site_perl_required {
     return if $ENV{BEAD_TEST_IN_SCRATCH};
     my $perl = eval { scratch_perl() };
+    if (my $err = $@) {
+        chomp $err;
+        Test::More::plan(tests => 1);
+        Test::More::fail("scratch perl is unusable: $err");
+        exit 1;
+    }
     if (!$perl) {
-        Test::More::plan(skip_all => $@ ? "scratch perl: $@" :
-            "installs into site_perl: needs a scratch perl (tests/bin/build-scratch-perl or BEAD_TEST_SCRATCH_PERL)");
+        my $why = "installs into site_perl: needs a scratch perl ($SCRATCH_HINT)";
+        if ($ENV{BEAD_TEST_REQUIRE_SCRATCH_PERL}) {
+            Test::More::plan(tests => 1);
+            Test::More::fail("BEAD_TEST_REQUIRE_SCRATCH_PERL is set, but there is no scratch perl: $why");
+            exit 1;
+        }
+        # one file per skipped test, for tests/bin/prove's summary line
+        if (my $dir = $ENV{BEAD_TEST_SCRATCH_SKIPS}) {
+            (my $name = $0) =~ s{[^\w.-]+}{_}g;
+            open my $fh, '>', "$dir/$name";
+        }
+        Test::More::plan(skip_all => $why);
     }
     local $ENV{BEAD_TEST_IN_SCRATCH} = 1;
     # tests run `perl` from PATH and expect the perl they run under

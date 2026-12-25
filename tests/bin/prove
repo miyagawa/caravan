@@ -13,6 +13,10 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do suites="$suites $1"; shift; done
 [ -n "$suites" ] || suites="cpanm carmel carton cpm bead"
 [ -d "$here/.deps" ] || "$here/bin/setup-deps"
 export PERL5LIB="$here/lib:$here/.deps/lib/perl5${PERL5LIB:+:$PERL5LIB}"
+# tests skipped for lack of a scratch perl leave a file here (Bead::Test::site_perl_required)
+skips=$(mktemp -d "${TMPDIR:-/tmp}/bead-scratch-skips.XXXXXX")
+trap 'rm -rf "$skips"' EXIT
+export BEAD_TEST_SCRATCH_SKIPS="$skips"
 status=0
 for s in $suites; do
   if [ "$s" = bead ] && [ "${BEAD_TEST_IMPL:-bead}" = orig ]; then
@@ -26,4 +30,10 @@ for s in $suites; do
     (cd "$here/$s" && prove -r t) || status=1
   fi
 done
+n=$(ls "$skips" | wc -l | tr -d ' ')
+if [ "$n" -gt 0 ]; then
+  echo "#"
+  echo "# *** $n cpanm site-lib tests skipped: no scratch perl (tests/bin/build-scratch-perl) ***"
+  echo "#"
+fi
 exit $status

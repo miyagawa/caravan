@@ -1,24 +1,78 @@
 #!/bin/sh
 # Build a throwaway perl into tests/.scratch-perl for the cpanm tests that install into
 # site_perl. Never point BEAD_TEST_SCRATCH_PERL at a perl you use.
+#   tests/bin/build-scratch-perl [VERSION]      # default 5.36.0
+# Works on macOS and Linux. Uses perl-build from PATH (plenv ships it), or else downloads
+# Perl::Build's standalone perl-build script and runs it with the perl on PATH.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 version=${1:-5.36.0}
 dest="$here/.scratch-perl"
+jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/bead-scratch-build.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+fetch() { curl -fsSL --retry 3 -o "$2" "$1"; }
+
+if [ -e "$dest" ] && ! "$dest/bin/perl" -MConfig -e1 2>/dev/null; then
+  echo "$dest is there but its perl doesn't run; remove it and run this again" >&2
+  exit 1
+fi
 
 if [ ! -e "$dest/bin/perl" ]; then
-  # perl-build comes with plenv; run it under a perl that has it
-  PLENV_VERSION=${PLENV_VERSION:-5.32.1} perl-build --noman \
-    -j "$(sysctl -n hw.ncpu 2>/dev/null || nproc)" "$version" "$dest"
+  if command -v perl-build >/dev/null 2>&1; then
+    # plenv's perl-build: run it under a perl that has it
+    export PLENV_VERSION=${PLENV_VERSION:-5.32.1}
+    build="perl-build"
+  else
+    fetch https://raw.githubusercontent.com/tokuhirom/Perl-Build/1.34/perl-build "$tmp/perl-build"
+    build="perl $tmp/perl-build"
+  fi
+  # -Duserelocatableinc: @INC and the site install paths follow the perl when the
+  # directory moves, so a moved checkout keeps a working scratch perl
+  mkdir -p "$tmp/build"
+  $build --noman -j "$jobs" -Duserelocatableinc --build-dir "$tmp/build" "$version" "$dest"
+
+  # Configure leaves a few paths absolute even so: installbin, installscript and scriptdir
+  # (perl-build sets scriptdir), perlpath, startperl. Make them relative to the perl too,
+  # as skaji/relocatable-perl does; cpanm's uninstall reads installbin and installscript.
+  cat > "$tmp/relocate.pl" <<'EOF'
+use Config;
+my $dest = shift;
+my $keys = join '|', my @keys = qw(installbin installscript scriptdir scriptdirexp perlpath startperl installprefix);
+my $old = q{    s/^($what=)(['"])(.*?)\2/$1 . $2 . relocate_inc($3) . $2/me;};
+my $new = q{    s/^($what=)(['"])(#!)?(.*?)\2/$1 . $2 . ($3 || "") . relocate_inc($4) . $2/me;};
+for my $file (map "$Config{archlibexp}/$_", qw(Config.pm Config_heavy.pl)) {
+    open my $in, '<', $file or die "$file: $!";
+    my @lines = <$in>;
+    my $loop = 0;
+    for (@lines) {
+        s{^((?:$keys)=(['"])(?:#!)?)\Q$dest\E(?=/|\2)}{$1.../..};
+        s{^(\s+scriptdir => )'\Q$dest\E(/bin)'}{$1relocate_inc('.../..$2')};
+        $loop++ if s{^(foreach my \$what \(qw\(.*?)(\)\) \{)$}{$1 @keys$2};
+        $loop++ if $_ eq "$old\n" and $_ = "$new\n";
+        die "$file: $_" if /^(?:$keys)=['"](?:#!)?\Q$dest\E/;
+    }
+    die "$file: no relocation loop to extend\n" if $file =~ /heavy/ && $loop != 2;
+    chmod 0644, $file;
+    open my $out, '>', $file or die "$file: $!";
+    print $out @lines;
+}
+EOF
+  PERL5LIB= PERL5OPT= "$dest/bin/perl" "$tmp/relocate.pl" "$dest"
+  [ "$("$dest/bin/perl" -MConfig -e 'print $Config{installbin}')" = "$dest/bin" ]
 fi
 touch "$dest/.bead-scratch"
 
 # cpanm's testdists `use inc::Module::Install` without bundling inc/, so the perl needs
 # Module::Install installed (as the perl these tests were written on had). Installed with
-# the real cpanm, run under the scratch perl, into the scratch perl's own site lib.
+# the real, fatpacked cpanm, run under the scratch perl, into the scratch perl's own site lib.
 cpanm=${BEAD_TEST_CPANM:-$HOME/dev/cpanminus/App-cpanminus/cpanm}
-[ -e "$cpanm" ] || cpanm=$(plenv which cpanm 2>/dev/null || command -v cpanm)
-PERL_CPANM_OPT= PERL5LIB= PERL_MM_OPT= PERL_MB_OPT= PERL_LOCAL_LIB_ROOT= \
-  "$dest/bin/perl" "$cpanm" --notest --quiet Module::Install
+if [ ! -e "$cpanm" ]; then
+  cpanm="$tmp/cpanm"   # the commit tests/cpanm was ported from
+  fetch https://raw.githubusercontent.com/miyagawa/cpanminus/c034dd1/App-cpanminus/cpanm "$cpanm"
+fi
+PERL_CPANM_HOME="$tmp/cpanm-home" PERL_CPANM_OPT= PERL5LIB= PERL5OPT= PERL_MM_OPT= PERL_MB_OPT= \
+  PERL_LOCAL_LIB_ROOT= "$dest/bin/perl" "$cpanm" --notest --quiet Module::Install
 
 echo "scratch perl: $dest/bin/perl"

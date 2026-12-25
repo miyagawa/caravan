@@ -464,25 +464,34 @@ pub(crate) fn packlists(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The files a .packlist lists (ExtUtils::Packlist's format: a path, then optional
-/// ` key=value` attributes)
+/// ` key=value` attributes). A perl built with -Duserelocatableinc writes
+/// `relocate_as=<path relative to the .packlist's dir>` too; as ExtUtils::Packlist does,
+/// that path wins, so the list stays right after the perl's directory has moved.
 pub(crate) fn read_packlist(p: &Path) -> Vec<PathBuf> {
     let text = std::fs::read_to_string(p).unwrap_or_default();
+    let dir = p.parent().unwrap_or(Path::new(""));
     text.lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
             let mut end = l.len();
+            let mut relocate_as = None;
             // strip trailing " key=value" attributes, as ExtUtils::Packlist reads them
             loop {
                 let head = &l[..end];
                 let Some(sp) = head.rfind(' ') else { break };
                 let attr = &head[sp + 1..];
-                let is_attr = attr.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-                if !is_attr {
+                let Some((k, v)) = attr.split_once('=').filter(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) else {
                     break;
+                };
+                if k == "relocate_as" && !v.is_empty() {
+                    relocate_as = Some(v);
                 }
                 end = sp;
             }
-            PathBuf::from(&l[..end])
+            match relocate_as {
+                Some(rel) => crate::store::normalize_path(&dir.join(rel)),
+                None => PathBuf::from(&l[..end]),
+            }
         })
         .collect()
 }
@@ -618,6 +627,22 @@ mod tests {
         std::fs::write(&p, "/a/b/Foo.pm\n/a/bin/foo type=file\n/a/b/with space.pm\n/a/lnk type=link from=/x\n\n").unwrap();
         assert_eq!(read_packlist(&p), vec![PathBuf::from("/a/b/Foo.pm"), PathBuf::from("/a/bin/foo"), PathBuf::from("/a/b/with space.pm"), PathBuf::from("/a/lnk")]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // a -Duserelocatableinc perl's packlist, read after the perl moved from /old to <root>/new
+    #[test]
+    fn packlist_relocate_as() {
+        let root = std::env::temp_dir().join(format!("bead-packlist-reloc-{}", std::process::id()));
+        let p = root.join("new/lib/site_perl/5.36.0/darwin-2level/auto/Hash/MultiValue/.packlist");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            &p,
+            "/old/lib/site_perl/5.36.0/Hash/MultiValue.pm relocate_as=../../../../Hash/MultiValue.pm\n\
+             /old/bin/foo relocate_as=../../../../../../../bin/foo type=file\n",
+        )
+        .unwrap();
+        assert_eq!(read_packlist(&p), vec![root.join("new/lib/site_perl/5.36.0/Hash/MultiValue.pm"), root.join("new/bin/foo")]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

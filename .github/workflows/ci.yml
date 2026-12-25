@@ -7,6 +7,10 @@ on:
   # Run by hand (Actions > CI > Run workflow) to include the macOS jobs.
   workflow_dispatch:
 
+# the perl that cpanm's site-lib tests install into (tests/bin/build-scratch-perl)
+env:
+  SCRATCH_PERL_VERSION: "5.36.0"
+
 # A newer push to the same branch or PR cancels the run it supersedes.
 concurrency:
   group: ci-${{ github.ref }}
@@ -54,6 +58,27 @@ jobs:
       - name: system libraries some CPAN dists need (DB_File)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y libdb-dev
+      # cpanm's site-lib tests install into a throwaway perl, tests/.scratch-perl. Building
+      # it takes about 5 minutes, so it's cached by runner image, perl version and the
+      # build script, and saved right after it's built (before the tests install into it).
+      - name: runner image
+        id: image
+        run: echo "os=${ImageOS:-${{ runner.os }}}" >> "$GITHUB_OUTPUT"
+      - name: restore the scratch perl
+        id: scratch-perl
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/.scratch-perl
+          key: scratch-perl-${{ steps.image.outputs.os }}-${{ env.SCRATCH_PERL_VERSION }}-${{ hashFiles('tests/bin/build-scratch-perl') }}
+      - name: tests/bin/build-scratch-perl
+        if: steps.scratch-perl.outputs.cache-hit != 'true'
+        run: tests/bin/build-scratch-perl "$SCRATCH_PERL_VERSION"
+      - name: save the scratch perl
+        if: steps.scratch-perl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tests/.scratch-perl
+          key: scratch-perl-${{ steps.image.outputs.os }}-${{ env.SCRATCH_PERL_VERSION }}-${{ hashFiles('tests/bin/build-scratch-perl') }}
       - run: cargo build --release
       - run: cargo clippy --release -- -D warnings
       - run: cargo test --release
@@ -62,6 +87,8 @@ jobs:
         run: tests/bin/prove cpanm -- -j4 -r t
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # a site-lib test with no scratch perl fails instead of skipping
+          BEAD_TEST_REQUIRE_SCRATCH_PERL: 1
       - name: tests/bin/prove carmel
         if: ${{ !cancelled() }}
         run: tests/bin/prove carmel -- -j4 -r t

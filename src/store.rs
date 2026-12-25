@@ -1224,7 +1224,7 @@ fn edit_elf(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
 }
 
 /// `p` with its `.` and `..` components resolved by name, as `$ORIGIN/..` is
-fn normalize_path(p: &Path) -> PathBuf {
+pub(crate) fn normalize_path(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
