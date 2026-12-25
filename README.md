@@ -303,12 +303,12 @@ update. The command exits with status 1 if any advisories remain open.
 ### Wait before taking new releases
 
 ```sh
-bead update --cooldown 7d
-bead update --cooldown 7d --cooldown-exempt Plack Plack
+bead update --cooldown 3d
+bead update --cooldown 3d --cooldown-exempt Plack Plack
 ```
 
 A cooldown tells bead to skip recent uploads when choosing a new version.
-The first command considers only releases at least seven days old. In the
+The first command considers only releases at least three days old. In the
 second, the first `Plack` exempts it from that limit and the second names the
 module to update.
 
