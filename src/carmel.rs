@@ -3031,7 +3031,9 @@ impl<'a> Resolver<'a> {
                     bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it.\n");
                 }
                 if native() {
-                    bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot.\n");
+                    // a dist's prereqs can depend on the OS or perl (dynamic_config) (PER-47)
+                    let hint = if by == "the cpanfile" { "" } else { " If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds." };
+                    bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot.{hint}\n");
                 }
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
             }

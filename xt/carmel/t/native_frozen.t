@@ -38,6 +38,19 @@ subtest 'a dropped requirement' => sub {
     is $file->('cpanfile.snapshot')->slurp, $snap;
 };
 
+# PER-47: a dist needs a module the snapshot lacks, as when it was written on another OS or
+# perl (a dynamic_config dist): the error says so
+subtest 'a dist needs a module the snapshot lacks' => sub {
+    $app->write_cpanfile("requires 'Test::Fatal';\n");
+    (my $without = $snap) =~ s/^  Try-Tiny-.*?\n(?=  \S|\z)//ms;
+    isnt $without, $snap, "Try-Tiny taken out";
+    $file->('cpanfile.snapshot')->spew($without);
+    $app->cmd($bead, "install", "--frozen");
+    is $app->exit_code, 1;
+    like $app->stderr, qr/Try::Tiny .*\(required by Test-Fatal-[\d.]+\) isn't in cpanfile\.snapshot.*If the snapshot was written on another OS or perl, a dist can need other modules here/;
+    $file->('cpanfile.snapshot')->spew($snap);
+};
+
 subtest 'no .sha256' => sub {
     $app->write_cpanfile("requires 'Test::Fatal';\n");
     $file->('cpanfile.snapshot.sha256')->remove;
