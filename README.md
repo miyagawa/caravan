@@ -194,7 +194,16 @@ a platform the snapshot wasn't written on, run `bead install` there once, for ex
 job, and commit what it adds. `bead install` keeps the pins another platform needs: an entry
 stays as long as the cpanfile reaches it through the requirements the snapshot recorded. It
 goes when the requirement that reached it is dropped, or when the dist that needed it moves
-to another release. `--frozen` on a platform whose needs aren't in the snapshot says so.
+to another release. A cpanfile can branch on the OS itself:
+
+```perl
+requires 'Try::Tiny';
+if ($^O eq 'MSWin32') { requires 'Win32::Console' }
+```
+
+`bead install` on Linux reads the cpanfile as macOS and Windows would too (with `$^O` set to
+darwin and MSWin32), so it keeps Windows' pins. A line removed for every OS lets its pins go.
+`--frozen` on a platform whose needs aren't in the snapshot says so.
 
 ### Scripts: bead run
 

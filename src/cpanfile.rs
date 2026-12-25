@@ -61,16 +61,39 @@ impl CpanFile {
         let Some(perl) = perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl")) else {
             bail!("reading {}: no perl to evaluate it", path.display());
         };
-        let mut cf = eval_with_perl(path, &perl).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
+        let v = run_shim(path, &perl, &[]).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
+        let mut cf = from_json(&v);
+        cf.absolute_urls(path);
+        Ok(cf)
+    }
+
+    /// The cpanfile as perl on each of these OSes reads it: evaluated with `$^O` set to each
+    /// (in one perl), so `if ($^O eq 'MSWin32') { ... }` and `osname` blocks follow it. An OS
+    /// whose evaluation dies (the cpanfile loads a module only that OS has) is left out.
+    pub fn load_for_os(path: &Path, perl: &Path, os: &[&str]) -> Result<Vec<(String, CpanFile)>> {
+        if os.is_empty() {
+            return Ok(vec![]);
+        }
+        let v = run_shim(path, perl, os).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
+        Ok(os
+            .iter()
+            .filter_map(|o| {
+                let mut cf = from_json(v.get(*o)?);
+                cf.absolute_urls(path);
+                Some((o.to_string(), cf))
+            })
+            .collect())
+    }
+
+    fn absolute_urls(&mut self, path: &Path) {
         let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
         if let Some(dir) = dir {
-            for o in cf.options.values_mut() {
+            for o in self.options.values_mut() {
                 if let Some(u) = &o.url {
                     o.url = Some(local_url(u, &dir));
                 }
             }
         }
-        Ok(cf)
     }
 
     pub fn prereqs_with(&self, features: &[String]) -> Prereqs {
@@ -105,8 +128,9 @@ pub fn local_url(url: &str, dir: &Path) -> String {
 const SHIM: &str = r#"
 use strict;
 use JSON::PP ();
-my $file = shift;
-my %r = (prereqs => {}, features => [], options => {}, mirrors => []);
+# the cpanfile, then optionally OS names: evaluate it once per OS with $^O set to it
+my($file, @os) = @ARGV;
+my %r;
 our($phase, $feature) = ('runtime', undef);
 sub _add {
     my($ph, $rel, $mod, @rest) = @_;
@@ -151,17 +175,32 @@ for my $rel (qw(requires recommends suggests conflicts)) {
 *osname = sub { my $code = pop; $code->() if grep { $_ eq $^O } @_ };
 package main;
 my $code = do { open my $fh, "<", $file or die "$file: $!"; local $/; <$fh> };
-my $ok = eval "package Module::CPANfile::Environment; no warnings; #line 1 \"$file\"\n$code; 1";
-die $@ unless $ok;
-print JSON::PP->new->canonical->encode(\%r);
+sub run {
+    %r = (prereqs => {}, features => [], options => {}, mirrors => []);
+    my $ok = eval "package Module::CPANfile::Environment; no warnings; #line 1 \"$file\"\n$code; 1";
+    return $ok ? +{%r} : undef;
+}
+my $json = JSON::PP->new->canonical;
+if (@os) {
+    # another OS's evaluation can fail here (it loads a module only that OS has): left out
+    my %by;
+    for my $os (@os) { local $^O = $os; my $r = run(); $by{$os} = $r if $r }
+    print $json->encode(\%by);
+} else {
+    my $r = run() or die $@;
+    print $json->encode($r);
+}
 "#;
 
-fn eval_with_perl(path: &Path, perl: &Path) -> Result<CpanFile> {
-    let out = Command::new(perl).arg("-e").arg(SHIM).arg(path).output()?;
+fn run_shim(path: &Path, perl: &Path, os: &[&str]) -> Result<serde_json::Value> {
+    let out = Command::new(perl).arg("-e").arg(SHIM).arg(path).args(os).output()?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+fn from_json(v: &serde_json::Value) -> CpanFile {
     let mut cf = CpanFile::default();
     let prereqs_from = |v: &serde_json::Value| {
         let mut p = Prereqs::default();
@@ -202,7 +241,7 @@ fn eval_with_perl(path: &Path, perl: &Path) -> Result<CpanFile> {
         );
     }
     cf.mirrors = v["mirrors"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-    Ok(cf)
+    cf
 }
 
 #[cfg(test)]
@@ -278,6 +317,27 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
         assert_eq!(cf.features[0].description, "SQLite support");
         assert_eq!(cf.options["Cookie::Baker"].dist.as_deref(), Some("KAZEBURO/Cookie-Baker-0.08.tar.gz"));
         assert_eq!(cf.mirrors, vec!["https://cpan.metacpan.org"]);
+    }
+
+    #[test]
+    fn for_os() {
+        let dir = std::env::temp_dir().join(format!("bead-cf-os-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("cpanfile");
+        std::fs::write(
+            &f,
+            "requires 'Try::Tiny';\nif ($^O eq 'MSWin32') { requires 'Win32::Foo' }\nosname 'darwin', sub { requires 'Mac::Foo' };\nif ($^O eq 'linux') { require Linux::Only::Not::Installed }\n",
+        )
+        .unwrap();
+        let perl = crate::perl::which("perl").unwrap();
+        let r = CpanFile::load_for_os(&f, &perl, &["darwin", "linux", "MSWin32"]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let names: Vec<&str> = r.iter().map(|(o, _)| o.as_str()).collect();
+        assert_eq!(names, ["darwin", "MSWin32"], "linux's evaluation dies, so it's left out");
+        let rt = |i: usize| r[i].1.prereqs.get("runtime", "requires").unwrap().clone();
+        assert!(rt(0).contains_key("Mac::Foo") && !rt(0).contains_key("Win32::Foo"));
+        assert!(rt(1).contains_key("Win32::Foo") && !rt(1).contains_key("Mac::Foo"));
+        assert!(rt(0).contains_key("Try::Tiny") && rt(1).contains_key("Try::Tiny"));
     }
 
     #[test]

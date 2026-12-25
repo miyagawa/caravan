@@ -200,7 +200,12 @@ to be installed at that moment).
   needs them; counting the running perl's core, it skipped them and the lock went round again.
   Writing the snapshot keeps the old entries another OS or perl needs: those reached from
   the requirements the old snapshot recorded for the dists still pinned at the same release.
-  Such a dist keeps both machines' recorded requirements, so the edges last.
+  Such a dist keeps both machines' recorded requirements, so the edges last. When there are
+  old entries this run didn't reach (only then), the cpanfile is also evaluated with `$^O`
+  set to each of darwin, linux and MSWin32 other than this OS, in one perl, and those
+  evaluations' requires (runtime, test, develop, every feature) reach old entries too, so a
+  cpanfile that branches on `$^O` keeps another OS's pins. An OS whose evaluation dies is
+  skipped.
 - **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or
   META is missing), the configure step runs and MYMETA is the truth, the same as cpanm. The
   scheduler cannot know those edges until the dist is configured, so the DAG grows while it runs.
@@ -253,7 +258,9 @@ implements Module::CPANfile's DSL (`requires`, `recommends`, `suggests`, `confli
 `on 'phase' => sub {}`, `configure_requires`, `build_requires`, `test_requires`,
 `author_requires`, `feature 'x', 'desc' => sub {}`, `osname`, `mirror`, and the
 `dist`/`mirror`/`url`/`git`/`ref`/`configure_args`/`env` options) and prints JSON. No CPAN
-modules are needed. As in Module::CPANfile, a module declared twice keeps the last line. The
+modules are needed. As in Module::CPANfile, a module declared twice keeps the last line.
+Given OS names after the file, the shim evaluates it once per OS with `local $^O` set to
+each (so `osname` follows too) and prints them keyed by OS (`CpanFile::load_for_os`). The
 writer (used by `add`/`remove`) edits the text in place and keeps comments and formatting.
 
 ## cpanfile.snapshot

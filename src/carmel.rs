@@ -1621,6 +1621,7 @@ impl App {
     /// the dists this snapshot still has at the same version, and through theirs in turn; such a
     /// dist keeps the union of both machines' requirements, so the edges outlast the next run. A
     /// requirement the cpanfile dropped, or a dist that moved to another release, lets them go.
+    /// What the cpanfile requires when evaluated as another OS (`$^O` branches) reaches them too.
     /// Install plans from each build's own MYMETA, so the union adds nothing there. Returns the
     /// kept pathnames.
     fn keep_other_platform_pins(&self, snap: &mut Snapshot) -> Vec<String> {
@@ -1651,6 +1652,8 @@ impl App {
             .filter(|d| snap.dists.iter().any(|n| n.name == d.name))
             .flat_map(|d| d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())))
             .collect();
+        // and what the cpanfile requires on another OS: `if ($^O eq 'MSWin32') { requires ... }`
+        wants.extend(self.other_os_requirements());
         let mut kept = vec![];
         loop {
             let before = candidates.len();
@@ -1670,6 +1673,27 @@ impl App {
             }
         }
         kept
+    }
+
+    /// The cpanfile's requires (runtime, test and develop, every feature's, as `requirements`)
+    /// when perl runs it on the OSes other than this one (darwin, linux, MSWin32): what a
+    /// cpanfile that branches on `$^O` asks for elsewhere. One perl evaluates them all.
+    fn other_os_requirements(&self) -> Vec<(String, String)> {
+        let perl = self.perl();
+        let here = perl.cfg("osname");
+        let os: Vec<&str> = ["darwin", "linux", "MSWin32"].into_iter().filter(|o| *o != here).collect();
+        let Ok(evals) = CpanFile::load_for_os(&self.cpanfile_path(), &perl.path, &os) else { return vec![] };
+        let mut wants = vec![];
+        for (_, cf) in evals {
+            let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).collect();
+            let prereqs = cf.prereqs_with(&feats);
+            for phase in ["runtime", "test", "develop"] {
+                if let Some(m) = prereqs.get(phase, "requires") {
+                    wants.extend(m.iter().map(|(m, r)| (m.clone(), r.clone())));
+                }
+            }
+        }
+        wants
     }
 
     fn check_and_save_integrity_keeping(&self, artifacts: &[&Artifact], kept: &[String]) -> Result<()> {
