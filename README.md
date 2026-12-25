@@ -174,6 +174,7 @@ vendor/cache"). With `--frozen`, it installs exactly the snapshot from the cache
 | CI | `bead install --frozen` |
 | deploy | `bead install --frozen`, with `-L local` if the app runs without bead |
 | deploy without CPAN access | `bead package` where the project installs; ship `vendor/cache` with the project; `bead install --frozen --cached` on the host |
+| deploy with each dist's own install step, without bead on the host | `bead package`; ship `vendor/cache`; `cpanm -L local --mirror file://$PWD/vendor/cache --mirror-only --installdeps .` on the host, or `carton install --cached` |
 
 ### One snapshot for several perls
 
