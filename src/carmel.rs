@@ -443,6 +443,8 @@ struct App {
     prefer_latest: std::cell::Cell<bool>,
     /// build.log of the last build that failed
     build_failure: std::cell::RefCell<Option<PathBuf>>,
+    /// the last build's dists that stopped because a dependency failed (Engine::bailed)
+    bailed: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh (PER-75)
     full_update: std::cell::Cell<bool>,
@@ -458,7 +460,7 @@ struct App {
 
 impl App {
     fn new(verbose: bool) -> App {
-        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
+        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
     }
 
     fn perl(&self) -> &Perl {
@@ -799,6 +801,7 @@ impl App {
         }
         let artifacts = engine.artifacts();
         let log = engine.log_path();
+        *self.bailed.borrow_mut() = engine.bailed();
         drop(engine);
         let _ = std::fs::remove_dir_all(&tmp);
         self.reload_repo();
@@ -861,6 +864,20 @@ impl App {
 
     /// bead's own commands: why `module` (wanted as `req`) has no artifact after a build
     fn explain_missing(&self, module: &str, req: &str, mirror: Option<&str>) -> String {
+        // the cpanfile names where it comes from (dist, url, git): CPAN's index isn't the
+        // question, its build is
+        if let Some(src) = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone()))) {
+            let base = src.trim_end_matches('/').rsplit('/').next().unwrap_or(&src).to_string();
+            let name = [".tar.gz", ".tgz", ".tar.bz2", ".zip", ".git"].iter().find_map(|x| base.strip_suffix(x)).unwrap_or(&base).to_string();
+            if let Some(deps) = self.bailed.borrow().get(&name) {
+                let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
+                return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
+            }
+            return match self.build_failure.borrow().as_ref() {
+                Some(log) => format!("error: {module} (from {src}) failed to build\n  build log: {}\n", log.display()),
+                None => format!("error: {module} (from {src}) didn't install\n"),
+            };
+        }
         let req = Requirement::parse(req).unwrap_or_default();
         let latest = mirror
             .and_then(|m| self.mirror_index(m)?.lookup(module))
@@ -883,6 +900,11 @@ impl App {
                             show_req(&req.as_string()),
                             crate::cooldown::human(crate::cooldown::secs())
                         );
+                    }
+                    // it wasn't built because what it needs failed: that's above, not its own build
+                    if let Some(deps) = self.bailed.borrow().get(&name) {
+                        let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
+                        return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
                     }
                     match self.build_failure.borrow().as_ref() {
                         Some(log) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", log.display()),
@@ -1354,7 +1376,15 @@ impl App {
                 // the causes first: a module nothing can satisfy, before the dists that didn't
                 // build (one waiting on it shows up as "failed to build" too)
                 let mut lines: Vec<String> = missing.map.iter().map(|(m, v)| self.explain_missing(m, v, mirror.as_deref())).collect();
-                lines.sort_by_key(|l| l.contains(" failed to build\n") || l.contains(" didn't install\n"));
+                lines.sort_by_key(|l| {
+                    if l.contains(" wasn't built: ") {
+                        2
+                    } else if l.contains(" failed to build\n") || l.contains(" didn't install\n") {
+                        1
+                    } else {
+                        0
+                    }
+                });
                 bail!("{}", lines.concat());
             }
             if !test_deps && prev.as_ref() == Some(&keys) {

@@ -22,7 +22,7 @@ use crate::runner::{self, Argv, Outcome, Spec};
 use crate::sync::Semaphore;
 use crate::version::Version;
 use anyhow::{Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -297,6 +297,8 @@ pub struct Engine {
     unpack_sem: Semaphore,
     install_lock: Mutex<()>,
     installed_dists: AtomicUsize,
+    /// dists that weren't built because their dependencies failed: name => what failed
+    bailed: Mutex<BTreeMap<String, Vec<String>>>,
     local_versions: Mutex<HashMap<String, Option<String>>>,
     mirror_indexes: Mutex<HashMap<String, IndexCell>>,
     local_index: OnceLock<Option<PackagesIndex>>,
@@ -415,6 +417,7 @@ impl Engine {
             cv: Condvar::new(),
             install_lock: Mutex::new(()),
             installed_dists: AtomicUsize::new(0),
+            bailed: Mutex::new(BTreeMap::new()),
             local_versions: Mutex::new(HashMap::new()),
             mirror_indexes: Mutex::new(HashMap::new()),
             local_index: OnceLock::new(),
@@ -1010,6 +1013,11 @@ impl Engine {
     }
 
     /// Distributions built (not reused) in this run
+    /// the dists that stopped because their dependencies failed, not their own build
+    pub fn bailed(&self) -> BTreeMap<String, Vec<String>> {
+        self.bailed.lock().unwrap().clone()
+    }
+
     pub fn built_count(&self) -> usize {
         self.installed_dists.load(Ordering::SeqCst)
     }
@@ -1714,6 +1722,7 @@ impl Engine {
         if !ok {
             job.fail(&format!("Installing the dependencies failed: {}", fail.join(", ")), true);
             job.fail(&format!("Bailing out the installation for {target}."), true);
+            self.bailed.lock().unwrap().insert(target.to_string(), fail);
             return false;
         }
         true
