@@ -56,7 +56,8 @@ impl Engine {
         let Some(tx) = self.ahead.lock().unwrap().clone() else { return };
         let Some((_, meta)) = Meta::load_first(dir, &["META.json", "META.yml"]) else { return };
         let phases: &[&str] = if self.opts.notest { &["configure", "build", "runtime"] } else { &["configure", "build", "runtime", "test"] };
-        for dep in deps_from_prereqs(&meta.effective_prereqs(&[]), phases, &["requires".to_string()]) {
+        // one that can't be merged fails when it's built
+        for dep in deps_from_prereqs(&meta.prereqs, phases, &["requires".to_string()]).unwrap_or_default() {
             if dep.module != "perl" {
                 let _ = tx.send((dep.module, dep.version));
             }

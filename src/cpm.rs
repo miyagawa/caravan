@@ -298,30 +298,26 @@ fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(St
         // a relative file: mirror in it is next to the cpanfile's real path, as its file:
         // urls are; --mirror stays relative to the working directory
         cf.absolute_mirrors(Path::new(&path))?;
-        Ok((path, cf.prereqs_with(&a.features), Some(cf)))
+        let prereqs = cf.prereqs_with(&a.features).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+        Ok((path, prereqs, Some(cf)))
     };
-    let from_meta = |path: &str, meta: crate::meta::Meta| {
+    let from_meta = |path: &str, meta: crate::meta::Meta| -> anyhow::Result<_> {
         loading(path);
-        let mut p = meta.prereqs.clone();
-        for f in meta.features.iter().filter(|f| a.all_features || a.features.contains(&f.name)) {
-            for ((phase, rel), reqs) in &f.prereqs.map {
-                for (m, v) in reqs {
-                    p.add(phase, rel, m, v);
-                }
-            }
-        }
-        (path.to_string(), p, None)
+        let chosen: Vec<String> = meta.features.iter().map(|f| f.name.clone()).filter(|n| a.all_features || a.features.contains(n)).collect();
+        let p = meta.effective_prereqs(&chosen).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+        Ok((path.to_string(), p, None))
     };
     // a cpmfile goes into the model a cpanfile does, so its sources, features and pins work the same
     let from_cpmfile = |path: String| -> anyhow::Result<_> {
         loading(&path);
         let cf = crate::cpmfile::load(Path::new(&path))?;
-        Ok((path, cf.prereqs_with(&a.features), Some(cf)))
+        let prereqs = cf.prereqs_with(&a.features).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+        Ok((path, prereqs, Some(cf)))
     };
     match file {
         Some(DepFile::Cpmfile(path)) => return from_cpmfile(path),
         Some(DepFile::Cpanfile(path)) => return from_cpanfile(path),
-        Some(DepFile::Metafile(path)) => return Ok(from_meta(&path, crate::meta::Meta::load(Path::new(&path))?)),
+        Some(DepFile::Metafile(path)) => return from_meta(&path, crate::meta::Meta::load(Path::new(&path))?),
         None => {}
     }
     if Path::new("cpm.yml").is_file() {
@@ -333,7 +329,7 @@ fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(St
     if let Ok(meta) = crate::meta::Meta::load(Path::new("META.json"))
         && meta.dynamic_config == Some(false)
     {
-        return Ok(from_meta("META.json", meta));
+        return from_meta("META.json", meta);
     }
     for script in ["Build.PL", "Makefile.PL"] {
         if Path::new(script).is_file() {
@@ -353,7 +349,7 @@ fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(St
             }
             // MYMETA.yml when that's all the configure wrote (an old Module::Install or MakeMaker)
             let name = if Path::new("MYMETA.json").is_file() || !Path::new("MYMETA.yml").is_file() { "MYMETA.json" } else { "MYMETA.yml" };
-            return Ok(from_meta(name, crate::meta::Meta::load(Path::new(name))?));
+            return from_meta(name, crate::meta::Meta::load(Path::new(name))?);
         }
     }
     anyhow::bail!("There's no cpm.yml or cpanfile here (or a static META.json, Build.PL or Makefile.PL) to install from")

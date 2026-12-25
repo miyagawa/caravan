@@ -68,22 +68,18 @@ impl Dep {
     }
 }
 
-fn deps_from_prereqs(prereqs: &Prereqs, phases: &[&str], types: &[String]) -> Vec<Dep> {
+/// The dependencies of these phases, of each relationship bead installs (`types`: requires,
+/// and recommends or suggests when asked; never conflicts), merged as cpanm's
+/// merged_requirements: Err on a requirement two phases can't share, or one that doesn't
+/// parse, for the caller to fail the dist with (cpanm croaks).
+fn deps_from_prereqs(prereqs: &Prereqs, phases: &[&str], types: &[String]) -> Result<Vec<Dep>, String> {
     let mut deps = vec![];
     for typ in types {
-        let mut merged = Requirements::default();
-        for phase in phases {
-            if let Some(m) = prereqs.get(phase, typ) {
-                for (module, ver) in m {
-                    merged.add(module, ver);
-                }
-            }
-        }
-        for (module, ver) in merged.map {
+        for (module, ver) in prereqs.merged_requirements(phases, typ, None)?.map {
             deps.push(Dep::new(&module, &ver, typ));
         }
     }
-    deps
+    Ok(deps)
 }
 
 type TaskId = usize;
@@ -1266,7 +1262,13 @@ impl Engine {
         job.emit(&Event::UsingArtifact { dir });
         let meta = crate::store::load_meta(dir).unwrap_or_default();
         // it's built: what its users need is its runtime dependencies, not its build ones
-        let deps = deps_from_prereqs(&meta.effective_prereqs(&[]), &["runtime"], &self.opts.install_types);
+        let deps = match deps_from_prereqs(&meta.prereqs, &["runtime"], &self.opts.install_types) {
+            Ok(d) => d,
+            Err(e) => {
+                job.fail(&format!("{}: {e}", dist.distvname), true);
+                return DepOutcome::Failed;
+            }
+        };
         if !self.install_deps_bailout(job, id, &dist.distvname, depth, &deps) {
             return DepOutcome::Failed;
         }
@@ -2255,7 +2257,10 @@ impl Engine {
         let Some(meta) = meta else {
             return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
         };
-        let mut deps = deps_from_prereqs(&meta.effective_prereqs(&self.features_for(&meta, depth)), &["build", "runtime"], &self.opts.install_types);
+        // one its requirements can't be merged for goes the usual way, which fails it once
+        let Ok(mut deps) = meta.effective_prereqs(&self.features_for(&meta, depth)).and_then(|p| deps_from_prereqs(&p, &["build", "runtime"], &self.opts.install_types)) else {
+            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
+        };
         self.merge_with_cpanfile(&mut deps, false);
         let early: Vec<Dep> = deps.into_iter().filter(|d| d.is_requirement() && d.module != "perl" && self.should_install(job, &d.module, &d.version)).collect();
         if early.is_empty() {
@@ -2311,7 +2316,13 @@ impl Engine {
         // configure_args go to a Makefile.PL, which a static install doesn't run
         let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && self.opts.static_install && !crate::disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
-            deps_from_prereqs(&meta.effective_prereqs(&features), &["configure"], &self.opts.install_types)
+            match meta.effective_prereqs(&features).and_then(|p| deps_from_prereqs(&p, &["configure"], &self.opts.install_types)) {
+                Ok(d) => d,
+                Err(e) => {
+                    job.fail(&format!("{}: {e}", dist.distvname), true);
+                    return DepOutcome::Failed;
+                }
+            }
         } else {
             vec![]
         };
@@ -2397,19 +2408,39 @@ impl Engine {
         let mut deps = match &state.cpanfile {
             Some(cf) => {
                 let feats = self.features_from(&cf.features, depth);
-                let prereqs = cf.prereqs_with(&feats);
-                let mut reqs = Requirements::default();
-                for phase in &want_phases {
-                    if let Some(m) = prereqs.get(phase, "requires") {
-                        for (module, r) in m {
-                            reqs.add(module, r);
-                        }
+                // a conflict in the cpanfile, between a feature and the rest or between
+                // phases, fails as CPAN::Meta::Requirements croaks in cpanm
+                let prereqs = match cf.prereqs_with(&feats) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        job.fail(&format!("{e:#}"), true);
+                        return DepOutcome::Failed;
+                    }
+                };
+                let reqs = match prereqs.merged_requirements(&want_phases, "requires", Some("the cpanfile")) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        job.fail(&e, true);
+                        return DepOutcome::Failed;
+                    }
+                };
+                *self.cpanfile_requirements.lock().unwrap() = Some(reqs);
+                // the cpanfile's requires merged above; its recommends and suggests here
+                match deps_from_prereqs(&prereqs, &want_phases, &self.opts.install_types) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        job.fail(&format!("the cpanfile: {e}"), true);
+                        return DepOutcome::Failed;
                     }
                 }
-                *self.cpanfile_requirements.lock().unwrap() = Some(reqs);
-                deps_from_prereqs(&prereqs, &want_phases, &self.opts.install_types)
             }
-            None => self.find_prereqs(job, dir, &meta, depth, &want_phases),
+            None => match self.find_prereqs(job, dir, &meta, depth, &want_phases) {
+                Ok(d) => d,
+                Err(e) => {
+                    job.fail(&format!("{}: {e}", dist.distvname), true);
+                    return DepOutcome::Failed;
+                }
+            },
         };
         if stuff.len() > 8 && stuff[..8].eq_ignore_ascii_case("Bundle::") {
             deps.extend(bundle_deps(dir, stuff));
@@ -2454,7 +2485,8 @@ impl Engine {
             && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none()
             && !crate::disabled("split-deps");
         let (deps, later): (Vec<Dep>, Vec<Dep>) = if split {
-            let mut build = self.find_prereqs(job, dir, &meta, depth, &["build"]);
+            // its phases merged above; the build phase's alone can't fail
+            let mut build = self.find_prereqs(job, dir, &meta, depth, &["build"]).unwrap_or_default();
             self.merge_with_cpanfile(&mut build, false);
             let names: HashSet<String> = build.iter().map(|d| d.module.clone()).collect();
             let (now, later): (Vec<Dep>, Vec<Dep>) = deps.into_iter().partition(|d| names.contains(&d.module) || d.module == "perl");
@@ -2791,7 +2823,7 @@ impl Engine {
     /// cpanm's extract_meta_prereqs: the first of MYMETA.json, MYMETA.yml (then META.json,
     /// META.yml for a static META) that exists; if that one doesn't load, no deps. Features
     /// are chosen from that file's own (a Makefile.PL may add some to MYMETA).
-    fn find_prereqs(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize, phases: &[&str]) -> Vec<Dep> {
+    fn find_prereqs(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize, phases: &[&str]) -> Result<Vec<Dep>, String> {
         let mut names = vec!["MYMETA.json", "MYMETA.yml"];
         if meta.dynamic_config == Some(false) {
             names.extend(["META.json", "META.yml"]);
@@ -2802,7 +2834,7 @@ impl Engine {
                 job.chat(&format!("Checking dependencies from {n} ...\n"));
                 if let Ok(mymeta) = Meta::load(&p) {
                     let feats = self.features_for(&mymeta, depth);
-                    let mut prereqs = mymeta.effective_prereqs(&feats);
+                    let mut prereqs = mymeta.effective_prereqs(&feats)?;
                     // Module::Install 1.04 bogus EUMM build requirement (cpanm #463)
                     if dir.join("inc/Module/Install.pm").exists() {
                         for phase in ["build", "test", "runtime"] {
@@ -2820,7 +2852,7 @@ impl Engine {
         if dir.join("Makefile.PL").exists() || dir.join("Build.PL").exists() {
             job.fail("No MYMETA file is found after configure. Your toolchain is too old?", false);
         }
-        vec![]
+        Ok(vec![])
     }
 
     fn use_unsafe_inc(&self, job: &mut Job, meta: &Meta) -> String {
@@ -3561,7 +3593,7 @@ fn save_mymeta(dir: &Path, blib_meta: &Path) -> Result<()> {
 }
 
 fn meta_perl(meta: &Meta) -> Option<String> {
-    let prereqs = meta.effective_prereqs(&[]);
+    let prereqs = &meta.prereqs;
     ["configure", "build", "runtime"]
         .iter()
         .filter_map(|phase| prereqs.get(phase, "requires")?.get("perl").cloned())
@@ -3731,6 +3763,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&w);
     }
 
+    #[test]
+    fn deps_from_prereqs_merges_what_it_installs() {
+        let mut p = Prereqs::default();
+        p.add("runtime", "requires", "Bar", "== 1.0");
+        p.add("test", "requires", "Bar", "2");
+        p.add("runtime", "conflicts", "Gone", "== 1.0");
+        p.add("build", "conflicts", "Gone", "< 0.5");
+        p.add("runtime", "requires", "Net::HTTP", ">= 0, != 6.04");
+        p.add("build", "requires", "Net::HTTP", "6");
+        let all = ["requires".to_string(), "recommends".to_string(), "suggests".to_string()];
+        // a dist's `conflicts` that can't merge fail nothing: they aren't merged
+        let deps = deps_from_prereqs(&p, &["build", "runtime"], &all).unwrap();
+        assert_eq!(deps.iter().map(|d| (d.module.as_str(), d.version.as_str())).collect::<Vec<_>>(), [("Bar", "== 1.0"), ("Net::HTTP", ">= 6, != 6.04")]);
+        assert!(deps.iter().all(|d| d.module != "Gone"));
+        assert_eq!(
+            deps_from_prereqs(&p, &["build", "test", "runtime"], &all).unwrap_err(),
+            "conflicting requirements for Bar: test requires >= 2, and runtime requires == 1.0 (exact specification 1.0 outside of range '2')"
+        );
+    }
+
     /// A configure that writes only MYMETA.yml: blib/meta gets it as MYMETA.json, and an
     /// artifact without that copy is read from the YAML (PER-152).
     #[test]
@@ -3740,13 +3792,13 @@ mod tests {
         let blib_meta = d.join("blib/meta");
         std::fs::create_dir_all(&blib_meta).unwrap();
         std::fs::write(d.join("MYMETA.yml"), "---\nname: Foo\nversion: '1'\nrequires:\n  Bar: 0\nbuild_requires:\n  Test::More: 0.88\nmeta-spec:\n  version: '1.4'\n").unwrap();
-        let runtime = |m: &Meta| m.effective_prereqs(&[]).get("runtime", "requires").and_then(|r| r.get("Bar")).cloned();
+        let runtime = |m: &Meta| m.prereqs.get("runtime", "requires").and_then(|r| r.get("Bar")).cloned();
         // an artifact saved before the conversion: the YAML itself
         assert_eq!(crate::store::load_meta(&d).as_ref().and_then(runtime).as_deref(), Some("0"));
         save_mymeta(&d, &blib_meta).unwrap();
         let saved = Meta::load(&blib_meta.join("MYMETA.json")).unwrap();
         assert_eq!(runtime(&saved).as_deref(), Some("0"));
-        assert_eq!(saved.effective_prereqs(&[]).get("build", "requires").and_then(|r| r.get("Test::More")).map(String::as_str), Some("0.88"));
+        assert_eq!(saved.prereqs.get("build", "requires").and_then(|r| r.get("Test::More")).map(String::as_str), Some("0.88"));
         assert_eq!(saved.name, "Foo");
         // MYMETA.json, when the configure wrote one, is copied as it is
         std::fs::write(d.join("MYMETA.json"), r#"{"name":"Foo","version":"1","meta-spec":{"version":2},"prereqs":{"runtime":{"requires":{"Baz":"2"}}}}"#).unwrap();

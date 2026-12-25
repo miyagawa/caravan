@@ -292,6 +292,14 @@ selects. `bead install --no-features` selects none either way. `bead add` and
 `bead update` keep the selection you made last with `--feature`, `--all-features` or
 `--no-features`; a selection that came from bead.toml follows bead.toml when it changes.
 
+Because the snapshot covers every feature, a feature's requirement must merge with
+the rest of the cpanfile. If a feature asks for `Foo >= 2` and the cpanfile asks for
+`Foo == 1.00`, `bead install` fails and names both requirements and where each comes
+from. Requirements that only narrow the range, such as `>= 1` with `< 3`, merge. A
+conflict between phases (runtime and test, for example) fails the same way, and so
+does a version that isn't one, such as `1.x`. A CPAN dist whose own requirements
+conflict across its phases fails to install, and so does anything that depends on it.
+
 ### Several cpanfiles
 
 Features cover optional modules within one snapshot. For a separate set of

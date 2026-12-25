@@ -1018,22 +1018,12 @@ impl App {
         let cf = self.cpanfile()?;
         let prereqs = if self.carton.is_some() || native() {
             let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !features.contains(n)).collect();
-            cf.prereqs_with(&feats)
+            cf.prereqs_with(&feats)?
         } else {
             cf.prereqs.clone()
         };
-        let mut reqs = Requirements::default();
-        for phase in ["runtime", "test", "develop"] {
-            if phases.contains(&phase) {
-                continue;
-            }
-            if let Some(m) = prereqs.get(phase, "requires") {
-                for (module, req) in m {
-                    reqs.try_add(module, req).map_err(|e| anyhow!("{module}: {e}\n"))?;
-                }
-            }
-        }
-        Ok(reqs)
+        let phases: Vec<&str> = ["runtime", "test", "develop"].into_iter().filter(|p| !phases.contains(p)).collect();
+        prereqs.merged_requirements(&phases, "requires", Some("the cpanfile")).map_err(|e| anyhow!("{e}\n"))
     }
 
     /// The lowest perl the cpanfile's `requires 'perl'` allows, read as CPAN::Meta and the
@@ -2236,7 +2226,7 @@ impl App {
         // what the built dists' test suites ask for
         let mut wants: Vec<(String, String)> = vec![];
         for a in artifacts {
-            if let Some(m) = a.meta().and_then(|meta| meta.effective_prereqs(&[]).get("test", "requires").cloned()) {
+            if let Some(m) = a.meta().and_then(|meta| meta.prereqs.get("test", "requires").cloned()) {
                 wants.extend(m);
             }
         }
@@ -2337,7 +2327,8 @@ impl App {
         let Ok(evals) = CpanFile::load_for_os(&self.cpanfile_path(), &perl.path, &os) else { return vec![] };
         let requires = |cf: &CpanFile| -> Vec<(String, String)> {
             let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).collect();
-            let prereqs = cf.prereqs_with(&feats);
+            // a conflict here is this OS's too, and reported where it's resolved
+            let Ok(prereqs) = cf.prereqs_with(&feats) else { return vec![] };
             ["runtime", "test", "develop"].into_iter().filter_map(|phase| prereqs.get(phase, "requires")).flat_map(|m| m.iter().map(|(m, r)| (m.clone(), r.clone()))).collect()
         };
         let own: HashSet<(String, String)> = evals.iter().filter(|(o, _)| o == here).flat_map(|(_, cf)| requires(cf)).collect();
@@ -3637,7 +3628,7 @@ impl App {
                 if let Some(a) = repo.by_path(p)
                     && selected(a)
                     && let Some(meta) = a.meta()
-                        && let Some(m) = meta.effective_prereqs(&[]).get("test", "requires") {
+                        && let Some(m) = meta.prereqs.get("test", "requires") {
                             for (module, r) in m {
                                 test_reqs.add(module, r);
                             }

@@ -62,7 +62,7 @@ impl CpanFile {
             bail!("reading {}: no perl to evaluate it", path.display());
         };
         let v = run_shim(path, &perl, &[]).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
-        let mut cf = from_json(&v);
+        let mut cf = from_json(&v).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
         cf.absolute_urls(path)?;
         Ok(cf)
     }
@@ -78,7 +78,7 @@ impl CpanFile {
         let mut all = vec![];
         for o in os {
             if let Some(v) = v.get(*o) {
-                let mut cf = from_json(v);
+                let mut cf = from_json(v).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
                 cf.absolute_urls(path)?;
                 all.push((o.to_string(), cf));
             }
@@ -124,14 +124,11 @@ impl CpanFile {
         Ok(())
     }
 
-    pub fn prereqs_with(&self, features: &[String]) -> Prereqs {
-        let mut p = self.prereqs.clone();
-        for f in &self.features {
-            if features.contains(&f.name) {
-                p.merge(&f.prereqs);
-            }
-        }
-        p
+    /// The prereqs with these features' merged in, as Module::CPANfile's prereqs_with: a
+    /// requirement a feature can't merge with (`== 1.00` and a feature's `>= 2`) is an error
+    /// naming the module, both requirements and where each comes from.
+    pub fn prereqs_with(&self, features: &[String]) -> Result<Prereqs> {
+        self.prereqs.with_features(&self.features, features, "the cpanfile").map_err(|e| anyhow!(e))
     }
 
     pub fn options_for(&self, module: &str) -> Option<&ModuleOptions> {
@@ -231,27 +228,30 @@ fn run_shim(path: &Path, perl: &Path, os: &[&str]) -> Result<serde_json::Value> 
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
-fn from_json(v: &serde_json::Value) -> CpanFile {
+fn from_json(v: &serde_json::Value) -> Result<CpanFile> {
     let mut cf = CpanFile::default();
-    let prereqs_from = |v: &serde_json::Value| {
+    let prereqs_from = |v: &serde_json::Value| -> Result<Prereqs> {
         let mut p = Prereqs::default();
         if let Some(ph) = v.as_object() {
             for (phase, rels) in ph {
                 for (rel, mods) in rels.as_object().into_iter().flatten() {
                     for (m, r) in mods.as_object().into_iter().flatten() {
-                        p.add(phase, rel, m, r.as_str().unwrap_or("0"));
+                        // a version CPAN::Meta::Requirements can't read is an error, as it is
+                        // when Module::CPANfile's prereqs are read
+                        let r = r.as_str().unwrap_or("0");
+                        crate::requirements::check_versions(r).and_then(|()| p.try_add(phase, rel, m, r)).map_err(|e| anyhow!("{m}: {e}"))?;
                     }
                 }
             }
         }
-        p
+        Ok(p)
     };
-    cf.prereqs = prereqs_from(&v["prereqs"]);
+    cf.prereqs = prereqs_from(&v["prereqs"])?;
     for f in v["features"].as_array().into_iter().flatten() {
         cf.features.push(Feature {
             name: f["name"].as_str().unwrap_or("").into(),
             description: f["description"].as_str().unwrap_or("").into(),
-            prereqs: prereqs_from(&f["prereqs"]),
+            prereqs: prereqs_from(&f["prereqs"])?,
         });
     }
     for (m, o) in v["options"].as_object().into_iter().flatten() {
@@ -272,7 +272,7 @@ fn from_json(v: &serde_json::Value) -> CpanFile {
         );
     }
     cf.mirrors = v["mirrors"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-    cf
+    Ok(cf)
 }
 
 #[cfg(test)]
@@ -289,6 +289,42 @@ mod tests {
         let r = CpanFile::load(&f, None);
         let _ = std::fs::remove_dir_all(&dir);
         r
+    }
+
+    #[test]
+    fn feature_conflicts() {
+        let cf = eval(
+            r#"
+requires 'Foo', '== 1.00';
+requires 'Bar', '>= 1';
+on test => sub { requires 'Baz', '1.0' };
+feature 'pg', 'PostgreSQL' => sub {
+    requires 'Foo', '>= 2';
+    requires 'Bar', '< 3';
+};
+feature 'narrow', 'Narrow' => sub { requires 'Bar', '< 2' };
+feature 'a', 'A' => sub { on test => sub { requires 'Baz', '< 1.5' } };
+feature 'b', 'B' => sub { on test => sub { requires 'Baz', '2' } };
+"#,
+        )
+        .unwrap();
+        let e = cf.prereqs_with(&["pg".into()]).unwrap_err().to_string();
+        assert_eq!(e, "conflicting requirements for Foo: the cpanfile requires Foo == 1.00, and feature 'pg' requires Foo >= 2 (minimum 2 exceeds exact specification 1.00)");
+        // ranges that narrow merge
+        let p = cf.prereqs_with(&["narrow".into()]).unwrap();
+        assert_eq!(p.get("runtime", "requires").unwrap()["Bar"], ">= 1, < 2");
+        // where the merged one came from, and the phase
+        let e = cf.prereqs_with(&["a".into(), "b".into()]).unwrap_err().to_string();
+        assert_eq!(e, "conflicting requirements for Baz: the cpanfile and feature 'a' require Baz >= 1.0, < 1.5 on test, and feature 'b' requires Baz >= 2 on test (minimum 2 exceeds maximum 1.5)");
+        assert!(cf.prereqs_with(&[]).is_ok());
+    }
+
+    #[test]
+    fn unparsable_version_fails() {
+        let e = eval("requires 'Foo', '>= 1.x';\n").unwrap_err().to_string();
+        assert!(e.ends_with("cpanfile: Foo: invalid version '1.x' in requirement '>= 1.x'"), "{e}");
+        let e = eval("feature 'f', 'F' => sub { requires 'Foo', '== ' };\n").unwrap_err().to_string();
+        assert!(e.contains("Foo: no version after '=='"), "{e}");
     }
 
     #[test]
@@ -399,6 +435,6 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
         let o = cf.options_for("Cookie::Baker").unwrap();
         assert_eq!(o.dist.as_deref(), Some("KAZEBURO/Cookie-Baker-0.08.tar.gz"));
         assert_eq!(o.mirror.as_deref(), Some("http://www.cpan.org/"));
-        assert!(cf.prereqs_with(&[]).get("runtime", "requires").unwrap().contains_key("Try::Tiny"));
+        assert!(cf.prereqs_with(&[]).unwrap().get("runtime", "requires").unwrap().contains_key("Try::Tiny"));
     }
 }

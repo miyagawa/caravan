@@ -211,7 +211,7 @@ impl Artifact {
         let mut phases: BTreeMap<String, u8> = BTreeMap::new();
         let mut declared_configure = HashMap::new();
         if let Some(meta) = self.meta() {
-            let prereqs = meta.effective_prereqs(&[]);
+            let prereqs = &meta.prereqs;
             for (phase, bit) in [("configure", phase::CONFIGURE), ("build", phase::BUILD), ("runtime", phase::RUNTIME)] {
                 if let Some(m) = prereqs.get(phase, "requires") {
                     for (module, req) in m {
@@ -248,7 +248,8 @@ impl Artifact {
     pub fn runtime_prereqs(&self, rels: &[&str], features: &[String]) -> Requirements {
         let mut reqs = Requirements::default();
         if let Some(meta) = self.meta() {
-            let p = meta.effective_prereqs(features);
+            // a built artifact: a feature that can't be merged failed its build
+            let p = meta.effective_prereqs(features).unwrap_or_else(|_| meta.prereqs.clone());
             for rel in rels {
                 if let Some(m) = p.get("runtime", rel) {
                     for (module, req) in m {

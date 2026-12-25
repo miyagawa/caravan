@@ -19,27 +19,104 @@ impl Prereqs {
         self.map.get(&(phase.to_string(), rel.to_string()))
     }
 
+    /// Record a requirement as a META or cpm.yml names it, for one (phase, relationship):
+    /// a module named twice merges. One that doesn't parse (left after Converter's cleaning)
+    /// is kept as written, so merging it into a dist's requirements is the error
+    /// ([`Self::merged_requirements`]). It can't conflict: a META's module map has a module
+    /// once, and `Foo: Bar` (old META.yml) adds both at 0.
     pub fn add(&mut self, phase: &str, rel: &str, module: &str, req: &str) {
         let m = self.map.entry((phase.to_string(), rel.to_string())).or_default();
-        match m.get_mut(module) {
-            None => {
-                let canon = crate::requirements::Requirement::parse(req).map(|r| r.as_string()).unwrap_or_else(|_| req.to_string());
-                m.insert(module.to_string(), canon);
-            }
-            Some(existing) => {
-                let mut a = crate::requirements::Requirement::parse(existing).unwrap_or_default();
-                a.merge(&crate::requirements::Requirement::parse(req).unwrap_or_default());
-                *existing = a.as_string();
-            }
+        if crate::requirements::try_add_to(m, module, req).is_err() {
+            m.insert(module.to_string(), req.to_string());
         }
     }
 
-    pub fn merge(&mut self, other: &Prereqs) {
-        for ((phase, rel), mods) in &other.map {
-            for (m, r) in mods {
-                self.add(phase, rel, m, r);
+    /// Add a requirement, Err on a conflict or an unparsable one (CPAN::Meta::Requirements'
+    /// croak), as for the user's cpanfile.
+    pub fn try_add(&mut self, phase: &str, rel: &str, module: &str, req: &str) -> std::result::Result<(), String> {
+        crate::requirements::try_add_to(self.map.entry((phase.to_string(), rel.to_string())).or_default(), module, req)
+    }
+
+    /// CPAN::Meta::Prereqs' merged_requirements: these phases' `rel` requirements in one
+    /// set. Err on a conflict between phases, or a requirement that doesn't parse, naming the
+    /// module, both requirements and their phases. `source` (`the cpanfile`) says where they
+    /// come from; a dist's own (None) says only the phases, the caller names the dist:
+    /// `conflicting requirements for Bar: runtime requires == 1.0, and test requires >= 2`.
+    pub fn merged_requirements(&self, phases: &[&str], rel: &str, source: Option<&str>) -> std::result::Result<crate::requirements::Requirements, String> {
+        let mut reqs = crate::requirements::Requirements::default();
+        let mut on: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for phase in phases {
+            for (m, r) in self.get(phase, rel).into_iter().flatten() {
+                if let Err(e) = reqs.try_add(m, r) {
+                    let show = crate::requirements::display;
+                    let why = e.strip_prefix("illegal requirements: ").unwrap_or(&e);
+                    let Some(had) = reqs.get(m) else {
+                        return Err(format!("{m}: {why} ({phase} {rel})"));
+                    };
+                    let had_on = on.get(m.as_str()).cloned().unwrap_or_default();
+                    return Err(match source {
+                        Some(source) => format!("conflicting requirements for {m}: {source} {rel} {m} {} on {}, and {m} {} on {phase} ({why})", show(had), had_on.join(" and "), show(r)),
+                        None => {
+                            let verb = if had_on.len() > 1 { rel.strip_suffix('s').unwrap_or(rel) } else { rel };
+                            format!("conflicting requirements for {m}: {} {verb} {}, and {phase} {rel} {} ({why})", had_on.join(" and "), show(had), show(r))
+                        }
+                    });
+                }
+                on.entry(m).or_default().push(phase);
             }
         }
+        Ok(reqs)
+    }
+
+    /// These prereqs with the chosen features' merged in, as CPAN::Meta's effective_prereqs
+    /// and Module::CPANfile's prereqs_with: Err on a requirement a feature can't merge with,
+    /// naming the module, both requirements and where each comes from (`base`: `the cpanfile`,
+    /// `the META`, or with it the features merged before).
+    pub fn with_features(&self, features: &[Feature], chosen: &[String], base: &str) -> std::result::Result<Prereqs, String> {
+        let mut p = self.clone();
+        // (phase, rel, module) -> the features its requirement so far comes from
+        let mut from: BTreeMap<(&str, &str, &str), Vec<String>> = BTreeMap::new();
+        for f in features.iter().filter(|f| chosen.contains(&f.name)) {
+            for ((phase, rel), mods) in &f.prereqs.map {
+                for (m, r) in mods {
+                    let before = p.get(phase, rel).and_then(|x| x.get(m)).cloned();
+                    let here = format!("feature '{}'", f.name);
+                    // only what bead installs from is merged strictly: a feature's `conflicts`
+                    // (or an x_ relationship) is kept as the feature has it, and fails nothing
+                    if !["requires", "recommends", "suggests"].contains(&rel.as_str()) {
+                        let m_ = p.map.entry((phase.clone(), rel.clone())).or_default();
+                        if crate::requirements::try_add_to(m_, m, r).is_err() {
+                            m_.insert(m.clone(), r.clone());
+                        }
+                        continue;
+                    }
+                    if let Err(e) = p.try_add(phase, rel, m, r) {
+                        let why = e.strip_prefix("illegal requirements: ").unwrap_or(&e);
+                        let Some(before) = before else {
+                            return Err(format!("{m}: {why} ({here})"));
+                        };
+                        let mut there: Vec<String> = vec![];
+                        if self.get(phase, rel).is_some_and(|x| x.contains_key(m)) {
+                            there.push(base.to_string());
+                        }
+                        there.extend(from.get(&(phase.as_str(), rel.as_str(), m.as_str())).into_iter().flatten().cloned());
+                        let verb = |n: usize| if n > 1 { rel.strip_suffix('s').unwrap_or(rel).to_string() } else { rel.clone() };
+                        let on = if phase == "runtime" { String::new() } else { format!(" on {phase}") };
+                        let show = crate::requirements::display;
+                        return Err(format!(
+                            "conflicting requirements for {m}: {} {} {m} {}{on}, and {here} {} {m} {}{on} ({why})",
+                            there.join(" and "),
+                            verb(there.len()),
+                            show(&before),
+                            verb(1),
+                            show(r)
+                        ));
+                    }
+                    from.entry((phase.as_str(), rel.as_str(), m.as_str())).or_default().push(here);
+                }
+            }
+        }
+        Ok(p)
     }
 
     /// A v2 prereqs hash, cleaned up as CPAN::Meta::Converter does: phases and relationships
@@ -350,15 +427,11 @@ impl Meta {
         m
     }
 
-    /// effective_prereqs with the given optional features enabled.
-    pub fn effective_prereqs(&self, features: &[String]) -> Prereqs {
-        let mut p = self.prereqs.clone();
-        for f in &self.features {
-            if features.iter().any(|x| x == &f.name) {
-                p.merge(&f.prereqs);
-            }
-        }
-        p
+    /// effective_prereqs with the given optional features enabled: Err on a feature's
+    /// requirement that can't merge with the rest (CPAN::Meta croaks). With no features,
+    /// it's `prereqs`.
+    pub fn effective_prereqs(&self, features: &[String]) -> std::result::Result<Prereqs, String> {
+        self.prereqs.with_features(&self.features, features, "the META")
     }
 }
 
@@ -438,6 +511,54 @@ pub fn yaml_documents(text: &str) -> Result<Vec<Value>> {
 mod tests {
     use super::*;
 
+    fn prereqs(v: serde_json::Value) -> Prereqs {
+        Prereqs::from_v2(&v)
+    }
+
+    #[test]
+    fn a_dists_phases_merge_strictly() {
+        let p = prereqs(serde_json::json!({
+            "runtime": {"requires": {"Bar": "== 1.0", "Net::HTTP": ">= 0, != 6.04, != 6.05", "Net::SSLeay": "> 1.45"}, "conflicts": {"Gone": "== 1.0"}},
+            "build": {"requires": {"Bar": "2"}, "conflicts": {"Gone": "< 0.5"}},
+            "test": {"requires": {"Net::HTTP": "6", "Net::SSLeay": "1.5"}},
+        }));
+        assert_eq!(
+            p.merged_requirements(&["runtime", "build"], "requires", None).unwrap_err(),
+            "conflicting requirements for Bar: runtime requires == 1.0, and build requires >= 2 (minimum 2 exceeds exact specification 1.0)"
+        );
+        // != and > narrow another phase's >=, as on CPAN (Net-Twitter, Protocol-HTTP2)
+        let r = p.merged_requirements(&["runtime", "test"], "requires", None).unwrap();
+        assert_eq!(r.get("Net::HTTP"), Some(">= 6, != 6.04, != 6.05"));
+        assert_eq!(r.get("Net::SSLeay"), Some("1.5"));
+        // conflicts aren't requirements: merged, these two would fail (`== 1.0`, `< 0.5`), but
+        // the engine merges only what it installs (engine's deps_from_prereqs test), and a
+        // feature's conflicts replace the rest's
+        assert!(p.merged_requirements(&["runtime", "build"], "conflicts", None).is_err());
+        let mut m = Meta { prereqs: p.clone(), ..Default::default() };
+        m.features.push(Feature { name: "f".into(), description: String::new(), prereqs: prereqs(serde_json::json!({"runtime": {"conflicts": {"Gone": "== 2"}}})) });
+        let e = m.effective_prereqs(&["f".into()]).unwrap();
+        assert_eq!(e.get("runtime", "conflicts").unwrap()["Gone"], "== 2");
+        // a feature that can't merge is an error naming both sides
+        m.features.push(Feature { name: "pg".into(), description: String::new(), prereqs: prereqs(serde_json::json!({"runtime": {"requires": {"Bar": "2"}}})) });
+        assert_eq!(
+            m.effective_prereqs(&["pg".into()]).unwrap_err(),
+            "conflicting requirements for Bar: the META requires Bar == 1.0, and feature 'pg' requires Bar >= 2 (minimum 2 exceeds exact specification 1.0)"
+        );
+        assert!(m.effective_prereqs(&[]).is_ok());
+    }
+
+    #[test]
+    fn an_unparsable_meta_requirement_fails_when_merged() {
+        // Converter's cleaning makes `1.2abc` 1.2 (as cpanm reads it); only what's left
+        // unparsable fails, when a dist's requirements are merged
+        let p = prereqs(serde_json::json!({"runtime": {"requires": {"A": "1.2abc"}}}));
+        assert_eq!(p.get("runtime", "requires").unwrap()["A"], "1.2");
+        let mut p = Prereqs::default();
+        p.add("runtime", "requires", "B", ">= 1,,2");
+        assert_eq!(p.get("runtime", "requires").unwrap()["B"], ">= 1,,2");
+        assert!(p.merged_requirements(&["runtime"], "requires", None).unwrap_err().starts_with("B: illegal requirement string"));
+    }
+
     #[test]
     fn yaml_as_cpan_meta_yaml_reads_it() {
         // scalars stay as written, ~ and empty are undef, a repeated key keeps the last,
@@ -501,3 +622,4 @@ mod tests {
         assert!(!m(serde_json::json!({"meta-spec": {"version": 2}})));
     }
 }
+

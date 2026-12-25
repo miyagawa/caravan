@@ -55,7 +55,8 @@ fn prereqs(v: &Value, options: &mut std::collections::BTreeMap<String, ModuleOpt
                     _ => bail!("{phase}.{rel}.{m}: expected a mapping of options (version, git, ref, url, dist, mirror, dev)"),
                 };
                 let s = |k: &str| o.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
-                p.add(phase, rel, m, &s("version").unwrap_or_else(|| "0".into()));
+                let r = s("version").unwrap_or_else(|| "0".into());
+                crate::requirements::check_versions(&r).and_then(|()| p.try_add(phase, rel, m, &r)).map_err(|e| anyhow::anyhow!("{phase}.{rel}.{m}: {e}"))?;
                 let e = options.entry(m.clone()).or_default();
                 for (k, slot) in [("dist", &mut e.dist), ("mirror", &mut e.mirror), ("url", &mut e.url), ("git", &mut e.git), ("ref", &mut e.git_ref)] {
                     if o.contains_key(k) {
@@ -125,7 +126,7 @@ features:
         assert!(cf.prereqs.get("runtime", "conflicts").is_none() && cf.prereqs.get("bogus", "requires").is_none());
         assert_eq!(cf.features.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["hoge", "zzz"]);
         assert_eq!(cf.features[0].description, "Hoge support");
-        let with = cf.prereqs_with(&["hoge".into()]);
+        let with = cf.prereqs_with(&["hoge".into()]).unwrap();
         let rt = with.get("runtime", "requires").unwrap();
         assert_eq!(rt["common::sense"], "== 3.75");
         assert_eq!(rt["File::pushd"], "== 1.014", "versions merge as Module::cpmfile's merge_version");

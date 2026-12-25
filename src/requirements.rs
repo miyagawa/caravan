@@ -161,11 +161,9 @@ impl Requirement {
         }
     }
 
-    /// Merge (CMR semantics, but never failing: a conflict keeps the stricter side).
-    pub fn merge(&mut self, other: &Requirement) {
-        let _ = self.try_merge(other);
-    }
-
+    /// Merge `other` in (CPAN::Meta::Requirements' add_requirements): Err on a conflict
+    /// (`== 1` and `>= 2`, `== 1` and `== 2`, `>= 3` and `< 2`), leaving this one unchanged.
+    /// Ranges that only narrow (`>= 1` and `< 3`) merge.
     pub fn try_merge(&mut self, other: &Requirement) -> Result<(), String> {
         let mut r = self.clone();
         if let Some(e) = &other.exact {
@@ -220,15 +218,10 @@ pub struct Requirements {
 }
 
 impl Requirements {
-    /// add_string_requirement; Err on a conflict (the map is left unchanged).
+    /// add_string_requirement; Err on a conflict or an unparsable requirement (the map is
+    /// left unchanged).
     pub fn try_add(&mut self, module: &str, req: &str) -> Result<(), String> {
-        let mut r = match self.map.get(module) {
-            Some(existing) => Requirement::parse(existing)?,
-            None => Requirement::default(),
-        };
-        r.add_string(req)?;
-        self.map.insert(module.to_string(), r.as_string());
-        Ok(())
+        try_add_to(&mut self.map, module, req)
     }
 
     pub fn get(&self, module: &str) -> Option<&str> {
@@ -242,28 +235,66 @@ impl Requirements {
         }
     }
 
+    /// The lenient [`try_add`](Self::try_add), for sets gathered across dists or from built
+    /// artifacts (Carmel's missing requirements, a snapshot's, a built artifact's phases),
+    /// where two dists asking for different ranges is the resolver's to report, as cpanm's
+    /// merge_with warns and leaves it to CPAN::Meta::Check: a conflicting or unparsable
+    /// requirement leaves the one already there (an unparsable one is kept as written when
+    /// it's the only one, and a parsable one replaces it). One dist's own requirements and
+    /// the user's cpanfile are merged strictly (Prereqs::merged_requirements, with_features).
     pub fn add(&mut self, module: &str, req: &str) {
-        match self.map.get_mut(module) {
-            None => {
-                let canon = Requirement::parse(req).map(|r| r.as_string()).unwrap_or_else(|_| req.to_string());
-                self.map.insert(module.to_string(), canon);
-            }
-            Some(existing) => {
-                let mut a = Requirement::parse(existing).unwrap_or_default();
-                let b = Requirement::parse(req).unwrap_or_default();
-                a.merge(&b);
-                *existing = a.as_string();
-            }
-        }
+        let Ok(new) = Requirement::parse(req) else {
+            self.map.entry(module.to_string()).or_insert_with(|| req.to_string());
+            return;
+        };
+        let merged = match self.map.get(module).map(|e| Requirement::parse(e)) {
+            Some(Ok(mut old)) => match old.try_merge(&new) {
+                Ok(()) => old,
+                Err(_) => return,
+            },
+            _ => new,
+        };
+        self.map.insert(module.to_string(), merged.as_string());
     }
 }
 
+/// add_string_requirement into a module => requirement map: Err on a conflict or an
+/// unparsable requirement, with the map left unchanged.
+pub fn try_add_to(map: &mut BTreeMap<String, String>, module: &str, req: &str) -> Result<(), String> {
+    let mut r = match map.get(module) {
+        Some(existing) => Requirement::parse(existing)?,
+        None => Requirement::default(),
+    };
+    r.add_string(req)?;
+    map.insert(module.to_string(), r.as_string());
+    Ok(())
+}
+
+/// Err unless each version in a requirement string is one version.pm reads (its LAX form),
+/// as CPAN::Meta::Requirements needs: `1.x` or `1.2abc` die there, where
+/// [`Version::parse`] reads their leading digits.
+pub fn check_versions(req: &str) -> Result<(), String> {
+    for part in req.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let v = part.trim_start_matches(['<', '>', '=', '!']).trim();
+        if !v.is_empty() && !crate::version::is_lax(v) {
+            return Err(format!("invalid version '{v}' in requirement '{}'", req.trim()));
+        }
+    }
+    Ok(())
+}
+
+/// A requirement as a message shows it: `>= 2` rather than CMR's bare `2`.
+pub fn display(req: &str) -> String {
+    let r = req.trim();
+    if r.starts_with(['<', '>', '=', '!']) { r.to_string() } else { format!(">= {r}") }
+}
 
 /// Merge two requirement strings (as CPAN::Meta::Requirements::add_string_requirement).
 pub fn merge_strings(a: &str, b: &str) -> String {
     match (Requirement::parse(a), Requirement::parse(b)) {
         (Ok(mut x), Ok(y)) => {
-            x.merge(&y);
+            // a conflict keeps the first
+            let _ = x.try_merge(&y);
             x.as_string()
         }
         _ => format!("{a}, {b}"),
@@ -290,9 +321,9 @@ mod tests {
     #[test]
     fn merge() {
         let mut r = Requirement::parse("1.0").unwrap();
-        r.merge(&Requirement::parse("1.5").unwrap());
+        r.try_merge(&Requirement::parse("1.5").unwrap()).unwrap();
         assert_eq!(r.as_string(), "1.5");
-        r.merge(&Requirement::parse("< 2").unwrap());
+        r.try_merge(&Requirement::parse("< 2").unwrap()).unwrap();
         assert_eq!(r.as_string(), ">= 1.5, < 2");
         assert_eq!(Requirement::parse(">=1.44").unwrap().as_string(), "1.44");
         assert_eq!(Requirement::parse("==0.45").unwrap().as_string(), "== 0.45");
@@ -303,6 +334,66 @@ mod tests {
         assert!(x.try_merge(&Requirement::parse("2").unwrap()).is_err());
         assert!(x.try_merge(&Requirement::parse("0.5").unwrap()).is_ok());
         assert_eq!(x.as_string(), "== 1.0");
+    }
+
+    #[test]
+    fn conflicts_fail_and_narrowing_merges() {
+        // as CPAN::Meta::Requirements 2.145: these croak
+        for (a, b) in [("== 1.00", ">= 2"), ("== 1", "== 2"), (">= 3", "< 2"), ("== 1", "!= 1"), ("< 1", "== 2")] {
+            let mut x = Requirement::parse(a).unwrap();
+            assert!(x.try_merge(&Requirement::parse(b).unwrap()).is_err(), "{a} + {b}");
+            assert_eq!(x.as_string(), Requirement::parse(a).unwrap().as_string(), "{a} unchanged");
+            let mut r = Requirements::default();
+            r.try_add("M", a).unwrap();
+            assert!(r.try_add("M", b).is_err(), "{a} + {b}");
+            assert_eq!(r.get("M"), Some(Requirement::parse(a).unwrap().as_string().as_str()));
+        }
+        // and these narrow
+        for (a, b, want) in [(">= 1", "< 3", ">= 1, < 3"), ("== 1.00", ">= 0.5", "== 1.00"), ("1", "2", "2"), (">= 1, < 3", "!= 2", ">= 1, < 3, != 2")] {
+            let mut r = Requirements::default();
+            r.try_add("M", a).unwrap();
+            r.try_add("M", b).unwrap();
+            assert_eq!(r.get("M"), Some(want), "{a} + {b}");
+        }
+    }
+
+    #[test]
+    fn unparsable_requirements() {
+        let mut r = Requirements::default();
+        assert!(r.try_add("M", "== ").is_err());
+        assert!(r.try_add("M", ">= 1,,2").is_err());
+        assert_eq!(r.get("M"), None);
+        for bad in ["1.x", ">= 1.2abc", "1.0, < 2.x", "1_2", "1.2-TRIAL"] {
+            assert!(check_versions(bad).is_err(), "{bad}");
+        }
+        for good in ["0", "", "1.02_03", "v1.2.3", ">= 1, < 2, != 1.5", "== v5.10.0", ".5", "1."] {
+            assert!(check_versions(good).is_ok(), "{good}");
+        }
+        assert_eq!(check_versions(">= 1.x").unwrap_err(), "invalid version '1.x' in requirement '>= 1.x'");
+    }
+
+    #[test]
+    fn lenient_add_keeps_what_it_has() {
+        // a dist's META: a conflict keeps the first, never "any"
+        let mut r = Requirements::default();
+        r.add("M", "== 1.00");
+        r.add("M", ">= 2");
+        assert_eq!(r.get("M"), Some("== 1.00"));
+        r.add("M", "garbage ==");
+        assert_eq!(r.get("M"), Some("== 1.00"));
+        // an unparsable one alone is kept as written; a parsable one replaces it
+        r.add("N", "== ");
+        assert_eq!(r.get("N"), Some("== "));
+        r.add("N", "1.5");
+        assert_eq!(r.get("N"), Some("1.5"));
+    }
+
+    #[test]
+    fn display() {
+        assert_eq!(super::display("2"), ">= 2");
+        assert_eq!(super::display("== 1.00"), "== 1.00");
+        assert_eq!(super::display(">= 1, < 3"), ">= 1, < 3");
+        assert_eq!(super::display("!= 1"), "!= 1");
     }
 
     #[test]
