@@ -201,7 +201,19 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
     }
 }
 
+/// A mirror's index cache: its URL as a directory name, with any credentials replaced by a
+/// hash of them, so a password never ends up in a path
 pub fn cache_path_for(cache_dir: &Path, mirror: &str) -> PathBuf {
+    let mirror = match mirror.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority = rest.split('/').next().unwrap_or(rest);
+            match authority.rsplit_once('@') {
+                Some((userinfo, _)) => format!("{scheme}://{}@{}", short_hash(userinfo), &rest[userinfo.len() + 1..]),
+                None => mirror.to_string(),
+            }
+        }
+        None => mirror.to_string(),
+    };
     let mut s = String::new();
     for c in mirror.chars() {
         if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
@@ -211,6 +223,13 @@ pub fn cache_path_for(cache_dir: &Path, mirror: &str) -> PathBuf {
         }
     }
     cache_dir.join("sources").join(s)
+}
+
+/// The first 12 hex digits of `s`'s sha256: names a cache directory after something that
+/// mustn't appear in it (credentials) or doesn't fit (a long URL)
+pub(crate) fn short_hash(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
 fn strip_leading(distfile: &str) -> String {
@@ -406,6 +425,22 @@ mod table_tests {
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod cache_path_tests {
+    use super::*;
+
+    #[test]
+    fn cache_path_hides_credentials() {
+        let d = Path::new("/c");
+        assert_eq!(cache_path_for(d, "https://darkpan.example.com/teamA/"), Path::new("/c/sources/https%darkpan.example.com%teamA%"));
+        let a = cache_path_for(d, "https://alice:s3cret@darkpan.example.com/teamA/");
+        let b = cache_path_for(d, "https://bob:other@darkpan.example.com/teamA/");
+        assert!(!a.to_string_lossy().contains("s3cret") && !a.to_string_lossy().contains("alice"), "{}", a.display());
+        assert_ne!(a, b);
+        assert!(a.to_string_lossy().ends_with("darkpan.example.com%teamA%"), "{}", a.display());
     }
 }
 

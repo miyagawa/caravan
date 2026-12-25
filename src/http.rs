@@ -100,27 +100,36 @@ impl Http {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = temp_path(dest);
+        // the temp file goes whatever happens: a transfer cut short, a 404, a failed copy
+        let got = self.download_to(url, &tmp).and_then(|found| {
+            if found {
+                std::fs::rename(&tmp, dest)?;
+            }
+            Ok(found)
+        });
+        if !matches!(got, Ok(true)) {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        got
+    }
+
+    fn download_to(&self, url: &str, tmp: &Path) -> Result<bool> {
         if let Some(p) = file_url_path(url) {
             if !Path::new(p).exists() {
                 return Ok(false);
             }
-            std::fs::copy(p, &tmp).with_context(|| format!("copying {p}"))?;
-        } else {
-            let found = retrying(url, || match self.request(url).call() {
-                Ok(resp) => {
-                    let mut f = std::fs::File::create(&tmp).map_err(|e| Fail::Fatal(e.into()))?;
-                    std::io::copy(&mut resp.into_reader(), &mut f).map_err(Fail::Retry)?;
-                    Ok(true)
-                }
-                Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
-                Err(e) => Err(Fail::from(e)),
-            })?;
-            if !found {
-                return Ok(false);
-            }
+            std::fs::copy(p, tmp).with_context(|| format!("copying {p}"))?;
+            return Ok(true);
         }
-        std::fs::rename(&tmp, dest)?;
-        Ok(true)
+        retrying(url, || match self.request(url).call() {
+            Ok(resp) => {
+                let mut f = std::fs::File::create(tmp).map_err(|e| Fail::Fatal(e.into()))?;
+                std::io::copy(&mut resp.into_reader(), &mut f).map_err(Fail::Retry)?;
+                Ok(true)
+            }
+            Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
+            Err(e) => Err(Fail::from(e)),
+        })
     }
 
     /// Conditional download: re-fetch only if the remote is newer than `dest`.
@@ -234,6 +243,31 @@ mod tests {
         assert!(server.join().unwrap(), "sent If-Modified-Since");
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "{\"cached\":true}");
         let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// a transfer cut short leaves no .part file behind
+    #[test]
+    fn download_cut_short_leaves_no_part_file() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            // the first try and both retries
+            for _ in 0..3 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).unwrap();
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nshort").unwrap();
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("bead-http-part-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("Foo-1.0.tar.gz");
+        assert!(super::Http::new().download(&format!("http://127.0.0.1:{port}/Foo-1.0.tar.gz"), &dest).is_err());
+        server.join().unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
         let _ = std::fs::remove_dir(&dir);
     }
 }

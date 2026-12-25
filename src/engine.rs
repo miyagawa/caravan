@@ -1736,8 +1736,7 @@ impl Engine {
 
     fn fetch_module(&self, job: &mut Job, dist: &mut Dist) -> Option<PathBuf> {
         let uris = with_cpan_fallback(&dist.uris);
-        for uri in uris {
-            job.start(Step::Fetch(mask_uri_passwords(&uri)));
+        'uris: for uri in uris {
             let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.clone() };
             let name = fname.rsplit('/').next().unwrap_or(&fname).to_string();
             let work = work_name(dist, &name);
@@ -1747,54 +1746,63 @@ impl Engine {
             }
             // ordinary unpacks go before the lookahead's, urgent ones before both
             let level = if self.is_urgent() { crate::sync::LEVELS - 1 } else { 1 };
-            let ahead = self.fetched_ahead(dist, &uri, &work, level);
-
-            let mut file = ahead.is_some().then(|| dest.clone());
-            for _try in 0..3 {
-                if file.is_some() {
-                    break;
-                }
-                let why = match self.download_cached(dist, &uri, &dest) {
-                    Ok(true) => {
-                        file = Some(dest.clone());
+            let mut ahead = self.fetched_ahead(dist, &uri, &work, level);
+            // an archive that fails its hash or to unpack may be a bad copy in the download
+            // cache (an error page saved as .tar.gz, a file cut short): it's taken out, and
+            // downloaded once more before the dist fails (PER-149)
+            let mut refetched = false;
+            let dir = loop {
+                job.start(Step::Fetch(mask_uri_passwords(&uri)));
+                let mut file = ahead.is_some().then(|| dest.clone());
+                for _try in 0..3 {
+                    if file.is_some() {
                         break;
                     }
-                    Ok(false) => "not found (HTTP 404)".to_string(),
-                    Err(e) => mask_uri_passwords(e.to_string().trim()),
+                    let why = match self.download_cached(dist, &uri, &dest) {
+                        Ok(true) => {
+                            file = Some(dest.clone());
+                            break;
+                        }
+                        Ok(false) => "not found (HTTP 404)".to_string(),
+                        Err(e) => mask_uri_passwords(e.to_string().trim()),
+                    };
+                    job.fail(&mask_uri_passwords(&format!("Download {uri} failed: {why}. Retrying ... ")), false);
+                }
+                let Some(file) = file else {
+                    job.fail(&mask_uri_passwords(&format!("Failed to download {uri}")), false);
+                    continue 'uris;
                 };
-                job.fail(&mask_uri_passwords(&format!("Download {uri} failed: {why}. Retrying ... ")), false);
-            }
-            let Some(file) = file else {
-                job.fail(&mask_uri_passwords(&format!("Failed to download {uri}")), false);
-                continue;
-            };
-            job.ok("");
+                job.ok("");
 
-            crate::trace::mark(|| format!("fetched {name}"));
-            // the archive's hash: recorded in the artifact, and checked against the lock
-            match crate::perls::sha256_file(&file) {
-                Ok(got) => {
-                    if let Some(p) = &dist.pathname
-                        && let Some(want) = self.integrity.get().and_then(|h| h.get(p))
-                        && *want != got
-                    {
-                        job.fail(&format!("{name} doesn't match cpanfile.snapshot.sha256 (expected {want}, got {got}). The archive changed since it was locked; refusing to install it"), true);
+                crate::trace::mark(|| format!("fetched {name}"));
+                // the archive's hash: recorded in the artifact, and checked against the lock
+                match crate::perls::sha256_file(&file) {
+                    Ok(got) => {
+                        if let Some(p) = &dist.pathname
+                            && let Some(want) = self.integrity.get().and_then(|h| h.get(p))
+                            && *want != got
+                        {
+                            if !refetched && self.evict_cached(dist, &uri, &work) {
+                                job.fail(&format!("{name} doesn't match cpanfile.snapshot.sha256 (expected {want}, got {got}). Removed it from the download cache; downloading it again"), false);
+                                (refetched, ahead) = (true, None);
+                                continue;
+                            }
+                            job.fail(&format!("{name} doesn't match cpanfile.snapshot.sha256 (expected {want}, got {got}). The archive changed since it was locked; refusing to install it"), true);
+                            return None;
+                        }
+                        dist.sha256 = Some(got);
+                    }
+                    // a locked archive that can't be hashed can't be checked: not installed (PER-116)
+                    Err(e) if dist.pathname.as_ref().is_some_and(|p| self.integrity.get().is_some_and(|h| h.contains_key(p))) => {
+                        job.fail(&format!("Can't hash {name} to check it against cpanfile.snapshot.sha256: {e}; refusing to install it"), true);
                         return None;
                     }
-                    dist.sha256 = Some(got);
+                    Err(e) => self.log.log(&format!("! hashing {}: {e}\n", file.display())),
                 }
-                // a locked archive that can't be hashed can't be checked: not installed (PER-116)
-                Err(e) if dist.pathname.as_ref().is_some_and(|p| self.integrity.get().is_some_and(|h| h.contains_key(p))) => {
-                    job.fail(&format!("Can't hash {name} to check it against cpanfile.snapshot.sha256: {e}; refusing to install it"), true);
-                    return None;
-                }
-                Err(e) => self.log.log(&format!("! hashing {}: {e}\n", file.display())),
-            }
-            job.chat(&format!("Unpacking {name}\n"));
-            let dir = {
+                job.chat(&format!("Unpacking {name}\n"));
                 let udir = self.unpack_dir(&work);
                 let _ = std::fs::create_dir_all(&udir);
-                let unpacked = match ahead {
+                let unpacked = match ahead.take() {
                     Some(d) => Ok(d),
                     None => {
                         let _g = self.unpack_sem.acquire_at(level);
@@ -1804,14 +1812,20 @@ impl Engine {
                 match unpacked {
                     Ok(d) => {
                         crate::trace::mark(|| format!("unpacked {name}"));
-                        d
+                        break d;
+                    }
+                    Err(e) if !refetched && self.evict_cached(dist, &uri, &work) => {
+                        job.fail(&format!("Failed to unpack {name}: {e}. Removed it from the download cache; downloading it again"), false);
+                        refetched = true;
                     }
                     Err(e) => {
                         job.fail(&format!("Failed to unpack {name}: {e}"), false);
-                        continue;
+                        continue 'uris;
                     }
                 }
             };
+            // only an archive that unpacked (and matched its lock) is kept for later runs
+            self.cache_store(dist, &uri, &dest);
 
             if let Some(save) = &self.opts.save_dists {
                 let path = match &dist.pathname {
@@ -1822,7 +1836,7 @@ impl Engine {
                 if let Some(parent) = Path::new(&path).parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                let _ = std::fs::copy(&file, &path);
+                let _ = std::fs::copy(&dest, &path);
             }
 
             // dist name/version from the directory if we didn't know it (URL / file)
@@ -1842,32 +1856,51 @@ impl Engine {
         self.base.join(format!(".unpack-{}", sanitize(name)))
     }
 
-    /// Download through the content cache: PAUSE paths are immutable, so a cached
-    /// tarball is reused across runs.
+    /// The download cache's copy of `uri`'s archive: PAUSE paths are immutable, so it's
+    /// reused across runs. None for an archive that isn't cached (file:, no PAUSE path)
+    fn cache_entry(&self, dist: &Dist, uri: &str) -> Option<PathBuf> {
+        dist.pathname.as_ref().filter(|_| !uri.starts_with("file:")).map(|p| self.cache_dir.join("dists").join(cache_namespace(uri)).join(p))
+    }
+
+    /// Download through the content cache. A download goes in only once it unpacked and
+    /// matched its lock (cache_store), so a broken one isn't handed out again.
     fn download_cached(&self, dist: &Dist, uri: &str, dest: &Path) -> Result<bool> {
-        let cached = dist.pathname.as_ref().filter(|_| !uri.starts_with("file:")).map(|p| self.cache_dir.join("dists").join(cache_namespace(uri)).join(p));
         // an empty file is what an earlier bead left when it copied a cached archive onto a
         // hard link of itself: not a cache hit
-        if let Some(c) = &cached
-            && std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.len() > 0) {
-                place_cached(c, dest)?;
+        if let Some(c) = self.cache_entry(dist, uri)
+            && std::fs::metadata(&c).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                place_cached(&c, dest)?;
                 return Ok(true);
             }
-        let ok = {
-            let _g = self.fetch_sem.acquire();
-            self.http.download(uri, dest)?
-        };
-        if ok
-            && let Some(c) = &cached {
-                if let Some(parent) = c.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let tmp = unique_tmp(c);
-                if std::fs::copy(dest, &tmp).is_ok() {
-                    let _ = std::fs::rename(&tmp, c);
-                }
-            }
-        Ok(ok)
+        let _g = self.fetch_sem.acquire();
+        self.http.download(uri, dest)
+    }
+
+    /// Keep the archive at `file` in the download cache, unless it's there already
+    fn cache_store(&self, dist: &Dist, uri: &str, file: &Path) {
+        let Some(c) = self.cache_entry(dist, uri) else { return };
+        if std::fs::metadata(&c).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            return;
+        }
+        if let Some(parent) = c.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = unique_tmp(&c);
+        if std::fs::copy(file, &tmp).is_ok() {
+            let _ = std::fs::rename(&tmp, &c);
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Take a bad archive out of the download cache, with the work copy and what it
+    /// unpacked to, so the next fetch downloads it anew. False when `uri` isn't cached, so
+    /// another download would fetch the same thing.
+    fn evict_cached(&self, dist: &Dist, uri: &str, name: &str) -> bool {
+        let Some(c) = self.cache_entry(dist, uri) else { return false };
+        let _ = std::fs::remove_file(&c);
+        let _ = std::fs::remove_file(self.base.join(name));
+        let _ = std::fs::remove_dir_all(self.unpack_dir(name));
+        true
     }
 
     // ---- module checks ----------------------------------------------------------
@@ -3160,17 +3193,31 @@ fn access_w(p: &Path) -> bool {
 }
 
 /// Tarballs from the public CPAN mirror network share one cache namespace (a PAUSE path
-/// names the same file on all of them); any other mirror (darkpans) gets its own.
+/// names the same file on all of them). Any other mirror (a darkpan) gets its own, keyed by
+/// its whole base URL: two on one host (https://host/teamA, https://host/teamB) may each
+/// have a different A/AU/AUTHOR/Priv-1.0.tar.gz (PER-149). One at a host's root, without
+/// credentials, keeps the host name it always had; any other is its host and path plus a
+/// hash of the whole base URL, credentials included, which never appear in the name.
 fn cache_namespace(uri: &str) -> String {
     let base = uri.split("/authors/id/").next().unwrap_or(uri);
-    let host = base.split("://").nth(1).unwrap_or(base);
-    let host = host.rsplit('@').next().unwrap_or(host).split('/').next().unwrap_or(host).to_ascii_lowercase();
+    let (scheme, rest) = base.split_once("://").unwrap_or(("", base));
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (userinfo, host) = match authority.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, authority),
+    };
+    let host = host.to_ascii_lowercase();
     const PUBLIC: &[&str] = &["www.cpan.org", "cpan.org", "cpan.metacpan.org", "backpan.perl.org", "cpan.cpantesters.org", "www.cpan.org.", "cpan.perl.org"];
     if PUBLIC.contains(&host.as_str()) || host.ends_with(".metacpan.org") {
-        "cpan".into()
-    } else {
-        sanitize(&host)
+        return "cpan".into();
     }
+    let path = path.trim_matches('/');
+    if path.is_empty() && userinfo.is_none() {
+        return sanitize(&host);
+    }
+    let key = format!("{}://{}{host}/{path}", scheme.to_ascii_lowercase(), userinfo.map(|u| format!("{u}@")).unwrap_or_default());
+    let readable: String = sanitize(&format!("{host}/{path}")).chars().take(64).collect();
+    format!("{readable}-{}", crate::index::short_hash(&key))
 }
 
 /// Where a dist's archive goes in the work directory, and what keys its lookahead fetch:
@@ -3483,6 +3530,32 @@ mod tests {
         assert_eq!(pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
         assert_eq!(pause_path("Plack"), None);
         assert_eq!(pause_path("JV/Getopt-Long-2.39.tar.gz").as_deref(), Some("JV/Getopt-Long-2.39.tar.gz"));
+    }
+
+    #[test]
+    fn cache_namespace_keys_by_mirror() {
+        let p = "/authors/id/A/AU/AUTHOR/Priv-1.0.tar.gz";
+        // the public mirrors share one namespace, as they always did
+        for m in ["https://www.cpan.org", "http://cpan.metacpan.org", "https://fastly.metacpan.org", "http://www.cpan.org/pub/CPAN", "https://backpan.perl.org"] {
+            assert_eq!(cache_namespace(&format!("{m}{p}")), "cpan", "{m}");
+        }
+        // a darkpan at a host's root keeps its host name
+        assert_eq!(cache_namespace(&format!("https://DarkPAN.example.com{p}")), "darkpan.example.com");
+        assert_eq!(cache_namespace(&format!("http://darkpan.example.com:8080/{p}")), "darkpan.example.com_8080");
+        // two paths on one host don't share
+        let a = cache_namespace(&format!("https://darkpan.example.com/teamA{p}"));
+        let b = cache_namespace(&format!("https://darkpan.example.com/teamB{p}"));
+        assert_ne!(a, b);
+        assert!(a.starts_with("darkpan.example.com_teamA-"), "{a}");
+        assert_eq!(a, cache_namespace(&format!("https://darkpan.example.com/teamA/{p}")), "a trailing slash is the same mirror");
+        // sanitizing alone would make these one name
+        assert_ne!(cache_namespace(&format!("https://h.example/team_a{p}")), cache_namespace(&format!("https://h.example/team/a{p}")));
+        // credentials: hashed, never in the name; different ones don't share
+        let c = cache_namespace(&format!("https://alice:s3cret@darkpan.example.com{p}"));
+        let d = cache_namespace(&format!("https://bob:other@darkpan.example.com{p}"));
+        assert!(!c.contains("s3cret") && !c.contains("alice"), "{c}");
+        assert_ne!(c, d);
+        assert_ne!(c, "darkpan.example.com");
     }
 
     #[test]
