@@ -375,6 +375,8 @@ impl Sink for Cpanm {
                 }
             }
             Event::UsingArtifact { dir } => self.message(Level::Chat, &format!("Using the prebuilt artifact {}\n", dir.display())),
+            // reusing a build is the normal case: say so with --verbose only (the log has it)
+            Event::Finished { dist, how: how @ Done::Prebuilt { into_lib: false } } => self.message(Level::Chat, &finished_text(dist, *how)),
             Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
             Event::Message { level, text } => self.message(*level, text),
             Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => {
