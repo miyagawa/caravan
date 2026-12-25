@@ -1863,7 +1863,43 @@ impl Engine {
         (self.opts.installdeps && depth == 0) || self.opts.showdeps || self.opts.scandeps
     }
 
+    /// `build_stuff`, starting at once the requirements a static META declares
+    /// (`dynamic_config: 0`, so they're exactly what MYMETA will say): they configure and
+    /// build while this dist does, and a long build deep in the tree (Net-SSLeay under
+    /// LWP-Protocol-https) starts before the dists above it have configured (PER-36). The
+    /// dependency step then finds them done or in progress ("Already tried").
     fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
+        let early = self.opts.no_staging
+            && self.opts.notest
+            && self.opts.jobs > 1
+            && self.opts.cmd == Cmd::Install
+            && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only || self.deps_only(depth))
+            && !crate::disabled("static-early");
+        let meta = if early { Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m).filter(|m| m.dynamic_config == Some(false)) } else { None };
+        let Some(meta) = meta else {
+            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
+        };
+        let mut deps = deps_from_prereqs(&meta.effective_prereqs(&self.features_for(&meta, depth)), &["build", "runtime"], &self.opts.install_types);
+        self.merge_with_cpanfile(&mut deps, false);
+        let early: Vec<Dep> = deps.into_iter().filter(|d| d.is_requirement() && d.module != "perl" && self.should_install(job, &d.module, &d.version)).collect();
+        if early.is_empty() {
+            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
+        }
+        // a head start only: past the thread budget it's skipped, and the dependency is
+        // installed when the dist asks for it
+        let urgent = self.is_urgent();
+        std::thread::scope(|s| {
+            for dep in &early {
+                crate::threads::spawn(s, move || {
+                    let _scope = TaskScope::enter(None, urgent);
+                    self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
+                });
+            }
+            self.build_stuff_inner(job, id, stuff, dist, dir, depth)
+        })
+    }
+
+    fn build_stuff_inner(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
         let build_opts = self.build_options(dist);
         if let Some(o) = build_opts {
             job.configure_args = o.configure_args.clone();
