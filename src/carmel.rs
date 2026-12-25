@@ -648,7 +648,7 @@ impl App {
             })
             .unwrap_or_default();
         let build_keys = self.cpanfile().ok().map(|cf| cf.options.iter().filter_map(|(m, o)| Some((m.clone(), o.build_key()?))).collect()).unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, build_keys, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None }
+        Resolver { repo, snapshot, core: self.core(), latest: None, latest_index: OnceLock::new(), pins, build_keys, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None, graph: Default::default() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -677,14 +677,18 @@ impl App {
         }
     }
 
-    /// Resolve the cpanfile against the store; calls `found` for each artifact. A missing
-    /// artifact is an error (you need to run install first).
-    fn resolve(&self, mut found: impl FnMut(&Artifact, usize)) -> Result<()> {
+    /// Resolve the cpanfile against the store. A missing artifact is an error (you need to
+    /// run install first).
+    fn graph(&self) -> Result<ResolvedGraph> {
         let repo = self.repo();
         let snapshot = self.snapshot()?;
+        if let Some(s) = &snapshot {
+            repo.preload(&s.dists.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
+        }
         let mut root = self.requirements()?;
         let mut missing_err = None;
-        self.resolver(&repo, snapshot.as_ref()).resolve(&mut root, &mut |a, d| found(a, d), &mut |m, v, _| {
+        let resolver = self.resolver(&repo, snapshot.as_ref());
+        resolver.resolve(&mut root, &mut |_, _| {}, &mut |m, v, _| {
             if missing_err.is_none() {
                 let install = if native() { "bead install" } else { "carmel install" };
                 missing_err = Some(format!("Can't find an artifact for {m} => {v}\nYou need to run `{install}` first to get the modules installed and artifacts built.\n"));
@@ -693,13 +697,12 @@ impl App {
         if let Some(e) = missing_err {
             bail!(e);
         }
-        Ok(())
+        let rec = resolver.graph.into_inner();
+        Ok(ResolvedGraph { repo: repo.clone(), rec })
     }
 
     fn resolved(&self) -> Result<Vec<PathBuf>> {
-        let mut v = vec![];
-        self.resolve(|a, _| v.push(a.path.clone()))?;
-        Ok(v)
+        Ok(self.graph()?.paths())
     }
 
     /// The runtime closure of the cpanfile's requirements within a resolved set: what goes on
@@ -1799,9 +1802,8 @@ impl App {
     }
 
     fn cmd_list(&self) -> Result<()> {
-        let repo = self.repo();
-        let mut arts: Vec<PathBuf> = self.resolved()?;
-        let mut list: Vec<&Artifact> = arts.drain(..).filter_map(|p| repo.by_path(&p)).collect();
+        let g = self.graph()?;
+        let mut list: Vec<&Artifact> = g.artifacts().map(|(a, _)| a).collect();
         list.sort_by(|a, b| a.package().cmp(b.package()));
         for a in list {
             println!("{} ({})", a.package(), a.version_str());
@@ -2010,7 +2012,10 @@ impl App {
     }
 
     fn cmd_tree(&self) -> Result<()> {
-        self.resolve(|a, depth| println!("{}{} ({})", " ".repeat(depth), a.package(), a.version_str()))
+        for (a, depth) in self.graph()?.artifacts() {
+            println!("{}{} ({})", " ".repeat(depth), a.package(), a.version_str());
+        }
+        Ok(())
     }
 
     /// `bead tree [Module]`, `bead tree --invert Module` (PER-78)
@@ -2027,24 +2032,14 @@ impl App {
 
     /// The part of the tree under the first dist that provides `module`.
     fn cmd_subtree(&self, module: &str) -> Result<()> {
-        let mut start: Option<usize> = None;
-        let mut done = false;
-        self.resolve(|a, depth| {
-            if done {
-                return;
-            }
-            match start {
-                Some(s) if depth <= s => done = true,
-                Some(s) => println!("{}{} ({})", " ".repeat(depth - s), a.package(), a.version_str()),
-                None if a.provides_pkg(module) => {
-                    start = Some(depth);
-                    println!("{} ({})", a.package(), a.version_str());
-                }
-                None => {}
-            }
-        })?;
-        if start.is_none() {
+        let g = self.graph()?;
+        let Some(i) = g.find(module) else {
             bail!("Can't find a module named '{module}' in the cpanfile dependencies.\n");
+        };
+        let (a, start) = (g.artifact(i), g.rec.nodes[i].1);
+        println!("{} ({})", a.package(), a.version_str());
+        for (a, depth) in g.artifacts().skip(i + 1).take_while(|(_, d)| *d > start) {
+            println!("{}{} ({})", " ".repeat(depth - start), a.package(), a.version_str());
         }
         Ok(())
     }
@@ -2052,62 +2047,53 @@ impl App {
     /// Who requires `module`: the dists whose requirements (any phase) name one of its
     /// dist's packages, up to the cpanfile. Every path, not only the first the tree takes.
     fn cmd_tree_invert(&self, module: &str) -> Result<()> {
-        let paths = self.resolved()?;
-        let arts: Vec<Artifact> = paths.iter().filter_map(|p| Artifact::load(p).ok()).collect();
-        let root = self.requirements()?;
-        let Some(target) = arts.iter().position(|a| a.provides_pkg(module)) else {
+        let g = self.graph()?;
+        let Some(target) = g.find(module) else {
             bail!("Can't find a module named '{module}' in the cpanfile dependencies.\n");
         };
-        let reqs: Vec<Requirements> = arts.iter().map(|a| a.requirements()).collect();
-        // requirers of artifact i: (artifact index or None for the cpanfile, the module asked for, its requirement)
-        let requirers = |i: usize| -> Vec<(Option<usize>, String, String)> {
-            let provides = arts[i].provides();
-            let mut v = vec![];
-            for (m, r) in &root.map {
-                if provides.contains_key(m) {
-                    v.push((None, m.clone(), r.clone()));
-                }
-            }
-            for (j, rq) in reqs.iter().enumerate() {
-                if j == i {
-                    continue;
-                }
-                if let Some((m, r)) = rq.map.iter().find(|(m, _)| provides.contains_key(*m)) {
-                    v.push((Some(j), m.clone(), r.clone()));
+        // requirers of node i: (node or None for the cpanfile, the module asked for, its
+        // requirement); a dist once, by the first of its requirements that i satisfied
+        let requirers = |i: usize| -> Vec<(Option<usize>, &str, &str)> {
+            let mut v: Vec<(Option<usize>, &str, &str)> = g.rec.roots.iter().filter(|e| e.to == i).map(|e| (None, e.module.as_str(), e.req.as_str())).collect();
+            for (j, edges) in g.rec.edges.iter().enumerate() {
+                if let Some(e) = edges.iter().find(|e| e.to == i && j != i) {
+                    v.push((Some(j), &e.module, &e.req));
                 }
             }
             v
         };
         // as cargo tree -i: a dist's requirers are shown the first time it appears; later
         // appearances end in (*)
-        fn walk(i: usize, depth: usize, arts: &[Artifact], requirers: &dyn Fn(usize) -> Vec<(Option<usize>, String, String)>, shown: &mut HashSet<usize>) {
+        fn walk<'g>(i: usize, depth: usize, g: &'g ResolvedGraph, requirers: &dyn Fn(usize) -> Vec<(Option<usize>, &'g str, &'g str)>, shown: &mut HashSet<usize>) {
             shown.insert(i);
             for (who, m, r) in requirers(i) {
                 let pad = " ".repeat(depth);
-                let req = if matches!(r.trim(), "" | "0") { String::new() } else { format!(" {}", show_req(&r)) };
+                let req = if matches!(r.trim(), "" | "0") { String::new() } else { format!(" {}", show_req(r)) };
                 match who {
                     None => println!("{pad}the cpanfile (requires {m}{req})"),
-                    Some(j) if shown.contains(&j) => println!("{pad}{} ({}) (requires {m}{req}) (*)", arts[j].package(), arts[j].version_str()),
                     Some(j) => {
-                        println!("{pad}{} ({}) (requires {m}{req})", arts[j].package(), arts[j].version_str());
-                        walk(j, depth + 1, arts, requirers, shown);
+                        let a = g.artifact(j);
+                        if shown.contains(&j) {
+                            println!("{pad}{} ({}) (requires {m}{req}) (*)", a.package(), a.version_str());
+                        } else {
+                            println!("{pad}{} ({}) (requires {m}{req})", a.package(), a.version_str());
+                            walk(j, depth + 1, g, requirers, shown);
+                        }
                     }
                 }
             }
         }
-        println!("{} ({})", arts[target].package(), arts[target].version_str());
-        walk(target, 1, &arts, &requirers, &mut HashSet::new());
+        let a = g.artifact(target);
+        println!("{} ({})", a.package(), a.version_str());
+        walk(target, 1, &g, &requirers, &mut HashSet::new());
         Ok(())
     }
 
     fn artifact_for(&self, module: &str) -> Result<PathBuf> {
-        let mut found = None;
-        self.resolve(|a, _| {
-            if found.is_none() && a.provides_pkg(module) {
-                found = Some(a.path.clone());
-            }
-        })?;
-        found.ok_or_else(|| anyhow!("Can't find a module named '{module}' in the cpanfile dependencies.\n"))
+        let g = self.graph()?;
+        g.find(module)
+            .map(|i| g.rec.nodes[i].0.clone())
+            .ok_or_else(|| anyhow!("Can't find a module named '{module}' in the cpanfile dependencies.\n"))
     }
 
     fn cmd_show(&self, module: Option<&str>) -> Result<()> {
@@ -2215,13 +2201,7 @@ impl App {
 
     /// package => (version, pathname), from the resolved artifacts.
     fn index_packages(&self) -> Result<BTreeMap<String, (Option<String>, String)>> {
-        let mut pkgs = BTreeMap::new();
-        self.resolve(|a, _| {
-            for (pkg, v) in a.provides() {
-                pkgs.insert(pkg.clone(), (v.clone(), a.pathname().to_string()));
-            }
-        })?;
-        Ok(pkgs)
+        Ok(index_packages(&self.graph()?))
     }
 
     fn cmd_index(&self) -> Result<()> {
@@ -2230,15 +2210,16 @@ impl App {
     }
 
     fn cmd_package(&self) -> Result<()> {
-        let mut pkgs = self.index_packages()?;
+        let g = self.graph()?;
+        let mut pkgs = index_packages(&g);
         // a dist from a url or git has no PAUSE path to copy or index (PER-116: "<empty> not
         // found in ..."): it's left out, and still needs its source to install
         let mut unpackaged: Vec<String> = vec![];
-        self.resolve(|a, _| {
+        for (a, _) in g.artifacts() {
             if a.pathname().is_empty() && !unpackaged.contains(&a.distname()) {
                 unpackaged.push(a.distname());
             }
-        })?;
+        }
         pkgs.retain(|_, (_, p)| !p.is_empty());
         let cache = cache_dir().join("dists");
         let target = PathBuf::from("vendor/cache");
@@ -2678,6 +2659,17 @@ impl App {
     }
 }
 
+/// package => (version, pathname), from the resolved artifacts
+fn index_packages(g: &ResolvedGraph) -> BTreeMap<String, (Option<String>, String)> {
+    let mut pkgs = BTreeMap::new();
+    for (a, _) in g.artifacts() {
+        for (pkg, v) in a.provides() {
+            pkgs.insert(pkg.clone(), (v.clone(), a.pathname().to_string()));
+        }
+    }
+    pkgs
+}
+
 fn strip_pause_prefix(p: &str) -> String {
     let b = p.as_bytes();
     if b.len() > 5 && b[0].is_ascii_uppercase() && b[1] == b'/' && b[2].is_ascii_uppercase() && b[3].is_ascii_uppercase() && b[4] == b'/' {
@@ -3036,6 +3028,53 @@ struct Resolver<'a> {
     /// cooldown takes for a module the snapshot doesn't pin; anything else in the store
     /// otherwise (a build-only dependency the engine counted as satisfied)
     chosen: Option<&'a HashSet<PathBuf>>,
+    /// what the walk chose (PER-83): the commands that show the project read it
+    graph: std::cell::RefCell<GraphRec>,
+}
+
+/// One requirement and the artifact (a node of the graph) that satisfied it
+struct Edge {
+    module: String,
+    /// as its requirer declared it ("0" or "" for any version)
+    req: String,
+    to: usize,
+}
+
+/// The resolver's walk: artifacts in the order it first reached them, at that depth, and for
+/// each, what its requirements resolved to. A requirement left to core has no edge.
+#[derive(Default)]
+struct GraphRec {
+    nodes: Vec<(PathBuf, usize)>,
+    index: HashMap<PathBuf, usize>,
+    edges: Vec<Vec<Edge>>,
+    /// the cpanfile's requirements
+    roots: Vec<Edge>,
+}
+
+/// The resolved project: what tree, show, list and the rest print (PER-83)
+struct ResolvedGraph {
+    repo: std::rc::Rc<Repository>,
+    rec: GraphRec,
+}
+
+impl ResolvedGraph {
+    fn artifact(&self, i: usize) -> &Artifact {
+        self.repo.by_path(&self.rec.nodes[i].0).expect("the resolver found it in the store")
+    }
+
+    /// (artifact, depth) in the order the walk reached them
+    fn artifacts(&self) -> impl Iterator<Item = (&Artifact, usize)> {
+        (0..self.rec.nodes.len()).map(|i| (self.artifact(i), self.rec.nodes[i].1))
+    }
+
+    fn paths(&self) -> Vec<PathBuf> {
+        self.rec.nodes.iter().map(|(p, _)| p.clone()).collect()
+    }
+
+    /// the first artifact the walk reached that provides `module`
+    fn find(&self, module: &str) -> Option<usize> {
+        (0..self.rec.nodes.len()).find(|&i| self.artifact(i).provides_pkg(module))
+    }
 }
 
 type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
@@ -3051,10 +3090,12 @@ impl<'a> Resolver<'a> {
             }
         }
         let mut seen = HashSet::new();
-        self.recurse(&clone, root, &mut seen, 0, found, missing)
+        self.recurse(&clone, root, &mut seen, None, 0, found, missing)
     }
 
-    fn recurse(&self, reqs: &Requirements, root: &mut Requirements, seen: &mut HashSet<PathBuf>, depth: usize, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
+    /// `parent`: the node whose requirements `reqs` are; None for the cpanfile's
+    #[allow(clippy::too_many_arguments)]
+    fn recurse(&self, reqs: &Requirements, root: &mut Requirements, seen: &mut HashSet<PathBuf>, parent: Option<usize>, depth: usize, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
         for module in reqs.map.keys() {
             if module == "perl" {
                 continue;
@@ -3150,6 +3191,25 @@ impl<'a> Resolver<'a> {
             };
             match artifact {
                 Some(a) => {
+                    let node = {
+                        let mut g = self.graph.borrow_mut();
+                        let node = match g.index.get(&a.path) {
+                            Some(&i) => i,
+                            None => {
+                                let i = g.nodes.len();
+                                g.nodes.push((a.path.clone(), depth));
+                                g.index.insert(a.path.clone(), i);
+                                g.edges.push(vec![]);
+                                i
+                            }
+                        };
+                        let e = Edge { module: module.clone(), req: reqs.map.get(module).cloned().unwrap_or_default(), to: node };
+                        match parent {
+                            Some(p) => g.edges[p].push(e),
+                            None => g.roots.push(e),
+                        }
+                        node
+                    };
                     if !seen.insert(a.path.clone()) {
                         continue;
                     }
@@ -3167,7 +3227,7 @@ impl<'a> Resolver<'a> {
                         })?;
                         self.why.borrow_mut().entry(m.clone()).or_default().push((new.clone(), a.distname()));
                     }
-                    self.recurse(&areqs, root, seen, depth + 1, found, missing)?;
+                    self.recurse(&areqs, root, seen, Some(node), depth + 1, found, missing)?;
                 }
                 None => {
                     if let Some(d) = dist {
