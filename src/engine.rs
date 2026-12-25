@@ -13,6 +13,7 @@ use crate::cpanfile::CpanFile;
 use crate::dist::{Dist, Source};
 use crate::http::Http;
 use crate::index::{self, Found, PackagesIndex};
+use crate::event::{Done, Event, Step};
 use crate::log::{mask_uri_passwords, Job, Logger};
 use crate::meta::{Meta, Prereqs};
 use crate::options::{Cmd, KeepSatisfying, Options};
@@ -929,7 +930,7 @@ impl Engine {
             return self.install_prebuilt(job, id, &dist, &prebuilt, depth);
         }
 
-        job.diag(&format!("--> Working on {module}\n"), false);
+        job.emit(&Event::Working { module });
 
         let dir = match dist.dir.clone() {
             Some(d) => Some(d),
@@ -985,7 +986,7 @@ impl Engine {
 
     /// Use a prebuilt artifact: satisfy its dependencies, then copy its blib into the lib.
     fn install_prebuilt(&self, job: &mut Job, id: TaskId, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
-        job.chat(&format!("Using the prebuilt artifact {}\n", dir.display()));
+        job.emit(&Event::UsingArtifact { dir });
         let meta = Meta::load_first(dir, &["blib/meta/MYMETA.json", "MYMETA.json"]).map(|(_, m)| m).unwrap_or_default();
         // it's built: what its users need is its runtime dependencies, not its build ones
         let deps = deps_from_prereqs(&meta.effective_prereqs(&[]), &["runtime"], &self.opts.install_types);
@@ -1001,12 +1002,7 @@ impl Engine {
                 return DepOutcome::Failed;
             }
         }
-        let msg = if self.opts.store_install {
-            format!("Using prebuilt {}\n", dist.distvname)
-        } else {
-            format!("Successfully installed {} (prebuilt)\n", dist.distvname)
-        };
-        job.diag(&msg, true);
+        job.emit(&Event::Finished { dist: &dist.distvname, how: Done::Prebuilt { into_lib: !self.opts.store_install } });
         self.artifacts.lock().unwrap().push(dir.to_path_buf());
         self.record_closure(dir, job);
         DepOutcome::Artifact(dir.to_path_buf())
@@ -1210,7 +1206,7 @@ impl Engine {
     fn git_clone(&self, job: &mut Job, url: &str, rev: Option<&str>) -> Option<Dist> {
         let dir = self.base.join(format!(".git-{}", sanitize(url)));
         let _ = std::fs::remove_dir_all(&dir);
-        job.progress(&format!("Cloning {url}"));
+        job.start(Step::Clone(url.to_string()));
         let git = |args: &[&str], cwd: &Path| -> bool {
             let out = std::process::Command::new("git").args(args).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output();
             match out {
@@ -1237,7 +1233,7 @@ impl Engine {
         }
         job.ok("");
         if let Some(rev) = rev {
-            job.progress(&format!("Checking out {rev}"));
+            job.start(Step::Checkout(rev.to_string()));
             if !git(&["checkout", "--quiet", rev], &dir) {
                 job.fail(&format!("Failed to checkout '{rev}'"), true);
                 return None;
@@ -1469,7 +1465,7 @@ impl Engine {
     fn fetch_module(&self, job: &mut Job, dist: &mut Dist) -> Option<PathBuf> {
         let uris = with_cpan_fallback(&dist.uris);
         for uri in uris {
-            job.progress(&mask_uri_passwords(&format!("Fetching {uri}")));
+            job.start(Step::Fetch(mask_uri_passwords(&uri)));
             let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.clone() };
             let name = fname.rsplit('/').next().unwrap_or(&fname).to_string();
             let dest = self.base.join(&name);
@@ -1918,12 +1914,12 @@ impl Engine {
 
         let state = if static_install {
             job.chat("Distribution opts in x_static_install: 1\n");
-            job.progress(&format!("Configuring {target}"));
+            job.start(Step::Configure(target.clone()));
             let ok = crate::static_install::write_mymeta(dir);
             job.ok(if ok { "OK" } else { "N/A" });
             ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None }
         } else {
-            job.progress(&format!("Configuring {target}"));
+            job.start(Step::Configure(target.clone()));
             let st = self.configure_this(job, dist, dir, &meta, depth);
             if !st.configured_ok {
                 job.record_failure(&format!("Configuring {target}"));
@@ -2034,18 +2030,18 @@ impl Engine {
         }
 
         let perl = self.perl.path.to_string_lossy().into_owned();
-        let building = format!("Building {}{}", if self.opts.notest { "" } else { "and testing " }, distname);
+        let building = Step::Build { dist: distname.clone(), test: !self.opts.notest };
         let run_build = |job: &mut Job| -> Option<bool> {
         Some(if static_install {
-            job.progress(&building);
+            job.start(building.clone());
             self.static_build(job, dir, &meta, &distname, depth)
         } else if state.use_module_build && dir.join("Build").is_file() {
-            job.progress(&building);
+            job.start(building.clone());
             self.build(job, dir, &meta, vec![perl.clone(), "./Build".into()], depth)
                 && self.test(job, dir, &meta, vec![perl.clone(), "./Build".into(), "test".into()], &distname, depth)
                 && self.install(job, dir, &meta, vec![perl.clone(), "./Build".into(), "install".into()], &["--uninst", "1"], depth)
         } else if dir.join("Makefile").exists() {
-            job.progress(&building);
+            job.start(building.clone());
             self.make_build(job, dir, &meta, depth)
                 && self.test(job, dir, &meta, vec![self.make.clone(), "test".into()], &distname, depth)
                 && self.install(job, dir, &meta, vec![self.make.clone(), "install".into()], &["UNINST=1"], depth)
@@ -2114,7 +2110,7 @@ impl Engine {
 
         if installed && self.opts.test_only {
             job.ok("");
-            job.diag(&format!("Successfully tested {distname}\n"), true);
+            job.emit(&Event::Finished { dist: &distname, how: Done::Tested });
             DepOutcome::Satisfied
         } else if installed {
             let local = dist.module.as_ref().and_then(|m| self.local_versions.lock().unwrap().get(m).cloned().flatten());
@@ -2128,11 +2124,7 @@ impl Engine {
                 None => format!("installed {distname}"),
             };
             job.ok("");
-            if self.opts.store_install {
-                job.diag(&format!("Built {distname}\n"), true);
-            } else {
-                job.diag(&format!("Successfully {how}\n"), true);
-            }
+            job.emit(&Event::Finished { dist: &distname, how: if self.opts.store_install { Done::Built } else { Done::Installed(&how) } });
             self.installed_dists.fetch_add(1, Ordering::SeqCst);
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
             let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(if d.version.is_empty() { "0" } else { d.version.as_str() }))).collect();

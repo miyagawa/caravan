@@ -70,7 +70,7 @@ unpack/     tar.gz / tar.bz2 / zip, path sanitising (no absolute paths, no ..)
 build/      configure, build, test, staged install; runs perl subprocesses with a controlled env
 scheduler/  DAG of dist jobs over a worker pool (below)
 store/      the build cache (below), local::lib layout, install/uninstall, packlists
-ui/         cpanm-style log lines, ~/.bead/work/<ts>/build.log, progress output
+ui/         events and their renderers (event.rs), ~/.bead/work/<ts>/build.log (log.rs)
 ```
 
 ### Crates
@@ -236,10 +236,38 @@ resolve → fetch → unpack → [configure_requires ready] → configure → (r
   configure, build and test at the same time. The critical path, not the dist count, decides
   the wall time.
 - Failure: a failing dist marks its dependents as failed (cpanm's "Bailing out" behavior), and
-  unrelated branches carry on. Output is buffered per job and shown cpanm-style, one line per
-  event, with the full log in build.log.
+  unrelated branches carry on. Each job reports typed events (see "Events and renderers"),
+  shown cpanm-style, one line per step, with the full log in build.log.
 - Cycles (rare, e.g. test-requires loops) are broken as cpanm does: a test-phase edge that would
   close a cycle is deferred until after install.
+
+### Events and renderers
+
+The engine doesn't print. A job reports what happens as `event::Event`s through its
+`log::Job` (which knows the step it's in and its own id), and the job's `log::Logger`
+writes each event's text into build.log and hands it to a `Sink`, the renderer:
+
+| event | cpanm's text |
+|---|---|
+| `Working { module }` | `--> Working on Foo` |
+| `Started(Step)` / `Ended { step, result }` | `Configuring Foo-1.0 ... OK` (one line at the end; with -v, `... ` at the start) |
+| `Failed { step, msg, always, log }` | `Building Foo-1.0 ... FAIL`, `! msg`; `log` is the failed command and its output's tail |
+| `UsingArtifact { dir }` | `Using the prebuilt artifact DIR` (-v) |
+| `Finished { dist, how }` | `Built Foo-1.0`, `Successfully installed Foo-1.0`, `Using prebuilt Foo-1.0`, ... |
+| `Message { level, text }` | everything else, in cpanm's words (diag, or chat for -v) |
+
+`Step` is fetch, clone, checkout, configure or build (with or without tests). build.log
+always gets cpanm's text, whatever the renderer, so a log reads the same in every mode.
+The renderers (`event.rs`):
+
+- `Cpanm`: cpanm's lines, honoring -q/-v and `bead install -q` (errors only). The cpanm,
+  cpm, Carmel and Carton front ends and the native commands all show the engine this way.
+
+The renderer is picked once per logger, so an event costs one virtual call. Not on events
+yet: the front ends' own lines (cpm's and `bead install -L`'s "---> Installed N distributions into DIR", Carmel's rollout
+"Installing Foo-1.0 to local", the native summaries) and the end-of-run failure summary
+(`log::print_failures`, from the `Failed` events' logs); a uv-style renderer for the native
+commands would go here too.
 
 ### Build cache and staged installs (what makes parallel safe and fast)
 

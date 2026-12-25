@@ -1,13 +1,13 @@
-//! Output: cpanm-style progress lines on the terminal, and the full build.log.
-//!
-//! Jobs run in parallel, so each job keeps its own "in progress" line and prints it
-//! whole ("Configuring Foo-1.0 ... OK") when the step ends. Command output goes into
+//! build.log and the jobs' events. A job's events go through its Logger: their text into
+//! build.log, and to the renderer (src/event.rs) for the terminal. Command output goes into
 //! build.log one command at a time, so a command's output is never interleaved.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+use crate::event::{Event, Level, Sink, Step};
 
 static FAILURES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
@@ -53,23 +53,20 @@ pub fn print_failures(force: Option<bool>) {
     }
 }
 
-/// `bead install -q`: print errors only (cpanm's -q still prints what it installed)
-pub static ERRORS_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub struct Logger {
     pub path: PathBuf,
     file: Mutex<File>,
-    pub quiet: bool,
     pub verbose: bool,
-    term: Mutex<()>,
+    sink: Box<dyn Sink>,
 }
 
 impl Logger {
     pub fn new(path: &Path, quiet: bool, verbose: bool) -> std::io::Result<Logger> {
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
-        Ok(Logger { path: path.to_path_buf(), file: Mutex::new(file), quiet, verbose, term: Mutex::new(()) })
+        Ok(Logger { path: path.to_path_buf(), file: Mutex::new(file), verbose, sink: crate::event::sink(quiet, verbose) })
     }
 
+    /// Raw text into build.log only (a command's output, notes for the log)
     pub fn log(&self, msg: &str) {
         let mut f = self.file.lock().unwrap();
         let _ = f.write_all(msg.as_bytes());
@@ -80,41 +77,36 @@ impl Logger {
         let _ = f.write_all(b);
     }
 
-    fn out(&self, msg: &str, always: bool, error: bool) {
-        if !error && ERRORS_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
+    /// An event: its text into build.log, and to the renderer. A failed command's log
+    /// tail goes in the failure list too, under the step (or what failed).
+    pub fn emit(&self, job: u64, ev: &Event) {
+        if let Event::Failed { step, msg, log: Some(tail), .. } = ev {
+            let label = step.map(Step::label).unwrap_or_else(|| msg.trim_end().to_string());
+            FAILURES.lock().unwrap().push((label, tail.to_string()));
         }
-        if always || self.verbose || !self.quiet {
-            let _g = self.term.lock().unwrap();
-            if error {
-                let mut e = std::io::stderr();
-                let _ = e.write_all(msg.as_bytes());
-                let _ = e.flush();
-            } else {
-                let mut o = std::io::stdout();
-                let _ = o.write_all(msg.as_bytes());
-                let _ = o.flush();
-            }
+        let mut text = String::new();
+        crate::event::log_text(ev, &mut text);
+        if !text.is_empty() {
+            self.log(&text);
         }
+        self.sink.emit(job, ev);
     }
 
     pub fn diag(&self, msg: &str, always: bool) {
-        self.out(msg, always, false);
-        self.log(msg);
+        self.emit(0, &Event::Message { level: Level::Diag { always }, text: msg });
     }
 
     pub fn chat(&self, msg: &str) {
-        if self.verbose {
-            self.out(msg, true, true);
-        }
-        self.log(msg);
+        self.emit(0, &Event::Message { level: Level::Chat, text: msg });
     }
 }
 
-/// Per-job progress state, so a job's "Doing X ... OK" line stays together.
+/// One dist's job: its events carry its id, and it knows which step is running, so the
+/// step's end or failure is reported against it.
 pub struct Job<'a> {
     pub log: &'a Logger,
-    progress: Option<String>,
+    id: u64,
+    step: Option<Step>,
     /// artifacts this job's build sees (its dependencies' closures), without a staging lib
     pub closure: Vec<std::path::PathBuf>,
     /// module -> the artifact this job's dependency on it resolved to (the graph's edges)
@@ -127,38 +119,31 @@ pub struct Job<'a> {
 
 impl<'a> Job<'a> {
     pub fn new(log: &'a Logger) -> Job<'a> {
-        Job { log, progress: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![] }
+        Job { log, id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![] }
+    }
+
+    pub fn emit(&self, ev: &Event) {
+        self.log.emit(self.id, ev);
     }
 
     pub fn diag(&mut self, msg: &str, always: bool) {
-        self.log.diag(msg, always);
+        self.emit(&Event::Message { level: Level::Diag { always }, text: msg });
     }
 
     pub fn chat(&mut self, msg: &str) {
-        self.log.chat(msg);
+        self.emit(&Event::Message { level: Level::Chat, text: msg });
     }
 
-    pub fn progress(&mut self, msg: &str) {
-        let msg = msg.trim_end_matches('\n');
-        self.log.log(&format!("{msg}\n"));
-        if self.log.verbose {
-            self.log.out(&format!("{msg} ... "), false, false);
-            self.progress = Some(String::new());
-        } else {
-            self.progress = Some(msg.to_string());
-        }
+    /// A step starts; `ok` or `fail` ends it
+    pub fn start(&mut self, step: Step) {
+        self.emit(&Event::Started(&step));
+        self.step = Some(step);
     }
 
-    pub fn ok(&mut self, msg: &str) {
-        let msg = if msg.is_empty() { "OK" } else { msg.trim_end_matches('\n') };
-        if let Some(p) = self.progress.take() {
-            if p.is_empty() {
-                self.log.out(&format!("{msg}\n"), false, false);
-            } else {
-                self.log.out(&format!("{p} ... {msg}\n"), false, false);
-            }
-        }
-        self.log.log(&format!("-> {msg}\n"));
+    pub fn ok(&mut self, result: &str) {
+        let result = if result.is_empty() { "OK" } else { result.trim_end_matches('\n') };
+        let step = self.step.take();
+        self.emit(&Event::Ended { step: step.as_ref(), result });
     }
 
     /// A step that failed without failing the job (configure, which cpanm reports as N/A):
@@ -170,22 +155,10 @@ impl<'a> Job<'a> {
     }
 
     pub fn fail(&mut self, msg: &str, always: bool) {
-        if let Some(tail) = crate::runner::take_last_failure() {
-            let step = self.progress.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| msg.trim_end().to_string());
-            FAILURES.lock().unwrap().push((step, tail));
-        }
-        if let Some(p) = self.progress.take() {
-            if p.is_empty() {
-                self.log.out("FAIL\n", false, false);
-            } else {
-                self.log.out(&format!("{p} ... FAIL\n"), false, false);
-            }
-        }
+        let tail = crate::runner::take_last_failure();
+        let step = self.step.take();
         let msg = msg.trim_end_matches('\n');
-        if !msg.is_empty() {
-            self.log.out(&format!("! {msg}\n"), always, true);
-            self.log.log(&format!("-> FAIL {msg}\n"));
-        }
+        self.emit(&Event::Failed { step: step.as_ref(), msg, always, log: tail.as_deref() });
     }
 }
 

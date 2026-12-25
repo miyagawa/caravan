@@ -13,6 +13,7 @@ mod cpanfile;
 mod cpanfile_edit;
 mod dist;
 mod engine;
+mod event;
 mod http;
 mod index;
 mod log;
@@ -563,7 +564,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     };
     carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, quiet: a.quiet, show_build_log, features: Some(a.features.clone()), all_features: a.all_features });
     if a.quiet {
-        log::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+        event::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut args = vec!["install".to_string()];
     if a.verbose {

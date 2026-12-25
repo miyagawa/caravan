@@ -1,0 +1,233 @@
+//! What the engine reports while it works, as typed events, and the renderers that turn
+//! them into output.
+//!
+//! The engine doesn't print. A job emits [`Event`]s through its [`Logger`](crate::log::Logger),
+//! which writes each one to build.log (always cpanm's text, whatever the terminal shows)
+//! and hands it to the logger's [`Sink`]:
+//!
+//! - [`Cpanm`]: cpanm's terminal lines ("Configuring Foo-1.0 ... OK", "! ..."), which the
+//!   cpanm, cpm, Carmel and Carton front ends and bead's own commands all print today.
+//!
+//! The renderer is chosen once per logger, so the cost per event is one virtual call.
+
+use std::io::Write;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A step of a job that runs and then ends in OK, N/A or FAIL: printed by cpanm as one line,
+/// "Configuring Foo-1.0 ... OK".
+#[derive(Clone, Debug)]
+pub enum Step {
+    /// the URI, passwords masked
+    Fetch(String),
+    Clone(String),
+    Checkout(String),
+    /// the dist ("Foo-1.0", or its directory when it has no META)
+    Configure(String),
+    /// the dist, and whether its tests run in the step too
+    Build { dist: String, test: bool },
+}
+
+impl Step {
+    /// cpanm's words for it
+    pub fn label(&self) -> String {
+        match self {
+            Step::Fetch(u) => format!("Fetching {u}"),
+            Step::Clone(u) => format!("Cloning {u}"),
+            Step::Checkout(r) => format!("Checking out {r}"),
+            Step::Configure(d) => format!("Configuring {d}"),
+            Step::Build { dist, test } => format!("Building {}{dist}", if *test { "and testing " } else { "" }),
+        }
+    }
+}
+
+/// How a dist ended up done
+#[derive(Clone, Copy, Debug)]
+pub enum Done<'a> {
+    /// built into the artifact repository (installs into a project or a final lib)
+    Built,
+    /// installed into the lib: cpanm's "installed Foo-1.0", "installed Foo-1.0 (upgraded from 0.9)"
+    Installed(&'a str),
+    /// --test-only
+    Tested,
+    /// a prebuilt artifact used as it is; `into_lib`: and installed into the lib (cpanm)
+    Prebuilt { into_lib: bool },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Level {
+    /// cpanm's diag: on the terminal unless quiet (`always`: even then)
+    Diag { always: bool },
+    /// cpanm's chat: on the terminal with --verbose only
+    Chat,
+}
+
+#[derive(Debug)]
+pub enum Event<'a> {
+    /// a module's dist is to be fetched and built
+    Working { module: &'a str },
+    Started(&'a Step),
+    /// the step running (if one is) ended with `result` ("OK", "N/A")
+    Ended { step: Option<&'a Step>, result: &'a str },
+    /// something failed: the step running (if one is) ends in FAIL, and `msg` (if not
+    /// empty) says what; `log` is the failed command and the end of its output
+    Failed { step: Option<&'a Step>, msg: &'a str, always: bool, log: Option<&'a str> },
+    /// a prebuilt artifact is used instead of a build
+    UsingArtifact { dir: &'a Path },
+    Finished { dist: &'a str, how: Done<'a> },
+    /// any other line, in cpanm's words
+    Message { level: Level, text: &'a str },
+}
+
+/// Where events go besides build.log
+pub trait Sink: Send + Sync {
+    fn emit(&self, job: u64, ev: &Event);
+}
+
+/// A job's id in the events: 0 is the engine itself, outside any job
+pub fn next_job_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The renderer for a logger
+pub fn sink(quiet: bool, verbose: bool) -> Box<dyn Sink> {
+    Box::new(Cpanm { quiet, verbose, term: Mutex::new(()) })
+}
+
+/// An event's build.log text (cpanm's words), whatever the terminal shows
+pub fn log_text(ev: &Event, out: &mut String) {
+    match ev {
+        Event::Working { module } => {
+            out.push_str("--> Working on ");
+            out.push_str(module);
+            out.push('\n');
+        }
+        Event::Started(step) => {
+            out.push_str(&step.label());
+            out.push('\n');
+        }
+        Event::Ended { result, .. } => {
+            out.push_str("-> ");
+            out.push_str(result);
+            out.push('\n');
+        }
+        Event::Failed { msg, .. } => {
+            if !msg.is_empty() {
+                out.push_str("-> FAIL ");
+                out.push_str(msg);
+                out.push('\n');
+            }
+        }
+        Event::UsingArtifact { dir } => out.push_str(&format!("Using the prebuilt artifact {}\n", dir.display())),
+        Event::Finished { dist, how } => out.push_str(&finished_text(dist, *how)),
+        Event::Message { text, .. } => out.push_str(text),
+    }
+}
+
+fn finished_text(dist: &str, how: Done) -> String {
+    match how {
+        Done::Built => format!("Built {dist}\n"),
+        Done::Installed(how) => format!("Successfully {how}\n"),
+        Done::Tested => format!("Successfully tested {dist}\n"),
+        Done::Prebuilt { into_lib: false } => format!("Using prebuilt {dist}\n"),
+        Done::Prebuilt { into_lib: true } => format!("Successfully installed {dist} (prebuilt)\n"),
+    }
+}
+
+/// `bead install -q`: print errors only (cpanm's -q still prints what it installed)
+pub static ERRORS_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// cpanm's terminal output. Jobs run in parallel, so a step's line is printed whole when
+/// the step ends ("Configuring Foo-1.0 ... OK"); with --verbose, when it starts ("... ")
+/// and its result after the command's own output.
+pub struct Cpanm {
+    pub quiet: bool,
+    pub verbose: bool,
+    term: Mutex<()>,
+}
+
+impl Cpanm {
+    fn out(&self, msg: &str, always: bool, error: bool) {
+        if !error && ERRORS_ONLY.load(Ordering::Relaxed) {
+            return;
+        }
+        if always || self.verbose || !self.quiet {
+            let _g = self.term.lock().unwrap();
+            if error {
+                let mut e = std::io::stderr();
+                let _ = e.write_all(msg.as_bytes());
+                let _ = e.flush();
+            } else {
+                let mut o = std::io::stdout();
+                let _ = o.write_all(msg.as_bytes());
+                let _ = o.flush();
+            }
+        }
+    }
+
+    fn message(&self, level: Level, text: &str) {
+        match level {
+            Level::Diag { always } => self.out(text, always, false),
+            Level::Chat => {
+                if self.verbose {
+                    self.out(text, true, true)
+                }
+            }
+        }
+    }
+}
+
+impl Sink for Cpanm {
+    fn emit(&self, _job: u64, ev: &Event) {
+        match ev {
+            Event::Working { module } => self.message(Level::Diag { always: false }, &format!("--> Working on {module}\n")),
+            Event::Started(step) => {
+                if self.verbose {
+                    self.out(&format!("{} ... ", step.label()), false, false);
+                }
+            }
+            Event::Ended { step: Some(step), result } => {
+                if self.verbose {
+                    self.out(&format!("{result}\n"), false, false);
+                } else {
+                    self.out(&format!("{} ... {result}\n", step.label()), false, false);
+                }
+            }
+            Event::Ended { step: None, .. } => {}
+            Event::Failed { step, msg, always, .. } => {
+                if let Some(step) = step {
+                    if self.verbose {
+                        self.out("FAIL\n", false, false);
+                    } else {
+                        self.out(&format!("{} ... FAIL\n", step.label()), false, false);
+                    }
+                }
+                if !msg.is_empty() {
+                    self.out(&format!("! {msg}\n"), *always, true);
+                }
+            }
+            Event::UsingArtifact { dir } => self.message(Level::Chat, &format!("Using the prebuilt artifact {}\n", dir.display())),
+            Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
+            Event::Message { level, text } => self.message(*level, text),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_lines() {
+        let step = Step::Build { dist: "Foo-1.0".into(), test: true };
+        let mut s = String::new();
+        log_text(&Event::Started(&step), &mut s);
+        log_text(&Event::Ended { step: Some(&step), result: "OK" }, &mut s);
+        log_text(&Event::Failed { step: None, msg: "", always: false, log: None }, &mut s);
+        log_text(&Event::Failed { step: None, msg: "oops", always: true, log: None }, &mut s);
+        log_text(&Event::Finished { dist: "Foo-1.0", how: Done::Installed("installed Foo-1.0 (upgraded from 0.9)") }, &mut s);
+        assert_eq!(s, "Building and testing Foo-1.0\n-> OK\n-> FAIL oops\nSuccessfully installed Foo-1.0 (upgraded from 0.9)\n");
+    }
+}
