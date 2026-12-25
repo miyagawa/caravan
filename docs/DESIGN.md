@@ -196,6 +196,8 @@ to be installed at that moment).
   (by the running perl's Module::CoreList) has it in core. It uses the lowest of their
   versions, and the running perl is always among them. So the snapshot also pins what
   older or newer perls lack, and since install uses the same rule, every perl gets the pin.
+  The engine is handed the same core list, so it builds those pins in the round that
+  needs them; counting the running perl's core, it skipped them and the lock went round again.
   Writing the snapshot keeps the old entries another OS or perl needs: those reached from
   the requirements the old snapshot recorded for the dists still pinned at the same release.
   Such a dist keeps both machines' recorded requirements, so the edges last.

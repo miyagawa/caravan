@@ -267,6 +267,10 @@ pub struct Engine {
     checker: ModuleChecker,
     /// --target-perl's core list (PER-41)
     target_core: Option<crate::perl::CoreList>,
+    /// a project's core floor (`requires 'perl'`, PER-47): what counts as core when deciding
+    /// whether a module from perl's own lib satisfies a requirement, as the project's resolver
+    /// decides it
+    core_floor: Option<crate::perl::CoreList>,
     http: Http,
     pub log: Logger,
     pub base: PathBuf,
@@ -403,6 +407,7 @@ impl Engine {
             perl,
             checker,
             target_core,
+            core_floor: None,
             http: Http::new(),
             log,
             base,
@@ -1001,6 +1006,11 @@ impl Engine {
         let _ = self.local_index.set(Some(index));
     }
 
+    /// Count a module in perl's own lib as core only at `core`'s version (see `core_floor`)
+    pub fn set_core_floor(&mut self, core: crate::perl::CoreList) {
+        self.core_floor = Some(core);
+    }
+
     pub fn set_local_index(&mut self, name: &str, index: PackagesIndex) {
         self.opts.mirror_index = Some(name.to_string());
         let _ = self.local_index.set(Some(index));
@@ -1551,6 +1561,13 @@ impl Engine {
             && found.from_perl_lib
         {
             // in this perl's own lib: what counts is the target perl's core version
+            match core.versions.get(module) {
+                None => return (false, None),
+                Some(v) => version = v.clone(),
+            }
+        } else if let Some(core) = &self.core_floor
+            && found.from_perl_lib
+        {
             match core.versions.get(module) {
                 None => return (false, None),
                 Some(v) => version = v.clone(),

@@ -1,5 +1,6 @@
 # bead: core modules and the snapshot (PER-79, Carton #270 and #125)
 use strict;
+use File::Temp ();
 use Test::More;
 use Bead::XT;
 use Bead::XT::CLI 'carmel';
@@ -48,6 +49,22 @@ subtest 'core in every perl the cpanfile allows' => sub {
     ok $pin, "Carp is pinned";
     $app->cmd_ok($bead, "exec", "perl", "-MCarp", "-e", 'print "Carp-$Carp::VERSION"');
     is $app->stdout, $pin, "exec loads the pin, not core's Carp";
+};
+
+# PER-47: the engine counts core as the lock does. It counted this perl's core, so on an empty
+# store it skipped what Params::Util needs below 5.8.1's core (Scalar-List-Utils, IPC::Cmd), and
+# the lock asked for them in more engine rounds, until one failed
+subtest 'an empty store builds what the oldest perl lacks, in one round' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'Params::Util';\n");
+    {
+        # the harness sets BEAD_HOME for each command: env sets the empty one after it
+        local $ENV{BEAD_TRACE} = 1;
+        $app->cmd_ok("env", "BEAD_HOME=" . File::Temp::tempdir(CLEANUP => 1), $bead, "install");
+    }
+    my @runs = $app->stderr =~ /\] engine run$/mg;
+    is scalar @runs, 1, "one engine round";
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Scalar-List-Utils-/m, "Scalar-List-Utils is pinned";
 };
 
 # PER-47: a release that needs a newer perl than the cpanfile's requires 'perl' fails the lock,

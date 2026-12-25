@@ -605,17 +605,20 @@ impl App {
         Requirement::parse(&crate::store::decimal_perl_version(&want)).ok()?.minimum.filter(|v| !v.is_zero())
     }
 
+    /// With `requires 'perl'`, the modules core in every perl from that one up, each at its
+    /// lowest version among them (PER-47); None without one.
+    fn core_floor(&self) -> Option<crate::perl::CoreList> {
+        let m = self.min_perl()?;
+        Some(crate::perl::CoreList::load_for(self.perl(), Some(&format!("{}+", m.canonical())))).filter(|c| c.known)
+    }
+
     /// The core modules and their versions ("" for undef) the snapshot can leave out: this
     /// perl's, or when the cpanfile has `requires 'perl'`, those core in every perl from that
     /// version up, each at its lowest version among them, so the snapshot installs on all of
     /// them (PER-47; bead's own commands only). Cached per perl.
     fn core(&self) -> &HashMap<String, String> {
         self.core.get_or_init(|| {
-            let c = match self.min_perl() {
-                Some(m) => Some(crate::perl::CoreList::load_for(self.perl(), Some(&format!("{}+", m.canonical())))).filter(|c| c.known),
-                None => None,
-            }
-            .unwrap_or_else(|| crate::perl::CoreList::load(self.perl()));
+            let c = self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl()));
             c.versions.into_iter().map(|(k, v)| (k, v.unwrap_or_default())).collect()
         })
     }
@@ -809,6 +812,10 @@ impl App {
         }
         if let Some(cf) = cf {
             engine.set_cpanfile_options(cf);
+        }
+        // the engine counts core as the resolver does, so it builds what the snapshot pins
+        if let Some(c) = self.core_floor() {
+            engine.set_core_floor(c);
         }
         if integrity_enabled() {
             engine.set_integrity(read_integrity(&self.integrity_path())?);
