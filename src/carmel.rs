@@ -1556,7 +1556,8 @@ impl App {
                 requirements: a.requirements().map,
             });
         }
-        let kept = self.keep_test_pins(artifacts, &mut snap);
+        let mut kept = self.keep_test_pins(artifacts, &mut snap);
+        kept.extend(self.keep_other_platform_pins(&mut snap));
         self.check_and_save_integrity_keeping(artifacts, &kept)?;
         snap.save(&self.snapshot_path())
     }
@@ -1582,6 +1583,64 @@ impl App {
                 wants.extend(m);
             }
         }
+        let mut kept = vec![];
+        loop {
+            let before = candidates.len();
+            candidates.retain(|d| {
+                let wanted = wants.iter().any(|(m, r)| {
+                    d.provides.get(m).is_some_and(|v| crate::engine::satisfy_version(v.as_deref().unwrap_or("0"), r)) && snap.find_module(m).is_none()
+                });
+                if wanted {
+                    wants.extend(d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())));
+                    snap.add((*d).clone());
+                    kept.push(d.pathname.clone());
+                }
+                !wanted
+            });
+            if candidates.len() == before {
+                break;
+            }
+        }
+        kept
+    }
+
+    /// The old snapshot's entries that another OS or perl needs (PER-47): a dist's prereqs can
+    /// depend on them (dynamic_config: File::HomeDir needs Mac::SystemDirectory on macOS only),
+    /// so this machine doesn't reach them, and writing only what it resolved would drop them.
+    /// Kept are the old entries reached through the requirements the old snapshot recorded for
+    /// the dists this snapshot still has at the same version, and through theirs in turn; such a
+    /// dist keeps the union of both machines' requirements, so the edges outlast the next run. A
+    /// requirement the cpanfile dropped, or a dist that moved to another release, lets them go.
+    /// Install plans from each build's own MYMETA, so the union adds nothing there. Returns the
+    /// kept pathnames.
+    fn keep_other_platform_pins(&self, snap: &mut Snapshot) -> Vec<String> {
+        if !native() {
+            return vec![];
+        }
+        let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
+        // a dist both have keeps what either machine recorded, so the edges last
+        for n in snap.dists.iter_mut() {
+            if let Some(d) = old.dists.iter().find(|d| d.name == n.name) {
+                for (m, r) in &d.requirements {
+                    let merged = match n.requirements.get(m) {
+                        Some(cur) => crate::requirements::merge_strings(cur, r),
+                        None => r.clone(),
+                    };
+                    n.requirements.insert(m.clone(), merged);
+                }
+            }
+        }
+        let mut candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
+        if candidates.is_empty() {
+            return vec![];
+        }
+        // the edges another machine recorded for the dists both snapshots have
+        let mut wants: Vec<(String, String)> = old
+            .dists
+            .iter()
+            .filter(|d| snap.dists.iter().any(|n| n.name == d.name))
+            .flat_map(|d| d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())))
+            .collect();
         let mut kept = vec![];
         loop {
             let before = candidates.len();

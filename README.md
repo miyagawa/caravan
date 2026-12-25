@@ -176,7 +176,7 @@ vendor/cache"). With `--frozen`, it installs exactly the snapshot from the cache
 | deploy without CPAN access | `bead package` where the project installs; ship `vendor/cache` with the project; `bead install --frozen --cached` on the host |
 | deploy with each dist's own install step, without bead on the host | `bead package`; ship `vendor/cache`; `cpanm -L local -M file://$PWD/vendor/cache --installdeps .` on the host, or `carton install --cached` |
 
-### One snapshot for several perls
+### One snapshot for several perls and platforms
 
 Like Carton's, a snapshot leaves out a module the perl's core satisfies. With
 `requires 'perl', '5.036'` in the cpanfile, a module only counts as core if every perl from
@@ -187,6 +187,14 @@ copy, so all of them get the same version. If a release in the snapshot needs a 
 than `requires 'perl'` allows, `bead install` doesn't write the snapshot. It names the
 release and the `requires` line that would keep an older one. Without `requires 'perl'`,
 the snapshot is judged against the perl that writes it.
+
+Some dists need other modules on other systems: File::HomeDir needs Mac::SystemDirectory on
+macOS only. A snapshot written on macOS pins it, and Linux simply doesn't install it. To cover
+a platform the snapshot wasn't written on, run `bead install` there once, for example in a CI
+job, and commit what it adds. `bead install` keeps the pins another platform needs: an entry
+stays as long as the cpanfile reaches it through the requirements the snapshot recorded. It
+goes when the requirement that reached it is dropped, or when the dist that needed it moves
+to another release. `--frozen` on a platform whose needs aren't in the snapshot says so.
 
 ### Scripts: bead run
 

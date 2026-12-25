@@ -196,6 +196,9 @@ to be installed at that moment).
   (by the running perl's Module::CoreList) has it in core. It uses the lowest of their
   versions, and the running perl is always among them. So the snapshot also pins what
   older or newer perls lack, and since install uses the same rule, every perl gets the pin.
+  Writing the snapshot keeps the old entries another OS or perl needs: those reached from
+  the requirements the old snapshot recorded for the dists still pinned at the same release.
+  Such a dist keeps both machines' recorded requirements, so the edges last.
 - **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or
   META is missing), the configure step runs and MYMETA is the truth, the same as cpanm. The
   scheduler cannot know those edges until the dist is configured, so the DAG grows while it runs.
