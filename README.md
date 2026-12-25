@@ -111,7 +111,8 @@ isn't a terminal, as in CI logs, there's no status line and the rest is the same
 | `-vv` | the build commands' own output too (Makefile.PL, make, tests) |
 
 At every level, the run's build log (`~/.bead/work/*/build.log`, linked from
-`~/.bead/build.log`) has everything, including each command's output. When a
+`~/.bead/build.log`) has everything, including each command's output (the first
+1 MiB and the last 4 MiB of a command that prints more). When a
 build fails, bead prints the end of its log and the log's path. `NO_COLOR`,
 `CLICOLOR=0` and `TERM=dumb` turn colour and the status line off.
 

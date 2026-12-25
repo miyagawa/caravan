@@ -372,7 +372,12 @@ bead's own commands set `event::Verbosity` once (Quiet, Normal, Steps, Raw from 
 them apart. The engine picks the native renderers when `Options::live` is set (carmel.rs
 and `bead lib install` set it); `Options::verbose` (-vv, or a front end's -v) makes the
 runner stream each command's output, stdout to stdout and stderr to stderr, while it
-still goes into build.log, as cpanm tees it there. carmel.rs sets `Options::store_install`
+still goes into build.log, as cpanm tees it there. build.log keeps the first 1 MiB and
+the last 4 MiB of a command's output, with a line counting what's left out between them.
+The configure, build and test timeouts (cpanm's `--configure-timeout` and the others)
+count time without output, so a step that keeps making progress on a busy machine isn't
+stopped (PER-69); one that keeps printing is still stopped after three times its timeout
+in all. A timeout sends SIGTERM to the command's process group, then SIGKILL. carmel.rs sets `Options::store_install`
 for the native commands, so a build into the artifact repository is `Done::Built` and a
 reused one `Done::Prebuilt { into_lib: false }`; the Carmel and Carton front ends keep
 cpanm's `Successfully installed` for them, as the tools printed. Native progress and

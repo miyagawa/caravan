@@ -3101,7 +3101,7 @@ impl Engine {
             let spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
             match self.run_step(&spec, self.opts.configure_timeout, StepKind::Configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
-                Outcome::TimedOut => job.fail(&format!("Timed out (no output for {}s). Use --verbose to retry.", self.opts.configure_timeout), false),
+                Outcome::TimedOut => job.fail(&runner::timeout_message(self.opts.configure_timeout), false),
                 Outcome::Failed => {}
             }
             st.use_module_build = true;
@@ -3112,7 +3112,7 @@ impl Engine {
             let spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
             match self.run_step(&spec, self.opts.configure_timeout, StepKind::Configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
-                Outcome::TimedOut => job.fail(&format!("Timed out (no output for {}s). Use --verbose to retry.", self.opts.configure_timeout), false),
+                Outcome::TimedOut => job.fail(&runner::timeout_message(self.opts.configure_timeout), false),
                 Outcome::Failed => {}
             }
             if st.configured_ok {
@@ -3246,7 +3246,7 @@ impl Engine {
         match runner::run(&self.log, &spec, t, &self.base) {
             Outcome::Ok => true,
             Outcome::TimedOut => {
-                job.fail(&format!("Timed out (no output for {}s). Use --verbose to retry.", self.opts.build_timeout), false);
+                job.fail(&runner::timeout_message(self.opts.build_timeout), false);
                 false
             }
             Outcome::Failed => false,
@@ -3280,7 +3280,7 @@ impl Engine {
             Outcome::Ok => true,
             other => {
                 if matches!(other, Outcome::TimedOut) {
-                    job.fail(&format!("Timed out (no output for {}s). Use --verbose to retry.", self.opts.test_timeout), false);
+                    job.fail(&runner::timeout_message(self.opts.test_timeout), false);
                 }
                 if self.opts.force {
                     job.fail(&format!("Testing {distname} failed but installing it anyway."), false);

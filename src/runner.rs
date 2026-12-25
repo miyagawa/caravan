@@ -256,8 +256,69 @@ fn register(pid: i32) -> Option<usize> {
 
 const TAIL_LINES: usize = 30;
 
+/// A step's output kept for build.log: its first `HEAD_BYTES` and last `TAIL_BYTES`, with a
+/// line saying how much was left out between them, so a step that prints without end
+/// doesn't fill memory
+const HEAD_BYTES: usize = 1 << 20;
+const TAIL_BYTES: usize = 4 << 20;
+
+/// The timeout counts time without output; a step that keeps printing is stopped once it
+/// has run this many times as long in all (a chatty hang: a test looping on a warning)
+const TOTAL_FACTOR: u32 = 3;
+
+#[derive(Default)]
+struct Capture {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    dropped: u64,
+}
+
+impl Capture {
+    fn push(&mut self, mut b: &[u8]) {
+        if self.head.len() < HEAD_BYTES {
+            let n = b.len().min(HEAD_BYTES - self.head.len());
+            self.head.extend_from_slice(&b[..n]);
+            b = &b[n..];
+        }
+        if b.len() >= TAIL_BYTES {
+            self.dropped += (self.tail.len() + b.len() - TAIL_BYTES) as u64;
+            self.tail.clear();
+            b = &b[b.len() - TAIL_BYTES..];
+        } else if self.tail.len() + b.len() > TAIL_BYTES {
+            let n = self.tail.len() + b.len() - TAIL_BYTES;
+            self.tail.drain(..n);
+            self.dropped += n as u64;
+        }
+        self.tail.extend(b);
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        let mut out = self.head;
+        if self.dropped > 0 {
+            if !out.ends_with(b"\n") {
+                out.push(b'\n');
+            }
+            out.extend_from_slice(format!("[... {} bytes of output not kept ...]\n", self.dropped).as_bytes());
+        }
+        out.extend(self.tail);
+        out
+    }
+}
+
 thread_local! {
     static LAST_FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// whether the last step on this thread that timed out had run too long in all, not
+    /// gone silent
+    static TIMED_OUT_IN_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Why the last step on this thread with a timeout of `secs` timed out
+pub fn timeout_message(secs: u64) -> String {
+    if TIMED_OUT_IN_ALL.with(|t| t.get()) {
+        format!("Timed out (still running after {}s). Use --verbose to retry.", secs * TOTAL_FACTOR as u64)
+    } else {
+        format!("Timed out (no output for {secs}s). Use --verbose to retry.")
+    }
 }
 
 /// The command and output tail of the last step that failed on this thread, if any.
@@ -353,7 +414,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     // probes) isn't killed because other builds slow it down; one that hangs still is
     let last_output = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // the output, as it arrived from either pipe; each reader says when its pipe closed
-    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Capture::default()));
     let n_readers = readers.len();
     let out_rx = (n_readers > 0).then(|| {
         let (out_tx, out_rx) = std::sync::mpsc::channel::<()>();
@@ -365,7 +426,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
                     match r.read(&mut chunk) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            captured.lock().unwrap().extend_from_slice(&chunk[..n]);
+                            captured.lock().unwrap().push(&chunk[..n]);
                             last_output.store(started.elapsed().as_millis() as u64, AtomicOrdering::Relaxed);
                             match echo {
                                 Some(true) => {
@@ -390,31 +451,38 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     let slot = register(pid);
     // wait for it (no polling); a watchdog kills the process group on timeout
     let timed_out = std::sync::atomic::AtomicBool::new(false);
+    let in_all = std::sync::atomic::AtomicBool::new(false);
     let status = std::thread::scope(|sc| {
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         if let Some(t) = timeout {
-            let timed_out = &timed_out;
+            let (timed_out, in_all) = (&timed_out, &in_all);
             let last_output = &last_output;
+            let total = t.saturating_mul(TOTAL_FACTOR);
             sc.spawn(move || {
-                let silent_too_long = || loop {
-                    let quiet = started.elapsed().saturating_sub(Duration::from_millis(last_output.load(AtomicOrdering::Relaxed)));
-                    match done_rx.recv_timeout(t.saturating_sub(quiet).max(Duration::from_millis(100))) {
+                let too_long = || loop {
+                    let quiet = || started.elapsed().saturating_sub(Duration::from_millis(last_output.load(AtomicOrdering::Relaxed)));
+                    let next = t.saturating_sub(quiet()).min(total.saturating_sub(started.elapsed()));
+                    match done_rx.recv_timeout(next.max(Duration::from_millis(100))) {
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            let quiet = started.elapsed().saturating_sub(Duration::from_millis(last_output.load(AtomicOrdering::Relaxed)));
-                            if quiet >= t {
+                            if started.elapsed() >= total {
+                                in_all.store(true, AtomicOrdering::SeqCst);
+                                return true;
+                            }
+                            if quiet() >= t {
                                 return true;
                             }
                         }
                         _ => return false,
                     }
                 };
-                if silent_too_long() {
+                if too_long() {
                     timed_out.store(true, AtomicOrdering::SeqCst);
                     // SAFETY: signalling the child's own process group.
                     unsafe { libc::kill(-pid, libc::SIGTERM) };
-                    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(Duration::from_millis(200)) {
-                        unsafe { libc::kill(-pid, libc::SIGKILL) };
-                    }
+                    // then the rest of the group, which may outlive the child or ignore
+                    // SIGTERM, whether or not the child is gone
+                    let _ = done_rx.recv_timeout(Duration::from_millis(200));
+                    unsafe { libc::kill(-pid, libc::SIGKILL) };
                 }
             });
         }
@@ -423,6 +491,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
         st
     });
     let status = if timed_out.load(AtomicOrdering::SeqCst) { None } else { status };
+    TIMED_OUT_IN_ALL.with(|t| t.set(in_all.load(AtomicOrdering::SeqCst)));
 
     if let Some(i) = slot {
         RUNNING[i].store(0, AtomicOrdering::SeqCst);
@@ -448,7 +517,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
                     break;
                 }
             }
-            let buf = std::mem::take(&mut *captured.lock().unwrap());
+            let buf = std::mem::take(&mut *captured.lock().unwrap()).into_bytes();
             log.log_bytes(&buf);
             if failed {
                 let text = String::from_utf8_lossy(&buf);
@@ -487,5 +556,53 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(1), "verbose={verbose}: {:?}", started.elapsed());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// a step that never stops printing still times out, after TOTAL_FACTOR times its
+    /// timeout, and the grandchild it started goes with it
+    #[test]
+    fn chatty_hang_times_out() {
+        let dir = std::env::temp_dir().join(format!("bead-runner-chatty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = Logger::new(&dir.join("build.log"), true, false, false).unwrap();
+        let pidfile = dir.join("pid");
+        let script = format!("(trap '' TERM; sleep 30) & echo $! > {}; while :; do echo still going; sleep 0.1; done", pidfile.display());
+        let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![] };
+        let started = std::time::Instant::now();
+        assert!(matches!(run(&log, &spec, Some(Duration::from_secs(1)), &dir), Outcome::TimedOut));
+        let took = started.elapsed();
+        assert!(took >= Duration::from_secs(3) && took < Duration::from_secs(10), "{took:?}");
+        assert!(timeout_message(1).contains("still running after 3s"), "{}", timeout_message(1));
+        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(unsafe { libc::kill(pid, 0) } != 0, "the grandchild ignoring SIGTERM was killed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// the output kept is its head and tail, with what's left out between them counted
+    #[test]
+    fn capture_keeps_head_and_tail() {
+        let mut c = Capture::default();
+        let total = HEAD_BYTES + TAIL_BYTES + 12_345;
+        let mut i = 0usize;
+        while i < total {
+            let n = 8192.min(total - i);
+            let chunk: Vec<u8> = (i..i + n).map(|k| (k % 251) as u8).collect();
+            c.push(&chunk);
+            i += n;
+        }
+        // one write bigger than the whole tail
+        let big: Vec<u8> = (0..TAIL_BYTES + 7).map(|k| (k % 13) as u8).collect();
+        c.push(&big);
+        let out = c.into_bytes();
+        let marker = format!("[... {} bytes of output not kept ...]\n", 12_345 + TAIL_BYTES + 7);
+        assert_eq!(out.len(), HEAD_BYTES + 1 + marker.len() + TAIL_BYTES);
+        assert!((0..HEAD_BYTES).all(|k| out[k] == (k % 251) as u8));
+        assert_eq!(&out[HEAD_BYTES + 1..HEAD_BYTES + 1 + marker.len()], marker.as_bytes());
+        assert_eq!(&out[out.len() - TAIL_BYTES..], &big[7..]);
+        // a step that printed little is kept whole
+        let mut c = Capture::default();
+        c.push(b"hello\n");
+        assert_eq!(c.into_bytes(), b"hello\n");
     }
 }
