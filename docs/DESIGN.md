@@ -734,6 +734,13 @@ invocation directory but read the root's `.bead/env.json` and `.perl-version`. O
 project they say so and point to `bead init` and `bead cpanm`. `bead init` and `bead perl`
 work anywhere; `bead perl pin` writes the root's `.perl-version`.
 
+`bead add` outside a project starts one (PER-137) when the current directory is a Git root
+(`.git` here) or empty (no entries but `.git`; dotfiles count), and isn't `$HOME`; not with
+`PERL_CARMEL_CPANFILE` set. It writes the cpanfile `bead init` would and the same
+`.gitignore` lines (at a Git root, only the missing ones), printing each file. If the add
+fails it removes what that run created: the cpanfile, a new `.gitignore` or the lines it
+added, and a `.bead/` or snapshot that wasn't there before.
+
 - `bead install` with no arguments installs the project the way `carmel install` does: it
   resolves the cpanfile, builds what's missing into the artifact repository and writes the snapshot. There is
   no `local/`. `--frozen` (alias `--deployment`) installs only what the snapshot has.

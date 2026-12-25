@@ -14,7 +14,8 @@ my $app = cli();
 # a git root bounds the search, so a cpanfile above the test dir isn't found
 $app->cmd_ok("git", "init", "-q", ".");
 
-for my $cmd (["install"], ["add", "Try::Tiny"], ["exec", "perl", "-e1"], ["package"]) {
+# (bead add here would start a project at this Git root: native_add_new_project.t)
+for my $cmd (["install"], ["exec", "perl", "-e1"], ["package"]) {
     $app->cmd($bead, @$cmd);
     isnt $app->exit_code, 0, "no project: bead $cmd->[0] fails";
     like $app->stderr, qr/needs a project.*\n.*bead init/s, "... and points to bead init";
@@ -22,7 +23,7 @@ for my $cmd (["install"], ["add", "Try::Tiny"], ["exec", "perl", "-e1"], ["packa
 # bead run doesn't need one: a script outside a project gets its own environment (PER-72)
 $app->cmd($bead, "run", "-e", "print qq{core\n}");
 is $app->stdout, "core\n", "no project: bead run runs with core modules";
-ok !$app->dir->child('cpanfile')->exists, "bead add doesn't create a cpanfile";
+ok !$app->dir->child('cpanfile')->exists, "bead run doesn't create a cpanfile";
 
 $app->cmd($bead, "install", "-L", "extlib", "File::pushd");
 isnt $app->exit_code, 0, "install with modules fails";

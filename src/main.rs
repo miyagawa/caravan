@@ -49,8 +49,9 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
     version,
     about = "Install CPAN modules and manage Perl projects and perl versions",
     after_help = "Start a project
-  bead init                   Create a cpanfile in the current directory
   bead add Plack              Install Plack and record exact versions in cpanfile.snapshot
+                              (in a new Git checkout or empty directory, creates the cpanfile)
+  bead init                   Create an empty cpanfile, or pin a perl with --perl
   bead run app.pl             Run a script with the project's perl and modules
   bead exec -- plackup        Run a command with the same perl and modules
 
@@ -84,7 +85,7 @@ enum Command {
     /// Create a cpanfile in the current directory
     #[command(help_template = COMMAND_HELP, after_help = "Without --perl, the project uses the perl on your PATH and no .perl-version is written.
 bead init leaves an existing .perl-version alone. At the Git root it adds .bead/ and local/
-to .gitignore.
+to .gitignore. bead add also starts a project, at a Git root or in an empty directory.
 
   bead init
   bead init --perl 5.44   Also pin perl 5.44 in .perl-version, downloading it if needed")]
@@ -405,6 +406,9 @@ fn cpanm_main(args: &[String]) -> ExitCode {
     run_engine(opts, home)
 }
 
+/// The first line of a cpanfile bead creates
+const NEW_CPANFILE: &str = "# Dependencies: `bead add Module` adds them, `bead install` installs them.\n";
+
 fn init_main(perl: Option<&str>) -> anyhow::Result<()> {
     let cpanfile = std::path::Path::new("cpanfile");
     if cpanfile.exists() {
@@ -417,7 +421,7 @@ fn init_main(perl: Option<&str>) -> anyhow::Result<()> {
         }
         None => None,
     };
-    std::fs::write(cpanfile, "# Dependencies: `bead add Module` adds them, `bead install` installs them.\n")?;
+    std::fs::write(cpanfile, NEW_CPANFILE)?;
     println!("Created cpanfile");
     if let Some((name, path)) = pin
         && !std::path::Path::new(".perl-version").exists()
@@ -425,21 +429,134 @@ fn init_main(perl: Option<&str>) -> anyhow::Result<()> {
         std::fs::write(".perl-version", format!("{name}\n"))?;
         println!("Pinned perl {name} ({}) in .perl-version", path.display());
     }
-    if std::path::Path::new(".git").exists() {
-        let gi = std::path::Path::new(".gitignore");
-        let mut text = std::fs::read_to_string(gi).unwrap_or_default();
-        // .bead/env.json holds this machine's artifact paths
-        for dir in ["local/", ".bead/"] {
-            if !text.lines().any(|l| l.trim() == dir || l.trim() == format!("/{dir}")) {
-                let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-                text = format!("{text}{sep}{dir}\n");
-                std::fs::write(gi, &text)?;
-                println!("Added {dir} to .gitignore");
-            }
-        }
-    }
+    ignore_project_dirs()?;
     println!("Next: bead add Plack, then bead run app.pl or bead exec -- plackup");
     Ok(())
+}
+
+/// At a Git root (a `.git` here), list local/ and .bead/ (.bead/env.json holds this machine's
+/// artifact paths) in .gitignore, adding only the lines it lacks. Returns what .gitignore held
+/// before if it changed: `Some(None)` when there was none.
+fn ignore_project_dirs() -> anyhow::Result<Option<Option<String>>> {
+    if !std::path::Path::new(".git").exists() {
+        return Ok(None);
+    }
+    let gi = std::path::Path::new(".gitignore");
+    let old = match std::fs::read_to_string(gi) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => anyhow::bail!(".gitignore: {e}"),
+    };
+    let mut text = old.clone().unwrap_or_default();
+    let mut added = vec![];
+    for dir in ["local/", ".bead/"] {
+        if !text.lines().any(|l| l.trim() == dir || l.trim() == format!("/{dir}")) {
+            let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+            text = format!("{text}{sep}{dir}\n");
+            added.push(dir);
+        }
+    }
+    if added.is_empty() {
+        return Ok(None);
+    }
+    std::fs::write(gi, &text)?;
+    match old {
+        None => println!("Created .gitignore with {}", added.join(" and ")),
+        Some(_) => println!("Added {} to .gitignore", added.join(" and ")),
+    }
+    Ok(Some(old))
+}
+
+/// Whether `bead add` may start a project in the current directory when there's none here or
+/// above: at a Git root (`.git` here), or in an empty directory, one with no entry but `.git`
+/// (dotfiles count). Never in $HOME.
+fn can_start_project() -> bool {
+    let Ok(cwd) = std::env::current_dir() else { return false };
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+        && std::fs::canonicalize(&home).ok().as_deref() == std::fs::canonicalize(&cwd).ok().as_deref()
+    {
+        return false;
+    }
+    if cwd.join(".git").exists() {
+        return true;
+    }
+    std::fs::read_dir(&cwd).is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| e.file_name() == ".git")))
+}
+
+/// What `bead add` created to start a project, so a failed add can take it back
+struct Started {
+    /// .gitignore's text before, if this run changed it (`None`: there was none)
+    gitignore: Option<Option<String>>,
+    /// .bead/ didn't exist before this run
+    bead_dir: bool,
+    snapshot: bool,
+}
+
+fn start_project() -> anyhow::Result<Started> {
+    let bead_dir = !std::path::Path::new(".bead").exists();
+    let snapshot = !std::path::Path::new("cpanfile.snapshot").exists();
+    std::fs::write("cpanfile", NEW_CPANFILE)?;
+    println!("Created cpanfile");
+    let gitignore = match ignore_project_dirs() {
+        Ok(g) => g,
+        Err(e) => {
+            let _ = std::fs::remove_file("cpanfile");
+            return Err(e);
+        }
+    };
+    Ok(Started { gitignore, bead_dir, snapshot })
+}
+
+impl Started {
+    /// Remove what this run created, from the project root (the current directory)
+    fn undo(self) {
+        let mut gone = vec![];
+        if std::fs::remove_file("cpanfile").is_ok() {
+            gone.push("cpanfile");
+        }
+        if self.snapshot {
+            for f in ["cpanfile.snapshot", "cpanfile.snapshot.sha256"] {
+                if std::fs::remove_file(f).is_ok() {
+                    gone.push(f);
+                }
+            }
+        }
+        if self.bead_dir && std::fs::remove_dir_all(".bead").is_ok() {
+            gone.push(".bead/");
+        }
+        match self.gitignore {
+            Some(None) if std::fs::remove_file(".gitignore").is_ok() => gone.push(".gitignore"),
+            Some(Some(old)) if std::fs::write(".gitignore", &old).is_ok() => eprintln!("! Restored .gitignore"),
+            _ => {}
+        }
+        if !gone.is_empty() {
+            eprintln!("! Removed {}", gone.join(", "));
+        }
+    }
+}
+
+/// `bead add` outside a project: start one here when the directory allows it (PER-137), and
+/// take it back if the add fails
+fn add_main(args: Vec<String>) -> ExitCode {
+    let named = std::env::var_os("PERL_CARMEL_CPANFILE").is_some_and(|v| !v.is_empty());
+    let started = if !named && find_project().is_none() && can_start_project() {
+        match start_project() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("! {e:#}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
+    let code = in_project("add", true, || carmel::main_native(std::iter::once("add".to_string()).chain(args).collect()));
+    if let Some(s) = started
+        && code != ExitCode::SUCCESS
+    {
+        s.undo();
+    }
+    code
 }
 
 /// What a front end other than bead's own CLI (cpm) adds to an install of modules
@@ -615,6 +732,9 @@ pub(crate) fn find_project() -> Option<PathBuf> {
 pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<PathBuf, ExitCode> {
     let Some(root) = find_project() else {
         eprintln!("error: bead {cmd} needs a project, and there's no cpanfile here or above.\n");
+        if cmd == "add" {
+            eprintln!("bead add starts one only at a Git root or in an empty directory, and never in $HOME.\n");
+        }
         eprintln!("  bead init                start a project here");
         eprintln!("  bead cpanm -nL DIR Foo   install modules into a lib without a project");
         return Err(ExitCode::from(2));
@@ -907,7 +1027,7 @@ fn real_main() -> ExitCode {
         Command::Add { args } if is_help(&args) => carmel::main_native(vec!["add".into(), "--help".into()]),
         Command::Remove { args } if is_help(&args) => carmel::main_native(vec!["remove".into(), "--help".into()]),
         Command::Update { args } if is_help(&args) => carmel::main_native(vec!["update".into(), "--help".into()]),
-        Command::Add { args } => in_project("add", true, || carmel::main_native(std::iter::once("add".to_string()).chain(args).collect())),
+        Command::Add { args } => add_main(args),
         Command::Remove { args } => in_project("remove", true, || carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect())),
         Command::Update { args } => in_project("update", true, || carmel::main_native(std::iter::once("update".to_string()).chain(args).collect())),
         Command::Exec { args } if is_help(&args) => print_help("exec"),

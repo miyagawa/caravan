@@ -28,7 +28,12 @@ pub fn command_help(cmd: &str) -> Option<&'static str> {
         "add" => "Usage: bead add [OPTIONS] MODULE...
 
 Add requirements to the cpanfile, then run bead install to update cpanfile.snapshot.
-To start a new project, run bead init first.
+
+bead looks for the project's cpanfile here and in the directories above, up to the
+Git root. With none, it starts a project here when this directory is a Git root or
+empty (no entries but .git; dotfiles count), never in $HOME: it creates the cpanfile,
+adds local/ and .bead/ to .gitignore at a Git root, and removes both again if the add
+fails. Elsewhere, run bead init first.
 
   bead add Plack               Require any version
   bead add Try::Tiny@0.30      Require exactly 0.30
