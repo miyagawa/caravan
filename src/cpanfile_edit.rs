@@ -352,6 +352,18 @@ impl Stmt {
     /// The module of a `requires 'Foo' ...` (or `requires("Foo", ...)`) statement
     fn module(&self) -> Option<&str> {
         requires_keyword(self.keyword()?)?;
+        self.first_arg()
+    }
+
+    /// The module of a `requires`, `recommends` or `suggests` statement
+    fn any_module(&self) -> Option<&str> {
+        match self.keyword()? {
+            "recommends" | "suggests" => self.first_arg(),
+            _ => self.module(),
+        }
+    }
+
+    fn first_arg(&self) -> Option<&str> {
         match self.toks[1..].iter().find(|t| **t != Tok::Punct(b'(')) {
             Some(Tok::Str(s)) => Some(s),
             _ => None,
@@ -614,12 +626,13 @@ pub fn declarations(text: &str, module: &str) -> Vec<(String, Option<String>)> {
     scan(text).0.iter().filter(|s| s.module() == Some(module)).filter_map(|s| Some((s.phase()?, s.version()))).collect()
 }
 
-/// Remove `module`'s requires statements (in any phase or block). None if it isn't declared.
+/// Remove `module`'s requires statements, and its recommends and suggests (in any phase or
+/// block). None if it isn't declared.
 pub fn remove(text: &str, module: &str) -> Option<String> {
     let text = &terminated(text.to_string());
     let (stmts, _) = scan(text);
     let mut ranges: Vec<(usize, usize)> = vec![];
-    for s in stmts.iter().filter(|s| s.module() == Some(module)) {
+    for s in stmts.iter().filter(|s| s.any_module() == Some(module)) {
         let ls = line_start(text, s.start);
         let le = line_end(text, s.end);
         let alone_before = text[ls..s.start].trim().is_empty();
@@ -728,6 +741,15 @@ mod tests {
         let cf2 = "requires 'Moo',\n  '2.0';\n";
         assert_eq!(add(cf2, &spec("Plack"), "runtime"), "requires 'Moo',\n  '2.0';\nrequires 'Plack';\n");
         assert_eq!(add("# deps go here\n", &spec("Plack"), "runtime"), "# deps go here\nrequires 'Plack';\n");
+    }
+
+    #[test]
+    fn remove_recommends_and_suggests() {
+        let cf = "requires 'Moo';\nrecommends 'Plack';\non test => sub {\n    requires 'Plack';\n    suggests 'Plack', '1.0';\n};\n";
+        assert_eq!(remove(cf, "Plack").as_deref(), Some("requires 'Moo';\non test => sub {\n};\n"));
+        assert_eq!(remove("requires 'A';\nsuggests('B');\n", "B").as_deref(), Some("requires 'A';\n"));
+        // only conflicts: not a declaration remove takes
+        assert_eq!(remove("conflicts 'B', '< 1';\n", "B"), None);
     }
 
     #[test]

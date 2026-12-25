@@ -907,7 +907,8 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
     `test_requires`-style keywords) are phases, and a declaration inside a `feature`, `if`,
     `osname` or other block is never updated or used as the place to add one.
   - `bead audit --fix --force` widens the requirement in the phase that caps the fix.
-- `bead remove Foo` drops `Foo`'s requires statements (in any block) and installs.
+- `bead remove Foo` drops `Foo`'s requires statements, and its recommends and suggests
+  (PER-189), in any block, and installs.
 - `bead exec CMD` runs against the artifact repository, with the project's perl. `bead run X` is uv's
   `run`: a script (`.pl`, `.t`, or a perl `#!`, whatever perl it names) or a perl switch
   (`-e`, `-MFoo`) goes to the project's perl, anything else runs as with exec. (Carmel's

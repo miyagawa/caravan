@@ -45,6 +45,23 @@ subtest 'remove takes one statement of a line' => sub {
     $app->cmd_ok($bead, "exec", "perl", "-MBead::Test::EdA", "-e", 'print 1');
 };
 
+# PER-189: recommends and suggests go too, in every phase
+subtest 'remove drops recommends and suggests' => sub {
+    my $app = cli();
+    dist($app, $_) for qw(Bead::Test::EdA Bead::Test::EdB);
+    $app->write_cpanfile(<<'CF');
+requires 'Bead::Test::EdA', url => 'file:vendor/Bead-Test-EdA-1';
+requires 'Bead::Test::EdB', url => 'file:vendor/Bead-Test-EdB-1';
+recommends 'Bead::Test::EdB';
+on test => sub {
+    suggests 'Bead::Test::EdB';
+};
+CF
+    $app->cmd_ok($bead, "install");
+    $app->cmd_ok($bead, "remove", "Bead::Test::EdB");
+    is $app->dir->child('cpanfile')->slurp, "requires 'Bead::Test::EdA', url => 'file:vendor/Bead-Test-EdA-1';\non test => sub {\n};\n";
+};
+
 subtest 'arguments are checked before a project is started' => sub {
     my $app = cli();
     $app->cmd_ok("git", "init", "-q", ".");

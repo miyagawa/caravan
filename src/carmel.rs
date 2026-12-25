@@ -69,7 +69,8 @@ You can give a source in place of a module. Use MODULE=SOURCE to specify the nam
 
   bead remove Plack Try::Tiny
 
-Remove the named modules' requires lines from all sections of the cpanfile.
+Remove the named modules' requires, recommends and suggests lines from all sections
+of the cpanfile.
 Reinstall the project and update cpanfile.snapshot. A module stays in the snapshot
 if another dependency needs it. If installation fails, bead restores the cpanfile.
 
