@@ -11,7 +11,9 @@
 //!   advisory, those against C libraries a dist bundles (DBD-SQLite's sqlite, Tk's libpng)
 //!   among them, with fixed_versions. CPAN::Audit ships the same data.
 //! * the live feed MetaCPAN indexes (butterfly.cpansec.org): new CVEs as they're published,
-//!   some before they have a CPANSA id, but without the bundled-library advisories.
+//!   some before they have a CPANSA id, but without the bundled-library advisories. Fetched
+//!   through cpanmetadb.plackperl.org's CDN, which caches it for up to an hour and gzips it
+//!   (7.4 MB, about 780 KB compressed), answering conditional requests with 304.
 //!
 //! An advisory in both (the same CPANSA id, or a CVE the same dist already has) comes from
 //! the live feed, the newer of the two.
@@ -31,7 +33,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const RELEASE_URL: &str = "https://github.com/briandfoy/cpan-security-advisory/releases/latest/download/cpan-security-advisory.json";
-const LIVE_URL: &str = "https://butterfly.cpansec.org/feed/cpansa.json";
+const LIVE_URL: &str = "https://cpanmetadb.plackperl.org/cpansa/cpansa.json";
 
 /// How a command gets the advisory data
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
