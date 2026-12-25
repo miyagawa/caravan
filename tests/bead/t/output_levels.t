@@ -110,6 +110,8 @@ subtest 'bead lib install: a short header, the perl with -v' => sub {
 my %script = (darwin => sub { ("script", "-q", "/dev/null", @_) }, linux => sub { ("script", "-qec", join(" ", map quotemeta, @_), "/dev/null") });
 SKIP: {
     skip "no script(1) for a terminal", 1 unless $script{$^O} && grep { -x "$_/script" } split /:/, $ENV{PATH};
+    # script(1) needs a stdin it can read terminal settings from (not a socket)
+    skip "script(1) can't make a terminal here", 1 unless system(join(" ", map quotemeta, $script{$^O}->("true")) . " >/dev/null 2>&1") == 0;
     subtest 'on a terminal: the status line is gone at the end' => sub {
         my $app = project();
         $app->cmd_ok("env", "TERM=xterm", $script{$^O}->($bead, "install"));
