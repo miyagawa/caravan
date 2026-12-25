@@ -3567,11 +3567,13 @@ pub fn project_cpanfile() -> Option<PathBuf> {
 
 /// A lib a rollout may replace, checked in rollout_into for every caller (Carton's --path
 /// included, PER-116) and before a command writes its lock files: missing, empty (empty
-/// directories only), made by a rollout (`.bead-rollout`, or `.carmel` from Carmel or an older
-/// bead), or a Perl lib an installer made (what Carton and cpanm -L leave, so a Carton
-/// project's local/ still rolls out): only lib/, bin/, man/ and share/, every file under
-/// lib/perl5/ or listed in one of its .packlists. Anything else, such as a lib/Project.pm, is
-/// someone else's, and the lib isn't replaced.
+/// directories only), or made by a rollout (`.bead-rollout`, or `.carmel` from Carmel or an
+/// older bead). The front ends (Carton, Carmel) also take a Perl lib an installer made (what
+/// Carton and cpanm -L leave, so a Carton project's local/ still rolls out): only lib/, bin/,
+/// man/ and share/, every file under lib/perl5/ or listed in one of its .packlists. Anything
+/// else, such as a lib/Project.pm, is someone else's, and the lib isn't replaced. bead's own
+/// commands take no unmarked lib with files in it (PER-201): `bead install -L ~/perl5` would
+/// otherwise swap a user's cpanm-made local::lib for the project's few dists.
 fn check_rollout_target(dir: &Path) -> Result<()> {
     let names: Vec<String> = match std::fs::read_dir(dir) {
         Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
@@ -3579,6 +3581,18 @@ fn check_rollout_target(dir: &Path) -> Result<()> {
         Err(e) => bail!("Can't read {}: {e}\n", dir.display()),
     };
     if dir.join(".carmel").exists() || dir.join(ROLLOUT_MARK).exists() {
+        return Ok(());
+    }
+    if native() {
+        let files = lib_files(dir, &names);
+        if !files.is_empty() {
+            let more = if files.len() > 3 { ", ..." } else { "" };
+            bail!(
+                "{d} isn't empty and wasn't made by bead install -L (it has {}{more}, and no {ROLLOUT_MARK}); not replacing it. bead install -L replaces the directory as a whole: remove {d} first, or roll out somewhere else. To add modules to a local::lib instead, use bead lib install -L {d} MODULE.\n",
+                files.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+                d = dir.display(),
+            );
+        }
         return Ok(());
     }
     let foreign = foreign_files(dir, &names);
@@ -3593,8 +3607,9 @@ fn check_rollout_target(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The files in `dir` (top-level `names`) that no Perl installer put there, relative to it
-fn foreign_files(dir: &Path, names: &[String]) -> Vec<String> {
+/// The files in `dir` (top-level `names`), relative to it: everything under lib/, bin/, man/
+/// and share/ but empty directories, and any other entry
+fn lib_files(dir: &Path, names: &[String]) -> Vec<String> {
     fn walk(d: &Path, rel: &str, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(d) else {
             out.push(rel.to_string());
@@ -3624,6 +3639,12 @@ fn foreign_files(dir: &Path, names: &[String]) -> Vec<String> {
             _ => files.push(if is_dir { format!("{n}/") } else { n.clone() }),
         }
     }
+    files
+}
+
+/// The files in `dir` (top-level `names`) that no Perl installer put there, relative to it
+fn foreign_files(dir: &Path, names: &[String]) -> Vec<String> {
+    let mut files = lib_files(dir, names);
     if files.is_empty() {
         return files;
     }

@@ -940,11 +940,17 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
 - `bead install -L DIR` with no targets does the same, then rolls the project out into DIR.
   DIR is replaced as a whole, so it must be new, empty, or made by an earlier rollout (it has a
   `.bead-rollout` file listing its artifacts, or Carmel's `.carmel`; an install that would
-  write the same list leaves DIR alone). A Perl lib an installer made (Carton's `local/`,
-  `cpanm -L`) is taken too: only `lib/`, `bin/`, `man/` and `share/`, with every file under
-  `lib/perl5/` or listed in one of its `.packlist`s. Any other DIR, such as one with a
-  `lib/Project.pm`, is refused before anything is built or written, the snapshot, its
-  checksums and `.bead/env.json` included.
+  write the same list leaves DIR alone). "Empty" means empty directories only. Any other DIR
+  is refused before anything is built or written, the snapshot, its checksums and
+  `.bead/env.json` included: one with a `lib/Project.pm`, and also a local::lib cpanm or
+  Carton made, though every file in it is in a `.packlist` (PER-201). Taking those would let
+  `bead install -L ~/perl5` swap a user's global local::lib for the project's few dists. The
+  error says to remove DIR or pick another, and that `bead lib install -L DIR Foo` adds to a
+  lib instead. There's no override flag (`-f` already means installing a dist whose tests
+  fail). `bead carton install` and `bead carmel rollout` keep the front ends' rule and take
+  an installer-made lib (only `lib/`, `bin/`, `man/` and `share/`, every file under
+  `lib/perl5/` or listed in one of its `.packlist`s), so a Carton project's `local/` still
+  rolls out.
 - `bead install --frozen -L DIR` is the deploy step (`--deployment` and `--rollout DIR` are
   aliases, as in Carton). It never resolves or writes the snapshot, fails when there's none or
   the cpanfile needs something it doesn't pin, and builds whatever is missing from the

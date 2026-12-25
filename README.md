@@ -204,8 +204,10 @@ CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
 List `local/` and `.bead/` in `.dockerignore` so `COPY . .` keeps the image's own.
 
 Ship `local/` with the app. **Use a dedicated directory.** bead replaces the
-whole directory when the set of modules changes, so it must be new, empty, made
-by an earlier `bead install -L`, or a lib cpanm -L or Carton installed. Later
+whole directory when the set of modules changes, so it must be new, empty, or
+made by an earlier `bead install -L`. It refuses any other directory, a lib
+cpanm -L or Carton installed included, so `bead install -L ~/perl5` can't wipe
+your own local::lib; `bead lib install -L DIR Foo` adds to one instead. Later
 installs keep the project's `local/` in sync. For another directory, run
 `bead install --frozen -L DIR`.
 
@@ -888,8 +890,9 @@ Commit the new `cpanfile.snapshot.sha256` and ignore `.bead/` and `local/`.
 The first install may rebuild distributions already in `~/.carmel`.
 bead keeps its own builds in `~/.bead/builds/`.
 
-Use `-L local` to get Carton's `local/` directory. You can leave it off if
-you run the project with `bead exec` or `bead run`.
+Use `-L local` to get Carton's `local/` directory; remove the `local/` Carton
+made first, as bead doesn't replace a directory it didn't make. You can leave
+it off if you run the project with `bead exec` or `bead run`.
 
 | Familiar command | With bead |
 |---|---|
