@@ -57,16 +57,15 @@ Runs a perl script (a .pl or .t file, a file with a perl #!), or perl switches s
 A script that declares its modules, or a run with --with, gets an environment of its own,
 inside a project or not (the project's modules aren't in it), as uv run does:
 
-  =begin cpanfile
-
-  requires 'Plack', '1.0';
-  requires 'perl', '5.036';
-
-  =end cpanfile
+  =for cpanfile
+  Plack>=1.0
+  perl>=5.036
 
   =cut
 
-The modules are built into the store once; later runs start at once. Outside a project, a
+A line is a module, optionally with a version range (as --with takes it), or a cpanfile
+line (requires 'Foo', url => ...). The block ends at a blank line; =begin cpanfile ...
+=end cpanfile takes blank lines too. The modules are built into the store once; later runs start at once. Outside a project, a
 script without a block runs with core modules only.
 
   --with MODULE   also install MODULE (Foo, or 'Foo>=1.0'); repeatable

@@ -163,7 +163,7 @@ enum Command {
         args: Vec<String>,
     },
     /// Run a script with the project's perl and modules (bead run app.pl, bead run -e '...');
-    /// a script with a =begin cpanfile block, or --with modules, gets its own environment
+    /// a script with a =for cpanfile block, or --with modules, gets its own environment
     #[command(disable_help_flag = true)]
     Run {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

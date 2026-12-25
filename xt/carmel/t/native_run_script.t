@@ -1,5 +1,5 @@
 # bead: `bead run` gives a script its own environment, as `uv run` does with inline
-# metadata (PER-72): a =begin cpanfile block, or --with, installs into the store once and runs
+# metadata (PER-72): a =for cpanfile or =begin cpanfile block, or --with, installs into the store once and runs
 # with exactly those modules, in a project or not; a project's own modules aren't in it.
 use strict;
 use Test::More;
@@ -33,6 +33,15 @@ like $app->stderr, qr/^Resolved /m, "--refresh resolves again";
 
 $app->cmd($bead, "run", "--with", "Class::Tiny", "app.pl");
 is $app->stdout, "Try::Tiny 0.32\nClass::Tiny\nargs=\n", "--with adds to the block";
+
+# =for cpanfile, compact: one line, or a paragraph
+$app->write_file("one.pl", "=for cpanfile Try::Tiny>=0.30 Class::Tiny\n\n=cut\n\n$probe\n");
+$app->cmd($bead, "run", "one.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "Try::Tiny 0.32\nClass::Tiny\nargs=\n", "=for cpanfile on one line";
+$app->write_file("para.pl", "=for cpanfile\nTry::Tiny >= 0.30, < 1\n\n=cut\n\n$probe\n");
+$app->cmd($bead, "run", "para.pl");
+is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "=for cpanfile as a paragraph, a range with spaces";
 
 $app->write_file("plain.pl", "$probe\n");
 $app->cmd($bead, "run", "plain.pl");

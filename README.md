@@ -42,7 +42,7 @@ Things cpanm, Carton, Carmel and cpm don't do, all working with the same cpanfil
   --invert Foo` shows why Foo is in the tree.
 * **Perls.** `bead perl install 5.44` downloads a prebuilt perl in seconds, and
   `.perl-version` pins it per project. See [Perls](#perls).
-* **Scripts with their own modules.** A script can declare its modules in a POD block, and
+* **Scripts with their own modules.** A script can declare its modules in a POD block (`=for cpanfile Plack>=1.0`), and
   `bead run` gives it its own cached environment, as `uv run` does. See
   [Scripts](#scripts-bead-run).
 * **Isolation.** `bead exec` puts exactly the project's modules on `@INC` and hides
@@ -186,12 +186,9 @@ use strict;
 use Try::Tiny;
 use JSON::PP;
 
-=begin cpanfile
-
-requires 'Try::Tiny', '0.30';
-requires 'JSON::PP', '4.0';
-
-=end cpanfile
+=for cpanfile
+Try::Tiny>=0.30
+JSON::PP>=4.0
 
 =cut
 
@@ -204,6 +201,12 @@ environment of the script's own and runs it, as `uv run` does for a script's inl
 metadata. The modules are built into the store once; the environment is cached under
 `~/.bead/scripts/`, keyed by the block and the perl, so later runs start at once and
 keep the versions they resolved. `--refresh` resolves them again, for newer releases.
+
+Each line names a module, with a version range if it needs one (`DBI==1.643`, `Plack>=1.0,
+<2`, `perl>=5.036`), the way `--with` takes it; several can share a line (`=for cpanfile DBI
+Plack>=1.0`). A line in cpanfile syntax works too, for what a module name can't say:
+`requires 'Foo', url => 'file:patches/Foo-1.0.tar.gz';`. The `=for` block ends at a blank
+line; for a longer one with blank lines in it, use `=begin cpanfile` ... `=end cpanfile`.
 
 `--with` adds modules for one run, with or without a block:
 
