@@ -233,6 +233,13 @@ pub fn check_pin() -> Result<()> {
 /// The bin directory of the pinned perl, for `exec`/`run` to put first in PATH (so
 /// `perl` there is the pinned one, as with `uv run`). Installed perls only.
 pub fn pinned_bin() -> Option<PathBuf> {
+    pinned_bin_given(None)
+}
+
+/// `pinned_bin`, with the cpanfile's `requires 'perl'` (Some(None): it has none) as env.json
+/// recorded it when env.json is current for the cpanfile, so exec and run don't evaluate the
+/// cpanfile; None: evaluated as the install does
+pub fn pinned_bin_given(recorded: Option<Option<&str>>) -> Option<PathBuf> {
     let perl = match pinned() {
         Some((v, _)) if v == "system" => return None,
         Some((v, _)) if v.contains('/') => PathBuf::from(&v),
@@ -242,7 +249,11 @@ pub fn pinned_bin() -> Option<PathBuf> {
             let current = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))?;
             let version = crate::perl::Perl::detect_cached(&current).ok()?.version;
             QUIET.store(true, Ordering::Relaxed);
-            let p = for_cpanfile(&current, &version);
+            let p = match recorded {
+                Some(Some(want)) => for_requirement(&current, &version, want),
+                Some(None) => Ok(None),
+                None => for_cpanfile(&current, &version),
+            };
             QUIET.store(false, Ordering::Relaxed);
             p.ok().flatten()?
         }
@@ -257,7 +268,8 @@ fn decimal(v: &[u64]) -> String {
     format!("{}.{:03}{:03}", v.first().unwrap_or(&5), v.get(1).unwrap_or(&0), v.get(2).unwrap_or(&0))
 }
 
-/// With no pin: if the project's cpanfile (./cpanfile outside a project) has
+/// With no pin: if the project's cpanfile (the one the command was given, `--cpanfile FILE`;
+/// ./cpanfile outside a project) has
 /// `requires 'perl', R` and `current` (a perl version like "5.034001") doesn't satisfy R,
 /// the highest installed perl that does, else (when allowed) the newest relocatable-perl
 /// release that does, installed. Release candidates and development perls (5.37.x) aren't
@@ -268,10 +280,15 @@ fn decimal(v: &[u64]) -> String {
 pub fn for_cpanfile(perl: &Path, current: &str) -> Result<Option<PathBuf>> {
     // the project's cpanfile, wherever in it bead runs (exec and run stay in the invocation
     // directory): ./cpanfile in a subdirectory isn't there, and picked the PATH perl
-    let file = PIN_BASE.get().map_or_else(|| PathBuf::from("cpanfile"), |root| root.join("cpanfile"));
+    let file = if PIN_BASE.get().is_some() { crate::project_state::project().cpanfile } else { PathBuf::from("cpanfile") };
     let Ok(cf) = crate::cpanfile::CpanFile::load(&file, Some(perl)) else { return Ok(None) };
-    let Some(want) = cf.prereqs.get("runtime", "requires").and_then(|r| r.get("perl")).cloned() else { return Ok(None) };
-    let ok = |v: &str| crate::engine::satisfy_version(v, &want);
+    let Some(want) = cf.requires_perl() else { return Ok(None) };
+    for_requirement(perl, current, &want)
+}
+
+/// `for_cpanfile` for a cpanfile whose `requires 'perl'` is `want`
+fn for_requirement(perl: &Path, current: &str, want: &str) -> Result<Option<PathBuf>> {
+    let ok = |v: &str| crate::engine::satisfy_version(v, want);
     if ok(current) {
         return Ok(None);
     }

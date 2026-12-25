@@ -614,6 +614,11 @@ modules are needed. As in Module::CPANfile, a module declared twice keeps the la
 Given OS names after the file, the shim evaluates it once per OS with `local $^O` set to
 each (so `osname` follows too) and prints them keyed by OS (`CpanFile::load_for_os`). The
 writer (used by `add`/`remove`) edits the text in place and keeps comments and formatting.
+A command evaluates each cpanfile once per perl (`CpanFile::load` keeps it, keyed by the
+cpanfile's real path, mtime and size and the perl's device and inode, so `bin/perl` and
+`bin/perl5.34.1` are one perl): perl selection and the install read the same evaluation, and
+`add`/`remove` drop it when they rewrite the file. exec and run don't evaluate it at all while
+env.json is current (see `bead run` below).
 
 A local `url` (`file:rel`, `file:/abs`, `file:///abs`, a plain path) is made absolute when
 the cpanfile is read, against the directory of the cpanfile's real path, so a symlinked
@@ -876,13 +881,16 @@ upgrades go to site, which Bead::Isolate hides.
   - `bead install`, carmel and carton use the pin and download it if it's missing. The cpanm
     interface ignores pins, and its plenv shim resolution is unchanged.
   - `--perl` takes a version as well as a path.
-- Without a pin, a cpanfile `requires 'perl', R` that the PATH perl doesn't satisfy selects the
+- Without a pin, a cpanfile `requires 'perl', R` (the cpanfile the command acts on: `--cpanfile
+  FILE`'s, else the root's) that the PATH perl doesn't satisfy selects the
   highest installed perl that does, or installs the newest prebuilt release that does.
   Release candidates and development perls (odd minor, 5.37.x) aren't candidates. If none can,
   the command fails in `Perl::find`, before resolving or writing anything, naming R and the
   perls considered (PER-156). `BEAD_NO_PERL_DOWNLOAD` stops this before the release list is
   fetched. R compares as CPAN::Meta does, as decimal numbers: `5.36` is 5.360, so
-  `>= 5.36, < 5.38` matches no 5.36.x; `>= 5.036, < 5.038` or `v5.36.0` does.
+  `>= 5.36, < 5.38` matches no 5.36.x; `>= 5.036, < 5.038` or `v5.36.0` does. env.json's
+  `perl.requires` records R (null for none), so exec and run select the same perl from it
+  without evaluating the cpanfile while env.json's `inputs` match the cpanfile.
 - `bead perl COMMAND --help` (or `-h`) prints the help and does nothing else; an unknown
   option is refused rather than ignored.
 - `carmel exec` and `carton exec` put the selected perl's bin (pinned or cpanfile-selected) first
@@ -1071,7 +1079,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   the features, before anything builds. `bead run --frozen` is `install --frozen`: no
   snapshot, or a cpanfile the snapshot doesn't cover, fails; pinned versions still fetch and
   build (it isn't offline). The check costs two file hashes and a stat per build, plus
-  exec's perl check. Installs (install, add, remove, update, reinstall, and run's) and the
+  exec's perl check; the cpanfile isn't evaluated (env.json records its `requires 'perl'`). Installs (install, add, remove, update, reinstall, and run's) and the
   other commands that rewrite the snapshot (test-deps, audit --fix) take `.bead/lock`
   (flock; a second run waits, then finds the project installed). An install publishes its
   state once nothing else can fail, after the builds and the rollout (PER-154,

@@ -1695,6 +1695,7 @@ impl App {
         // an interrupt is a failure too (the signal handler ends bead, so it restores)
         let guard = crate::runner::restore_on_signal(path, old.as_ref().map(|o| o.bytes.as_slice()));
         std::fs::write(path, &bytes)?;
+        CpanFile::forget(path);
         let res = self.cmd_install(&[]);
         drop(guard);
         if res.is_err() {
@@ -1702,6 +1703,7 @@ impl App {
                 Some(o) => std::fs::write(path, &o.bytes)?,
                 None => std::fs::remove_file(path)?,
             }
+            CpanFile::forget(path);
             eprintln!("! Restored {}", path.display());
         }
         res
@@ -2457,7 +2459,9 @@ impl App {
         let perl = self.perl();
         let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
         // and the perl it was built for: exec warns when it would run another (PER-81)
-        let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname});
+        // and the cpanfile's `requires 'perl'` (null: none), so exec and run pick the same perl
+        // without evaluating the cpanfile while env.json's inputs match
+        let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname, "requires": self.cpanfile()?.requires_perl()});
         let (features, features_from) = self.selected_features_from()?;
         // what it was installed from, so `bead run` knows when to install again (PER-136):
         // the snapshot this install publishes, or the one there (--frozen)
@@ -4490,8 +4494,8 @@ fn accepts_all(reqs: &Requirements, provides: &BTreeMap<String, Option<String>>)
 /// `bead exec`/`run`: say so when the perl they'd run (the pinned one, else PATH's) isn't the
 /// version and archname the project was installed for, whose builds are on @INC (PER-81;
 /// Carton #98, #128, #213). Only a different path costs a (cached) perl probe.
-fn warn_other_perl(built: &serde_json::Value) {
-    if let Some((version, arch, p, now)) = other_perl(built) {
+fn warn_other_perl(built: &serde_json::Value, requires: Option<Option<&str>>) {
+    if let Some((version, arch, p, now)) = other_perl_given(built, requires) {
         eprintln!(
             "! This project was installed for perl {version} ({arch}), but this runs perl {} ({}) at {}; run `bead install` to build its modules for this perl.",
             p.cfg("version"),
@@ -4504,8 +4508,13 @@ fn warn_other_perl(built: &serde_json::Value) {
 /// The perl `bead exec` would run, when it isn't the version and archname env.json's `perl`
 /// says the project was installed for: (that version, that archname, this perl, its path).
 pub(crate) fn other_perl(built: &serde_json::Value) -> Option<(String, String, crate::perl::Perl, PathBuf)> {
+    other_perl_given(built, None)
+}
+
+/// `other_perl`, with the cpanfile's `requires 'perl'` as env.json recorded it (perls::pinned_bin_given)
+pub(crate) fn other_perl_given(built: &serde_json::Value, requires: Option<Option<&str>>) -> Option<(String, String, crate::perl::Perl, PathBuf)> {
     let (Some(path), Some(version), Some(arch)) = (built["path"].as_str(), built["version"].as_str(), built["archname"].as_str()) else { return None };
-    let now = match crate::perls::pinned_bin() {
+    let now = match crate::perls::pinned_bin_given(requires) {
         Some(bin) => bin.join("perl"),
         None => {
             let p = crate::perl::which("perl")?;
@@ -4531,6 +4540,9 @@ struct Runner {
     runtime: PathBuf,
     /// native: the site dirs Bead::Isolate takes off @INC; None: Carmel::Setup
     hide_inc: Option<Vec<String>>,
+    /// the cpanfile's `requires 'perl'` env.json recorded, when env.json is current for the
+    /// cpanfile (Some(None): it has none); None: the cpanfile is evaluated to pick the perl
+    requires_perl: Option<Option<String>>,
 }
 
 impl Runner {
@@ -4575,7 +4587,7 @@ impl Runner {
         {
             eprintln!("! cpanfile has changed since the last `carmel install`; run it to pick up the changes.");
         }
-        Ok(Runner { base, path: paths, inc, local, runtime: exec_runtime("carmel", CARMEL_RUNTIME)?, hide_inc: None })
+        Ok(Runner { base, path: paths, inc, local, runtime: exec_runtime("carmel", CARMEL_RUNTIME)?, hide_inc: None, requires_perl: None })
     }
 
     fn new_native() -> Result<Runner> {
@@ -4591,8 +4603,9 @@ impl Runner {
         let base = j["base"].as_str().unwrap_or(".").to_string();
         let local = rolled_out_for(&project, &in_root("local")).then(|| format!("{base}/local"));
         crate::project_state::warn_exec(&j);
-        warn_other_perl(&j["perl"]);
-        Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])) })
+        let requires_perl = crate::project_state::recorded_requires_perl(&j);
+        warn_other_perl(&j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));
+        Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])), requires_perl })
     }
 
     fn env(&self) -> Vec<(String, String)> {
@@ -4612,7 +4625,7 @@ impl Runner {
             None => self.path.clone(),
         };
         // the pinned perl comes first, so `perl` is the one the artifacts were built with
-        if let Some(bin) = crate::perls::pinned_bin() {
+        if let Some(bin) = crate::perls::pinned_bin_given(self.requires_perl.as_ref().map(|r| r.as_deref())) {
             path.push(bin.display().to_string());
         }
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so

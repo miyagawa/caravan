@@ -680,7 +680,8 @@ existing `.perl-version`.
 2. Otherwise bead looks for `.perl-version` starting at the project root and
    working up. It downloads a missing version if needed.
 3. Without either setting, bead uses the perl on `PATH`. If that perl doesn't
-   meet the cpanfile's `requires 'perl'`, bead looks for an installed perl that
+   meet the cpanfile's `requires 'perl'` (the `--cpanfile` file's, when you name
+   one), bead looks for an installed perl that
    does, then tries a matching download. If no perl can meet it, the command
    fails before installing anything, and names the perls it considered.
    Release candidates (5.36.0-RC2) and development perls (5.37.x) aren't picked

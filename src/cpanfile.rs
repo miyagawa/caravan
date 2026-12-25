@@ -54,6 +54,8 @@ pub struct CpanFile {
 impl CpanFile {
     /// A cpanfile is Perl, so perl evaluates it (PER-101): `perl`, else the perl in PATH,
     /// through a shim that implements Module::CPANfile's DSL with core modules only.
+    /// Evaluated once per process for each cpanfile and perl (`LOADED`): perl selection,
+    /// the install and exec all read the same one.
     pub fn load(path: &Path, perl: Option<&Path>) -> Result<CpanFile> {
         if !path.is_file() {
             bail!("reading {}: no such file", path.display());
@@ -61,10 +63,34 @@ impl CpanFile {
         let Some(perl) = perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl")) else {
             bail!("reading {}: no perl to evaluate it", path.display());
         };
+        let key = LoadKey::new(path, &perl);
+        if let Some(k) = &key
+            && let Some((_, cf)) = loaded().iter().find(|(l, _)| l == k)
+        {
+            return Ok(cf.clone());
+        }
         let v = run_shim(path, &perl, &[]).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
         let mut cf = from_json(&v).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
         cf.absolute_urls(path)?;
+        if let Some(k) = key {
+            let mut l = loaded();
+            l.retain(|(o, _)| o.path != k.path || o.perl != k.perl);
+            l.push((k, cf.clone()));
+        }
         Ok(cf)
+    }
+
+    /// Forget what `load` read from `path`: bead changed it (`bead add`/`remove`, or put it
+    /// back), maybe within the same mtime tick and at the same size
+    pub fn forget(path: &Path) {
+        if let Ok(p) = std::fs::canonicalize(path) {
+            loaded().retain(|(k, _)| k.path != p);
+        }
+    }
+
+    /// The cpanfile's `requires 'perl'`, if it has one
+    pub fn requires_perl(&self) -> Option<String> {
+        self.prereqs.get("runtime", "requires")?.get("perl").cloned()
     }
 
     /// The cpanfile as perl on each of these OSes reads it: evaluated with `$^O` set to each
@@ -134,6 +160,33 @@ impl CpanFile {
     pub fn options_for(&self, module: &str) -> Option<&ModuleOptions> {
         self.options.get(module)
     }
+}
+
+/// What a cpanfile `load` evaluated is good for: its real path, the perl that evaluated it
+/// (device and inode, so `bin/perl`, `bin/perl5.34.1` and a link to either are one perl), and
+/// the cpanfile's mtime and size then
+#[derive(PartialEq, Eq)]
+struct LoadKey {
+    path: PathBuf,
+    perl: (u64, u64),
+    mtime: Option<std::time::SystemTime>,
+    size: u64,
+}
+
+impl LoadKey {
+    fn new(path: &Path, perl: &Path) -> Option<LoadKey> {
+        use std::os::unix::fs::MetadataExt;
+        let path = std::fs::canonicalize(path).ok()?;
+        let m = std::fs::metadata(&path).ok()?;
+        let p = std::fs::metadata(perl).ok()?;
+        Some(LoadKey { path, perl: (p.dev(), p.ino()), mtime: m.modified().ok(), size: m.len() })
+    }
+}
+
+static LOADED: std::sync::Mutex<Vec<(LoadKey, CpanFile)>> = std::sync::Mutex::new(Vec::new());
+
+fn loaded() -> std::sync::MutexGuard<'static, Vec<(LoadKey, CpanFile)>> {
+    LOADED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A cpanfile `url` that's a local path, made absolute: `file:rel` (as URI::file reads it), a
@@ -289,6 +342,29 @@ mod tests {
         let r = CpanFile::load(&f, None);
         let _ = std::fs::remove_dir_all(&dir);
         r
+    }
+
+    /// a command evaluates a cpanfile once: again only when it changes or bead forgets it
+    #[test]
+    fn load_once() {
+        let dir = std::env::temp_dir().join(format!("bead-cf-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (f, count) = (dir.join("cpanfile"), dir.join("count"));
+        let text = |m: &str| format!("BEGIN {{ open my $fh, '>>', '{}' or die; print $fh 'x'; close $fh }}\nrequires '{m}';\n", count.display());
+        let evaluations = || std::fs::read_to_string(&count).map_or(0, |s| s.len());
+        std::fs::write(&f, text("Foo")).unwrap();
+        assert!(CpanFile::load(&f, None).unwrap().prereqs.get("runtime", "requires").unwrap().contains_key("Foo"));
+        CpanFile::load(&f, None).unwrap();
+        assert_eq!(evaluations(), 1, "evaluated once");
+        // same size: bead's own edit says so
+        std::fs::write(&f, text("Bar")).unwrap();
+        CpanFile::forget(&f);
+        assert!(CpanFile::load(&f, None).unwrap().prereqs.get("runtime", "requires").unwrap().contains_key("Bar"));
+        assert_eq!(evaluations(), 2, "again after forget");
+        std::fs::write(&f, text("Bazz")).unwrap();
+        assert!(CpanFile::load(&f, None).unwrap().prereqs.get("runtime", "requires").unwrap().contains_key("Bazz"));
+        assert_eq!(evaluations(), 3, "again when it changed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

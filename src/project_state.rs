@@ -192,7 +192,7 @@ impl Stale {
 /// Whether env.json matches the cpanfile, the snapshot, the perl that would run (`perl`;
 /// exec has its own warning for that) and the artifact repository. Cheap enough for every
 /// `bead exec`: two file hashes and a stat per build; the perl is probed only when its path
-/// changed.
+/// changed, and the cpanfile is never evaluated (env.json records its `requires 'perl'`).
 pub(crate) fn check(env: Option<&serde_json::Value>, perl: bool) -> Option<Stale> {
     let Some(env) = env else { return Some(Stale::NotInstalled) };
     let recorded = &env["inputs"];
@@ -209,7 +209,8 @@ pub(crate) fn check(env: Option<&serde_json::Value>, perl: bool) -> Option<Stale
     if inherited_features_changed(env) {
         return Some(Stale::Features);
     }
-    if perl && let Some((version, arch, p, _)) = crate::carmel::other_perl(&env["perl"]) {
+    // the cpanfile is as installed, so its `requires 'perl'` is as env.json recorded it
+    if perl && let Some((version, arch, p, _)) = crate::carmel::other_perl_given(&env["perl"], requires_in(env)) {
         return Some(Stale::Perl(format!("{} ({})", p.cfg("version"), p.archname), format!("{version} ({arch})")));
     }
     let dirs = ["inc", "path"].into_iter().flat_map(|k| env[k].as_array().into_iter().flatten()).filter_map(|v| v.as_str());
@@ -219,6 +220,24 @@ pub(crate) fn check(env: Option<&serde_json::Value>, perl: bool) -> Option<Stale
         }
     }
     None
+}
+
+/// env.json's record of the cpanfile's `requires 'perl'`: Some(None) for none; None from a
+/// bead that didn't record it
+fn requires_in(env: &serde_json::Value) -> Option<Option<&str>> {
+    let r = env["perl"].get("requires")?;
+    if r.is_null() { Some(None) } else { r.as_str().map(Some) }
+}
+
+/// The cpanfile's `requires 'perl'` as env.json recorded it, when env.json is from this
+/// cpanfile as it is now (its sha256 matches): exec and run pick the perl from it without
+/// evaluating the cpanfile. None: the cpanfile changed, or env.json didn't record it.
+pub(crate) fn recorded_requires_perl(env: &serde_json::Value) -> Option<Option<String>> {
+    let recorded = env["inputs"]["cpanfile"].as_str()?;
+    if Some(recorded) != sha(&cpanfile_path()).as_deref() {
+        return None;
+    }
+    requires_in(env).map(|r| r.map(String::from))
 }
 
 /// Whether env.json's features were inherited (from bead.toml, or none by default) and
