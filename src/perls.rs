@@ -415,10 +415,53 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
         eprintln!("perl {} is already installed in {}", rel.tag, dest.display());
         return Ok(found(&dest));
     }
-    eprintln!("---> Downloading perl {} ({})", rel.tag, rel.url);
-    let tmp = perls_dir().join(format!(".tmp-{}", std::process::id()));
+    // another bead may be installing it too: one at a time, and the second uses the first's
+    if !publish_locked(&dest, reinstall, |tmp| fetch_perl(rel, spec, verify, tmp))? {
+        eprintln!("perl {} is already installed in {}", rel.tag, dest.display());
+        return Ok(found(&dest));
+    }
+    eprintln!("---> Installed perl {} into {}", rel.tag, dest.display());
+    Ok(found(&dest))
+}
+
+/// Put the perl `make` unpacks (into the temp directory it's given; it returns the tree) at
+/// `dest`, holding `perls/.lock` from the check to the rename, so two beads installing one
+/// perl don't remove the tree under each other. False, without calling `make`, when a perl
+/// is at `dest` by the time the lock is held (another bead installed it), unless `reinstall`.
+fn publish_locked(dest: &Path, reinstall: bool, make: impl FnOnce(&Path) -> Result<PathBuf>) -> Result<bool> {
+    let dir = dest.parent().ok_or_else(|| anyhow!("{} has no parent", dest.display()))?;
+    std::fs::create_dir_all(dir)?;
+    let _lock = crate::script::Lock::take(&dir.join(".lock")).with_context(|| format!("locking {}", dir.join(".lock").display()))?;
+    if dest.join("bin/perl").is_file() && !reinstall {
+        return Ok(false);
+    }
+    let tmp = dir.join(format!(".tmp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
+    let made = make(&tmp);
+    let unpacked = match made {
+        Ok(u) => u,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
+    };
+    // the old tree is moved aside, not removed in place, so `dest` is never half gone
+    let old = tmp.join("old");
+    if dest.exists() {
+        std::fs::rename(dest, &old)?;
+    }
+    if let Err(e) = std::fs::rename(&unpacked, dest) {
+        let _ = std::fs::rename(&old, dest);
+        return Err(e).with_context(|| format!("moving the new perl to {}", dest.display()));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(true)
+}
+
+/// Download `rel` into `tmp`, check its sha256 and unpack it; the unpacked perl's directory
+fn fetch_perl(rel: &Release, spec: &str, verify: bool, tmp: &Path) -> Result<PathBuf> {
+    eprintln!("---> Downloading perl {} ({})", rel.tag, rel.url);
     let tarball = tmp.join("perl.tar.gz");
     if !crate::http::Http::new().download(&rel.url, &tarball)? {
         bail!("couldn't download {}", rel.url);
@@ -430,7 +473,6 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
     match expected {
         Some((sha, what)) if !got.eq_ignore_ascii_case(&sha) => {
             if verify || what == "published" {
-                let _ = std::fs::remove_dir_all(&tmp);
                 bail!(
                     "checksum mismatch for {}: expected sha256 {sha} ({what}), got {got}{}",
                     rel.url,
@@ -467,16 +509,9 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
     let perl = unpacked.join("bin/perl");
     let ok = std::process::Command::new(&perl).args(["-e", "print $]"]).output().is_ok_and(|o| o.status.success());
     if !ok {
-        let _ = std::fs::remove_dir_all(&tmp);
         bail!("the unpacked perl doesn't run: {}", perl.display());
     }
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest)?;
-    }
-    std::fs::rename(&unpacked, &dest)?;
-    let _ = std::fs::remove_dir_all(&tmp);
-    eprintln!("---> Installed perl {} into {}", rel.tag, dest.display());
-    Ok(found(&dest))
+    Ok(unpacked)
 }
 
 /// sha256s of downloads without a published digest, recorded the first time they're
@@ -660,6 +695,46 @@ pub fn main(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// two installs of one perl at once: the second waits for the first and uses its tree,
+    /// which is never removed while the first one's perl is in use
+    #[test]
+    fn concurrent_installs_dont_remove_each_others_perl() {
+        let base = std::env::temp_dir().join(format!("bead-perls-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dest = base.join("5.99.0.0");
+        let made = std::sync::atomic::AtomicUsize::new(0);
+        let make = |tmp: &Path| -> Result<PathBuf> {
+            made.fetch_add(1, Ordering::SeqCst);
+            let tree = tmp.join("perl");
+            std::fs::create_dir_all(tree.join("bin"))?;
+            std::fs::write(tree.join("bin/perl"), "perl")?;
+            // a download and unpack take a while
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            Ok(tree)
+        };
+        let results: Vec<bool> = std::thread::scope(|s| {
+            let a = s.spawn(|| publish_locked(&dest, false, make).unwrap());
+            let b = s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                publish_locked(&dest, false, make).unwrap()
+            });
+            vec![a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_eq!(made.load(Ordering::SeqCst), 1, "the second install used the first's perl");
+        assert_eq!(results.iter().filter(|r| **r).count(), 1);
+        assert!(dest.join("bin/perl").is_file());
+        // a reinstall replaces it; a failed one leaves it
+        let inode = |p: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap());
+        let before = inode(&dest.join("bin/perl"));
+        assert!(publish_locked(&dest, true, make).unwrap());
+        assert_ne!(inode(&dest.join("bin/perl")), before);
+        assert!(publish_locked(&dest, true, |_| bail!("download failed")).is_err());
+        assert!(dest.join("bin/perl").is_file());
+        let leftovers: Vec<_> = std::fs::read_dir(&base).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(".tmp")).collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn install_minimum() {
