@@ -133,7 +133,7 @@ impl Http {
         retrying(url, || match self.request(url).call() {
             Ok(resp) => {
                 let mut buf = vec![];
-                resp.into_reader().read_to_end(&mut buf).map_err(Fail::Retry)?;
+                body(url, resp).read_to_end(&mut buf).map_err(Fail::Retry)?;
                 Ok(Some(buf))
             }
             Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(None),
@@ -142,9 +142,13 @@ impl Http {
     }
 
     /// A GET; api.github.com gets $GITHUB_TOKEN / $GH_TOKEN when set (its unauthenticated
-    /// rate limit is 60 an hour per IP, which shared CI runners run out of).
+    /// rate limit is 60 an hour per IP, which shared CI runners run out of). It asks for
+    /// gzip, except for a file that's compressed already (see `body`).
     fn request(&self, url: &str) -> ureq::Request {
         let mut req = self.agent.get(url);
+        if !compressed_file(url) {
+            req = req.set("Accept-Encoding", "gzip");
+        }
         if url.starts_with("https://api.github.com/")
             && let Some(token) = ["GITHUB_TOKEN", "GH_TOKEN"].iter().find_map(|v| std::env::var(v).ok().filter(|t| !t.is_empty()))
         {
@@ -190,7 +194,7 @@ impl Http {
         retrying(url, || match self.request(url).call() {
             Ok(resp) => {
                 let mut f = std::fs::File::create(tmp).map_err(|e| Fail::Fatal(e.into()))?;
-                std::io::copy(&mut resp.into_reader(), &mut f).map_err(Fail::Retry)?;
+                std::io::copy(&mut body(url, resp), &mut f).map_err(Fail::Retry)?;
                 Ok(true)
             }
             Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
@@ -203,33 +207,113 @@ impl Http {
         if file_url_path(url).is_some() || !dest.exists() {
             return self.download(url, dest);
         }
-        let mtime = dest.metadata()?.modified()?;
-        let since = httpdate(mtime);
+        self.conditional(url, dest, false)
+    }
+
+    /// A conditional download for a file asked for again on every run (the advisory feeds):
+    /// it sends back the validators the server gave last time, kept in `<dest>.validators`,
+    /// since a server that compares If-Modified-Since exactly (nginx does) never matches
+    /// the copy's mtime.
+    pub fn refresh(&self, url: &str, dest: &Path) -> Result<bool> {
+        if file_url_path(url).is_some() {
+            forget_validators(dest);
+            return self.download(url, dest);
+        }
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        self.conditional(url, dest, true)
+    }
+
+    fn conditional(&self, url: &str, dest: &Path, validated: bool) -> Result<bool> {
+        let have = dest.exists();
+        let mut headers: Vec<(&str, String)> = vec![];
+        let stored = if validated && have { std::fs::read_to_string(validators_path(dest)).ok() } else { None };
+        match stored.as_deref().map(|s| s.split_once('\n').unwrap_or((s, ""))) {
+            Some((etag, modified)) => {
+                // what the server sent, as it was: a mismatched If-Modified-Since next to a
+                // matching If-None-Match gets nginx's 200
+                if !etag.trim().is_empty() {
+                    headers.push(("If-None-Match", etag.trim().to_string()));
+                }
+                if !modified.trim().is_empty() {
+                    headers.push(("If-Modified-Since", modified.trim().to_string()));
+                }
+            }
+            None if have => headers.push(("If-Modified-Since", httpdate(dest.metadata()?.modified()?))),
+            None => {}
+        }
         crate::trace::HTTP_REQUESTS.add(1);
         crate::trace::mark(|| format!("mirror {url}"));
         // retried as get/download are (PER-116: a refresh failed on the first 503 or reset)
-        retrying(url, || match self.request(url).set("If-Modified-Since", &since).call() {
-            // ureq turns only 4xx/5xx into errors: a 304 comes back as a response with an empty
-            // body, which replaced the cached copy (the advisory file; 02packages, fetched whole
-            // again once its empty copy was noticed)
-            Ok(resp) if resp.status() == 304 => {
-                let _ = filetime_now(dest);
-                Ok(true)
+        retrying(url, || {
+            let mut req = self.request(url);
+            for (k, v) in &headers {
+                req = req.set(k, v);
             }
-            Ok(resp) => {
-                let tmp = temp_path(dest);
-                let copied = std::fs::File::create(&tmp).map_err(|e| Fail::Fatal(e.into())).and_then(|mut f| std::io::copy(&mut resp.into_reader(), &mut f).map_err(Fail::Retry));
-                if let Err(e) = copied {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(e);
+            match req.call() {
+                // ureq turns only 4xx/5xx into errors: a 304 comes back as a response with an
+                // empty body, which replaced the cached copy (the advisory file; 02packages,
+                // fetched whole again once its empty copy was noticed)
+                Ok(resp) if resp.status() == 304 && have => {
+                    let _ = filetime_now(dest);
+                    Ok(true)
                 }
-                std::fs::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
-                Ok(true)
+                Ok(resp) if resp.status() == 304 => Err(Fail::Fatal(anyhow!("304 Not Modified, with no copy to keep"))),
+                Ok(resp) => {
+                    let got = validated.then(|| [resp.header("ETag"), resp.header("Last-Modified")].map(|h| h.unwrap_or_default().to_string()));
+                    let mut reader = body(url, resp);
+                    let tmp = temp_path(dest);
+                    let copied = std::fs::File::create(&tmp).map_err(|e| Fail::Fatal(e.into())).and_then(|mut f| std::io::copy(&mut reader, &mut f).map_err(Fail::Retry));
+                    if let Err(e) = copied {
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(e);
+                    }
+                    std::fs::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
+                    match got {
+                        Some([etag, modified]) if !(etag.is_empty() && modified.is_empty()) => {
+                            let _ = std::fs::write(validators_path(dest), format!("{etag}\n{modified}\n"));
+                        }
+                        Some(_) => forget_validators(dest),
+                        None => {}
+                    }
+                    Ok(true)
+                }
+                Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
+                Err(e) => Err(Fail::from(e)),
             }
-            Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
-            Err(e) => Err(Fail::from(e)),
         })
     }
+}
+
+/// A url for a file that's compressed already (a tarball, 02packages.details.txt.gz): no
+/// Accept-Encoding, and its body is kept as it comes. Apache mirrors label a .gz file with
+/// `Content-Encoding: gzip` (or x-gzip) by its extension, and decoding that would save the
+/// .tar under the .tar.gz's name. (Why bead decodes gzip itself: ureq's gzip feature
+/// decodes whatever is labelled, with no way to turn it off for one request.)
+fn compressed_file(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    [".gz", ".tgz", ".bz2", ".tbz", ".xz", ".txz", ".zip", ".zst"].iter().any(|e| path.ends_with(e))
+}
+
+/// A response's body, gzip-decoded when the server sent `Content-Encoding: gzip` for a
+/// request that asked for it
+fn body(url: &str, resp: ureq::Response) -> Box<dyn Read + Send + Sync> {
+    let gzip = !compressed_file(url) && resp.header("Content-Encoding").is_some_and(|e| e.trim().eq_ignore_ascii_case("gzip") || e.trim().eq_ignore_ascii_case("x-gzip"));
+    let reader = resp.into_reader();
+    if gzip { Box::new(flate2::read::MultiGzDecoder::new(reader)) } else { reader }
+}
+
+fn validators_path(dest: &Path) -> PathBuf {
+    let mut s = dest.as_os_str().to_owned();
+    s.push(".validators");
+    PathBuf::from(s)
+}
+
+/// Drop what `Http::refresh` kept for `dest`, so its next request fetches it whole (for a
+/// copy that turned out bad, or was replaced)
+pub fn forget_validators(dest: &Path) {
+    let _ = std::fs::remove_file(validators_path(dest));
 }
 
 fn filetime_now(p: &Path) -> std::io::Result<()> {
@@ -351,6 +435,101 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "{\"cached\":true}");
         let _ = std::fs::remove_file(&dest);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// refresh: a gzipped body is decoded, the server's validators are kept and sent back as
+    /// they were (not the copy's mtime), and the 304 keeps the copy
+    #[test]
+    fn refresh_gzip_and_validators() {
+        use std::io::{Read, Write};
+        let body = b"{\"live\":true}";
+        let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+        gz.write_all(body).unwrap();
+        let gz = gz.finish().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut reqs = vec![];
+            for i in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                reqs.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                if i == 0 {
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nETag: \"abc-1\"\r\nLast-Modified: Fri, 25 Dec 2026 19:05:54 GMT\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", gz.len());
+                    s.write_all(head.as_bytes()).unwrap();
+                    s.write_all(&gz).unwrap();
+                } else {
+                    s.write_all(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+            }
+            reqs
+        });
+        let dir = std::env::temp_dir().join(format!("bead-http-refresh-{}", std::process::id()));
+        let dest = dir.join("feed.json");
+        let url = format!("http://127.0.0.1:{port}/feed.json");
+        let http = super::Http::new();
+        assert!(http.refresh(&url, &dest).unwrap());
+        assert_eq!(std::fs::read(&dest).unwrap(), body, "decoded");
+        assert!(http.refresh(&url, &dest).unwrap());
+        assert_eq!(std::fs::read(&dest).unwrap(), body, "the 304 kept it");
+        let reqs = server.join().unwrap();
+        assert!(reqs[0].contains("accept-encoding: gzip") && !reqs[0].contains("if-"), "{}", reqs[0]);
+        assert!(reqs[1].contains("if-none-match: \"abc-1\"\r\n"), "{}", reqs[1]);
+        assert!(reqs[1].contains("if-modified-since: fri, 25 dec 2026 19:05:54 gmt\r\n"), "{}", reqs[1]);
+        super::forget_validators(&dest);
+        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// One request per path, answered with a gzip-encoded body; the requests, lowercased
+    fn gzip_server(paths: usize, body: &'static [u8]) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+        gz.write_all(body).unwrap();
+        let gz = gz.finish().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut reqs = vec![];
+            for _ in 0..paths {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                reqs.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", gz.len());
+                s.write_all(head.as_bytes()).unwrap();
+                s.write_all(&gz).unwrap();
+            }
+            reqs
+        });
+        (port, server)
+    }
+
+    /// mirror and get ask for gzip and keep the decoded body; a .gz file's body is kept as
+    /// it comes, even labelled `Content-Encoding: gzip` (as Apache labels .gz files)
+    #[test]
+    fn gzip_decoded_except_for_compressed_files() {
+        let (port, server) = gzip_server(4, b"{\"plain\":true}");
+        let dir = std::env::temp_dir().join(format!("bead-http-gzip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let http = super::Http::new();
+        let dest = dir.join("feed.json");
+        // a fresh one (download), then one with a copy there (the conditional GET)
+        assert!(http.mirror(&format!("http://127.0.0.1:{port}/feed.json"), &dest).unwrap());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"{\"plain\":true}");
+        std::fs::write(&dest, "old").unwrap();
+        assert!(http.mirror(&format!("http://127.0.0.1:{port}/feed.json"), &dest).unwrap());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"{\"plain\":true}");
+        assert_eq!(http.get(&format!("http://127.0.0.1:{port}/x.json")).unwrap().unwrap(), b"{\"plain\":true}");
+        let tgz = dir.join("Foo-1.0.tar.gz");
+        assert!(http.download(&format!("http://127.0.0.1:{port}/Foo-1.0.tar.gz"), &tgz).unwrap());
+        assert_eq!(&std::fs::read(&tgz).unwrap()[..2], &[0x1f, 0x8b], "still gzip");
+        let reqs = server.join().unwrap();
+        assert!(reqs[..3].iter().all(|r| r.contains("accept-encoding: gzip")), "{reqs:?}");
+        assert!(reqs[1].contains("if-modified-since:"), "{}", reqs[1]);
+        assert!(!reqs[3].contains("accept-encoding"), "{}", reqs[3]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// a transfer cut short leaves no .part file behind

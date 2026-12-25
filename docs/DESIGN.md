@@ -898,6 +898,16 @@ added, and a `.bead/` or snapshot that wasn't there before.
   `run`: a script (`.pl`, `.t`, or a perl `#!`, whatever perl it names) or a perl switch
   (`-e`, `-MFoo`) goes to the project's perl, anything else runs as with exec. (Carmel's
   `run`, exec without replacing the process, isn't native; `bead carmel run` keeps it.)
+- Security advisories (`audit.rs`): the CPAN Security Group's release file and live feed,
+  both cached in `$BEAD_CACHE_DIR/audit`. `bead audit`, `audit --fix`, `update` and
+  `list --outdated` ask for both again on every run, at once, sending back the ETag and
+  Last-Modified the server gave (kept in `<file>.validators`; the live feed's nginx compares
+  If-Modified-Since exactly, so the copy's mtime never got a 304), and asking for gzip,
+  which bead decodes itself (ureq's gzip feature would also decode a `.tar.gz` a mirror
+  sends as `Content-Encoding: x-gzip`). `bead diff` and `audit --offline` read the cache
+  only; diff says nothing when there's none. `BEAD_NO_AUDIT=1` turns off the checks update,
+  list --outdated and diff make; an explicit `bead audit` still runs. Installs (project,
+  `lib install`, tools, front ends) don't check.
 - Scripts (PER-72), as `uv run` does with inline metadata: a script with a
   `=begin cpanfile` ... `=end cpanfile` POD block, or a run with `--with Foo>=1`, gets its own
   environment, in a project or not (the project's modules aren't in it). It is a hidden project
@@ -976,8 +986,7 @@ added, and a `.bead/` or snapshot that wasn't there before.
   (root-owned files in their artifact repository). The shell's `PERL5LIB`, `PERL_MM_OPT`,
   `PERL_MB_OPT` and `PERL_LOCAL_LIB_ROOT` are removed from bead's environment first, so
   neither the installed-module checks (the perl's `@INC` as bead reads it) nor the builds see
-  another library. The closure is checked against the security advisories (warnings) before
-  it's copied in; install records an upgrade replaced (`.meta/<old dist>`) are removed.
+  another library. Install records an upgrade replaced (`.meta/<old dist>`) are removed.
   `lib list` and `lib uninstall` read `<arch>/.meta/*/install.json` and `<arch>/auto/**/.packlist`.
   Uninstall refuses a .packlist with a path outside the destination's directories, keeps a
   file another .packlist lists, and never touches dependencies. Tests set

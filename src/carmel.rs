@@ -1542,8 +1542,11 @@ impl App {
         }
         self.full_update.set(args.is_empty());
         self.update_or_install(Some(&snapshot), args)?;
-        if native() {
-            self.report_advisories(&snapshot);
+        if native() && crate::audit::passive_enabled() {
+            match crate::audit::load_data(&cache_dir(), crate::audit::Fetch::Refresh) {
+                Ok(data) => self.report_advisories(&data, &snapshot),
+                Err(e) => eprintln!("! Can't check advisories: {e:#}"),
+            }
         }
         Ok(())
     }
@@ -2410,7 +2413,7 @@ impl App {
     fn cmd_list_outdated(&self) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
         let rows = self.outdated_rows(&snapshot)?;
-        let data = crate::audit::load_data(&cache_dir(), false).map_err(|e| eprintln!("! Can't check advisories: {e:#}")).ok();
+        let data = if crate::audit::passive_enabled() { crate::audit::load_data(&cache_dir(), crate::audit::Fetch::Refresh).map_err(|e| eprintln!("! Can't check advisories: {e:#}")).ok() } else { None };
         let w = rows.iter().map(|r| r.dist.len() + r.current.len() + r.latest.len() + 5).max().unwrap_or(0);
         for r in &rows {
             println!("{:<w$}  {}", format!("{} {} -> {}", r.dist, r.current, r.latest), r.hint());
@@ -2439,16 +2442,9 @@ impl App {
 
     /// After `bead update` (PER-115): the advisories it fixed, and the ones still open, each
     /// with what would take the release that fixes them (the cooldown stays; PER-91)
-    fn report_advisories(&self, before: &Snapshot) {
+    fn report_advisories(&self, data: &crate::audit::Data, before: &Snapshot) {
         let Ok(Some(after)) = self.snapshot() else { return };
-        let data = match crate::audit::load_data(&cache_dir(), false) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("! Can't check advisories: {e:#}");
-                return;
-            }
-        };
-        let (old, _) = crate::audit::affected(&data, before);
+        let (old, _) = crate::audit::affected(data, before);
         let mut fixed = vec![];
         for h in &old {
             let new = after.dists.iter().map(crate::audit::dist_version).find(|(d, _)| *d == h.dist).map(|(_, v)| v);
@@ -2464,7 +2460,7 @@ impl App {
                 println!("{f}");
             }
         }
-        let (open, _) = crate::audit::affected(&data, &after);
+        let (open, _) = crate::audit::affected(data, &after);
         if open.is_empty() {
             return;
         }
@@ -2508,7 +2504,7 @@ impl App {
     /// holds back gets the --cooldown-exempt hint; one another dist caps, or with no fixed
     /// release, is reported. Exits 1 while any advisory stays open.
     fn cmd_audit_fix(&self, snapshot: &Snapshot, force: bool) -> Result<()> {
-        let data = crate::audit::load_data(&cache_dir(), false)?;
+        let data = crate::audit::load_data(&cache_dir(), crate::audit::Fetch::Refresh)?;
         let (hits, _) = crate::audit::affected(&data, snapshot);
         if hits.is_empty() {
             println!("No dist in cpanfile.snapshot is affected by a known advisory");
@@ -2565,7 +2561,7 @@ impl App {
             app.update_or_install(Some(&now), &update)?;
         }
         // what it fixed, and what's still open with the command that takes each fix
-        app.report_advisories(snapshot);
+        app.report_advisories(&data, snapshot);
         let open = app.snapshot().ok().flatten().map(|s| !crate::audit::affected(&data, &s).0.is_empty()).unwrap_or(true);
         if open {
             std::io::Write::flush(&mut std::io::stdout())?;
@@ -2949,18 +2945,16 @@ impl App {
         for c in &changes {
             println!("{}", c.summary());
         }
-        match crate::audit::load_data(&cache_dir(), false) {
-            Ok(data) => {
-                let lines = advisory_changes(&data, &changes);
-                if !lines.is_empty() {
-                    println!();
-                    println!("Security advisories:");
-                    for l in &lines {
-                        println!("  {l}");
-                    }
+        // the cache only, and nothing said when there's none (BEAD_NO_AUDIT=1: no section)
+        if let Some(data) = crate::audit::passive_enabled().then(|| crate::audit::load_data(&cache_dir(), crate::audit::Fetch::CachedOnly).ok()).flatten() {
+            let lines = advisory_changes(&data, &changes);
+            if !lines.is_empty() {
+                println!();
+                println!("Security advisories:");
+                for l in &lines {
+                    println!("  {l}");
                 }
             }
-            Err(e) => eprintln!("! Can't check advisories: {e:#}"),
         }
         if no_changes {
             return Ok(());
@@ -4833,6 +4827,7 @@ mod tests {
             advisories: [("Plack".to_string(), vec![adv("A", "<1.0034", None), adv("B", "<=1.0053", Some("critical")), adv("C", ">0", Some("high"))])].into_iter().collect(),
             release_date: None,
             live_newest: None,
+            missing: vec![],
         };
         let now = data.affecting("Plack", "1.0030");
         assert_eq!(advisories_then(&data, "Plack", "1.0030", &now, "1.0057"), "3 advisories (1 critical, 1 high, 1 unrated) affect 1.0030; 1.0057 fixes 2 of them");

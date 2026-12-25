@@ -1,8 +1,11 @@
 //! `bead audit` (PER-95): cpanfile.snapshot's dists against the CPAN Security Group's
 //! advisories.
 //!
-//! Two feeds, both the CPAN Security Group's, each cached in bead's cache dir and fetched
-//! again (conditionally) when the copy is more than an hour old:
+//! Two feeds, both the CPAN Security Group's, each cached in bead's cache dir. `bead audit`,
+//! `audit --fix`, `update` and `list --outdated` ask for each again on every run, with the
+//! validators the server sent (a 304 costs a tenth of a second or so); `bead diff` and
+//! `audit --offline` read the cache only. `BEAD_NO_AUDIT=1` turns off the checks other
+//! commands make on the side (update, list --outdated, diff); `bead audit` still runs.
 //!
 //! * the cpan-security-advisory release file (a GitHub release every week or two): every
 //!   advisory, those against C libraries a dist bundles (DBD-SQLite's sqlite, Tk's libpng)
@@ -26,11 +29,25 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const RELEASE_URL: &str = "https://github.com/briandfoy/cpan-security-advisory/releases/latest/download/cpan-security-advisory.json";
 const LIVE_URL: &str = "https://butterfly.cpansec.org/feed/cpansa.json";
-const MAX_AGE: Duration = Duration::from_secs(3600);
+
+/// How a command gets the advisory data
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fetch {
+    /// a conditional request for each feed (audit, audit --fix, update, list --outdated)
+    Refresh,
+    /// the cached copies only, no network (diff, audit --offline); a feed not cached yet is
+    /// left out without a warning (Data::missing names it)
+    CachedOnly,
+}
+
+/// The checks commands other than `bead audit` make on the side (update's report, list
+/// --outdated's notes, diff's section) are on unless BEAD_NO_AUDIT is set.
+pub fn passive_enabled() -> bool {
+    std::env::var_os("BEAD_NO_AUDIT").is_none_or(|v| v.is_empty() || v == "0")
+}
 
 #[derive(Clone, Debug)]
 pub struct Advisory {
@@ -209,60 +226,86 @@ pub fn includes(ranges: &[String], version: &str) -> bool {
     ranges.iter().any(|r| in_range(version, r))
 }
 
-/// A feed's cached copy, fetched again when it's missing or more than an hour old (unless
-/// offline). A failed fetch falls back to the copy there is, with a warning.
-fn load(http: &crate::http::Http, url: &str, file: &Path, offline: bool, what: &str) -> Result<Value> {
-    let stale = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age > MAX_AGE);
+/// A feed's cached copy, asked for again first unless the cache alone is wanted. A failed
+/// fetch falls back to the copy there is, with a warning.
+fn load(http: &crate::http::Http, url: &str, file: &Path, fetch: Fetch, what: &str) -> Result<Value> {
     // the copy we have, kept when a download comes back empty or cut short (it replaced a
     // good file with an empty one once, and every run after that went without it)
     let cached = || std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    let before = if stale && !offline { cached() } else { None };
-    if stale && !offline {
-        match http.mirror(url, file) {
+    let before = if fetch == Fetch::Refresh { cached() } else { None };
+    if fetch == Fetch::Refresh {
+        match http.refresh(url, file) {
             Ok(true) => {}
             Ok(false) => eprintln!("! {url}: not found"),
             Err(e) => eprintln!("! Can't fetch {what} ({url}): {e:#}"),
         }
     }
-    let text = std::fs::read_to_string(file).map_err(|_| anyhow!("No {what} yet{}", if offline { " (run once without --offline to fetch it)" } else { "" }))?;
+    let text = std::fs::read_to_string(file).map_err(|_| Missing(format!("No {what} yet{}", if fetch == Fetch::CachedOnly { " (run `bead audit` once without --offline to fetch it)" } else { "" })))?;
     match serde_json::from_str(&text) {
         Ok(v) => Ok(v),
-        Err(e) => match before {
-            Some(v) => {
-                eprintln!("! {url}: the download isn't JSON ({e}); using the copy fetched before");
-                let _ = std::fs::write(file, v.to_string());
-                Ok(v)
+        Err(e) => {
+            // the server's validators are for the bad download: the next run fetches it whole
+            crate::http::forget_validators(file);
+            match before {
+                Some(v) => {
+                    eprintln!("! {url}: the download isn't JSON ({e}); using the copy fetched before");
+                    let _ = std::fs::write(file, v.to_string());
+                    Ok(v)
+                }
+                None => {
+                    // nothing to fall back to: drop it, so the next run fetches it again
+                    let _ = std::fs::remove_file(file);
+                    Err(anyhow!("{}: {e}", file.display()))
+                }
             }
-            None => {
-                // nothing to fall back to: drop it, so the next run fetches it again
-                let _ = std::fs::remove_file(file);
-                Err(anyhow!("{}: {e}", file.display()))
-            }
-        },
+        }
     }
 }
+
+/// A feed with no copy in the cache
+#[derive(Debug)]
+struct Missing(String);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Missing {}
 
 pub struct Data {
     pub advisories: BTreeMap<String, Vec<Advisory>>,
     /// the release file's date, and the newest advisory in the live feed
     pub release_date: Option<String>,
     pub live_newest: Option<String>,
+    /// with Fetch::CachedOnly: the feeds that aren't cached yet
+    pub missing: Vec<String>,
 }
 
-pub fn load_data(cache: &Path, offline: bool) -> Result<Data> {
+pub fn load_data(cache: &Path, fetch: Fetch) -> Result<Data> {
     let http = crate::http::Http::new();
     let dir = cache.join("audit");
     let rel_url = std::env::var("BEAD_AUDIT_RELEASE_URL").unwrap_or_else(|_| RELEASE_URL.into());
     let live_url = std::env::var("BEAD_AUDIT_FEED_URL").unwrap_or_else(|_| LIVE_URL.into());
-    let rel = load(&http, &rel_url, &dir.join("cpan-security-advisory.json"), offline, "advisory release file");
-    let live = load(&http, &live_url, &dir.join("cpansa-feed.json"), offline, "live advisory feed");
+    // both at once: each is a round trip or two even when it hasn't changed
+    let (rel, live) = std::thread::scope(|s| {
+        let rel = s.spawn(|| load(&http, &rel_url, &dir.join("cpan-security-advisory.json"), fetch, "advisory release file"));
+        let live = load(&http, &live_url, &dir.join("cpansa-feed.json"), fetch, "live advisory feed");
+        (rel.join().unwrap_or_else(|_| Err(anyhow!("fetching the advisory release file failed"))), live)
+    });
     if rel.is_err() && live.is_err() {
-        if offline {
+        if fetch == Fetch::CachedOnly {
             return Err(anyhow!("No advisory data cached yet: run `bead audit` once without --offline\n"));
         }
         return Err(anyhow!("Can't get the advisory data\n"));
     }
+    let mut missing = vec![];
     for e in [rel.as_ref().err(), live.as_ref().err()].into_iter().flatten() {
+        if let Some(m) = e.downcast_ref::<Missing>().filter(|_| fetch == Fetch::CachedOnly) {
+            missing.push(m.0.clone());
+            continue;
+        }
         eprintln!("! {e:#}: checking with the other source only");
     }
     let release_date = rel.as_ref().ok().and_then(|v| opt(&v["meta"]["date"]));
@@ -273,7 +316,7 @@ pub fn load_data(cache: &Path, offline: bool) -> Result<Data> {
     for a in merge(release, live) {
         advisories.entry(a.dist.clone()).or_default().push(a);
     }
-    Ok(Data { advisories, release_date, live_newest })
+    Ok(Data { advisories, release_date, live_newest, missing })
 }
 
 fn dists(n: usize) -> String {
@@ -347,7 +390,10 @@ pub fn count(advisories: &[&Advisory]) -> String {
 
 /// `bead audit [--json] [--offline]`: Ok(true) when a dist is affected
 pub fn run(snapshot: &crate::snapshot::Snapshot, cache: &Path, json_out: bool, offline: bool) -> Result<bool> {
-    let data = load_data(cache, offline)?;
+    let data = load_data(cache, if offline { Fetch::CachedOnly } else { Fetch::Refresh })?;
+    for m in &data.missing {
+        eprintln!("! {m}: checking with the other source only");
+    }
     let (hits, checked) = affected(&data, snapshot);
     let hits: Vec<(String, String, String, Vec<&Advisory>)> = hits.into_iter().map(|h| (h.dist, h.version, h.pathname, h.advisories)).collect();
     let sources = json!({"release_file": data.release_date, "live_feed_newest": data.live_newest});

@@ -329,29 +329,6 @@ fn plenv_note() -> Option<String> {
     Some(format!("plenv picked this perl from {}", file.display()))
 }
 
-/// The closure about to be installed, against the CPAN Security Group's advisories:
-/// warnings, not a refusal (bead audit's exit status is for projects)
-pub(crate) fn audit(closure: &[&store::Artifact]) {
-    let data = match crate::audit::load_data(&crate::cache_dir(), false) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("! Can't check advisories: {e:#}");
-            return;
-        }
-    };
-    for a in closure {
-        if a.pathname().is_empty() {
-            continue;
-        }
-        let info = crate::dist::DistnameInfo::new(a.pathname());
-        let hits = data.affecting(&info.dist, &info.version);
-        if !hits.is_empty() {
-            let ids: Vec<&str> = hits.iter().map(|h| h.cves.first().map(String::as_str).unwrap_or(&h.id)).collect();
-            eprintln!("! {} {}: {} ({})", info.dist, info.version, crate::audit::count(&hits), ids.join(", "));
-        }
-    }
-}
-
 /// After installing: drop install records the new releases replaced, and say how to use what's there
 pub(crate) fn finish(dest: &Dest, perl: &Perl, layout: &Layout, installed: &[(&store::Artifact, Vec<PathBuf>)]) {
     if installed.is_empty() {

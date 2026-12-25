@@ -178,8 +178,10 @@ It shows which requirements or release dates prevent an update.
         cf: CpanfileArg,
     },
     /// Check cpanfile.snapshot for known security issues
-    #[command(help_template = COMMAND_HELP, after_help = "bead checks the CPAN Security Group's advisories and caches them for an hour.
+    #[command(help_template = COMMAND_HELP, after_help = "bead checks the CPAN Security Group's advisories, downloading them again when they've changed.
 It exits with status 1 if any issues remain. --fix ignores --json and --offline.
+bead update and bead list --outdated check them too, and bead diff reads the cached copy.
+Set BEAD_NO_AUDIT=1 to turn those checks off. bead audit still runs.
 
   bead audit --fix           Apply fixes and report what still needs attention
 
@@ -1065,9 +1067,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     }) };
     trace::mark(|| format!("closure: {} of {} dists ({} with edges)", closure.len(), loaded.len(), edges.values().filter(|e| !e.is_empty()).count()));
     let layout = if rebase { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) } else { layout };
-    if lib_dest.is_some() {
-        libs::audit(&closure);
-    }
     let lib_perl = lib_dest.as_ref().map(|_| engine.perl().clone());
     let perl_path = engine.perl().path.clone();
     let job = |a: &store::Artifact, meta_only: bool| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)), meta: Some(store::meta_dir(a, &layout)), meta_only };

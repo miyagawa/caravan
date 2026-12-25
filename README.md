@@ -365,7 +365,7 @@ with status 1 if any distribution is out of date.
 `bead update Plack` installs the newest Plack the cpanfile allows and updates
 the snapshot. Run `bead update` to update everything. To change a limit in
 the cpanfile, use `bead add 'Plack>=1.0050'`. Both `bead update` and
-`bead list --outdated` report security advisories when data is available.
+`bead list --outdated` report [security advisories](#check-for-security-advisories).
 
 `bead diff` compares the snapshot with the last Git commit. It lists changes,
 security advisories fixed or introduced and new changelog entries.
@@ -387,8 +387,12 @@ bead audit --fix
 
 `bead audit` checks the snapshot against the CPAN Security Group's advisories.
 It reports affected versions, CVEs and fixes when available. bead caches the
-data for an hour. Use `--offline` to read the cache or `--json` for a JSON report.
-`--fix` ignores both options.
+data and downloads it again only when it has changed. Use `--offline` to read
+the cache or `--json` for a JSON report. `--fix` ignores both options.
+
+`bead update` and `bead list --outdated` also check the advisories, and
+`bead diff` uses the cached data if there is any. Installs don't check them.
+Set `BEAD_NO_AUDIT=1` to turn off these checks; `bead audit` still runs.
 
 `--fix` installs available fixes within the cpanfile's limits. Review any
 remaining issues. If the cpanfile alone blocks a fix, `bead audit --fix --force`
@@ -963,6 +967,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. |
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. |
 | `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. |
+| `BEAD_NO_AUDIT` | Set to `1` to skip the security advisory checks in `bead update`, `bead list --outdated` and `bead diff`. `bead audit` still runs. |
 | `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. |
 | `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
 | `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal, and for bead's own commands on a terminal. |
