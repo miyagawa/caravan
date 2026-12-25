@@ -338,7 +338,9 @@ through a Condvar (`reaches()` turns a wait that would close a cycle into cpanm'
 tried"). Configure, build and test steps take one of `-j` build slots; `make` adds the slots
 free at that moment as `-jN`. The slots go by level (`sync::Semaphore`): first what a dist
 needs before it can configure (PER-84), then configure steps (`discover-first`), then builds
-of dists with C to compile (`xs-first`), then everything else. A dist with a static META
+of dists with C to compile (`xs-first`), then everything else. Within a level, the slot
+goes to the step with the longest estimated chain of unfinished tasks waiting on it
+(`chain-first`, below), then to the one that asked first. A dist with a static META
 (`dynamic_config: 0`) starts its build and runtime requirements as soon as it is unpacked,
 while it configures (`static-early`), since MYMETA can't change them.
 
@@ -406,10 +408,23 @@ cycle is dropped for that phase only (cpanm's "Already tried"), never for the wh
 **Incremental steps**, each keeping the four suites green:
 
 1. (done) Priority levels for build slots; static META requirements start at unpack.
-2. A bottom-level priority within a level: the semaphore becomes a priority queue keyed by
-   (level, estimated chain below), the estimate from static META edges known so far and an
-   XS flag. Helps Dist::Zilla's LWP-Protocol-https → Net-SSLeay chain only if the chain is
-   visible: needs step 3.
+2. (done, PER-130) A chain rank within a level (`chain-first`): a waiter's rank is its own
+   step's estimated time plus the longest chain, through the engine's wait graph, of
+   unfinished tasks waiting on it, each adding what it has left (configure unless done, then
+   build). Step estimates are this run's means per kind (configure, pure-Perl build, C
+   build), with a prior of 250/300/1000ms counted as one sample. The rank is computed once,
+   when the step asks for a slot (the chain above a dist exists by then: its waiters are
+   what found it); ties go in arrival order, so with the switch off the order within a
+   level is first come, first served instead of whichever thread woke first. It ranks the
+   chain *above* a step; what lies below an unconfigured dist (Dist::Zilla's
+   LWP-Protocol-https → Net-SSLeay) is still unknown until step 3.
+
+   Interleaved cold runs (empty BEAD_HOME, warm download cache), `BEAD_DISABLE=chain-first`
+   against on, medians of 7, each pair under one lock, the same loaded 18-CPU machine (load
+   average 6-16): Moose 1.21s → 1.19s (on faster in 4 of 7 pairs), Plack 1.08s → 1.04s (6
+   of 7), Dancer2 2.05s → 2.00s (5 of 7), Dist::Zilla 4.87s → 4.25s (3 of 7; its spread was
+   4.0-6.6s, so noise). A small gain for the chain-bound trees, a few percent, near the
+   noise.
 3. Lookahead without building: when a dist unpacks, resolve its META requirements (dynamic
    ones too) through the index and fetch/unpack them on the I/O pool, so the graph's shape
    and the XS dists are known early; nothing is configured or built until MYMETA asks, so

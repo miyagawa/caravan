@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const QUIET_CC_FLAG: &str = "-Wno-compound-token-split-by-macro";
 
@@ -211,7 +211,25 @@ struct State {
     wanted: HashMap<String, crate::requirements::Requirement>,
     /// global merge: the module version each module's task resolved to
     chosen: HashMap<String, String>,
+    /// the task building each dist (unpacked so far), and how far it got: what a build
+    /// slot's rank adds up (PER-130)
+    builds: HashMap<TaskId, BuildNode>,
+    /// this run's step times so far, ms: (sum, count) for configure, pure-Perl build, C build
+    step_ms: [(u64, u64); 3],
 }
+
+/// A dist's build as the slot ranking sees it: whether it compiles C, and which steps it
+/// has left
+#[derive(Clone, Copy, Default)]
+struct BuildNode {
+    xs: bool,
+    configured: bool,
+    built: bool,
+}
+
+/// What a step costs before this run has timed one of its kind, ms (a loaded 18-CPU M5:
+/// Makefile.PL ~0.25s, a pure-Perl make ~0.3s, an XS one ~1s and more)
+const STEP_MS_PRIOR: [u64; 3] = [250, 300, 1000];
 
 impl State {
     /// Merge `version` into what's wanted of `module`; true if that narrowed it. A
@@ -229,6 +247,50 @@ impl State {
         }
         *cur = next;
         cur.as_string() != before
+    }
+
+    /// A step's estimated time, ms: this run's mean for its kind, the prior counted as one sample
+    fn step_ms(&self, kind: usize) -> u64 {
+        let (sum, n) = self.step_ms[kind];
+        (STEP_MS_PRIOR[kind] + sum) / (1 + n)
+    }
+
+    /// The estimated time `task` still needs for its own steps; 0 for a task that only waits
+    /// for another (a second module of a dist, a pinned source)
+    fn remaining_ms(&self, task: TaskId) -> u64 {
+        let Some(b) = self.builds.get(&task) else { return 0 };
+        let configure = if b.configured { 0 } else { self.step_ms(0) };
+        let build = if b.built { 0 } else { self.step_ms(if b.xs { 2 } else { 1 }) };
+        configure + build
+    }
+
+    /// The rank of a build slot for `task`'s next step (PER-130): the estimated time from
+    /// that step's start to the end of the longest chain of unfinished tasks waiting on it,
+    /// each adding the steps it has left. A step deep under a long chain (a dist under
+    /// several that still configure and build, or under an XS build) goes first.
+    fn chain_ms(&self, task: TaskId, own_ms: u64) -> u64 {
+        let mut waiters: HashMap<TaskId, Vec<TaskId>> = HashMap::new();
+        for (&w, on) in &self.waits {
+            if !self.done.contains_key(&w) {
+                for &t in on {
+                    waiters.entry(t).or_default().push(w);
+                }
+            }
+        }
+        fn up(st: &State, waiters: &HashMap<TaskId, Vec<TaskId>>, t: TaskId, memo: &mut HashMap<TaskId, u64>) -> u64 {
+            if let Some(&m) = memo.get(&t) {
+                return m;
+            }
+            // 0 while it's being visited: the waits graph has no cycles, but a cycle costs nothing
+            memo.insert(t, 0);
+            let above = waiters.get(&t).map_or(0, |ws| ws.iter().map(|&w| up(st, waiters, w, memo)).max().unwrap_or(0));
+            let m = st.remaining_ms(t) + above;
+            memo.insert(t, m);
+            m
+        }
+        let mut memo = HashMap::new();
+        memo.insert(task, 0);
+        own_ms + waiters.get(&task).map_or(0, |ws| ws.iter().map(|&w| up(self, &waiters, w, &mut memo)).max().unwrap_or(0))
     }
 
     fn new_task(&mut self) -> TaskId {
@@ -327,6 +389,21 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     /// the perl the caller already detected (else `--perl` or the one on PATH)
     pub perl: Option<Perl>,
+}
+
+/// A build slot held for a step (`Engine::slot`)
+struct Slot<'a> {
+    engine: &'a Engine,
+    _guard: crate::sync::SemGuard<'a>,
+    task: Option<TaskId>,
+    step: StepKind,
+    started: Instant,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.engine.step_done(self.task, self.step, self.started.elapsed().as_millis() as u64);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2013,6 +2090,7 @@ impl Engine {
     /// LWP-Protocol-https) starts before the dists above it have configured (PER-36). The
     /// dependency step then finds them done or in progress ("Already tried").
     fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
+        self.state.lock().unwrap().builds.insert(id, BuildNode { xs: compiles_c(dir), ..Default::default() });
         let early = self.opts.no_staging
             && self.opts.notest
             && self.opts.jobs > 1
@@ -2617,11 +2695,23 @@ impl Engine {
         !crate::disabled("config-first") && (URGENT.get() || CUR_TASK.get().is_some_and(|t| self.urgent.lock().unwrap().contains(&t)))
     }
 
-    /// A build slot for a `step` in `dir` (BEAD_TRACE marks when it starts waiting: the gap
-    /// to the step's `start` is time spent queued for a slot)
-    fn slot(&self, dir: &Path, step: StepKind) -> crate::sync::SemGuard<'_> {
-        crate::trace::mark(|| format!("wait {}", trace_name(dir)));
-        self.work_sem.acquire_at(self.slot_level(dir, step))
+    /// A build slot for a `step` in `dir` (BEAD_TRACE marks when it starts waiting, with the
+    /// slot's rank: the gap to the step's `start` is time spent queued for a slot). Dropping
+    /// it records the step as done and its time for the ranks of later steps.
+    fn slot(&self, dir: &Path, step: StepKind) -> Slot<'_> {
+        let task = CUR_TASK.get();
+        let rank = task.filter(|_| !crate::disabled("chain-first")).map_or(0, |t| {
+            let st = self.state.lock().unwrap();
+            let own = match (step, st.builds.get(&t)) {
+                (StepKind::Test, _) | (_, None) => 0,
+                (StepKind::Configure, _) => st.remaining_ms(t),
+                (StepKind::Build, Some(b)) => st.step_ms(if b.xs { 2 } else { 1 }),
+            };
+            st.chain_ms(t, own)
+        });
+        crate::trace::mark(|| format!("wait {} chain={rank}ms", trace_name(dir)));
+        let guard = self.work_sem.acquire_ranked(self.slot_level(dir, step), rank);
+        Slot { engine: self, _guard: guard, task, step, started: Instant::now() }
     }
 
     /// Who gets a free build slot first (PER-36): what some dist needs before it can
@@ -2637,6 +2727,27 @@ impl Engine {
             StepKind::Build if !crate::disabled("xs-first") && compiles_c(dir) => 1,
             _ => 0,
         }
+    }
+
+    /// A step finished (`slot`'s guard dropped): record how far its dist got and how long it took
+    fn step_done(&self, task: Option<TaskId>, step: StepKind, ms: u64) {
+        let Some(task) = task else { return };
+        let mut st = self.state.lock().unwrap();
+        let Some(b) = st.builds.get_mut(&task) else { return };
+        let kind = match step {
+            StepKind::Configure => {
+                b.configured = true;
+                0
+            }
+            StepKind::Build => {
+                b.built = true;
+                if b.xs { 2 } else { 1 }
+            }
+            StepKind::Test => return,
+        };
+        let t = &mut st.step_ms[kind];
+        t.0 += ms;
+        t.1 += 1;
     }
 
     fn run_step(&self, spec: &Spec, timeout: u64, step: StepKind) -> Outcome {
