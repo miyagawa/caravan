@@ -544,11 +544,9 @@ impl Cpanm {
                     self.out(text, true, true)
                 }
             }
-            Level::Detail => {
-                if self.verbose || self.native {
-                    self.out(text, true, true)
-                }
-            }
+            // the front ends print it as cpanm's diag does (unless -q); bead's own -v shows it
+            Level::Detail if !self.native => self.out(text, false, false),
+            Level::Detail => self.out(text, true, true),
         }
     }
 }
