@@ -25,7 +25,20 @@ pub fn print_failures(force: Option<bool>) {
         Some("0") => false,
         _ => !std::io::IsTerminal::is_terminal(&std::io::stderr()),
     });
-    let failures = take_failures();
+    let mut failures = take_failures();
+    // a second resolve pass builds a failed dist again: its tail was shown already
+    {
+        // by step: the second pass's tail differs in its work dir
+        static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let mut shown = SHOWN.lock().unwrap();
+        failures.retain(|(step, _)| {
+            let new = !shown.contains(step);
+            if new {
+                shown.push(step.clone());
+            }
+            new
+        });
+    }
     if show {
         for (step, tail) in &failures {
             eprintln!("---> {step} failed. The end of its build log:");
@@ -146,6 +159,14 @@ impl<'a> Job<'a> {
             }
         }
         self.log.log(&format!("-> {msg}\n"));
+    }
+
+    /// A step that failed without failing the job (configure, which cpanm reports as N/A):
+    /// its output tail goes in the failure list under `step`
+    pub fn record_failure(&mut self, step: &str) {
+        if let Some(tail) = crate::runner::take_last_failure() {
+            FAILURES.lock().unwrap().push((step.to_string(), tail));
+        }
     }
 
     pub fn fail(&mut self, msg: &str, always: bool) {

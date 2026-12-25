@@ -39,4 +39,9 @@ like $err, qr/^error: Bead-NeedsBroken-0\.01 \(for Bead::NeedsBroken\) wasn't bu
 ok index($err, "error: Bead::Broken (from") < index($err, "error: Bead-NeedsBroken-0.01 (for"), "the cause first";
 unlike $err, qr/isn't on CPAN/, "a cpanfile url isn't looked up on CPAN";
 
+# the failed step's log tail (stderr isn't a terminal here): under its own name, once
+my @tails = $err =~ /^---> (.+) failed\. The end of its build log:$/mg;
+is_deeply \@tails, ["Configuring Bead-Broken-0.01"], "the configure step's tail, once" or diag $err;
+like $err, qr/^  \| this dist does not build/m;
+
 done_testing;

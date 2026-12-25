@@ -1868,6 +1868,9 @@ impl Engine {
         } else {
             job.progress(&format!("Configuring {target}"));
             let st = self.configure_this(job, dist, dir, &meta, depth);
+            if !st.configured_ok {
+                job.record_failure(&format!("Configuring {target}"));
+            }
             job.ok(if st.configured_ok { "OK" } else { "N/A" });
             st
         };
