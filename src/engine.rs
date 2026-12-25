@@ -1842,11 +1842,11 @@ impl Engine {
     /// tarball is reused across runs.
     fn download_cached(&self, dist: &Dist, uri: &str, dest: &Path) -> Result<bool> {
         let cached = dist.pathname.as_ref().filter(|_| !uri.starts_with("file:")).map(|p| self.cache_dir.join("dists").join(cache_namespace(uri)).join(p));
+        // an empty file is what an earlier bead left when it copied a cached archive onto a
+        // hard link of itself: not a cache hit
         if let Some(c) = &cached
-            && c.is_file() {
-                if std::fs::hard_link(c, dest).is_err() {
-                    std::fs::copy(c, dest)?;
-                }
+            && std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                place_cached(c, dest)?;
                 return Ok(true);
             }
         let ok = {
@@ -1858,7 +1858,7 @@ impl Engine {
                 if let Some(parent) = c.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                let tmp = c.with_extension(format!("tmp.{}", std::process::id()));
+                let tmp = unique_tmp(c);
                 if std::fs::copy(dest, &tmp).is_ok() {
                     let _ = std::fs::rename(&tmp, c);
                 }
@@ -3390,6 +3390,25 @@ fn normal_version(v: &str) -> String {
     format!("v{}.{}.{}", major, n(&frac[0..3]), n(&frac[3..6]))
 }
 
+/// Put the cached archive `c` at `dest`: link (or copy) it to a new name, then rename that over
+/// dest. dest may already be a link to `c` (a second fetch of the same archive), and copying
+/// onto it would truncate the cached file itself.
+fn place_cached(c: &Path, dest: &Path) -> std::io::Result<()> {
+    let tmp = unique_tmp(dest);
+    if std::fs::hard_link(c, &tmp).is_err() {
+        std::fs::copy(c, &tmp)?;
+    }
+    std::fs::rename(&tmp, dest)
+}
+
+/// A name beside `path` that no other thread or process uses
+fn unique_tmp(path: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.tmp.{}.{n}", std::process::id()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3437,5 +3456,18 @@ mod tests {
         assert_eq!(pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
         assert_eq!(pause_path("Plack"), None);
         assert_eq!(pause_path("JV/Getopt-Long-2.39.tar.gz").as_deref(), Some("JV/Getopt-Long-2.39.tar.gz"));
+    }
+
+    #[test]
+    fn place_cached_twice_keeps_the_cache() {
+        let d = std::env::temp_dir().join(format!("bead-place-cached-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (c, dest) = (d.join("cache.tar.gz"), d.join("Foo-1.0.tar.gz"));
+        std::fs::write(&c, b"archive").unwrap();
+        place_cached(&c, &dest).unwrap();
+        place_cached(&c, &dest).unwrap();
+        assert_eq!(std::fs::read(&c).unwrap(), b"archive");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"archive");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
