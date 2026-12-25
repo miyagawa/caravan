@@ -276,11 +276,13 @@ fn write_file(j: &FileJob) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Where a symlink at `link` (relative to the unpack directory) pointing at `target` ends
-/// up, following the archive's other symlinks `links`; None if that's outside the unpack
-/// directory (at any step), or the links loop
-fn resolve_link(links: &HashMap<PathBuf, PathBuf>, link: &Path, target: &Path) -> Option<PathBuf> {
-    fn walk(links: &HashMap<PathBuf, PathBuf>, mut cur: PathBuf, target: &Path, hops: &mut u32) -> Option<PathBuf> {
+/// Where the symlink at `link` (relative to `dest`) pointing at `target` ends up in the tree
+/// as it is on disk, following the symlinks there; None if that's outside `dest` (at any
+/// step), or the links loop. The tree, not the archive's list of links, decides: a link
+/// that wasn't made (a directory has its name, or another link does on a case-insensitive
+/// file system) is whatever is there instead.
+fn resolve_on_disk(dest: &Path, link: &Path, target: &Path) -> Option<PathBuf> {
+    fn walk(dest: &Path, mut cur: PathBuf, target: &Path, hops: &mut u32) -> Option<PathBuf> {
         for c in target.components() {
             match c {
                 Component::CurDir => {}
@@ -291,13 +293,13 @@ fn resolve_link(links: &HashMap<PathBuf, PathBuf>, link: &Path, target: &Path) -
                 }
                 Component::Normal(s) => {
                     cur.push(s);
-                    if let Some(t) = links.get(&cur) {
+                    if let Ok(t) = std::fs::read_link(dest.join(&cur)) {
                         *hops += 1;
                         if *hops > 40 {
                             return None;
                         }
                         cur.pop();
-                        cur = walk(links, cur, t, hops)?;
+                        cur = walk(dest, cur, &t, hops)?;
                     }
                 }
                 _ => return None, // absolute
@@ -305,7 +307,7 @@ fn resolve_link(links: &HashMap<PathBuf, PathBuf>, link: &Path, target: &Path) -
         }
         Some(cur)
     }
-    walk(links, link.parent()?.to_path_buf(), target, &mut 0)
+    walk(dest, link.parent()?.to_path_buf(), target, &mut 0)
 }
 
 /// Whether a proper prefix of `rel` is one of the archive's symlinks: writing it would
@@ -318,7 +320,7 @@ fn under_link(links: &HashMap<PathBuf, PathBuf>, rel: &Path) -> bool {
 /// Moose's 1,135 entries decompress in 12ms and took 89ms to extract, 33ms this way);
 /// this thread decompresses and makes directories. Hard links, then symlinks, are made
 /// after all the files, so no entry is ever written through a symlink, and each symlink
-/// is checked knowing all the others.
+/// is checked against the tree they all made.
 /// The engine runs two unpacks at once: with all of a cold install's tarballs
 /// unpacking together (and 4 writers each), Dist::Zilla took 6.5s instead of 3.9s.
 fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>) -> Result<Tops> {
@@ -358,25 +360,44 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>) -> Result<T
         let _ = std::fs::remove_file(&out);
         std::fs::hard_link(dest.join(&target), &out).or_else(|_| std::fs::copy(dest.join(&target), &out).map(|_| ())).with_context(|| format!("linking {}", out.display()))?;
     }
+    // make the symlinks, then check each against the tree they made, dropping the ones
+    // that lead outside until none does (dropping one can change where another leads)
+    let mut made_links: Vec<PathBuf> = vec![];
     for rel in link_order {
-        let target = &links[&rel];
-        if resolve_link(&links, &rel, target).is_none() {
-            warn.push(format!("not unpacked: {} (a symlink to {}, outside the archive)", rel.display(), target.display()));
-            continue;
-        }
         let out = dest.join(&rel);
         match std::fs::symlink_metadata(&out) {
             Ok(m) if m.is_dir() => {
                 warn.push(format!("not unpacked: {} (a symlink, and a directory in the archive too)", rel.display()));
                 continue;
             }
+            // another link of this name, to a case-insensitive file system
+            Ok(m) if m.file_type().is_symlink() => {
+                warn.push(format!("not unpacked: {} (a symlink, and another symlink of the same name)", rel.display()));
+                continue;
+            }
             Ok(_) => std::fs::remove_file(&out).with_context(|| format!("replacing {}", out.display()))?,
             Err(_) => {}
         }
         #[cfg(unix)]
-        std::os::unix::fs::symlink(target, &out).with_context(|| format!("extracting {}", rel.display()))?;
+        {
+            std::os::unix::fs::symlink(&links[&rel], &out).with_context(|| format!("extracting {}", rel.display()))?;
+            made_links.push(rel);
+        }
         #[cfg(not(unix))]
         warn.push(format!("not unpacked: {} (symlinks aren't supported here)", rel.display()));
+    }
+    loop {
+        // each round checks every link with the others still there, then drops the bad ones
+        let (bad, ok): (Vec<PathBuf>, Vec<PathBuf>) = made_links.into_iter().partition(|rel| resolve_on_disk(dest, rel, &links[rel]).is_none());
+        made_links = ok;
+        if bad.is_empty() {
+            break;
+        }
+        for rel in bad {
+            let out = dest.join(&rel);
+            std::fs::remove_file(&out).with_context(|| format!("removing {}", out.display()))?;
+            warn.push(format!("not unpacked: {} (a symlink to {}, outside the archive)", rel.display(), links[&rel].display()));
+        }
     }
     // top-level entries that ended up not unpacked don't count as the archive's
     tops.retain(|(n, _)| std::fs::symlink_metadata(dest.join(n)).is_ok());
@@ -740,6 +761,53 @@ mod tests {
         assert_eq!(w.len(), 8, "{w:?}");
         // the warnings are taken once
         assert!(super::take_warnings(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// a link that isn't made (a directory has its name) doesn't count when another link is
+    /// checked: `out` would go through the directory `d`, not the link `d`, and leave
+    #[test]
+    fn skipped_link_not_followed() {
+        let tmp = tmpdir("skipped-link");
+        let t = tar_bytes(&[
+            ("Foo-1.0/Makefile.PL", F, b"1;", None),
+            ("Foo-1.0/d/keep", F, b"x", None),
+            ("Foo-1.0/d", L, b"", Some("a/b/c/d/e/f")),
+            ("Foo-1.0/out", L, b"", Some("d/../../../../../..")),
+            // the same, with the link checked before the one it goes through
+            ("Foo-1.0/out2", L, b"", Some("e/../../../../../..")),
+            ("Foo-1.0/e/keep", F, b"x", None),
+            ("Foo-1.0/e", L, b"", Some("a/b/c/d/e/f")),
+        ]);
+        let (dir, w) = unpack_bytes(&tmp, "Foo-1.0.tar.gz", &gz(&t));
+        for gone in ["out", "out2"] {
+            assert!(std::fs::symlink_metadata(dir.join(gone)).is_err(), "{gone} made: {w:?}");
+            assert!(w.iter().any(|w| w.contains(&format!("Foo-1.0/{gone} (a symlink to"))), "{gone}: {w:?}");
+        }
+        assert!(dir.join("d/keep").is_file() && dir.join("e/keep").is_file());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// on a case-insensitive file system two links whose names differ in case are one file:
+    /// the second isn't made, and a link through the name is checked against the first
+    #[test]
+    fn case_colliding_links() {
+        let tmp = tmpdir("case-links");
+        std::fs::write(tmp.join("probe"), "").unwrap();
+        let insensitive = tmp.join("PROBE").exists();
+        let t = tar_bytes(&[
+            ("Foo-1.0/Makefile.PL", F, b"1;", None),
+            ("Foo-1.0/A", L, b"", Some(".")),
+            ("Foo-1.0/a", L, b"", Some("x/y/z")),
+            ("Foo-1.0/out", L, b"", Some("a/../../..")),
+        ]);
+        let (dir, w) = unpack_bytes(&tmp, "Foo-1.0.tar.gz", &gz(&t));
+        if insensitive {
+            assert!(w.iter().any(|w| w.contains("Foo-1.0/a (a symlink, and another symlink of the same name)")), "{w:?}");
+            assert!(std::fs::symlink_metadata(dir.join("out")).is_err(), "out made: {w:?}");
+        } else {
+            assert_eq!(std::fs::read_link(dir.join("out")).unwrap(), Path::new("a/../../.."));
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
