@@ -47,7 +47,7 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
     version,
     about = "Install CPAN modules and manage Perl projects and perl versions",
     after_help = "Start a project
-  bead init --perl 5.44       Create a cpanfile and record the perl version in .perl-version
+  bead init                   Create a cpanfile in the current directory
   bead add Plack              Install Plack and record exact versions in cpanfile.snapshot
   bead run app.pl             Run a script with the project's perl and modules
   bead exec -- plackup        Run a command with the same perl and modules
@@ -80,18 +80,16 @@ const COMMAND_HELP: &str = "{usage-heading} {usage}\n\n{about}\n\n{all-args}{aft
 #[derive(Subcommand)]
 enum Command {
     /// Create a cpanfile in the current directory
-    #[command(help_template = COMMAND_HELP, after_help = "With no options, bead uses the newest perl it has installed, if any.
-It leaves an existing .perl-version alone. At the Git root it adds .bead/ and local/ to .gitignore.
+    #[command(help_template = COMMAND_HELP, after_help = "Without --perl, the project uses the perl on your PATH and no .perl-version is written.
+bead init leaves an existing .perl-version alone. At the Git root it adds .bead/ and local/
+to .gitignore.
 
-  bead init --perl 5.44
-  bead init --no-pin")]
+  bead init
+  bead init --perl 5.44   Also pin perl 5.44 in .perl-version, downloading it if needed")]
     Init {
-        /// Choose a perl version and download it if needed
+        /// Pin a perl version in .perl-version, and download it if needed
         #[arg(long)]
         perl: Option<String>,
-        /// Skip writing .perl-version
-        #[arg(long)]
-        no_pin: bool,
     },
     /// Install the modules in the cpanfile using the versions in cpanfile.snapshot
     #[command(help_template = COMMAND_HELP, after_help = "bead keeps versions that still fit the cpanfile and writes the snapshot as needed.
@@ -405,30 +403,25 @@ fn cpanm_main(args: &[String]) -> ExitCode {
     run_engine(opts, home)
 }
 
-fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
+fn init_main(perl: Option<&str>) -> anyhow::Result<()> {
     let cpanfile = std::path::Path::new("cpanfile");
     if cpanfile.exists() {
         anyhow::bail!("there's a cpanfile here already");
     }
-    let pin = if no_pin {
-        None
-    } else if let Some(spec) = perl {
-        let found = perls::resolve(spec)?.ok_or_else(|| anyhow::anyhow!("--perl system: nothing to pin"))?;
-        Some((perls::pin_name(spec), found))
-    } else {
-        perls::installed().into_iter().find(|f| f.source == "bead").map(|f| (perls::pin_name(&f.name), f.perl))
+    let pin = match perl {
+        Some(spec) => {
+            let found = perls::resolve(spec)?.ok_or_else(|| anyhow::anyhow!("--perl system: nothing to pin"))?;
+            Some((perls::pin_name(spec), found))
+        }
+        None => None,
     };
     std::fs::write(cpanfile, "# Dependencies: `bead add Module` adds them, `bead install` installs them.\n")?;
     println!("Created cpanfile");
-    match pin {
-        Some((name, path)) => {
-            if !std::path::Path::new(".perl-version").exists() {
-                std::fs::write(".perl-version", format!("{name}\n"))?;
-                println!("Pinned perl {name} ({}) in .perl-version", path.display());
-            }
-        }
-        None if !no_pin => println!("No perl pinned: `bead perl install` gets one, `bead perl pin VERSION` pins it."),
-        None => {}
+    if let Some((name, path)) = pin
+        && !std::path::Path::new(".perl-version").exists()
+    {
+        std::fs::write(".perl-version", format!("{name}\n"))?;
+        println!("Pinned perl {name} ({}) in .perl-version", path.display());
     }
     if std::path::Path::new(".git").exists() {
         let gi = std::path::Path::new(".gitignore");
@@ -871,7 +864,7 @@ fn real_main() -> ExitCode {
     }
     match cli.command {
         Command::Install(a) => install_main(a),
-        Command::Init { perl, no_pin } => match init_main(perl.as_deref(), no_pin) {
+        Command::Init { perl } => match init_main(perl.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("! {e:#}");

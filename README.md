@@ -42,13 +42,13 @@ Already have a `cpanfile`? Run `bead install` in the checkout and skip to
 ```sh
 git init myapp
 cd myapp
-bead init --perl 5.44
+bead init
 bead add Plack
 ```
 
-`bead init` creates a `cpanfile` and records the full perl version in
-`.perl-version`. It downloads a matching perl if needed. At the root of a Git
-checkout it also adds `.bead/` and `local/` to `.gitignore`.
+`bead init` creates a `cpanfile`. At the root of a Git checkout it also adds
+`.bead/` and `local/` to `.gitignore`. The project uses the perl on your `PATH`;
+to pin a version for everyone, see [Manage perls](#manage-perls).
 
 `bead add Plack` writes `requires 'Plack';` in the cpanfile and installs Plack
 and its dependencies. It also writes two files.
@@ -108,7 +108,7 @@ perl. Otherwise bead may warn and use the paths from the last install.
   you want to keep the CPAN archives in Git.
 
 ```sh
-git add app.psgi cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 .perl-version .gitignore
+git add app.psgi cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 .gitignore
 git commit -m 'Start the Plack app'
 ```
 
@@ -407,9 +407,9 @@ doesn't add its own perls to plenv.
 directly with `bead perl find 5.44`. Like `pin`, `find` downloads a missing
 version. `bead perl uninstall VERSION` removes a perl that bead installed.
 
-For a new project, plain `bead init` records the newest perl bead has installed,
-if any. `bead init --no-pin` skips that step. Neither overwrites an existing
-`.perl-version`.
+For a new project, `bead init --perl 5.44` creates the cpanfile and pins the
+perl in one step. Plain `bead init` doesn't pin a perl. Neither overwrites an
+existing `.perl-version`.
 
 ### Which perl runs my project?
 
