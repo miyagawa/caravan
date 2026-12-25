@@ -592,19 +592,28 @@ impl App {
         Ok(reqs)
     }
 
+    /// The lowest perl the cpanfile's `requires 'perl'` allows (5.36 read as v5.36.0, as cpm's
+    /// --target-perl does), for bead's own commands: `bead carmel` and `bead carton` lock as
+    /// Carmel and Carton do. None without one.
+    fn min_perl(&self) -> Option<Version> {
+        if !native() {
+            return None;
+        }
+        let cf = self.cpanfile().ok()?;
+        let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
+        let m = Requirement::parse(&crate::store::decimal_perl_version(&want)).ok()?.minimum.filter(|v| !v.is_zero())?;
+        let short = m.canonical().strip_prefix("5.").is_some_and(|r| (1..=2).contains(&r.len()) && !r.starts_with('0') && r.chars().all(|c| c.is_ascii_digit()));
+        if short { Version::parse(&format!("v{}", m.canonical())) } else { Some(m) }
+    }
+
     /// The core modules and their versions ("" for undef) the snapshot can leave out: this
     /// perl's, or when the cpanfile has `requires 'perl'`, those core in every perl from that
     /// version up, each at its lowest version among them, so the snapshot installs on all of
     /// them (PER-47; bead's own commands only). Cached per perl.
     fn core(&self) -> &HashMap<String, String> {
         self.core.get_or_init(|| {
-            // bead's own commands only: `bead carmel` and `bead carton` lock as Carmel and Carton do
-            let min = self.cpanfile().ok().filter(|_| native()).and_then(|cf| {
-                let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
-                Requirement::parse(&want).ok()?.minimum.filter(|v| !v.is_zero()).map(|v| v.canonical())
-            });
-            let c = match min {
-                Some(m) => Some(crate::perl::CoreList::load_for(self.perl(), Some(&format!("{m}+")))).filter(|c| c.known),
+            let c = match self.min_perl() {
+                Some(m) => Some(crate::perl::CoreList::load_for(self.perl(), Some(&format!("{}+", m.canonical())))).filter(|c| c.known),
                 None => None,
             }
             .unwrap_or_else(|| crate::perl::CoreList::load(self.perl()));
@@ -1521,6 +1530,24 @@ impl App {
     }
 
     fn save_snapshot(&self, artifacts: &[&Artifact]) -> Result<()> {
+        // a release that needs a newer perl than the cpanfile allows breaks the snapshot there (PER-47)
+        if let Some(min) = self.min_perl() {
+            let too_new: Vec<String> = artifacts
+                .iter()
+                .filter_map(|a| {
+                    let want = a.requirements().get("perl")?.to_string();
+                    let need = Requirement::parse(&want).ok()?.minimum?;
+                    (need > min).then(|| format!("  {} needs perl {want}; to keep an older release: requires '{}', '< {}';\n", a.distname(), a.package().replace('-', "::"), a.version_str()))
+                })
+                .collect();
+            if !too_new.is_empty() {
+                bail!(
+                    "cpanfile.snapshot isn't written: the cpanfile's requires 'perl' allows perl {}, and\n{}Add that to the cpanfile, or raise requires 'perl'.\n",
+                    min.canonical(),
+                    too_new.concat()
+                );
+            }
+        }
         let mut snap = Snapshot::new();
         for a in artifacts {
             snap.add(SnapshotDist {

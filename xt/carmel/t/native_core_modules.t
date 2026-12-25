@@ -50,4 +50,17 @@ subtest 'core in every perl the cpanfile allows' => sub {
     is $app->stdout, $pin, "exec loads the pin, not core's Carp";
 };
 
+# PER-47: a release that needs a newer perl than the cpanfile's requires 'perl' fails the lock,
+# naming it (HTML-Tagset-3.24 needs 5.010001); one the range allows is written
+subtest 'a release needing a newer perl than the cpanfile allows' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '== 3.24';\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0, "the lock fails";
+    like $app->stderr, qr/HTML-Tagset-3\.24 needs perl 5\.010001; to keep an older release: requires 'HTML::Tagset', '< 3\.24'/, "naming the release and a way out";
+    ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
+    $app->write_cpanfile("requires 'perl', '5.010001';\nrequires 'HTML::Tagset', '== 3.24';\n");
+    $app->cmd_ok($bead, "install");
+};
+
 done_testing;

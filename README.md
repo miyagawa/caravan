@@ -182,8 +182,10 @@ Like Carton's, a snapshot leaves out a module the perl's core satisfies. With
 5.36 up has it in core at a version that satisfies the requirement. Otherwise the snapshot
 pins it. So a snapshot written on perl 5.40 also installs with `--frozen` on 5.36, where
 core is older. On every perl, the pin is installed even when that perl's core has a newer
-copy, so all of them get the same version. Without `requires 'perl'`, the snapshot is
-judged against the perl that writes it.
+copy, so all of them get the same version. If a release in the snapshot needs a newer perl
+than `requires 'perl'` allows, `bead install` doesn't write the snapshot. It names the
+release and the `requires` line that would keep an older one. Without `requires 'perl'`,
+the snapshot is judged against the perl that writes it.
 
 ### Scripts: bead run
 
