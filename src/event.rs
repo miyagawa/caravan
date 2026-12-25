@@ -226,6 +226,9 @@ pub enum Event<'a> {
     Failed { step: Option<&'a Step>, msg: &'a str, always: bool, log: Option<&'a str> },
     /// a prebuilt artifact is used instead of a build
     UsingArtifact { dir: &'a Path },
+    /// another process sharing the artifact repository is building `dist`: this job waits
+    /// for it, to use its artifact
+    WaitingForBuild { dist: &'a str },
     Finished { dist: &'a str, how: Done<'a> },
     /// any other line, in cpanm's words
     Message { level: Level, text: &'a str },
@@ -380,6 +383,7 @@ pub fn log_text(ev: &Event, out: &mut String) {
             }
         }
         Event::UsingArtifact { dir } => out.push_str(&format!("Using the prebuilt artifact {}\n", dir.display())),
+        Event::WaitingForBuild { dist } => out.push_str(&waiting_text(dist)),
         Event::Finished { dist, how } => out.push_str(&finished_text(dist, *how)),
         Event::Message { text, .. } => out.push_str(text),
         Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => {}
@@ -517,6 +521,10 @@ fn native_line(ev: &Event) -> Option<(String, bool)> {
     }
 }
 
+fn waiting_text(dist: &str) -> String {
+    format!("Waiting for another process building {dist}\n")
+}
+
 fn finished_text(dist: &str, how: Done) -> String {
     match how {
         Done::Built => format!("Built {dist}\n"),
@@ -596,6 +604,7 @@ impl Sink for Cpanm {
                 }
             }
             Event::UsingArtifact { dir } => self.message(Level::Chat, &format!("Using the prebuilt artifact {}\n", dir.display())),
+            Event::WaitingForBuild { dist } => self.message(Level::Detail, &waiting_text(dist)),
             // reusing a build is the normal case: say so with --verbose only (the log has it)
             Event::Finished { dist, how: how @ Done::Prebuilt { into_lib: false } } => self.message(Level::Detail, &finished_text(dist, *how)),
             Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
@@ -651,6 +660,7 @@ impl Json {
             Event::Ended { step, result } => json!({"event": "ended", "step": step.map(|s| s.kind()), "subject": step.map(|s| s.subject()), "result": result}),
             Event::Failed { step, msg, log, .. } => json!({"event": "failed", "step": step.map(|s| s.kind()), "subject": step.map(|s| s.subject()), "message": msg, "log": log}),
             Event::UsingArtifact { dir } => json!({"event": "using_artifact", "dir": dir.display().to_string()}),
+            Event::WaitingForBuild { dist } => json!({"event": "waiting_for_build", "dist": dist}),
             Event::Finished { dist, how } => {
                 let (how, detail) = match how {
                     Done::Built => ("built", None),
@@ -729,6 +739,8 @@ enum Phase {
     Build,
     Configure,
     Fetch,
+    /// waiting for another process building the dist (named)
+    Blocked,
     /// between steps: waiting for its dependencies or a build slot (not named)
     Waiting,
 }
@@ -775,7 +787,10 @@ impl LiveState {
             }
             Event::Working { module } => {
                 self.seen.insert(job);
-                self.active.entry(job).or_insert((Phase::Fetch, module.to_string()));
+                // (it waited for another process's build, which didn't make the artifact)
+                if self.active.get(&job).is_none_or(|(p, _)| *p == Phase::Blocked) {
+                    self.active.insert(job, (Phase::Fetch, module.to_string()));
+                }
             }
             Event::Started(step) => {
                 if job == 0 {
@@ -791,6 +806,10 @@ impl LiveState {
             }
             Event::UsingArtifact { .. } => {
                 self.seen.insert(job);
+            }
+            Event::WaitingForBuild { dist } => {
+                self.seen.insert(job);
+                self.active.insert(job, (Phase::Blocked, format!("{} (waiting)", short_name(dist))));
             }
             Event::Failed { .. } => {
                 self.active.remove(&job);
@@ -824,6 +843,7 @@ impl LiveState {
         let mut out = match self.active.values().map(|(p, _)| *p).min() {
             Some(Phase::Configure) => format!("Configuring {}/{total}", self.done),
             Some(Phase::Fetch) => format!("Downloading {}/{total}", self.done),
+            Some(Phase::Blocked) => format!("Waiting {}/{total}", self.done),
             Some(_) => format!("Building {}/{total}", self.done),
             None if self.done < total => format!("Resolving {}/{total}", self.done),
             None => "Resolving".to_string(),
@@ -1024,6 +1044,21 @@ mod tests {
         assert_eq!(native_line(&Event::Message { level: Level::Detail, text: "==> Found dependencies: Foo\n" }), None);
         assert_eq!(native_line(&Event::Message { level: Level::Diag { always: true }, text: "You have Foo\n" }), Some(("You have Foo\n".to_string(), false)));
         assert_eq!(native_line(&Event::Finished { dist: "Moose-2.2207", how: Done::Built }), None);
+    }
+
+    #[test]
+    fn live_waiting_for_another_build() {
+        let mut st = LiveState::default();
+        st.update(1, &Event::WaitingForBuild { dist: "Moose-2.2207" });
+        assert_eq!(st.status(80), "Waiting 0/1 · Moose (waiting)");
+        // the other process made the artifact
+        st.update(1, &Event::UsingArtifact { dir: Path::new("/x/Moose-2.2207") });
+        st.update(1, &Event::Finished { dist: "Moose-2.2207", how: Done::Prebuilt { into_lib: false } });
+        assert_eq!((st.done, st.reused), (1, 1));
+        // or it didn't: this one builds it
+        st.update(2, &Event::WaitingForBuild { dist: "DBI-1.643" });
+        st.update(2, &Event::Working { module: "DBI" });
+        assert_eq!(st.status(80), "Downloading 1/2 · DBI");
     }
 
     #[test]

@@ -560,11 +560,20 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
 - **Install** copies the needed builds' blib dirs into the target (`local/`, `-L dir`, or
   site_perl) with the target perl's ExtUtils::Install, as cpm and Carmel's rollout do
   (`store::rollout_all`), writing packlists in one place. Install never races. Two
-  processes that build the same dist at once both import it, the second swapping its copy
-  in and deleting the first; a rollout reading the deleted one (ExtUtils::Install then
-  installs nothing, without an error) sees that the artifact's path names another directory
-  and installs again from it (`tests/bead/t/rollout_replaced_artifact.t`). A dist's own
-  `make install` target doesn't run; `bead cpanm` runs it, as cpanm does.
+  processes sharing BEAD_HOME build a CPAN dist once: the engine holds the dist's build lock
+  (`store::BuildLock`, an flock on `<cpanid>/.<Dist-Version>.lock` in the artifact
+  repository, removed as it's let go) while it fetches, configures, builds and imports it,
+  and lets go of it while it waits for dependencies, so two processes never wait on each
+  other. The other process waits (its status line says "waiting") and uses the artifact
+  (`tests/bead/t/build_lock.t`). An import that finds a complete artifact there (its
+  manifest and install.json) keeps it unless the build was forced (`--reinstall`, a broken
+  artifact, or a build from a url, path or git); else the new copy is swapped in and the
+  old one deleted, and a rollout reading the deleted one (ExtUtils::Install then installs
+  nothing, without an error) sees that the artifact's path names another directory and
+  installs again from it (`tests/bead/t/rollout_replaced_artifact.t`). After each artifact
+  the rollout checks that its manifest's files are in the target, and fails (a project's
+  `local/` isn't marked rolled out) when they aren't (`tests/bead/t/rollout_installs_nothing.t`).
+  A dist's own `make install` target doesn't run; `bead cpanm` runs it, as cpanm does.
 - `bead lib install --use-install-command` (cpm's name) runs the dist's own `make install` /
   `./Build install` in its build in the artifact repository instead, through the engine's
   install step (`Engine::install_command`: the install lock, the build log), one at a time

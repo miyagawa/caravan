@@ -91,6 +91,12 @@ impl Manifest {
         Ok(())
     }
 
+    /// The artifact at `dir` has files to install (lib, arch, script or bin)
+    pub fn installs_files(dir: &Path) -> bool {
+        let m = Manifest::read(dir).unwrap_or_else(|| Manifest::scan(dir));
+        ["lib", "arch", "script", "bin"].iter().any(|d| !m.files(d).is_empty())
+    }
+
     pub fn files(&self, d: &str) -> &[String] {
         self.dirs.get(d).map(|v| v.as_slice()).unwrap_or(&[])
     }
@@ -523,11 +529,24 @@ pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
     store.join(if cpanid.is_empty() { "_" } else { cpanid }).join(distvname)
 }
 
-/// Copy a build directory into the artifact repository, replacing what's there (atomically, by rename).
-pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool) -> Result<PathBuf> {
+/// An artifact a build may stand in for: imported whole (its manifest is written last
+/// before the rename that publishes it) and with its install.json
+fn complete(dir: &Path) -> bool {
+    dir.join(MANIFEST).is_file() && dir.join("blib/meta/install.json").is_file()
+}
+
+/// Copy a build directory into the artifact repository. Returns the artifact, and whether
+/// it's this build: when a complete artifact of the dist is already there (another process
+/// built it at the same moment), the first copy wins and this one is dropped, unless
+/// `replace` (a forced rebuild, `--reinstall`, or a build that wasn't asked to reuse
+/// artifacts), which swaps it in atomically, by rename.
+pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool, replace: bool) -> Result<(PathBuf, bool)> {
     let store = &artifact_dir(store, cpanid, distvname).parent().unwrap().to_path_buf();
     std::fs::create_dir_all(store)?;
     let dest = store.join(distvname);
+    if !replace && complete(&dest) {
+        return Ok((dest, false));
+    }
     let tmp = store.join(format!(".{}.tmp-{}", distvname, std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     // the build dir is disposable: move it (same filesystem under BEAD_HOME) and leave a
@@ -540,6 +559,11 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     Manifest::scan(&tmp).write(&tmp)?;
     // publish with one rename into a free name; a rebuild swaps atomically with the old one
     if std::fs::rename(&tmp, &dest).is_err() {
+        if !replace && complete(&dest) {
+            // published by another process since the check above
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Ok((dest, false));
+        }
         if swap(&tmp, &dest).is_ok() {
             // tmp now holds the old artifact
         } else {
@@ -550,7 +574,66 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
         }
         let _ = std::fs::remove_dir_all(&tmp);
     }
-    Ok(dest)
+    Ok((dest, true))
+}
+
+/// A dist's build lock in the artifact repository: an flock(2) on
+/// `<repo>/<cpanid>/.<distvname>.lock`, next to import's temp dirs, so two processes
+/// sharing BEAD_HOME build a dist once. The holder removes the file as it lets go (a
+/// crashed one lets go with its fd, and leaves the file for the next to remove); a lock
+/// taken on a file that's no longer at the path is dropped and taken again.
+pub struct BuildLock {
+    _file: std::fs::File,
+    path: PathBuf,
+    /// the dist, for a waiter's status line
+    pub name: String,
+}
+
+impl BuildLock {
+    pub fn path(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
+        artifact_dir(store, cpanid, distvname).with_file_name(format!(".{distvname}.lock"))
+    }
+
+    /// Take the lock at `path`; without `wait`, None when another process holds it
+    pub fn take(path: &Path, name: &str, wait: bool) -> std::io::Result<Option<BuildLock>> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        loop {
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+            let op = if wait { libc::LOCK_EX } else { libc::LOCK_EX | libc::LOCK_NB };
+            // SAFETY: flock on an fd this File owns
+            if unsafe { libc::flock(file.as_raw_fd(), op) } != 0 {
+                let e = std::io::Error::last_os_error();
+                match e.kind() {
+                    std::io::ErrorKind::WouldBlock => return Ok(None),
+                    std::io::ErrorKind::Interrupted => continue,
+                    _ => return Err(e),
+                }
+            }
+            let same = match (file.metadata(), std::fs::metadata(path)) {
+                (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+                _ => false,
+            };
+            if same {
+                return Ok(Some(BuildLock { _file: file, path: path.to_path_buf(), name: name.to_string() }));
+            }
+        }
+    }
+
+    /// Let go of it: where to take it again, and the dist's name
+    pub fn release(self) -> (PathBuf, String) {
+        (self.path.clone(), self.name.clone())
+    }
+}
+
+impl Drop for BuildLock {
+    fn drop(&mut self) {
+        // removed while it's still held, so whoever opens the path next makes a new one
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 /// Recursive copy, keeping permissions and symlinks.
@@ -780,13 +863,46 @@ pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout) -> Vec<Result
             }
         });
     }
-    let results: Vec<Result<Vec<PathBuf>>> = results.into_iter().map(|r| r.unwrap_or_else(|| Err(anyhow!("not installed")))).collect();
+    let results: Vec<Result<Vec<PathBuf>>> = results
+        .into_iter()
+        .zip(jobs.iter().zip(&manifests))
+        .map(|(r, (job, manifest))| match r.unwrap_or_else(|| Err(anyhow!("not installed"))) {
+            // an install that silently did nothing (a cwd gone, PER-187) mustn't pass
+            Ok(files) if !job.meta_only => match missing_files(&job.dir, manifest, layout).as_slice() {
+                [] => Ok(files),
+                [first, rest @ ..] => Err(anyhow!(
+                    "ExtUtils::Install didn't put its files in place: {} isn't installed{}",
+                    first.display(),
+                    if rest.is_empty() { String::new() } else { format!(" (nor {} more)", rest.len()) }
+                )),
+            },
+            r => r,
+        })
+        .collect();
     for ((job, manifest), r) in jobs.iter().zip(&manifests).zip(&results) {
         if let Ok(files) = r {
             relink(&job.dir, manifest, layout, files);
         }
     }
     results
+}
+
+/// The files of an artifact's blib (by its manifest, as blib/...) that aren't where ExtUtils::Install
+/// puts them in `layout`: blib/lib's in the lib or, when blib/arch has files, the arch dir;
+/// man pages aren't checked (a layout may have none), nor a dist with an INSTALL.SKIP
+fn missing_files(dir: &Path, manifest: &Manifest, layout: &Layout) -> Vec<PathBuf> {
+    if dir.join("INSTALL.SKIP").exists() {
+        return vec![];
+    }
+    let mut missing = vec![];
+    for (d, roots) in [("lib", vec![&layout.lib, &layout.arch]), ("arch", vec![&layout.arch]), ("script", vec![&layout.script]), ("bin", vec![&layout.bin])] {
+        for f in manifest.files(d) {
+            if !roots.iter().any(|r| r.join(f).symlink_metadata().is_ok()) {
+                missing.push(Path::new("blib").join(d).join(f));
+            }
+        }
+    }
+    missing
 }
 
 /// After an artifact's files went into `layout` (by rollout, or the dist's own `make
@@ -1629,5 +1745,70 @@ mod package_tests {
         for bad in ["", "2Foo", "Foo::", "Foo::::Bar", "Net::SNMP::Util::OID.pm", "Foo-Bar"] {
             assert!(!valid_package(bad), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::{import, BuildLock};
+    use std::path::{Path, PathBuf};
+
+    fn build(t: &Path, name: &str, body: &str) -> PathBuf {
+        let d = t.join(name);
+        std::fs::create_dir_all(d.join("blib/lib")).unwrap();
+        std::fs::create_dir_all(d.join("blib/meta")).unwrap();
+        std::fs::write(d.join("blib/lib/Foo.pm"), body).unwrap();
+        std::fs::write(d.join("blib/meta/install.json"), "{}").unwrap();
+        d
+    }
+
+    #[test]
+    fn first_copy_wins_unless_replaced() {
+        let t = std::env::temp_dir().join(format!("bead-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let store = t.join("store");
+        let (a, ours) = import(&build(&t, "a", "first"), &store, "AU", "Foo-1", false, false).unwrap();
+        assert!(ours);
+        let (b, ours) = import(&build(&t, "b", "second"), &store, "AU", "Foo-1", false, false).unwrap();
+        assert!(!ours);
+        assert_eq!(a, b);
+        assert_eq!(std::fs::read_to_string(a.join("blib/lib/Foo.pm")).unwrap(), "first");
+        // a forced rebuild replaces it
+        let (_, ours) = import(&build(&t, "c", "third"), &store, "AU", "Foo-1", false, true).unwrap();
+        assert!(ours);
+        assert_eq!(std::fs::read_to_string(a.join("blib/lib/Foo.pm")).unwrap(), "third");
+        // and so does any build over an incomplete one (no install.json)
+        std::fs::remove_file(a.join("blib/meta/install.json")).unwrap();
+        let (_, ours) = import(&build(&t, "d", "fourth"), &store, "AU", "Foo-1", false, false).unwrap();
+        assert!(ours);
+        assert_eq!(std::fs::read_to_string(a.join("blib/lib/Foo.pm")).unwrap(), "fourth");
+        let left: Vec<_> = std::fs::read_dir(store.join("AU")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("Foo-1")]);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn build_lock() {
+        let t = std::env::temp_dir().join(format!("bead-buildlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let path = BuildLock::path(&t, "AU", "Foo-1");
+        assert_eq!(path, t.join("AU/.Foo-1.lock"));
+        let held = BuildLock::take(&path, "Foo-1", false).unwrap().expect("free");
+        // flock is per open file: a second take is another holder, as another process is
+        assert!(BuildLock::take(&path, "Foo-1", false).unwrap().is_none());
+        let (p, name) = held.release();
+        assert_eq!((p.as_path(), name.as_str()), (path.as_path(), "Foo-1"));
+        assert!(!path.exists(), "the holder removes the file as it lets go");
+        // a waiter that locked the removed file takes the new one
+        let first = BuildLock::take(&path, "Foo-1", false).unwrap().expect("free");
+        let waiter = std::thread::spawn({
+            let path = path.clone();
+            move || BuildLock::take(&path, "Foo-1", true).unwrap().is_some()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(first);
+        assert!(waiter.join().unwrap());
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&t);
     }
 }

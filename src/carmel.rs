@@ -2783,6 +2783,12 @@ impl App {
                 }
             }
         }
+        // a lib the rollout put nothing in isn't marked done (PER-193): the next install
+        // would keep it
+        if done.iter().all(|(_, files)| files.is_empty()) && arts.iter().any(|p| crate::store::Manifest::installs_files(p)) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            bail!("installing the artifacts into {} installed nothing", base.display());
+        }
         std::fs::create_dir_all(&tmp)?;
         if self.carton.is_none() && !native() {
             std::fs::write(tmp.join(".carmel"), "")?;

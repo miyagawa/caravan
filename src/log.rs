@@ -117,11 +117,13 @@ pub struct Job<'a> {
     pub build_env: Vec<(String, String)>,
     /// the distroprefs document that applies to this dist's build
     pub pref: Option<std::sync::Arc<crate::distroprefs::Applied>>,
+    /// the dist's build lock in the artifact repository, while this job builds it
+    pub build_lock: Option<crate::store::BuildLock>,
 }
 
 impl<'a> Job<'a> {
     pub fn new(log: &'a Logger) -> Job<'a> {
-        Job { log, id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![], pref: None }
+        Job { log, id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![], pref: None, build_lock: None }
     }
 
     pub fn emit(&self, ev: &Event) {

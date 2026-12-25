@@ -1025,6 +1025,8 @@ impl Engine {
         let mut tries = 0;
         let mut working = false;
         let dir = loop {
+            // a pass for another release lets go of the last one's lock before it waits on anything
+            job.build_lock = None;
             if self.global_merge()
                 && let Some(v) = dist.module_version.clone().or_else(|| (!dist.version.is_empty()).then(|| dist.version.clone()))
             {
@@ -1100,7 +1102,13 @@ impl Engine {
                 job.fail(&format!("{} is disabled by distroprefs {}", dist.distvname, a.label), true);
                 return DepOutcome::Failed;
             }
+            // not built yet: another process sharing the artifact repository may be building
+            // it, so wait for that one and look again
+            if self.prebuilt(&dist).is_none() {
+                job.build_lock = self.lock_build(job, &dist);
+            }
             if let Some(prebuilt) = self.prebuilt(&dist) {
+                job.build_lock = None;
                 if let Some(a) = &pref {
                     self.announce_pref(job, &dist, a);
                 }
@@ -1155,6 +1163,7 @@ impl Engine {
         }
 
         let outcome = self.build_stuff(job, id, module, &dist, &dir, depth);
+        job.build_lock = None;
         crate::trace::mark(|| format!("done {}", trace_name(&dir)));
         outcome
     }
@@ -1204,9 +1213,43 @@ impl Engine {
         }
     }
 
+    /// A build of this dist may be an artifact already in the artifact repository: a CPAN
+    /// release, not a forced rebuild
+    fn reuses_artifact(&self, dist: &Dist) -> bool {
+        !self.opts.rebuild && !dist.distvname.is_empty() && dist.source == Source::Cpan
+    }
+
+    /// The dist's build lock (PER-193), for a CPAN release built into the artifact
+    /// repository: taken at once, or after waiting for the process that holds it. Held
+    /// while this job fetches, configures, builds and imports the dist, and let go while it
+    /// waits for anything else (install_deps), so two processes never wait on each other.
+    fn lock_build(&self, job: &mut Job, dist: &Dist) -> Option<crate::store::BuildLock> {
+        let repo = self.opts.artifact_repo.as_ref()?;
+        if dist.distvname.is_empty() || dist.source != Source::Cpan {
+            return None;
+        }
+        let path = crate::store::BuildLock::path(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname);
+        self.take_build_lock(job, &path, &dist.distvname)
+    }
+
+    fn take_build_lock(&self, job: &mut Job, path: &Path, name: &str) -> Option<crate::store::BuildLock> {
+        let lock = crate::store::BuildLock::take(path, name, false).and_then(|l| match l {
+            Some(l) => Ok(Some(l)),
+            None => {
+                job.emit(&Event::WaitingForBuild { dist: name });
+                crate::store::BuildLock::take(path, name, true)
+            }
+        });
+        lock.unwrap_or_else(|e| {
+            // building without it is what bead did before: the first import still wins
+            self.log.log(&format!("-> can't lock {}: {e}\n", path.display()));
+            None
+        })
+    }
+
     fn prebuilt(&self, dist: &Dist) -> Option<PathBuf> {
         let repo = self.opts.artifact_repo.as_ref()?;
-        if self.opts.rebuild || dist.distvname.is_empty() || dist.source != Source::Cpan {
+        if !self.reuses_artifact(dist) {
             return None;
         }
         let dir = crate::store::artifact_dir(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname);
@@ -2064,6 +2107,9 @@ impl Engine {
             job.detail(&format!("==> Found dependencies: {}\n", install.iter().map(|d| d.module.as_str()).collect::<Vec<_>>().join(", ")));
         }
 
+        // this job's build lock isn't held while it waits for others (one of them may be
+        // waiting for it, in another process)
+        let held = if install.is_empty() { None } else { job.build_lock.take().map(|l| l.release()) };
         let outcomes: Vec<DepOutcome> = if install.len() == 1 || self.opts.jobs == 1 {
             install.iter().map(|dep| self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))).collect()
         } else {
@@ -2073,6 +2119,9 @@ impl Engine {
                 self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))
             })
         };
+        if let Some((path, name)) = held {
+            job.build_lock = self.take_build_lock(job, &path, &name);
+        }
 
         if self.opts.scandeps {
             return (true, vec![]);
@@ -2211,7 +2260,10 @@ impl Engine {
                     self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
                 });
             }
-            self.build_stuff_inner(job, id, stuff, dist, dir, depth)
+            let outcome = self.build_stuff_inner(job, id, stuff, dist, dir, depth);
+            // not held while the scope waits for the head-start threads
+            job.build_lock = None;
+            outcome
         })
     }
 
@@ -2420,6 +2472,15 @@ impl Engine {
             }
         }
 
+        // another process built it while this one let go of the lock for the dependencies
+        if !self.opts.test_only
+            && job.build_lock.is_some()
+            && let Some(prebuilt) = self.prebuilt(dist)
+        {
+            job.build_lock = None;
+            return self.install_prebuilt(job, id, dist, &prebuilt, depth);
+        }
+
         let perl = self.perl.path.to_string_lossy().into_owned();
         let building = Step::Build { dist: distname.clone(), test: !self.opts.notest };
         let run_build = |job: &mut Job| -> Option<bool> {
@@ -2470,11 +2531,16 @@ impl Engine {
             let (built, (later_ok, rj_closure, rj_providers)) = std::thread::scope(|s| match (!only_waits).then(|| crate::threads::spawn(s, "split-deps runtime dependencies", later_deps)).flatten() {
                 Some(h) => {
                     let built = run_build(job);
+                    // not held while it waits for the dependencies (the first import wins)
+                    if !h.is_finished() {
+                        job.build_lock = None;
+                    }
                     (built, h.join().unwrap_or((false, vec![], vec![])))
                 }
                 // no thread to spare (or no need for one): the build, then its later dependencies
                 None => {
                     let built = run_build(job);
+                    job.build_lock = None;
                     (built, later_deps())
                 }
             });
@@ -2523,8 +2589,8 @@ impl Engine {
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
             let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(if d.version.is_empty() { "0" } else { d.version.as_str() }))).collect();
             match self.save_meta(job, stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version, configure) {
-                Ok(Some(artifact)) => {
-                    if let Some(ib) = self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
+                Ok(Some((artifact, ours))) => {
+                    if ours && let Some(ib) = self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
                         crate::store::fix_staging_paths(&artifact, &Path::new(&ib).join("lib/perl5").join(&self.perl.archname), &job.closure);
                     }
                     self.record_closure(&artifact, job);
@@ -2632,7 +2698,7 @@ impl Engine {
         meta_name: &str,
         meta_version: &str,
         configure: serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Option<PathBuf>> {
+    ) -> Result<Option<(PathBuf, bool)>> {
         let from_cpan = !dist.distvname.is_empty() && dist.source == Source::Cpan;
         if !from_cpan && self.opts.artifact_repo.is_none() {
             return Ok(None);
@@ -2696,9 +2762,14 @@ impl Engine {
         // a build in our work dir can be moved into the artifact repository; the user's own directory is copied
         let copy = !dir.starts_with(&self.base);
         let owner = self.store_owner(dist, if from_cpan { &dist.cpanid } else { "" });
-        let artifact = crate::store::import(dir, repo, &owner, &distvname, copy)?;
+        // a forced rebuild replaces what's there; else the first copy wins (another process's,
+        // built at the same moment, which it may be installing from)
+        let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, !self.reuses_artifact(dist))?;
+        if !ours {
+            self.log.log(&format!("-> using the artifact {} another process imported first\n", artifact.display()));
+        }
         self.artifacts.lock().unwrap().push(artifact.clone());
-        Ok(Some(artifact))
+        Ok(Some((artifact, ours)))
     }
 
     /// cpanm's extract_meta_prereqs: the first of MYMETA.json, MYMETA.yml (then META.json,
