@@ -633,7 +633,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 /// Install one artifact's blib into an install base (local::lib layout) with ExtUtils::Install;
 /// `packlist`: write the installed files there. Returns the installed files.
 pub fn rollout(perl: &Path, artifact_dir: &Path, base: &Path, archname: &str, packlist: Option<PathBuf>) -> Result<Vec<PathBuf>> {
-    let job = Rollout { dir: artifact_dir.to_path_buf(), packlist, meta: None };
+    let job = Rollout { dir: artifact_dir.to_path_buf(), packlist, meta: None, meta_only: false };
     rollout_all(perl, std::slice::from_ref(&job), &Layout::base(base, archname)).pop().unwrap_or_else(|| Ok(vec![]))
 }
 
@@ -645,6 +645,8 @@ pub struct Rollout {
     /// install blib/meta's install.json and MYMETA.json here (`<arch>/.meta/<dist>`), as cpm's
     /// _install_blib_meta does
     pub meta: Option<PathBuf>,
+    /// install only `meta`: the dist's own `make install` put its files in place
+    pub meta_only: bool,
 }
 
 /// Runs ExtUtils::Install::install from each artifact's directory, as Carmel's rollout does:
@@ -667,7 +669,7 @@ for my $job (@{ $req->{jobs} }) {
     if (chdir $job->{dir}) {
         my $old = select $null;
         eval {
-            ExtUtils::Install::install(\%from_to, 0, 0, 0, undef, 1, \%result);
+            ExtUtils::Install::install(\%from_to, 0, 0, 0, undef, 1, \%result) unless $job->{meta_only};
             if (defined $job->{meta}) {
                 # cpanm's two files, not the rest of blib/meta (bead's manifest of the build)
                 # (a source dir relative to the cwd: ExtUtils::Install chdirs into it)
@@ -709,7 +711,7 @@ pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout) -> Vec<Result
     let run = |idx: &[usize]| -> Vec<(usize, Result<Vec<PathBuf>>)> {
         let req = serde_json::json!({
             "map": map,
-            "jobs": idx.iter().map(|&i| serde_json::json!({"dir": jobs[i].dir.display().to_string(), "packlist": jobs[i].packlist.as_ref().map(|p| p.display().to_string()), "meta": jobs[i].meta.as_ref().map(|p| p.display().to_string())})).collect::<Vec<_>>(),
+            "jobs": idx.iter().map(|&i| serde_json::json!({"dir": jobs[i].dir.display().to_string(), "packlist": jobs[i].packlist.as_ref().map(|p| p.display().to_string()), "meta": jobs[i].meta.as_ref().map(|p| p.display().to_string()), "meta_only": jobs[i].meta_only})).collect::<Vec<_>>(),
         });
         let out = (|| -> Result<std::process::Output> {
             use std::io::Write;
@@ -760,39 +762,54 @@ pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout) -> Vec<Result
         });
     }
     let results: Vec<Result<Vec<PathBuf>>> = results.into_iter().map(|r| r.unwrap_or_else(|| Err(anyhow!("not installed")))).collect();
-    if cfg!(any(target_os = "macos", target_os = "linux")) {
-        for ((job, manifest), r) in jobs.iter().zip(&manifests).zip(&results) {
-            let (Ok(files), Some(store)) = (r, job.dir.parent().and_then(Path::parent).and_then(Path::parent)) else { continue };
-            let to_dir = blib_targets(manifest, layout);
-            // libtool archives: artifact paths in them become the lib's, as cpanm's are (PER-97)
-            for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "la")) {
-                rewrite_la(f, &|p: &str| {
-                    let rest = Path::new(p).strip_prefix(store).ok()?;
-                    let parts: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-                    let i = parts.iter().position(|c| c == "blib")?;
-                    let target = to_dir(parts.get(i + 1)?)?.join(parts[i + 2..].iter().collect::<PathBuf>());
-                    let target = std::path::absolute(&target).ok()?;
-                    target.exists().then(|| target.display().to_string())
-                });
-            }
-            // where a rolled-out file is in the artifact
-            let src_of = |f: &Path| -> Option<PathBuf> {
-                ["arch", "lib", "script", "bin"].into_iter().find_map(|d| {
-                    let to = to_dir(d)?;
-                    let s = job.dir.join("blib").join(d).join(f.strip_prefix(&to).ok()?);
-                    s.exists().then_some(s)
-                })
-            };
-            for f in files.iter().filter(|f| may_be_macho(f)) {
-                if cfg!(target_os = "macos") {
-                    relink_macho(f, store, &to_dir);
-                } else {
-                    relink_elf(f, src_of(f).as_deref(), store, &to_dir);
-                }
-            }
+    for ((job, manifest), r) in jobs.iter().zip(&manifests).zip(&results) {
+        if let Ok(files) = r {
+            relink(&job.dir, manifest, layout, files);
         }
     }
     results
+}
+
+/// After an artifact's files went into `layout` (by rollout, or the dist's own `make
+/// install`): libtool archives and the install names / RUNPATHs of XS modules that name the
+/// artifact repository name the lib instead (PER-97).
+pub fn relink_installed(dir: &Path, layout: &Layout, files: &[PathBuf]) {
+    let manifest = Manifest::read(dir).unwrap_or_else(|| Manifest::scan(dir));
+    relink(dir, &manifest, layout, files);
+}
+
+fn relink(dir: &Path, manifest: &Manifest, layout: &Layout, files: &[PathBuf]) {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return;
+    }
+    let Some(store) = dir.parent().and_then(Path::parent).and_then(Path::parent) else { return };
+    let to_dir = blib_targets(manifest, layout);
+    // libtool archives: artifact paths in them become the lib's, as cpanm's are (PER-97)
+    for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "la")) {
+        rewrite_la(f, &|p: &str| {
+            let rest = Path::new(p).strip_prefix(store).ok()?;
+            let parts: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            let i = parts.iter().position(|c| c == "blib")?;
+            let target = to_dir(parts.get(i + 1)?)?.join(parts[i + 2..].iter().collect::<PathBuf>());
+            let target = std::path::absolute(&target).ok()?;
+            target.exists().then(|| target.display().to_string())
+        });
+    }
+    // where a rolled-out file is in the artifact
+    let src_of = |f: &Path| -> Option<PathBuf> {
+        ["arch", "lib", "script", "bin"].into_iter().find_map(|d| {
+            let to = to_dir(d)?;
+            let s = dir.join("blib").join(d).join(f.strip_prefix(&to).ok()?);
+            s.exists().then_some(s)
+        })
+    };
+    for f in files.iter().filter(|f| may_be_macho(f)) {
+        if cfg!(target_os = "macos") {
+            relink_macho(f, store, &to_dir);
+        } else {
+            relink_elf(f, src_of(f).as_deref(), store, &to_dir);
+        }
+    }
 }
 
 /// Where each blib directory of an artifact goes in `layout`, as ExtUtils::Install decides:
@@ -1344,6 +1361,53 @@ pub fn runtime_closure_with<'a>(
             let edge = resolved.and_then(|r| r.get(module)).and_then(|p| by_path.get(p.as_path()));
             if let Some(dep) = edge.or_else(|| by_pkg.get(module.as_str())) {
                 todo.push((dep, false));
+            }
+        }
+    }
+    out
+}
+
+/// `closure` in dependency order: each artifact after those of `closure` it needs at run time
+/// (with any of its features), for installs that run one after another (`make install`)
+pub fn dependency_order<'a>(closure: &[&'a Artifact], rels: &[&str], edges: Option<&HashMap<PathBuf, HashMap<String, PathBuf>>>) -> Vec<&'a Artifact> {
+    let by_path: HashMap<&Path, usize> = closure.iter().enumerate().map(|(i, a)| (a.path.as_path(), i)).collect();
+    let mut by_pkg: HashMap<String, usize> = HashMap::new();
+    for (i, a) in closure.iter().enumerate() {
+        for k in a.provides().keys() {
+            by_pkg.entry(k.clone()).or_insert(i);
+        }
+    }
+    let deps: Vec<Vec<usize>> = closure
+        .iter()
+        .map(|a| {
+            let features: Vec<String> = a.meta().map(|m| m.features.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+            let resolved = edges.and_then(|e| e.get(&a.path));
+            a.runtime_prereqs(rels, &features).map.keys().filter_map(|m| resolved.and_then(|r| r.get(m)).and_then(|p| by_path.get(p.as_path())).or_else(|| by_pkg.get(m)).copied()).collect()
+        })
+        .collect();
+    // depth-first, each artifact after its dependencies; a cycle is cut where it closes
+    let mut state = vec![0u8; closure.len()];
+    let mut out = Vec::with_capacity(closure.len());
+    for start in 0..closure.len() {
+        let mut stack = vec![(start, 0usize)];
+        while let Some((i, next)) = stack.pop() {
+            if next == 0 {
+                if state[i] != 0 {
+                    continue;
+                }
+                state[i] = 1;
+            }
+            match deps[i].get(next) {
+                Some(&d) => {
+                    stack.push((i, next + 1));
+                    if state[d] == 0 {
+                        stack.push((d, 0));
+                    }
+                }
+                None => {
+                    state[i] = 2;
+                    out.push(closure[i]);
+                }
             }
         }
     }

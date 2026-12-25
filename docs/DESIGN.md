@@ -517,11 +517,23 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
   site_perl) with the target perl's ExtUtils::Install, as cpm and Carmel's rollout do
   (`store::rollout_all`), writing packlists in one place. Install never races. A dist's own
   `make install` target doesn't run; `bead cpanm` runs it, as cpanm does.
+- `bead lib install --use-install-command` (cpm's name) runs the dist's own `make install` /
+  `./Build install` in its build in the artifact repository instead, through the engine's
+  install step (`Engine::install_command`: the install lock, the build log), one at a time
+  in dependency order (`store::dependency_order`). The build was configured for bead's
+  staging lib, so the destination goes on the command line: `INSTALL_BASE=DIR` /
+  `--install_base=DIR` for -l/-L (plus `SITEARCHEXP` pointing into DIR, so the
+  `.packlist` ExtUtils::Install merges is DIR's own, not the site library's), and for the
+  site library every `INSTALL*` directory from the perl's Config (`--install_base=` for
+  Module::Build). Afterwards bead installs the `.meta/<dist>` record and relinks XS modules
+  as rollout does; the dist's own `.packlist` is what `lib list` / `lib uninstall` read. A
+  static-install build has no Makefile or Build and is copied.
 - A second project, or `bead install` after `rm -rf local`, gets instant installs from the
   cache with no fetch, configure or build. That is the "uv sync" experience.
-- `cpanm` mode without -L/-l installs into the perl's site lib. It then runs the dist's real
-  `make install` / `./Build install` serially, at the end, for exact cpanm behavior (sudo,
-  INSTALL_BASE, custom install hooks).
+- `cpanm` mode without -L/-l installs into the perl's site lib. It doesn't use the artifact
+  repository: as cpanm does, it runs each dist's real `make install` / `./Build install` in
+  its work dir right after its build and tests, one at a time (the install lock), for exact
+  cpanm behavior (sudo, INSTALL_BASE, custom install hooks).
 
 ## cpanfile
 

@@ -2689,7 +2689,7 @@ impl App {
             RolloutLines::Nothing
         };
         // as Carmel's rollout: ExtUtils::Install from each artifact, no packlists
-        let jobs: Vec<crate::store::Rollout> = arts.iter().map(|p| crate::store::Rollout { dir: p.clone(), packlist: None, meta: None }).collect();
+        let jobs: Vec<crate::store::Rollout> = arts.iter().map(|p| crate::store::Rollout { dir: p.clone(), packlist: None, meta: None, meta_only: false }).collect();
         let results = crate::store::rollout_all(&self.perl().path, &jobs, &crate::store::Layout::base(&tmp, &archname));
         let mut done = vec![];
         for (p, r) in arts.iter().zip(results) {

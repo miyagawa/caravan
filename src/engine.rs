@@ -3102,11 +3102,19 @@ impl Engine {
         }
     }
 
-    fn install(&self, job: &mut Job, dir: &Path, meta: &Meta, mut cmd: Vec<String>, uninst: &[&str], depth: usize) -> bool {
+    fn install(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, uninst: &[&str], depth: usize) -> bool {
         if (depth == 0 && self.opts.test_only) || self.opts.no_staging {
             return true;
         }
+        self.run_install(job, dir, meta, cmd, uninst, depth, vec![], &[])
+    }
+
+    /// cpanm's install step: `make install` / `./Build install` with the install env and args
+    /// of the dist's distroprefs, under sudo with --sudo, one at a time
+    #[allow(clippy::too_many_arguments)]
+    fn run_install(&self, job: &mut Job, dir: &Path, meta: &Meta, mut cmd: Vec<String>, uninst: &[&str], depth: usize, extra_env: Vec<(String, String)>, env_remove: &[&str]) -> bool {
         let mut env = vec![("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta))];
+        env.extend(extra_env);
         if let Some(a) = &job.pref {
             env.extend(a.env_for("install"));
         }
@@ -3117,9 +3125,66 @@ impl Engine {
             cmd.extend(uninst.iter().map(|s| s.to_string()));
         }
         let args = self.step_args(job, "install", if depth == 0 { self.opts.build_args.get("install") } else { None });
-        let spec = self.spec(job, dir, cmd, env, args.as_ref());
+        let mut spec = self.spec(job, dir, cmd, env, args.as_ref());
+        spec.env.retain(|(k, _)| !env_remove.contains(&k.as_str()));
+        spec.env_remove.extend(env_remove.iter().map(|k| k.to_string()));
         let _g = self.install_lock.lock().unwrap();
         matches!(runner::run(&self.log, &spec, None, &self.base), Outcome::Ok)
+    }
+
+    /// `bead lib install --use-install-command`: the dist's own `make install` / `./Build
+    /// install`, run in its build in the artifact repository through cpanm's install step
+    /// (run_install), into the install base `base` (INSTALL_BASE / --install_base, as cpanm's
+    /// -l/-L pass it) or, with None, the perl's site library. The build was configured for
+    /// bead's staging lib, so the destination's directories go on the command line.
+    /// Ok(false): the build has neither a Makefile nor a Build script (a static install).
+    pub fn install_command(&self, artifact: &Path, base: Option<&Path>) -> std::result::Result<bool, String> {
+        let mut job = Job::new(&self.log);
+        let meta = crate::store::load_meta(artifact).unwrap_or_default();
+        let perl = self.perl.path.to_string_lossy().into_owned();
+        let mb = artifact.join("Build").is_file();
+        if !mb && !artifact.join("Makefile").exists() {
+            return Ok(false);
+        }
+        let mut cmd = if mb { vec![perl, "./Build".into(), "install".into()] } else { vec![self.make.clone(), "install".into()] };
+        let (env, remove): (Vec<(String, String)>, &[&str]) = match base {
+            Some(b) => {
+                let b = b.display().to_string();
+                if mb {
+                    cmd.push(format!("--install_base={b}"));
+                } else {
+                    cmd.push(format!("INSTALL_BASE={b}"));
+                    // the .packlist ExtUtils::Install merges into the new one is the base's,
+                    // not the same dist's in the perl's site library (whose files the base's
+                    // .packlist would list, for `bead lib uninstall` to refuse)
+                    let arch = format!("{b}/lib/perl5/{}", self.perl.archname);
+                    cmd.extend([format!("SITEARCHEXP={arch}"), format!("VENDORARCHEXP={arch}")]);
+                }
+                (vec![("PERL_MM_OPT".into(), format!("INSTALL_BASE={b}")), ("PERL_MB_OPT".into(), format!("--install_base \"{b}\""))], &[])
+            }
+            None if mb => {
+                // Module::Build reads PERL_MB_OPT on every run: bead's own names the staging lib
+                cmd.push("--install_base=".into());
+                (vec![], &["PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT"])
+            }
+            None => {
+                cmd.push("INSTALL_BASE=".into());
+                for fam in ["", "SITE", "VENDOR"] {
+                    for what in ["LIB", "ARCH", "BIN", "SCRIPT", "MAN1DIR", "MAN3DIR"] {
+                        let var = match (fam, what) {
+                            ("", "LIB") => "INSTALLPRIVLIB".to_string(),
+                            ("", "ARCH") => "INSTALLARCHLIB".to_string(),
+                            _ => format!("INSTALL{fam}{what}"),
+                        };
+                        let v = self.perl.cfg(&var.to_lowercase());
+                        cmd.push(format!("{var}={}", if v.is_empty() && what.starts_with("MAN") { "none" } else { v }));
+                    }
+                }
+                (vec![], &["PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT"])
+            }
+        };
+        let ok = self.run_install(&mut job, artifact, &meta, cmd, if mb { &["--uninst", "1"] } else { &["UNINST=1"] }, 0, env, remove);
+        if ok { Ok(true) } else { Err(format!("{} install failed. See {} for details.", if mb { "./Build" } else { "make" }, self.log.path.display())) }
     }
 
     // ---- uninstall ----------------------------------------------------------------

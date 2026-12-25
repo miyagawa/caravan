@@ -230,7 +230,8 @@ With Carton, run `carton install --cached` instead.
 | Use the CPAN archives in `vendor/cache` | `bead install --cached` |
 | Use a module outside a project (copies builds, like cpm) | `bead lib install Plack` |
 | Install a module into a local::lib | `bead lib install -l ~/perl5 Plack` |
-| Install exactly as cpanm does (runs `make install`) | `bead cpanm Plack` |
+| Run each dist's `make install`, as cpanm does | `bead lib install --use-install-command Plack` |
+| Install exactly as cpanm does | `bead cpanm Plack` |
 | Put a CPAN command on your PATH | `bead tool install App::Ack` |
 
 `--frozen` leaves the snapshot unchanged and fails if it's missing or can't
@@ -481,7 +482,13 @@ bead lib uninstall Plack
 ```
 
 Builds come from the artifact repository, as for projects, so a module a project
-already built isn't built again. Modules already in the destination satisfy
+already built isn't built again. bead copies them into the destination with
+ExtUtils::Install, as `cpm install` does, so a distribution's own `make install`
+target, with any custom install steps, doesn't run. `--use-install-command` runs
+each distribution's `make install` or `./Build install` instead, one at a time,
+dependencies first, from its build in the artifact repository, as cpanm does
+(`INSTALL_BASE` for `-l` and `-L`). A distribution that installs statically has
+no install command, and is copied. Modules already in the destination satisfy
 dependencies. `-l` also counts the perl's site library; `-L` counts only perl's
 core modules. Either way bead only adds to the directory. Installing a module
 again upgrades it to the newest release (within the [cooldown](#wait-before-taking-new-releases)),

@@ -28,6 +28,10 @@ only its core modules. Both only add to DIR. Installing a module again upgrades 
 newest release (within the cooldown), which can affect other programs using that perl or
 lib; --reinstall rebuilds it. Scripts go into the destination's bin directory.
 
+Builds are copied into DIR or the site library with ExtUtils::Install, as cpm does: a
+distribution's own `make install` doesn't run. --use-install-command runs each one's
+`make install` or `./Build install`, dependencies first, as cpanm does.
+
 The shell's PERL5LIB, PERL_MM_OPT, PERL_MB_OPT and PERL_LOCAL_LIB_ROOT are ignored, so
 an active local::lib is never used unless you name it with -l. If the site library isn't
 writable, bead refuses: use -l ~/perl5, or a perl of your own (bead perl install).
@@ -110,6 +114,9 @@ pub(crate) struct LibInstallArgs {
     /// CPAN mirror URL (repeat for more)
     #[arg(long, value_name = "URL")]
     mirror: Vec<String>,
+    /// Run each distribution's own `make install` / `./Build install`, as cpanm does, instead of copying its build
+    #[arg(long)]
+    use_install_command: bool,
     /// Print the end of the build log on failure
     #[arg(long, overrides_with = "no_show_build_log_on_failure")]
     show_build_log_on_failure: bool,
@@ -260,7 +267,7 @@ fn install(a: LibInstallArgs) -> ExitCode {
     if a.quiet {
         crate::event::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), ..Default::default() })
+    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, ..Default::default() })
 }
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the

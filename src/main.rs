@@ -634,6 +634,9 @@ pub(crate) struct InstallExtra {
     /// `bead lib install`'s destination and its rules (refuse an unwritable site library, the
     /// perl outside any project, the shell's lib variables ignored); None: cpm's -L / -g
     pub lib_dest: Option<libs::Dest>,
+    /// `bead lib install --use-install-command`: each dist's own `make install` / `./Build
+    /// install` instead of copying its build
+    pub use_install_command: bool,
     /// versions to prefer (cpm: cpanfile.snapshot), falling back to the usual lookups
     pub pins: Option<index::PackagesIndex>,
     pub cascade: bool,
@@ -1063,14 +1066,38 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     }
     let lib_perl = lib_dest.as_ref().map(|_| engine.perl().clone());
     let perl_path = engine.perl().path.clone();
+    let job = |a: &store::Artifact, meta_only: bool| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)), meta: Some(store::meta_dir(a, &layout)), meta_only };
+    let results: Vec<(&store::Artifact, anyhow::Result<Vec<std::path::PathBuf>>)> = if x.use_install_command {
+        // one at a time, dependencies first, as cpanm installs; then the install record, as
+        // cpm does after a real install. A build with no Makefile or Build (a static
+        // install) is copied.
+        let base = lib_dest.as_ref().and_then(|d| d.final_lib()).map(std::path::PathBuf::from);
+        store::dependency_order(&closure, &rels, Some(&edges))
+            .into_iter()
+            .map(|a| {
+                let r = match engine.install_command(&a.path, base.as_deref()) {
+                    Ok(true) => {
+                        let files = libs::read_packlist(&store::packlist_path(a, &layout));
+                        store::relink_installed(&a.path, &layout, &files);
+                        store::rollout_all(&perl_path, &[job(a, true)], &layout).pop().unwrap_or_else(|| Ok(vec![])).map(|_| files)
+                    }
+                    Ok(false) => store::rollout_all(&perl_path, &[job(a, false)], &layout).pop().unwrap_or_else(|| Ok(vec![])),
+                    Err(e) => Err(anyhow::anyhow!(e)),
+                };
+                (a, r)
+            })
+            .collect()
+    } else {
+        let jobs: Vec<store::Rollout> = closure.iter().map(|a| job(a, false)).collect();
+        closure.iter().copied().zip(store::rollout_all(&perl_path, &jobs, &layout)).collect()
+    };
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
-    let jobs: Vec<store::Rollout> = closure.iter().map(|a| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)), meta: Some(store::meta_dir(a, &layout)) }).collect();
     let mut failed = false;
     let mut installed = vec![];
-    for (a, r) in closure.iter().zip(store::rollout_all(&perl_path, &jobs, &layout)) {
+    for (a, r) in results {
         match r {
-            Ok(files) => installed.push((*a, files)),
+            Ok(files) => installed.push((a, files)),
             Err(e) => {
                 eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
                 failed = true;

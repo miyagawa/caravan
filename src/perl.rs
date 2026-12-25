@@ -23,6 +23,8 @@ const CONFIG_KEYS: &[&str] = &[
     "archname", "version", "path_sep", "installsitelib", "installsitebin", "installsitearch",
     "installsitescript", "archlibexp", "privlibexp", "vendorarch", "vendorlibexp", "sitelibexp",
     "sitearchexp", "installbin", "installscript", "installman1dir", "installman3dir", "installsiteman1dir", "installsiteman3dir", "make", "perlpath", "startperl", "osname", "man1ext", "man3ext", "cc",
+    // the rest of the install directories, for `make install` into the site library
+    "installprivlib", "installarchlib", "installvendorlib", "installvendorarch", "installvendorbin", "installvendorscript", "installvendorman1dir", "installvendorman3dir",
 ];
 
 /// The oldest target perl any command runs with. Before 5.12 @INC put core ahead of site, so
