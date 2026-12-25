@@ -2716,8 +2716,12 @@ impl Engine {
         if !from_cpan && self.opts.artifact_repo.is_none() {
             return Ok(None);
         }
-        // a local directory or tarball gets a name from its META
-        let distvname = if !dist.distvname.is_empty() {
+        // a dist that's no PAUSE path (a URL, a file, a directory) and has no META is named
+        // by its configure's MYMETA, as its build's lines are, not by a guess from its
+        // archive's name (PER-180: a VERSION_FROM that EUMM can't read is version 0). With
+        // a META the archive's name stays (a patched Foo-1.0-patched.tar.gz)
+        let by_meta = dist.pathname.is_none() && !meta_name.is_empty() && !["META.json", "META.yml"].iter().any(|f| dir.join(f).is_file());
+        let distvname = if !by_meta && !dist.distvname.is_empty() {
             dist.distvname.clone()
         } else if !meta_name.is_empty() {
             format!("{meta_name}-{meta_version}")
@@ -2733,7 +2737,7 @@ impl Engine {
             }
             prov.insert(pkg.clone(), serde_json::Value::Object(o));
         }
-        let version = provides.get(module_name).and_then(|p| p.version.clone()).unwrap_or_else(|| if dist.version.is_empty() { meta_version.to_string() } else { dist.version.clone() });
+        let version = provides.get(module_name).and_then(|p| p.version.clone()).unwrap_or_else(|| if by_meta || dist.version.is_empty() { meta_version.to_string() } else { dist.version.clone() });
         let json = serde_json::json!({
             "name": module_name,
             "target": target,

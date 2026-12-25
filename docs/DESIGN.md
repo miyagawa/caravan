@@ -616,6 +616,14 @@ cpanfile finds `file:patches/x` next to the file it links to (as cpanm does, cpa
 writes them encoded. `file://rel` is also read relative to the cpanfile: cpm reads it from the
 working directory, and URI as the host `rel`.
 
+A dist that isn't a PAUSE path (a `url`, a file, a directory) and has no META file is named
+by what its configure writes to MYMETA, as cpanm names its build (`Building Foo-0`): the
+artifact's install.json (`dist`, and `version` when the module has none), so the snapshot,
+the summary and `bead list` agree with the build's lines. Before configure only the
+archive's name is known, so `Configuring Foo-1` keeps it, as in cpanm; the two differ only
+when MYMETA disagrees with the name (a `VERSION_FROM` EUMM can't read is version 0) (PER-180).
+With a META file the archive's name stays in the snapshot (`Try-Tiny-0.32-patched`).
+
 A relative `file:` mirror written in the cpanfile (`mirror 'file:darkpan'`, or a module's
 `dist => ..., mirror => 'file:...'`) is made absolute the same way, for bead's project
 commands, `bead carmel` and `bead cpm install` (Carmel #91 read it from the cpanfile's
