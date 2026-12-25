@@ -146,6 +146,10 @@ pub fn sink(quiet: bool, verbose: bool, live: bool) -> Box<dyn Sink> {
     }
 }
 
+/// Set once the status line has been shown: the step lines it replaces aren't on screen,
+/// so a failure's log tail is printed by default ([`crate::log::print_failures`])
+pub static LIVE_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether bead's own commands show the status line ([`Live`]) rather than cpanm's lines:
 /// on a terminal (stderr), without -v, -q or BEAD_EVENTS=json, and not with TERM=dumb
 pub fn live_wanted(verbose: bool) -> bool {
@@ -527,6 +531,7 @@ pub struct Live {
 
 impl Live {
     fn start() -> Live {
+        LIVE_USED.store(true, Ordering::Relaxed);
         static GENERATION: AtomicU64 = AtomicU64::new(1);
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         *LIVE.lock().unwrap() = Some(LiveState { generation, on: true, ..Default::default() });

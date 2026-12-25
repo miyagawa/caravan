@@ -17,13 +17,14 @@ pub fn take_failures() -> Vec<(String, String)> {
 }
 
 /// Print the failed steps' log tails to stderr: when BEAD_BUILD_LOG_ON_FAILURE is 1, or
-/// by default when stderr isn't a terminal (CI) and it isn't 0. `force` overrides both.
+/// by default when stderr isn't a terminal (CI) or the status line replaced the step lines,
+/// and it isn't 0. `force` overrides both.
 pub fn print_failures(force: Option<bool>) {
     let env = std::env::var("BEAD_BUILD_LOG_ON_FAILURE").ok();
     let show = force.unwrap_or_else(|| match env.as_deref() {
         Some("1") => true,
         Some("0") => false,
-        _ => !std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        _ => !std::io::IsTerminal::is_terminal(&std::io::stderr()) || crate::event::LIVE_USED.load(std::sync::atomic::Ordering::Relaxed),
     });
     let mut failures = take_failures();
     // a second resolve pass builds a failed dist again: its tail was shown already
