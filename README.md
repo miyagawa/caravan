@@ -285,11 +285,15 @@ again replaces its requirement in that section.
 
 `--phase NAME` selects a section by name. Project installs use only runtime,
 test and develop. Requirements added with `--build` or `--configure` go in
-the cpanfile only.
+the cpanfile only. A requirement inside a `feature` or an `if` block doesn't
+count as the section's: `bead add` writes the section's own requirement and
+never puts one inside such a block.
 
-`bead remove` drops the module's `requires` lines from all sections. Another
-dependency may keep it in the snapshot. Both commands run `bead install` and
-restore the original cpanfile if installation fails.
+`bead remove` drops the module's `requires` statements from all sections,
+leaving the rest of their lines. Another dependency may keep it in the
+snapshot. Both commands run `bead install` and restore the original cpanfile
+if installation fails or is interrupted (Ctrl-C). `bead add` checks its
+arguments before it changes anything.
 
 ### See what's installed and why
 

@@ -30,6 +30,71 @@ pub struct Spec {
 const SLOTS: usize = 512;
 static RUNNING: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
 
+/// A file to put back as it was if a signal ends bead (`bead add`'s cpanfile): its path, the
+/// bytes it had (None: there was no file) and the message saying so, all made beforehand, as
+/// the handler may only make system calls
+struct Restore {
+    path: std::ffi::CString,
+    old: Option<Vec<u8>>,
+    msg: Vec<u8>,
+}
+
+static RESTORE: std::sync::atomic::AtomicPtr<Restore> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// While this lives, a SIGINT/SIGTERM/SIGHUP restores the file
+pub struct RestoreOnSignal(());
+
+impl Drop for RestoreOnSignal {
+    fn drop(&mut self) {
+        // left allocated: a handler on another thread may be reading it
+        RESTORE.store(std::ptr::null_mut(), AtomicOrdering::SeqCst);
+    }
+}
+
+/// Restore `path` to `old` (remove it, if None) should a signal end bead before the guard
+/// is dropped
+pub fn restore_on_signal(path: &Path, old: Option<&[u8]>) -> RestoreOnSignal {
+    use std::os::unix::ffi::OsStrExt;
+    if let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
+        let msg = format!("\n! Restored {}\n", path.display()).into_bytes();
+        let r = Box::leak(Box::new(Restore { path: c, old: old.map(<[u8]>::to_vec), msg }));
+        RESTORE.store(r, AtomicOrdering::SeqCst);
+    }
+    RestoreOnSignal(())
+}
+
+/// The handler's part: write the old bytes back (or unlink), with plain system calls
+fn restore_now() {
+    let r = RESTORE.swap(std::ptr::null_mut(), AtomicOrdering::SeqCst);
+    if r.is_null() {
+        return;
+    }
+    let r = unsafe { &*r };
+    unsafe {
+        match &r.old {
+            Some(bytes) => {
+                let fd = libc::open(r.path.as_ptr(), libc::O_WRONLY | libc::O_TRUNC);
+                if fd < 0 {
+                    return;
+                }
+                let mut done = 0;
+                while done < bytes.len() {
+                    let n = libc::write(fd, bytes[done..].as_ptr().cast(), bytes.len() - done);
+                    if n <= 0 {
+                        break;
+                    }
+                    done += n as usize;
+                }
+                libc::close(fd);
+            }
+            None => {
+                libc::unlink(r.path.as_ptr());
+            }
+        }
+        libc::write(2, r.msg.as_ptr().cast(), r.msg.len());
+    }
+}
+
 extern "C" fn forward_signal(sig: libc::c_int) {
     for slot in RUNNING.iter() {
         let pid = slot.load(AtomicOrdering::SeqCst);
@@ -39,6 +104,7 @@ extern "C" fn forward_signal(sig: libc::c_int) {
             }
         }
     }
+    restore_now();
     unsafe {
         libc::signal(sig, libc::SIG_DFL);
         libc::raise(sig);

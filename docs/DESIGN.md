@@ -818,8 +818,19 @@ added, and a `.bead/` or snapshot that wasn't there before.
   a cpanfile if there's none, as before.)
   - `--test`, `--develop`, `--build`, `--configure` or `--phase P` writes into
     `on 'P' => sub { ... }`.
-  - The project is installed afterwards. If that fails, the cpanfile is restored.
-- `bead remove Foo` drops `Foo`'s requires lines and installs.
+  - The project is installed afterwards. If that fails, or a signal (Ctrl-C) ends bead, the
+    cpanfile is restored: the signal handler that forwards the signal to the builds writes
+    the old bytes back with plain system calls before bead dies of it.
+  - The arguments (options, versions, sources) are all checked before the cpanfile or a new
+    project is written: `bead add --test --help` prints the help, and a range
+    CPAN::Meta::Requirements can't read (`Foo@`, `Foo>=2,<1`) fails up front.
+  - Edits go through a small Perl statement scanner (strings, `q{}`-style quotes, comments,
+    POD, braces): each change replaces or inserts one statement, so two statements on a line
+    stay two. It knows which block a statement is in: only `on 'P' => sub { }` blocks (and
+    `test_requires`-style keywords) are phases, and a declaration inside a `feature`, `if`,
+    `osname` or other block is never updated or used as the place to add one.
+  - `bead audit --fix --force` widens the requirement in the phase that caps the fix.
+- `bead remove Foo` drops `Foo`'s requires statements (in any block) and installs.
 - `bead exec CMD` runs against the artifact repository, with the project's perl. `bead run X` is uv's
   `run`: a script (`.pl`, `.t`, or a perl `#!`, whatever perl it names) or a perl switch
   (`-e`, `-MFoo`) goes to the project's perl, anything else runs as with exec. (Carmel's

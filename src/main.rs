@@ -633,8 +633,16 @@ impl Started {
 /// `bead add` outside a project: start one here when the directory allows it (PER-137), and
 /// take it back if the add fails
 fn add_main(args: Vec<String>) -> ExitCode {
+    // `bead add --test --help`: the help, wherever the option is, and nothing started
+    if args.iter().take_while(|a| *a != "--").any(|a| matches!(a.as_str(), "-h" | "--help" | "--version")) {
+        return carmel::main_native(std::iter::once("add".to_string()).chain(args).collect());
+    }
     let named = project_state::named().is_some();
     let started = if !named && find_project().is_none() && can_start_project() {
+        // arguments that would fail the add leave no project behind
+        if let Err(code) = carmel::check_add_args(&args) {
+            return code;
+        }
         match start_project() {
             Ok(s) => Some(s),
             Err(e) => {

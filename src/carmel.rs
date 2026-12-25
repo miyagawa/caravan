@@ -410,6 +410,76 @@ pub fn main_native(args: Vec<String>) -> ExitCode {
     main(args)
 }
 
+/// `bead add`'s arguments, read: the phase, and the requirements to write
+struct AddArgs {
+    phase: String,
+    specs: Vec<crate::cpanfile_edit::Spec>,
+    /// modules guessed from a SOURCE's name, with the SOURCE
+    guessed: Vec<(String, String)>,
+}
+
+const ADD_USAGE: &str = "Usage: bead add [--test|--develop|--phase P] [--ref REF] Module[@version|>=range] | [Module=]SOURCE ...\n  SOURCE: ./Foo-1.0.tar.gz, ./dir, AUTHOR/Foo-1.0.tar.gz, https://.../Foo-1.0.tar.gz, https://github.com/me/foo.git[@ref]\n";
+
+/// Read `bead add`'s arguments (`cpanfile`: where relative SOURCE paths are written from).
+/// Everything that can be wrong with them is found here, before anything is written.
+fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
+    let mut phase = "runtime".to_string();
+    let mut git_ref = None;
+    let mut raw = vec![];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--test" => phase = "test".into(),
+            "--develop" | "--dev" => phase = "develop".into(),
+            "--build" => phase = "build".into(),
+            "--configure" => phase = "configure".into(),
+            "--phase" => phase = it.next().ok_or_else(|| anyhow!("--phase needs a name\n"))?.clone(),
+            "--ref" => git_ref = Some(it.next().ok_or_else(|| anyhow!("--ref needs a branch, tag or commit\n"))?.clone()),
+            s if s.starts_with("--ref=") => git_ref = Some(s["--ref=".len()..].to_string()),
+            s if s.starts_with("--phase=") => phase = s["--phase=".len()..].to_string(),
+            s if s.starts_with('-') => bail!("Unknown option: {s}\n{ADD_USAGE}"),
+            s => raw.push(s.to_string()),
+        }
+    }
+    if raw.is_empty() {
+        bail!(ADD_USAGE);
+    }
+    if !matches!(phase.as_str(), "runtime" | "test" | "develop" | "build" | "configure") {
+        bail!("--phase is runtime, test, develop, build or configure, not {phase}\n");
+    }
+    let mut specs = vec![];
+    let mut guessed = vec![];
+    for a in &raw {
+        let (named, src) = match crate::cpanfile_edit::split_named(a) {
+            Some((m, s)) => (Some(m.to_string()), s),
+            None => (None, a.as_str()),
+        };
+        match crate::cpanfile_edit::classify(src) {
+            Some(source) => {
+                let (spec, guess) = App::source_spec(cpanfile, named, src, source, git_ref.as_deref())?;
+                if guess {
+                    guessed.push((spec.module.clone(), src.to_string()));
+                }
+                specs.push(spec);
+            }
+            None => {
+                if git_ref.is_some() {
+                    bail!("--ref is for a git repository: bead add --ref v1.2 https://github.com/me/foo.git\n");
+                }
+                specs.push(crate::cpanfile_edit::parse_spec(a).map_err(|e| anyhow!("{e:#}\n"))?);
+            }
+        }
+    }
+    Ok(AddArgs { phase, specs, guessed })
+}
+
+/// `bead add`'s arguments checked before it starts a project for them, so that a bad one
+/// leaves nothing behind; Err is the exit code, its message printed
+pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
+    let args: Vec<String> = args.iter().filter(|a| !matches!(a.as_str(), "-v" | "--verbose" | "--no-verbose" | "--noverbose")).cloned().collect();
+    parse_add(&args, &cwd().join("cpanfile")).map(|_| ()).map_err(die)
+}
+
 /// A local dist's main module, from its META (a directory, or an archive unpacked into a
 /// temporary directory): the package named after the dist, if META's name is a dist name.
 fn local_main_module(path: &Path) -> Option<String> {
@@ -1236,52 +1306,9 @@ impl App {
     /// `add [--phase P | --test | --develop] SPEC...`: write requires lines into the cpanfile
     /// (made if there's none), then install; the cpanfile is restored if that fails.
     fn cmd_add(&self, args: &[String]) -> Result<()> {
-        const USAGE: &str = "Usage: bead add [--test|--develop|--phase P] [--ref REF] Module[@version|>=range] | [Module=]SOURCE ...\n  SOURCE: ./Foo-1.0.tar.gz, ./dir, AUTHOR/Foo-1.0.tar.gz, https://.../Foo-1.0.tar.gz, https://github.com/me/foo.git[@ref]\n";
-        let mut phase = "runtime".to_string();
-        let mut git_ref = None;
-        let mut raw = vec![];
-        let mut it = args.iter();
-        while let Some(a) = it.next() {
-            match a.as_str() {
-                "--test" => phase = "test".into(),
-                "--develop" | "--dev" => phase = "develop".into(),
-                "--build" => phase = "build".into(),
-                "--configure" => phase = "configure".into(),
-                "--phase" => phase = it.next().ok_or_else(|| anyhow!("--phase needs a name\n"))?.clone(),
-                "--ref" => git_ref = Some(it.next().ok_or_else(|| anyhow!("--ref needs a branch, tag or commit\n"))?.clone()),
-                s if s.starts_with('-') && !s.starts_with("--ref=") => bail!(USAGE),
-                s if s.starts_with("--ref=") => git_ref = Some(s["--ref=".len()..].to_string()),
-                s => raw.push(s.to_string()),
-            }
-        }
-        if raw.is_empty() {
-            bail!(USAGE);
-        }
         let path = self.cpanfile_path();
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
-        let mut specs = vec![];
-        let mut guessed = vec![];
-        for a in &raw {
-            let (named, src) = match crate::cpanfile_edit::split_named(a) {
-                Some((m, s)) => (Some(m.to_string()), s),
-                None => (None, a.as_str()),
-            };
-            match crate::cpanfile_edit::classify(src) {
-                Some(source) => {
-                    let (spec, guess) = self.source_spec(&path, named, src, source, git_ref.as_deref())?;
-                    if guess {
-                        guessed.push((spec.module.clone(), src.to_string()));
-                    }
-                    specs.push(spec);
-                }
-                None => {
-                    if git_ref.is_some() {
-                        bail!("--ref is for a git repository: bead add --ref v1.2 https://github.com/me/foo.git\n");
-                    }
-                    specs.push(crate::cpanfile_edit::parse_spec(a)?);
-                }
-            }
-        }
+        let AddArgs { phase, specs, guessed } = parse_add(args, &path)?;
         let old = read_cpanfile(&path)?;
         let mut text = old.as_ref().map(|o| o.text.clone()).unwrap_or_default();
         for s in &specs {
@@ -1305,7 +1332,7 @@ impl App {
 
     /// The cpanfile line for a `bead add` SOURCE (PER-82), and whether its module name is a
     /// guess from a file or repo name (rather than named, or read from the dist's META).
-    fn source_spec(&self, cpanfile: &Path, named: Option<String>, src: &str, source: crate::cpanfile_edit::Source, git_ref: Option<&str>) -> Result<(crate::cpanfile_edit::Spec, bool)> {
+    fn source_spec(cpanfile: &Path, named: Option<String>, src: &str, source: crate::cpanfile_edit::Source, git_ref: Option<&str>) -> Result<(crate::cpanfile_edit::Spec, bool)> {
         use crate::cpanfile_edit::Source;
         let from_dist = |name: &str| -> Option<String> {
             let d = crate::dist::DistnameInfo::new(name);
@@ -1392,8 +1419,11 @@ impl App {
         if self.perl.get().is_none() {
             let _ = self.perl.set(Perl::find(None).map_err(|e| anyhow!("{e:#}\n"))?);
         }
+        // an interrupt is a failure too (the signal handler ends bead, so it restores)
+        let guard = crate::runner::restore_on_signal(path, old.as_ref().map(|o| o.bytes.as_slice()));
         std::fs::write(path, &bytes)?;
         let res = self.cmd_install(&[]);
+        drop(guard);
         if res.is_err() {
             match &old {
                 Some(o) => std::fs::write(path, &o.bytes)?,
@@ -2378,7 +2408,7 @@ impl App {
             if r.blockers.is_empty() {
                 update.push(r.pkg.clone());
             } else if force && r.by_cpanfile && !r.by_cooldown && !by_others {
-                add.push(format!("{}>={}", r.pkg, r.latest));
+                add.push((r.pkg.clone(), r.latest.clone()));
             }
         }
         if update.is_empty() && add.is_empty() {
@@ -2387,8 +2417,28 @@ impl App {
         // each step on a fresh App: this one has the cpanfile as it was read for the analysis,
         // and bead add changes it
         if !add.is_empty() {
-            // widening the cpanfile's range: bead add writes it, installs and rewrites the snapshot
-            App::new(self.verbose).cmd_add(&add)?;
+            // widening the cpanfile's range: bead add writes it, installs and rewrites the
+            // snapshot; in each phase whose requirement keeps the fix out (runtime, if none does)
+            let text = read_cpanfile(&self.cpanfile_path())?.map(|c| c.text).unwrap_or_default();
+            let mut by_phase: Vec<(String, Vec<String>)> = vec![];
+            for (pkg, latest) in &add {
+                let mut phases: Vec<String> = crate::cpanfile_edit::declarations(&text, pkg).into_iter().filter(|(_, v)| v.as_deref().is_some_and(|v| !crate::engine::satisfy_version(latest, v))).map(|(p, _)| p).collect();
+                if phases.is_empty() {
+                    phases.push("runtime".into());
+                }
+                for p in phases {
+                    let spec = format!("{pkg}>={latest}");
+                    match by_phase.iter_mut().find(|(q, _)| *q == p) {
+                        Some((_, specs)) if !specs.contains(&spec) => specs.push(spec),
+                        Some(_) => {}
+                        None => by_phase.push((p, vec![spec])),
+                    }
+                }
+            }
+            for (phase, specs) in by_phase {
+                let args: Vec<String> = ["--phase".to_string(), phase].into_iter().chain(specs).collect();
+                App::new(self.verbose).cmd_add(&args)?;
+            }
         }
         let app = App::new(self.verbose);
         if !update.is_empty() {
