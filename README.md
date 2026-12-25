@@ -224,8 +224,9 @@ With Carton, run `carton install --cached` instead.
 | Get a copy in `local/lib/perl5` and `local/bin` | `bead install -L local` |
 | Deploy the snapshot's versions into `local/` | `bead rollout` |
 | Use the CPAN archives in `vendor/cache` | `bead install --cached` |
-| Use a module outside a project | `bead lib install Plack` |
+| Use a module outside a project (copies builds, like cpm) | `bead lib install Plack` |
 | Install a module into a local::lib | `bead lib install -l ~/perl5 Plack` |
+| Install exactly as cpanm does (runs `make install`) | `bead cpanm Plack` |
 | Put a CPAN command on your PATH | `bead tool install App::Ack` |
 
 `--frozen` leaves the snapshot unchanged and fails if it's missing or can't

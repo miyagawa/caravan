@@ -513,8 +513,10 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
   The key includes the perl binary's version and archname, and the resolved versions of its XS deps.
 - Dependents are configured, built and tested against their deps' blib dirs (PERL5LIB built
   from the artifact repository). Nothing is written into the target until the end.
-- **Install** links (hardlink, falling back to copy) the needed builds into the target
-  (`local/`, `-L dir`, or site_perl), updating packlists in one place. Install never races.
+- **Install** copies the needed builds' blib dirs into the target (`local/`, `-L dir`, or
+  site_perl) with the target perl's ExtUtils::Install, as cpm and Carmel's rollout do
+  (`store::rollout_all`), writing packlists in one place. Install never races. A dist's own
+  `make install` target doesn't run; `bead cpanm` runs it, as cpanm does.
 - A second project, or `bead install` after `rm -rf local`, gets instant installs from the
   cache with no fetch, configure or build. That is the "uv sync" experience.
 - `cpanm` mode without -L/-l installs into the perl's site lib. It then runs the dist's real
