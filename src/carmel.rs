@@ -84,7 +84,8 @@ if another dependency needs it. If installation fails, bead restores the cpanfil
   bead diff             Review the changes since the last commit
 
 Install the newest versions the cpanfile allows and record them in cpanfile.snapshot.
-To change a requirement, use bead add 'Foo>=2'.
+A module your perl's own copy satisfies stays with it; name the module to take
+the CPAN release. To change a requirement, use bead add 'Foo>=2'.
 
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules
@@ -1637,10 +1638,20 @@ impl App {
             }
             // bead and carton: on the first install, a requirement core satisfies stays with core,
             // as it does on an install with a snapshot (Carton #125), rather than going to CPAN's
-            // latest when that's newer than this perl's core; Carmel takes the latest
-            if snapshot.is_none() && (self.carton.is_some() || native()) {
+            // latest when that's newer than this perl's core; Carmel takes the latest. bead's
+            // update (PER-182) keeps on core what was on core before it: a requirement the
+            // snapshot doesn't pin. One pinned from CPAN keeps updating, and naming it
+            // (`bead update Time::Local`) takes CPAN's release.
+            let keep_core = match snapshot {
+                None => self.carton.is_some() || native(),
+                Some(_) => native(),
+            };
+            if keep_core {
                 let core = self.core();
                 missing.map.retain(|m, want| {
+                    if snapshot.is_some_and(|s| s.find_module(m).is_some()) {
+                        return true;
+                    }
                     let Some(v) = core.get(m) else { return true };
                     !Requirement::parse(want).is_ok_and(|r| r.accepts_str(if v.is_empty() { "0" } else { v }))
                 });

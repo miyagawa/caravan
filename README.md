@@ -363,7 +363,9 @@ prevent an update, such as another module's version requirement. It exits
 with status 1 if any distribution is out of date.
 
 `bead update Plack` installs the newest Plack the cpanfile allows and updates
-the snapshot. Run `bead update` to update everything. To change a limit in
+the snapshot. Run `bead update` to update everything. A requirement your
+perl's own copy satisfies stays with it, even when CPAN has a newer release;
+name it (`bead update Time::Local`) to take the CPAN release. To change a limit in
 the cpanfile, use `bead add 'Plack>=1.0050'`. Both `bead update` and
 `bead list --outdated` report [security advisories](#check-for-security-advisories).
 

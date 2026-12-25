@@ -701,7 +701,10 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
     not whatever satisfying artifact happens to be in the local artifact repository. `update` and pins
     are unaffected. A requirement this perl's core satisfies stays with core on the first
     install too (bead and carton; Carmel raises it to the latest), as it does once there's a
-    snapshot, so the snapshot doesn't depend on whether core lags CPAN.
+    snapshot, so the snapshot doesn't depend on whether core lags CPAN. A no-argument
+    `bead update` (PER-182) keeps on core what was on core before it, a requirement the
+    snapshot doesn't pin; one pinned from CPAN keeps updating, and `bead update Time::Local`
+    takes CPAN's release. `bead carmel update` raises it to the latest, as Carmel does.
 - Later: #86/#83/PR #103/PR #85 (code diff, changes), #104 (rollout --install), #78 (help),
   #61 (Alien relocation: skip artifacts for Alien-based dists), #109 (Net::SNMP::Util
   provides). PR #97 (JSON::MaybeXS) doesn't apply.
