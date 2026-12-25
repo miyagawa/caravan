@@ -43,7 +43,7 @@ Native commands (`bead --help` has the full list and options):
 | `init [--perl VER]` | (new) | cpanfile, `.perl-version` pin, `local/` in .gitignore |
 | `install` | carmel install | the cpanfile into the artifact repository + cpanfile.snapshot; `--frozen`: exactly the snapshot; `--cached`: from vendor/cache only |
 | `install -L local` | carmel rollout / carton install | ... and copy the project's runtime modules into `local/` (skipped when unchanged) |
-| `rollout [DIR]` | carton install --deployment | `install --frozen -L DIR` (DIR: `local`): the snapshot's versions into DIR for deployment |
+| `install --frozen -L local` | carton install --deployment | the snapshot's versions into `local/` for deployment |
 | `lib install Foo` / `-l DIR Foo` / `-L DIR Foo` | cpanm Foo / cpanm -l / cpanm -L (uv pip install --system / --target) | modules outside a project: into a perl's site library or a local::lib, from the artifact repository, never the cpanfile (in a project too); `lib list`, `lib uninstall` |
 | `tool install App::Ack` / `list` / `upgrade` / `uninstall` | uv tool install, pipx; cpanm App::Ack | a distribution's commands on PATH, each tool a hidden project in `~/.bead/tools/<Dist>/` on the perl it was installed with; launchers in `~/.local/bin` |
 | `add Foo Foo@1.2 'Foo>=1.0,<2'` / `remove Foo` | (new, uv style) | edit the cpanfile, then install |
@@ -795,7 +795,7 @@ project they say so and point to `bead init` and `bead cpanm`. `bead init` and `
 work anywhere; `bead perl pin` writes the root's `.perl-version`.
 
 Several cpanfiles (PER-143): `--cpanfile FILE` on every native project command (add,
-remove, update, install, rollout, exec, run, list, show, tree, diff, audit, package,
+remove, update, install, exec, run, list, show, tree, diff, audit, package,
 test-deps), or `PERL_CARMEL_CPANFILE`, names the cpanfile; a relative path is from the
 invocation directory, and the file's directory is the project root, as before. Each
 cpanfile has its own `FILE.snapshot` (+ `.sha256`), as Carton and Carmel name it, and its own
@@ -833,15 +833,14 @@ added, and a `.bead/` or snapshot that wasn't there before.
   `lib/perl5/` or listed in one of its `.packlist`s. Any other DIR, such as one with a
   `lib/Project.pm`, is refused before anything is built or written, the snapshot, its
   checksums and `.bead/env.json` included.
-- `bead rollout [DIR]` is `bead install --frozen -L DIR`, DIR `local` by default: the deploy
-  step. It never resolves or writes the snapshot, fails when there's none or the cpanfile
-  needs something it doesn't pin, and reuses builds from the artifact repository. It takes
-  the options that matter on a deploy host (`--feature`/`--all-features`, `--cached`, `-j`,
-  `--perl`, which sets `BEAD_PERL`, `-q`/`-v`, the build-log switches), not modules,
-  `--cooldown` or tests. This reverses the earlier choice to leave rollout to `bead carmel`:
-  `bead carmel rollout` is Carmel's (it rolls out whatever the last install resolved, and
-  writes `local/.carmel`), while `bead rollout` is the strict form, not another name for
-  `install -L`, so a deploy script can't change the versions by accident.
+- `bead install --frozen -L DIR` is the deploy step (`--deployment` and `--rollout DIR` are
+  aliases, as in Carton). It never resolves or writes the snapshot, fails when there's none or
+  the cpanfile needs something it doesn't pin, and builds whatever is missing from the
+  artifact repository. DIR gets the runtime, test and develop requirements of the selected
+  features and their runtime closure, as with `install -L`. There's no `bead rollout`: it was
+  this command under a name that suggests Carmel's `rollout`, which builds nothing and dies
+  when an artifact is missing. `bead rollout` now fails (exit 2) with a pointer to the
+  install form; `bead carmel rollout` keeps Carmel's behaviour.
 - `bead add Foo Foo@1.2 'Foo>=1.0,<2'` adds requirements to the cpanfile, the way `uv add`
   does, and updates a `requires` line that already exists. (`bead carmel add` still creates
   a cpanfile if there's none, as before.)

@@ -1,4 +1,4 @@
-# bead: `bead install -L DIR` and `bead rollout DIR` replace DIR as a whole, so they only take
+# bead: `bead install -L DIR` (and with --frozen) replaces DIR as a whole, so it only takes
 # a DIR bead made (.bead-rollout), an empty one, or a Perl lib an installer made (files under
 # lib/perl5 or in its .packlists). Anything else is refused before the build and before the
 # snapshot, its checksums and env.json are written, and DIR is left as it was.
@@ -33,8 +33,8 @@ is $app->dir->child('dest/lib/Project.pm')->slurp, "package Project; 1;\n", "...
 ok !$app->dir->child('dest/lib/perl5')->exists, "... and the directory as it was";
 $unchanged->("install -L");
 
-$app->cmd($bead, "rollout", "dest");
-isnt $app->exit_code, 0, "rollout into it fails too";
+$app->cmd($bead, "install", "--frozen", "-L", "dest");
+isnt $app->exit_code, 0, "install --frozen -L into it fails too";
 like $app->stderr, qr/not replacing it/;
 ok $app->dir->child('dest/lib/Project.pm')->exists, "... leaving the file";
 
@@ -59,14 +59,14 @@ ok $app->dir->child('cpanm-lib/.bead-rollout')->exists, "... and marked";
 # a lib an earlier rollout made is replaced, whatever is in it
 $app->dir->child('cpanm-lib/lib/perl5/Stray.pm')->spew("1;\n");
 $app->dir->child('cpanm-lib/.bead-rollout')->spew("Stray-1.0\n");
-$app->cmd($bead, "rollout", "cpanm-lib");
+$app->cmd($bead, "install", "--frozen", "-L", "cpanm-lib");
 is $app->exit_code, 0, "a marked lib is replaced" or diag $app->stderr;
 ok !$app->dir->child('cpanm-lib/lib/perl5/Stray.pm')->exists, "... as a whole";
 ok $app->dir->child('cpanm-lib/lib/perl5/Try/Tiny.pm')->exists;
 
 # an empty one, too
 $app->dir->child('empty/lib')->mkpath;
-$app->cmd($bead, "rollout", "empty");
+$app->cmd($bead, "install", "--frozen", "-L", "empty");
 is $app->exit_code, 0, "a lib of empty directories is replaced" or diag $app->stderr;
 ok $app->dir->child('empty/lib/perl5/Try/Tiny.pm')->exists;
 

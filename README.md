@@ -159,23 +159,23 @@ as long as they meet the cpanfile's requirements. It builds only what's missing.
 ### Deploy
 
 To run the app without bead, make a local::lib copy on a machine with the
-same perl and platform as the host. `bead rollout` puts exactly the versions
-in the snapshot into `local/`. It never changes the snapshot and fails if the
-cpanfile needs something the snapshot doesn't have. It's `bead install
---frozen -L local`, and takes the same `--feature`, `--cached`, `-j` and
-`--quiet` options, plus `--perl`.
+same perl and platform as the host. `bead install --frozen -L local` puts
+exactly the versions in the snapshot into `local/`. `--frozen` never changes
+the snapshot and fails if the cpanfile needs something the snapshot doesn't
+have. `local/` gets the runtime, test and develop requirements of the features
+you select, and what they need at run time.
 
 ```sh
-bead rollout
+bead install --frozen -L local
 perl -Ilocal/lib/perl5 local/bin/plackup app.psgi
 ```
 
-In a Dockerfile with perl and bead, roll out before copying the rest of the
+In a Dockerfile with perl and bead, install before copying the rest of the
 app, so the layer is rebuilt only when the snapshot changes:
 
 ```dockerfile
 COPY cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 ./
-RUN bead rollout
+RUN bead install --frozen -L local
 COPY . .
 CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
 ```
@@ -183,8 +183,10 @@ CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
 List `local/` and `.bead/` in `.dockerignore` so `COPY . .` keeps the image's own.
 
 Ship `local/` with the app. **Use a dedicated directory.** bead replaces the
-whole directory when the set of modules changes. Later installs keep the
-project's `local/` in sync. For another directory, run `bead rollout DIR`.
+whole directory when the set of modules changes, so it must be new, empty, made
+by an earlier `bead install -L`, or a lib cpanm -L or Carton installed. Later
+installs keep the project's `local/` in sync. For another directory, run
+`bead install --frozen -L DIR`.
 
 To build on a host without CPAN access, collect the archives on a machine
 where you've already run `bead install`.
@@ -204,7 +206,7 @@ bead install --frozen --cached
 bead exec -- plackup app.psgi
 ```
 
-Or `bead rollout --cached` for a `local/` copy from those archives.
+Or `bead install --frozen --cached -L local` for a `local/` copy from those archives.
 
 If the host has neither bead nor CPAN access, or a distribution needs its own
 `make install` step, use the same `vendor/cache` with cpanm on the host.
@@ -222,7 +224,7 @@ With Carton, run `carton install --cached` instead.
 | Set up a checkout or pick up a cpanfile edit | `bead install` |
 | Install in CI without changing the snapshot | `bead install --frozen` |
 | Get a copy in `local/lib/perl5` and `local/bin` | `bead install -L local` |
-| Deploy the snapshot's versions into `local/` | `bead rollout` |
+| Deploy the snapshot's versions into `local/` | `bead install --frozen -L local` |
 | Use the CPAN archives in `vendor/cache` | `bead install --cached` |
 | Use a module outside a project (copies builds, like cpm) | `bead lib install Plack` |
 | Install a module into a local::lib | `bead lib install -l ~/perl5 Plack` |
@@ -280,8 +282,8 @@ bead add --cpanfile cpanfile.worker Minion
 Each cpanfile has its own snapshot (`cpanfile.worker.snapshot`) and its own install,
 so switching between them reinstalls nothing, and `bead exec` never runs with the
 other file's modules. Builds are shared. `PERL_CARMEL_CPANFILE` names the file
-too. A `local/` rolled out from one cpanfile isn't replaced by another's: roll
-that one out into another directory, as in `bead rollout --cpanfile cpanfile.worker extlib`.
+too. A `local/` installed from one cpanfile isn't replaced by another's: install
+that one into another directory, as in `bead install --cpanfile cpanfile.worker -L extlib`.
 
 ## Everyday tasks
 
@@ -791,7 +793,7 @@ you run the project with `bead exec` or `bead run`.
 | `cpm install --feature mysql` | `bead install --feature mysql -L local` |
 | `carmel install` | `bead install` |
 | `carton install` or `carmel rollout` | `bead install -L local` |
-| `carton install --deployment` | `bead rollout` (`bead install --frozen -L local`) |
+| `carton install --deployment` | `bead install --frozen -L local` |
 | `carton install --cached` | `bead install --cached -L local` |
 | `carton exec -- CMD` or `carmel exec -- CMD` | `bead exec -- CMD` |
 | `carton update Plack` or `carmel update Plack` | `bead update Plack` |

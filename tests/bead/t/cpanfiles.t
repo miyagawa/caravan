@@ -169,11 +169,11 @@ subtest 'a rollout clash is refused' => sub {
     my $app = project();
     $app->cmd_ok($bead, "install");
     $app->cmd_ok($bead, "install", "--cpanfile", "cpanfile.dev");
-    $app->cmd($bead, "rollout");
+    $app->cmd($bead, "install", "--frozen", "-L", "local");
     is $app->exit_code, 0 or diag $app->stderr;
     is $app->dir->child('local/.bead-cpanfile')->slurp, "cpanfile\n", "the rollout records its cpanfile";
 
-    $app->cmd($bead, "rollout", "--cpanfile", "cpanfile.dev");
+    $app->cmd($bead, "install", "--frozen", "-L", "local", "--cpanfile", "cpanfile.dev");
     isnt $app->exit_code, 0, "another cpanfile's rollout into local/ fails";
     like $app->stderr, qr/local holds the modules rolled out from cpanfile; not replacing them with cpanfile\.dev's/;
     ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "local/ is as it was";
@@ -184,15 +184,15 @@ subtest 'a rollout clash is refused' => sub {
     is $app->exit_code, 0 or diag $app->stderr;
     ok !$app->dir->child('local/lib/perl5/Class/Tiny.pm')->exists, "install --cpanfile doesn't sync another's local/";
 
-    $app->cmd($bead, "rollout", "--cpanfile", "cpanfile.dev", "extlib");
+    $app->cmd($bead, "install", "--frozen", "--cpanfile", "cpanfile.dev", "-L", "extlib");
     is $app->exit_code, 0 or diag $app->stderr;
-    ok $app->dir->child('extlib/lib/perl5/Class/Tiny.pm')->exists, "rollout --cpanfile FILE DIR";
+    ok $app->dir->child('extlib/lib/perl5/Class/Tiny.pm')->exists, "install --frozen --cpanfile FILE -L DIR";
     is $app->dir->child('extlib/.bead-cpanfile')->slurp, "cpanfile.dev\n";
-    $app->cmd($bead, "rollout", "extlib");
+    $app->cmd($bead, "install", "--frozen", "-L", "extlib");
     isnt $app->exit_code, 0, "and the default can't take that one over";
     like $app->stderr, qr/extlib holds the modules rolled out from cpanfile\.dev/;
 
-    $app->cmd($bead, "rollout");
+    $app->cmd($bead, "install", "--frozen", "-L", "local");
     is $app->exit_code, 0, "the default's own rollout still updates" or diag $app->stderr;
 };
 

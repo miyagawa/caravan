@@ -62,7 +62,8 @@ Work on an existing project
   bead install                Install the versions in cpanfile.snapshot after a checkout
   bead update Plack           Get the newest Plack the cpanfile allows
   bead tree --invert URI      See which modules require URI
-  bead rollout                Put the snapshot's versions into local/ for deployment
+  bead install --frozen -L local
+                              Deploy: put the snapshot's versions into local/
 
 Work without a project
   bead lib install Plack             Install Plack into the site library of the perl on PATH
@@ -108,9 +109,18 @@ to .gitignore. bead add also starts a project, at a Git root or in an empty dire
     #[command(help_template = COMMAND_HELP, after_help = "bead keeps versions that still fit the cpanfile and writes the snapshot as needed.
 Use bead add to add a module or bead update to get newer versions.
 
-  bead install --frozen           Install from the snapshot in CI
-  bead install -L local           Replace local/ with a local::lib copy for deployment
-  bead install --frozen --cached  Use the snapshot and the archives from bead package
+  bead install --frozen                     Install from the snapshot in CI
+  bead install --frozen -L local            Deploy: replace local/ with the snapshot's versions
+  bead install --frozen --cached -L extlib  Into extlib/, with the archives from bead package
+
+--frozen installs exactly the versions in cpanfile.snapshot and never resolves or writes
+it. It fails if there's no snapshot or the cpanfile needs something the snapshot doesn't
+have. Builds come from the artifact repository when they're there.
+
+-L DIR gets a local::lib copy of the project's modules: the runtime, test and develop
+requirements of the selected features, and what they need at run time. bead replaces DIR
+as a whole when they change, so it must be new, empty, made by an earlier bead install -L,
+or a lib cpanm -L or Carton installed.
 
 The snapshot covers all features. Only the ones you select go on @INC.
 Tests are off by default. Use bead test-deps to test previously built distributions.
@@ -123,20 +133,6 @@ Other options
   --deployment               Same as --frozen
   --rollout DIR              Same as -L DIR")]
     Install(ProjectInstallArgs),
-    /// Replace local/ (or DIR) with the snapshot's versions, for deployment
-    #[command(help_template = COMMAND_HELP, after_help = "bead rollout is bead install --frozen -L DIR: it installs exactly the versions in
-cpanfile.snapshot and never resolves or writes the snapshot. It fails if there's no
-snapshot or the cpanfile needs something the snapshot doesn't have. Builds come from
-the artifact repository when they're there. DIR holds the project's runtime modules
-and nothing else: bead replaces it as a whole when they change, so it must be new,
-empty, made by an earlier rollout, or a lib cpanm -L or Carton installed.
-
-  bead rollout                  Into local/
-  bead rollout --cached extlib  Into extlib/, with the archives from bead package
-
-To change versions, run bead install, add or update where you develop, and commit
-cpanfile.snapshot.")]
-    Rollout(RolloutArgs),
     /// Add requirements to the cpanfile and reinstall the project
     #[command(disable_help_flag = true)]
     Add {
@@ -350,43 +346,6 @@ pub(crate) struct CpanfileArg {
     /// Use FILE instead of the project's cpanfile
     #[arg(long, value_name = "FILE")]
     cpanfile: Option<String>,
-}
-
-/// `bead rollout [DIR]`: `bead install --frozen -L DIR`, with the options a deploy needs
-#[derive(clap::Args)]
-pub(crate) struct RolloutArgs {
-    /// The lib to replace with the project's modules
-    #[arg(value_name = "DIR", default_value = "local")]
-    dir: String,
-    /// Not taken: rollout installs the snapshot's versions, nothing else
-    #[arg(hide = true)]
-    targets: Vec<String>,
-    /// Use vendor/cache for CPAN archives
-    #[arg(long)]
-    cached: bool,
-    /// Build this many distributions at once (default is CPU count)
-    #[arg(short = 'j', long)]
-    jobs: Option<usize>,
-    /// Print the end of the build log on failure
-    #[arg(long, overrides_with = "no_show_build_log_on_failure")]
-    show_build_log_on_failure: bool,
-    /// Omit the build log on failure
-    #[arg(long)]
-    no_show_build_log_on_failure: bool,
-    /// Show each build's output
-    #[arg(short, long)]
-    verbose: bool,
-    /// Print only errors
-    #[arg(short, long)]
-    quiet: bool,
-    /// Include this cpanfile feature (repeat for more)
-    #[arg(long = "feature", value_name = "NAME")]
-    features: Vec<String>,
-    /// Install every cpanfile feature
-    #[arg(long)]
-    all_features: bool,
-    #[command(flatten)]
-    cf: CpanfileArg,
 }
 
 /// What `bead cpm install` (and cpm's other front ends) install modules with
@@ -850,43 +809,6 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     carmel::main_native(args)
 }
 
-/// `bead rollout [DIR]`: `bead install --frozen -L DIR` (DIR: local). Never resolves or writes
-/// the snapshot; takes no modules
-fn rollout_main(r: RolloutArgs) -> ExitCode {
-    // modules, not a directory: bead rollout Foo::Bar, bead rollout 'Foo>=1', bead rollout Foo Bar
-    let module_like = |a: &str| a.contains("::") || a.contains(['@', '<', '>', '=']);
-    if !r.targets.is_empty() || module_like(&r.dir) {
-        let names = std::iter::once(&r.dir).filter(|d| module_like(d)).chain(&r.targets).map(String::as_str).collect::<Vec<_>>().join(" ");
-        eprintln!("error: bead rollout installs the versions in cpanfile.snapshot and takes no modules.\n");
-        eprintln!("  {:<28} add them to the project and its snapshot, and commit that", format!("bead add {names}"));
-        eprintln!("  {:<28} then put the snapshot's versions into DIR (default local/)", "bead rollout [DIR]");
-        return ExitCode::from(2);
-    }
-    // say "bead rollout needs a project" rather than install's
-    if find_project().is_none()
-        && let Err(code) = enter_project("rollout", false)
-    {
-        return code;
-    }
-    install_main(ProjectInstallArgs {
-        targets: vec![],
-        local_lib: Some(r.dir),
-        frozen: true,
-        cached: r.cached,
-        global: false,
-        test: false,
-        jobs: r.jobs,
-        force: false,
-        show_build_log_on_failure: r.show_build_log_on_failure,
-        no_show_build_log_on_failure: r.no_show_build_log_on_failure,
-        verbose: r.verbose,
-        quiet: r.quiet,
-        features: r.features,
-        all_features: r.all_features,
-        cf: CpanfileArg::default(),
-    })
-}
-
 /// The project bead's native commands act on: the nearest directory with a cpanfile, from
 /// here up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
 /// $HOME itself (a stray one there shouldn't capture every directory below it).
@@ -1207,10 +1129,15 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // the old deploy command; bead carmel rollout is Carmel's and stays
+    if argv.get(1).map(String::as_str) == Some("rollout") || argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) == Some("rollout") {
+        eprintln!("error: bead rollout is now `bead install --frozen -L local` (or -L DIR)");
+        return ExitCode::from(2);
+    }
     let cli = Cli::parse_from(&argv);
     // the cpanfile a project command acts on, before anything looks the project up
     let named = named.or_else(|| match &cli.command {
-        Command::Install(ProjectInstallArgs { cf, .. }) | Command::Rollout(RolloutArgs { cf, .. }) => cf.cpanfile.clone(),
+        Command::Install(ProjectInstallArgs { cf, .. }) => cf.cpanfile.clone(),
         Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Show { cf, .. } | Command::Package { cf } => cf.cpanfile.clone(),
         _ => None,
     });
@@ -1223,7 +1150,6 @@ fn real_main() -> ExitCode {
     }
     match cli.command {
         Command::Install(a) => install_main(a),
-        Command::Rollout(r) => rollout_main(r),
         Command::Init { perl } => match init_main(perl.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
