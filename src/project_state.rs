@@ -4,22 +4,135 @@
 //! the feature selection; nothing else is kept. Installs take `.bead/lock`, so concurrent
 //! runs build once, and env.json is written last, so a run never sees a half-built install.
 
+//!
+//! A project may have several cpanfiles (`--cpanfile FILE`, or PERL_CARMEL_CPANFILE): each has
+//! its own snapshot (FILE.snapshot) and its own installed state (`Project::state`), so switching
+//! between them reinstalls nothing; the artifact repository is shared. `project()` is the one
+//! place those paths come from.
+
 use crate::carmel::{in_root, NATIVE_DIR};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
-/// The project's cpanfile (PERL_CARMEL_CPANFILE names another)
-fn cpanfile_path() -> PathBuf {
-    match std::env::var("PERL_CARMEL_CPANFILE") {
-        Ok(p) if !p.is_empty() => std::path::absolute(&p).unwrap_or_else(|_| PathBuf::from(p)),
-        _ => in_root("cpanfile"),
+/// The cpanfile named for this run (`--cpanfile FILE`, else PERL_CARMEL_CPANFILE), made
+/// absolute against the directory bead was started in, and whether `--cpanfile` named it
+static NAMED: OnceLock<Option<(PathBuf, bool)>> = OnceLock::new();
+/// a script's or a tool's environment: its own cpanfile, not the one named
+static IGNORE_NAMED: AtomicBool = AtomicBool::new(false);
+
+/// A named cpanfile's path, from the invocation directory: its directory resolved (`..` and
+/// links), its own name kept
+fn absolute_cpanfile(p: &str) -> PathBuf {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
+    match (abs.parent().and_then(|d| std::fs::canonicalize(d).ok()), abs.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => abs,
     }
 }
 
+/// Set the cpanfile `--cpanfile` named (None: PERL_CARMEL_CPANFILE's, if any). Called once,
+/// before anything looks the project up. Err: `--cpanfile` named a file that isn't there.
+pub(crate) fn set_named(arg: Option<&str>) -> Result<(), String> {
+    let named = match arg {
+        Some("") => return Err("--cpanfile needs a file".into()),
+        Some(a) => {
+            let p = absolute_cpanfile(a);
+            if !p.is_file() {
+                return Err(format!("--cpanfile {a}: there's no {}", p.display()));
+            }
+            Some((p, true))
+        }
+        None => from_env(),
+    };
+    let _ = NAMED.set(named);
+    Ok(())
+}
+
+fn from_env() -> Option<(PathBuf, bool)> {
+    std::env::var("PERL_CARMEL_CPANFILE").ok().filter(|p| !p.is_empty()).map(|p| (absolute_cpanfile(&p), false))
+}
+
+/// The cpanfile named for this run, if one was
+pub(crate) fn named() -> Option<&'static Path> {
+    if IGNORE_NAMED.load(Ordering::Relaxed) {
+        return None;
+    }
+    NAMED.get_or_init(from_env).as_ref().map(|(p, _)| p.as_path())
+}
+
+/// Whether `--cpanfile` (not the environment) named the cpanfile
+pub(crate) fn named_by_arg() -> bool {
+    !IGNORE_NAMED.load(Ordering::Relaxed) && NAMED.get().and_then(|n| n.as_ref()).is_some_and(|(_, a)| *a)
+}
+
+/// A script's or a tool's environment: the cpanfile named for the run isn't its own
+pub(crate) fn ignore_named() {
+    IGNORE_NAMED.store(true, Ordering::Relaxed);
+}
+
+/// The project a native command acts on: its cpanfile, snapshot and installed state
+pub(crate) struct Project {
+    pub root: PathBuf,
+    pub cpanfile: PathBuf,
+    pub snapshot: PathBuf,
+    /// what `bead install` writes for this cpanfile and `bead exec` reads: env.json and
+    /// Bead/Setup.pm. `.bead/` for the root's `cpanfile`, `.bead/projects/<id>/` for another.
+    pub state: PathBuf,
+    /// the cpanfile as the project names it: its path from the root ("cpanfile.dev"), or its
+    /// absolute path when it's elsewhere
+    pub name: String,
+    pub default: bool,
+}
+
+/// `<root>/.bead/projects/<id>`: the cpanfile's path from the root with `%` and `/` escaped,
+/// so two cpanfiles never share one and the name says which it is
+fn state_id(name: &str) -> String {
+    name.replace('%', "%25").replace('/', "%2F")
+}
+
+pub(crate) fn project() -> Project {
+    let root = crate::carmel::project_root();
+    let cpanfile = named().map(Path::to_path_buf).unwrap_or_else(|| root.join("cpanfile"));
+    let default = cpanfile.file_name().is_some_and(|n| n == "cpanfile") && cpanfile.parent() == Some(root.as_path());
+    let name = match cpanfile.strip_prefix(&root) {
+        Ok(rel) => rel.to_string_lossy().into_owned(),
+        Err(_) => cpanfile.to_string_lossy().into_owned(),
+    };
+    let state = if default { root.join(NATIVE_DIR) } else { root.join(NATIVE_DIR).join("projects").join(state_id(&name)) };
+    let snapshot = PathBuf::from(format!("{}.snapshot", cpanfile.display()));
+    Project { root, cpanfile, snapshot, state, name, default }
+}
+
+impl Project {
+    pub(crate) fn env_json(&self) -> PathBuf {
+        self.state.join("env.json")
+    }
+
+    /// The snapshot's file name, for messages ("cpanfile.snapshot")
+    pub(crate) fn snapshot_name(&self) -> String {
+        self.snapshot.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// What a suggested command needs to act on this cpanfile: "" for the default
+    pub(crate) fn flag(&self) -> String {
+        if self.default { String::new() } else { format!(" --cpanfile {}", self.name) }
+    }
+
+    /// Who a rolled-out lib in `dir` belongs to, as `.bead-cpanfile` in it records: the
+    /// cpanfile's name in the project when the lib is in it, else its absolute path
+    pub(crate) fn owner_for(&self, dir: &Path) -> String {
+        if dir.starts_with(&self.root) { self.name.clone() } else { self.cpanfile.display().to_string() }
+    }
+}
+
+fn cpanfile_path() -> PathBuf {
+    project().cpanfile
+}
+
 fn snapshot_path() -> PathBuf {
-    PathBuf::from(format!("{}.snapshot", cpanfile_path().display()))
+    project().snapshot
 }
 
 fn sha(p: &Path) -> Option<String> {
@@ -32,9 +145,9 @@ pub(crate) fn inputs() -> serde_json::Value {
     serde_json::json!({"cpanfile": sha(&cpanfile_path()), "snapshot": sha(&snapshot_path())})
 }
 
-/// .bead/env.json, parsed; None when there's none (or it isn't JSON)
+/// This cpanfile's env.json, parsed; None when there's none (or it isn't JSON)
 fn read_env() -> Option<serde_json::Value> {
-    serde_json::from_str(&std::fs::read_to_string(in_root(NATIVE_DIR).join("env.json")).ok()?).ok()
+    serde_json::from_str(&std::fs::read_to_string(project().env_json()).ok()?).ok()
 }
 
 /// Why the install doesn't match the project, if it doesn't.
@@ -54,12 +167,13 @@ pub(crate) enum Stale {
 
 impl Stale {
     fn reason(&self) -> String {
+        let snap = project().snapshot_name();
         match self {
             Stale::NotInstalled => "the project isn't installed yet".into(),
-            Stale::Unrecorded => ".bead/env.json is from an older bead".into(),
+            Stale::Unrecorded => "its env.json is from an older bead".into(),
             Stale::Cpanfile => "the cpanfile changed since the last install".into(),
-            Stale::Snapshot(true) => "cpanfile.snapshot changed since the last install".into(),
-            Stale::Snapshot(false) => "there's no cpanfile.snapshot".into(),
+            Stale::Snapshot(true) => format!("{snap} changed since the last install"),
+            Stale::Snapshot(false) => format!("there's no {snap}"),
             Stale::Perl(now, was) => format!("this is perl {now}, and the project was installed for perl {was}"),
             Stale::Build(p) => format!("a build it uses is gone ({p})"),
         }
@@ -101,13 +215,15 @@ pub(crate) fn warn_exec(env: &serde_json::Value) {
     if PREPARED.load(Ordering::Relaxed) {
         return;
     }
+    let p = project();
     let what = match check(Some(env), false) {
-        Some(Stale::Cpanfile) => "cpanfile has changed",
-        Some(Stale::Snapshot(_)) => "cpanfile.snapshot has changed",
-        Some(Stale::Build(_)) => "a build this project uses is gone",
+        Some(Stale::Cpanfile) => format!("{} has changed", p.name),
+        Some(Stale::Snapshot(_)) => format!("{} has changed", p.snapshot_name()),
+        Some(Stale::Build(_)) => "a build this project uses is gone".into(),
         _ => return,
     };
-    eprintln!("! {what} since the last `bead install`; run it (or `bead run`, which installs first) to pick up the changes.");
+    let flag = p.flag();
+    eprintln!("! {what} since the last `bead install{flag}`; run it (or `bead run{flag}`, which installs first) to pick up the changes.");
 }
 
 /// `bead run` checked (and installed) already: exec needn't check again
@@ -128,9 +244,11 @@ pub fn prepare_run(root: &Path, frozen: bool) -> Result<(), ExitCode> {
     // another run may have installed it while this one waited
     let env = read_env();
     let Some(stale) = check(env.as_ref(), true) else { return Ok(()) };
-    let has_snapshot = snapshot_path().exists();
+    let p = project();
+    let (snap, flag) = (p.snapshot_name(), p.flag());
+    let has_snapshot = p.snapshot.exists();
     if frozen && !has_snapshot {
-        eprintln!("error: bead run --frozen installs cpanfile.snapshot's versions, and there's none here. Run `bead install` first, and commit the snapshot.");
+        eprintln!("error: bead run --frozen installs {snap}'s versions, and there's none here. Run `bead install{flag}` first, and commit the snapshot.");
         return Err(ExitCode::from(1));
     }
     let features: Vec<&str> = env.as_ref().and_then(|e| e["features"].as_array()).into_iter().flatten().filter_map(|v| v.as_str()).collect();
@@ -139,7 +257,7 @@ pub fn prepare_run(root: &Path, frozen: bool) -> Result<(), ExitCode> {
     eprintln!(
         "bead run: {}; installing the project first, {} (features: {features})",
         stale.reason(),
-        if has_snapshot { "with cpanfile.snapshot's versions" } else { "writing cpanfile.snapshot" }
+        if has_snapshot { format!("with {snap}'s versions") } else { format!("writing {snap}") }
     );
     let mut args = vec!["install".to_string()];
     if frozen {

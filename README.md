@@ -242,6 +242,24 @@ to select several features. The second command selects them all.
 The snapshot covers every feature, even those you don't select. Plain
 `bead install` selects none. `bead add` and `bead update` keep your last selection.
 
+### Several cpanfiles
+
+Features cover optional modules within one snapshot. For a separate set of
+versions, such as a worker with its own dependencies, keep a second cpanfile and
+name it with `--cpanfile` on any project command.
+
+```sh
+bead install --cpanfile cpanfile.worker
+bead exec --cpanfile cpanfile.worker -- perl worker.pl
+bead add --cpanfile cpanfile.worker Minion
+```
+
+Each cpanfile has its own snapshot (`cpanfile.worker.snapshot`) and its own install,
+so switching between them reinstalls nothing, and `bead exec` never runs with the
+other file's modules. Builds are shared. `PERL_CARMEL_CPANFILE` names the file
+too. A `local/` rolled out from one cpanfile isn't replaced by another's: roll
+that one out into another directory, as in `bead rollout --cpanfile cpanfile.worker extlib`.
+
 ## Everyday tasks
 
 Run `bead help COMMAND` for options and examples. Project commands look for
@@ -813,7 +831,8 @@ perl -I.bead -MBead::Setup app.pl
 ```
 
 Use the same perl you installed the project with. `bead install` generates
-`.bead/Bead/Setup.pm` on this machine. It sets up `@INC` without running bead.
+`.bead/Bead/Setup.pm` on this machine (for another cpanfile, such as
+`cpanfile.worker`, use `-I.bead/projects/cpanfile.worker`). It sets up `@INC` without running bead.
 You can also put `use Bead::Setup;` in the script and run `perl -I.bead app.pl`.
 Use `bead exec` if you also need the distributions' scripts on `PATH`.
 
@@ -880,6 +899,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. |
 | `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
 | `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal, and for bead's own commands on a terminal. |
+| `PERL_CARMEL_CPANFILE` | The cpanfile project commands use, as `--cpanfile` names it. A relative path is from the current directory. |
 | `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out. |
 | `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. |
 | `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |

@@ -745,6 +745,27 @@ invocation directory but read the root's `.bead/env.json` and `.perl-version`. O
 project they say so and point to `bead init` and `bead cpanm`. `bead init` and `bead perl`
 work anywhere; `bead perl pin` writes the root's `.perl-version`.
 
+Several cpanfiles (PER-143): `--cpanfile FILE` on every native project command (add,
+remove, update, install, rollout, exec, run, list, show, tree, diff, audit, package,
+test-deps), or `PERL_CARMEL_CPANFILE`, names the cpanfile; a relative path is from the
+invocation directory, and the file's directory is the project root, as before. Each
+cpanfile has its own `FILE.snapshot` (+ `.sha256`), as Carton and Carmel name it, and its own
+installed state: `.bead/` (env.json, Bead/Setup.pm) for the root's `cpanfile`,
+`.bead/projects/<id>/` for another, `<id>` its path from the root with `%` and `/` escaped
+(not its basename or a content hash). So the feature selection, Setup.pm and `bead run`'s
+up-to-date check are per file, switching reinstalls nothing (the artifact repository is
+shared), and exec reads only its own file's env.json: with none it fails, never falling back
+to another's. `.bead/lock` stays one per root, so the project's installs (of any cpanfile)
+run one at a time. A native rollout writes `.bead-cpanfile` (the cpanfile's path from the
+root, or its absolute path for a lib outside the project) next to `.bead-rollout`; a
+rollout from another cpanfile refuses that lib (a lib from an older bead, with no
+`.bead-cpanfile`, counts as the root `cpanfile`'s), install keeps only its own file's
+`local/` in sync, and exec adds only its own `local/`. All of these paths come from
+`project_state::project()`. `bead carton --cpanfile`/`PERL_CARTON_CPANFILE` and `bead
+carmel` keep their behaviour; a script's or a tool's environment ignores the named file, and
+`bead run --cpanfile` with `--with` or `--script` is an error. vendor/cache stays one per
+root.
+
 `bead add` outside a project starts one (PER-137) when the current directory is a Git root
 (`.git` here) or empty (no entries but `.git`; dotfiles count), and isn't `$HOME`; not with
 `PERL_CARMEL_CPANFILE` set. It writes the cpanfile `bead init` would and the same

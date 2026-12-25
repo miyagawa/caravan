@@ -50,6 +50,7 @@ restores the original cpanfile.
   --ref REF                  Choose a Git branch, tag or commit
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+  --cpanfile FILE            Use FILE instead of the project's cpanfile
 
 Project installs use only runtime, test and develop requirements. A module
 listed only under build or configure stays out of the install and snapshot.
@@ -69,6 +70,8 @@ You can give a source in place of a module. Use MODULE=SOURCE to specify the nam
 Remove the named modules' requires lines from all sections of the cpanfile.
 Reinstall the project and update cpanfile.snapshot. A module stays in the snapshot
 if another dependency needs it. If installation fails, bead restores the cpanfile.
+
+  --cpanfile FILE            Use FILE instead of the project's cpanfile
 ",
         "update" => "Usage: bead update [OPTIONS] [MODULE...]
 
@@ -81,6 +84,7 @@ To change a requirement, use bead add 'Foo>=2'.
 
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+  --cpanfile FILE            Use FILE instead of the project's cpanfile
 ",
         "diff" => "Usage: bead diff [REF | OLD NEW] [--no-changes] [--code[=MODULE,...]]
 
@@ -94,6 +98,7 @@ each updated distribution's changelog.
   --no-changes           Omit changelog entries
   --code                 Show source changes between releases instead of the report
   --code=Plack,URI       Limit the comparison to the distributions providing these modules
+  --cpanfile FILE        Compare FILE's snapshot (FILE.snapshot)
 ",
         "test-deps" => "Usage: bead test-deps [OPTIONS] [MODULE...]
 
@@ -108,8 +113,9 @@ drops those test-only entries.
   --timeout SECONDS          Stop each suite after this long (default is 1800 seconds)
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+  --cpanfile FILE            Use FILE instead of the project's cpanfile
 ",
-        "exec" => "Usage: bead exec [--] COMMAND [ARGS...]
+        "exec" => "Usage: bead exec [--cpanfile FILE] [--] COMMAND [ARGS...]
 
   bead exec -- plackup app.psgi
   bead exec -- prove -lr t
@@ -118,6 +124,9 @@ Run a command with the project's perl and scripts on PATH and its modules on @IN
 as the last bead install left them. bead exec never installs or goes online: run
 bead install first on a fresh checkout, or use bead run, which installs first.
 Use -- before the command to pass options such as --help to that command.
+
+  --cpanfile FILE  Run with FILE's install instead of the project's cpanfile's;
+                   each cpanfile keeps its own, and exec never uses another's
 ",
         "run" => "Usage: bead run [OPTIONS] SCRIPT|-e CODE|COMMAND [ARGS...]
 
@@ -158,6 +167,9 @@ core modules.
                  write or change it (builds still run; it isn't offline)
   --script       Treat the file as a Perl script, as in this first line
                  #!/usr/bin/env -S bead run --script
+  --cpanfile FILE
+                 Run with FILE (and FILE.snapshot) instead of the project's
+                 cpanfile, installing it first as above
 ",
         "perl" => crate::perls::HELP,
         _ => return None,
@@ -310,6 +322,29 @@ pub fn set_rollout(dir: &str) -> Result<()> {
 /// list leaves the lib alone; the file also marks the lib as made by a rollout.
 const ROLLOUT_MARK: &str = ".bead-rollout";
 
+/// Written into a lib bead's native commands roll out: the cpanfile it's from (Project::owner_for),
+/// so a project's other cpanfile never takes it over unasked
+const ROLLOUT_OWNER: &str = ".bead-cpanfile";
+
+/// Who rolled out the lib in `dir`, if a native rollout did: the cpanfile `.bead-cpanfile`
+/// names; an older bead's, with none, counts as the project's `cpanfile` when it's in the
+/// project (None: nothing to go by)
+fn rollout_owner(p: &crate::project_state::Project, dir: &Path) -> Option<String> {
+    if !dir.join(ROLLOUT_MARK).exists() {
+        return None;
+    }
+    match std::fs::read_to_string(dir.join(ROLLOUT_OWNER)) {
+        Ok(o) => Some(o.trim_end().to_string()),
+        Err(_) => dir.starts_with(&p.root).then(|| "cpanfile".to_string()),
+    }
+}
+
+/// Whether `dir` is a lib rolled out from this cpanfile: `bead install` keeps it in sync, and
+/// `bead exec` puts its bin/ on PATH
+fn rolled_out_for(p: &crate::project_state::Project, dir: &Path) -> bool {
+    dir.join(ROLLOUT_MARK).exists() && rollout_owner(p, dir).is_none_or(|o| o == p.owner_for(dir))
+}
+
 /// `bead install`'s build options, for a project install
 #[derive(Default)]
 pub struct ProjectOpts {
@@ -344,6 +379,11 @@ static PROJECT_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn set_project_root(root: &Path) {
     let _ = PROJECT_ROOT.set(root.to_path_buf());
+}
+
+/// The root bead's native commands found, else the current directory
+pub(crate) fn project_root() -> PathBuf {
+    PROJECT_ROOT.get().cloned().unwrap_or_else(cwd)
 }
 
 /// A project path: under the root bead's native commands found, else relative to cwd
@@ -390,7 +430,7 @@ fn local_main_module(path: &Path) -> Option<String> {
 /// `.bead/Bead/Setup.pm` (PER-51): `perl -I.bead -MBead::Setup script.pl`, or `use Bead::Setup;`
 /// with `-I.bead`, gives a perl the project's modules as `bead exec` does, with no bead and no
 /// JSON parser at run time: the artifact repository's directories first on @INC, site_perl taken off.
-fn write_setup_pm(inc: &[String], hide: &[&str], version: &str) -> Result<()> {
+fn write_setup_pm(state: &Path, inc: &[String], hide: &[&str], version: &str) -> Result<()> {
     let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
     let list = |v: &mut dyn Iterator<Item = &str>| v.map(|s| format!("    {},\n", q(s))).collect::<String>();
     // $] for the perl it was built with: 5.34.1 -> 5.034001
@@ -426,7 +466,7 @@ my %seen;\n\
         list(&mut inc.iter().map(|s| s.as_str())),
         list(&mut hide.iter().copied()),
     );
-    let dir = Path::new(NATIVE_DIR).join("Bead");
+    let dir = state.join("Bead");
     std::fs::create_dir_all(&dir)?;
     let f = dir.join("Setup.pm");
     if std::fs::read_to_string(&f).is_ok_and(|old| old == text) {
@@ -654,6 +694,9 @@ impl App {
     }
 
     fn cpanfile_path(&self) -> PathBuf {
+        if native() {
+            return crate::project_state::project().cpanfile;
+        }
         if let Some(c) = &self.carton {
             if let Some(p) = &c.cpanfile {
                 return p.clone();
@@ -717,7 +760,7 @@ impl App {
             }
             want.clone()
         } else {
-            let last: Vec<String> = std::fs::read_to_string(in_root(NATIVE_DIR).join("env.json"))
+            let last: Vec<String> = std::fs::read_to_string(crate::project_state::project().env_json())
                 .ok()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                 .and_then(|j| j["features"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()))
@@ -1515,10 +1558,18 @@ impl App {
         crate::trace::mark(|| "snapshot written".into());
         let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
         drop(repo);
+        // local/ was rolled out before; for bead's own commands, from this cpanfile (another
+        // cpanfile's stays as it is)
+        let sync_local = if native() {
+            let p = crate::project_state::project();
+            p.default && Path::new("local/.carmel").exists() || rolled_out_for(&p, &std::path::absolute("local")?)
+        } else {
+            Path::new("local/.carmel").exists()
+        };
         if let Some(dir) = ROLLOUT_TO.get() {
             check_rollout_target(dir)?;
             self.rollout_into(dir.clone(), &runtime, false)?;
-        } else if Path::new("local/.carmel").exists() || native() && Path::new("local").join(ROLLOUT_MARK).exists() {
+        } else if sync_local {
             // local/ was rolled out before: keep it in sync (Carmel #93)
             if !native() {
                 println!("---> Updating the rolled out local/");
@@ -2007,14 +2058,16 @@ impl App {
             // called once the snapshot is written
             let inputs = crate::project_state::inputs();
             let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "inputs": inputs});
-            std::fs::create_dir_all(NATIVE_DIR)?;
-            let f = Path::new(NATIVE_DIR).join("env.json");
+            // this cpanfile's own: another's install leaves it alone
+            let state = crate::project_state::project().state;
+            std::fs::create_dir_all(&state)?;
+            let f = state.join("env.json");
             let text = json.to_string();
-            if std::fs::read_to_string(&f).is_ok_and(|old| old == text) && Path::new(NATIVE_DIR).join("Bead/Setup.pm").exists() {
+            if std::fs::read_to_string(&f).is_ok_and(|old| old == text) && state.join("Bead/Setup.pm").exists() {
                 return Ok(());
             }
             // env.json last: what `bead exec` reads, so the install is visible only when complete
-            write_setup_pm(&inc, &hide, perl.cfg("version"))?;
+            write_setup_pm(&state, &inc, &hide, perl.cfg("version"))?;
             let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
             std::fs::write(&tmp, text)?;
             std::fs::rename(&tmp, &f)?;
@@ -2460,6 +2513,25 @@ impl App {
         let mut list: Vec<String> = arts.iter().map(|p| p.display().to_string()).collect();
         list.sort();
         let mark = format!("{}\n{}\n", self.perl().archname, list.join("\n"));
+        // one cpanfile's lib: another of the project's cpanfiles doesn't replace it unasked
+        let owner = if native() {
+            let p = crate::project_state::project();
+            let mine = p.owner_for(&base);
+            if let Some(o) = rollout_owner(&p, &base)
+                && o != mine
+            {
+                bail!(
+                    "{} holds the modules rolled out from {o}; not replacing them with {}'s. Roll out somewhere else (bead rollout{} DIR), or remove {} first.\n",
+                    base.display(),
+                    p.name,
+                    p.flag(),
+                    base.display()
+                );
+            }
+            Some(mine)
+        } else {
+            None
+        };
         if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
             return Ok(());
         }
@@ -2500,6 +2572,9 @@ impl App {
             std::fs::write(tmp.join(".carmel"), "")?;
         }
         std::fs::write(tmp.join(ROLLOUT_MARK), &mark)?;
+        if let Some(o) = &owner {
+            std::fs::write(tmp.join(ROLLOUT_OWNER), format!("{o}\n"))?;
+        }
         self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
         if base.exists() {
             let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
@@ -3858,12 +3933,17 @@ impl Runner {
     }
 
     fn new_native() -> Result<Runner> {
-        let env = in_root(NATIVE_DIR).join("env.json");
-        let text = std::fs::read_to_string(&env).map_err(|_| anyhow!("This project isn't installed yet (no {}): run `bead install` first.\n", env.display()))?;
+        // this cpanfile's install, never another's
+        let project = crate::project_state::project();
+        let env = project.env_json();
+        let text = std::fs::read_to_string(&env).map_err(|_| {
+            let what = if project.default { "This project".to_string() } else { format!("{} in this project", project.name) };
+            anyhow!("{what} isn't installed yet (no {}): run `bead install{}` first.\n", env.display(), project.flag())
+        })?;
         let j: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow!("reading {}: {e}\n", env.display()))?;
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
         let base = j["base"].as_str().unwrap_or(".").to_string();
-        let local = in_root("local").join(ROLLOUT_MARK).exists().then(|| format!("{base}/local"));
+        let local = rolled_out_for(&project, &in_root("local")).then(|| format!("{base}/local"));
         crate::project_state::warn_exec(&j);
         warn_other_perl(&j["perl"]);
         Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: runtime_lib("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])) })

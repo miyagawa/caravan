@@ -79,7 +79,8 @@ A module for a project, or for a perl
 Each built distribution is an artifact. Projects share these builds in the
 artifact repository, ~/.bead/builds/ by default.
 
-Run bead help COMMAND for details. Project commands look for a cpanfile here or above.
+Run bead help COMMAND for details. Project commands look for a cpanfile here or above;
+--cpanfile FILE names another, with its own snapshot and install.
 For existing scripts, you can symlink cpanm, cpm, carton or carmel to bead."
 )]
 struct Cli {
@@ -176,6 +177,8 @@ It shows which requirements or release dates prevent an update.
         /// Show newer CPAN releases and whether bead update can install them
         #[arg(long)]
         outdated: bool,
+        #[command(flatten)]
+        cf: CpanfileArg,
     },
     /// Check cpanfile.snapshot for known security issues
     #[command(help_template = COMMAND_HELP, after_help = "bead checks the CPAN Security Group's advisories and caches them for an hour.
@@ -199,6 +202,8 @@ Other options for --fix
         /// With --fix, also change cpanfile requirements that block a fix
         #[arg(long, requires = "fix")]
         force: bool,
+        #[command(flatten)]
+        cf: CpanfileArg,
     },
     /// Show which modules the project needs and what they depend on
     #[command(help_template = COMMAND_HELP, after_help = "  bead tree Plack         What does Plack need?
@@ -209,18 +214,25 @@ Other options for --fix
         /// Follow each chain of requirements back to the cpanfile
         #[arg(short, long, requires = "module")]
         invert: bool,
+        #[command(flatten)]
+        cf: CpanfileArg,
     },
     /// Show which distribution provides a module, its version and where bead built it
     #[command(help_template = COMMAND_HELP)]
     Show {
         /// Module name, such as Plack::Request
         module: String,
+        #[command(flatten)]
+        cf: CpanfileArg,
     },
     /// Copy CPAN archives and an index into vendor/cache for use without CPAN access
     #[command(help_template = COMMAND_HELP, after_help = "Run bead install first. Ship vendor/cache with the project, then run
 bead install --frozen --cached on the target machine.
 Provide any local, URL or Git sources separately.")]
-    Package,
+    Package {
+        #[command(flatten)]
+        cf: CpanfileArg,
+    },
     /// Run a command with the project's perl and modules
     #[command(disable_help_flag = true)]
     Exec {
@@ -327,6 +339,17 @@ pub(crate) struct ProjectInstallArgs {
     /// Install every cpanfile feature
     #[arg(long)]
     all_features: bool,
+    #[command(flatten)]
+    cf: CpanfileArg,
+}
+
+/// `--cpanfile FILE`, for the project commands clap parses (the others take it out of their
+/// arguments first: take_cpanfile)
+#[derive(clap::Args, Default)]
+pub(crate) struct CpanfileArg {
+    /// Use FILE instead of the project's cpanfile
+    #[arg(long, value_name = "FILE")]
+    cpanfile: Option<String>,
 }
 
 /// `bead rollout [DIR]`: `bead install --frozen -L DIR`, with the options a deploy needs
@@ -362,6 +385,8 @@ pub(crate) struct RolloutArgs {
     /// Install every cpanfile feature
     #[arg(long)]
     all_features: bool,
+    #[command(flatten)]
+    cf: CpanfileArg,
 }
 
 /// What `bead cpm install` (and cpm's other front ends) install modules with
@@ -608,7 +633,7 @@ impl Started {
 /// `bead add` outside a project: start one here when the directory allows it (PER-137), and
 /// take it back if the add fails
 fn add_main(args: Vec<String>) -> ExitCode {
-    let named = std::env::var_os("PERL_CARMEL_CPANFILE").is_some_and(|v| !v.is_empty());
+    let named = project_state::named().is_some();
     let started = if !named && find_project().is_none() && can_start_project() {
         match start_project() {
             Ok(s) => Some(s),
@@ -672,6 +697,43 @@ fn in_project(cmd: &str, chdir: bool, f: impl FnOnce() -> ExitCode) -> ExitCode 
 /// `bead exec --help`: the command's own first argument (`bead exec -- prog --help` runs prog)
 fn is_help(args: &[String]) -> bool {
     matches!(args.first().map(String::as_str), Some("-h" | "--help"))
+}
+
+/// `--cpanfile FILE` / `--cpanfile=FILE` for the project commands that take their arguments
+/// as they are (add, remove, update, diff, test-deps; exec and run before the command they
+/// run), taken out before they're parsed. Nothing after `--` is looked at.
+fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), String> {
+    let Some(cmd) = argv.get(1).cloned() else { return Ok((argv, None)) };
+    let leading = matches!(cmd.as_str(), "exec" | "run");
+    if !leading && !matches!(cmd.as_str(), "add" | "remove" | "rm" | "update" | "diff" | "test-deps") {
+        return Ok((argv, None));
+    }
+    let mut out: Vec<String> = argv[..2].to_vec();
+    let mut named = None;
+    let mut it = argv.into_iter().skip(2);
+    while let Some(a) = it.next() {
+        if a == "--cpanfile" {
+            named = Some(it.next().ok_or("--cpanfile needs a file")?);
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--cpanfile=") {
+            named = Some(v.to_string());
+            continue;
+        }
+        // exec: --cpanfile comes first; run: among its own options, before what it runs
+        let run_opt = cmd == "run" && (matches!(a.as_str(), "--with" | "--refresh" | "--script" | "--frozen") || a.starts_with("--with="));
+        let done = a == "--" || (leading && !run_opt);
+        let with = a == "--with" && run_opt;
+        out.push(a);
+        if with && let Some(v) = it.next() {
+            out.push(v);
+        }
+        if done {
+            break;
+        }
+    }
+    out.extend(it);
+    Ok((out, named))
 }
 
 /// `--cooldown 7d` / `--cooldown=7d` (PER-91), for the commands that pick versions: taken out
@@ -813,18 +875,16 @@ fn rollout_main(r: RolloutArgs) -> ExitCode {
         quiet: r.quiet,
         features: r.features,
         all_features: r.all_features,
+        cf: CpanfileArg::default(),
     })
 }
 
 /// The project bead's native commands act on: the nearest directory with a cpanfile, from
 /// here up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
 /// $HOME itself (a stray one there shouldn't capture every directory below it).
-/// PERL_CARMEL_CPANFILE names the cpanfile instead.
+/// `--cpanfile FILE` or PERL_CARMEL_CPANFILE names the cpanfile instead: its directory is the root.
 pub(crate) fn find_project() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE")
-        && !p.is_empty()
-    {
-        let p = std::path::absolute(&p).ok()?;
+    if let Some(p) = project_state::named() {
         return p.is_file().then(|| p.parent().map(PathBuf::from)).flatten();
     }
     let start = std::env::current_dir().ok()?;
@@ -1132,7 +1192,24 @@ fn real_main() -> ExitCode {
         print!("{text}");
         return ExitCode::SUCCESS;
     }
+    let (argv, named) = match take_cpanfile(argv) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let cli = Cli::parse_from(&argv);
+    // the cpanfile a project command acts on, before anything looks the project up
+    let named = named.or_else(|| match &cli.command {
+        Command::Install(ProjectInstallArgs { cf, .. }) | Command::Rollout(RolloutArgs { cf, .. }) => cf.cpanfile.clone(),
+        Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Show { cf, .. } | Command::Package { cf } => cf.cpanfile.clone(),
+        _ => None,
+    });
+    if let Err(e) = project_state::set_named(named.as_deref()) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     if matches!(cli.command, Command::Cpanm { .. } | Command::Debug { .. }) {
         auto(false);
     }
@@ -1146,15 +1223,15 @@ fn real_main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Command::Package => in_project("package", true, || carmel::main_native(vec!["package".into()])),
-        Command::List { outdated } => in_project("list", true, || {
+        Command::Package { .. } => in_project("package", true, || carmel::main_native(vec!["package".into()])),
+        Command::List { outdated, .. } => in_project("list", true, || {
             let mut a = vec!["list".to_string()];
             if outdated {
                 a.push("--outdated".into());
             }
             carmel::main_native(a)
         }),
-        Command::Audit { json, offline, fix, force } => in_project("audit", true, || {
+        Command::Audit { json, offline, fix, force, .. } => in_project("audit", true, || {
             let mut a = vec!["audit".to_string()];
             if fix {
                 a.push("--fix".into());
@@ -1174,7 +1251,7 @@ fn real_main() -> ExitCode {
         Command::Diff { args } if is_help(&args) => print_help("diff"),
         Command::TestDeps { args } => in_project("test-deps", true, || carmel::main_native(std::iter::once("test-deps".to_string()).chain(args).collect())),
         Command::Diff { args } => in_project("diff", true, || carmel::main_native(std::iter::once("diff".to_string()).chain(args).collect())),
-        Command::Tree { module, invert } => in_project("tree", true, || {
+        Command::Tree { module, invert, .. } => in_project("tree", true, || {
             let mut a = vec!["tree".to_string()];
             a.extend(module);
             if invert {
@@ -1182,7 +1259,7 @@ fn real_main() -> ExitCode {
             }
             carmel::main_native(a)
         }),
-        Command::Show { module } => in_project("show", true, || carmel::main_native(vec!["show".into(), module])),
+        Command::Show { module, .. } => in_project("show", true, || carmel::main_native(vec!["show".into(), module])),
         Command::Add { args } if is_help(&args) => carmel::main_native(vec!["add".into(), "--help".into()]),
         Command::Remove { args } if is_help(&args) => carmel::main_native(vec!["remove".into(), "--help".into()]),
         Command::Update { args } if is_help(&args) => carmel::main_native(vec!["update".into(), "--help".into()]),
@@ -1202,11 +1279,18 @@ fn real_main() -> ExitCode {
             };
             // the script's own environment, as uv run gives a script with inline metadata (PER-72)
             let block = r.rest.first().filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
+            // --cpanfile names the project's environment: a script's own isn't it
+            if project_state::named_by_arg() && (r.script || !r.with.is_empty()) {
+                eprintln!("error: bead run --cpanfile runs with a project's cpanfile; --with and --script make a script's own environment.");
+                return ExitCode::from(2);
+            }
+            let block = block.filter(|_| !project_state::named_by_arg());
             if script::wanted(&r, block.as_deref(), find_project().is_some()) {
                 if r.frozen {
                     eprintln!("error: bead run --frozen is for a project's cpanfile.snapshot, not a script's own modules.");
                     return ExitCode::from(2);
                 }
+                project_state::ignore_named();
                 return script::run(r, block);
             }
             let root = match enter_project("run", false) {
@@ -1550,4 +1634,30 @@ fn runs_with_perl(arg: &str) -> bool {
     let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
     let first = String::from_utf8_lossy(&head[..n]);
     first.starts_with("#!") && first.lines().next().is_some_and(|l| l.contains("perl"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_cpanfile;
+
+    fn take(args: &[&str]) -> (Vec<String>, Option<String>) {
+        take_cpanfile(std::iter::once("bead").chain(args.iter().copied()).map(String::from).collect()).unwrap()
+    }
+
+    #[test]
+    fn cpanfile_taken_out() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(take(&["add", "Foo", "--cpanfile", "c.dev"]), (v(&["bead", "add", "Foo"]), Some("c.dev".into())));
+        assert_eq!(take(&["update", "--cpanfile=c.dev"]), (v(&["bead", "update"]), Some("c.dev".into())));
+        // after --, and after exec's command, it's the command's
+        assert_eq!(take(&["diff", "--", "--cpanfile", "x"]), (v(&["bead", "diff", "--", "--cpanfile", "x"]), None));
+        assert_eq!(take(&["exec", "--cpanfile", "c.dev", "perl", "--cpanfile", "x"]), (v(&["bead", "exec", "perl", "--cpanfile", "x"]), Some("c.dev".into())));
+        assert_eq!(take(&["exec", "prove", "--cpanfile", "x"]).1, None);
+        // run: among its own options, not after the script or perl's switches
+        assert_eq!(take(&["run", "--with", "Foo", "--cpanfile", "c.dev", "x.pl"]), (v(&["bead", "run", "--with", "Foo", "x.pl"]), Some("c.dev".into())));
+        assert_eq!(take(&["run", "-e", "1", "--cpanfile", "x"]).1, None);
+        // the commands clap parses keep it
+        assert_eq!(take(&["install", "--cpanfile", "c.dev"]).1, None);
+        assert!(take_cpanfile(vec!["bead".into(), "add".into(), "--cpanfile".into()]).is_err());
+    }
 }
