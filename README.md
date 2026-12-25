@@ -704,17 +704,17 @@ Use `bead exec` if you also need the distributions' scripts on `PATH`.
 
 ## Speed
 
-Installing Dist::Zilla and its dependencies took **5.2 seconds** with
-`bead install` starting from scratch. The project had 129 distributions.
-These measurements used an Apple M5 Max (18 CPUs), perl 5.44.0 for every tool,
-and tests off. Each time is the median of three runs.
+Installing Dist::Zilla and its dependencies from scratch took **4.8 seconds**
+with `bead install`: 13 times faster than `cpanm -L` and about 3 times faster
+than cpm. These measurements used an Apple M5 Max (18 CPUs), perl 5.44.0 for
+every tool, and tests off. Each time is the median of three runs.
 
-| Seconds | cpm | bead cpm | carmel | bead carmel | bead install |
-|---|---:|---:|---:|---:|---:|
-| Nothing downloaded or built | 15.1 | 6.3 | 71.6 | 4.8 | 5.2 |
-| Fresh checkout, already built | 3.1 | 0.5 | 1.7 | < 0.1 | < 0.1 |
+| Seconds | bead install | cpanm -L | cpm | carmel |
+|---|---:|---:|---:|---:|
+| Nothing downloaded or built | 4.8 | 64.4 | 13.8 | 66.5 |
+| Fresh checkout, already built | < 0.1 | 63.0 | 2.9 | 1.7 |
 
-Times are rounded to 0.1 seconds.
+cpanm builds everything again in a fresh checkout. Times are rounded to 0.1 seconds.
 
 ## Troubleshooting and environment
 
