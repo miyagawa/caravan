@@ -4,6 +4,9 @@
 //! modules it installs the project's requirements (cpm.yml, cpanfile or META; all phases'
 //! requires by default, as cpm does), preferring the versions in cpanfile.snapshot when
 //! there is one. --sudo, which needs machinery bead doesn't have, is refused.
+//!
+//! It prints what cpm prints (src/event/cpm.rs): "DONE build Foo-1.0" per dist, "FAIL ..."
+//! per failure, or the terminal progress, and "N distributions installed.", on stderr.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -29,9 +32,11 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-comp
       --top-level-phase P,...      configure,build,test,runtime,develop (default: all)
       --top-level-relationship R,...  requires,recommends,suggests (default: requires)
       --with-X / --without-X (deprecated), --feature NAME, --show-build-log-on-failure, -v
+      --progress auto|tty|plain   the terminal progress, or a line per dist (default: auto)
+      --color / --no-color        (default: when stdout is a terminal)
       --configure-timeout/--build-timeout/--test-timeout SECS
       --target-perl VERSION       resolve as if the perl were VERSION (its core modules, requires perl)
-  Accepted and ignored: --home, --prebuilt, --retry, --color, --show-progress, --exclude-vendor
+  Accepted and ignored: --home, --prebuilt, --retry, --show-progress, --exclude-vendor
   Not supported: --sudo
 ";
 
@@ -67,6 +72,8 @@ fn install(args: &[String]) -> ExitCode {
     let mut with: std::collections::BTreeMap<&str, bool> =
         [("requires", true), ("recommends", false), ("suggests", false), ("configure", true), ("build", true), ("test", true), ("runtime", true), ("develop", true)].into_iter().collect();
     let (mut phase_set, mut rel_set) = (false, false);
+    // cpm's own output: -v is its lines' detail, not the build commands' output
+    let (mut verbose, mut progress, mut color) = (false, "auto".to_string(), None);
     let mut it = args.iter().peekable();
     while let Some(arg) = it.next() {
         let (k, inline) = match arg.split_once('=') {
@@ -115,7 +122,16 @@ fn install(args: &[String]) -> ExitCode {
             "--man-pages" => x.man_pages = true,
             "--feature" => a.features.push(need!()),
             "--show-build-log-on-failure" => a.show_build_log_on_failure = true,
-            "-v" | "--verbose" => a.verbose = true,
+            "-v" | "--verbose" => verbose = true,
+            "--progress" => match need!().as_str() {
+                p @ ("auto" | "tty" | "plain") => progress = p.to_string(),
+                p => {
+                    eprintln!("Unknown --progress mode '{p}' (expected: auto, tty, plain)");
+                    return ExitCode::from(2);
+                }
+            },
+            "--color" => color = Some(true),
+            "--no-color" => color = Some(false),
             "--configure-timeout" => x.configure_timeout = need!().parse().ok(),
             "--build-timeout" => x.build_timeout = need!().parse().ok(),
             "--test-timeout" => x.test_timeout = need!().parse().ok(),
@@ -139,7 +155,7 @@ fn install(args: &[String]) -> ExitCode {
                 need!();
             }
             "--no-static-install" => x.no_static_install = true,
-            "--prebuilt" | "--no-prebuilt" | "--retry" | "--no-retry" | "--color" | "--no-color" | "--show-progress" | "--no-show-progress" | "--exclude-vendor"
+            "--prebuilt" | "--no-prebuilt" | "--retry" | "--no-retry" | "--show-progress" | "--no-show-progress" | "--exclude-vendor"
             | "--no-exclude-vendor" | "--static-install" => {}
             "--target-perl" => x.target_perl = Some(need!()),
             "--sudo" => {
@@ -172,6 +188,18 @@ fn install(args: &[String]) -> ExitCode {
             },
         }
     }
+    let tty = match progress.as_str() {
+        "tty" => true,
+        "plain" => false,
+        _ => crate::event::cpm::tty_default(verbose),
+    };
+    crate::event::cpm::set_mode(crate::event::cpm::Mode {
+        verbose,
+        tty,
+        color: color.unwrap_or_else(|| std::io::IsTerminal::is_terminal(&std::io::stdout())),
+        test: a.test,
+        workers: a.jobs.unwrap_or_else(|| crate::options::Options::default().jobs).max(1),
+    });
     // in memory: no 02packages file written for it (PER-117)
     if snapshot_resolver {
         match crate::carmel::snapshot_index(Path::new(&snapshot)) {
@@ -199,7 +227,9 @@ fn install(args: &[String]) -> ExitCode {
 
     if a.targets.is_empty() {
         // the project's requirements become the targets
-        let (path, prereqs, cf) = match dependency_file(dep_file, &a) {
+        // like cpm: the satisfied requirements aren't news; it says when they all are
+        x.quiet_satisfied_targets = true;
+        let (_, prereqs, cf) = match dependency_file(dep_file, &a) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("{e:#}");
@@ -225,13 +255,14 @@ fn install(args: &[String]) -> ExitCode {
         if a.targets.is_empty() {
             // a perl requirement alone is still checked, against --target-perl's (PER-116)
             if x.perl_req.is_none() {
-                eprintln!("There are no dependencies to install in {path}.");
+                eprintln!("All requirements are satisfied.");
                 return ExitCode::SUCCESS;
             }
-            x.nothing_to_install = Some(format!("There are no dependencies to install in {path}."));
+            x.nothing_to_install = Some("All requirements are satisfied.".into());
         }
         // like cpm: the snapshot's versions first, then the usual lookups
         if Path::new(&snapshot).is_file() {
+            eprintln!("Loading distributions from {snapshot}...");
             match crate::carmel::snapshot_index(Path::new(&snapshot)) {
                 Ok(idx) => x.pins = Some(idx),
                 Err(e) => {
@@ -260,11 +291,14 @@ enum DepFile {
 /// ./cpanfile, a static ./META.json, or Build.PL / Makefile.PL run in place (MYMETA.json).
 fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(String, Prereqs, Option<CpanFile>)> {
     let perl = a.perl.as_ref().map(std::path::PathBuf::from).or_else(|| crate::perl::which("perl"));
+    let loading = |path: &str| eprintln!("Loading requirements from {path}...");
     let from_cpanfile = |path: String| -> anyhow::Result<_> {
+        loading(&path);
         let cf = CpanFile::load(Path::new(&path), perl.as_deref())?;
         Ok((path, cf.prereqs_with(&a.features), Some(cf)))
     };
     let from_meta = |path: &str, meta: crate::meta::Meta| {
+        loading(path);
         let mut p = meta.prereqs.clone();
         for f in meta.features.iter().filter(|f| a.all_features || a.features.contains(&f.name)) {
             for ((phase, rel), reqs) in &f.prereqs.map {
@@ -277,6 +311,7 @@ fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(St
     };
     // a cpmfile goes into the model a cpanfile does, so its sources, features and pins work the same
     let from_cpmfile = |path: String| -> anyhow::Result<_> {
+        loading(&path);
         let cf = crate::cpmfile::load(Path::new(&path))?;
         Ok((path, cf.prereqs_with(&a.features), Some(cf)))
     };
@@ -300,7 +335,7 @@ fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(St
     for script in ["Build.PL", "Makefile.PL"] {
         if Path::new(script).is_file() {
             let perl = perl.clone().ok_or_else(|| anyhow::anyhow!("Running {script} needs perl"))?;
-            eprintln!("Executing {script}");
+            eprintln!("Executing {script} to generate MYMETA.json and to determine requirements...");
             let mut cmd = std::process::Command::new(&perl);
             cmd.arg(script).env("PERL_MM_USE_DEFAULT", "1").stdout(std::process::Stdio::null());
             // like cpm: what's already in -L DIR (Module::Build, say) is there for the script

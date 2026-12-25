@@ -53,7 +53,8 @@ with_same_local {
     note explain $r;
 
     $r = cpm_install "--cpanfile", $cpanfile->stringify, "--snapshot", $snapshot->stringify;
-    is_deeply [$r->installed], [], 'nothing to install'; # ported: was 'All requirements are satisfied'
+    is_deeply [$r->installed], [], 'nothing to install';
+    like $r->err, qr/All requirements are satisfied/;
     note explain $r;
 };
 

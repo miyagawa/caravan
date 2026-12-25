@@ -691,6 +691,8 @@ pub(crate) struct InstallExtra {
     /// install every artifact built or reused, not just the targets' runtime closure (cpm --final-install=all)
     pub final_install_all: bool,
     pub dev_modules: Vec<String>,
+    /// a satisfied target says so in build.log only (cpm installing a project's requirements)
+    pub quiet_satisfied_targets: bool,
 }
 
 /// Run a native command in the project (see `enter_project`)
@@ -1009,6 +1011,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         pure_perl: x.pure_perl,
         cascade_search: x.cascade,
         metadb_newest_first: true,
+        quiet_satisfied_targets: x.quiet_satisfied_targets,
         ..Default::default()
     };
     let mut o = o;
@@ -1066,7 +1069,11 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let report = engine.execute();
     trace::mark(|| "engine done".into());
     let ok = report.ok();
-    if ok && !a.show_build_log_on_failure {
+    // cpm's output (src/event/cpm.rs): no log tails; after a failure, where build.log is
+    let cpm = event::cpm::mode().is_some();
+    if cpm {
+        let _ = log::take_failures();
+    } else if ok && !a.show_build_log_on_failure {
         // the targets installed: a failure on the way didn't matter, so its log tail isn't news
         let _ = log::take_failures();
     } else if !a.verbose {
@@ -1128,6 +1135,9 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         match r {
             Ok(files) => installed.push((a, files)),
             Err(e) => {
+                if cpm {
+                    event::cpm::install_failed(&a.distname());
+                }
                 eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
                 failed = true;
             }
@@ -1135,7 +1145,22 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     }
     trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
-    if !closure.is_empty() {
+    if cpm {
+        // cpm's: the install phase's lines, the failures again and the count; or that the
+        // project's requirements were all there already
+        if x.quiet_satisfied_targets && ok && !failed && closure.is_empty() && report.roots.iter().all(|(_, o)| matches!(o, engine::DepOutcome::Satisfied)) {
+            eprintln!("All requirements are satisfied.");
+            return ExitCode::SUCCESS;
+        }
+        if !installed.is_empty() {
+            let dists: Vec<(String, Vec<std::path::PathBuf>)> = installed.iter().map(|(a, files)| (a.distname(), files.clone())).collect();
+            event::report(false, false, &event::Event::RolledOut { into: std::path::Path::new(&where_), dists: &dists, lines: event::RolloutLines::Nothing });
+        }
+        event::report(false, false, &event::Event::Installed { n: installed.len(), into: &where_, kept });
+        if !ok || failed || event::cpm::any_failed() {
+            event::cpm::after_failure(&bead_home().join("build.log"), a.show_build_log_on_failure);
+        }
+    } else if !closure.is_empty() {
         event::report(a.verbose, lib_dest.is_some(), &event::Event::Installed { n: closure.len(), into: &where_, kept });
     }
     if let (Some(dest), Some(perl)) = (&lib_dest, &lib_perl) {

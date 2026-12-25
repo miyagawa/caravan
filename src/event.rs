@@ -6,8 +6,11 @@
 //! and hands it to the logger's [`Sink`]:
 //!
 //! - [`Cpanm`]: cpanm's terminal lines ("Configuring Foo-1.0 ... OK", "! ..."), which the
-//!   cpanm, cpm, Carmel and Carton front ends print, each with its tool's -q and -v; and
+//!   cpanm, Carmel and Carton front ends print, each with its tool's -q and -v; and
 //!   bead's own commands with -v (the step lines) or -vv (and the commands' output);
+//! - [`cpm::Cpm`]: cpm's lines ("DONE build Foo-1.0", "FAIL configure Foo-1.0", "N
+//!   distributions installed."), or its terminal progress, for the cpm front end, which
+//!   turns it on with [`cpm::set_mode`];
 //! - [`Live`]: bead's own commands on a terminal: one status line redrawn in place
 //!   ("Building 12/131 · Moose, DBI"), cleared when the run ends;
 //! - [`Plain`]: bead's own commands otherwise (piped, CI, -q): no line per dist, only
@@ -22,6 +25,8 @@
 //!
 //! The renderer is chosen once per logger, so the cost per event is one virtual call; a
 //! JSON object is only built when JSON is on.
+
+pub mod cpm;
 
 use std::io::Write;
 use std::path::Path;
@@ -273,10 +278,13 @@ pub fn next_job_id() -> u64 {
 }
 
 /// The renderer for a logger: BEAD_EVENTS picks JSON; else for a front end, cpanm's lines
-/// with its tool's -q and -v (`quiet`, `verbose`); for bead's own commands (`native`), by
-/// [`verbosity`]: the step lines with -v, the status line on a terminal, else [`Plain`]
+/// with its tool's -q and -v (`quiet`, `verbose`), or cpm's for the cpm front end; for bead's
+/// own commands (`native`), by [`verbosity`]: the step lines with -v, the status line on a
+/// terminal, else [`Plain`]
 pub fn sink(quiet: bool, verbose: bool, native: bool) -> Box<dyn Sink> {
-    let term: Box<dyn Sink> = if !native {
+    let term: Box<dyn Sink> = if !native && cpm::mode().is_some() {
+        Box::new(cpm::Cpm::new(true))
+    } else if !native {
         Box::new(Cpanm::new(quiet, verbose, false))
     } else {
         match verbosity().unwrap_or(Verbosity::Normal) {
@@ -292,7 +300,13 @@ pub fn sink(quiet: bool, verbose: bool, native: bool) -> Box<dyn Sink> {
 /// An event from a front end outside the engine's run (a summary, a rollout), rendered as the
 /// run's are: `native` for bead's own commands
 pub fn report(verbose: bool, native: bool, ev: &Event) {
-    let term: Box<dyn Sink> = if native { Box::new(Plain) } else { Box::new(Cpanm::new(false, verbose, false)) };
+    let term: Box<dyn Sink> = if native {
+        Box::new(Plain)
+    } else if cpm::mode().is_some() {
+        Box::new(cpm::Cpm::new(false))
+    } else {
+        Box::new(Cpanm::new(false, verbose, false))
+    };
     with_json(term, |s| s.emit(0, ev));
 }
 

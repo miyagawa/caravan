@@ -311,7 +311,7 @@ writes each event's text into build.log and hands it to a `Sink`, the renderer:
 always gets cpanm's text, whatever the renderer, so a log reads the same in every mode.
 The renderers (`event.rs`):
 
-- `Cpanm`: cpanm's lines, honoring each front end's -q/-v. The cpanm, cpm, Carmel and
+- `Cpanm`: cpanm's lines, honoring each front end's -q/-v. The cpanm, Carmel and
   Carton front ends always show the engine this way, so their output stays their tool's.
   bead's own commands use it with -v (the step lines without the commands' output, plus
   the `Level::Detail` messages, `==> Found dependencies`, and `Using prebuilt Foo-1.0`) and
@@ -331,6 +331,25 @@ The renderers (`event.rs`):
   line before anything else prints (the failure summary, carmel.rs's summary);
   `event::above_line` clears it for the few direct prints, and the signal handler
   (`runner::forward_signal`) clears it with a plain write(2) before the process dies.
+- `Cpm` (`event/cpm.rs`): the cpm front end, as App::cpm 1.1.7 prints, all on stderr.
+  `cpm.rs` turns it on (`event::cpm::set_mode`) before the run. It reads a job as cpm's
+  tasks: `DONE build Foo-1.0` (`DONE test` with --test) at `Finished`, `DONE fetch Foo-1.0
+  (using prebuilt)` for a reused build, `FAIL <phase> Foo-1.0` at a job's failure (the
+  phase of the step that failed or ended N/A; a combined build-and-test step failed in
+  `test` when the failed command was the tests), `FAIL resolve Foo::Bar` for a module that
+  wasn't found, `DONE install Foo is up to date. (1.0)`; a dist that wasn't built because a
+  dependency failed gets no line until the end. A target given as a path, URL or git
+  repository is named by its URI, as cpm names it. -v prints every step instead, with the
+  process id, the step's time and the resolver (`51234 DONE configure (0.301sec)
+  Foo-1.0`, `... (from MetaDB)`), and doesn't stream the commands' output (cpm's -v
+  doesn't). `--progress tty` (auto: stderr a terminal over 60 columns, no CI, no -v)
+  draws cpm's worker lines (`| building    Foo-1.0`, `--- 3/12 ---`) every 250ms in place
+  of the lines, cleared at `finish`. After the engine, `RolledOut` is `Installing
+  distributions...` (or `DONE install Foo-1.0` per dist with -v or tty), `Installed` the
+  failures again (`FAIL install`, `FAIL resolve`) and `N distributions installed.` (cpm's
+  `0 distribution`); then `main.rs` prints where build.log is, or the log itself with
+  --show-build-log-on-failure, and no log tails. Colour as cpm: --color, else stdout a
+  terminal.
 - `Plain`: the native commands when `event::live_wanted` doesn't hold (stderr not a
   terminal, `TERM=dumb`, -q): what `Live` prints above its line, and nothing per dist;
   with -q, errors only.
@@ -356,11 +375,11 @@ object is built only when JSON is on.
 
 A front end's lines after the engine are events too, reported outside any job (job 0)
 through `event::report(verbose, native, ev)`, which renders them as `Plain` for bead's own
-commands and as `Cpanm` for the front ends, and doesn't write build.log:
+commands and as `Cpanm` for the front ends (`Cpm` for cpm), and doesn't write build.log:
 
 | event | text |
 |---|---|
-| `Installed { n, into, kept }` | cpm's `---> Installed 3 distributions into DIR (1 build-only dependency stays ...)`; `bead lib install`'s `Installed 3 dists into ~/perl5` |
+| `Installed { n, into, kept }` | cpm's `3 distributions installed.` (`Cpm`; `Cpanm` would say `---> Installed 3 distributions into DIR (1 build-only dependency stays ...)`); `bead lib install`'s `Installed 3 dists into ~/perl5` |
 | `Summary { dists, runtime, built, secs, changes }` | a project install's summary, then the snapshot's changes (` + Plack 1.0057`, ` - Foo 1.0`, ` ~ URI 5.30 -> 5.40`) |
 | `RolledOut { into, dists, lines }` | a rollout: Carmel's `Installing Foo-1.0 to local` (and each file with -v), the native `Copied N dists into DIR`, or nothing (Carton) |
 | `Failures { failures, tails, hint }` | the end-of-run failure summary (`log::print_failures`): each failed step's log tail, then how to narrow it down (the native commands: with -v only) |

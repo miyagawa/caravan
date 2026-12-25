@@ -116,7 +116,9 @@ build fails, bead prints the end of its log and the log's path. `NO_COLOR`,
 `CLICOLOR=0` and `TERM=dumb` turn colour and the status line off.
 
 The `bead cpanm`, `bead cpm`, `bead carmel` and `bead carton` front ends print
-what their tool prints, with its `-q` and `-v`.
+what their tool prints, with its `-q` and `-v`: cpanm's lines, or for `bead cpm`
+cpm's (`DONE build Foo-1.0`, `FAIL configure Bar-2.0`, its terminal progress with
+`--progress tty`, and `3 distributions installed.`).
 
 ### Run a one-liner and a web app
 

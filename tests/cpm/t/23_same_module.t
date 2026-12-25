@@ -27,7 +27,7 @@ with_same_local {
 
     $r = cpm_install 'Parallel::Pipes';
     is $r->exit, 0;
-    like $r->out . $r->err, qr/\QParallel::Pipes\E is up to date/; # ported: was cpm's DONE line
+    like $r->err, qr/DONE install \QParallel::Pipes\E is up to date/;
 
     $r = cpm_install 'Parallel::Pipes@0.102';
     is $r->exit, 0;
@@ -73,7 +73,8 @@ with_same_local {
     $cpanfile->append("requires 'Parallel::Pipes', '0.101';\n");
     $r = cpm_install "--cpanfile", $cpanfile;
     is $r->exit, 0;
-    is_deeply [$r->installed], [], 'nothing to install'; # ported: was 'All requirements are satisfied'
+    is_deeply [$r->installed], [], 'nothing to install';
+    like $r->err, qr/All requirements are satisfied/;
 
     $r = cpm_install "--cpanfile", $cpanfile, "--reinstall";
     is $r->exit, 0;

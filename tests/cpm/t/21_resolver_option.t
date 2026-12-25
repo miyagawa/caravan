@@ -13,13 +13,13 @@ use CPAN::Mirror::Tiny;
 subtest metadb => sub () {
     my $r = cpm_install "-v", "--resolver", "metadb", "common::sense";
     is $r->exit, 0;
-    like $r->out . $r->err, qr/Searching common::sense \S* ?on (?:cpanmetadb|packages index)/; # ported: was cpm's resolver name
+    like $r->err, qr/DONE resolve.*common::sense -> common-sense-\S+ \(from MetaDB\)/;
 };
 
 subtest metacpan => sub () {
     my $r = cpm_install "-v", "--resolver", "metacpan", "common::sense";
     is $r->exit, 0;
-    like $r->out . $r->err, qr/Searching common::sense \S* ?on metacpan/; # ported: was cpm's resolver name
+    like $r->err, qr/DONE resolve.*common::sense -> common-sense-\S+ \(from MetaCPAN\)/;
 };
 
 subtest snapshot => sub () {
@@ -223,8 +223,7 @@ DISTRIBUTIONS
 ...
     my $r = cpm_install "-v", "--resolver", "snapshot", "--snapshot", $snapshot, "common::sense";
     is $r->exit, 0;
-    # ported: was cpm's resolver name; bead reads the snapshot in memory (PER-117)
-    like $r->out . $r->err, qr/Searching common::sense on mirror index cpanfile\.snapshot/;
+    like $r->err, qr/DONE resolve.*common::sense -> common-sense-3\.74 \(from Snapshot\)/;
     like $r->out . $r->err, qr/common-sense-3\.74/, "the snapshot's version";
 };
 
@@ -236,7 +235,7 @@ subtest '02packages_http' => sub () {
     local $ENV{OS_ACTIVITY_MODE} = "disable" if $^O eq "darwin" && $Config{perlpath} eq "/usr/bin/perl";
     my $r = cpm_install "-v", "--resolver", "02packages,https://cpan.metacpan.org", "common::sense";
     is $r->exit, 0;
-    like $r->out . $r->err, qr{Searching common::sense on mirror https://cpan.metacpan.org}; # ported: was cpm's resolver name
+    like $r->err, qr/DONE resolve.*common::sense -> common-sense-\S+ \(from 02Packages\)/;
 };
 
 subtest '02packages_file' => sub () {

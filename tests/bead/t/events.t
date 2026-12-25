@@ -1,5 +1,5 @@
 # bead: BEAD_EVENTS=json carries the whole run, the front ends' lines after the engine's
-# included: a project install's summary, a rollout, cpm's "Installed N distributions" and the
+# included: a project install's summary, a rollout, cpm's "N distributions installed." and the
 # failed steps' log tails at the end
 use strict;
 use Test::More;
@@ -78,7 +78,7 @@ subtest 'cpm: the dists installed into the lib' => sub {
     my $app = cli(clean => 1);
     my $lib = File::Temp::tempdir(CLEANUP => 1);
     $app->cmd_ok("env", "BEAD_EVENTS=json:$events", $bead, "cpm", "install", "-L", $lib, $good);
-    like $app->stderr, qr/^---> Installed 1 distribution into \Q$lib\E$/m, "the terminal line as before";
+    like $app->stderr, qr/^1 distribution installed\.$/m, "cpm's line on the terminal";
     my ($i) = @{ events()->{installed} || [] };
     is_deeply [ @$i{qw(count lib kept)} ], [ 1, $lib, 0 ], "the installed event";
 };
