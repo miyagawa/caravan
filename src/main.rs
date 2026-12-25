@@ -429,6 +429,39 @@ pub(crate) fn disabled(name: &str) -> bool {
     LIST.get_or_init(|| std::env::var("BEAD_DISABLE").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).iter().any(|s| s == name || s == "all")
 }
 
+/// BEAD_HOME and BEAD_CACHE_DIR made absolute against the directory bead was started in
+/// (bead and its builds change directory, and the builds get them too), and an empty one
+/// taken for unset
+fn absolute_home_vars() {
+    let cwd = std::env::current_dir().ok();
+    for k in ["BEAD_HOME", "BEAD_CACHE_DIR"] {
+        let Some(v) = std::env::var_os(k) else { continue };
+        let fixed = home_var_value(&v, cwd.as_deref());
+        if fixed.as_deref() == Some(v.as_os_str()) {
+            continue;
+        }
+        // SAFETY: called first in main, before any thread starts
+        unsafe {
+            match fixed {
+                Some(f) => std::env::set_var(k, f),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
+
+/// What a BEAD_HOME-like variable set to `v` means: None for empty, else an absolute path
+fn home_var_value(v: &std::ffi::OsStr, cwd: Option<&std::path::Path>) -> Option<std::ffi::OsString> {
+    if v.is_empty() {
+        return None;
+    }
+    let p = std::path::Path::new(v);
+    Some(match cwd {
+        Some(c) if p.is_relative() => c.join(p).into_os_string(),
+        _ => v.to_os_string(),
+    })
+}
+
 pub(crate) fn bead_home() -> PathBuf {
     std::env::var_os("BEAD_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{NAME}")))
 }
@@ -1236,6 +1269,7 @@ fn main() -> ExitCode {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    absolute_home_vars();
     trace::start();
     let code = real_main();
     trace::report();
@@ -1731,6 +1765,16 @@ fn runs_with_perl(arg: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::take_cpanfile;
+
+    #[test]
+    fn home_vars_absolute_and_empty_unset() {
+        use std::ffi::OsStr;
+        let cwd = std::path::Path::new("/start");
+        assert_eq!(super::home_var_value(OsStr::new(""), Some(cwd)), None);
+        assert_eq!(super::home_var_value(OsStr::new("relhome"), Some(cwd)).unwrap(), "/start/relhome");
+        assert_eq!(super::home_var_value(OsStr::new("./a/../b"), Some(cwd)).unwrap(), "/start/./a/../b");
+        assert_eq!(super::home_var_value(OsStr::new("/abs/home"), Some(cwd)).unwrap(), "/abs/home");
+    }
 
     fn take(args: &[&str]) -> (Vec<String>, Option<String>) {
         take_cpanfile(std::iter::once("bead").chain(args.iter().copied()).map(String::from).collect()).unwrap()
