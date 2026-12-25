@@ -24,6 +24,16 @@ subtest 'upgrading a core module' => sub {
     is $app->stdout, "1.35", "exec loads it ahead of core";
 };
 
+# a requirement core satisfies is left to core: nothing is built or announced for it, even when
+# CPAN has a newer release (cpanm's "Foo is up to date." belongs to explicit targets)
+subtest 'a core-satisfied requirement is quiet' => sub {
+    my $app = cli(clean => 1);   # an empty build cache: a cached build would hide a rebuild
+    $app->write_cpanfile("requires 'Digest::SHA';\nrequires 'Carp';\nrequires 'Try::Tiny';\n");
+    $app->cmd_ok($bead, "install");
+    unlike $app->stdout . $app->stderr, qr/up to date|You have|Digest-SHA|Carp-/, "nothing said or built for core modules";
+    unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/^  (?:Digest-SHA|Carp)-/m, "and nothing in the snapshot";
+};
+
 # Carton #125: core satisfies `Carp 1.22`, so the snapshot records nothing; on a perl whose
 # core Carp is too old, --frozen says why it can't install it
 subtest 'a core module this perl has too old' => sub {

@@ -1058,6 +1058,10 @@ impl App {
             jobs: po.jobs.map(|j| j.max(1)).unwrap_or(defaults.jobs),
             force: po.force,
             skip_installed: !po.force,
+            // a requirement core already satisfies isn't built: the lib is self-contained, so
+            // only core counts, as with Carmel's `cpanm --installdeps`
+            keep_satisfying_targets: if po.force { crate::options::KeepSatisfying::No } else { crate::options::KeepSatisfying::All },
+            quiet_satisfied_targets: true,
             mirror_only: mirror.is_some() && mirror_only,
             mirrors,
             notest: !po.test,

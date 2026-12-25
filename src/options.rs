@@ -84,6 +84,9 @@ pub struct Options {
     pub skip_satisfied: bool,
     /// which targets keep an installed version that satisfies them (cpm)
     pub keep_satisfying_targets: KeepSatisfying,
+    /// targets are a cpanfile's requirements (bead install, carmel, carton): one that's already
+    /// satisfied is skipped silently, as `cpanm --installdeps` does, not "is up to date"
+    pub quiet_satisfied_targets: bool,
     pub static_install: bool,
     pub pod2man: bool,
     pub install_types: Vec<String>,
@@ -154,6 +157,7 @@ impl Default for Options {
             skip_installed: true,
             skip_satisfied: false,
             keep_satisfying_targets: KeepSatisfying::No,
+            quiet_satisfied_targets: false,
             static_install: true,
             pod2man: true,
             install_types: vec!["requires".into()],

@@ -985,7 +985,12 @@ impl Engine {
         if self.opts.skip_satisfied || (depth == 0 && keep) {
             let (ok, local) = self.check_module(module, version.unwrap_or("0"));
             if ok {
-                job.diag(&format!("You have {} ({})\n", module, local.unwrap_or_default()), true);
+                let msg = format!("You have {} ({})\n", module, local.unwrap_or_default());
+                if self.opts.quiet_satisfied_targets && depth == 0 {
+                    job.chat(&msg);
+                } else {
+                    job.diag(&msg, true);
+                }
                 return DepOutcome::Satisfied;
             }
         }
@@ -1053,7 +1058,12 @@ impl Engine {
                 };
                 let (ok, local) = self.check_module(&dmod, &requirement);
                 if self.opts.skip_installed && ok {
-                    job.diag(&format!("{} is up to date. ({})\n", dmod, local.unwrap_or_default()), true);
+                    let msg = format!("{} is up to date. ({})\n", dmod, local.unwrap_or_default());
+                    if self.opts.quiet_satisfied_targets {
+                        job.chat(&msg);
+                    } else {
+                        job.diag(&msg, true);
+                    }
                     return DepOutcome::Satisfied;
                 }
             }
