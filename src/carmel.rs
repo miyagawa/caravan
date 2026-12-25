@@ -1576,12 +1576,6 @@ impl App {
             if is_perl_dist(&distvname) {
                 return Ok(());
             }
-            // an exact version can be a developer release: MetaCPAN, as cpanm asks it, counts
-            // them for `== V` (Time::Local 1.31 to 1.34 are TRIALs only). cpanm and Carmel take
-            // it as well; bead says so
-            if native() && version.is_some() && is_dev_release(&distvname) {
-                say_or_print(&format!("{module} {dist_version} is a developer release: using {distvname}"));
-            }
             let old = requirements.get(module).unwrap_or("0").to_string();
             match version {
                 Some(v) => requirements.try_add(module, &v).map_err(|e| {
@@ -1710,6 +1704,12 @@ impl App {
             self.check_integrity_only(&arts)?;
         } else {
             self.save_snapshot(&arts)?;
+        }
+        if native() && !self.frozen.get() {
+            // what this run adds to the snapshot, or moves to another release: a pin from
+            // before stays quiet, so a no-op install doesn't repeat it
+            let had: HashSet<&str> = before.iter().map(String::as_str).collect();
+            note_dev_releases(&graph, |name| !had.contains(name));
         }
         if native() {
             // after the snapshot: env.json records its hash (PER-136)
@@ -3310,6 +3310,31 @@ fn is_dev_release(distvname: &str) -> bool {
     distvname.contains("-TRIAL") || distvname.rsplit_once('-').is_some_and(|(_, v)| v.contains('_'))
 }
 
+/// bead's own commands: a note for each exact `== V` requirement (the cpanfile's, `bead add
+/// Foo@V`'s and `bead update Foo@V`'s, or a dist's) that resolved to a developer release
+/// `new` says this run brought into the snapshot, once per module. MetaCPAN, as cpanm asks
+/// it, counts them for `== V` (Time::Local 1.31 to 1.34 are TRIALs only); cpanm and Carmel
+/// take one silently, as the front ends do.
+fn note_dev_releases(graph: &ResolvedGraph, new: impl Fn(&str) -> bool) {
+    let mut seen = HashSet::new();
+    for e in graph.rec.roots.iter().chain(graph.rec.edges.iter().flatten()) {
+        let Some(i) = e.to else { continue };
+        if !is_exact(&e.req) || !seen.insert(e.module.as_str()) {
+            continue;
+        }
+        let a = graph.artifact(i);
+        let name = a.distname();
+        if is_dev_release(&name) && new(&name) {
+            crate::event::say(&format!("{} {} is a developer release: using {name}", e.module, a.version_str_for(&e.module)));
+        }
+    }
+}
+
+/// `== V` alone, not part of a range
+fn is_exact(req: &str) -> bool {
+    req.trim().strip_prefix("==").is_some_and(|v| !v.contains(','))
+}
+
 fn strip_illegal(e: &str) -> String {
     e.split_once(": ").map(|(_, r)| r.to_string()).unwrap_or_else(|| e.to_string())
 }
@@ -4763,6 +4788,10 @@ mod tests {
         assert!(is_dev_release("Foo-Bar-1.23_01"));
         assert!(!is_dev_release("Time-Local-1.35"));
         assert!(!is_dev_release("Foo_Bar-1.0"));
+        assert!(is_exact("== 1.33"));
+        assert!(is_exact("==1.33"));
+        assert!(!is_exact(">= 1.33"));
+        assert!(!is_exact("== 1.33, != 2"));
     }
 
     #[test]

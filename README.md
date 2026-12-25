@@ -373,7 +373,8 @@ perl's own copy satisfies stays with it, even when CPAN has a newer release;
 name it (`bead update Time::Local`) to take the CPAN release, and give your
 perl's version (`bead update Time::Local@1.30`) to go back to it, which drops the
 pin. `bead update Foo@1.33` takes that exact version even when it's only a
-developer (TRIAL) release, as cpanm does, and says so. To change a limit in
+developer (TRIAL) release, as cpanm does, and says so when it pins it; so do
+`bead add Foo@1.33` (which writes `== 1.33`) and `bead install`. To change a limit in
 the cpanfile, use `bead add 'Plack>=1.0050'`. Both `bead update` and
 `bead list --outdated` report [security advisories](#check-for-security-advisories).
 

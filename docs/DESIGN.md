@@ -198,7 +198,10 @@ and exits with a failure status if any suite fails.
   darkpans work the same way. MetaCPAN is used only when an exact or ranged version needs a
   release that is not the latest (as cpanm 1.7 does), and for `Foo@1.23`. MetaCPAN counts
   developer releases for an exact `== V` (not for ranges), so `Foo@1.23` can be a TRIAL, as
-  with cpanm and Carmel; `bead update` says so ("Foo 1.23 is a developer release").
+  with cpanm and Carmel; bead's update, add and install say so, once per module, for each
+  exact requirement that resolved to one the run brought into the snapshot (new, or another
+  release than it pinned), so a no-op install stays quiet ("Foo 1.23 is a developer
+  release: using Foo-1.23-TRIAL"; not with -q, and not in the front ends).
 - **Requirements** merge per CPAN::Meta::Requirements (>=, <=, ==, !=, <, > and ranges).
   Core modules come from the target perl itself (`Module::CoreList` is not assumed; bead
   asks the perl what is installed in its core/site libs and at what version, then caches it).

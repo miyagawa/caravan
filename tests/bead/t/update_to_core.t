@@ -1,6 +1,7 @@
 # bead: `bead update Foo@V`, when core's Foo is V, drops the snapshot's pin of Foo: the run
 # leaves Foo to core, and nothing needs the old pin any more (PER-190). An exact version that
-# is a developer release is used, as cpanm and Carmel do, and bead says so.
+# is a developer release is used, as cpanm and Carmel do, and bead says so when
+# a run brings it into the snapshot (update, add, install), not on every run.
 # The releases come from a darkpan: Text::Abbrev, core in every perl, at a newer version
 # than core's and at core's own, and a dist that requires it.
 use strict;
@@ -39,10 +40,11 @@ sub index_of {
 }
 release("Text-Abbrev-9", 'Text::Abbrev', 9);
 release("Text-Abbrev-$core", 'Text::Abbrev', $core);
+release("Bead-Test-Dev-1", 'Bead::Test::Dev', 1);
 release("Bead-Test-Dev-2-TRIAL", 'Bead::Test::Dev', 2);
 # and a dist that requires it too
 release("Bead-Test-User-1", 'Bead::Test::User', 1, ['Text::Abbrev' => 0]);
-my @rest = (['Bead::Test::Dev', 2, 'Bead-Test-Dev-2-TRIAL'], ['Bead::Test::User', 1, 'Bead-Test-User-1']);
+my @rest = (['Bead::Test::Dev', 1, 'Bead-Test-Dev-1'], ['Bead::Test::User', 1, 'Bead-Test-User-1']);
 index_of(['Text::Abbrev', 9, 'Text-Abbrev-9'], @rest);
 
 $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Text::Abbrev';\nrequires 'Bead::Test::Dev';\nrequires 'Bead::Test::User';\n");
@@ -56,10 +58,41 @@ like $snapshot->(), qr/^  Text-Abbrev-9$/m, "naming it pins the darkpan's 9";
 index_of(['Text::Abbrev', $core, "Text-Abbrev-$core"], @rest);
 $app->cmd_ok($bead, "update", "Text::Abbrev\@$core");
 unlike $snapshot->(), qr/Text-Abbrev/, "\@$core is core's: the pin of 9 goes, though Bead-Test-User requires it";
-like $snapshot->(), qr/^  Bead-Test-Dev-2-TRIAL$/m, "the other pin stays";
+like $snapshot->(), qr/^  Bead-Test-Dev-1$/m, "the other pin stays";
+
+# the TRIAL, which the snapshot doesn't pin yet: each run below starts from Bead-Test-Dev-1
+my @files = map $dir->child($_), qw(cpanfile cpanfile.snapshot cpanfile.snapshot.sha256);
+my @saved = map { -e $_ ? scalar $_->slurp : undef } @files;
+my $restore = sub { for my $i (0..$#files) { defined $saved[$i] ? $files[$i]->spew($saved[$i]) : $files[$i]->remove } };
+index_of(['Text::Abbrev', $core, "Text-Abbrev-$core"], ['Bead::Test::Dev', 2, 'Bead-Test-Dev-2-TRIAL'], $rest[1]);
+my $note = qr/^Bead::Test::Dev 2 is a developer release: using Bead-Test-Dev-2-TRIAL$/m;
 
 $app->cmd_ok($bead, "update", 'Bead::Test::Dev@2');
-like $app->stderr, qr/^Bead::Test::Dev 2 is a developer release: using Bead-Test-Dev-2-TRIAL$/m, "an exact version that's a TRIAL says so";
-like $snapshot->(), qr/^  Bead-Test-Dev-2-TRIAL$/m, "and is used";
+like $app->stderr, $note, "update to an exact version that's a TRIAL says so";
+is scalar(() = $app->stderr =~ /$note/g), 1, "once";
+like $snapshot->(), qr/^  Bead-Test-Dev-2-TRIAL$/m, "and uses it";
+$app->cmd_ok($bead, "update", 'Bead::Test::Dev@2');
+unlike $app->stderr, qr/developer release/, "already pinned: no note";
+
+# bead add Foo@V writes `== V`, which picks the TRIAL too; -q leaves the note out
+$restore->();
+$app->cmd_ok($bead, "add", "-q", 'Bead::Test::Dev@2');
+unlike $app->stderr, qr/developer release/, "add -q: no note";
+like $dir->child('cpanfile')->slurp, qr/^requires 'Bead::Test::Dev', '== 2';$/m, "add writes == 2";
+$restore->();
+$app->cmd_ok($bead, "add", 'Bead::Test::Dev@2');
+like $app->stderr, $note, "add: an exact version that's a TRIAL says so";
+is scalar(() = $app->stderr =~ /$note/g), 1, "once";
+
+# an install that changes nothing doesn't repeat it
+$app->cmd_ok($bead, "install");
+unlike $app->stderr, qr/developer release/, "a no-op install: no note";
+
+# the front ends stay silent, as cpanm and Carmel do
+$restore->();
+$dir->child('cpanfile')->spew($dir->child('cpanfile')->slurp =~ s/^requires 'Bead::Test::Dev';$/requires 'Bead::Test::Dev', '== 2';/mr);
+$app->cmd_ok($bead, "carmel", "install");
+unlike $app->stderr . $app->stdout, qr/developer release/, "bead carmel install: no note";
+like $snapshot->(), qr/^  Bead-Test-Dev-2-TRIAL$/m, "though it uses it";
 
 done_testing;
