@@ -249,6 +249,7 @@ writes each event's text into build.log and hands it to a `Sink`, the renderer:
 
 | event | cpanm's text |
 |---|---|
+| `Resolved { module, dist, pathname }` | (none) |
 | `Working { module }` | `--> Working on Foo` |
 | `Started(Step)` / `Ended { step, result }` | `Configuring Foo-1.0 ... OK` (one line at the end; with -v, `... ` at the start) |
 | `Failed { step, msg, always, log }` | `Building Foo-1.0 ... FAIL`, `! msg`; `log` is the failed command and its output's tail |
@@ -262,9 +263,15 @@ The renderers (`event.rs`):
 
 - `Cpanm`: cpanm's lines, honoring -q/-v and `bead install -q` (errors only). The cpanm,
   cpm, Carmel and Carton front ends and the native commands all show the engine this way.
+- `Json`: one object per line, `{"event": "finished", "dist": "Foo-1.0", "how": "built",
+  "job": 7, "ms": 1234.5}` (`job` ties a dist's events together, `ms` is since bead
+  started). `BEAD_EVENTS=json` prints them on stdout in place of cpanm's lines;
+  `BEAD_EVENTS=json:FILE` appends them to FILE and keeps the terminal as it is. The xt/cpm
+  harness reads what a run built from this file instead of matching build.log.
 
-The renderer is picked once per logger, so an event costs one virtual call. Not on events
-yet: the front ends' own lines (cpm's and `bead install -L`'s "---> Installed N distributions into DIR", Carmel's rollout
+The renderer is picked once per logger, so an event costs one virtual call and a JSON
+object is built only when JSON is on. Not on events yet: the front ends' own lines
+(cpm's and `bead install -L`'s "---> Installed N distributions into DIR", Carmel's rollout
 "Installing Foo-1.0 to local", the native summaries) and the end-of-run failure summary
 (`log::print_failures`, from the `Failed` events' logs); a uv-style renderer for the native
 commands would go here too.

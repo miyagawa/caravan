@@ -682,6 +682,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
 | `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal. |
 | `BEAD_TRACE` | Set to `1` to print build timings on stderr. |
+| `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
 
 ## Working on bead
 

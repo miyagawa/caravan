@@ -871,6 +871,7 @@ impl Engine {
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
             return DepOutcome::Failed;
         };
+        job.emit(&Event::Resolved { module, dist: &dist.distvname, pathname: dist.pathname.as_deref() });
         // another package of a dist the cpanfile takes from git, a url or a dist path
         // (XML::SAX::DocumentLocator, with XML::SAX pinned to a repo): the pinned build, not
         // CPAN's, which would be built too and shadow it in the snapshot (PER-122)

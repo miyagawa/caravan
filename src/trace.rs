@@ -15,6 +15,11 @@ pub fn start() {
     START.get_or_init(Instant::now);
 }
 
+/// Milliseconds since bead started
+pub fn elapsed_ms() -> f64 {
+    START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
 /// Print a trace line when BEAD_TRACE is set.
 pub fn mark(what: impl FnOnce() -> String) {
     static ON: OnceLock<bool> = OnceLock::new();
