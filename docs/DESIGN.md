@@ -882,7 +882,10 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `--with-test` and `--with-develop` add those phases' requirements. The install still
   builds and pins every phase, and `.bead/env.json`'s @INC keeps them, so `bead exec`
   (which puts a rolled-out `local/` first, then the artifacts) still finds test and develop
-  tools. Phases and features are kept apart (`requirements_without(phases, features)`, PER-189), so a
+  tools. They aren't remembered: a later plain `bead install` re-syncs `local/` to the
+  runtime requirements. A marked DIR (PER-148) is bead's and is replaced wholesale, so a
+  file added there by hand is lost on the next rollout; bead doesn't look for one. Phases
+  and features are kept apart (`requirements_without(phases, features)`, PER-189), so a
   cpanfile `feature 'test'` is neither the test phase for `--with-test` nor left out with
   it; `bead carton install --without` names both in one list, as Carton does. The names are cpanm's and cpm's `--with-develop` and cpm's `--with-test`; bead
   install's own `--test` runs tests. `bead carton install` keeps Carton's rule (everything

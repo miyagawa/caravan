@@ -119,9 +119,11 @@ have. Builds come from the artifact repository when they're there.
 
 -L DIR gets a local::lib copy of the project's modules: the runtime requirements of the
 selected features and what they need at run time. --with-test and --with-develop add the
-test and develop requirements; bead install builds those either way, for bead exec. bead
+test and develop requirements; bead install builds those either way, for bead exec. They
+aren't remembered: a later bead install copies the runtime requirements again. bead
 replaces DIR as a whole when its modules change, so it must be new, empty, made by an
-earlier bead install -L, or a lib cpanm -L or Carton installed.
+earlier bead install -L, or a lib cpanm -L or Carton installed. A DIR bead made is bead's:
+files you add there by hand are lost when it's replaced.
 
 The snapshot covers all features. Only the ones you select go on @INC.
 Tests are off by default. Use bead test-deps to test previously built distributions.

@@ -179,7 +179,10 @@ the snapshot and fails if the cpanfile needs something the snapshot doesn't
 have. `local/` gets the runtime requirements of the features you select, and
 what they need at run time, as `carmel rollout` copies. Add `--with-test` or
 `--with-develop` to copy the test or develop requirements too. `bead install`
-builds those either way, so `bead exec` still finds them.
+builds those either way, so `bead exec` still finds them. The flags aren't
+remembered: a later `bead install` copies the runtime requirements again, so
+pass them each time. bead replaces a `-L` directory it made as a whole, so
+don't add files there by hand; they're lost the next time it changes.
 
 ```sh
 bead install --frozen -L local
