@@ -1,6 +1,6 @@
 # bead: native commands work on a project (a cpanfile here or above, up to a git root).
 # `bead install` installs the project and takes no modules: `bead add Foo` adds one, and
-# `bead cpanm` / `bead cpm install` install modules without a project. -L DIR copies the
+# `bead lib install` (or `bead cpanm` / `bead cpm install`) installs modules without a project. -L DIR copies the
 # project into DIR. Run from a subdirectory, the project's files stay at its root.
 use strict;
 use Test::More;
@@ -27,8 +27,7 @@ ok !$app->dir->child('cpanfile')->exists, "bead run doesn't create a cpanfile";
 
 $app->cmd($bead, "install", "-L", "extlib", "File::pushd");
 isnt $app->exit_code, 0, "install with modules fails";
-like $app->stderr, qr/bead cpanm -nL extlib File::pushd/, "... and points to bead cpanm";
-like $app->stderr, qr/bead cpm install -L extlib File::pushd/, "... and bead cpm";
+like $app->stderr, qr/bead lib install -l extlib File::pushd/, "... and points to bead lib install";
 
 $app->write_cpanfile("requires 'Try::Tiny';\n");
 $app->cmd($bead, "install", "Try::Tiny");

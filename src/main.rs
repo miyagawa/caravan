@@ -18,6 +18,7 @@ mod engine;
 mod event;
 mod http;
 mod index;
+mod libs;
 mod log;
 mod meta;
 mod options;
@@ -63,10 +64,14 @@ Work on an existing project
   bead rollout                Put the snapshot's versions into local/ for deployment
 
 Work without a project
-  bead perl install 5.44           Download a ready-to-use perl
-  bead cpanm -nL mylib Plack       Install Plack into mylib/ with cpanm options
-  bead cpm install -L mylib Plack  Install into mylib/ and reuse builds across projects
-  bead cpm install -g Plack        Install for the current perl
+  bead lib install Plack             Install Plack into the site library of the perl on PATH
+  bead lib install -l ~/perl5 Plack  Install into the local::lib ~/perl5
+  bead perl install 5.44             Download a ready-to-use perl
+  bead cpanm -nL mylib Plack         Install with cpanm's options (bead cpm: cpm's)
+
+A module for a project, or for a perl
+  bead add Perl::Tidy                Use Perl::Tidy in this project
+  bead lib install Perl::Tidy        `use Perl::Tidy` (and run perltidy) outside a project
 
 Each built distribution is an artifact. Projects share these builds in the
 artifact repository, ~/.bead/builds/ by default.
@@ -79,7 +84,7 @@ struct Cli {
     command: Command,
 }
 
-const COMMAND_HELP: &str = "{usage-heading} {usage}\n\n{about}\n\n{all-args}{after-help}";
+pub(crate) const COMMAND_HELP: &str = "{usage-heading} {usage}\n\n{about}\n\n{all-args}{after-help}";
 
 #[derive(Subcommand)]
 enum Command {
@@ -225,6 +230,18 @@ Provide any local, URL or Git sources separately.")]
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Install modules into a perl's site library or a local::lib
+    #[command(subcommand_required = true, arg_required_else_help = true)]
+    Lib {
+        #[command(subcommand)]
+        cmd: libs::LibCommand,
+    },
+    /// List, download and choose perl versions
+    #[command(disable_help_flag = true)]
+    Perl {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// cpanm-compatible interface: takes cpanm's options verbatim
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Cpanm {
@@ -249,12 +266,6 @@ Provide any local, URL or Git sources separately.")]
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// List, download and choose perl versions
-    #[command(disable_help_flag = true)]
-    Perl {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
     /// Internal hooks used by the test suite
     #[command(hide = true)]
     Debug {
@@ -266,7 +277,7 @@ Provide any local, URL or Git sources separately.")]
 #[derive(clap::Args)]
 pub(crate) struct ProjectInstallArgs {
     /// Not taken: bead install installs the project (bead add Foo adds a module to it;
-    /// bead cpanm / bead cpm install modules without one)
+    /// bead lib install installs modules without one)
     #[arg(hide = true)]
     targets: Vec<String>,
     /// Replace DIR with a local::lib copy of the project modules
@@ -612,6 +623,9 @@ fn add_main(args: Vec<String>) -> ExitCode {
 /// What a front end other than bead's own CLI (cpm) adds to an install of modules
 #[derive(Default)]
 pub(crate) struct InstallExtra {
+    /// `bead lib install`'s destination and its rules (refuse an unwritable site library, the
+    /// perl outside any project, the shell's lib variables ignored); None: cpm's -L / -g
+    pub lib_dest: Option<libs::Dest>,
     /// versions to prefer (cpm: cpanfile.snapshot), falling back to the usual lookups
     pub pins: Option<index::PackagesIndex>,
     pub cascade: bool,
@@ -654,7 +668,7 @@ fn is_help(args: &[String]) -> bool {
 /// `--cooldown 7d` / `--cooldown=7d` (PER-91), for the commands that pick versions: taken out
 /// of the arguments before they're parsed, and set for the run. Nothing after `--` is looked at.
 fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
-    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "update" | "list" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
+    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "update" | "list" | "lib" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
     // carmel/carton exec and run: what follows is the command's, --cooldown included (PER-116)
     let sub = if matches!(prog, "carmel" | "carton") { argv.get(1) } else { argv.get(1).filter(|c| matches!(c.as_str(), "carmel" | "carton")).and(argv.get(2)) };
     if !picks || sub.is_some_and(|c| matches!(c.as_str(), "exec" | "run")) {
@@ -700,13 +714,17 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         // the old shape (bead install -L DIR Foo / -g Foo): modules go through the cpanm and
         // cpm commands, or into the project with bead add
         let names = if a.targets.is_empty() { "Foo".to_string() } else { a.targets.join(" ") };
-        let dir = a.local_lib.as_deref().unwrap_or("DIR");
         eprintln!("error: bead install installs the project and takes no modules.\n");
-        eprintln!("  bead add {names:<24} add to this project's cpanfile and install");
-        eprintln!("  bead cpanm -nL {dir} {names:<14} install into a lib, as cpanm does");
-        eprintln!("  bead cpm install -L {dir} {names:<9} the same, as cpm does (bead's artifact repository and speed)");
-        if a.global {
-            eprintln!("  bead cpm install -g {names:<12} into the perl's site library");
+        let lines = [
+            (format!("bead add {names}"), "add to this project's cpanfile and install".to_string()),
+            match &a.local_lib {
+                Some(dir) => (format!("bead lib install -l {dir} {names}"), format!("install into the local::lib {dir}")),
+                None => (format!("bead lib install {names}"), "install into the perl's site library, outside any project".to_string()),
+            },
+        ];
+        let w = lines.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
+        for (c, what) in &lines {
+            eprintln!("  {c:<w$}  {what}");
         }
         return ExitCode::from(2);
     }
@@ -822,7 +840,7 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<PathBuf, ExitCode>
             eprintln!("bead add starts one only at a Git root or in an empty directory, and never in $HOME.\n");
         }
         eprintln!("  bead init                start a project here");
-        eprintln!("  bead cpanm -nL DIR Foo   install modules into a lib without a project");
+        eprintln!("  bead lib install Foo     install modules into a perl or a local::lib without a project");
         return Err(ExitCode::from(2));
     };
     carmel::set_project_root(&root);
@@ -834,8 +852,9 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<PathBuf, ExitCode>
     Ok(root)
 }
 
-pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
-    let Some(local_lib) = a.local_lib.clone().or_else(|| a.global.then(String::new)) else {
+pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
+    let lib_dest = x.lib_dest.take();
+    let Some(local_lib) = a.local_lib.clone().or_else(|| (a.global || lib_dest.is_some()).then(String::new)) else {
         eprintln!("! Outside a project (no cpanfile here or above), bead install with modules needs");
         eprintln!("! -L DIR (a lib to install into) or -g (global). To start a project: bead init");
         return ExitCode::from(2);
@@ -864,39 +883,69 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
     let home = bead_home();
     let staging = home.join("tmp").join(format!("install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
-    // where the closure goes: -L DIR (self-contained), or the site lib / ~/perl5 for -g
+    // where the closure goes: bead lib's destination; for cpm, -L DIR (self-contained), or
+    // the site lib / ~/perl5 for -g. Outside cpm's -L, the perl is never a project's pin.
     let mut found_perl = None;
-    let (layout, final_lib, where_) = if a.global {
-        let perl = match perl::Perl::find(a.perl.as_deref()) {
+    let find_perl = |explicit: Option<&str>| {
+        perl::Perl::find_unpinned(explicit)
+            .map(|mut p| {
+                // BEAD_TEST_SITE_DIR stands in for the site library: the real one isn't installed
+                if store::test_site_dir().is_some() {
+                    let site = [p.cfg("sitelibexp").to_string(), p.cfg("sitearchexp").to_string()];
+                    p.inc.retain(|d| !site.iter().any(|s| !s.is_empty() && d.starts_with(s.as_str())));
+                }
+                p
+            })
+            .map_err(|e| {
+                eprintln!("! {e:#}");
+                ExitCode::from(1)
+            })
+    };
+    // (layout, the lib that counts as installed, its name, self-contained, the layout's
+    // archname is only known once the engine has its perl)
+    let (layout, final_lib, where_, self_contained, rebase) = if let Some(dest) = &lib_dest {
+        let perl = match find_perl(a.perl.as_deref()) {
             Ok(p) => p,
-            Err(e) => {
-                eprintln!("! {e}");
-                return ExitCode::from(1);
-            }
+            Err(code) => return code,
+        };
+        let Some(layout) = dest.layout(&perl) else {
+            eprintln!("! {} doesn't say where its site library is: use -l DIR", perl.path.display());
+            return ExitCode::from(1);
+        };
+        if let Err(code) = libs::preflight(dest, &perl, &layout, a.perl.is_some() || std::env::var("BEAD_PERL").is_ok_and(|v| !v.is_empty())) {
+            return code;
+        }
+        let where_ = dest.describe(&layout);
+        found_perl = Some(perl);
+        (layout, dest.final_lib(), where_, dest.contained(), false)
+    } else if a.global {
+        let perl = match find_perl(a.perl.as_deref()) {
+            Ok(p) => p,
+            Err(code) => return code,
         };
         let r = match store::Layout::site(&perl).filter(|l| l.writable()) {
             Some(l) => {
                 let w = l.lib.display().to_string();
-                (l, None, w)
+                (l, store::test_site_dir().map(|d| d.to_string_lossy().into_owned()), w, false, false)
             }
             None => {
                 let home = options::expand_tilde("~/perl5");
                 eprintln!("! Can't write to {}: installing modules to {home}", perl.cfg("installsitelib"));
                 eprintln!("! Use them with: PERL5LIB={home}/lib/perl5 PATH={home}/bin:$PATH");
-                (store::Layout::base(std::path::Path::new(&home), &perl.archname), Some(home.clone()), home)
+                (store::Layout::base(std::path::Path::new(&home), &perl.archname), Some(home.clone()), home, false, false)
             }
         };
         found_perl = Some(perl);
         r
     } else {
         let lib = std::path::absolute(&local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(local_lib.clone());
-        (store::Layout::base(std::path::Path::new(&lib), ""), Some(lib.clone()), lib)
+        (store::Layout::base(std::path::Path::new(&lib), ""), Some(lib.clone()), lib, true, true)
     };
     let o = options::Options {
         local_lib: Some(staging.to_string_lossy().into_owned()),
         final_lib: final_lib.clone(),
         store_install: true,
-        self_contained: !a.global,
+        self_contained,
         pod2man: false,
         notest: a.no_test || !a.test,
         force: a.force,
@@ -908,7 +957,8 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         resolvers,
         install_types: rels.iter().map(|r| r.to_string()).collect(),
         features: a.features.iter().map(|f| (f.clone(), true)).chain(a.all_features.then(|| ("__all".to_string(), true))).collect(),
-        perl: a.perl,
+        // the perl found above is the one; the engine looks only for cpm's -L
+        perl: if found_perl.is_some() { None } else { a.perl },
         verbose: a.verbose,
         quiet: a.quiet,
         argv: a.targets,
@@ -999,22 +1049,33 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         names.into_iter().filter(|n| all_features || wanted.contains(n)).collect()
     }) };
     trace::mark(|| format!("closure: {} of {} dists ({} with edges)", closure.len(), loaded.len(), edges.values().filter(|e| !e.is_empty()).count()));
-    let layout = if a.global { layout } else { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) };
+    let layout = if rebase { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) } else { layout };
+    if lib_dest.is_some() {
+        libs::audit(&closure);
+    }
+    let lib_perl = lib_dest.as_ref().map(|_| engine.perl().clone());
     let perl_path = engine.perl().path.clone();
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
     let jobs: Vec<store::Rollout> = closure.iter().map(|a| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)), meta: Some(store::meta_dir(a, &layout)) }).collect();
     let mut failed = false;
+    let mut installed = vec![];
     for (a, r) in closure.iter().zip(store::rollout_all(&perl_path, &jobs, &layout)) {
-        if let Err(e) = r {
-            eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
-            failed = true;
+        match r {
+            Ok(files) => installed.push((*a, files)),
+            Err(e) => {
+                eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
+                failed = true;
+            }
         }
     }
     trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
     if !closure.is_empty() {
         event::report(a.verbose, false, &event::Event::Installed { n: closure.len(), into: &where_, kept });
+    }
+    if let (Some(dest), Some(perl)) = (&lib_dest, &lib_perl) {
+        libs::finish(dest, perl, &layout, &installed);
     }
     if ok && !failed { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
@@ -1150,6 +1211,7 @@ fn real_main() -> ExitCode {
                 carmel::main_native(["exec".to_string()].into_iter().chain(perl.then(|| "perl".to_string())).chain(r.rest).collect())
             }
         }
+        Command::Lib { cmd } => libs::main(cmd),
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

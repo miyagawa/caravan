@@ -897,7 +897,11 @@ impl Layout {
     }
 
     /// The perl's site directories (installsitelib and friends), as a global install uses.
+    /// BEAD_TEST_SITE_DIR (for bead's own tests) stands an install base in for them.
     pub fn site(perl: &crate::perl::Perl) -> Option<Layout> {
+        if let Some(d) = test_site_dir() {
+            return Some(Layout::base(&d, &perl.archname));
+        }
         let dir = |k: &str| Some(perl.cfg(k)).filter(|v| !v.is_empty()).map(PathBuf::from);
         let bin = dir("installsitebin")?;
         Some(Layout {
@@ -910,9 +914,9 @@ impl Layout {
         })
     }
 
-    /// Can we install here? (the lib, arch and bin dirs, or their nearest existing parents, are writable)
+    /// Can we install here? (the lib, arch, bin and script dirs, or their nearest existing parents, are writable)
     pub fn writable(&self) -> bool {
-        [&self.lib, &self.arch, &self.bin].iter().all(|d| {
+        [&self.lib, &self.arch, &self.bin, &self.script].iter().all(|d| {
             let mut p: &Path = d;
             loop {
                 if p.exists() {
@@ -927,6 +931,12 @@ impl Layout {
             }
         })
     }
+}
+
+/// BEAD_TEST_SITE_DIR: an install base that stands in for every perl's site library, so the
+/// test suite can install "into the perl" without touching a real one. Not for users.
+pub fn test_site_dir() -> Option<PathBuf> {
+    std::env::var_os("BEAD_TEST_SITE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// Files that can't be Mach-O or ELF binaries, by extension, so the rollout doesn't open each

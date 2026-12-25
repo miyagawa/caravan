@@ -79,6 +79,25 @@ impl Perl {
         Perl::detect_cached(&path)
     }
 
+    /// The perl for work outside a project (`bead lib`, `bead cpm install -g`): --perl, then
+    /// $BEAD_PERL, then the perl on PATH. Never the .perl-version pin or a perl a cpanfile's
+    /// `requires 'perl'` selects, as `find` takes for project commands. A plenv shim on PATH
+    /// is still resolved by plenv's rules, which read a .perl-version of their own.
+    pub fn find_unpinned(explicit: Option<&str>) -> Result<Perl> {
+        let env = std::env::var("BEAD_PERL").ok().filter(|v| !v.is_empty());
+        let resolved = match (explicit, &env) {
+            (Some(p), _) => crate::perls::resolve(p)?,
+            (None, Some(v)) => crate::perls::resolve(v).context("the perl in $BEAD_PERL")?,
+            (None, None) => None,
+        };
+        let path = match resolved {
+            Some(p) => p,
+            None => which("perl").ok_or_else(|| anyhow!("perl not found in PATH"))?,
+        };
+        let path = resolve_plenv_shim(&path).unwrap_or(path);
+        Perl::detect_cached(&path)
+    }
+
     /// `detect`, cached in <cache>/perl/ by the binary's path, size and mtime and the
     /// environment that changes @INC.
     pub fn detect_cached(path: &Path) -> Result<Perl> {
@@ -477,7 +496,7 @@ impl Drop for TraceDone {
 /// PLENV_VERSION, then .perl-version / .plenv-version from PLENV_DIR or the current
 /// directory upward, then $PLENV_ROOT/{version,global,default}). None for "system", for
 /// a version that isn't installed, or when it's not a shim; the caller then runs the shim.
-fn is_plenv_shim(path: &Path) -> bool {
+pub(crate) fn is_plenv_shim(path: &Path) -> bool {
     path.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "shims") && path.parent().and_then(Path::parent).is_some_and(|r| r.join("versions").is_dir())
 }
 

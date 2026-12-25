@@ -1,0 +1,120 @@
+# bead: `bead lib install/list/uninstall` install modules outside a project, into a perl's
+# site library (-l DIR: a local::lib; -L DIR: a self-contained one) (PER-138).
+# BEAD_TEST_SITE_DIR stands a temp dir in for the site library: no real perl is touched.
+use strict;
+use Test::More;
+use Bead::XT;
+use Bead::XT::CLI 'carmel';
+
+plan skip_all => "bead only" unless Bead::XT::is_bead();
+
+my $bead = Bead::XT::bead_bin();
+my $app = cli();
+$app->cmd_ok("git", "init", "-q", ".");
+my $dir = $app->dir;
+my $site = $dir->child('site');
+local $ENV{BEAD_TEST_SITE_DIR} = "$site";
+
+# into the site library
+$app->cmd($bead, "lib", "install", "Try::Tiny");
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stderr, qr/^---> Installing into \Q$site\E\S* for perl 5\.\d+\.\d+ \(\S+\)$/m, "says where and for which perl first";
+ok $site->child('lib/perl5/Try/Tiny.pm')->exists, "installed into the site library";
+my @packlist = glob("$site/lib/perl5/*/auto/Try/Tiny/.packlist");
+ok @packlist, "... with a .packlist";
+
+$app->cmd_ok($bead, "lib", "list");
+like $app->stdout, qr/^Try::Tiny \(\d[\d.]*\)$/m, "lib list shows it";
+
+$app->cmd($bead, "lib", "install", "Try::Tiny");
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout . $app->stderr, qr/Try::Tiny is up to date/, "installing it again keeps the newest release";
+
+$app->cmd_ok($bead, "lib", "uninstall", "--dry-run", "Try::Tiny");
+like $app->stdout, qr/^Would remove Try-Tiny-[\d.]+ from /m, "--dry-run says what it would remove";
+like $app->stdout, qr{Try/Tiny\.pm$}m, "... the module's files";
+ok $site->child('lib/perl5/Try/Tiny.pm')->exists, "... and removes nothing";
+
+$app->cmd_ok($bead, "lib", "uninstall", "Try::Tiny");
+like $app->stdout, qr/^Removed Try-Tiny-[\d.]+ /m, "lib uninstall removes it";
+like $app->stderr, qr/Dependencies stay installed/, "... and says dependencies stay";
+ok !$site->child('lib/perl5/Try/Tiny.pm')->exists, "... its files";
+my @meta = glob("$site/lib/perl5/*/.meta/Try-Tiny-*");
+ok !@meta, "... and its install record";
+$app->cmd_ok($bead, "lib", "list");
+unlike $app->stdout, qr/Try::Tiny/, "lib list doesn't show it any more";
+
+$app->cmd($bead, "lib", "uninstall", "strict");
+isnt $app->exit_code, 0, "uninstalling a core module fails";
+like $app->stderr, qr/strict is part of perl itself/, "... and says why";
+$app->cmd($bead, "lib", "uninstall", "No::Such::Module");
+isnt $app->exit_code, 0, "uninstalling what isn't there fails";
+like $app->stderr, qr/No::Such::Module isn't installed in /;
+
+# an unwritable site library: refused before building, and no ~/perl5 fallback
+my $ro = $dir->child('ro');
+$ro->mkpath;
+chmod 0555, "$ro";
+{
+    local $ENV{BEAD_TEST_SITE_DIR} = "$ro/site";
+    $app->cmd($bead, "lib", "install", "Try::Tiny");
+    is $app->exit_code, 2, "an unwritable site library is refused";
+    like $app->stderr, qr/Can't write to /, "... saying so";
+    like $app->stderr, qr/bead lib install -l ~\/perl5/, "... and suggests a local::lib";
+    unlike $app->stderr, qr/sudo/, "... never sudo";
+    unlike $app->stderr, qr/Installing into|Fetching|Building/, "... before anything is built";
+}
+chmod 0755, "$ro";
+
+# -l DIR: a local::lib, with its commands; the shell's PERL5LIB doesn't count as installed
+$app->cmd($bead, "lib", "install", "-l", "ll", "App::FatPacker");
+is $app->exit_code, 0 or diag $app->stderr;
+ok $dir->child('ll/lib/perl5/App/FatPacker.pm')->exists, "-l DIR installs into DIR";
+ok -x $dir->child('ll/bin/fatpack'), "... with its scripts in DIR/bin";
+like $app->stderr, qr{export PERL5LIB="/\S*/ll/lib/perl5\$}, "... and says how to use it";
+like $app->stderr, qr{export PATH="/\S*/ll/bin:}, "... and its commands";
+$app->cmd_ok($bead, "lib", "list", "-l", "ll");
+like $app->stdout, qr/^App::FatPacker \(/m, "lib list -l DIR";
+
+$app->cmd($bead, "lib", "install", "-l", "a", "File::pushd");
+is $app->exit_code, 0 or diag $app->stderr;
+$app->cmd("sh", "-c", "PERL5LIB=$dir/a/lib/perl5 exec $bead lib install -l b File::pushd");
+is $app->exit_code, 0 or diag $app->stderr;
+ok $dir->child('b/lib/perl5/File/pushd.pm')->exists, "a module only on the shell's PERL5LIB is installed anyway";
+
+# -L DIR: self-contained
+$app->cmd($bead, "lib", "install", "-L", "cont", "File::pushd");
+is $app->exit_code, 0 or diag $app->stderr;
+ok $dir->child('cont/lib/perl5/File/pushd.pm')->exists, "-L DIR installs into DIR";
+
+# a project's local::lib copy is refused
+$dir->child('copy')->mkpath;
+$dir->child('copy/.bead-rollout')->touch;
+$app->cmd($bead, "lib", "install", "-l", "copy", "File::pushd");
+is $app->exit_code, 2, "a bead install -L copy is refused";
+like $app->stderr, qr/local::lib copy/;
+
+# in a project: bead lib and bead cpm install -g use PATH's perl, not the one the project asks for
+$app->write_cpanfile("requires 'perl', '5.099';\n");
+{
+    local $ENV{BEAD_NO_PERL_DOWNLOAD} = 1;
+    $app->cmd($bead, "lib", "install", "File::pushd");
+    is $app->exit_code, 0 or diag $app->stderr;
+    ok $site->child('lib/perl5/File/pushd.pm')->exists, "bead lib install in a project ignores its perl";
+    $app->cmd($bead, "cpm", "install", "-g", "Try::Tiny");
+    is $app->exit_code, 0 or diag $app->stderr;
+    ok $site->child('lib/perl5/Try/Tiny.pm')->exists, "bead cpm install -g in a project too";
+}
+
+$app->cmd($bead, "install", "-g", "Try::Tiny");
+isnt $app->exit_code, 0, "bead install -g Foo fails";
+like $app->stderr, qr/bead lib install Try::Tiny/, "... and points to bead lib install";
+
+$app->cmd_ok($bead, "--help");
+like $app->stdout, qr/^  lib\s+Install modules into a perl's site library or a local::lib$/m, "bead --help lists lib";
+for my $cmd (qw(install list uninstall)) {
+    $app->cmd_ok($bead, "lib", $cmd, "--help");
+    like $app->stdout, qr/^Usage: bead lib \Q$cmd\E\b/m, "lib $cmd --help";
+}
+
+done_testing;

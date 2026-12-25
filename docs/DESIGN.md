@@ -43,7 +43,7 @@ Native commands (`bead --help` has the full list and options):
 | `install` | carmel install | the cpanfile into the artifact repository + cpanfile.snapshot; `--frozen`: exactly the snapshot; `--cached`: from vendor/cache only |
 | `install -L local` | carmel rollout / carton install | ... and copy the project's runtime modules into `local/` (skipped when unchanged) |
 | `rollout [DIR]` | carton install --deployment | `install --frozen -L DIR` (DIR: `local`): the snapshot's versions into DIR for deployment |
-| `install -L DIR Foo` / `-g Foo` | uv pip install --target / --system | modules into a lib, never the cpanfile (in a project too) |
+| `lib install Foo` / `-l DIR Foo` / `-L DIR Foo` | cpanm Foo / cpanm -l / cpanm -L (uv pip install --system / --target) | modules outside a project: into a perl's site library or a local::lib, from the artifact repository, never the cpanfile (in a project too); `lib list`, `lib uninstall` |
 | `add Foo Foo@1.2 'Foo>=1.0,<2'` / `remove Foo` | (new, uv style) | edit the cpanfile, then install |
 | `update [Foo]` | carton update | newest versions the cpanfile's ranges allow |
 | `package` | carmel package / carton bundle | archives, build tools included, into vendor/cache |
@@ -105,6 +105,7 @@ remove it when the work goes back to perl.
 | `snapshot.rs` | Carton::Snapshot (parser and emitter) | | unit round trip, xt/carton and xt/carmel suites; all 22 real snapshots on this machine round-trip as Carton's parser and emitter do | the emitter follows Carton::Snapshot::Emitter's layout; requirements are read through requirements.rs, as Carton reads them through CMR (`>= 0, != 6.04` becomes `!= 6.04`) |
 | `unpack.rs` | Archive::Tar / `tar`, Archive::Zip | no tar binary needed; parallel unpack | unit tests, xt suites, xt/diff | path sanitizing; `BEAD_DISABLE=par-unpack` |
 | `perl.rs` `Layout`, `.bead/Bead/Setup.pm` | local::lib's paths and env; Carmel::Setup | | xt suites | |
+| `libs.rs` (`bead lib list` / `uninstall`) | ExtUtils::Packlist (reading a .packlist: a path, then ` key=value` attributes), ExtUtils::Installed's view of what's installed where, cpanm -U's packlist-based removal | the records are plain files, read once; no perl or extra module needed | unit tests; xt/carmel `native_lib.t` | only the destination's own records (`.meta/*/install.json`, `auto/**/.packlist` under its arch dir), not everything on `@INC` as ExtUtils::Installed lists. Removal checks every path is under the destination first and keeps files another .packlist lists; empty directories left behind are removed up to the destination's own |
 | `distroprefs.rs` | CPAN::Distroprefs (finding and matching prefs documents) and CPAN::Distribution's patch step (`_patch_p_parameter`'s -p0/-p1 guess, `patch -N --fuzz=3`) | bead reads the user's CPAN.pm prefs without CPAN.pm, YAML.pm or a perl to run them in | unit tests; xt/carmel `native_distroprefs.t` | patterns are Rust regexes (no look-around or backreferences: such a document is reported and skipped). `module` matches the dist's main module (Dist-Name as Dist::Name), not every package in it, so a document is known to apply before the release is fetched. Patches are local files only (CPAN.pm can download a patch named by a CPAN path) |
 
 ## Artifact repository
@@ -605,9 +606,6 @@ the same. Output and logs are not part of parity. Intentional differences are li
 - Integrity hashes in the snapshot: Carton's format has none. Keep a sidecar file, or add a
   field (and check that carton/carmel ignore unknown fields)?
 - Default `-j`: number of CPUs, or capped (tests of some dists are heavy and flaky in parallel)?
-- `bead install Foo` with no project: cpanm behavior (site lib) or uv behavior (refuse
-  unless `-L`/`--global`)? Proposed: cpanm mode does cpanm behavior; `bead install` with no
-  cpanfile and no `-L` installs into `~/.bead/global` like `uv tool`, and prints how to use it.
 - cpanfile evaluation: decided (PER-101). Perl always evaluates the cpanfile, through a
   core-only shim implementing the DSL; the native Rust parser is gone. The cpanfile is read
   once per command, so one perl start (~14 ms) buys exact semantics. `xt/cpanfile-diff`
@@ -805,12 +803,32 @@ added, and a `.bead/` or snapshot that wasn't there before.
   to run `bead install`; when the cpanfile, snapshot or a build changed, it warns. `bead
   carmel run`/`exec` and `bead carton exec`/`run` keep Carmel's and Carton's behaviour
   (neither installs).
-- `bead install` takes no modules: it installs the project (uv's `uv sync`). Installing
-  modules without a project is the compatibility commands' job, `bead cpanm -nL DIR Foo` or
-  `bead cpm install -L DIR Foo` / `-g Foo` (uv's `uv pip install`, RubyGems' `gem install`
-  next to Bundler), with those tools' options and defaults; `bead install Foo` and
-  `bead install -L DIR Foo` say so. (It was npm's shape first, `install Foo` = `add Foo` in
-  a project, then `install -L DIR Foo` / `-g Foo` anywhere; either way `install` meant two
-  things, and its options applied to one or the other.)
+- `bead install` takes no modules: it installs the project (uv's `uv sync`). Modules
+  outside a project go through `bead lib install Foo` (the perl's site library), `-l DIR`
+  (a local::lib, as cpanm -l) or `-L DIR` (self-contained, as cpanm -L): uv's
+  `uv pip install`, RubyGems' `gem install` next to Bundler. A separate noun keeps
+  `install`'s options meaning one thing, and `lib` covers both a perl and a local::lib
+  (`global -l ~/perl5` would read as a contradiction). `bead install Foo`,
+  `bead install -L DIR Foo` and `bead install -g Foo` point to `bead add` and
+  `bead lib install`. (It was npm's shape first, `install Foo` = `add Foo` in a project,
+  then `install -L DIR Foo` / `-g Foo` anywhere; either way `install` meant two things.)
+  `bead cpanm` and `bead cpm install -L/-g` stay, with those tools' options and defaults.
+- `bead lib` reuses `install_with` (behind `bead cpm install -g`/`-L`) with its own policy
+  (PER-138): the perl is `--perl`, `$BEAD_PERL` or PATH's (`Perl::find_unpinned`: no
+  `.perl-version`, no cpanfile `requires 'perl'`; `bead cpm install -g` uses it too);
+  `-l` and the site library aren't self-contained, `-L` is; an unwritable site library
+  (lib, arch, bin or script dir) is refused before building, with no `~/perl5` fallback
+  (cpm -g keeps cpm's); a directory with `.bead-rollout` or `.carmel` is refused (the next
+  project install replaces it); under sudo with a `~/.bead` of another user's it refuses
+  (root-owned files in their artifact repository). The shell's `PERL5LIB`, `PERL_MM_OPT`,
+  `PERL_MB_OPT` and `PERL_LOCAL_LIB_ROOT` are removed from bead's environment first, so
+  neither the installed-module checks (the perl's `@INC` as bead reads it) nor the builds see
+  another library. The closure is checked against the security advisories (warnings) before
+  it's copied in; install records an upgrade replaced (`.meta/<old dist>`) are removed.
+  `lib list` and `lib uninstall` read `<arch>/.meta/*/install.json` and `<arch>/auto/**/.packlist`.
+  Uninstall refuses a .packlist with a path outside the destination's directories, keeps a
+  file another .packlist lists, and never touches dependencies. Tests set
+  `BEAD_TEST_SITE_DIR`, an install base that stands in for the site library (the real
+  site directories are dropped from `@INC` then), so no real perl is installed into.
 - `carmel add`, `carmel remove` and `carmel rollout --path DIR` are available through the
   Carmel interface too.

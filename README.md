@@ -202,7 +202,8 @@ With Carton, run `carton install --cached` instead.
 | Get a copy in `local/lib/perl5` and `local/bin` | `bead install -L local` |
 | Deploy the snapshot's versions into `local/` | `bead rollout` |
 | Use the CPAN archives in `vendor/cache` | `bead install --cached` |
-| Install one module without a project | `bead cpm install -L mylib Plack` |
+| Use a module outside a project | `bead lib install Plack` |
+| Install a module into a local::lib | `bead lib install -l ~/perl5 Plack` |
 
 `--frozen` leaves the snapshot unchanged and fails if it's missing or can't
 satisfy the cpanfile. `--cached` uses only `vendor/cache` for CPAN archives
@@ -414,6 +415,47 @@ and commit its snapshot.
 Without any of these options or a block, a script uses the project's modules.
 Outside a project it starts with perl's core modules.
 
+## Install modules outside a project
+
+`bead install` installs a project. To `use` a module from a perl itself, outside
+any project, install it into that perl's site library or into a local::lib:
+
+```sh
+bead lib install Perl::Tidy              # into the site library of the perl on PATH
+bead lib install -l ~/perl5 Plack        # into the local::lib ~/perl5
+bead lib install -L extlib Plack         # into extlib, with every non-core dependency
+bead lib install --perl 5.44 Plack       # into a perl bead downloaded
+bead lib list                            # what's installed there
+bead lib uninstall --dry-run Plack       # what uninstalling would remove
+bead lib uninstall Plack
+```
+
+Builds come from the artifact repository, as for projects, so a module a project
+already built isn't built again. Modules already in the destination satisfy
+dependencies. `-l` also counts the perl's site library; `-L` counts only perl's
+core modules. Either way bead only adds to the directory. Installing a module
+again upgrades it to the newest release (within the [cooldown](#wait-before-taking-new-releases)),
+which can change what other programs using that perl or lib load. `--reinstall`
+rebuilds it. Scripts go into the destination's `bin`. For a perl managed by plenv,
+run `plenv rehash` afterwards. For a local::lib, bead prints the `PERL5LIB` and
+`PATH` lines to use it.
+
+The perl is `--perl`, then `BEAD_PERL`, then the perl on `PATH`, never the
+project's `.perl-version`. A plenv shim on `PATH` still follows plenv's rules,
+which read `.perl-version` too, so bead prints the perl and the destination
+before building. bead ignores the shell's `PERL5LIB`, `PERL_MM_OPT`,
+`PERL_MB_OPT` and `PERL_LOCAL_LIB_ROOT`: an active local::lib is used only when
+you name it with `-l`.
+
+If the site library isn't writable, as with a system perl, bead refuses and
+suggests `-l ~/perl5` or a perl of your own. It never runs sudo. It also refuses
+a directory made by `bead install -L` or `carmel rollout`, because the project's
+next install there replaces it.
+
+`bead lib uninstall` removes the files the distribution's `.packlist` lists,
+the `.packlist` and its install record. It leaves dependencies installed,
+and a file another distribution's `.packlist` also lists.
+
 ## Manage perls
 
 ```sh
@@ -451,7 +493,8 @@ existing `.perl-version`.
    does, then tries a matching download.
 
 `bead cpm`, `bead carmel` and `bead carton` also use the pinned perl for builds
-and can download it. `bead cpanm` normally uses the perl on `PATH`. Its
+and can download it. `bead lib` and `bead cpm install -g` don't: they use
+`--perl`, `BEAD_PERL` or the perl on `PATH`. `bead cpanm` normally uses the perl on `PATH`. Its
 `--perl` option takes a path or an already installed version.
 
 bead downloads [ready-to-use perls](https://github.com/skaji/relocatable-perl)
@@ -613,10 +656,13 @@ bead cpm install -L mylib Plack
 bead cpm install -g Plack
 ```
 
-The first two are alternatives for installing into `mylib/`. `bead cpanm`
-runs the distribution's install step and `-n` skips tests. `bead cpm` reuses
-builds across projects and skips tests by default. Use `-g` for the perl's
-site library, with `~/perl5` as a fallback if it's unwritable.
+[`bead lib install`](#install-modules-outside-a-project) is bead's own command
+for this. These take cpanm's and cpm's options instead. The first two install
+into `mylib/`. `bead cpanm` runs the distribution's install step and `-n` skips
+tests. `bead cpm` reuses builds across projects and skips tests by default. Use
+`-g` for the perl's site library, with `~/perl5` as a fallback if it's
+unwritable, as cpm does. `bead cpm install -g` uses the perl on `PATH` (or
+`--perl`, `BEAD_PERL`), not a project's pinned one.
 
 ### Keep existing commands
 

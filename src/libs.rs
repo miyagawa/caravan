@@ -1,0 +1,633 @@
+//! `bead lib`: modules outside a project, installed into a perl's site library or a
+//! local::lib (PER-138). Builds come from the artifact repository through `install_with`, as
+//! for `bead cpm install -g` / `-L`; what differs is the policy: which perl, where the modules
+//! go, what counts as installed already, and what happens when that place isn't writable.
+//! `lib list` and `lib uninstall` read the .packlist and `.meta/<dist>/install.json` records
+//! an install leaves in the destination.
+
+use crate::perl::Perl;
+use crate::store::{self, Layout};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+
+#[derive(clap::Subcommand)]
+pub(crate) enum LibCommand {
+    /// Install modules and their dependencies into a perl's site library or a local::lib
+    #[command(help_template = crate::COMMAND_HELP, after_help = "Without -l or -L, modules go into the site library of the perl: --perl, else $BEAD_PERL,
+else the perl on your PATH (not the project's .perl-version; a plenv shim on PATH still
+follows plenv's own .perl-version rules). bead prints the perl and the destination first.
+
+  bead lib install Perl::Tidy               Use Perl::Tidy (and perltidy) from this perl
+  bead lib install -l ~/perl5 Plack         Install into the local::lib ~/perl5
+  bead lib install -L extlib Plack          Install Plack and all its non-core dependencies into extlib
+  bead lib install --perl 5.44 Plack        Install into a perl bead downloaded
+
+Modules already in DIR satisfy dependencies; -l also counts the perl's site library, -L
+only its core modules. Both only add to DIR. Installing a module again upgrades it to the
+newest release (within the cooldown), which can affect other programs using that perl or
+lib; --reinstall rebuilds it. Scripts go into the destination's bin directory.
+
+The shell's PERL5LIB, PERL_MM_OPT, PERL_MB_OPT and PERL_LOCAL_LIB_ROOT are ignored, so
+an active local::lib is never used unless you name it with -l. If the site library isn't
+writable, bead refuses: use -l ~/perl5, or a perl of your own (bead perl install).
+
+Other options
+
+  --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules")]
+    Install(LibInstallArgs),
+    /// List the distributions installed in a perl's site library or a local::lib
+    #[command(help_template = crate::COMMAND_HELP, after_help = "Only distributions installed there with a .packlist or an install record are listed, not
+perl's core modules or what other libraries on @INC hold.")]
+    List(LibWhere),
+    /// Remove distributions from a perl's site library or a local::lib
+    #[command(help_template = crate::COMMAND_HELP, after_help = "Removes the files the distribution's .packlist lists, the .packlist and its install record.
+Dependencies stay: bead doesn't check what else uses the distribution, or remove what it needed.
+
+  bead lib uninstall --dry-run Plack   Show what would be removed
+  bead lib uninstall -l ~/perl5 Plack")]
+    Uninstall {
+        #[command(flatten)]
+        at: LibWhere,
+        /// List the files that would be removed, and remove nothing
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Modules (Plack::Request) or distributions (Plack) to remove
+        #[arg(required = true, value_name = "MODULE")]
+        modules: Vec<String>,
+    },
+}
+
+#[derive(clap::Args)]
+pub(crate) struct LibWhere {
+    /// The local::lib DIR, instead of the perl's site library
+    #[arg(short = 'l', long = "local-lib", visible_short_alias = 'L', alias = "local-lib-contained", value_name = "DIR")]
+    local_lib: Option<String>,
+    /// perl whose site library to use (with -l, its archname): a version or a path
+    #[arg(long, value_name = "VERSION|PATH")]
+    perl: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct LibInstallArgs {
+    /// Modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs, tarballs or directories
+    #[arg(required = true, value_name = "MODULE")]
+    targets: Vec<String>,
+    /// Install into the local::lib DIR; the perl's site library counts as installed too
+    #[arg(short = 'l', long = "local-lib", value_name = "DIR", conflicts_with = "contained")]
+    local_lib: Option<String>,
+    /// Install into DIR with every non-core dependency; only core modules count as installed
+    #[arg(short = 'L', long = "local-lib-contained", value_name = "DIR")]
+    contained: Option<String>,
+    /// perl to install for: a version (downloaded if needed) or a path
+    #[arg(long, value_name = "VERSION|PATH")]
+    perl: Option<String>,
+    /// Rebuild and reinstall the targets even if they're up to date
+    #[arg(long)]
+    reinstall: bool,
+    /// Run tests for distributions built during this install
+    #[arg(long = "test", short = 't')]
+    test: bool,
+    /// With -t, install even if tests fail
+    #[arg(short = 'f', long, requires = "test")]
+    force: bool,
+    /// Build this many distributions at once (default is CPU count)
+    #[arg(short = 'j', long)]
+    jobs: Option<usize>,
+    /// Also install recommended modules
+    #[arg(long)]
+    with_recommends: bool,
+    /// Also install suggested modules
+    #[arg(long)]
+    with_suggests: bool,
+    /// Enable an optional feature of the targets (repeat for more)
+    #[arg(long = "feature", value_name = "NAME")]
+    features: Vec<String>,
+    /// Enable all optional features of the targets
+    #[arg(long)]
+    all_features: bool,
+    /// CPAN mirror URL (repeat for more)
+    #[arg(long, value_name = "URL")]
+    mirror: Vec<String>,
+    /// Print the end of the build log on failure
+    #[arg(long, overrides_with = "no_show_build_log_on_failure")]
+    show_build_log_on_failure: bool,
+    /// Omit the build log on failure
+    #[arg(long)]
+    no_show_build_log_on_failure: bool,
+    /// Show each build's output
+    #[arg(short, long)]
+    verbose: bool,
+    /// Print only errors
+    #[arg(short, long)]
+    quiet: bool,
+}
+
+/// Where `bead lib` puts modules, and what besides that counts as installed
+#[derive(Clone, Debug)]
+pub(crate) enum Dest {
+    /// the perl's site library (installsitelib and friends)
+    Site,
+    /// a local::lib DIR (cpanm -l): DIR and the perl's @INC count as installed
+    Local(PathBuf),
+    /// a local::lib DIR (cpanm -L): only DIR and core count
+    Contained(PathBuf),
+}
+
+impl Dest {
+    fn dir(&self) -> Option<&Path> {
+        match self {
+            Dest::Site => None,
+            Dest::Local(d) | Dest::Contained(d) => Some(d),
+        }
+    }
+
+    pub fn contained(&self) -> bool {
+        matches!(self, Dest::Contained(_))
+    }
+
+    /// Its directories, for `perl`
+    pub fn layout(&self, perl: &Perl) -> Option<Layout> {
+        match self.dir() {
+            Some(d) => Some(Layout::base(d, &perl.archname)),
+            None => store::Layout::site(perl),
+        }
+    }
+
+    /// The local::lib base the engine counts as installed (final_lib): DIR, or the test
+    /// override's directory standing in for the site library
+    pub fn final_lib(&self) -> Option<String> {
+        match self.dir() {
+            Some(d) => Some(d.to_string_lossy().into_owned()),
+            None => store::test_site_dir().map(|d| d.to_string_lossy().into_owned()),
+        }
+    }
+
+    /// How it's named in messages
+    pub fn describe(&self, layout: &Layout) -> String {
+        match self.dir() {
+            Some(d) => d.display().to_string(),
+            None => layout.lib.display().to_string(),
+        }
+    }
+}
+
+/// The shell's values of the variables `bead lib` ignores, as they were before it removed them
+#[derive(Default)]
+struct ShellEnv {
+    perl5lib: Option<String>,
+    local_lib_root: Option<String>,
+}
+
+static SHELL: std::sync::OnceLock<ShellEnv> = std::sync::OnceLock::new();
+
+/// Take PERL5LIB, PERL_MM_OPT, PERL_MB_OPT and PERL_LOCAL_LIB_ROOT out of the environment, so
+/// neither the installed-module checks, the perl's @INC as bead reads it, nor the builds see
+/// another library (or install into one). Must run before any thread starts.
+fn isolate_env() {
+    let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let _ = SHELL.set(ShellEnv { perl5lib: get("PERL5LIB"), local_lib_root: get("PERL_LOCAL_LIB_ROOT") });
+    for k in ["PERL5LIB", "PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT"] {
+        // SAFETY: `bead lib` calls this first, while bead has a single thread.
+        unsafe { std::env::remove_var(k) };
+    }
+}
+
+fn shell() -> &'static ShellEnv {
+    SHELL.get_or_init(ShellEnv::default)
+}
+
+fn absolute(dir: &str) -> PathBuf {
+    let d = crate::options::expand_tilde(dir);
+    std::path::absolute(&d).unwrap_or_else(|_| PathBuf::from(d))
+}
+
+pub(crate) fn main(cmd: LibCommand) -> ExitCode {
+    isolate_env();
+    match cmd {
+        LibCommand::Install(a) => install(a),
+        LibCommand::List(w) => match where_(&w).and_then(|(dest, perl)| list(&dest, &perl)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(e),
+        },
+        LibCommand::Uninstall { at, dry_run, modules } => match where_(&at).and_then(|(dest, perl)| uninstall(&dest, &perl, &modules, dry_run)) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
+            Err(e) => fail(e),
+        },
+    }
+}
+
+fn fail(e: anyhow::Error) -> ExitCode {
+    eprintln!("! {e:#}");
+    ExitCode::from(1)
+}
+
+fn where_(w: &LibWhere) -> anyhow::Result<(Dest, Perl)> {
+    let perl = Perl::find_unpinned(w.perl.as_deref())?;
+    let dest = match &w.local_lib {
+        Some(d) => Dest::Local(absolute(d)),
+        None => Dest::Site,
+    };
+    Ok((dest, perl))
+}
+
+fn install(a: LibInstallArgs) -> ExitCode {
+    let dest = match (&a.local_lib, &a.contained) {
+        (Some(d), _) => Dest::Local(absolute(d)),
+        (None, Some(d)) => Dest::Contained(absolute(d)),
+        (None, None) => Dest::Site,
+    };
+    let ia = crate::InstallArgs {
+        targets: a.targets,
+        test: a.test,
+        jobs: a.jobs,
+        reinstall: a.reinstall,
+        force: a.force,
+        mirror: a.mirror,
+        perl: a.perl,
+        with_recommends: a.with_recommends,
+        with_suggests: a.with_suggests,
+        features: a.features,
+        all_features: a.all_features,
+        show_build_log_on_failure: a.show_build_log_on_failure,
+        no_show_build_log_on_failure: a.no_show_build_log_on_failure,
+        verbose: a.verbose,
+        quiet: a.quiet,
+        ..Default::default()
+    };
+    if a.quiet {
+        crate::event::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), ..Default::default() })
+}
+
+/// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the
+/// exit code to stop with.
+pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl: bool) -> Result<(), ExitCode> {
+    let where_ = dest.describe(layout);
+    if let Some(dir) = dest.dir() {
+        for mark in [".bead-rollout", ".carmel"] {
+            if dir.join(mark).exists() {
+                eprintln!("! {} is a project's local::lib copy ({mark}): the next `bead install -L` or rollout there", dir.display());
+                eprintln!("! replaces it, and what bead lib adds would be lost. Pick another directory.");
+                return Err(ExitCode::from(2));
+            }
+        }
+    }
+    let euid = unsafe { libc::geteuid() };
+    if euid == 0 {
+        let home = crate::bead_home();
+        let owner = std::fs::metadata(&home).ok().map(|m| std::os::unix::fs::MetadataExt::uid(&m));
+        if std::env::var_os("SUDO_USER").is_some() && owner.is_some_and(|u| u != 0) {
+            eprintln!("! bead lib is running under sudo, and {} belongs to another user:", home.display());
+            eprintln!("! root-owned builds would end up in their artifact repository. Run bead as that user,");
+            eprintln!("! with -l DIR or a perl you can write to (bead perl install), or set BEAD_HOME for root.");
+            return Err(ExitCode::from(2));
+        }
+        eprintln!("! Running as root: modules installed into a system perl can change what its other programs load.");
+    }
+    if !layout.writable() {
+        eprintln!("! Can't write to {} (the site library of {}).", where_, perl.path.display());
+        eprintln!("! Install into a local::lib, or into a perl of your own:");
+        eprintln!("!   bead lib install -l ~/perl5 MODULE");
+        eprintln!("!   bead perl install 5.44 && bead lib install --perl 5.44 MODULE");
+        return Err(ExitCode::from(2));
+    }
+    eprintln!("---> Installing into {where_} for perl {} ({})", perl.cfg("version"), perl.path.display());
+    if !explicit_perl && let Some(note) = plenv_note() {
+        eprintln!("     {note}; use --perl to choose another");
+    }
+    if let Some(root) = shell().local_lib_root.as_deref().and_then(|r| r.split(':').find(|s| !s.is_empty()))
+        && dest.dir() != Some(Path::new(root))
+    {
+        eprintln!("! Your shell's local::lib {root} (PERL_LOCAL_LIB_ROOT) isn't used: bead lib installs into {where_}.");
+        eprintln!("! To install there: bead lib install -l {root} MODULE");
+    }
+    Ok(())
+}
+
+/// The perl on PATH is a plenv shim that a .perl-version (or PLENV_VERSION) decides
+fn plenv_note() -> Option<String> {
+    let path = crate::perl::which("perl")?;
+    if !crate::perl::is_plenv_shim(&path) {
+        return None;
+    }
+    if std::env::var("PLENV_VERSION").is_ok_and(|v| !v.is_empty()) {
+        return Some("plenv picked this perl from PLENV_VERSION".into());
+    }
+    let cwd = std::env::current_dir().ok()?;
+    let file = cwd.ancestors().find_map(|d| [".perl-version", ".plenv-version"].iter().map(|n| d.join(n)).find(|f| f.exists()))?;
+    Some(format!("plenv picked this perl from {}", file.display()))
+}
+
+/// The closure about to be installed, against the CPAN Security Group's advisories:
+/// warnings, not a refusal (bead audit's exit status is for projects)
+pub(crate) fn audit(closure: &[&store::Artifact]) {
+    let data = match crate::audit::load_data(&crate::cache_dir(), false) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("! Can't check advisories: {e:#}");
+            return;
+        }
+    };
+    for a in closure {
+        if a.pathname().is_empty() {
+            continue;
+        }
+        let info = crate::dist::DistnameInfo::new(a.pathname());
+        let hits = data.affecting(&info.dist, &info.version);
+        if !hits.is_empty() {
+            let ids: Vec<&str> = hits.iter().map(|h| h.cves.first().map(String::as_str).unwrap_or(&h.id)).collect();
+            eprintln!("! {} {}: {} ({})", info.dist, info.version, crate::audit::count(&hits), ids.join(", "));
+        }
+    }
+}
+
+/// After installing: drop install records the new releases replaced, and say how to use what's there
+pub(crate) fn finish(dest: &Dest, perl: &Perl, layout: &Layout, installed: &[(&store::Artifact, Vec<PathBuf>)]) {
+    if installed.is_empty() {
+        return;
+    }
+    let recs = records(layout);
+    for (a, _) in installed {
+        let new = store::meta_dir(a, layout);
+        for m in recs.iter().filter(|r| r.name == a.package()).flat_map(|r| &r.meta).filter(|m| **m != new) {
+            let _ = std::fs::remove_dir_all(m);
+        }
+    }
+    let scripts = installed.iter().flat_map(|(_, f)| f).any(|f| f.starts_with(&layout.bin) || f.starts_with(&layout.script));
+    match dest.dir() {
+        None => {
+            if scripts && in_plenv(&perl.path) {
+                eprintln!("---> Run `plenv rehash` so plenv's shims find the new commands");
+            }
+        }
+        Some(dir) => {
+            let lib = dir.join("lib/perl5");
+            let on = |var: Option<String>, p: &Path| var.is_some_and(|v| std::env::split_paths(&v).any(|d| d == p));
+            let lib_on = on(shell().perl5lib.clone(), &lib);
+            let bin_on = on(std::env::var("PATH").ok(), &layout.bin);
+            if !lib_on || (scripts && !bin_on) {
+                eprintln!("---> To use {} in your shell:", dir.display());
+                if !lib_on {
+                    eprintln!("       export PERL5LIB=\"{}${{PERL5LIB:+:$PERL5LIB}}\"", lib.display());
+                }
+                if scripts && !bin_on {
+                    eprintln!("       export PATH=\"{}:$PATH\"", layout.bin.display());
+                }
+            }
+        }
+    }
+}
+
+/// `perl` lives in a plenv root's versions/
+fn in_plenv(perl: &Path) -> bool {
+    perl.ancestors().any(|d| d.file_name().is_some_and(|n| n == "versions") && d.parent().is_some_and(|r| r.join("shims").is_dir()))
+}
+
+/// A distribution installed in a destination, from its install records
+#[derive(Debug)]
+struct Record {
+    /// main module (install.json's name, or the .packlist's directory)
+    name: String,
+    version: Option<String>,
+    /// Dist-Name-1.0, from install.json
+    dist: Option<String>,
+    provides: Vec<String>,
+    /// `<arch>/.meta/<dist>` directories (an older one can linger after an upgrade)
+    meta: Vec<PathBuf>,
+    packlist: Option<PathBuf>,
+}
+
+/// The destination's distributions: `.meta/*/install.json` (cpanm's and bead's) and
+/// `auto/**/.packlist` (ExtUtils::Install's) under its arch directory
+fn records(layout: &Layout) -> Vec<Record> {
+    let mut out: BTreeMap<String, Record> = BTreeMap::new();
+    let mut metas: Vec<PathBuf> = std::fs::read_dir(layout.arch.join(".meta")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    metas.sort();
+    for m in metas {
+        let Ok(text) = std::fs::read_to_string(m.join("install.json")) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let Some(name) = v["name"].as_str().filter(|n| !n.is_empty()) else { continue };
+        let version = v["version"].as_str().map(String::from);
+        let r = out.entry(name.to_string()).or_insert_with(|| Record { name: name.to_string(), version: None, dist: None, provides: vec![], meta: vec![], packlist: None });
+        // the newest record's version and dist, when an upgrade left the old one behind
+        let newer = match (&r.version, &version) {
+            (None, _) => true,
+            (Some(old), Some(new)) => crate::version::Version::parse(new) > crate::version::Version::parse(old),
+            (Some(_), None) => false,
+        };
+        if newer {
+            r.version = version;
+            r.dist = v["dist"].as_str().map(String::from);
+            r.provides = v["provides"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        }
+        r.meta.push(m);
+    }
+    let auto = layout.arch.join("auto");
+    for p in packlists(&auto) {
+        let Some(rel) = p.parent().and_then(|d| d.strip_prefix(&auto).ok()) else { continue };
+        let name = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("::");
+        if name.is_empty() {
+            continue;
+        }
+        let r = out.entry(name.clone()).or_insert_with(|| Record { name: name.clone(), version: None, dist: None, provides: vec![], meta: vec![], packlist: None });
+        if r.version.is_none() {
+            let file = format!("{}.pm", name.replace("::", "/"));
+            r.version = [&layout.arch, &layout.lib].iter().map(|d| d.join(&file)).find(|f| f.is_file()).and_then(|f| match crate::pmfile::static_version(&f, &name) {
+                crate::pmfile::StaticVersion::Found(v) => v,
+                crate::pmfile::StaticVersion::Dynamic => None,
+            });
+        }
+        r.packlist = Some(p);
+    }
+    out.into_values().collect()
+}
+
+fn packlists(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                todo.push(e.path());
+            } else if e.file_name() == ".packlist" {
+                out.push(e.path());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The files a .packlist lists (ExtUtils::Packlist's format: a path, then optional
+/// ` key=value` attributes)
+fn read_packlist(p: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read_to_string(p).unwrap_or_default();
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let mut end = l.len();
+            // strip trailing " key=value" attributes, as ExtUtils::Packlist reads them
+            loop {
+                let head = &l[..end];
+                let Some(sp) = head.rfind(' ') else { break };
+                let attr = &head[sp + 1..];
+                let is_attr = attr.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+                if !is_attr {
+                    break;
+                }
+                end = sp;
+            }
+            PathBuf::from(&l[..end])
+        })
+        .collect()
+}
+
+fn layout_or_err(dest: &Dest, perl: &Perl) -> anyhow::Result<Layout> {
+    dest.layout(perl).ok_or_else(|| anyhow::anyhow!("{} doesn't say where its site library is", perl.path.display()))
+}
+
+fn list(dest: &Dest, perl: &Perl) -> anyhow::Result<()> {
+    let layout = layout_or_err(dest, perl)?;
+    let recs = records(&layout);
+    if recs.is_empty() {
+        eprintln!("No distributions installed in {}", dest.describe(&layout));
+    }
+    for r in recs {
+        match &r.version {
+            Some(v) => println!("{} ({v})", r.name),
+            None => println!("{}", r.name),
+        }
+    }
+    Ok(())
+}
+
+/// A path with no `..` under one of `roots`
+fn inside(p: &Path, roots: &[&Path]) -> bool {
+    p.is_absolute() && !p.components().any(|c| c == Component::ParentDir) && roots.iter().any(|r| p.starts_with(r))
+}
+
+fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> anyhow::Result<bool> {
+    let layout = layout_or_err(dest, perl)?;
+    let where_ = dest.describe(&layout);
+    let mut roots: Vec<&Path> = vec![&layout.lib, &layout.arch, &layout.bin, &layout.script];
+    roots.extend(layout.man1.as_deref());
+    roots.extend(layout.man3.as_deref());
+    let mut ok = true;
+    for m in modules {
+        let recs = records(&layout);
+        let dash = m.replace("::", "-");
+        let found = recs.iter().find(|r| r.name == *m || r.provides.iter().any(|p| p == m) || r.dist.as_deref().is_some_and(|d| d == m || crate::dist::DistnameInfo::new(&format!("{d}.tar.gz")).dist == dash));
+        let Some(r) = found else {
+            let file = format!("{}.pm", m.replace("::", "/"));
+            let core = [perl.cfg("privlibexp"), perl.cfg("archlibexp")].iter().filter(|d| !d.is_empty()).any(|d| Path::new(d).join(&file).is_file());
+            if core {
+                eprintln!("! {m} is part of perl itself (core): bead lib uninstall removes only what was installed into {where_}");
+            } else if [&layout.arch, &layout.lib].iter().any(|d| d.join(&file).is_file()) {
+                eprintln!("! {m} is in {where_}, but with no .packlist: bead can't tell which files are its");
+            } else {
+                eprintln!("! {m} isn't installed in {where_}");
+            }
+            ok = false;
+            continue;
+        };
+        let label = r.dist.clone().unwrap_or_else(|| r.name.clone());
+        let Some(packlist) = &r.packlist else {
+            eprintln!("! {label} in {where_} has no .packlist: bead can't tell which files are its");
+            ok = false;
+            continue;
+        };
+        let files = read_packlist(packlist);
+        let outside: Vec<&PathBuf> = files.iter().filter(|f| !inside(f, &roots)).collect();
+        if !outside.is_empty() {
+            eprintln!("! {label}'s .packlist lists files outside {where_}; nothing removed:");
+            for f in outside {
+                eprintln!("!   {}", f.display());
+            }
+            ok = false;
+            continue;
+        }
+        // a file another distribution's .packlist also lists stays (it's theirs too)
+        let others: std::collections::HashSet<PathBuf> = recs.iter().filter(|o| o.name != r.name).filter_map(|o| o.packlist.as_deref()).flat_map(read_packlist).collect();
+        let (shared, mine): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|f| others.contains(f));
+        let mut gone: Vec<PathBuf> = mine.into_iter().filter(|f| f.symlink_metadata().is_ok()).collect();
+        gone.push(packlist.clone());
+        if dry_run {
+            println!("Would remove {label} from {where_}:");
+            for f in &gone {
+                println!("  {}", f.display());
+            }
+            for d in &r.meta {
+                println!("  {}/", d.display());
+            }
+            for f in &shared {
+                println!("  (kept, also another distribution's: {})", f.display());
+            }
+            continue;
+        }
+        let mut failed = false;
+        for f in &gone {
+            if let Err(e) = std::fs::remove_file(f)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("! {}: {e}", f.display());
+                failed = true;
+            }
+        }
+        for d in &r.meta {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        // directories the removal left empty, up to the destination's own
+        for f in &gone {
+            let mut d = f.parent();
+            while let Some(dir) = d {
+                if roots.iter().any(|r| r.starts_with(dir)) || std::fs::remove_dir(dir).is_err() {
+                    break;
+                }
+                d = dir.parent();
+            }
+        }
+        if failed {
+            ok = false;
+            continue;
+        }
+        println!("Removed {label} ({} files) from {where_}", gone.len());
+        for f in &shared {
+            println!("  kept {}: another distribution's .packlist lists it", f.display());
+        }
+    }
+    if !dry_run && ok {
+        eprintln!("Dependencies stay installed: bead lib uninstall doesn't check what else uses a distribution or remove what it needed.");
+    }
+    Ok(ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packlist_attributes() {
+        let dir = std::env::temp_dir().join(format!("bead-packlist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(".packlist");
+        std::fs::write(&p, "/a/b/Foo.pm\n/a/bin/foo type=file\n/a/b/with space.pm\n/a/lnk type=link from=/x\n\n").unwrap();
+        assert_eq!(read_packlist(&p), vec![PathBuf::from("/a/b/Foo.pm"), PathBuf::from("/a/bin/foo"), PathBuf::from("/a/b/with space.pm"), PathBuf::from("/a/lnk")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn inside_roots() {
+        let lib = Path::new("/d/lib/perl5");
+        let bin = Path::new("/d/bin");
+        assert!(inside(Path::new("/d/lib/perl5/Foo.pm"), &[lib, bin]));
+        assert!(inside(Path::new("/d/bin/foo"), &[lib, bin]));
+        assert!(!inside(Path::new("/d/lib/perl5/../../etc/passwd"), &[lib, bin]));
+        assert!(!inside(Path::new("/usr/lib/Foo.pm"), &[lib, bin]));
+        assert!(!inside(Path::new("d/lib/perl5/Foo.pm"), &[lib, bin]));
+    }
+}
