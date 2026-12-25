@@ -1,220 +1,339 @@
 # bead
 
-A fast CPAN installer and Perl project manager in one binary, by the author of cpanm,
-Carton and Carmel. It's written in Rust and needs no Perl modules or shared libraries;
-building still uses perl, make, and a C compiler for XS, as cpanm does.
+bead is a fast CPAN installer and Perl project manager from the author of cpanm,
+Carton and Carmel. It builds several distributions at once, reuses builds across
+projects and can install a different perl for each project. It reads and writes
+the same `cpanfile` and `cpanfile.snapshot` as Carton and Carmel.
 
-bead is meant to be a good neighbor to the tools already in use:
+[Install](#install-bead) · [Walkthrough](#five-minutes-with-a-new-project) ·
+[Everyday tasks](#everyday-tasks) · [Scripts](#run-a-script-with-its-own-modules) ·
+[Perls](#manage-perls) · [Compatibility](#use-bead-with-cpanm-cpm-carton-or-carmel) ·
+[Speed](#speed)
 
-* It installs a distribution the way cpanm does: it runs the dist's own `Makefile.PL`
-  or `Build.PL` and `make` or `./Build`, and `-L DIR` writes cpanm's local::lib layout.
-* It reads and writes the same `cpanfile` and `cpanfile.snapshot` as Carton and Carmel,
-  so a project can switch between bead and those tools either way, and teammates can
-  use different ones. It adds no new formats: `.perl-version` is plenv's, `vendor/cache`
-  is Carton's, `local/` is cpanm's.
-* `bead cpanm`, `bead carton`, `bead carmel` and `bead cpm` take those tools' own options.
+## Install bead
+
+bead runs on macOS and Linux. On both systems it can download prebuilt perls
+for x86_64 and arm64. To build bead from source, install
+[Rust](https://www.rust-lang.org/tools/install) 1.100 or later.
 
 ```sh
-bead init --perl 5.44     # cpanfile + .perl-version; downloads that perl if needed
-bead add Plack            # adds it to the cpanfile, builds it, writes cpanfile.snapshot
-bead exec -- plackup      # runs with exactly the cpanfile's modules, on the pinned perl
+git clone https://github.com/miyagawa/bead.git
+cd bead
+cargo build --release
+mkdir -p "$HOME/.local/bin"
+cp target/release/bead "$HOME/.local/bin/"
+export PATH="$HOME/.local/bin:$PATH"
+bead --version
 ```
 
-On a checkout of a project like this, `bead install` installs what
-`cpanfile.snapshot` says. In CI, `bead install --frozen` also fails if the snapshot
-doesn't match the cpanfile.
+Cargo is the build tool that comes with Rust. The result is one executable.
+Keep its directory on your `PATH` in future shells.
 
-## What bead adds
+bead itself needs no CPAN modules. To build distributions you'll still need
+perl, `make` and, for XS modules, a C compiler. bead can download perl for you.
 
-Things cpanm, Carton, Carmel and cpm don't do, all working with the same cpanfile and
-`cpanfile.snapshot`:
+## Five minutes with a new project
 
-* **Integrity lock.** `cpanfile.snapshot.sha256` records each archive's sha256, and a
-  download or build that doesn't match is refused, as `Cargo.lock` or `uv.lock` checks do.
-* **Release cooldown.** `--cooldown 7d` (or `BEAD_COOLDOWN`) skips releases younger than that
-  when picking versions, so a compromised or broken upload has time to be caught;
-  `--cooldown-exempt Foo` lets an urgent fix through. See [Cooldown](#cooldown).
-* **Security advisories.** `bead audit` checks the snapshot against the CPAN Security Group's
-  data and exits 1 for CI; `bead audit --fix` takes the fixed releases. `bead update`, `bead
-  list --outdated` and `bead diff` show which advisories a change fixes or brings in.
-* **Reviewing updates.** `bead diff` lists what changed in the snapshot since a git ref, with
-  each dist's new changelog entries, and `--code` diffs the code between releases. `bead tree
-  --invert Foo` shows why Foo is in the tree.
-* **Perls.** `bead perl install 5.44` downloads a prebuilt perl in seconds, and
-  `.perl-version` pins it per project. See [Perls](#perls).
-* **Scripts with their own modules.** A script can declare its modules in a POD block (`=for cpanfile Plack>=1.0`), and
-  `bead run` gives it its own cached environment, as `uv run` does. See
-  [Scripts](#scripts-bead-run).
-* **Isolation.** `bead exec` puts exactly the project's modules on `@INC` and hides
-  site_perl, so a module the cpanfile doesn't list can't be loaded by accident.
-* **Overrides in the cpanfile.** A line for any module in the tree picks its version, a
-  release, a patched tarball in the repo or a git fork, and a dist can take its own build
-  flags. See [Overriding and patching dependencies](#overriding-and-patching-dependencies).
-* **Optional features, uv style.** The snapshot pins every cpanfile `feature`; `bead install
-  --feature NAME` installs one.
-* **Speed.** Each dist is built once per perl into a shared artifact repository, and installs run
-  in parallel: a project whose artifacts are all built installs in well under a second.
+Already have a `cpanfile`? Run `bead install` in the checkout and skip to
+[everyday tasks](#everyday-tasks).
 
-## How it works
+### Start a project and add Plack
 
-Every distribution is built once per perl into a shared artifact repository,
-`~/.bead/builds/<perl>-<arch>/<AUTHOR>/<Dist-Version>`. A project is a cpanfile plus
-the set of artifacts that satisfy it, recorded in `cpanfile.snapshot`. Nothing is
-copied into the project. `bead exec` puts that set on `@INC`, so modules the
-cpanfile doesn't ask for can't be loaded by accident. This is Carmel's model. The site
-library directories are hidden; a `PERL5LIB` you set yourself stays, after the project's
-modules.
+```sh
+git init myapp
+cd myapp
+bead init --perl 5.44
+bead add Plack
+```
 
-* `cpanfile.snapshot.sha256` locks the sha256 of every archive in the snapshot. Commit
-  it with the snapshot. It's a separate file so that `cpanfile.snapshot` stays exactly
-  what Carton and Carmel read. A download or an artifact whose archive doesn't match is
-  refused, so every machine installs the same bytes. `BEAD_NO_INTEGRITY=1` turns it
-  off.
-* Every distribution is configured and built with its own `Makefile.PL`/`Build.PL` and
-  `make`. Only dists whose META.json says `x_static_install: 1` are installed without
-  them, as cpm does.
-* The speed comes from scheduling: many distributions are fetched and built at once, a
-  build starts while its runtime dependencies are still installing, and MakeMaker builds
-  get `make -j`.
-* Tests are not run unless you ask for them (`-t`), as with Carton, Carmel and cpm.
-* Installing a project whose artifacts are already built takes well under 0.1s for
-  a Plack-sized tree.
+`bead init` creates a `cpanfile` and records the full perl version in
+`.perl-version`. It downloads a matching perl if needed. At the root of a Git
+checkout it also adds `.bead/` and `local/` to `.gitignore`.
 
-Installs of a whole dependency tree into an empty artifact repository, with tests off, on an Apple M5
-Max with perl 5.34.1 (best of 3, archives already downloaded; cpm v1.0.1 with `-w18`):
+`bead add Plack` writes `requires 'Plack';` in the cpanfile and installs Plack
+and its dependencies. It also writes two files.
 
-| target      | bead  | cpm    |
-|-------------|------:|-------:|
-| Plack       | 1.28s |  3.12s |
-| Moose       | 1.81s |  9.59s |
-| Dancer2     | 2.58s |  6.27s |
-| Dist::Zilla | 6.34s | 15.76s |
+* **`cpanfile.snapshot`** records the exact distribution versions, including the
+  tools needed to build them. This is the snapshot your team shares.
+* **`cpanfile.snapshot.sha256`** records a checksum for each CPAN archive.
+  bead checks that another download of the same release has the same contents.
 
-With nothing downloaded yet, bead takes 1.50s, 2.07s and 6.55s for Plack, Moose and
-Dist::Zilla, against 11.99s, 12.41s and 55.8s for `cpanm -n`.
+### Run a one-liner and a web app
 
-## Commands
+```sh
+bead run -MPlack -e 'print "Plack $Plack::VERSION on perl $^V\n"'
 
-These need a project: a cpanfile in the current directory or above it, up to the root of
-a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` and
-`local/` at the project's root.
+cat > app.psgi <<'PERL'
+my $app = sub {
+    return [200, ['Content-Type' => 'text/plain'], ["Hello from perl $^V\n"]];
+};
+PERL
 
-| command | what it does |
+bead exec -- plackup app.psgi
+```
+
+Open the address printed by `plackup`. Press Ctrl-C to stop the server.
+
+Use `bead run app.pl` for a Perl script and `bead exec -- COMMAND` for any
+command. Both use the project's perl and modules. You don't need to set
+`PERL5LIB` or activate a local::lib. In a fresh checkout, both commands need
+`bead install` first. Run it again after editing the cpanfile or switching
+perl. Otherwise bead may warn and use the paths from the last install.
+
+### Share the project
+
+* **Commit** `cpanfile`, `cpanfile.snapshot` and `cpanfile.snapshot.sha256`.
+  Include `.perl-version` if the team shares a perl version and any patched
+  archives the cpanfile refers to under `patches/`.
+* **Ignore** `.bead/` and `local/`. Usually ignore `vendor/cache/` too, unless
+  you want to keep the CPAN archives in Git.
+
+```sh
+git add app.psgi cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 .perl-version .gitignore
+git commit -m 'Start the Plack app'
+```
+
+After checkout, a teammate can start the app in two commands.
+
+```sh
+bead install
+bead exec -- plackup app.psgi
+```
+
+After a pull, run `bead install` again. bead keeps the versions in the snapshot
+as long as they meet the cpanfile's requirements. It builds only what's missing.
+
+### Deploy
+
+To run the app without bead, make a local::lib copy on a machine with the
+same perl and platform as the host. `--frozen` installs the versions in the
+snapshot without changing it.
+
+```sh
+bead install --frozen -L local
+perl -Ilocal/lib/perl5 local/bin/plackup app.psgi
+```
+
+Ship `local/` with the app. **Use a dedicated directory.** bead replaces the
+whole directory when the set of modules changes. Later installs keep the
+project's `local/` in sync. For another directory, pass `-L DIR` again.
+
+To build on a host without CPAN access, collect the archives on a machine
+where you've already run `bead install`.
+
+```sh
+bead package
+```
+
+Ship `vendor/cache` with the project. It contains an index and the CPAN
+archives, including build dependencies. Supply local, URL or Git sources
+separately. The host needs the right perl and build tools.
+
+If the host has bead, use the packaged archives with `--cached`.
+
+```sh
+bead install --frozen --cached
+bead exec -- plackup app.psgi
+```
+
+If the host has neither bead nor CPAN access, or a distribution needs its own
+`make install` step, use the same `vendor/cache` with cpanm on the host.
+
+```sh
+cpanm -L local -M file://$PWD/vendor/cache --installdeps .
+```
+
+With Carton, run `carton install --cached` instead.
+
+## Which install command should I use?
+
+| Goal | Command |
 |---|---|
-| `bead init [--perl VER] [--no-pin]` | writes a cpanfile and pins a perl in `.perl-version` (with no `--perl`, the newest perl bead installed); in a git checkout, adds `local/` and `.bead/` to `.gitignore` |
-| `bead add Foo Foo@1.2 'Foo>=1.0,<2'` | adds requirements (`--test`, `--develop`, ... for other phases) and installs |
-| `bead add ./patches/Foo-1.0.tar.gz`, `AUTHOR/Foo-1.0.tar.gz`, `https://.../Foo-1.0.tar.gz`, `https://github.com/me/foo.git@v1` | adds a dist from somewhere other than CPAN's index: writes `url`, `dist` or `git`/`ref` (`--ref` too). The module comes from a local dist's META, else from the name; `Foo::Bar=SOURCE` names it. Paths are written relative to the cpanfile, as `file:patches/Foo-1.0.tar.gz` |
-| `bead remove Foo` | removes a requirement and installs |
-| `bead update [Foo]` | moves the snapshot to the newest versions the cpanfile allows (all modules, or the ones named), and installs; then lists the security advisories the update fixed and those still open, each with the release that fixes it and what takes it (`bead add 'Foo>=2'`, or `--cooldown-exempt Foo` when the cooldown holds it back) |
-| `bead install` | installs the project; `--frozen` installs exactly the snapshot |
-| `bead install -L local` | ... and copies the modules into `local/`, for deploying without bead |
-| `bead install --feature NAME` | ... with the cpanfile's `feature NAME` too (`--all-features`: all of them), as uv installs extras. `cpanfile.snapshot` pins every feature whichever are installed; `bead update` and `bead add` keep the last install's choice |
-| `bead package` | copies the snapshot's archives, build tools included, into `vendor/cache` (like `carmel package` / `carton bundle`) |
-| `bead install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
-| `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; any other command runs as with `bead exec` |
-| `bead run --with Plack app.pl` | a script that declares its modules (a `=begin cpanfile` POD block), or a run with `--with`, gets its own cached environment, in a project or not, as `uv run` does; `#!/usr/bin/env -S bead run --script` runs it directly |
-| `bead exec -- CMD` | runs CMD with the project's modules and perl. Like `bead run`, it replaces itself with CMD (exec), so a supervisor (runit, systemd, Server::Starter) gets CMD's own PID, signals and exit code |
-| `perl -I.bead -MBead::Setup app.pl` | the project's modules in a plain perl, with no bead at run time (`use Bead::Setup;` in a script works too): `bead install` writes `.bead/Bead/Setup.pm`, which puts the artifacts' directories on `@INC` and takes site_perl off. The dists' scripts still need `bead exec` |
-| `bead list` | lists the resolved distributions, by main module and version |
-| `bead list --outdated` | dists with a newer release on CPAN: whether `bead update` takes it, or which version range (the cpanfile's, or another dist's) or the cooldown keeps it out; the security advisories that affect the pinned version, and whether the newer release fixes them; exits 1 if any, for CI |
-| `bead audit` | checks `cpanfile.snapshot`'s dists against the CPAN Security Group's advisories: id, CVEs, severity, the affected and fixed versions. Exits 1 if any dist is affected, for CI. The data is the advisory release file (every advisory, those against C libraries a dist bundles among them) and the live feed MetaCPAN indexes (new CVEs first), cached for an hour; `--offline` uses the cache, `--json` prints JSON |
-| `bead audit --fix` | takes the releases that fix the affected dists, as `npm audit fix` does: `bead update` for the ones the cpanfile's ranges allow (the cpanfile isn't touched); one the cpanfile caps below the fix gets its `bead add 'Foo>=X'` line, and `--force` runs it; one the cooldown holds back gets `--cooldown-exempt Foo`; one another dist caps, or with no fixed release, is listed. Exits 1 while any advisory is open |
-| `bead test-deps [Foo]` | runs the dependencies' test suites (all, or the named ones) against exactly the project's set, in parallel (`-j N`, `--timeout SECONDS` per suite). The suites' own requirements (Test::Time...) are pinned in `cpanfile.snapshot`, so the next run tests against the same set; `bead install` keeps them, and `bead update` lets them go |
-| `bead tree [Foo]` | the dependency tree, or the part under Foo |
-| `bead tree --invert Foo` | what requires Foo, every path up to the cpanfile ("why is this here?"); a dist shown before ends in `(*)` |
-| `bead show Foo` | Foo's version, distribution and artifact directory |
-| `bead diff [REF]` | what changed in `cpanfile.snapshot` since git's HEAD (or REF; or between two snapshot files), the security advisories each change fixes or brings in (by CVE), and what each changed dist's changelog adds; `--no-changes` for the list and advisories only; `--code` (or `--code=Foo`) for the upgraded dists' code diff between releases |
+| Set up a checkout or pick up a cpanfile edit | `bead install` |
+| Install in CI without changing the snapshot | `bead install --frozen` |
+| Get a copy in `local/lib/perl5` and `local/bin` | `bead install -L local` |
+| Use the CPAN archives in `vendor/cache` | `bead install --cached` |
+| Install one module without a project | `bead cpm install -L mylib Plack` |
 
-`bead init` starts a project in the current directory. `bead perl list / install / pin /
-find / uninstall` manages perls anywhere.
+`--frozen` leaves the snapshot unchanged and fails if it's missing or can't
+satisfy the cpanfile. `--cached` uses only `vendor/cache` for CPAN archives
+and still allows snapshot updates. Combine them to install the recorded
+versions without CPAN access.
 
-To install modules without a project, use the compatibility commands. They take those
-tools' options and keep their defaults:
+### Check archive integrity
 
-| command | what it does |
-|---|---|
-| `bead cpanm -nL DIR Foo` | installs Foo into DIR, as `cpanm -nL` does |
-| `bead cpm install -L DIR Foo` | the same, as cpm does, building through bead's shared artifact repository |
-| `bead cpm install -g Foo` | installs into the perl's site library |
+Commit `cpanfile.snapshot.sha256` alongside the snapshot. bead rejects a
+download or a previously built distribution if its archive checksum disagrees
+with the recorded value. Keeping checksums separate lets Carton and Carmel
+read the snapshot as usual.
 
-### install, --frozen and --cached
+If the checksum file is missing, `bead install` writes it. A frozen install
+warns and proceeds without those checks. To disable both reading and writing
+checksums, set `BEAD_NO_INTEGRITY=1`.
 
-`bead install` installs what `cpanfile.snapshot` pins. It doesn't move a pinned dist to a
-newer release: only `bead update` does. The two options change different things, and can
-be used together:
+### Select optional features
 
-* `--frozen` doesn't let the snapshot change. Use it in CI and deploys, where the snapshot
-  is the input.
-* `--cached` doesn't download anything: archives come only from `vendor/cache`, written by
-  `bead package`. Use it on hosts without CPAN access.
-
-When the cpanfile and the snapshot agree, `bead install` and `bead install --frozen` install
-the same thing. They differ when someone changed the cpanfile and didn't commit the new
-snapshot:
-
-| the cpanfile, against the snapshot | `bead install` | `bead install --frozen` |
-|---|---|---|
-| agrees with it | installs the snapshot | the same |
-| asks for a newer version than the pin | takes it, rewrites the snapshot | fails (exit 1), naming the pin and the requirement |
-| has a new requirement | adds it to the snapshot | fails (exit 1) |
-| dropped a requirement | drops it from the snapshot | doesn't install it; the snapshot keeps it |
-| (no `cpanfile.snapshot.sha256`) | writes it | warns, and installs without checking the archives |
-| (no snapshot) | resolves everything, writes one | fails (exit 1) |
-
-So in CI, `--frozen` catches a cpanfile change whose snapshot wasn't committed, instead of
-testing versions nobody locked.
-
-`--cached` alone works like `bead install`, with `vendor/cache` as the only source: a change
-the cache can satisfy updates the snapshot, and one it can't fails ("isn't in
-vendor/cache"). With `--frozen`, it installs exactly the snapshot from the cache.
-
-| where | command |
-|---|---|
-| development | `bead install` (after a pull; `bead add` and `bead update` install too) |
-| CI | `bead install --frozen` |
-| deploy | `bead install --frozen`, with `-L local` if the app runs without bead |
-| deploy without CPAN access | `bead package` where the project installs; ship `vendor/cache` with the project; `bead install --frozen --cached` on the host |
-| deploy with each dist's own install step, without bead on the host | `bead package`; ship `vendor/cache`; `cpanm -L local -M file://$PWD/vendor/cache --installdeps .` on the host, or `carton install --cached` |
-
-### One snapshot for several perls and platforms
-
-Like Carton's, a snapshot leaves out a module the perl's core satisfies. With
-`requires 'perl', '5.036'` in the cpanfile, a module only counts as core if every perl from
-5.36 up has it in core at a version that satisfies the requirement. Otherwise the snapshot
-pins it. So a snapshot written on perl 5.40 also installs with `--frozen` on 5.36, where
-core is older. On every perl, the pin is installed even when that perl's core has a newer
-copy, so all of them get the same version. If a release in the snapshot needs a newer perl
-than `requires 'perl'` allows, `bead install` doesn't write the snapshot. It names the
-release and the `requires` line that would keep an older one. Without `requires 'perl'`,
-the snapshot is judged against the perl that writes it.
-
-Some dists need other modules on other systems: File::HomeDir needs Mac::SystemDirectory on
-macOS only. A snapshot written on macOS pins it, and Linux simply doesn't install it. To cover
-a platform the snapshot wasn't written on, run `bead install` there once, for example in a CI
-job, and commit what it adds. `bead install` keeps the pins another platform needs: an entry
-stays as long as the cpanfile reaches it through the requirements the snapshot recorded. It
-goes when the requirement that reached it is dropped, or when the dist that needed it moves
-to another release. A cpanfile can branch on the OS itself:
+For example, put the MySQL driver in an optional section of the cpanfile.
 
 ```perl
-requires 'Try::Tiny';
-if ($^O eq 'MSWin32') { requires 'Win32::Console' }
+feature 'mysql', 'MySQL support' => sub {
+    requires 'DBD::mysql';
+};
 ```
 
-`bead install` on Linux reads the cpanfile as macOS and Windows would too (with `$^O` set to
-darwin and MSWin32), so it keeps Windows' pins. A line removed for every OS lets its pins go.
-`--frozen` on a platform whose needs aren't in the snapshot says so.
+```sh
+bead install --feature mysql
+bead install --all-features
+```
 
-### Scripts: bead run
+The first command makes `DBD::mysql` available to the app. Repeat `--feature`
+to select several features. The second command selects them all.
+The snapshot covers every feature, even those you don't select. Plain
+`bead install` selects none. `bead add` and `bead update` keep your last selection.
 
-`bead run app.pl` runs a script with the project's perl and modules. A script can instead
-declare the modules it needs, in a POD block that perl skips:
+## Everyday tasks
+
+Run `bead help COMMAND` for options and examples. Project commands look for
+the nearest cpanfile in the current directory or its parents, stopping at the
+Git root. You can run a script from a subdirectory and keep the snapshot at
+the project root.
+
+### Add or remove a requirement
+
+```sh
+bead add DBI DBD::SQLite
+bead add 'Plack>=1.0,<2'
+bead add Try::Tiny@0.30
+bead add --test Test::Fatal
+bead add --develop Perl::Tidy
+bead remove DBD::SQLite
+```
+
+Use `@VERSION` for an exact version and quote ranges containing `<` or `>`.
+`bead add` writes a runtime requirement by default. `--test` and `--develop`
+(`--dev`) choose sections such as `on 'test' => sub { ... }`. Adding a module
+again replaces its requirement in that section.
+
+`--phase NAME` selects a section by name. Project installs use only runtime,
+test and develop. Requirements added with `--build` or `--configure` go in
+the cpanfile only.
+
+`bead remove` drops the module's `requires` lines from all sections. Another
+dependency may keep it in the snapshot. Both commands run `bead install` and
+restore the original cpanfile if installation fails.
+
+### See what's installed and why
+
+```sh
+bead list               # Main modules and versions
+bead show Plack         # Version and build directory
+bead tree               # All dependencies
+bead tree Plack         # What does Plack need?
+bead tree --invert URI  # What needs URI?
+```
+
+`--invert` follows each chain of requirements back to the cpanfile.
+`(*)` marks a distribution already shown.
+
+### Update and review changes
+
+```sh
+bead list --outdated
+bead update Plack
+bead diff
+```
+
+`bead list --outdated` shows newer CPAN releases and explains what might
+prevent an update, such as another module's version requirement. It exits
+with status 1 if any distribution is out of date.
+
+`bead update Plack` installs the newest Plack the cpanfile allows and updates
+the snapshot. Run `bead update` to update everything. To change a limit in
+the cpanfile, use `bead add 'Plack>=1.0050'`. Both `bead update` and
+`bead list --outdated` report security advisories when data is available.
+
+`bead diff` compares the snapshot with the last Git commit. It lists changes,
+security advisories fixed or introduced and new changelog entries.
+
+```sh
+bead diff v1.0                       # Compare with a Git tag or commit
+bead diff old.snapshot new.snapshot  # Compare two files
+bead diff --no-changes               # Skip changelogs
+bead diff --code                     # Compare the source of updated releases
+bead diff --code=Plack,URI           # Limit the source comparison
+```
+
+### Check for security advisories
+
+```sh
+bead audit
+bead audit --fix
+```
+
+`bead audit` checks the snapshot against the CPAN Security Group's advisories.
+It reports affected versions, CVEs and fixes when available. bead caches the
+data for an hour. Use `--offline` to read the cache or `--json` for a JSON report.
+`--fix` ignores both options.
+
+`--fix` installs available fixes within the cpanfile's limits. Review any
+remaining issues. If the cpanfile alone blocks a fix, `bead audit --fix --force`
+can **change the cpanfile** to allow it. A requirement from another distribution
+or a [release cooldown](#wait-before-taking-new-releases) can still block the
+update. The command exits with status 1 if any advisories remain open.
+
+### Wait before taking new releases
+
+```sh
+bead update --cooldown 7d
+bead update --cooldown 7d --cooldown-exempt Plack Plack
+```
+
+A cooldown tells bead to skip recent uploads when choosing a new version.
+The first command considers only releases at least seven days old. In the
+second, the first `Plack` exempts it from that limit and the second names the
+module to update.
+
+Use days, hours, minutes or seconds (`7d`, `12h`, `30m` or `90s`). A bare
+number means days. The maximum is seven days. bead checks release dates
+on MetaCPAN and caches them. If a date is unavailable, bead
+may still use that release. The limit leaves existing snapshot versions and
+exact requests such as `== 0.30` alone.
+
+Both `--cooldown` and `--cooldown-exempt` work with `bead install`, `add`,
+`update`, `list --outdated`, `audit --fix` and `test-deps`. They also work
+when `bead cpm`, `bead cpanm`, `bead carmel` or `bead carton` choose versions.
+Set `BEAD_COOLDOWN` to use the same limit across commands.
+
+### Test the project or its dependencies
+
+```sh
+bead exec -- prove -lr t           # Your project's tests
+bead install -t                    # Tests for distributions built this time
+bead test-deps                     # Dependencies' own suites, including reused builds
+bead test-deps -j 2 --timeout 300 Plack URI
+```
+
+By default `bead install` skips tests. `bead test-deps` runs suites against the
+project's versions. The last example runs up to two suites at once and allows
+each five minutes. Check the snapshot afterwards. bead records extra modules
+the suites need so later runs can use the same versions. A full `bead update`
+drops those extra entries.
+
+## Run a script with its own modules
+
+```sh
+bead run --with Try::Tiny script.pl
+bead run --with Plack -e 'use Plack; print "$Plack::VERSION\n"'
+```
+
+Use `--with` to try a module without editing a cpanfile. Repeat it to include
+more modules. For a script you share, put the requirements in POD so perl
+skips them and bead can read them.
 
 ```perl
 #!/usr/bin/env -S bead run --script
 use strict;
-use Try::Tiny;
-use JSON::PP;
+use warnings;
 
 =for cpanfile
 Try::Tiny>=0.30
@@ -222,233 +341,356 @@ JSON::PP>=4.0
 
 =cut
 
-my $json = try { JSON::PP->new->canonical->encode({ ok => 1 }) } catch { "failed: $_" };
+use Try::Tiny;
+use JSON::PP;
+my $json = try { JSON::PP->new->encode({ ok => 1 }) } catch { "failed: $_" };
 print "$json\n";
 ```
 
-`bead run app.pl` (or `./app.pl`, with that `#!` line) installs those modules into an
-environment of the script's own and runs it, as `uv run` does for a script's inline
-metadata. The modules are built into the artifact repository once; the environment is cached under
-`~/.bead/scripts/`, keyed by the block and the perl, so later runs start at once and
-keep the versions they resolved. `--refresh` resolves them again, for newer releases.
+Save this as `report.pl` and run `bead run report.pl`. With the first line
+above you can also make it executable and run `./report.pl` where `env -S`
+is available. Put bead options before the filename. Later arguments go to
+the script.
 
-Each line names a module, with a version range if it needs one (`DBI==1.643`, `Plack>=1.0,
-<2`, `perl>=5.036`), the way `--with` takes it; several can share a line (`=for cpanfile DBI
-Plack>=1.0`). A line in cpanfile syntax works too, for what a module name can't say:
-`requires 'Foo', url => 'file:patches/Foo-1.0.tar.gz';`. The `=for` block ends at a blank
-line; for a longer one with blank lines in it, use `=begin cpanfile` ... `=end cpanfile`.
+A blank line ends the `=for cpanfile` paragraph. Use `=begin cpanfile` and
+`=end cpanfile` for longer blocks. You can write several names on a line,
+include `perl>=5.036` or use cpanfile syntax such as `requires 'DBI', '1.643';`.
 
-`--with` adds modules for one run, with or without a block:
+With a block, `--with` or `--script`, bead gives the script its own modules
+even inside a project. Include everything it needs. bead keeps the selected
+versions under `~/.bead/scripts/`. Run `bead run --refresh report.pl` to check
+for newer versions. To share exact versions with teammates, use a project
+and commit its snapshot.
+
+Without any of these options or a block, a script uses the project's modules.
+Outside a project it starts with perl's core modules.
+
+## Manage perls
 
 ```sh
-bead run --with Plack --with 'JSON::PP>=4' app.pl
-bead run --with Data::Printer -e 'use DDP; p %ENV'
+bead perl list                # Installed perls, including plenv and perlbrew
+bead perl list --available    # Also show available downloads
+bead perl install 5.44
+bead perl pin 5.44            # Write .perl-version, downloading perl if needed
+bead perl find                # Print the path to the pinned perl
+bead install                  # Build the project for that perl
 ```
 
-A script with a block, or a run with `--with`, gets this environment even inside a project,
-and the project's modules aren't in it. Outside a project, a script with neither runs with
-core modules only. Options go before the script; anything after it is the script's own.
-The environment's versions aren't committed anywhere: for a lock that the team shares, make
-the script part of a project.
+`bead perl pin` records the full version in `.perl-version` at the project
+root, or in the current directory outside a project. Use `bead perl pin system`
+for the perl on `PATH`. plenv reads the same file. If only bead has the pinned
+version, running plain `perl` through plenv fails here. Use `bead run` or
+`bead exec`, or install that version in plenv too.
 
-### Perls
+`bead perl find` without a version checks `BEAD_PERL`, then the nearest
+`.perl-version`. It fails if neither is set. You can also ask for a version
+directly with `bead perl find 5.44`. Like `pin`, `find` downloads a missing
+version. `bead perl uninstall VERSION` removes a perl that bead installed.
 
-`bead perl install 5.44` downloads a prebuilt
-[relocatable-perl](https://github.com/skaji/relocatable-perl) into `~/.bead/perls`
-in seconds, with nothing to compile, and checks it against GitHub's sha256 digest. Older releases with no
-published digest are trusted on first use, and refused if they change later.
+For a new project, plain `bead init` records the newest perl bead has installed,
+if any. `bead init --no-pin` skips that step. Neither overwrites an existing
+`.perl-version`.
 
-These perls are used, in this order:
+### Which perl runs my project?
 
-1. The perl given by `--perl` (`bead cpanm`, `bead cpm`; a project's perl is its pin).
-2. `$BEAD_PERL`.
-3. The nearest `.perl-version`, the same file plenv reads. `bead perl pin` writes the
-   full version (`5.42.3`), as plenv names its perls.
-4. If the perl on `PATH` doesn't satisfy `./cpanfile`'s `requires 'perl', '5.040'`, an
-   installed perl that does.
-5. The perl on `PATH`.
+1. `BEAD_PERL` overrides the project's choice for this run.
+2. Otherwise bead looks for `.perl-version` starting at the project root and
+   working up. It downloads a missing version if needed.
+3. Without either setting, bead uses the perl on `PATH`. If that perl doesn't
+   meet the cpanfile's `requires 'perl'`, bead looks for an installed perl that
+   does, then tries a matching download.
 
-A pinned perl that isn't installed is downloaded. Perls that plenv and perlbrew have
-installed are found too. `bead cpanm` uses only `--perl` or the perl on `PATH`, as cpanm does.
+`bead cpm`, `bead carmel` and `bead carton` also use the pinned perl for builds
+and can download it. `bead cpanm` normally uses the perl on `PATH`. Its
+`--perl` option takes a path or an already installed version.
 
-### Overriding and patching dependencies
+bead downloads [ready-to-use perls](https://github.com/skaji/relocatable-perl)
+into `~/.bead/perls/` and checks GitHub's SHA-256 checksum. If there's no
+published checksum, bead records the first download's checksum and refuses a
+different one later.
 
-A cpanfile line for a module applies wherever that module appears in the tree, not just
-at the top: list a dependency's dependency to choose its version or where it comes from.
+### One snapshot for several perls and platforms
+
+Declare the oldest perl you support in the cpanfile.
 
 ```perl
-requires 'Test::Fatal';                 # which requires Try::Tiny 0.07 or later
-
-requires 'Try::Tiny', '== 0.30';        # a version: everything that uses Try::Tiny gets 0.30
-requires 'Try::Tiny', dist => 'ETHER/Try-Tiny-0.29.tar.gz';           # a release
-requires 'Try::Tiny', url => 'file:patches/Try-Tiny-0.32-patched.tar.gz';  # your patched copy
-requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x';  # a fork
+requires 'perl', '5.036';
 ```
 
-`bead add` writes these lines for you: `bead add 'Try::Tiny==0.30'`, `bead add
-ETHER/Try-Tiny-0.29.tar.gz`, `bead add ./patches/Try-Tiny-0.32-patched.tar.gz`, `bead add
-https://github.com/me/Try-Tiny.git@fix-x`.
+This means perl 5.36 or later. Suppose you build on 5.40 and a module in core
+is too old on 5.36. bead records a CPAN version in the snapshot so both perls
+use it. bead checks the stable perls known to Module::CoreList from your
+minimum version up. Without a minimum it uses the current perl's core.
 
-* A version has to fit what the other dists ask for. If it doesn't, the install stops and
-  lists who asked for what.
-* With `dist`, `url` or `git`, the module is built from there, and only that build is used,
-  even if the artifact repository has another build of the same version. Another project that asks for
-  plain `Try::Tiny` doesn't get your patched build.
-* The pin covers the dist's other packages too. With `XML::SAX` pinned to a repo, a dist
-  that requires `XML::SAX::DocumentLocator` gets that build, not CPAN's XML-SAX. Pin the
-  dist's main module (the one named like the dist).
-* To patch a dist: unpack it, make the change, pack it again (`tar czf`), and commit the
-  tarball with the project. A `url` path is relative to the cpanfile, in every bead command including the cpanm, Carton and cpm modes: `file:patches/x.tar.gz` (as Perl's URI::file reads it), or a plain `patches/x.tar.gz`. bead also reads `file://patches/…` that way, but don't write it: to URI::file it names a host `patches`, and cpm reads it relative to the working directory. Only bead reads relative paths so far: Carton and cpm need `file:///` and an absolute path, and cpanm (1.7) and released Carmel ignore a cpanfile's `url` altogether.
-* In `cpanfile.snapshot`, a `dist` pin is an ordinary entry, and its archive's digest goes
-  into `cpanfile.snapshot.sha256`. A `url` or `git` build is named after its tarball or
-  checkout (`Try-Tiny-0.32-patched`) with an empty `pathname:`, and has no digest line,
-  since the tarball or the ref is in the cpanfile.
-* Carton honors the same `dist` and `url` lines (through cpanm's Menlo), but not `git`.
-  Released Carmel ignores all three: it resolves and builds from CPAN's index.
+If a distribution requires a newer perl than your minimum, bead stops before
+writing the snapshot. It suggests a cpanfile requirement to keep an older release.
 
-### Build options for one dist
+Some dependencies vary by OS. Run `bead install` once on each platform and
+commit the additions before using `--frozen` everywhere. bead keeps entries
+another platform still needs and skips them where they don't apply. It also
+recognizes cpanfile conditions such as this one when keeping entries for
+Linux, macOS and Windows.
 
-A dist that needs flags to build (a library in a non-standard place, an `OPTIMIZE` level)
-takes them on its line in the cpanfile, wherever it appears in the dependency tree:
+```perl
+if ($^O eq 'MSWin32') { requires 'Win32::Console' }
+```
+
+## Override or patch a dependency
+
+```sh
+bead add 'Try::Tiny==0.30'
+```
+
+You can choose a version even when only another module requires it. For
+example, if you use Test::Fatal, this also makes Test::Fatal use Try::Tiny
+0.30. The version has to meet every requirement. If there's a conflict,
+bead lists who asked for each version.
+
+To choose the source, use **one** of these alternatives. The first names a
+specific CPAN release by the author's PAUSE ID (`ETHER`) and the archive name.
+
+```sh
+bead add ETHER/Try-Tiny-0.29.tar.gz
+bead add ./patches/Try-Tiny-0.32-patched.tar.gz
+bead add Try::Tiny=./my-fork
+bead add https://github.com/me/Try-Tiny.git@fix-x
+```
+
+bead looks for the main module in a local distribution's metadata or guesses
+it from the name. Use `Module::Name=SOURCE` to supply it yourself. Choose the
+main module so the other packages in that distribution come from the same
+build. Other projects can still use the regular CPAN release.
+
+Here's how those choices look in a cpanfile. Pick one line for Try::Tiny.
+
+```perl
+requires 'Try::Tiny', dist => 'ETHER/Try-Tiny-0.29.tar.gz';
+requires 'Try::Tiny', url => 'file:patches/Try-Tiny-0.32-patched.tar.gz';
+requires 'Try::Tiny', url => 'file:my-fork';
+requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x';
+```
+
+* **Patched archive.** Unpack the distribution, edit it, repack it with
+  `tar czf` and commit the new archive under `patches/`. bead reads
+  `file:patches/...` relative to the cpanfile. An HTTPS archive URL also works.
+* **Git fork.** Use `@ref` or `--ref REF` to choose a branch, tag or commit.
+  The checkout needs to be buildable with `Makefile.PL` or `Build.PL`.
+  A Dist::Zilla repository with only `dist.ini` needs a release build first.
+  A project can reuse the recorded Git build. Direct Git targets in
+  `bead cpanm` and `bead cpm` can build again on each install.
+  Use a commit ID if you want everyone to build the same revision.
+* **Checksums.** A `dist` entry has a CPAN archive and checksum. For a Git
+  checkout or a URL without a CPAN `authors/id/` path, the snapshot has an
+  empty `pathname` and `cpanfile.snapshot.sha256` has no checksum. Keep the
+  source information in the cpanfile.
+
+### Build options for one distribution
+
+If a library is in an unusual location, put the flags on the module's
+`requires` line. Adjust the paths for your machine.
 
 ```perl
 requires 'DBD::mysql', '5.0',
-  configure_args => 'LIBS="-L/opt/homebrew/lib -lzstd"',
-  env => { MYSQL_CONFIG => "$ENV{HOMEBREW_PREFIX}/opt/mysql@8.4/bin/mysql_config" };
+    configure_args => 'LIBS="-L/opt/homebrew/lib -lzstd"',
+    env => { MYSQL_CONFIG => '/opt/homebrew/opt/mysql@8.4/bin/mysql_config' };
 ```
 
-`configure_args` are added to its `Makefile.PL` or `Build.PL` (before a run's
-`--configure-args`), and `env` is set for each of its build steps. A build made with options
-is a separate artifact, kept under `PAUSEID@KEY/`. A project gets it only when its
-cpanfile asks for the same options, and other projects keep using the plain build. The
-snapshot doesn't record the options: they live in the cpanfile, which is committed. Carton
-and Carmel ignore these keys, so the cpanfile still works there.
+`configure_args` adds arguments to `Makefile.PL` or `Build.PL`. `env` sets
+environment variables for each build step. bead keeps this build separate
+and reuses it only for the same options. The options live in the cpanfile,
+so commit it along with the snapshot.
 
-### Cooldown
+## Use bead with cpanm, cpm, Carton or Carmel
 
-`bead install --cooldown 7d` (also `add`, `update`, `bead cpm install` and `bead cpanm`), or
-`BEAD_COOLDOWN=7d` for every run, skips releases uploaded less than 7 days ago when bead
-picks a new version, and takes the newest older release on CPAN that fits. That gives the
-community time to catch a compromised or broken upload. It never touches what
-`cpanfile.snapshot` already pins, and never downgrades it, and an exact `== 1.0` is taken
-as asked. `--cooldown-exempt Foo,Bar` (or `BEAD_COOLDOWN_EXEMPT`) lets an urgent fix through.
-The longest cooldown is 7 days: that's long enough to catch a bad upload, and longer only holds fixes back.
-
-Release dates come from MetaCPAN, cached for good, so a cooldown run needs to reach
-MetaCPAN once per new release. Older releases come from MetaDB's history, which lists
-BackPAN's too, and download from cpan.metacpan.org.
-
-## Compatibility commands
-
-`bead cpanm`, `bead carmel`, `bead carton` and `bead cpm` take those tools' own
-options and commands. Symlinking `bead` to `cpanm`, `carmel`, `carton` or `cpm` and running
-it under that name does the same. They run against the original tools' test suites in `xt/`.
-
-`bead cpanm` installs the way cpanm does, one build per install. For speed without a
-project, use `bead cpm install -L DIR Foo`: it builds through bead's shared artifact repository, so a
-module built once is installed into the next lib instead of built again.
-
-`bead cpm` covers `cpm install` and its common options, `--target-perl` included (core
-modules and `requires 'perl'` are judged for that perl version, from Module::CoreList).
-cpm.yml and `--sudo` aren't supported, nor are custom resolver or builder plugins.
-
-Some behaviours were changed on purpose:
-
-* `carton install` builds into the shared artifact repository and installs from there into `local/` with
-  ExtUtils::Install, as Carmel's rollout does, instead of running each dist's `make install`.
-  So `local/` has no `.packlist` files, and a dist's own install steps (Makefile install
-  hooks, install-path overrides, `perllocal.pod`) don't run. One that matters: XML::SAX's
-  parser list (`XML/SAX/ParserDetails.ini`) is written at install time, so without it
-  XML::SAX falls back to its pure-Perl parser. `bead cpm` installs the same way (as cpm does
-  by default; there are packlists); `bead cpanm` runs `make install`, as cpanm does.
-* cpm refuses runtime-only circular dependencies; bead installs them.
-
-### Git sources
-
-A cpanfile `git` requirement (or a `.git` URL target) is cloned and built as if it were a
-release tarball, so the ref must contain a buildable dist: a Makefile.PL or Build.PL, and
-ideally META.json. bead doesn't run the author's release tool, so a Dist::Zilla
-repository with only `dist.ini` won't build. Point `ref` at a branch or tag that holds the
-built dist. Minilla repositories usually commit Build.PL and META.json and work as they are.
-A git target's version isn't known before it's built, so `bead cpanm`
-and `bead cpm` build it again on each install. A project reuses the build its snapshot records.
-
-See [docs/DESIGN.md](docs/DESIGN.md).
-
-## Migrating from Carton, Carmel or cpm
-
-The cpanfile and `cpanfile.snapshot` stay as they are: run `bead install` in the project
-and it installs what the snapshot pins. Then:
-
-* Commit `cpanfile.snapshot.sha256`, which `bead install` writes next to the snapshot, and
-  add `/.bead/` to `.gitignore` (`bead init` does that in a new project).
-* bead builds every dist once into `~/.bead`. The first install builds the project again,
-  even if Carmel's `~/.carmel` already has the builds; later projects reuse bead's.
-* Teammates and deploy scripts that still run Carton or Carmel can keep doing so: they read
-  the same snapshot. Or symlink `bead` to `carton`, `carmel` or `cpm` and keep the scripts
-  unchanged (see [Compatibility commands](#compatibility-commands)).
-
-From **Carton**:
-
-| Carton | bead |
-|---|---|
-| `carton install` | `bead install` |
-| `carton install --deployment` | `bead install --frozen` |
-| `carton exec -- CMD` | `bead exec -- CMD` |
-| `carton update [Foo]` | `bead update [Foo]` |
-| `carton bundle`, then `carton install --cached` | `bead package`, then `bead install --cached` (the same `vendor/cache`) |
-
-bead keeps the modules in its artifact repository, not in `local/`. Anything that expects `local/lib/perl5`
-(a Docker image without bead, `perl -Ilocal/lib/perl5`) gets it from `bead install -L
-local`. Carton installs every cpanfile `feature`; `bead install` only installs the ones named
-with `--feature NAME` or `--all-features`, though the snapshot pins all of them.
-
-From **Carmel**:
-
-| Carmel | bead |
-|---|---|
-| `carmel install` | `bead install` |
-| `carmel exec -- CMD` | `bead exec -- CMD` |
-| `carmel update [Foo]` | `bead update [Foo]` |
-| `carmel rollout` | `bead install -L local` |
-| `carmel package` | `bead package` |
-| `use Carmel::Setup;` in the app | `use Bead::Setup;`, run as `perl -I.bead app.pl` |
-| `perl -Ilocal/lib/perl5 ...` after a rollout | the same, after `bead install -L local` |
-
-A `local/` written by `bead install -L local` has no `local/.carmel`, so Carmel's own `carmel
-exec` ignores it and loads its own builds; `bead carmel rollout` writes one, if a Carmel
-teammate needs it.
-
-From **cpm**:
-
-| cpm | bead |
-|---|---|
-| `cpm install` (from a cpanfile, into `local/`) | `bead install`, and `bead install -L local` where something needs `local/` |
-| `cpm install --feature NAME` | `bead install --feature NAME` |
-| `cpm install -L DIR Foo`, `cpm install -g Foo` | `bead cpm install -L DIR Foo`, `bead cpm install -g Foo` (no project) |
-
-cpm writes no lock; `bead install` writes `cpanfile.snapshot` and its `.sha256`, which the
-project commits, so every machine and CI run installs the same versions (`bead install
---frozen` in CI). `bead cpm install` keeps cpm's behavior, options included, if you'd rather
-not lock yet. cpm.yml, `--sudo` and resolver or builder plugins aren't supported.
-
-## Environment
-
-| variable | effect |
-|---|---|
-| `BEAD_HOME` | artifacts, perls and state (default `~/.bead`) |
-| `BEAD_CACHE_DIR` | downloads and indexes (default `$BEAD_HOME/cache`) |
-| `BEAD_PERL` | the perl to use, like `.perl-version` |
-| `BEAD_BUILD_LOG_ON_FAILURE` | `1`/`0`: print the end of a failed build's log (default: when stderr isn't a terminal) |
-| `BEAD_COOLDOWN` | `7d`, `12h` (at most 7d): skip CPAN releases younger than that when picking a version, as `--cooldown` does for one run (see below) |
-| `BEAD_NO_INTEGRITY` | `1`: don't write or check `cpanfile.snapshot.sha256` |
-| `BEAD_TRACE` | `1`: timestamped build timeline on stderr |
-| `BEAD_DISABLE` | comma list, or `all`: turn off bead's departures from cpanm's build, to rule them out when a dist fails: `static` (`x_static_install`), `make-j`, `split-deps` (start a build before its runtime dependencies are installed), `cc-probe`, `par-rollout` (one perl process installs from the artifact repository instead of up to four), `config-first` (build slots go first to what a dist needs before it can configure), `mm-shell` (`MKPATH=mkdir -p` for MakeMaker Makefiles), `quiet-cc` (build steps tell clang not to print `-Wcompound-token-split-by-macro`, which perl's headers set off hundreds of times in a big XS dist), `par-unpack` (write an archive's files from several threads) |
-
-## Building
+### Install modules without a project
 
 ```sh
-cargo build --release      # target/release/bead
-cargo test                 # unit tests
-xt/bin/prove carmel -- t   # a ported suite: cpanm, carmel, carton or cpm
+bead cpanm -nL mylib Plack
+bead cpm install -L mylib Plack
+bead cpm install -g Plack
 ```
+
+The first two are alternatives for installing into `mylib/`. `bead cpanm`
+runs the distribution's install step and `-n` skips tests. `bead cpm` reuses
+builds across projects and skips tests by default. Use `-g` for the perl's
+site library, with `~/perl5` as a fallback if it's unwritable.
+
+### Keep existing commands
+
+```sh
+bead carton install
+bead carton exec -- prove -lr t
+bead carmel install
+bead carmel exec -- prove -lr t
+```
+
+You can also symlink `cpanm`, `cpm`, `carton` or `carmel` to the bead executable.
+Running it under that name selects the corresponding commands and options.
+
+* `bead cpm` supports `cpm install` and common options. `--target-perl`
+  checks core modules and perl requirements for the given version. It
+  doesn't switch interpreters. Custom plugins, `cpm.yml` and `--sudo`
+  aren't supported.
+* `bead carton install` and `bead install -L local` copy builds into `local/`.
+  They skip `.packlist` files (the lists of installed files used by uninstallers)
+  and custom `make install` steps. For example, XML::SAX writes its parser list,
+  `ParserDetails.ini`, during installation. Use `bead cpanm` to run that step.
+* `bead cpm` also copies builds and writes `.packlist` files. When two modules
+  need each other only at run time, cpm refuses to install them because of
+  the circular dependency. `bead cpm` installs both.
+
+### Move between bead, Carton and Carmel
+
+Run `bead install` in your existing checkout. Keep the cpanfile and snapshot.
+Commit the new `cpanfile.snapshot.sha256` and ignore `.bead/` and `local/`.
+The first install may rebuild distributions already in `~/.carmel`.
+bead keeps its own builds in `~/.bead/builds/`.
+
+Use `-L local` to get Carton's `local/` directory. You can leave it off if
+you run the project with `bead exec` or `bead run`.
+
+| Familiar command | With bead |
+|---|---|
+| `cpanm -nL mylib Plack` | `bead cpanm -nL mylib Plack` |
+| `cpm install -L mylib Plack` | `bead cpm install -L mylib Plack` |
+| `cpm install --feature mysql` | `bead install --feature mysql -L local` |
+| `carmel install` | `bead install` |
+| `carton install` or `carmel rollout` | `bead install -L local` |
+| `carton install --deployment` | `bead install --frozen -L local` |
+| `carton install --cached` | `bead install --cached -L local` |
+| `carton exec -- CMD` or `carmel exec -- CMD` | `bead exec -- CMD` |
+| `carton update Plack` or `carmel update Plack` | `bead update Plack` |
+| `carton bundle` or `carmel package` | `bead package` |
+
+To switch back, run `carton install` or `carmel install` with the same project
+files. Teammates can do this independently. If another tool updates the
+snapshot, run `bead install` and commit any checksum changes.
+
+A few differences matter when sharing a project.
+
+* Use `--all-features` to include every cpanfile feature as Carton does.
+* `bead install -L local` leaves out Carmel's `local/.carmel` marker.
+  Use `bead carmel rollout` if Carmel needs to recognize that copy.
+* If the app uses `Carmel::Setup`, see [how to use Bead::Setup](#can-i-use-plain-perl)
+  with the same perl.
+* For projects that use forks, local paths or custom build flags, check that
+  every installer honors those cpanfile options. The shared snapshot format
+  alone can't describe them.
+* Coming from cpm with only a cpanfile? `bead install` creates the snapshot
+  and checksum file. `bead cpm install` keeps cpm's workflow.
+
+## How bead works
+
+### Where are my modules?
+
+```sh
+bead show Plack
+```
+
+One built distribution is an **artifact**. The **artifact repository** is the
+directory where projects share these builds, `~/.bead/builds/` by default.
+It sits inside bead's home directory, `~/.bead`. Different perl versions and
+architectures get separate directories. Projects that use the same build
+can run it directly without making their own copies.
+
+bead downloads and builds several distributions at once. A build can start
+while modules needed only at run time are still installing. bead normally
+runs `perl Makefile.PL` and `make`, or `perl Build.PL` and `./Build`.
+It can use `make -j` and retry with plain `make` if that fails. When a
+distribution declares `x_static_install: 1` in `META.json` or `META.yml`, it gives
+installers permission to copy files directly and skip the build scripts.
+
+### What goes on `@INC`?
+
+`bead install` records the library and script directories in the project's
+`.bead/`. For project commands, `bead exec` and `bead run` put exactly the
+snapshot versions you need at run time on `@INC`. These include your selected
+features and the cpanfile's test and development requirements. Tools needed
+only to build dependencies stay off `@INC`. So do unrelated builds from
+other projects.
+
+perl's core modules remain available. bead removes `site_perl`, where
+globally installed modules live, from `@INC`.
+Directories you set in `PERL5LIB` follow the project's modules. If you made
+a `local/` copy with bead, the commands use that copy.
+
+`bead exec` and `bead run` replace themselves with the command. A process
+supervisor sees the command's own PID, signals and exit status.
+
+### Can I use plain perl?
+
+```sh
+perl -I.bead -MBead::Setup app.pl
+```
+
+Use the same perl you installed the project with. `bead install` generates
+`.bead/Bead/Setup.pm` on this machine. It sets up `@INC` without running bead.
+You can also put `use Bead::Setup;` in the script and run `perl -I.bead app.pl`.
+Use `bead exec` if you also need the distributions' scripts on `PATH`.
+
+## Speed
+
+Installing Dist::Zilla and its dependencies took **4.0 seconds** with
+`bead install` starting from scratch. The project had 131 distributions.
+These measurements used an Apple M5 Max (18 CPUs), perl 5.34.1 and tests off.
+
+| Seconds | cpm | bead cpm | carmel | bead carmel | bead install |
+|---|---:|---:|---:|---:|---:|
+| Nothing downloaded or built | 17.4 | 4.7 | 60.6 | 4.8 | 4.0 |
+| Fresh checkout, already built | 2.1 | 0.4 | 0.5 | 0.0 | 0.0 |
+
+Times are rounded to 0.1 seconds. A time under 0.05 seconds appears as 0.0.
+
+## Troubleshooting and environment
+
+### A distribution builds with cpanm but fails with bead
+
+```sh
+bead install --show-build-log-on-failure
+BEAD_DISABLE=all bead install -j 1 -v
+```
+
+The first command prints the end of the failed build's log. The second
+disables build shortcuts, runs one build at a time and prints the output.
+
+To narrow down the cause, set `BEAD_DISABLE` to one name or a comma-separated
+list. For example, `BEAD_DISABLE=static,make-j` disables direct file copies
+and parallel make. Here are the other shortcuts you can turn off.
+
+| Name | What bead normally does |
+|---|---|
+| `split-deps` | Start a build while modules needed only at run time are still installing. |
+| `config-first` | Give priority to modules needed to run `Makefile.PL` or `Build.PL`. |
+| `cc-probe` | Reuse the C compiler check across XS builds for the same perl and compiler. |
+| `mm-shell` | Have MakeMaker create directories with `mkdir -p` instead of Perl. |
+| `quiet-cc` | Suppress a repeated clang warning triggered by Perl headers. |
+| `par-unpack` | Write several files at once while unpacking a tar archive. |
+| `par-rollout` | Copy several builds into the install directory at once. |
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `BEAD_HOME` | bead's home directory for builds, perls, script environments and caches. Defaults to `~/.bead`. |
+| `BEAD_CACHE_DIR` | Downloads and indexes. Defaults to `$BEAD_HOME/cache`. |
+| `BEAD_MIRROR_ONLY` | Set to `1` to install from the project's configured mirror without falling back to the public CPAN mirror. |
+| `BEAD_PERL` | Choose a perl by version or path. |
+| `GITHUB_TOKEN` / `GH_TOKEN` | bead sends the token only to GitHub's API, which it queries for perl releases. Useful when CI hits the rate limit. `GITHUB_TOKEN` takes precedence. |
+| `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. |
+| `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. |
+| `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. |
+| `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
+| `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal. |
+| `BEAD_TRACE` | Set to `1` to print build timings on stderr. |
+
+## Working on bead
+
+See [Install bead](#install-bead) for build instructions and
+[the design notes](docs/DESIGN.md) for implementation details.
+
+```sh
+cargo test                 # Unit tests
+xt/bin/prove carmel -- t   # Compatibility tests for Carmel
+```
+
+The other compatibility suites are `cpanm`, `carton` and `cpm`.

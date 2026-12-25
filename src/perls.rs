@@ -393,6 +393,38 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+pub const HELP: &str = "Usage: bead perl <command>
+
+  list                    List perls from bead, plenv, perlbrew and PATH
+    -a, --available       Also list versions available for download
+  install [VERSION]       Download a ready-to-use perl into ~/.bead/perls
+    -f, --reinstall       Download and install it again
+    --no-verify           Accept a change to a checksum recorded on first download
+                          A published checksum must still match
+  find [VERSION]          Print the path to the requested or pinned perl
+  pin VERSION             Write .perl-version here or at the project root
+  uninstall VERSION       Remove a perl installed by bead
+
+  bead perl install 5.44
+  bead perl pin 5.44
+  bead perl find
+  bead perl pin system    Use the perl on PATH
+
+With no version, install and find use BEAD_PERL first, then the nearest
+.perl-version. Without either, install downloads the latest release and find
+fails. Both find and pin download a missing version if needed.
+Downloads are available for macOS and Linux on x86_64 and arm64.
+
+plenv also reads .perl-version. If plenv lacks that version, plain perl through
+plenv fails here. Use bead run or bead exec, or install that version in plenv too.
+
+Project installs, bead cpm, bead carmel and bead carton use BEAD_PERL or
+.perl-version and can download a missing perl. bead cpanm normally uses perl
+on PATH. Its --perl option takes a path or an already installed version.
+
+  bead cpanm --perl 5.44 -nL mylib Plack
+";
+
 /// `bead perl ...`
 pub fn main(args: &[String]) -> Result<()> {
     let (cmd, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("list", &[]));
@@ -464,18 +496,7 @@ pub fn main(args: &[String]) -> Result<()> {
             Ok(())
         }
         "help" | "-h" | "--help" => {
-            print!(
-                "Usage: bead perl <command>\n\n\
-                 \x20 list [--available]     installed perls (bead, plenv, perlbrew, PATH) and the pin\n\
-                 \x20 install [VERSION]      download a prebuilt relocatable perl (default: the pin, or latest)\n\
-                 \x20                        --no-verify: accept a download whose hash changed since first use\n\
-                 \x20 find [VERSION]         print the perl binary a version (or the pin) resolves to\n\
-                 \x20 pin VERSION            write .perl-version (plenv-compatible; \"system\" for PATH)\n\
-                 \x20 uninstall VERSION      remove a bead-managed perl\n\n\
-                 bead's commands (install, add, exec, run, cpm, carmel, carton) use the pinned perl,\n\
-                 downloading it if needed. bead cpanm uses --perl or the perl on PATH, as cpanm\n\
-                 does; --perl takes a version too (bead cpanm --perl 5.44 -nL local Plack).\n"
-            );
+            print!("{HELP}");
             Ok(())
         }
         c => bail!("unknown command: bead perl {c} (try bead perl help)"),

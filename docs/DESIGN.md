@@ -21,9 +21,10 @@ Status: phases 1 to 4 done; the four ported suites pass. Updated with the user's
 - **Scope:** cpanm, Carmel and Carton in full, and a thin cpm shim (`cpm install` and its
   common options; no plugins or alternative resolver/builder engines). Their integration
   tests are ported into xt/ (cpanm, carmel, carton, cpm suites) and all pass.
-- **Artifact repository (Carmel/cpm style) is the core model.** Dists are built once into an
-  artifact repository and not installed; `exec`/`run` put the right artifacts into @INC dynamically, and
-  `install -L local` (or `carmel rollout`) copies them into a directory on demand. See "Artifact repository".
+- **Shared builds.** A built distribution is an artifact. Projects share builds in
+  the artifact repository, `~/.bead/builds/` by default. `exec` and `run` put the
+  project's library directories on `@INC`. `install -L local` or `carmel rollout`
+  copies the project's modules into `local/` on demand.
 - **Perl management** (`bead perl install`, `.perl-version` pin) is phase 4. The code keeps
   room for it: every perl-specific value is reached through a `Perl` handle (path, version,
   archname, Config values), never a global.
@@ -160,21 +161,22 @@ Dist::Zilla, so they were removed (PER-69). bead's speed comes from scheduling i
 parallel builds and `make -j`, starting a build while its runtime prereqs install, and
 copying finished builds from the artifact repository.
 
-Plack with tests, cold cache: bead 1:23 vs cpanm 2:50; tests dominate (a few suites sleep
-for 15-40s on the dependency chain). That is not worth optimizing: tests at install time are
-a mis-feature. Testing belongs to a Carmel-managed project instead:
+With an empty cache and tests enabled, installing Plack took 1:23 with bead and
+2:50 with cpanm. Tests accounted for most of the time. A few suites sleep for
+15 to 40 seconds while other builds wait for them.
 
-### Testing the dependency set (`bead carmel test-deps`, working name)
+### Testing the dependency set (`bead test-deps`)
 
-Once cpanfile + snapshot determine the exact set of artifacts, `test-deps` runs the test
-suite of every one of them against exactly that set: each dist's tests see the resolved
-artifacts' blibs on @INC (as `exec` does) plus its own blib. Test-only requirements are
-resolved against the artifact repository (built if missing) and put on @INC for the tests only; they never
-enter the snapshot or MySetup. Suites run in parallel (`-j`); the output is one line per
-dist and a summary, with each dist's output in a log, and the exit code says whether all
-passed. This answers "does my locked dependency set work on this perl/platform?" in one
-command, which per-install testing never did (it tests each dist against whatever happened
-to be installed at that moment).
+`bead test-deps` runs the dependencies' own suites against the project's versions.
+It builds any missing test requirements and records their versions in
+`cpanfile.snapshot` so later runs can reuse them. `bead install` keeps those
+entries while the suites still need them and the versions still fit. A full
+`bead update` drops the test-only entries.
+
+The extra modules go on `@INC` only for the tests. `bead carmel test-deps`
+also uses them for the tests but leaves the snapshot and `MySetup` unchanged.
+Suites run in parallel (`-j`). bead logs each suite separately, prints a summary
+and exits with a failure status if any suite fails.
 
 ## Resolution
 

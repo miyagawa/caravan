@@ -22,8 +22,135 @@ pub mod carton;
 
 const DEFAULT_MIRROR: &str = "https://cpan.metacpan.org/";
 
-/// `add --help` and friends: the commands bead added to Carmel's.
+/// Help for bead's own commands, shared by `bead help CMD` and `bead CMD --help`.
 pub fn command_help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "add" => "Usage: bead add [OPTIONS] MODULE...
+
+Add requirements to the cpanfile, then run bead install to update cpanfile.snapshot.
+To start a new project, run bead init first.
+
+  bead add Plack               Require any version
+  bead add Try::Tiny@0.30      Require exactly 0.30
+  bead add 'Plack>=1.0,<2'     Require at least 1.0 and less than 2
+  bead add --test Test::Fatal  Add a test requirement
+
+By default bead writes a top-level runtime requirement. Adding a module again
+replaces its requirement in the same section. If installation fails, bead
+restores the original cpanfile.
+
+  --test, --develop          Write in the test or develop section (--dev also works)
+  --build, --configure       Write in the build or configure section
+  --phase NAME               For example, --phase test writes in on 'test' => sub { ... }
+  --ref REF                  Choose a Git branch, tag or commit
+  --cooldown TIME            Skip releases younger than TIME (up to 7d)
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+
+Project installs use only runtime, test and develop requirements. A module
+listed only under build or configure stays out of the install and snapshot.
+
+You can give a source in place of a module. Use MODULE=SOURCE to specify the name.
+
+  bead add ./patches/Foo-1.0.tar.gz
+  bead add Foo=./my-foo
+  bead add AUTHOR/Foo-1.0.tar.gz   A CPAN release by PAUSE author ID and archive name
+  bead add https://example.org/Foo-1.0.tar.gz
+  bead add https://github.com/me/foo.git@v1
+",
+        "remove" | "rm" => "Usage: bead remove MODULE...
+
+  bead remove Plack Try::Tiny
+
+Remove the named modules' requires lines from all sections of the cpanfile.
+Reinstall the project and update cpanfile.snapshot. A module stays in the snapshot
+if another dependency needs it. If installation fails, bead restores the cpanfile.
+",
+        "update" => "Usage: bead update [OPTIONS] [MODULE...]
+
+  bead update           Update all dependencies
+  bead update Plack     Update Plack and any dependencies that need to change
+  bead diff             Review the changes since the last commit
+
+Install the newest versions the cpanfile allows and record them in cpanfile.snapshot.
+To change a requirement, use bead add 'Foo>=2'.
+
+  --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+",
+        "diff" => "Usage: bead diff [REF | OLD NEW] [--no-changes] [--code[=MODULE,...]]
+
+  bead diff                  Compare cpanfile.snapshot with the last Git commit (HEAD)
+  bead diff v1.0             Compare it with the snapshot at a commit or tag
+  bead diff old.snapshot new.snapshot
+
+See which distributions changed, which advisories changed and what's new in
+each updated distribution's changelog.
+
+  --no-changes           Omit changelog entries
+  --code                 Show source changes between releases instead of the report
+  --code=Plack,URI       Limit the comparison to the distributions providing these modules
+",
+        "test-deps" => "Usage: bead test-deps [OPTIONS] [MODULE...]
+
+  bead test-deps                    Test all dependencies with a test suite
+  bead test-deps -j 2 Plack URI     Test just these distributions
+
+Run each suite with the project's versions of its dependencies. bead records any
+extra modules the tests need in cpanfile.snapshot. Running bead update without module names
+drops those test-only entries.
+
+  -j, --jobs N               Run N suites at once (default is CPU count)
+  --timeout SECONDS          Stop each suite after this long (default is 1800 seconds)
+  --cooldown TIME            Skip releases younger than TIME (up to 7d)
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+",
+        "exec" => "Usage: bead exec [--] COMMAND [ARGS...]
+
+  bead exec -- plackup app.psgi
+  bead exec -- prove -lr t
+
+Run a command with the project's perl and scripts on PATH and its modules on @INC.
+Run bead install first on a fresh checkout. Use -- before the command to pass
+options such as --help to that command.
+",
+        "run" => "Usage: bead run [OPTIONS] SCRIPT|-e CODE|COMMAND [ARGS...]
+
+  bead run app.pl
+  bead run -MPlack -e 'print \"Plack $Plack::VERSION on perl $^V\\n\"'
+  bead run --with Try::Tiny script.pl
+
+Run bead install first to use the project's modules. The project's perl runs .pl
+and .t files, files with a Perl #! line and switches such as -e and -MFoo.
+Other commands run as with bead exec. Put bead options before the script.
+
+A script can list its own modules in POD. Start each line at the left margin.
+
+  =for cpanfile
+  Try::Tiny>=0.30
+  perl>=5.036
+
+  =cut
+
+Use a blank line to end the list. For multiple paragraphs, use =begin cpanfile
+and =end cpanfile. You can also write ordinary cpanfile lines in the block.
+
+A POD list, --with or --script gives the script its own set of modules, even in
+a project. bead saves the snapshot under ~/.bead/scripts/ and reuses those
+versions. Outside a project, a script with no requirements starts with just
+core modules.
+
+  --with MODULE  Include a module such as 'Plack>=1.0' (repeat for more)
+  --refresh      Check for newer versions of the script's modules
+  --script       Treat the file as a Perl script, as in this first line
+                 #!/usr/bin/env -S bead run --script
+",
+        "perl" => crate::perls::HELP,
+        _ => return None,
+    })
+}
+
+/// `add --help` and friends: the commands bead added to Carmel's.
+fn carmel_command_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
         "add" => "Usage: bead add [--test|--develop|--build|--configure|--phase P] MODULE...
 
@@ -363,7 +490,9 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         _ => true,
     });
     if cmd_override == Some("help")
-        && let Some(text) = args.first().and_then(|c| command_help(c))
+        && let Some(text) = args.first().and_then(|c| {
+            if native() { command_help(c) } else { carmel_command_help(c) }
+        })
     {
         print!("{text}");
         return ExitCode::SUCCESS;

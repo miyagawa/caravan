@@ -44,126 +44,165 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
 #[command(
     name = NAME,
     version,
-    about = "Fast CPAN installer and Perl project manager",
-    after_help = "A project (bead init starts one; the rest need a cpanfile here or above):
-  bead init --perl 5.44     cpanfile + .perl-version (downloads the perl if needed)
-  bead add Plack            add to the cpanfile, build, write cpanfile.snapshot
-  bead run app.pl           run a script with the project's perl and exactly its modules
-  bead exec -- plackup      run any command that way
-  bead install              on a checkout: install what cpanfile.snapshot says
-  bead install -L local     ... and copy the modules into local/ (for deployment)
-  bead update [Plack]       newest versions the cpanfile allows, into cpanfile.snapshot
-  bead tree --invert URI    why URI is in the project: what requires it
+    about = "Install CPAN modules and manage Perl projects and perl versions",
+    after_help = "Start a project
+  bead init --perl 5.44       Create a cpanfile and record the perl version in .perl-version
+  bead add Plack              Install Plack and record exact versions in cpanfile.snapshot
+  bead run app.pl             Run a script with the project's perl and modules
+  bead exec -- plackup        Run a command with the same perl and modules
 
-Perls, anywhere: bead perl install / pin / list
+Work on an existing project
+  bead install                Install the versions in cpanfile.snapshot after a checkout
+  bead update Plack           Get the newest Plack the cpanfile allows
+  bead tree --invert URI      See which modules require URI
+  bead install -L local       Copy the project's modules into local/ for deployment
 
-Modules without a project, with those tools' options and defaults:
-  bead cpanm -nL DIR Foo        into DIR, as cpanm does
-  bead cpm install -L DIR Foo   the same, as cpm does, through the shared artifact repository (faster)
-  bead cpm install -g Foo       into the perl's site library
+Work without a project
+  bead perl install 5.44           Download a ready-to-use perl
+  bead cpanm -nL mylib Plack       Install Plack into mylib/ with cpanm options
+  bead cpm install -L mylib Plack  Install into mylib/ and reuse builds across projects
+  bead cpm install -g Plack        Install for the current perl
 
-The cpanm, cpm, carmel and carton commands also run as argv0 (link bead to cpanm, cpm,
-carmel or carton), for scripts and habits that use them."
+Each built distribution is an artifact. Projects share these builds in the
+artifact repository, ~/.bead/builds/ by default.
+
+Run bead help COMMAND for details. Project commands look for a cpanfile here or above.
+For existing scripts, you can symlink cpanm, cpm, carton or carmel to bead."
 )]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
+const COMMAND_HELP: &str = "{usage-heading} {usage}\n\n{about}\n\n{all-args}{after-help}";
+
 #[derive(Subcommand)]
 enum Command {
-    /// Start a project here: a cpanfile, and a perl pin (.perl-version)
+    /// Create a cpanfile in the current directory
+    #[command(help_template = COMMAND_HELP, after_help = "With no options, bead uses the newest perl it has installed, if any.
+It leaves an existing .perl-version alone. At the Git root it adds .bead/ and local/ to .gitignore.
+
+  bead init --perl 5.44
+  bead init --no-pin")]
     Init {
-        /// perl to pin (a version like 5.44, installed if needed); default: the newest bead-managed perl
+        /// Choose a perl version and download it if needed
         #[arg(long)]
         perl: Option<String>,
-        /// Don't pin a perl
+        /// Skip writing .perl-version
         #[arg(long)]
         no_pin: bool,
     },
-    /// Install the project: cpanfile -> artifacts + cpanfile.snapshot (and -L DIR: a copy there)
+    /// Install the modules in the cpanfile using the versions in cpanfile.snapshot
+    #[command(help_template = COMMAND_HELP, after_help = "bead keeps versions that still fit the cpanfile and writes the snapshot as needed.
+Use bead add to add a module or bead update to get newer versions.
+
+  bead install --frozen           Install from the snapshot in CI
+  bead install -L local           Replace local/ with a local::lib copy for deployment
+  bead install --frozen --cached  Use the snapshot and the archives from bead package
+
+The snapshot covers all features. Only the ones you select go on @INC.
+Tests are off by default. Use bead test-deps to test previously built distributions.
+Later installs keep the project's local/ copy up to date.
+
+Other options
+
+  --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+  --deployment               Same as --frozen
+  --rollout DIR              Same as -L DIR")]
     Install(ProjectInstallArgs),
-    /// Add modules to the cpanfile (Foo, Foo@1.2, 'Foo>=1.0,<2'; or a source: ./Foo-1.0.tar.gz,
-    /// AUTHOR/Foo-1.0.tar.gz, a URL, a git repo with @ref, Foo=SOURCE) and install
+    /// Add requirements to the cpanfile and reinstall the project
     #[command(disable_help_flag = true)]
     Add {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Remove modules from the cpanfile and install
+    /// Remove requirements from the cpanfile and reinstall the project
     #[command(disable_help_flag = true)]
     Remove {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Update modules in cpanfile.snapshot (all, or the ones named) to the newest versions
-    /// the cpanfile allows, and install
+    /// Install newer versions allowed by the cpanfile and update the snapshot
     #[command(disable_help_flag = true)]
     Update {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// What changed in cpanfile.snapshot since git's HEAD (or REF, or between two snapshot
-    /// files), with what each upgraded dist's changelog adds (--no-changes: the list only)
+    /// Compare snapshots and read the changes in each release
     #[command(disable_help_flag = true)]
     Diff {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Run the dependencies' test suites (all, or the named modules') against exactly the
-    /// project's set, in parallel: -j N, --timeout SECONDS (per suite)
+    /// Run the test suites of the project's dependencies
     #[command(name = "test-deps", disable_help_flag = true)]
     TestDeps {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// List the project's resolved distributions (by main module, with versions)
+    /// List the project's distributions by main module and version
+    #[command(help_template = COMMAND_HELP, after_help = "bead list --outdated exits with status 1 if a newer release is available.
+It shows which requirements or release dates prevent an update.
+
+  --cooldown TIME            Check updates with a minimum release age (up to 7d)
+  --cooldown-exempt Foo,Bar  Ignore that limit for these modules")]
     List {
-        /// show the dists with a newer release on CPAN, and whether `bead update` takes it or
-        /// which version range keeps it out; exits 1 when any is out of date
+        /// Show newer CPAN releases and whether bead update can install them
         #[arg(long)]
         outdated: bool,
     },
-    /// Check cpanfile.snapshot's dists against the CPAN Security Group's advisories (its
-    /// release file and live feed, cached for an hour); exits 1 when any dist is affected
+    /// Check cpanfile.snapshot for known security issues
+    #[command(help_template = COMMAND_HELP, after_help = "bead checks the CPAN Security Group's advisories and caches them for an hour.
+It exits with status 1 if any issues remain. --fix ignores --json and --offline.
+
+  bead audit --fix           Apply fixes and report what still needs attention
+
+Other options for --fix
+  --cooldown TIME            Skip releases younger than TIME (up to 7d)
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules")]
     Audit {
-        /// print the affected dists and their advisories as JSON
+        /// Print affected distributions and advisories as JSON
         #[arg(long)]
         json: bool,
-        /// use the cached advisory data without fetching it
+        /// Read advisories from the cache
         #[arg(long)]
         offline: bool,
-        /// update the affected dists to the releases that fix them, within the cpanfile's
-        /// ranges (a fix the cooldown holds back is listed with --cooldown-exempt)
+        /// Install fixes allowed by the cpanfile
         #[arg(long)]
         fix: bool,
-        /// with --fix: widen a range the cpanfile caps below the fix, as bead add does
+        /// With --fix, also change cpanfile requirements that block a fix
         #[arg(long, requires = "fix")]
         force: bool,
     },
-    /// Show the dependency tree, the part under one module, or with --invert who requires it
+    /// Show which modules the project needs and what they depend on
+    #[command(help_template = COMMAND_HELP, after_help = "  bead tree Plack         What does Plack need?
+  bead tree --invert URI  Why is URI in this project?")]
     Tree {
-        /// a module: show only its part of the tree
+        /// Start at this module
         module: Option<String>,
-        /// show what requires MODULE, every path up to the cpanfile ("why is this here?")
+        /// Follow each chain of requirements back to the cpanfile
         #[arg(short, long, requires = "module")]
         invert: bool,
     },
-    /// Show a module's version, distribution and place in the artifact repository
+    /// Show which distribution provides a module, its version and where bead built it
+    #[command(help_template = COMMAND_HELP)]
     Show {
+        /// Module name, such as Plack::Request
         module: String,
     },
-    /// Copy the snapshot's distribution archives into vendor/cache, for `install --cached`
-    /// on hosts without CPAN access (like carmel package / carton bundle)
+    /// Copy CPAN archives and an index into vendor/cache for use without CPAN access
+    #[command(help_template = COMMAND_HELP, after_help = "Run bead install first. Ship vendor/cache with the project, then run
+bead install --frozen --cached on the target machine.
+Provide any local, URL or Git sources separately.")]
     Package,
-    /// Run a command with the project's modules (from the artifact repository) and perl
+    /// Run a command with the project's perl and modules
     #[command(disable_help_flag = true)]
     Exec {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Run a script with the project's perl and modules (bead run app.pl, bead run -e '...');
-    /// a script with a =for cpanfile block, or --with modules, gets its own environment
+    /// Run a Perl script, a one-liner or a command
     #[command(disable_help_flag = true)]
     Run {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -175,7 +214,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Carmel-compatible interface: artifact repository, cpanfile.snapshot, exec/rollout
+    /// Run Carmel commands with shared builds, cpanfile.snapshot and optional local/ copies
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Carmel {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -193,7 +232,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Manage perls: list, install (prebuilt relocatable perls), find, pin, uninstall
+    /// List, download and choose perl versions
     #[command(disable_help_flag = true)]
     Perl {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -213,32 +252,30 @@ pub(crate) struct ProjectInstallArgs {
     /// bead cpanm / bead cpm install modules without one)
     #[arg(hide = true)]
     targets: Vec<String>,
-    /// Also copy the project's modules into DIR (a local::lib layout, for hosts without
-    /// bead); DIR is replaced as a whole, and kept in sync by later installs
+    /// Replace DIR with a local::lib copy of the project modules
     #[arg(short = 'L', long = "local-lib", alias = "rollout", value_name = "DIR")]
     local_lib: Option<String>,
-    /// Everything must come from cpanfile.snapshot, which is left unchanged (for CI)
+    /// Require the snapshot and leave it unchanged
     #[arg(long, alias = "deployment")]
     frozen: bool,
-    /// Download nothing: install from vendor/cache (see `bead package`)
+    /// Use vendor/cache for CPAN archives
     #[arg(long)]
     cached: bool,
     #[arg(short = 'g', long = "global", hide = true)]
     global: bool,
-    /// Run the tests of the distributions being built (builds already in the artifact repository aren't
-    /// tested again; `bead test-deps` tests the whole set)
+    /// Run tests for distributions built during this install
     #[arg(long = "test", short = 't')]
     test: bool,
-    /// Number of parallel build jobs (default: CPU count)
+    /// Build this many distributions at once (default is CPU count)
     #[arg(short = 'j', long)]
     jobs: Option<usize>,
-    /// With -t: install even if tests fail
+    /// With -t, install even if tests fail
     #[arg(short = 'f', long, requires = "test")]
     force: bool,
-    /// Print the failing steps' build log tails (default when stderr isn't a terminal)
+    /// Print the end of the build log on failure
     #[arg(long, overrides_with = "no_show_build_log_on_failure")]
     show_build_log_on_failure: bool,
-    /// Don't print build log tails on failure
+    /// Omit the build log on failure
     #[arg(long)]
     no_show_build_log_on_failure: bool,
     /// Show each build's output
@@ -247,8 +284,7 @@ pub(crate) struct ProjectInstallArgs {
     /// Print only errors
     #[arg(short, long)]
     quiet: bool,
-    /// Also install the cpanfile feature NAME (repeatable). cpanfile.snapshot pins every
-    /// feature; an install puts only the chosen ones on @INC, as uv sync --extra does
+    /// Include this cpanfile feature (repeat for more)
     #[arg(long = "feature", value_name = "NAME")]
     features: Vec<String>,
     /// Install every cpanfile feature
