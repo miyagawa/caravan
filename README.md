@@ -541,12 +541,14 @@ patches:
   - Data-Match-0.06-BDFOY-01.patch
 ```
 
-bead reads every `.yml` file in `~/.bead/prefs` and in CPAN.pm's `~/.cpan/prefs`,
-in sorted order. Set `BEAD_DISTROPREFS` to a directory, or a colon-separated list,
-to read only those. The first document whose `match` fits a release applies.
-bead looks for a patch at an absolute path, or by its name in the recipe file's
-directory and in the `patches` directory next to the prefs directory
-(`~/.cpan/patches`, `~/.bead/patches`).
+bead reads every `.yml` file in the project's `vendor/prefs`, in sorted order, so
+commit them with the project and everyone gets the same builds. To also use your own
+recipes, such as CPAN.pm's `~/.cpan/prefs`, set `BEAD_DISTROPREFS` to a directory or
+a colon-separated list; the project's recipes come first. The first document whose
+`match` fits a release applies. bead looks for a patch at an absolute path, or by
+its name in the recipe file's directory, the prefs directory, and the `patches`
+directory next to it (`vendor/patches`, `~/.cpan/patches`). bead reads YAML only:
+it skips CPAN.pm's `.dd` and `.st` files with a warning.
 
 * **`match`**: `distribution` (a regex for `AUTHOR/Dist-1.0.tar.gz`), `module`,
   `perl`, `perlconfig`, `env`, and their `not_` forms. `module` matches the
@@ -563,10 +565,10 @@ build. A build made with a recipe is stored separately, like one with cpanfile
 options, so bead never mixes it up with the plain build. If the cpanfile sets
 `configure_args` or `env` for the same distribution, the cpanfile wins.
 
-Recipes are your own settings and aren't recorded in `cpanfile.snapshot`, so your
-teammates and CI don't get them. Put what the project needs in the cpanfile, such as
-build options or a [patched archive](#override-or-patch-a-dependency). To turn
-recipes off for one run, use `BEAD_DISABLE=distroprefs`.
+Recipes aren't recorded in `cpanfile.snapshot`. Those in `vendor/prefs` travel with
+the project; those you add through `BEAD_DISTROPREFS` stay on your machine, so your
+teammates and CI don't get them. To turn recipes off for one run, use
+`BEAD_DISABLE=distroprefs`.
 
 ## Use bead with cpanm, cpm, Carton or Carmel
 
@@ -754,7 +756,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. |
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. |
 | `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. |
-| `BEAD_DISTROPREFS` | Read [distroprefs](#cpanpm-distroprefs) only from this directory, or a colon-separated list, instead of `$BEAD_HOME/prefs` and `~/.cpan/prefs`. An empty directory turns them off. |
+| `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. |
 | `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
 | `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal, and for bead's own commands on a terminal. |
 | `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot, and done. |

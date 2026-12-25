@@ -454,9 +454,10 @@ writer (used by `add`/`remove`) edits the text in place and keeps comments and f
 
 ## Distroprefs
 
-CPAN.pm's per-user build recipes (`distroprefs.rs`). bead reads every `*.yml` under
-BEAD_DISTROPREFS (a colon list), or else `$BEAD_HOME/prefs` and `~/.cpan/prefs`, sorted
-by path, each YAML document a recipe; the first whose `match` fits a CPAN release
+CPAN.pm's build recipes (`distroprefs.rs`). bead reads every `*.yml` under the project's
+committed `vendor/prefs`, then under the directories BEAD_DISTROPREFS lists (per-user
+recipes such as `~/.cpan/prefs` only when named there, so a project builds the same on
+every machine), sorted by path, each YAML document a recipe; the first whose `match` fits a CPAN release
 (`AUTHOR/Dist-1.0.tar.gz`, its main module, this perl's path and %Config, %ENV, and the
 `not_` forms) applies, as in CPAN.pm. It's looked up from the release's PAUSE path, so
 the engine knows before fetching whether a release is `disabled` or which artifact it

@@ -182,4 +182,34 @@ like $out->(), qr/Bead-XT-PrefOff-1 is disabled by distroprefs patch\.yml\[1\]/;
     $app->cmd_ok($bead, "install");
 }
 
+# the project's committed vendor/prefs, with its patch in vendor/patches: read first, with no
+# BEAD_DISTROPREFS at all
+$with->(0);
+$dir->child('vendor/prefs')->mkpath;
+$dir->child('vendor/patches')->mkpath;
+$dir->child('vendor/prefs/patch.yml')->spew($prefs->child('patch.yml')->slurp);
+$dir->child('vendor/patches/Bead-XT-PrefPatch-1-LOCAL-01.patch')->spew($dir->child('cpan/patches/Bead-XT-PrefPatch-1-LOCAL-01.patch')->slurp);
+$app->write_cpanfile(<<"CF");
+mirror 'file://$mirror';
+requires 'Bead::XT::PrefPatch';
+CF
+$dir->child('.bead')->remove_tree;
+$dir->child('cpanfile.snapshot')->remove;
+{
+    local $ENV{BEAD_DISTROPREFS} = "";
+    $app->cmd_ok($bead, "install");
+    # only the patched build exists (unpatched, it doesn't configure): reusing it is the
+    # recipe applying
+    $app->cmd_ok($bead, "exec", "perl", "-MBead::XT::PrefPatch", "-e", "1");
+    $app->write_cpanfile(<<"CF");
+mirror 'file://$mirror';
+requires 'Bead::XT::PrefOff';
+CF
+    $app->cmd($bead, "install");
+    like $out->(), qr/Bead-XT-PrefOff-1 is disabled by distroprefs patch\.yml\[1\]/, "its disabled document too";
+    $dir->child('vendor/prefs/old.dd')->spew("\$VAR1 = [];\n");
+    $app->cmd($bead, "install");
+    like $out->(), qr/bead reads only YAML distroprefs; skipping .*old\.dd/, "a Data::Dumper file is reported, not read";
+}
+
 done_testing;

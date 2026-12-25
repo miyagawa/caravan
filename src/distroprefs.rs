@@ -134,19 +134,17 @@ pub struct Prefs {
     warned: Mutex<HashSet<String>>,
 }
 
-/// The prefs directories: BEAD_DISTROPREFS (a colon list), else `$BEAD_HOME/prefs` and
-/// CPAN.pm's `~/.cpan/prefs` where they exist. None with BEAD_DISABLE=distroprefs (or
+/// The prefs directories: the project's committed `vendor/prefs` first (so its recipes win),
+/// then the directories BEAD_DISTROPREFS lists (a colon list; per-user recipes such as
+/// `~/.cpan/prefs` are read only when named there). None with BEAD_DISABLE=distroprefs (or
 /// all: cpanm doesn't read them).
 pub fn dirs() -> Vec<PathBuf> {
     if crate::disabled("distroprefs") {
         return vec![];
     }
-    if let Some(v) = std::env::var_os("BEAD_DISTROPREFS") {
-        return std::env::split_paths(&v).filter(|p| !p.as_os_str().is_empty()).collect();
-    }
-    let mut v = vec![crate::bead_home().join("prefs")];
-    if let Some(h) = std::env::var_os("HOME") {
-        v.push(PathBuf::from(h).join(".cpan/prefs"));
+    let mut v: Vec<PathBuf> = crate::find_project().map(|p| p.join("vendor/prefs")).into_iter().collect();
+    if let Some(e) = std::env::var_os("BEAD_DISTROPREFS") {
+        v.extend(std::env::split_paths(&e).filter(|p| !p.as_os_str().is_empty()));
     }
     v.into_iter().filter(|d| d.is_dir()).collect()
 }
@@ -157,16 +155,16 @@ pub fn global() -> &'static Prefs {
     P.get_or_init(|| Prefs::load(&dirs()))
 }
 
-fn yml_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+fn pref_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let p = e.path();
         if p.is_dir() {
             if !name.starts_with('.') && !name.starts_with('_') {
-                yml_files(root, &p, out);
+                pref_files(root, &p, out);
             }
-        } else if name.ends_with(".yml") && p.is_file() {
+        } else if [".yml", ".dd", ".st"].iter().any(|x| name.ends_with(x)) && p.is_file() {
             let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().into_owned();
             out.push((rel, p));
         }
@@ -236,9 +234,14 @@ impl Prefs {
         let mut keys = HashSet::new();
         for root in dirs {
             let mut files = vec![];
-            yml_files(root, root, &mut files);
+            pref_files(root, root, &mut files);
             files.sort();
             for (rel, path) in files {
+                // CPAN.pm also reads Data::Dumper (.dd, run as Perl code) and Storable (.st)
+                if !rel.ends_with(".yml") {
+                    warnings.push(format!("bead reads only YAML distroprefs; skipping {}", path.display()));
+                    continue;
+                }
                 let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| crate::meta::yaml_documents(&t).map_err(|e| e.to_string()));
                 let values = match parsed {
                     Ok(v) => v,
@@ -384,10 +387,6 @@ fn patch_candidates(d: &Doc, name: &str) -> Vec<PathBuf> {
     dirs.push(d.root.clone());
     if let Some(parent) = d.root.parent() {
         dirs.push(parent.join("patches"));
-    }
-    dirs.push(crate::bead_home().join("patches"));
-    if let Some(h) = std::env::var_os("HOME") {
-        dirs.push(PathBuf::from(h).join(".cpan/patches"));
     }
     let mut seen = HashSet::new();
     dirs.into_iter().filter(|x| seen.insert(x.clone())).map(|x| x.join(name)).collect()
