@@ -126,19 +126,32 @@ subtest 'an older release when the newest needs a newer perl' => sub {
     $b = $built->();
     ok !$b->{'HTML-Tagset-3.24'} && !$b->{'HTML-Tagset-3.22'}, "without building the newer ones" or diag explain $b;
 
-    # a range only too-new releases fit: the lock fails, naming the newest of them
+    # a range only too-new releases fit: the lock fails before building one, naming the range
+    # and the oldest perl a release in it needs
     $app->dir->child('cpanfile.snapshot')->remove;
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '3.22';\n");
-    $app->cmd("env", "BEAD_HOME=$home", $bead, "install");
+    $app->cmd("env", "BEAD_HOME=$home", "BEAD_EVENTS=json:$events", $bead, "install");
     isnt $app->exit_code, 0, "the lock fails";
-    like $app->stderr, qr/HTML-Tagset-3\.22 needs perl 5\.010001; to keep an older release/, "naming the newest release the range allows";
+    like $app->stderr, qr/^error: no release of HTML::Tagset satisfies >= 3\.22 and runs on perl 5\.008001, the cpanfile's requires 'perl'; the oldest needs perl 5\.010001$/m, "naming the range and the perl it needs" or diag $app->stderr;
+    unlike $app->stderr, qr/to keep an older release/, "not after building one";
+    $b = $built->();
+    ok !$b->{'HTML-Tagset-3.24'} && !$b->{'HTML-Tagset-3.22'}, "nothing in the range is built" or diag explain $b;
+    ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
 
-    # the check after the build stays: a too-new release already in the artifact repository
-    # (3.24 is, now) is what the lock walks to first, and it looks again
+    # a too-new release already in the artifact repository (3.24, built for a project on a
+    # newer perl) isn't what the lock takes: the newest that fits, with no engine round
+    $app->write_cpanfile("requires 'perl', '5.010001';\nrequires 'HTML::Tagset';\n");
+    $run->("install");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.24$/m, "3.24 is built for perl 5.010001";
+    $built->();
+    $app->dir->child('cpanfile.snapshot')->remove;
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset';\n");
     $run->("install");
-    like $app->stderr, qr/HTML-Tagset-3\.24 needs perl 5\.010001, and the cpanfile's requires 'perl' allows 5\.008001: looking for an older HTML::Tagset/, "the lock says why";
-    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.20$/m, "and pins the release that fits";
+    unlike $app->stderr, qr/\] engine run$/m, "no engine round";
+    unlike $app->stderr, qr/needs perl 5\.010001, and the cpanfile's requires 'perl' allows/, "the check after the build has nothing to say";
+    $b = $built->();
+    ok !%$b, "nothing is built" or diag explain $b;
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.20$/m, "and the release that fits is pinned";
 };
 
 done_testing;

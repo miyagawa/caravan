@@ -446,10 +446,13 @@ If the newest release of a distribution requires a newer perl than your
 minimum, bead uses the newest release that runs on it instead, and says which
 release it skipped. It reads the requirement from the release's META before
 building it, and asks MetaCPAN about older releases, so the skipped release
-isn't built. If the cpanfile allows only releases that need a newer perl (a
-`dist` or `url` pin, `== 3.24`, or a range only newer releases meet), bead stops
-before writing the snapshot. It suggests a cpanfile requirement to keep an
-older release.
+isn't built. The same goes for a release already built for another project:
+bead takes the newest one that runs on your minimum. If the cpanfile asks for a
+range that only releases needing a newer perl meet, bead stops before building
+any of them, and says which perl the oldest of them needs. If it pins a
+release that needs a newer perl (a `dist` or `url` pin, or `== 3.24`), bead
+stops before writing the snapshot. It suggests a cpanfile requirement to keep
+an older release.
 
 Some dependencies vary by OS. Run `bead install` once on each platform and
 commit the additions before using `--frozen` everywhere. bead keeps entries

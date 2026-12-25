@@ -222,9 +222,14 @@ and exits with a failure status if any suite fails.
   never change. Not with `--frozen` or `--cached`; offline, or when nothing older is known to
   fit, the release is built and the check after the build decides: the lock puts `< V` on the
   modules it was picked for, and resolves again, until a release fits (that also covers a META
-  that doesn't say what MYMETA does, and a too-new artifact the lock walks to first). Where the
-  cpanfile rules that out (a pin, `== V`, a range only newer releases fit) the snapshot isn't
-  written, and the error says which release needs which perl.
+  that doesn't say what MYMETA does). The lock's resolver doesn't take a too-new artifact for a
+  module nothing pins either: where its "latest" floor is one, it takes the artifact of the
+  newest release that fits, by MetaCPAN, so a too-new build in the artifact repository costs
+  no engine round. A range no release of which runs on the perl (by MetaCPAN, every release
+  in it) fails before anything is built: "no release of Foo satisfies >= 2.0 and runs on perl
+  5.008001, the cpanfile's requires 'perl'; the oldest needs perl 5.010". Where the cpanfile
+  pins a too-new release (a pin, `== V`) the snapshot isn't written, and the error says which
+  release needs which perl.
 - **One resolver (PER-35).** The engine and Carmel's resolver both pick versions today; the
   plan to make them one, step by step, is in [RESOLVER.md](RESOLVER.md).
 - **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or

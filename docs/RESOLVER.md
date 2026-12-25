@@ -77,8 +77,8 @@ Each step keeps the four suites green on its own.
    that need a newer perl than `requires 'perl'` allows (`too_new_for_perl`), and adds `< V`
    on each module that one was picked for, read off the pass's `GraphRec` edges. Then the
    engine looks again. This removes the lock failure in the common case. A cpanfile pin, an
-   exact version (`== 3.24`) or a range only too-new releases fit still fail in
-   `save_snapshot`, with the same message as before. Guarded by
+   exact version (`== 3.24`) still fail in `save_snapshot`, with the same message as before;
+   a range only too-new releases fit fails in the engine, before a build (step 6). Guarded by
    `xt/carmel/t/native_core_modules.t` ("an older release when the newest needs a newer perl").
 
 2. **Phase and relationship on edges.** `Artifact::requirements` flattens configure, build and
@@ -137,9 +137,17 @@ Each step keeps the four suites green on its own.
    snapshot raise each module to a floor, the latest; `App::search_module` makes it the newest
    release that fits instead (one batched MetaCPAN `_search` for the tree, `cooldown::prefetch`).
    HTML::Tagset now takes one engine round and one build (3.20). Step 1 stays as the backstop:
-   offline (MetaCPAN is asked at most once a run once it fails), `--cached`, a META that
-   doesn't declare it, or a too-new artifact the Carmel resolver walks to first (its
-   "latest" floor, one engine round with nothing built). When step 4 has the Sources in one
+   offline (MetaCPAN is asked at most once a run once it fails), `--cached`, or a META that
+   doesn't declare it. The Carmel resolver applies the ceiling too (`Resolver.perl_ceiling`,
+   before the engine runs): it passes over an artifact whose MYMETA needs a newer perl, and
+   when its "latest" floor is one, it takes the artifact of the newest release that fits
+   (`cooldown::older_release_for_perl`), so a too-new build already in the artifact repository
+   costs no engine round. A range no release of which fits (`cooldown::lowest_perl_in_range`,
+   every release in it by MetaCPAN) fails in the engine before a build (`PerlPick::Refused`,
+   `Engine::perl_refused`), and the lock says so in the native error style ("no release of
+   HTML::Tagset satisfies >= 3.22 and runs on perl 5.008001 ...; the oldest needs perl
+   5.010001"); `App::search_module` leaves that requirement as the cpanfile has it rather than
+   raising it to the too-new latest. When step 4 has the Sources in one
    place, this is a filter on the Index/MetaDB/MetaCPAN sources rather than a second look in
    the engine. Guarded by the same subtest in `native_core_modules.t`, which now checks the
    `finished` events: 3.24 and 3.22 are never built.

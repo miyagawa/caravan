@@ -574,6 +574,9 @@ struct App {
     build_failure: std::cell::RefCell<Option<PathBuf>>,
     /// the last build's dists that stopped because a dependency failed (Engine::bailed)
     bailed: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
+    /// the last build's modules no release of which, in the range asked, runs on the
+    /// cpanfile's requires 'perl': module => (range, the lowest perl one needs) (PER-35)
+    perl_refused: std::cell::RefCell<BTreeMap<String, (String, String)>>,
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh (PER-75)
     full_update: std::cell::Cell<bool>,
@@ -589,7 +592,7 @@ struct App {
 
 impl App {
     fn new(verbose: bool) -> App {
-        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
+        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), perl_refused: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
     }
 
     fn perl(&self) -> &Perl {
@@ -778,7 +781,7 @@ impl App {
             })
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None, constraints: vec![], graph: Default::default() }
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None, constraints: vec![], perl_ceiling: None, graph: Default::default() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -972,6 +975,7 @@ impl App {
         let artifacts = engine.artifacts();
         let log = engine.log_path();
         *self.bailed.borrow_mut() = engine.bailed();
+        *self.perl_refused.borrow_mut() = engine.perl_refused();
         drop(engine);
         let _ = std::fs::remove_dir_all(&tmp);
         self.reload_repo();
@@ -985,7 +989,8 @@ impl App {
         url.strip_prefix("file://").unwrap_or(url).to_string()
     }
 
-    /// The distribution on CPAN for a module (latest, or matching `version`).
+    /// The distribution on CPAN for a module (latest, or matching `version`). None when
+    /// there's none, or none the cooldown or the cpanfile's requires 'perl' is known to allow.
     fn search_module(&self, module: &str, version: Option<&str>) -> Option<(String, String)> {
         let latest = || {
             let from_mirror = self.mirror().and_then(|m| self.mirror_index(&m)?.lookup(module));
@@ -1033,14 +1038,12 @@ impl App {
             Some(min) if !version.is_some_and(|v| v.trim_start().starts_with("==")) => {
                 let (http, cache) = (&self.http, cache_dir());
                 let path = crate::dist::expand_pause_path(&found.distfile);
-                let fits = |pathname: &str| crate::cooldown::release_perl(http, &cache, pathname).is_some_and(|p| p.is_empty() || !crate::engine::perl_too_new(&p, &min));
                 if crate::cooldown::release_perl(http, &cache, &path).is_some_and(|p| !p.is_empty() && crate::engine::perl_too_new(&p, &min)) {
                     let below = found.version.clone().unwrap_or_default();
-                    let cooldown = crate::cooldown::applies(module);
-                    let ok = |f: &str| fits(f) && (!cooldown || crate::cooldown::release_date(http, &cache, f).is_some_and(|t| !crate::cooldown::too_new(t)));
                     crate::trace::mark(|| format!("{} needs a newer perl than {}: looking for an older {module}", found.distfile, min.canonical()));
-                    // none known to fit: the newest, and the check after the build says why
-                    crate::cooldown::older_release_where(http, &cache, module, version, &below, &ok).unwrap_or(found)
+                    // none known to fit: no floor, so the requirement stays as asked, and the
+                    // engine (no release in it runs on the perl) or the check after the build says why
+                    crate::cooldown::older_release_for_perl(http, &cache, module, version, &below, &min)?
                 } else {
                     found
                 }
@@ -1074,6 +1077,9 @@ impl App {
                 Some(log) => format!("error: {module} (from {src}) failed to build\n  build log: {}\n", log.display()),
                 None => format!("error: {module} (from {src}) didn't install\n"),
             };
+        }
+        if let Some(e) = self.explain_perl_refused(module) {
+            return e;
         }
         let req = Requirement::parse(req).unwrap_or_default();
         let latest = mirror
@@ -1118,6 +1124,15 @@ impl App {
                 }
             }
         }
+    }
+
+    /// bead's own commands: `module` wasn't built because no release in the range asked
+    /// runs on the cpanfile's requires 'perl' (PER-35)
+    fn explain_perl_refused(&self, module: &str) -> Option<String> {
+        let refused = self.perl_refused.borrow();
+        let (range, lowest) = refused.get(module)?;
+        let min = self.min_perl()?;
+        Some(format!("error: no release of {module} satisfies {} and runs on perl {}, the cpanfile's requires 'perl'; the oldest needs perl {lowest}\n", show_req(range), min.canonical()))
     }
 
     // ---- install / update -----------------------------------------------------------
@@ -1534,6 +1549,7 @@ impl App {
                 resolver.allowed = allowed;
                 resolver.chosen = fallback;
                 resolver.constraints = constraints.clone();
+                resolver.perl_ceiling = self.perl_ceiling().filter(|_| !test_deps);
                 if self.prefer_latest.get() && !self.frozen.get() && !test_deps {
                     let mirror = mirror.clone();
                     resolver.latest = Some(Box::new(move || self.latest_index(mirror.as_deref())));
@@ -1596,6 +1612,10 @@ impl App {
                         self.explain_missing(m, v, mirror.as_deref()) + &why
                     })
                     .collect();
+                // a dependency no release of which runs on the cpanfile's perl: what it's for
+                // shows as "wasn't built" below
+                let refused: Vec<String> = self.perl_refused.borrow().keys().filter(|m| !missing.map.contains_key(*m)).cloned().collect();
+                lines.extend(refused.iter().filter_map(|m| self.explain_perl_refused(m)));
                 lines.sort_by_key(|l| {
                     if l.contains(" wasn't built: ") {
                         2
@@ -3305,6 +3325,9 @@ struct Resolver<'a> {
     chosen: Option<&'a HashSet<PathBuf>>,
     /// requirements that narrow a module without asking for it (PER-35)
     constraints: Vec<Constraint>,
+    /// the cpanfile's `requires 'perl'`, when an artifact that needs a newer perl isn't taken
+    /// for a module nothing pins (PER-35): the newest release that fits is, by MetaCPAN
+    perl_ceiling: Option<Version>,
     /// what the walk chose (PER-83): the commands that show the project read it
     graph: std::cell::RefCell<GraphRec>,
 }
@@ -3322,15 +3345,16 @@ struct Constraint {
 
 /// The releases among `artifacts` that need a newer perl than `min`, and the perl each needs
 fn too_new_for_perl<'b>(artifacts: &[&'b Artifact], min: &Version) -> Vec<(&'b Artifact, String)> {
-    artifacts
-        .iter()
-        .filter_map(|a| {
-            let want = a.requirements().get("perl")?.to_string();
-            let need = Requirement::parse(&want).ok()?.minimum?;
-            (&need > min).then_some((*a, want))
-        })
-        .collect()
+    artifacts.iter().filter_map(|a| Some((*a, artifact_perl_too_new(a, min)?))).collect()
 }
+
+/// The perl `a` needs, when it's newer than `min`
+fn artifact_perl_too_new(a: &Artifact, min: &Version) -> Option<String> {
+    let want = a.requirements().get("perl")?.to_string();
+    let need = Requirement::parse(&want).ok()?.minimum?;
+    (&need > min).then_some(want)
+}
+
 
 /// One requirement and the artifact (a node of the graph) that satisfied it
 struct Edge {
@@ -3485,16 +3509,26 @@ impl<'a> Resolver<'a> {
                 },
                 None => {
                     // CPAN's latest, until the engine has chosen (then its choice stands)
-                    let floor = self
-                        .latest()
-                        .filter(|_| self.allowed.is_none())
-                        .and_then(|i| i.lookup(module))
-                        .and_then(|f| f.version)
-                        .filter(|v| v != "undef" && root.accepts_module(module, v))
-                        .and_then(|v| Version::parse(&v));
-                    self.repo.find_match(module, |a| {
-                        ok(a) && accepts_all(root, a.provides()) && floor.as_ref().is_none_or(|f| &a.version_for(module) == f)
-                    })
+                    let latest = self.latest().filter(|_| self.allowed.is_none()).and_then(|i| i.lookup(module)).and_then(|f| f.version).filter(|v| v != "undef" && root.accepts_module(module, v));
+                    let floor = latest.as_deref().and_then(Version::parse);
+                    let pick = |floor: Option<&Version>, fits: &dyn Fn(&Artifact) -> bool| {
+                        self.repo.find_match(module, |a| ok(a) && accepts_all(root, a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
+                    };
+                    // before the engine runs, not a release that needs a newer perl than the
+                    // cpanfile's (PER-35): the engine would pass it over, in a round of its own
+                    let ceiling = self.perl_ceiling.as_ref().filter(|_| self.allowed.is_none() && self.chosen.is_none() && !want.trim_start().starts_with("=="));
+                    match ceiling {
+                        None => pick(floor.as_ref(), &|_| true),
+                        Some(c) => {
+                            let fits = |a: &Artifact| artifact_perl_too_new(a, c).is_none();
+                            pick(floor.as_ref(), &fits).or_else(|| {
+                                // the latest needs a newer perl: the newest release that fits
+                                pick(floor.as_ref(), &|_| true)?;
+                                let older = crate::cooldown::older_release_for_perl(&Http::new(), &cache_dir(), module, Some(&want), latest.as_deref()?, c)?;
+                                pick(Some(&Version::parse(older.version.as_deref()?)?), &fits)
+                            })
+                        }
+                    }
                 }
             };
             match artifact {

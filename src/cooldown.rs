@@ -285,23 +285,9 @@ pub fn older_release(http: &Http, cache_dir: &Path, package: &str, range: Option
 /// (given its pathname): the cooldown's date, the perl a release needs (PER-35). The 12
 /// newest candidates are tried.
 pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str, ok: &dyn Fn(&str) -> bool) -> Option<Found> {
-    use crate::version::Version;
-    let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
-    let req = crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default();
-    let below_v = Version::parse(below).unwrap_or_else(Version::zero);
-    if let Ok(Some(text)) = http.get_string(&format!("https://cpanmetadb.plackperl.org/v1.0/history/{package}")) {
-        let mut cands: Vec<(Version, String, String)> = text
-            .lines()
-            .filter_map(|l| {
-                let mut it = l.split_whitespace();
-                let (p, v, f) = (it.next()?, it.next()?, it.next()?);
-                (p == package).then(|| (Version::parse(v).unwrap_or_else(Version::zero), v.to_string(), f.to_string()))
-            })
-            .filter(|(v, _, _)| *v < below_v && req.accepts(v))
-            .collect();
-        cands.sort_by(|a, b| b.0.cmp(&a.0));
-        cands.dedup_by(|a, b| a.0 == b.0);
-        for (_, v, f) in cands.into_iter().take(12) {
+    let below_v = crate::version::Version::parse(below).unwrap_or_else(crate::version::Version::zero);
+    if let Some(cands) = history_in_range(http, package, range) {
+        for (_, v, f) in cands.into_iter().filter(|(v, _, _)| *v < below_v).take(12) {
             if ok(&f) {
                 let download_uri = Some(format!("{METACPAN_FILES}/authors/id/{f}"));
                 return Some(Found { package: package.to_string(), version: Some(v), distfile: f, download_uri });
@@ -325,6 +311,61 @@ pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: 
         below = found.version.clone()?;
     }
     None
+}
+
+/// The newest release of `package` that fits `range`, is below `below` (a release that needs
+/// a newer perl than `min`), runs on `min` by MetaCPAN, and is older than the cooldown when
+/// one applies (PER-35); None when none is known to
+pub fn older_release_for_perl(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str, min: &crate::version::Version) -> Option<Found> {
+    let cooldown = applies(package);
+    let ok = |f: &str| {
+        release_perl(http, cache_dir, f).is_some_and(|p| p.is_empty() || !crate::engine::perl_too_new(&p, min))
+            && (!cooldown || release_date(http, cache_dir, f).is_some_and(|t| !too_new(t)))
+    };
+    older_release_where(http, cache_dir, package, range, below, &ok)
+}
+
+/// Every release of `package` that fits `range` (a bare version is a minimum), newest first,
+/// from MetaDB's history: (version, as written, pathname). None when the history can't be had.
+fn history_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<Vec<(crate::version::Version, String, String)>> {
+    use crate::version::Version;
+    let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
+    let req = crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default();
+    let text = http.get_string(&format!("https://cpanmetadb.plackperl.org/v1.0/history/{package}")).ok()??;
+    let mut cands: Vec<(Version, String, String)> = text
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            let (p, v, f) = (it.next()?, it.next()?, it.next()?);
+            (p == package).then(|| (Version::parse(v).unwrap_or_else(Version::zero), v.to_string(), f.to_string()))
+        })
+        .filter(|(v, _, _)| req.accepts(v))
+        .collect();
+    cands.sort_by(|a, b| b.0.cmp(&a.0));
+    cands.dedup_by(|a, b| a.0 == b.0);
+    Some(cands)
+}
+
+/// The lowest perl any release of `package` within `range` requires, by MetaCPAN (one
+/// batched query for them all): "" when one requires none. None when it can't be told: no
+/// history, a release MetaCPAN doesn't know, or MetaCPAN can't be reached (PER-35)
+pub fn lowest_perl_in_range(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>) -> Option<String> {
+    use crate::version::Version;
+    let cands = history_in_range(http, package, range).filter(|c| !c.is_empty())?;
+    let paths: Vec<String> = cands.iter().map(|(_, _, f)| f.clone()).collect();
+    prefetch(http, cache_dir, &paths);
+    let mut lowest: Option<(Version, String)> = None;
+    for f in &paths {
+        let p = release_perl(http, cache_dir, f)?;
+        if p.is_empty() {
+            return Some(p);
+        }
+        let v = crate::requirements::Requirement::parse(&crate::store::decimal_perl_version(&p)).ok()?.minimum?;
+        if lowest.as_ref().is_none_or(|(l, _)| v < *l) {
+            lowest = Some((v, p));
+        }
+    }
+    lowest.map(|(_, p)| p)
 }
 
 #[cfg(test)]

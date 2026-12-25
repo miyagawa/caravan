@@ -307,6 +307,9 @@ pub struct Engine {
     installed_dists: AtomicUsize,
     /// dists that weren't built because their dependencies failed: name => what failed
     bailed: Mutex<BTreeMap<String, Vec<String>>>,
+    /// modules no release of which, within what's asked of them, runs on the perl ceiling
+    /// (PER-35): module => (the range, the lowest perl a release in it needs)
+    perl_refused: Mutex<BTreeMap<String, (String, String)>>,
     local_versions: Mutex<HashMap<String, Option<String>>>,
     mirror_indexes: Mutex<HashMap<String, IndexCell>>,
     local_index: OnceLock<Option<PackagesIndex>>,
@@ -449,6 +452,7 @@ impl Engine {
             install_lock: Mutex::new(()),
             installed_dists: AtomicUsize::new(0),
             bailed: Mutex::new(BTreeMap::new()),
+            perl_refused: Mutex::new(BTreeMap::new()),
             local_versions: Mutex::new(HashMap::new()),
             mirror_indexes: Mutex::new(HashMap::new()),
             local_index: OnceLock::new(),
@@ -967,9 +971,13 @@ impl Engine {
                     Some(p) => Meta::load_first(&p, &["blib/meta/MYMETA.json", "MYMETA.json"]).and_then(|(_, m)| meta_perl(&m)),
                     None => dist.pathname.as_deref().and_then(|p| crate::cooldown::cached_release_perl(&self.cache_dir, &crate::dist::expand_pause_path(p))),
                 };
-                if let Some(older) = self.older_for_perl(job, module, version, &dist, want, c) {
-                    (dist, tries) = (older, tries + 1);
-                    continue;
+                match self.older_for_perl(job, module, version, &dist, want, c) {
+                    PerlPick::Older(older) => {
+                        (dist, tries) = (*older, tries + 1);
+                        continue;
+                    }
+                    PerlPick::Refused => return DepOutcome::Failed,
+                    PerlPick::Fits => {}
                 }
             }
 
@@ -997,11 +1005,15 @@ impl Engine {
                 job.fail(&format!("Failed to fetch distribution {}", dist.distvname), true);
                 return DepOutcome::Failed;
             };
-            if let Some(c) = ceiling.filter(|_| tries < 4)
-                && let Some(older) = self.older_for_perl(job, module, version, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m)), c)
-            {
-                (dist, tries) = (older, tries + 1);
-                continue;
+            if let Some(c) = ceiling.filter(|_| tries < 4) {
+                match self.older_for_perl(job, module, version, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m)), c) {
+                    PerlPick::Older(older) => {
+                        (dist, tries) = (*older, tries + 1);
+                        continue;
+                    }
+                    PerlPick::Refused => return DepOutcome::Failed,
+                    PerlPick::Fits => {}
+                }
             }
             break dir;
         };
@@ -1173,6 +1185,12 @@ impl Engine {
         self.bailed.lock().unwrap().clone()
     }
 
+    /// the modules passed over unbuilt because no release in their range runs on the perl
+    /// ceiling: module => (the range, the lowest perl a release in it needs)
+    pub fn perl_refused(&self) -> BTreeMap<String, (String, String)> {
+        self.perl_refused.lock().unwrap().clone()
+    }
+
     pub fn built_count(&self) -> usize {
         self.installed_dists.load(Ordering::SeqCst)
     }
@@ -1326,25 +1344,29 @@ impl Engine {
 
     /// PER-35: when `want` (`dist`'s requirement on perl) asks for a newer perl than `ceiling`, the newest older
     /// release of `module` that fits `version` and, by MetaCPAN, the ceiling (and the cooldown,
-    /// when there is one). None to go on with `dist`: it fits, or nothing older is known to
+    /// when there is one). Refused, unbuilt, when MetaCPAN says no release within `version`
+    /// runs on the ceiling. Fits to go on with `dist`: it fits, or nothing older is known to
     /// fit (offline, say), and the lock's check after the build says why.
-    fn older_for_perl(&self, job: &mut Job, module: &str, version: Option<&str>, dist: &Dist, want: Option<String>, ceiling: &Version) -> Option<Dist> {
-        let want = want.filter(|w| perl_too_new(w, ceiling))?;
+    fn older_for_perl(&self, job: &mut Job, module: &str, version: Option<&str>, dist: &Dist, want: Option<String>, ceiling: &Version) -> PerlPick {
+        let Some(want) = want.filter(|w| perl_too_new(w, ceiling)) else { return PerlPick::Fits };
         let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
-        let cooldown = crate::cooldown::applies(module);
-        let fits = |pathname: &str| {
-            crate::cooldown::release_perl(&self.http, &self.cache_dir, pathname).is_some_and(|p| p.is_empty() || !perl_too_new(&p, ceiling))
-                && (!cooldown || crate::cooldown::release_date(&self.http, &self.cache_dir, pathname).is_some_and(|t| !crate::cooldown::too_new(t)))
-        };
-        let found = crate::cooldown::older_release_where(&self.http, &self.cache_dir, module, version, &below, &fits);
+        let found = crate::cooldown::older_release_for_perl(&self.http, &self.cache_dir, module, version, &below, ceiling);
         let Some(found) = found else {
+            // every release the range allows needs a newer perl: building one only fails the lock
+            if let Some(lowest) = crate::cooldown::lowest_perl_in_range(&self.http, &self.cache_dir, module, version).filter(|p| perl_too_new(p, ceiling)) {
+                let range = version.unwrap_or("0").to_string();
+                let shown = if range.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", range.trim()) } else { range.clone() };
+                job.fail(&format!("No release of {module} matching {shown} runs on perl {}, the cpanfile's requires 'perl': the oldest needs perl {lowest}", ceiling.canonical()), true);
+                self.perl_refused.lock().unwrap().insert(module.to_string(), (range, lowest));
+                return PerlPick::Refused;
+            }
             job.chat(&format!("{} needs perl {want}, newer than the cpanfile's requires 'perl' ({}), and no older {module} is known to fit: using it\n", dist.distvname, ceiling.canonical()));
-            return None;
+            return PerlPick::Fits;
         };
         let older = self.cpan_module_from(&found, None);
         job.diag(&format!("Skipping {} for {module}: it needs perl {want}, and the cpanfile's requires 'perl' allows {}; using {}\n", dist.distvname, ceiling.canonical(), older.distvname), true);
         job.emit(&Event::Resolved { module, dist: &older.distvname, pathname: older.pathname.as_deref() });
-        Some(older)
+        PerlPick::Older(Box::new(older))
     }
 
     /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work
@@ -3097,6 +3119,14 @@ fn pause_path(s: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// What the perl ceiling (PER-35) makes of a release: go on with it, an older release in its
+/// place, or none (no release in the range runs on the ceiling)
+enum PerlPick {
+    Fits,
+    Older(Box<Dist>),
+    Refused,
 }
 
 /// The perl `meta` needs to configure, build or run: the highest of them, as written
