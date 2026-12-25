@@ -359,6 +359,10 @@ pub struct ProjectOpts {
     /// None (bead update, add, ...): the features the last install chose
     pub features: Option<Vec<String>>,
     pub all_features: bool,
+    /// bead install -L DIR --with-test / --with-develop: also copy the test or develop
+    /// requirements into DIR, which otherwise gets the runtime ones only (`deploy_set`)
+    pub with_test: bool,
+    pub with_develop: bool,
 }
 
 /// the features installed this run (selected_features)
@@ -995,6 +999,23 @@ impl App {
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 
+    /// bead install -L DIR: what goes into DIR. The runtime requirements of the selected
+    /// features and their runtime closure, as `carmel rollout` copies; the test and develop
+    /// requirements only with --with-test and --with-develop. The install still builds every
+    /// phase, and @INC (`runtime_set`) still has them for bead exec.
+    fn deploy_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
+        let chosen = self.selected_features()?;
+        let mut left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
+        let o = project_opts();
+        for (phase, with) in [("test", o.with_test), ("develop", o.with_develop)] {
+            if !with {
+                left_out.push(phase.into());
+            }
+        }
+        let reqs = self.requirements_without(&left_out)?;
+        Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
+    }
+
     fn resolved_runtime(&self) -> Result<Vec<PathBuf>> {
         self.runtime_set(&self.graph()?)
     }
@@ -1628,6 +1649,8 @@ impl App {
         crate::trace::mark(|| "snapshot written".into());
         let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
         drop(repo);
+        // bead's own commands copy the runtime phase only, unless --with-test / --with-develop
+        let runtime = if native() { self.deploy_set(&graph)? } else { runtime };
         // local/ was rolled out before; for bead's own commands, from this cpanfile (another
         // cpanfile's stays as it is)
         let sync_local = if native() {
@@ -4148,7 +4171,11 @@ impl Runner {
                 }
             list.join(sep)
         };
+        // bead's own commands: a rolled-out local/ comes first, then the artifacts, which also
+        // have the test and develop requirements a native rollout leaves out
+        let native = self.hide_inc.is_some();
         let mut path = match &self.local {
+            Some(l) if native => std::iter::once(format!("{l}/bin")).chain(self.path.iter().cloned()).collect(),
             Some(l) => vec![format!("{}/bin", l)],
             None => self.path.clone(),
         };
@@ -4162,7 +4189,12 @@ impl Runner {
         // whitespace, so a -I in it breaks every perl when BEAD_HOME has a space in it
         let mut lib = vec![self.runtime.display().to_string()];
         match &self.local {
-            Some(l) => lib.push(format!("{l}/lib/perl5")),
+            Some(l) => {
+                lib.push(format!("{l}/lib/perl5"));
+                if native {
+                    lib.extend(self.inc.iter().cloned());
+                }
+            }
             None => lib.extend(self.inc.iter().cloned()),
         }
         // PERL5OPT also gets -I<runtime> when the path has no whitespace, so a program that

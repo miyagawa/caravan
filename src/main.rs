@@ -117,10 +117,11 @@ Use bead add to add a module or bead update to get newer versions.
 it. It fails if there's no snapshot or the cpanfile needs something the snapshot doesn't
 have. Builds come from the artifact repository when they're there.
 
--L DIR gets a local::lib copy of the project's modules: the runtime, test and develop
-requirements of the selected features, and what they need at run time. bead replaces DIR
-as a whole when they change, so it must be new, empty, made by an earlier bead install -L,
-or a lib cpanm -L or Carton installed.
+-L DIR gets a local::lib copy of the project's modules: the runtime requirements of the
+selected features and what they need at run time. --with-test and --with-develop add the
+test and develop requirements; bead install builds those either way, for bead exec. bead
+replaces DIR as a whole when its modules change, so it must be new, empty, made by an
+earlier bead install -L, or a lib cpanm -L or Carton installed.
 
 The snapshot covers all features. Only the ones you select go on @INC.
 Tests are off by default. Use bead test-deps to test previously built distributions.
@@ -335,6 +336,12 @@ pub(crate) struct ProjectInstallArgs {
     /// Install every cpanfile feature
     #[arg(long)]
     all_features: bool,
+    /// With -L, also copy the test requirements into DIR
+    #[arg(long)]
+    with_test: bool,
+    /// With -L, also copy the develop requirements into DIR
+    #[arg(long)]
+    with_develop: bool,
     #[command(flatten)]
     cf: CpanfileArg,
 }
@@ -781,7 +788,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, quiet: a.quiet, show_build_log, features: Some(a.features.clone()), all_features: a.all_features });
+    carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, quiet: a.quiet, show_build_log, features: Some(a.features.clone()), all_features: a.all_features, with_test: a.with_test, with_develop: a.with_develop });
     if a.quiet {
         event::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
     }

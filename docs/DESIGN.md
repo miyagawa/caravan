@@ -836,8 +836,14 @@ added, and a `.bead/` or snapshot that wasn't there before.
 - `bead install --frozen -L DIR` is the deploy step (`--deployment` and `--rollout DIR` are
   aliases, as in Carton). It never resolves or writes the snapshot, fails when there's none or
   the cpanfile needs something it doesn't pin, and builds whatever is missing from the
-  artifact repository. DIR gets the runtime, test and develop requirements of the selected
-  features and their runtime closure, as with `install -L`. There's no `bead rollout`: it was
+  artifact repository. DIR gets the runtime requirements of the selected features and their
+  runtime closure, as with `install -L` and as `carmel rollout` copies (`deploy_set`);
+  `--with-test` and `--with-develop` add those phases' requirements. The install still
+  builds and pins every phase, and `.bead/env.json`'s @INC keeps them, so `bead exec`
+  (which puts a rolled-out `local/` first, then the artifacts) still finds test and develop
+  tools. The names are cpanm's and cpm's `--with-develop` and cpm's `--with-test`; bead
+  install's own `--test` runs tests. `bead carton install` keeps Carton's rule (everything
+  but `--without` phases) and `bead carmel rollout` Carmel's (runtime only). There's no `bead rollout`: it was
   this command under a name that suggests Carmel's `rollout`, which builds nothing and dies
   when an artifact is missing. `bead rollout` now fails (exit 2) with a pointer to the
   install form; `bead carmel rollout` keeps Carmel's behaviour.

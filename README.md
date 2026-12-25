@@ -162,8 +162,10 @@ To run the app without bead, make a local::lib copy on a machine with the
 same perl and platform as the host. `bead install --frozen -L local` puts
 exactly the versions in the snapshot into `local/`. `--frozen` never changes
 the snapshot and fails if the cpanfile needs something the snapshot doesn't
-have. `local/` gets the runtime, test and develop requirements of the features
-you select, and what they need at run time.
+have. `local/` gets the runtime requirements of the features you select, and
+what they need at run time, as `carmel rollout` copies. Add `--with-test` or
+`--with-develop` to copy the test or develop requirements too. `bead install`
+builds those either way, so `bead exec` still finds them.
 
 ```sh
 bead install --frozen -L local
@@ -806,6 +808,9 @@ snapshot, run `bead install` and commit any checksum changes.
 A few differences matter when sharing a project.
 
 * Use `--all-features` to include every cpanfile feature as Carton does.
+* `bead install -L local` copies only the runtime requirements, as
+  `carmel rollout` does. Carton's `local/` also has the test and develop
+  ones: add `--with-test --with-develop` to get the same.
 * `bead install -L local` leaves out Carmel's `local/.carmel` marker.
   Use `bead carmel rollout` if Carmel needs to recognize that copy.
 * If the app uses `Carmel::Setup`, see [how to use Bead::Setup](#can-i-use-plain-perl)
