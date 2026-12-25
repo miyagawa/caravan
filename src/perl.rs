@@ -25,7 +25,42 @@ const CONFIG_KEYS: &[&str] = &[
     "sitearchexp", "installbin", "installscript", "installman1dir", "installman3dir", "installsiteman1dir", "installsiteman3dir", "make", "perlpath", "startperl", "osname", "man1ext", "man3ext", "cc",
 ];
 
+/// The oldest target perl any command runs with. Before 5.12 @INC put core ahead of site, so
+/// upgraded dual-life modules were installed into the core directory, which bead can't hide
+/// the way it hides site: what counts as core there depends on the machine.
+pub const MIN_PERL: &str = "5.012";
+/// The oldest perl that's supported (tested in CI); from MIN_PERL to here is expected to work
+pub const SUPPORTED_PERL: &str = "5.024";
+
+/// `$]` as people write it: 5.008009 -> 5.8.9
+pub fn dotted(v: &str) -> String {
+    let (major, frac) = v.split_once('.').unwrap_or((v, ""));
+    let frac = format!("{frac:0<6}");
+    let n = |s: &str| s.parse::<u32>().unwrap_or(0);
+    format!("{}.{}.{}", major, n(&frac[0..3]), n(&frac[3..6]))
+}
+
+/// Is `version` (a `$]` like 5.008009) older than `min` (5.012)?
+pub fn older_than(version: &str, min: &str) -> bool {
+    let v = |s: &str| crate::version::Version::parse(s).unwrap_or_else(crate::version::Version::zero);
+    v(version) < v(min)
+}
+
 impl Perl {
+    /// Refuse a perl older than MIN_PERL, for every command that chose it as its target
+    pub fn check_minimum(self) -> Result<Perl> {
+        if older_than(&self.version, MIN_PERL) {
+            bail!(
+                "perl {} ({}) is too old for bead: it needs perl {} or newer ({} or newer is supported)",
+                dotted(&self.version),
+                self.path.display(),
+                dotted(MIN_PERL).trim_end_matches(".0"),
+                dotted(SUPPORTED_PERL).trim_end_matches(".0")
+            );
+        }
+        Ok(self)
+    }
+
     pub fn find(explicit: Option<&str>) -> Result<Perl> {
         crate::trace::mark(|| "detecting perl".into());
         let _t = TraceDone("perl detected");
@@ -76,7 +111,7 @@ impl Perl {
             _ => path,
         };
         crate::trace::mark(|| format!("perl is {}", path.display()));
-        Perl::detect_cached(&path)
+        Perl::detect_cached(&path)?.check_minimum()
     }
 
     /// The perl for work outside a project (`bead lib`, `bead cpm install -g`): --perl, then
@@ -95,7 +130,7 @@ impl Perl {
             None => which("perl").ok_or_else(|| anyhow!("perl not found in PATH"))?,
         };
         let path = resolve_plenv_shim(&path).unwrap_or(path);
-        Perl::detect_cached(&path)
+        Perl::detect_cached(&path)?.check_minimum()
     }
 
     /// `detect`, cached in <cache>/perl/ by the binary's path, size and mtime and the
@@ -607,6 +642,22 @@ pub fn resolve_plenv_shim(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimum_perl() {
+        assert_eq!(dotted("5.008009"), "5.8.9");
+        assert_eq!(dotted("5.012"), "5.12.0");
+        assert!(older_than("5.008009", MIN_PERL));
+        assert!(older_than("5.010001", MIN_PERL));
+        assert!(!older_than("5.012000", MIN_PERL));
+        assert!(!older_than("5.012005", MIN_PERL));
+        assert!(older_than("5.022004", SUPPORTED_PERL));
+        assert!(!older_than("5.024000", SUPPORTED_PERL));
+        let p = |v: &str| Perl { path: "/p/perl".into(), version: v.into(), archname: String::new(), config: HashMap::new(), inc: vec![] };
+        let e = p("5.008009").check_minimum().unwrap_err().to_string();
+        assert_eq!(e, "perl 5.8.9 (/p/perl) is too old for bead: it needs perl 5.12 or newer (5.24 or newer is supported)");
+        assert!(p("5.012005").check_minimum().is_ok());
+    }
 
     fn found(version: Option<&str>, core_version: Option<Option<&str>>, deprecated: bool) -> Installed {
         Installed { version: version.map(String::from), file: "/perl/lib/Tiny.pm".into(), from_perl_lib: true, core_version: core_version.map(|v| v.map(String::from)), deprecated }

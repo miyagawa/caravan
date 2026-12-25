@@ -49,12 +49,15 @@ package Bead::Test::Cpm::Result {
 
 our ($_LOCAL, $_HOME);
 
-sub with_same_local :prototype(&) ($sub) {
+# no signature: a prototype before one is 5.28 syntax, and the suite runs on 5.24
+sub with_same_local :prototype(&) {
+    my($sub) = @_;
     local $_LOCAL = tempdir DIR => $TEMPDIR;
     $sub->();
 }
 
-sub with_same_home :prototype(&) ($sub) {
+sub with_same_home :prototype(&) {
+    my($sub) = @_;
     local $_HOME = tempdir DIR => $TEMPDIR;
     $sub->();
 }

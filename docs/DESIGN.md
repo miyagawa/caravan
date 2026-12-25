@@ -734,6 +734,21 @@ Fixed in the shared resolver along the way (Carmel benefits too):
 
 `bead perl` manages perls the uv way: no shims, and front ends pick the perl directly.
 
+Minimum perl (PER-146). These rules cover the target perl, not bead, and apply to every
+command and front end alike. 5.24 and newer is supported and tested in CI. Following the
+toolchain's Lyon amendment, bead may require a perl that's been out ten years (5.26 from
+mid-2027); the minimum is raised deliberately, at most once a year. 5.12 to 5.22 is expected to
+work: no CI, checked by hand on 5.12.5 (install, exec with isolation holding, and run). Below 5.12
+is refused (`perl::MIN_PERL`, checked by `Perl::check_minimum` wherever the target perl is
+chosen: `Perl::find` for project commands and the cpanm/carton/carmel front ends,
+`find_unpinned` for lib, tool and cpm, a tool's recorded perl, `bead perl pin`, and
+`bead perl install` before downloading). Why 5.12: before it, @INC put core ahead of site, so
+upgraded dual-life modules were installed into the core directory (`INSTALLDIRS => 'perl'`).
+bead hides site but can't hide core, so "satisfied by core" there depends on the machine. For
+example, a 5.8.9 whose core holds Test::More 1.302195 meets `requires 'Test::More', '0.70'`
+with nothing built, and exec loads a different Test::More than on a clean 5.8.9. From 5.12,
+upgrades go to site, which Bead::Isolate hides.
+
 - `bead perl install [VERSION]` downloads a prebuilt
   [relocatable-perl](https://github.com/skaji/relocatable-perl) `.tar.gz` for the host
   (darwin/linux, amd64/arm64) into `$BEAD_HOME/perls/<release>`.

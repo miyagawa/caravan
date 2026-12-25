@@ -1,0 +1,81 @@
+package Bead::Test::Web;
+# A directory standing in for CPAN and the services bead asks about releases: a mirror
+# (cpan.metacpan.org/, with 02packages), MetaCPAN's release API (fastapi.metacpan.org/v1/release/)
+# and cpanmetadb's history (cpanmetadb.plackperl.org/v1.0/history/). bead reads it in place of
+# the real ones with BEAD_TEST_WEB=DIR (each host a subdirectory).
+#
+#   my $web = Bead::Test::Web->new;
+#   $web->release('Bead-Test-Ceiling', '1.0');
+#   $web->release('Bead-Test-Ceiling', '2.0', perl => '5.999');
+#   local $ENV{BEAD_TEST_WEB} = $web->dir;
+#   ... mirror $web->mirror ...
+use strict;
+use warnings;
+use Archive::Tar;
+use IO::Compress::Gzip qw(gzip $GzipError);
+use JSON::PP ();
+use Path::Tiny ();
+
+my $AUTHOR = 'BEADTEST';
+
+sub new {
+    my $class = shift;
+    bless { dir => Path::Tiny->tempdir, releases => [] }, $class;
+}
+
+sub dir { "$_[0]{dir}" }
+sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
+
+# Name-VERSION.tar.gz by BEADTEST, its module at VERSION; perl => V makes it require perl V
+sub release {
+    my($self, $name, $version, %opt) = @_;
+    (my $pkg = $name) =~ s/-/::/g;
+    (my $pm = "lib/$pkg.pm") =~ s{::}{/}g;
+    my $path = join "/", substr($AUTHOR, 0, 1), substr($AUTHOR, 0, 2), $AUTHOR, "$name-$version.tar.gz";
+    my $requires = $opt{perl} ? { perl => $opt{perl} } : {};
+    my $meta = {
+        name => $name, version => $version, abstract => 'test', author => ['test'], license => ['perl_5'],
+        dynamic_config => 0, release_status => 'stable',
+        'meta-spec' => { version => 2 },
+        prereqs => { runtime => { requires => $requires } },
+    };
+    my $tar = Archive::Tar->new;
+    $tar->add_data("$name-$version/META.json", JSON::PP->new->canonical->encode($meta));
+    $tar->add_data("$name-$version/Makefile.PL", qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "$pkg", VERSION => "$version");\n});
+    $tar->add_data("$name-$version/$pm", qq{package $pkg;\nour \$VERSION = "$version";\n1;\n});
+    my $file = $self->{dir}->child("cpan.metacpan.org/authors/id/$path");
+    $file->parent->mkpath;
+    $tar->write("$file", COMPRESS_GZIP) or die $tar->error;
+
+    # MetaCPAN's release API: its date and what it depends on
+    my @deps = map +{ module => 'perl', phase => 'runtime', relationship => 'requires', version => $_ }, grep defined, $opt{perl};
+    my $api = $self->{dir}->child("fastapi.metacpan.org/v1/release/$AUTHOR/$name-$version");
+    $api->parent->mkpath;
+    $api->spew(JSON::PP->new->encode({ release => { name => "$name-$version", author => $AUTHOR, date => '2010-01-01T00:00:00', dependency => \@deps } }));
+
+    push @{$self->{releases}}, [ $pkg, $version, $path ];
+    $self->_index;
+    $path;
+}
+
+# cpanmetadb's history (every release) and the mirror's 02packages (the newest)
+sub _index {
+    my $self = shift;
+    my(%history, %latest);
+    for my $r (@{$self->{releases}}) {
+        my($pkg, $version, $path) = @$r;
+        $history{$pkg} .= "$pkg $version $path\n";
+        $latest{$pkg} = $r;
+    }
+    for my $pkg (keys %history) {
+        my $f = $self->{dir}->child("cpanmetadb.plackperl.org/v1.0/history/$pkg");
+        $f->parent->mkpath;
+        $f->spew($history{$pkg});
+    }
+    my $rows = join "", map { sprintf "%-40s %s  %s\n", @{$latest{$_}} } sort keys %latest;
+    $self->{dir}->child('cpan.metacpan.org/modules')->mkpath;
+    my $text = "File: 02packages.details.txt\nLine-Count: " . (keys %latest) . "\n\n$rows";
+    gzip \$text => $self->{dir}->child('cpan.metacpan.org/modules/02packages.details.txt.gz')->stringify or die $GzipError;
+}
+
+1;

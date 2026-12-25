@@ -129,6 +129,15 @@ pub fn too_new(released: u64) -> bool {
     now().saturating_sub(released) < secs()
 }
 
+/// `url` (MetaCPAN, cpanmetadb, cpan.metacpan.org), or with BEAD_TEST_WEB=DIR the file
+/// standing in for it in the tests: `DIR/<host>/<path>`, the query dropped
+fn web(url: &str) -> String {
+    match (std::env::var_os("BEAD_TEST_WEB").filter(|d| !d.is_empty()), url.strip_prefix("https://")) {
+        (Some(dir), Some(rest)) => crate::http::file_url(&Path::new(&dir).join(rest.split('?').next().unwrap_or(rest))),
+        _ => url.to_string(),
+    }
+}
+
 static METACPAN_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A GET from MetaCPAN; None for a 404, and for the rest of the run once it couldn't be
@@ -138,7 +147,7 @@ fn metacpan_get(http: &Http, url: &str) -> Option<String> {
     if METACPAN_DOWN.load(Ordering::Relaxed) {
         return None;
     }
-    match http.get_string(url) {
+    match http.get_string(&web(url)) {
         Ok(t) => t,
         Err(e) => {
             crate::trace::mark(|| format!("MetaCPAN can't be reached, not asking it again: {e}"));
@@ -159,7 +168,7 @@ fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Foun
     let distfile = dl[idx + "/authors/id/".len()..].to_string();
     let date = parse_date(v["date"].as_str()?)?;
     let version = v.get("version").map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string()));
-    Some((Found { package: package.to_string(), version, download_uri: Some(format!("https://cpan.metacpan.org/authors/id/{distfile}")), distfile }, date))
+    Some((Found { package: package.to_string(), version, download_uri: Some(web(&format!("https://cpan.metacpan.org/authors/id/{distfile}"))), distfile }, date))
 }
 
 /// Older releases are downloaded from here: it serves BackPAN's files too
@@ -289,7 +298,7 @@ pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: 
     if let Some(cands) = history_in_range(http, package, range) {
         for (_, v, f) in cands.into_iter().filter(|(v, _, _)| *v < below_v).take(12) {
             if ok(&f) {
-                let download_uri = Some(format!("{METACPAN_FILES}/authors/id/{f}"));
+                let download_uri = Some(web(&format!("{METACPAN_FILES}/authors/id/{f}")));
                 return Some(Found { package: package.to_string(), version: Some(v), distfile: f, download_uri });
             }
         }
@@ -331,7 +340,7 @@ fn history_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<V
     use crate::version::Version;
     let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
     let req = crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default();
-    let text = http.get_string(&format!("https://cpanmetadb.plackperl.org/v1.0/history/{package}")).ok()??;
+    let text = http.get_string(&web(&format!("https://cpanmetadb.plackperl.org/v1.0/history/{package}"))).ok()??;
     let mut cands: Vec<(Version, String, String)> = text
         .lines()
         .filter_map(|l| {

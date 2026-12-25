@@ -626,7 +626,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
             eprintln!("! {}'s perl {} is gone: bead tool upgrade --perl VERSION {}", t.dist(), t.perl_path().display(), t.dist());
             return ExitCode::from(1);
         }
-        None => Perl::detect_cached(&t.perl_path()),
+        None => Perl::detect_cached(&t.perl_path()).and_then(Perl::check_minimum),
     };
     let p = match p {
         Ok(p) => p,

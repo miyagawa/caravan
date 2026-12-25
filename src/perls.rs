@@ -276,13 +276,34 @@ pub fn install(spec: &str, reinstall: bool) -> Result<Found> {
     install_with(spec, reinstall, true)
 }
 
+/// A perl version bead installs: 5.12 or newer (crate::perl::MIN_PERL), with a note below the
+/// supported 5.24
+fn check_version(spec: &str, want: &[u64]) -> Result<()> {
+    use crate::perl::{dotted, older_than, MIN_PERL, SUPPORTED_PERL};
+    let short = |v: &str| dotted(v).trim_end_matches(".0").to_string();
+    // 5.12 asks for any 5.12.x: the minor version decides
+    let minor = decimal(&want[..2]);
+    if older_than(&minor, MIN_PERL) {
+        bail!("perl {spec} is too old for bead: it needs perl {} or newer ({} or newer is supported)", short(MIN_PERL), short(SUPPORTED_PERL));
+    }
+    if older_than(&minor, SUPPORTED_PERL) {
+        eprintln!("! perl {spec} isn't supported (bead supports {} and newer), but is expected to work", short(SUPPORTED_PERL));
+    }
+    Ok(())
+}
+
 pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> {
+    let want = match spec {
+        "latest" => None,
+        _ => Some(parse_version(spec).ok_or_else(|| anyhow!("bad perl version {spec}"))?),
+    };
+    if let Some(w) = &want {
+        check_version(spec, w)?;
+    }
     let rels = releases()?;
-    let rel = if spec == "latest" {
-        rels.first()
-    } else {
-        let want = parse_version(spec).ok_or_else(|| anyhow!("bad perl version {spec}"))?;
-        rels.iter().find(|r| matches(&r.version, &want))
+    let rel = match &want {
+        None => rels.first(),
+        Some(w) => rels.iter().find(|r| matches(&r.version, w)),
     }
     .ok_or_else(|| anyhow!("no relocatable-perl release for {spec} on this platform"))?;
     let dest = perls_dir().join(&rel.tag);
@@ -474,8 +495,9 @@ pub fn main(args: &[String]) -> Result<()> {
         }
         "pin" => {
             let spec = arg.ok_or_else(|| anyhow!("usage: bead perl pin VERSION"))?;
-            if spec != "system" && resolve(spec)?.is_none() {
-                bail!("perl {spec} not found");
+            if spec != "system" {
+                let p = resolve(spec)?.ok_or_else(|| anyhow!("perl {spec} not found"))?;
+                crate::perl::Perl::detect_cached(&p)?.check_minimum()?;
             }
             let spec = &pin_name(spec);
             // in a project, the pin goes at its root (where bead looks for it)
@@ -514,6 +536,15 @@ pub fn main(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_minimum() {
+        assert!(check_version("5.10", &[5, 10]).is_err());
+        assert!(check_version("5.8.9", &[5, 8, 9]).is_err());
+        assert!(check_version("5.12", &[5, 12]).is_ok());
+        assert!(check_version("5.16.3", &[5, 16, 3]).is_ok());
+        assert!(check_version("5.44", &[5, 44]).is_ok());
+    }
 
     #[test]
     fn versions() {

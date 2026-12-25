@@ -32,6 +32,27 @@ Keep its directory on your `PATH` in future shells.
 bead itself needs no CPAN modules. To build distributions you'll still need
 perl, `make` and, for XS modules, a C compiler. bead can download perl for you.
 
+## Requirements
+
+bead is one executable, but the projects it builds and runs need a perl. The
+same rules apply to every command, including `bead cpanm`, `bead cpm`,
+`bead carton` and `bead carmel`:
+
+- **Perl 5.24 or newer is supported.** These versions are tested in CI. The
+  minimum follows the Perl toolchain's
+  [Lyon amendment](https://github.com/Perl-Toolchain-Gang/toolchain-site/blob/master/lyon-amendment.md):
+  bead may require a perl released at least ten years ago. The minimum is raised
+  at most once a year, with notice.
+- **Perl 5.12 to 5.22 is expected to work.** These versions are not tested in
+  CI. Bugs on them are fixed when the fix is simple. `bead perl install` accepts
+  these versions with a note. The prebuilt perls it downloads start at 5.36, so
+  get older versions from plenv or perlbrew.
+- **Perl older than 5.12 is refused.** Every command stops and names the perl it
+  found and the minimum version. On those perls, upgraded core modules are
+  installed into perl's own library directory. bead can't keep them out of a
+  project, so the snapshot wouldn't describe what runs. Keep using cpanm, Carton
+  or Carmel on those perls.
+
 ## Five minutes with a new project
 
 Already have a `cpanfile`? Run `bead install` in the checkout and skip to

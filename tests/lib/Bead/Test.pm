@@ -141,13 +141,12 @@ sub scratch_perl {
     $perl;
 }
 
-# A perl older than 5.010001, for tests of a release that needs a newer perl than the one in
-# use (HTML-Tagset-3.24 needs 5.010001): BEAD_TEST_OLD_PERL, or a 5.8 under plenv. Nothing is
-# installed into it; it only runs builds into the test's own directories.
+# A perl older than 5.12, which every bead command refuses: BEAD_TEST_OLD_PERL, or a 5.8 or
+# 5.10 under plenv. Nothing is installed into it or built with it.
 sub old_perl {
     return Cwd::abs_path($ENV{BEAD_TEST_OLD_PERL}) if $ENV{BEAD_TEST_OLD_PERL} && -x $ENV{BEAD_TEST_OLD_PERL};
     my $root = $ENV{PLENV_ROOT} || "$ENV{HOME}/.plenv";
-    my($perl) = sort { $b cmp $a } grep -x, glob "$root/versions/5.8.*/bin/perl";
+    my($perl) = sort { $b cmp $a } grep -x, glob "$root/versions/5.{8,10}.*/bin/perl";
     $perl;
 }
 

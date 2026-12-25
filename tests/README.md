@@ -69,6 +69,14 @@ No test installs into the perl running the tests or into your perl library paths
     `BEAD_TEST_REQUIRE_SCRATCH_PERL=1` (as in CI) they fail instead.
   - A scratch perl that is there but broken (doesn't run, site lib outside its root, no
     marker): the tests fail, with the reason. Remove it and build it again.
+- `tests/bead/t/old_perl.t` checks that every command refuses a perl older than 5.12. It uses
+  `BEAD_TEST_OLD_PERL` or a 5.8 or 5.10 under plenv, and is skipped without one. Nothing is
+  built with that perl.
+- Tests that need particular releases on CPAN (`perl_ceiling.t`: a newest release that needs
+  perl 5.999) build a stand-in with `Bead::Test::Web`. With `BEAD_TEST_WEB=DIR`, bead reads
+  MetaCPAN, cpanmetadb and cpan.metacpan.org from `DIR/<host>/<path>` (`src/cooldown.rs`).
+- Carmel tests work in temp dirs. The Carmel repo, bead's cache and cpanm's home go in
+  `tests/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
 
 `tests/bin/build-scratch-perl [VERSION]` (default 5.36.0) builds one with perl-build, from PATH
 (plenv) or downloaded, on macOS or Linux, and installs Module::Install into it (the
@@ -76,8 +84,6 @@ testdists `use inc::Module::Install` without bundling it). It's built with
 `-Duserelocatableinc`, plus a fix-up for the paths Configure leaves absolute (installbin,
 installscript, perlpath, startperl), so moving the checkout doesn't break it. About 75s
 on an 18-core Mac. CI caches it by runner image, perl version and the script's hash.
-- Carmel tests work in temp dirs. The Carmel repo, bead's cache and cpanm's home go in
-  `tests/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
 
 ## Differential test against cpanm (`tests/diff/`)
 
