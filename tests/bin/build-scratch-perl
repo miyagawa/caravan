@@ -30,8 +30,11 @@ if [ ! -e "$dest/bin/perl" ]; then
   fi
   # -Duserelocatableinc: @INC and the site install paths follow the perl when the
   # directory moves, so a moved checkout keeps a working scratch perl
+  # GCC 14 (Ubuntu 24.04) makes incompatible pointer types an error, and 5.36.0's perl.c
+  # has one; keep it a warning, as older compilers did
   mkdir -p "$tmp/build"
-  $build --noman -j "$jobs" -Duserelocatableinc --build-dir "$tmp/build" "$version" "$dest"
+  $build --noman -j "$jobs" -Duserelocatableinc -Accflags=-Wno-error=incompatible-pointer-types \
+    --build-dir "$tmp/build" "$version" "$dest"
 
   # Configure leaves a few paths absolute even so: installbin, installscript and scriptdir
   # (perl-build sets scriptdir), perlpath, startperl. Make them relative to the perl too,

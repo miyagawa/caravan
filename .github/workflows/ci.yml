@@ -58,6 +58,9 @@ jobs:
       - name: system libraries some CPAN dists need (DB_File)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y libdb-dev
+      - run: cargo build --release
+      - run: cargo clippy --release -- -D warnings
+      - run: cargo test --release
       # cpanm's site-lib tests install into a throwaway perl, tests/.scratch-perl. Building
       # it takes about 5 minutes, so it's cached by runner image, perl version and the
       # build script, and saved right after it's built (before the tests install into it).
@@ -79,9 +82,6 @@ jobs:
         with:
           path: tests/.scratch-perl
           key: scratch-perl-${{ steps.image.outputs.os }}-${{ env.SCRATCH_PERL_VERSION }}-${{ hashFiles('tests/bin/build-scratch-perl') }}
-      - run: cargo build --release
-      - run: cargo clippy --release -- -D warnings
-      - run: cargo test --release
       - name: tests/bin/prove cpanm
         if: ${{ !cancelled() }}
         run: tests/bin/prove cpanm -- -j4 -r t
