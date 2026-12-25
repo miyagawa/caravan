@@ -876,7 +876,7 @@ impl App {
     /// cpanfile requires for runtime, test and develop, merged (as `carton`, with every
     /// feature's too: the snapshot pins all of them; Carmel has no features).
     fn requirements(&self) -> Result<Requirements> {
-        self.requirements_without(&[])
+        self.requirements_without(&[], &[])
     }
 
     /// bead's native commands: the cpanfile features installed (on @INC, in local/), as uv
@@ -909,18 +909,20 @@ impl App {
         Ok(FEATURES.get_or_init(|| chosen).clone())
     }
 
-    /// `requirements`, leaving out the given phases and features (`carton install --without`).
-    fn requirements_without(&self, without: &[String]) -> Result<Requirements> {
+    /// `requirements`, leaving out the given phases and features. Kept apart, so a cpanfile
+    /// `feature 'test'` is not the test phase (PER-189); `carton install --without` names
+    /// both in one list, as Carton does (`runtime_set`).
+    fn requirements_without(&self, phases: &[&str], features: &[String]) -> Result<Requirements> {
         let cf = self.cpanfile()?;
         let prereqs = if self.carton.is_some() || native() {
-            let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !without.contains(n)).collect();
+            let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !features.contains(n)).collect();
             cf.prereqs_with(&feats)
         } else {
             cf.prereqs.clone()
         };
         let mut reqs = Requirements::default();
         for phase in ["runtime", "test", "develop"] {
-            if without.iter().any(|w| w == phase) {
+            if phases.contains(&phase) {
                 continue;
             }
             if let Some(m) = prereqs.get(phase, "requires") {
@@ -1049,12 +1051,13 @@ impl App {
     /// @INC and into local/ (`ResolvedGraph::runtime_closure`), in the resolver's order.
     fn runtime_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
         let reqs = match &self.carton {
-            Some(c) => self.requirements_without(&c.without)?,
+            // Carton's --without names phases and features alike
+            Some(c) => self.requirements_without(&c.without.iter().map(String::as_str).collect::<Vec<_>>(), &c.without)?,
             // the features bead install didn't choose stay in the artifact repository and the snapshot
             None if native() => {
                 let chosen = self.selected_features()?;
                 let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
-                self.requirements_without(&left_out)?
+                self.requirements_without(&[], &left_out)?
             }
             None => self.requirements()?,
         };
@@ -1067,14 +1070,10 @@ impl App {
     /// phase, and @INC (`runtime_set`) still has them for bead exec.
     fn deploy_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
         let chosen = self.selected_features()?;
-        let mut left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
+        let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
         let o = project_opts();
-        for (phase, with) in [("test", o.with_test), ("develop", o.with_develop)] {
-            if !with {
-                left_out.push(phase.into());
-            }
-        }
-        let reqs = self.requirements_without(&left_out)?;
+        let phases: Vec<&str> = [("test", o.with_test), ("develop", o.with_develop)].into_iter().filter(|(_, with)| !with).map(|(p, _)| p).collect();
+        let reqs = self.requirements_without(&phases, &left_out)?;
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 

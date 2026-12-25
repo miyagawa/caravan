@@ -880,7 +880,9 @@ added, and a `.bead/` or snapshot that wasn't there before.
   `--with-test` and `--with-develop` add those phases' requirements. The install still
   builds and pins every phase, and `.bead/env.json`'s @INC keeps them, so `bead exec`
   (which puts a rolled-out `local/` first, then the artifacts) still finds test and develop
-  tools. The names are cpanm's and cpm's `--with-develop` and cpm's `--with-test`; bead
+  tools. Phases and features are kept apart (`requirements_without(phases, features)`, PER-189), so a
+  cpanfile `feature 'test'` is neither the test phase for `--with-test` nor left out with
+  it; `bead carton install --without` names both in one list, as Carton does. The names are cpanm's and cpm's `--with-develop` and cpm's `--with-test`; bead
   install's own `--test` runs tests. `bead carton install` keeps Carton's rule (everything
   but `--without` phases) and `bead carmel rollout` Carmel's (runtime only). There's no `bead rollout`: it was
   this command under a name that suggests Carmel's `rollout`, which builds nothing and dies
