@@ -323,6 +323,22 @@ pub struct Paths {
     pub perl: Option<Perl>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum StepKind {
+    Configure,
+    Build,
+    Test,
+}
+
+/// Whether a dist has C to compile: an .xs or .c file at its top or in xs/ or src/ (where
+/// Moose, Net-SSLeay, Cpanel-JSON-XS and the ::XS dists keep theirs). Their builds are the
+/// longest steps, so they take free slots before pure-Perl ones.
+fn compiles_c(dir: &Path) -> bool {
+    ["", "xs", "src"].iter().any(|sub| {
+        std::fs::read_dir(dir.join(sub)).is_ok_and(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "xs" || x == "c")))
+    })
+}
+
 /// A dist's name in BEAD_TRACE lines: its build directory's, as the runner's `start`/`step` use
 fn trace_name(dir: &Path) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -2403,15 +2419,30 @@ impl Engine {
         !crate::disabled("config-first") && (URGENT.get() || CUR_TASK.get().is_some_and(|t| self.urgent.lock().unwrap().contains(&t)))
     }
 
-    /// A build slot for a step in `dir` (BEAD_TRACE marks when it starts waiting: the gap to
-    /// the step's `start` is time spent queued for a slot)
-    fn slot(&self, dir: &Path) -> crate::sync::SemGuard<'_> {
+    /// A build slot for a `step` in `dir` (BEAD_TRACE marks when it starts waiting: the gap
+    /// to the step's `start` is time spent queued for a slot)
+    fn slot(&self, dir: &Path, step: StepKind) -> crate::sync::SemGuard<'_> {
         crate::trace::mark(|| format!("wait {}", trace_name(dir)));
-        self.work_sem.acquire_prio(self.is_urgent())
+        self.work_sem.acquire_at(self.slot_level(dir, step))
     }
 
-    fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
-        let _g = self.slot(&spec.cwd);
+    /// Who gets a free build slot first (PER-36): what some dist needs before it can
+    /// configure (PER-84); then configure steps, which find the rest of the tree, so a long
+    /// build deep in it starts sooner; then builds that compile C, the longest steps; then
+    /// the rest.
+    fn slot_level(&self, dir: &Path, step: StepKind) -> usize {
+        if self.is_urgent() {
+            return crate::sync::LEVELS - 1;
+        }
+        match step {
+            StepKind::Configure if !crate::disabled("discover-first") => 2,
+            StepKind::Build if !crate::disabled("xs-first") && compiles_c(dir) => 1,
+            _ => 0,
+        }
+    }
+
+    fn run_step(&self, spec: &Spec, timeout: u64, step: StepKind) -> Outcome {
+        let _g = self.slot(&spec.cwd, step);
         let t = if timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(timeout)) } else { None };
         runner::run(&self.log, spec, t, &self.base)
     }
@@ -2479,7 +2510,7 @@ impl Engine {
         if dir.join("Build.PL").exists() {
             job.chat("Running Build.PL\n");
             let spec = self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args);
-            match self.run_step(&spec, self.opts.configure_timeout) {
+            match self.run_step(&spec, self.opts.configure_timeout, StepKind::Configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
                 Outcome::TimedOut => job.fail(&format!("Timed out (no output for {}s). Use --verbose to retry.", self.opts.configure_timeout), false),
                 Outcome::Failed => {}
@@ -2490,7 +2521,7 @@ impl Engine {
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
             job.chat("Running Makefile.PL\n");
             let spec = self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args);
-            match self.run_step(&spec, self.opts.configure_timeout) {
+            match self.run_step(&spec, self.opts.configure_timeout, StepKind::Configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
                 Outcome::TimedOut => job.fail(&format!("Timed out (no output for {}s). Use --verbose to retry.", self.opts.configure_timeout), false),
                 Outcome::Failed => {}
@@ -2522,7 +2553,7 @@ impl Engine {
         if self.opts.jobs > 1 && !crate::disabled("make-j") {
             // the step's own slot first, then the free ones on top; the step doesn't take a
             // slot again (taking the extras first could leave none for it: a hang)
-            let own = self.slot(dir);
+            let own = self.slot(dir, StepKind::Build);
             let extra = self.work_sem.try_acquire_up_to(7);
             // at least -j4 even when every slot is taken: the -j is fixed when make starts,
             // and a long XS build (Moose's make: 0.66s at -j8, 1.7s plain) that happens to
@@ -2587,7 +2618,7 @@ impl Engine {
     }
 
     fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
-        let _g = self.slot(dir);
+        let _g = self.slot(dir, StepKind::Build);
         self.build_held(job, dir, meta, cmd, depth)
     }
 
@@ -2617,7 +2648,7 @@ impl Engine {
         let env = self.base_env(job, meta, true);
         let args = if depth == 0 { self.opts.build_args.get("test") } else { None };
         let spec = self.spec(job, dir, cmd, env, args);
-        match self.run_step(&spec, self.opts.test_timeout) {
+        match self.run_step(&spec, self.opts.test_timeout, StepKind::Test) {
             Outcome::Ok => true,
             other => {
                 if matches!(other, Outcome::TimedOut) {
