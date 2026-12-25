@@ -113,7 +113,7 @@ a git checkout. Run from a subdirectory, they still keep the snapshot, `.bead/` 
 | `bead install --cached` | installs the project from `vendor/cache`, downloading nothing: for hosts without CPAN access |
 | `bead run app.pl` | runs a script (or `-e '...'`) with the project's perl and modules; any other command runs as with `bead exec` |
 | `bead run --with Plack app.pl` | a script that declares its modules (a `=begin cpanfile` POD block), or a run with `--with`, gets its own cached environment, in a project or not, as `uv run` does; `#!/usr/bin/env -S bead run --script` runs it directly |
-| `bead exec -- CMD` | runs CMD with the project's modules and perl |
+| `bead exec -- CMD` | runs CMD with the project's modules and perl. Like `bead run`, it replaces itself with CMD (exec), so a supervisor (runit, systemd, Server::Starter) gets CMD's own PID, signals and exit code |
 | `perl -I.bead -MBead::Setup app.pl` | the project's modules in a plain perl, with no bead at run time (`use Bead::Setup;` in a script works too): `bead install` writes `.bead/Bead/Setup.pm`, which puts the store's directories on `@INC` and takes site_perl off. The dists' scripts still need `bead exec` |
 | `bead list` | lists the resolved distributions, by main module and version |
 | `bead list --outdated` | dists with a newer release on CPAN: whether `bead update` takes it, or which version range (the cpanfile's, or another dist's) or the cooldown keeps it out; the security advisories that affect the pinned version, and whether the newer release fixes them; exits 1 if any, for CI |
