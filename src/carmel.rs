@@ -4124,3 +4124,283 @@ mod tests {
         assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["* added w"]);
     }
 }
+
+/// The project resolver's rules, on a made-up artifact repository: how requirements merge,
+/// what a snapshot or cpanfile pin picks, when core satisfies a requirement, conflicts and
+/// what's missing. The carmel suite's resolver.t, conflict.t, subdep_clobbers_root.t,
+/// submodule_dep.t and core*.t check the same through the CLI.
+#[cfg(test)]
+mod resolver_tests {
+    use super::*;
+
+    /// An artifact repository in a temp dir, and what the resolver needs besides
+    struct Fixture {
+        dir: PathBuf,
+        perl: Perl,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Fixture {
+            let dir = std::env::temp_dir().join(format!("bead-resolver-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let perl = Perl { path: "/usr/bin/perl".into(), version: "5.036000".into(), archname: "test-arch".into(), config: HashMap::new(), inc: vec![] };
+            Fixture { dir, perl }
+        }
+
+        /// `Dist-Version` providing `provides` (package, version; "" for undef), with runtime
+        /// and build requires
+        fn artifact(&self, distvname: &str, provides: &[(&str, &str)], runtime: &[(&str, &str)], build: &[(&str, &str)]) {
+            let d = self.dir.join("AUTHOR").join(distvname);
+            std::fs::create_dir_all(d.join("blib/meta")).unwrap();
+            let (name, _) = distvname.rsplit_once('-').unwrap();
+            let provides: serde_json::Map<String, serde_json::Value> = provides
+                .iter()
+                .map(|(p, v)| (p.to_string(), if v.is_empty() { serde_json::json!({}) } else { serde_json::json!({ "version": v }) }))
+                .collect();
+            let install = serde_json::json!({ "name": name.replace('-', "::"), "pathname": format!("A/AU/AUTHOR/{distvname}.tar.gz"), "provides": provides });
+            std::fs::write(d.join("blib/meta/install.json"), install.to_string()).unwrap();
+            let reqs = |r: &[(&str, &str)]| -> serde_json::Value { r.iter().map(|(m, v)| (m.to_string(), serde_json::Value::String(v.to_string()))).collect::<serde_json::Map<_, _>>().into() };
+            let meta = serde_json::json!({
+                "name": name, "version": distvname.rsplit_once('-').unwrap().1, "dynamic_config": 0,
+                "meta-spec": { "version": 2 },
+                "prereqs": { "runtime": { "requires": reqs(runtime) }, "build": { "requires": reqs(build) } },
+            });
+            std::fs::write(d.join("blib/meta/MYMETA.json"), meta.to_string()).unwrap();
+        }
+
+        fn repo(&self) -> Repository {
+            Repository::load(&self.dir)
+        }
+    }
+
+    fn resolver<'a>(f: &'a Fixture, repo: &'a Repository, snapshot: Option<&'a Snapshot>, core: &'a HashMap<String, String>) -> Resolver<'a> {
+        Resolver {
+            repo,
+            snapshot,
+            core,
+            perl: &f.perl,
+            latest: None,
+            latest_index: OnceLock::new(),
+            pins: HashMap::new(),
+            build_opts: vec![],
+            why: Default::default(),
+            frozen: false,
+            allowed: None,
+            chosen: None,
+            constraints: vec![],
+            perl_ceiling: None,
+            graph: Default::default(),
+        }
+    }
+
+    fn reqs(r: &[(&str, &str)]) -> Requirements {
+        let mut out = Requirements::default();
+        for (m, v) in r {
+            out.add(m, v);
+        }
+        out
+    }
+
+    /// (dists found, in walk order; missing module => want)
+    type Walk = (Vec<String>, Vec<(String, String)>);
+
+    fn run(r: &Resolver, root: &[(&str, &str)]) -> Result<Walk> {
+        let mut root = reqs(root);
+        let (mut found, mut missing) = (vec![], vec![]);
+        r.resolve(&mut root, &mut |a, _| found.push(a.distname()), &mut |m, v, _| missing.push((m.to_string(), v.to_string())))?;
+        Ok((found, missing))
+    }
+
+    fn snapshot(dists: &[(&str, &[(&str, &str)])]) -> Snapshot {
+        let mut text = String::from("# carton snapshot format: version 1.0\nDISTRIBUTIONS\n");
+        for (name, provides) in dists {
+            text.push_str(&format!("  {name}\n    pathname: A/AU/AUTHOR/{name}.tar.gz\n    provides:\n"));
+            for (p, v) in *provides {
+                text.push_str(&format!("      {p} {}\n", if v.is_empty() { "undef" } else { v }));
+            }
+            text.push_str("    requirements:\n      perl 5.008\n");
+        }
+        crate::snapshot::parse(&text).unwrap()
+    }
+
+    #[test]
+    fn highest_artifact_that_satisfies() {
+        let f = Fixture::new("highest");
+        f.artifact("Foo-1.0", &[("Foo", "1.0")], &[], &[]);
+        f.artifact("Foo-2.0", &[("Foo", "2.0")], &[], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let r = resolver(&f, &repo, None, &core);
+        assert_eq!(run(&r, &[("Foo", "0")]).unwrap().0, vec!["Foo-2.0"]);
+        let r = resolver(&f, &repo, None, &core);
+        assert_eq!(run(&r, &[("Foo", "< 2")]).unwrap().0, vec!["Foo-1.0"]);
+        // nothing fits: missing, with what was wanted
+        let r = resolver(&f, &repo, None, &core);
+        assert_eq!(run(&r, &[("Foo", "3.0")]).unwrap(), (vec![], vec![("Foo".into(), "3.0".into())]));
+    }
+
+    /// subdep_clobbers_root.t: a dependency's requirement merges into the cpanfile's, and
+    /// the module the cpanfile asks for later in the walk is picked by both
+    #[test]
+    fn sub_dependency_merges_into_root() {
+        let f = Fixture::new("merge");
+        f.artifact("Cookie-1.0", &[("Cookie", "1.0")], &[("Uri", "1.5")], &[]);
+        f.artifact("Uri-1.0", &[("Uri", "1.0")], &[], &[]);
+        f.artifact("Uri-1.6", &[("Uri", "1.6")], &[], &[]);
+        f.artifact("Uri-2.0", &[("Uri", "2.0")], &[], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let r = resolver(&f, &repo, None, &core);
+        let (found, missing) = run(&r, &[("Cookie", "0"), ("Uri", "< 2")]).unwrap();
+        assert_eq!(found, vec!["Cookie-1.0", "Uri-1.6"]);
+        assert!(missing.is_empty());
+        // the edges: the cpanfile's two, and Cookie's to the same Uri build
+        let g = r.graph.borrow();
+        assert_eq!(g.roots.iter().map(|e| (e.module.as_str(), g.nodes[e.to].0.file_name().unwrap().to_str().unwrap())).collect::<Vec<_>>(), vec![("Cookie", "Cookie-1.0"), ("Uri", "Uri-1.6")]);
+        assert_eq!(g.edges[0].len(), 1);
+        assert_eq!(g.edges[0][0].to, g.roots[1].to);
+    }
+
+    /// conflict.t: a dependency's requirement that rules out the cpanfile's
+    #[test]
+    fn conflict_names_the_requirer() {
+        let f = Fixture::new("conflict");
+        f.artifact("Path-1.0", &[("Path", "1.0")], &[("Digest", "5.45")], &[]);
+        f.artifact("Digest-4.0", &[("Digest", "4.0")], &[], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let r = resolver(&f, &repo, None, &core);
+        let e = run(&r, &[("Path", "0"), ("Digest", "< 5")]).unwrap_err().to_string();
+        assert!(e.starts_with("Found conflicting requirement for Digest: '< 5' <=> '5.45' (Path-1.0)"), "{e}");
+        // build requires count as much as runtime ones
+        let f = Fixture::new("conflict-build");
+        f.artifact("Path-1.0", &[("Path", "1.0")], &[], &[("Digest", "5.45")]);
+        let repo = f.repo();
+        let r = resolver(&f, &repo, None, &core);
+        assert!(run(&r, &[("Path", "0"), ("Digest", "< 5")]).is_err());
+    }
+
+    /// A constraint narrows a module without asking for it, and one that rules out the
+    /// cpanfile's requirement is a conflict that says why
+    #[test]
+    fn constraints_narrow() {
+        let f = Fixture::new("constraint");
+        f.artifact("Foo-1.0", &[("Foo", "1.0")], &[], &[]);
+        f.artifact("Foo-2.0", &[("Foo", "2.0")], &[], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let mut r = resolver(&f, &repo, None, &core);
+        r.constraints = vec![Constraint { module: "Foo".into(), req: "< 2.0".into(), why: "the test".into() }];
+        assert_eq!(run(&r, &[("Foo", "0")]).unwrap().0, vec!["Foo-1.0"]);
+        // not asked for: not walked
+        let mut r = resolver(&f, &repo, None, &core);
+        r.constraints = vec![Constraint { module: "Foo".into(), req: "< 2.0".into(), why: "the test".into() }];
+        assert_eq!(run(&r, &[]).unwrap().0, Vec::<String>::new());
+        let mut r = resolver(&f, &repo, None, &core);
+        r.constraints = vec![Constraint { module: "Foo".into(), req: "< 2.0".into(), why: "the test".into() }];
+        let e = run(&r, &[("Foo", "2.0")]).unwrap_err().to_string();
+        assert!(e.contains("no version of Foo satisfies every requirement") && e.contains("the test"), "{e}");
+    }
+
+    /// core.t, core_same.t: core satisfies a requirement it meets, unless the snapshot pins
+    /// a newer release than core has
+    #[test]
+    fn core_rule() {
+        let f = Fixture::new("core");
+        f.artifact("Tiny-0.056", &[("Tiny", "0.056")], &[], &[]);
+        f.artifact("Tiny-0.078", &[("Tiny", "0.078")], &[], &[]);
+        f.artifact("App-1.0", &[("App", "1.0")], &[("Tiny", "0")], &[]);
+        let repo = f.repo();
+        let core: HashMap<String, String> = [("Tiny".to_string(), "0.076".to_string())].into();
+        let found = |snap: Option<&Snapshot>, root: &[(&str, &str)]| run(&resolver(&f, &repo, snap, &core), root).unwrap().0;
+        // core meets it: no artifact
+        assert_eq!(found(None, &[("App", "0")]), vec!["App-1.0"]);
+        // core is too old for it
+        assert_eq!(found(None, &[("App", "0"), ("Tiny", "0.077")]), vec!["App-1.0", "Tiny-0.078"]);
+        // the snapshot pins a newer one than core: the pin
+        let newer = snapshot(&[("Tiny-0.078", &[("Tiny", "0.078")])]);
+        assert_eq!(found(Some(&newer), &[("App", "0")]), vec!["App-1.0", "Tiny-0.078"]);
+        // an older one, or the same version: core
+        let older = snapshot(&[("Tiny-0.056", &[("Tiny", "0.056")])]);
+        assert_eq!(found(Some(&older), &[("App", "0")]), vec!["App-1.0"]);
+        let same = snapshot(&[("Tiny-0.076", &[("Tiny", "0.076")])]);
+        assert_eq!(found(Some(&same), &[("App", "0")]), vec!["App-1.0"]);
+        // core can still be pinned to an exact version
+        assert_eq!(found(None, &[("Tiny", "== 0.056")]), vec!["Tiny-0.056"]);
+        // a core module with no version counts as 0
+        let core0: HashMap<String, String> = [("Tiny".to_string(), String::new())].into();
+        assert_eq!(run(&resolver(&f, &repo, None, &core0), &[("App", "0")]).unwrap().0, vec!["App-1.0"]);
+        assert_eq!(run(&resolver(&f, &repo, None, &core0), &[("Tiny", "0.01")]).unwrap().0, vec!["Tiny-0.078"]);
+    }
+
+    /// The snapshot's dist wins over a newer build that also satisfies the requirement; one
+    /// the merged requirements rule out doesn't count
+    #[test]
+    fn snapshot_pin() {
+        let f = Fixture::new("snapshot");
+        f.artifact("Foo-1.0", &[("Foo", "1.0")], &[], &[]);
+        f.artifact("Foo-2.0", &[("Foo", "2.0")], &[], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let snap = snapshot(&[("Foo-1.0", &[("Foo", "1.0")])]);
+        assert_eq!(run(&resolver(&f, &repo, Some(&snap), &core), &[("Foo", "0")]).unwrap().0, vec!["Foo-1.0"]);
+        assert_eq!(run(&resolver(&f, &repo, Some(&snap), &core), &[("Foo", "1.5")]).unwrap().0, vec!["Foo-2.0"]);
+        // the snapshot's build isn't in the artifact repository: missing at the pinned version
+        let snap = snapshot(&[("Foo-1.5", &[("Foo", "1.5")])]);
+        assert_eq!(run(&resolver(&f, &repo, Some(&snap), &core), &[("Foo", "0")]).unwrap(), (vec![], vec![("Foo".into(), "1.5".into())]));
+    }
+
+    /// --frozen: a requirement the snapshot doesn't pin is an error, not a pick
+    #[test]
+    fn frozen_needs_the_snapshot() {
+        let f = Fixture::new("frozen");
+        f.artifact("Foo-1.0", &[("Foo", "1.0")], &[("Bar", "0")], &[]);
+        f.artifact("Bar-1.0", &[("Bar", "1.0")], &[], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let snap = snapshot(&[("Foo-1.0", &[("Foo", "1.0")])]);
+        let mut r = resolver(&f, &repo, Some(&snap), &core);
+        r.frozen = true;
+        let e = run(&r, &[("Foo", "0")]).unwrap_err().to_string();
+        assert!(e.starts_with("Bar (required by Foo-1.0) isn't in cpanfile.snapshot"), "{e}");
+    }
+
+    /// A cpanfile `dist` pin picks that build over a newer one, and another package of the
+    /// pinned dist comes from the same build (PER-122)
+    #[test]
+    fn cpanfile_pin() {
+        let f = Fixture::new("pin");
+        f.artifact("Sax-1.0", &[("Sax", "1.0"), ("Sax::Locator", "")], &[], &[]);
+        f.artifact("Sax-2.0", &[("Sax", "2.0"), ("Sax::Locator", "")], &[], &[]);
+        f.artifact("App-1.0", &[("App", "1.0")], &[("Sax::Locator", "0")], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let mut r = resolver(&f, &repo, None, &core);
+        assert_eq!(run(&r, &[("App", "0")]).unwrap().0, vec!["App-1.0", "Sax-2.0"]);
+        r = resolver(&f, &repo, None, &core);
+        r.pins = [("Sax".to_string(), Pin::Dist("Sax-1.0".into()))].into();
+        assert_eq!(run(&r, &[("App", "0"), ("Sax", "0")]).unwrap().0, vec!["App-1.0", "Sax-1.0"]);
+    }
+
+    /// submodule_dep.t: a package with an undef version comes from the build the other
+    /// requirements chose for its dist, every time
+    #[test]
+    fn undef_submodule_follows_its_dist() {
+        let f = Fixture::new("undef");
+        f.artifact("Bump-0.01", &[("Bump", "0.01"), ("Bump::Undef", "")], &[], &[]);
+        f.artifact("Bump-0.02", &[("Bump", "0.02"), ("Bump::Undef", "")], &[], &[]);
+        f.artifact("Dep-1.0", &[("Dep", "1.0")], &[("Bump::Undef", "0")], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        for _ in 0..3 {
+            assert_eq!(run(&resolver(&f, &repo, None, &core), &[("Bump", "== 0.01"), ("Dep", "0")]).unwrap().0, vec!["Bump-0.01", "Dep-1.0"]);
+        }
+    }
+}
