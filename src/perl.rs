@@ -369,6 +369,72 @@ impl CoreList {
     }
 }
 
+/// What core gives for a module: the one core rule (PER-35), which the engine's "is it
+/// installed" checks (`Engine::check_module`, `unsatisfied_deps`) and the project resolver
+/// (`App::core`, `Resolver::should_handle`) both go by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreCount {
+    /// core has it, at this version (None = undef)
+    Version(Option<String>),
+    /// core has it, at this version, but Module::CoreList marks it deprecated: it leaves core
+    /// in a later perl, so it counts as missing and is installed from CPAN (and pinned in a
+    /// project's snapshot, so that perl still has it)
+    Deprecated(Option<String>),
+    /// not core in the perl (or perls) that count
+    Absent,
+}
+
+impl CoreCount {
+    /// The version core satisfies requirements with, when it does
+    pub fn satisfying(self) -> Option<Option<String>> {
+        match self {
+            CoreCount::Version(v) => Some(v),
+            CoreCount::Deprecated(_) | CoreCount::Absent => None,
+        }
+    }
+}
+
+impl CoreList {
+    /// The rule for a module this list names
+    pub fn count(&self, module: &str) -> CoreCount {
+        match self.versions.get(module) {
+            None => CoreCount::Absent,
+            Some(v) if self.deprecated.contains(module) => CoreCount::Deprecated(v.clone()),
+            Some(v) => CoreCount::Version(v.clone()),
+        }
+    }
+
+    /// The modules core satisfies requirements with, and their versions ("" for undef): the
+    /// project resolver's view of this list
+    pub fn satisfying(&self) -> HashMap<String, String> {
+        self.versions.keys().filter_map(|m| Some((m.clone(), self.count(m).satisfying()?.unwrap_or_default()))).collect()
+    }
+}
+
+/// The one core rule for a module found in perl's own lib (`found.from_perl_lib`): what it
+/// counts as. `list`, when given, decides the version (--target-perl's perl, or a project's
+/// `requires 'perl'` floor, PER-47); else, `self_contained`, this perl's Module::CoreList
+/// version (a fresh perl of this version has it: what the project resolver counts); else the
+/// version installed there (cpanm). Deprecated is Module::CoreList's word for this perl.
+pub fn core_count(module: &str, found: &Installed, list: Option<&CoreList>, self_contained: bool) -> CoreCount {
+    let version = match list {
+        Some(l) => match l.count(module) {
+            CoreCount::Absent => return CoreCount::Absent,
+            CoreCount::Version(v) | CoreCount::Deprecated(v) => v,
+        },
+        None if self_contained => match &found.core_version {
+            None => return CoreCount::Absent,
+            Some(v) => v.clone(),
+        },
+        None => found.version.clone(),
+    };
+    if found.deprecated || list.is_some_and(|l| l.deprecated.contains(module)) {
+        CoreCount::Deprecated(version)
+    } else {
+        CoreCount::Version(version)
+    }
+}
+
 /// Looks up installed modules: in Rust (stat the file in @INC, read its $VERSION), with a
 /// perl helper (Module::Metadata) for the versions only perl can evaluate, started on
 /// first need. BEAD_CHECKER_VERIFY=FILE asks the helper too and appends disagreements to FILE.
@@ -536,4 +602,48 @@ pub fn resolve_plenv_shim(path: &Path) -> Option<PathBuf> {
     }
     let name = path.file_name()?;
     [version.as_str(), version.trim_start_matches("perl-")].iter().map(|v| root.join("versions").join(v).join("bin").join(name)).find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(version: Option<&str>, core_version: Option<Option<&str>>, deprecated: bool) -> Installed {
+        Installed { version: version.map(String::from), file: "/perl/lib/Tiny.pm".into(), from_perl_lib: true, core_version: core_version.map(|v| v.map(String::from)), deprecated }
+    }
+
+    fn list(entries: &[(&str, Option<&str>)], deprecated: &[&str]) -> CoreList {
+        CoreList {
+            known: true,
+            versions: entries.iter().map(|(m, v)| (m.to_string(), v.map(String::from))).collect(),
+            deprecated: deprecated.iter().map(|m| m.to_string()).collect(),
+            perl_version: "5.008001".into(),
+        }
+    }
+
+    /// The one core rule (PER-35): which version a module in perl's own lib counts at, in
+    /// each mode, and a deprecated one never satisfies
+    #[test]
+    fn core_count_modes() {
+        let v = |s: &str| CoreCount::Version(Some(s.into()));
+        // cpanm: the version installed in perl's lib
+        assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), false), None, false), v("0.080"));
+        // self-contained: this perl's Module::CoreList version; not core at all: absent
+        assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), false), None, true), v("0.076"));
+        assert_eq!(core_count("Tiny", &found(Some("0.080"), None, false), None, true), CoreCount::Absent);
+        // a list (--target-perl, or the requires 'perl' floor): its version, else absent
+        let floor = list(&[("Tiny", Some("0.012")), ("Undef", None)], &[]);
+        assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), false), Some(&floor), true), v("0.012"));
+        assert_eq!(core_count("Undef", &found(None, Some(None), false), Some(&floor), false), CoreCount::Version(None));
+        assert_eq!(core_count("Other", &found(Some("1.0"), Some(Some("1.0")), false), Some(&floor), true), CoreCount::Absent);
+        // deprecated, by this perl's Module::CoreList or the list's: in every mode
+        for (list, sc) in [(None, false), (None, true), (Some(&floor), true)] {
+            assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), true), list, sc).satisfying(), None);
+        }
+        let dep = list(&[("Tiny", Some("0.012"))], &["Tiny"]);
+        assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), false), Some(&dep), true), CoreCount::Deprecated(Some("0.012".into())));
+        // the project resolver's view of the same list
+        assert_eq!(dep.satisfying(), HashMap::new());
+        assert_eq!(floor.satisfying(), [("Tiny".to_string(), "0.012".to_string()), ("Undef".to_string(), String::new())].into());
+    }
 }

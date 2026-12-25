@@ -773,12 +773,12 @@ impl App {
     /// The core modules and their versions ("" for undef) the snapshot can leave out: this
     /// perl's, or when the cpanfile has `requires 'perl'`, those core in every perl from that
     /// version up, each at its lowest version among them, so the snapshot installs on all of
-    /// them (PER-47; bead's own commands only). Cached per perl.
+    /// them (PER-47; bead's own commands only). Not a deprecated one: it leaves core in a later
+    /// perl, so the snapshot pins it. The engine counts core by the same rule
+    /// (`perl::core_count`, with the same list as its floor, or self-contained on this perl's).
+    /// Cached per perl.
     fn core(&self) -> &HashMap<String, String> {
-        self.core.get_or_init(|| {
-            let c = self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl()));
-            c.versions.into_iter().map(|(k, v)| (k, v.unwrap_or_default())).collect()
-        })
+        self.core.get_or_init(|| self.core_floor().unwrap_or_else(|| crate::perl::CoreList::load(self.perl())).satisfying())
     }
 
     // ---- resolution -----------------------------------------------------------------
@@ -1590,8 +1590,9 @@ impl App {
             };
             let (mut artifacts, mut missing, mut using, mut graph) = pass(chosen.as_ref(), None)?;
             if chosen.is_some() && !missing.map.is_empty() {
-                // the engine counted something as satisfied that this resolver doesn't (a core
-                // module, say): what else in the artifact repository satisfies it
+                // the engine counted something as satisfied that this resolver doesn't (a
+                // build-only dependency, a cooldown's pick; not core, which both count by
+                // `perl::core_count`): what else in the artifact repository satisfies it
                 crate::trace::mark(|| format!("resolver and engine disagree on {:?}", missing.map.keys().collect::<Vec<_>>()));
                 (artifacts, missing, using, graph) = pass(None, chosen.as_ref())?;
             }
@@ -3715,6 +3716,9 @@ impl<'a> Resolver<'a> {
         self.latest_index.get_or_init(load).as_deref()
     }
 
+    /// Is it the project's to provide, not core's: `core` is `App::core` (the one core rule,
+    /// deprecated modules left out), and core's version doesn't meet the requirement, or the
+    /// snapshot pins a newer release than core has
     fn should_handle(&self, module: &str, want: &str, dist: Option<&SnapshotDist>) -> bool {
         let Some(core_v) = self.core.get(module) else { return true };
         let core_v = if core_v.is_empty() { "0" } else { core_v };
@@ -4478,6 +4482,28 @@ mod resolver_tests {
         let core0: HashMap<String, String> = [("Tiny".to_string(), String::new())].into();
         assert_eq!(run(&resolver(&f, &repo, None, &core0), &[("App", "0")]).unwrap().0, vec!["App-1.0"]);
         assert_eq!(run(&resolver(&f, &repo, None, &core0), &[("Tiny", "0.01")]).unwrap().0, vec!["Tiny-0.078"]);
+    }
+
+    /// The one core rule (PER-35): a deprecated core module counts as missing, as the engine
+    /// counts it, so the project provides it and the snapshot pins it
+    #[test]
+    fn deprecated_core_is_missing() {
+        let f = Fixture::new("deprecated");
+        f.artifact("Tiny-0.076", &[("Tiny", "0.076")], &[], &[]);
+        f.artifact("App-1.0", &[("App", "1.0")], &[("Tiny", "0"), ("Other", "0")], &[]);
+        let repo = f.repo();
+        let mut list = crate::perl::CoreList { known: true, perl_version: "5.012005".into(), ..Default::default() };
+        list.versions.insert("Tiny".into(), Some("0.076".into()));
+        list.versions.insert("Other".into(), None);
+        list.deprecated.insert("Tiny".into());
+        let core = list.satisfying();
+        assert_eq!(core, [("Other".to_string(), String::new())].into());
+        let (found, _) = run(&resolver(&f, &repo, None, &core), &[("App", "0")]).unwrap();
+        assert_eq!(found, vec!["App-1.0", "Tiny-0.076"]);
+        // and the snapshot's pin of it at core's version stands
+        let pinned = snapshot(&[("Tiny-0.076", &[("Tiny", "0.076")])]);
+        let (found, _) = run(&resolver(&f, &repo, Some(&pinned), &core), &[("App", "0")]).unwrap();
+        assert_eq!(found, vec!["App-1.0", "Tiny-0.076"]);
     }
 
     /// The snapshot's dist wins over a newer build that also satisfies the requirement; one

@@ -89,7 +89,7 @@ Each step keeps the four suites green on its own.
    (`store::runtime_closure` is gone); `resolve_and_build` returns the `ResolvedGraph` of its
    last pass. Decision: a runtime requirement left to core still reaches the project's build
    of that module when there is one (another dist needed a newer release than core's), as the
-   META walk did; step 3 decides whether core or the build is meant. Guarded by
+   META walk did; step 3 kept it (the build is meant). Guarded by
    `resolver_tests::runtime_closure_from_the_graph` and the suites. Left: the phase on
    `Resolver.why` (a conflict saying "build requires"), and the cpm / `bead install -L`
    path, which still takes its closure from `Engine::edges` / `record_closure` through
@@ -98,14 +98,30 @@ Each step keeps the four suites green on its own.
    `test_deps.t`, `native_test_deps.t`; carton `without.t`, `deps_phase.t`, `tree.t`; cpm
    `39_final_install.t`, `32_feature.t`.
 
-3. **One core rule.** `Resolver::should_handle` and `Engine::check_module` /
-   `unsatisfied_deps` decide "core satisfies it" in four ways between them. Make it one
-   `Core` source (perl.rs `CoreList` plus a mode: running perl, `--target-perl`, the
-   requires-'perl' floor, self-contained), used by both. Removes: the "resolver and engine
-   disagree" fallback pass in `resolve_and_build` for core (the `chosen` pass stays for the
-   cooldown until step 4). Guards: carmel `core.t`, `core_same.t`, `native_core_modules.t`,
-   `update_core.t`, `perl_count.t`; cpanm `core_contained.t`, `core_new.t`,
-   `self-contained.t`; cpm `24_core.t`, `11_target_perl.t`, `14_perl_req.t`.
+3. **One core rule. Done.** `Resolver::should_handle` and `Engine::check_module` /
+   `unsatisfied_deps` decided "core satisfies it" in four ways between them. Now one rule,
+   `perl::core_count` (with `CoreList::count` / `CoreList::satisfying` and `CoreCount`): a
+   module in perl's own lib counts at a core list's version (`--target-perl`, the
+   requires-'perl' floor), else self-contained at this perl's Module::CoreList version, else
+   at the installed version (cpanm); a deprecated core module never counts. The engine's
+   `check_module` and `unsatisfied_deps` both call it (`Engine::perl_lib_count`: the latter
+   applied only `--target-perl` before, not the floor, self-contained or deprecated), and the
+   project resolver's core map (`App::core`) is the same list through `CoreList::satisfying`,
+   the list the engine gets as its floor. Decisions: a deprecated core module (Module::CoreList's
+   `is_deprecated`) counts as missing in both, so it's installed from CPAN and pinned in the
+   snapshot, and a later perl that drops it still runs the project (the engine already
+   installed it; the resolver now asks for it and the snapshot keeps it). A runtime
+   requirement core meets, when another dist forced a newer build of that module, loads the
+   newer build (`ResolvedGraph::runtime_closure` follows the graph's build, as step 2 left it),
+   so one process sees one version. The "resolver and engine disagree" fallback pass in
+   `resolve_and_build` no longer has core to reconcile; it stays for the cooldown and for a
+   build-only dependency the engine counted as satisfied, until step 4. Guarded by
+   `perl::tests::core_count_modes`, `resolver_tests::deprecated_core_is_missing`,
+   `resolver_tests::runtime_closure_from_the_graph`, carmel `native_core_deprecated.t` (a
+   deprecated core module in the snapshot and on `bead exec`'s @INC) and: carmel `core.t`,
+   `core_same.t`, `native_core_modules.t`, `update_core.t`, `perl_count.t`; cpanm
+   `core_contained.t`, `core_new.t`, `self-contained.t`, `deprecated.t`; cpm `24_core.t`,
+   `11_target_perl.t`, `14_perl_req.t`.
 
 4. **Sources and the worklist (the big one).** Move `State.wanted` / `State.chosen` and the
    PER-117 re-queue out of `install_dep` into `resolve::Worklist`, behind a `Picker` the engine

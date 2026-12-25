@@ -17,7 +17,7 @@ use crate::event::{Done, Event, Step};
 use crate::log::{mask_uri_passwords, Job, Logger};
 use crate::meta::{Meta, Prereqs};
 use crate::options::{Cmd, KeepSatisfying, Options};
-use crate::perl::{ModuleChecker, Perl};
+use crate::perl::{CoreCount, ModuleChecker, Perl};
 use crate::requirements::{Requirement, Requirements};
 use crate::runner::{self, Argv, Outcome, Spec};
 use crate::sync::Semaphore;
@@ -1857,6 +1857,13 @@ impl Engine {
 
     // ---- module checks ----------------------------------------------------------
 
+    /// What a module found in perl's own lib counts as, by the one core rule
+    /// (`perl::core_count`); None for one found elsewhere (local::lib, site), which counts at
+    /// its installed version
+    fn perl_lib_count(&self, module: &str, found: &crate::perl::Installed) -> Option<CoreCount> {
+        found.from_perl_lib.then(|| crate::perl::core_count(module, found, self.target_core.as_ref().or(self.core_floor.as_ref()), self.opts.self_contained))
+    }
+
     /// cpanm's check_module: (satisfied?, installed version)
     fn check_module(&self, module: &str, want: &str) -> (bool, Option<String>) {
         let found = match self.checker.find(module, &self.search_inc, &self.perl_lib_dirs) {
@@ -1866,33 +1873,17 @@ impl Engine {
                 return (false, None);
             }
         };
-        let mut version = found.version.clone();
-        if let Some(core) = &self.target_core
-            && found.from_perl_lib
-        {
-            // in this perl's own lib: what counts is the target perl's core version
-            match core.versions.get(module) {
-                None => return (false, None),
-                Some(v) => version = v.clone(),
-            }
-        } else if let Some(core) = &self.core_floor
-            && found.from_perl_lib
-        {
-            match core.versions.get(module) {
-                None => return (false, None),
-                Some(v) => version = v.clone(),
-            }
-        } else if self.opts.self_contained && found.from_perl_lib {
-            match &found.core_version {
-                None => return (false, None),
-                Some(v) => version = v.clone(),
-            }
-        }
+        let (version, deprecated) = match self.perl_lib_count(module, &found) {
+            None => (found.version.clone(), false),
+            Some(CoreCount::Absent) => return (false, None),
+            Some(CoreCount::Version(v)) => (v, false),
+            Some(CoreCount::Deprecated(v)) => (v, true),
+        };
         self.local_versions.lock().unwrap().insert(module.to_string(), version.clone());
-        let vstr = version.clone().unwrap_or_else(|| "undef".into());
-        if found.deprecated && found.from_perl_lib {
-            return (false, Some(vstr));
+        if deprecated {
+            return (false, Some(version.unwrap_or_else(|| "undef".into())));
         }
+        let vstr = version.clone().unwrap_or_else(|| "undef".into());
         if satisfy_version(version.as_deref().unwrap_or("0"), want) {
             (true, Some(vstr))
         } else {
@@ -1954,15 +1945,12 @@ impl Engine {
             }
             match self.checker.find(module, &self.search_inc, &self.perl_lib_dirs) {
                 Ok(Some(mut f)) => {
-                    if let Some(core) = &self.target_core
-                        && f.from_perl_lib
-                    {
-                        match core.versions.get(module) {
-                            Some(v) => f.version = v.clone(),
-                            None => {
-                                fail.push(format!("Module '{module}' is not installed"));
-                                continue;
-                            }
+                    match self.perl_lib_count(module, &f) {
+                        None => {}
+                        Some(CoreCount::Version(v)) => f.version = v,
+                        Some(CoreCount::Absent | CoreCount::Deprecated(_)) => {
+                            fail.push(format!("Module '{module}' is not installed"));
+                            continue;
                         }
                     }
                     let v = f.version.clone().unwrap_or_else(|| "0".into());

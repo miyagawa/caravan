@@ -194,6 +194,17 @@ and exits with a failure status if any suite fails.
 - **Requirements** merge per CPAN::Meta::Requirements (>=, <=, ==, !=, <, > and ranges).
   Core modules come from the target perl itself (`Module::CoreList` is not assumed; bead
   asks the perl what is installed in its core/site libs and at what version, then caches it).
+- **One core rule (PER-35).** Whether core satisfies a requirement is decided in one place,
+  `perl::core_count`, which the engine's "is it installed" checks (`check_module`, and
+  `unsatisfied_deps` after the dependencies are built) and the project resolver (`App::core`)
+  both go by. A module found in perl's own lib counts at the version a core list gives
+  (`--target-perl`'s perl, or the `requires 'perl'` floor below), else, self-contained (every
+  project install), at this perl's Module::CoreList version, else (cpanm) at the version
+  installed there. A module Module::CoreList marks deprecated never counts: it leaves core in
+  a later perl, so it is installed from CPAN and a project's snapshot pins it. A runtime
+  requirement core meets, where another dist in the project needed a newer release of that
+  module, loads the newer build: the project's runtime closure follows the graph's build, so
+  one process sees one version.
 - **Snapshot first.** With a cpanfile.snapshot, a requirement that the pinned dist satisfies
   resolves to that dist with no network lookup, as in Carmel.
 - **Snapshots across perls (PER-47).** The snapshot stays Carton's format: a union of pins,
