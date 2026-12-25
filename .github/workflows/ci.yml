@@ -7,9 +7,10 @@ on:
   # Run by hand (Actions > CI > Run workflow) to include the macOS jobs.
   workflow_dispatch:
 
-# the perl that cpanm's site-lib tests install into (tests/bin/build-scratch-perl)
+# the perl that cpanm's site-lib tests install into: a skaji/relocatable-perl release
+# (tests/bin/build-scratch-perl)
 env:
-  SCRATCH_PERL_VERSION: "5.36.0"
+  SCRATCH_PERL_VERSION: "5.36.0.1"
 
 # A newer push to the same branch or PR cancels the run it supersedes.
 concurrency:
@@ -61,9 +62,9 @@ jobs:
       - run: cargo build --release
       - run: cargo clippy --release -- -D warnings
       - run: cargo test --release
-      # cpanm's site-lib tests install into a throwaway perl, tests/.scratch-perl. Building
-      # it takes about 5 minutes, so it's cached by runner image, perl version and the
-      # build script, and saved right after it's built (before the tests install into it).
+      # cpanm's site-lib tests install into a throwaway perl, tests/.scratch-perl, a prebuilt
+      # relocatable-perl. It's cached by runner image, release and the setup script, and saved
+      # right after it's set up (before the tests install into it).
       - name: runner image
         id: image
         run: echo "os=${ImageOS:-${{ runner.os }}}" >> "$GITHUB_OUTPUT"

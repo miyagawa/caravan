@@ -78,12 +78,12 @@ No test installs into the perl running the tests or into your perl library paths
 - Carmel tests work in temp dirs. The Carmel repo, bead's cache and cpanm's home go in
   `tests/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
 
-`tests/bin/build-scratch-perl [VERSION]` (default 5.36.0) builds one with perl-build, from PATH
-(plenv) or downloaded, on macOS or Linux, and installs Module::Install into it (the
-testdists `use inc::Module::Install` without bundling it). It's built with
-`-Duserelocatableinc`, plus a fix-up for the paths Configure leaves absolute (installbin,
-installscript, perlpath, startperl), so moving the checkout doesn't break it. About 75s
-on an 18-core Mac. CI caches it by runner image, perl version and the script's hash.
+`tests/bin/build-scratch-perl [RELEASE]` (default 5.36.0.1) downloads a prebuilt perl from
+[skaji/relocatable-perl](https://github.com/skaji/relocatable-perl) for this OS and CPU (macOS
+or Linux, amd64 or arm64), and installs Module::Install into it (the testdists
+`use inc::Module::Install` without bundling it). Nothing is compiled, and the perl is
+relocatable, so moving the checkout doesn't break it. CI caches it by runner image, release
+and the script's hash.
 
 ## Differential test against cpanm (`tests/diff/`)
 
