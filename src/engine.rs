@@ -336,9 +336,12 @@ pub struct Engine {
     /// whether a module from perl's own lib satisfies a requirement, as the project's resolver
     /// decides it
     core_floor: Option<crate::perl::CoreList>,
-    /// the cpanfile's `requires 'perl'` (PER-35): a release from CPAN that needs a newer
-    /// perl is passed over for the newest older one that fits, before it's built
+    /// the cpanfile's `requires 'perl'` (PER-35), or the perl in use (PER-134): a release
+    /// from CPAN that needs a newer perl is passed over for the newest older one that fits,
+    /// before it's built
     perl_ceiling: Option<Version>,
+    /// the ceiling is the perl in use (`bead carmel`, `bead carton`), not `requires 'perl'`
+    perl_ceiling_running: bool,
     http: Http,
     pub log: Logger,
     pub base: PathBuf,
@@ -524,6 +527,7 @@ impl Engine {
             target_core,
             core_floor: None,
             perl_ceiling: None,
+            perl_ceiling_running: false,
             http: Http::new(),
             log,
             base,
@@ -1243,10 +1247,11 @@ impl Engine {
         self.core_floor = Some(core);
     }
 
-    /// Pass over releases that need a newer perl than `v` (the cpanfile's `requires 'perl'`)
-    /// for the newest older release that fits (PER-35)
-    pub fn set_perl_ceiling(&mut self, v: Version) {
+    /// Pass over releases that need a newer perl than `v` (the cpanfile's `requires 'perl'`,
+    /// or with `running`, the perl in use) for the newest older release that fits (PER-35)
+    pub fn set_perl_ceiling(&mut self, v: Version, running: bool) {
         self.perl_ceiling = Some(v);
+        self.perl_ceiling_running = running;
     }
 
     /// Requirements that narrow modules without asking for them (an older release where the
@@ -1449,17 +1454,23 @@ impl Engine {
             if let Some(lowest) = crate::cooldown::lowest_perl_in_range(&self.http, &self.cache_dir, module, version).filter(|p| perl_too_new(p, ceiling)) {
                 let range = version.unwrap_or("0").to_string();
                 let shown = if range.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", range.trim()) } else { range.clone() };
-                job.fail(&format!("No release of {module} matching {shown} runs on perl {}, the cpanfile's requires 'perl': the oldest needs perl {lowest}", ceiling.canonical()), true);
+                job.fail(&format!("No release of {module} matching {shown} runs on perl {}, {}: the oldest needs perl {lowest}", ceiling.canonical(), self.ceiling_name()), true);
                 self.perl_refused.lock().unwrap().insert(module.to_string(), (range, lowest));
                 return PerlPick::Refused;
             }
-            job.chat(&format!("{} needs perl {want}, newer than the cpanfile's requires 'perl' ({}), and no older {module} is known to fit: using it\n", dist.distvname, ceiling.canonical()));
+            job.chat(&format!("{} needs perl {want}, newer than {} ({}), and no older {module} is known to fit: using it\n", dist.distvname, self.ceiling_name(), ceiling.canonical()));
             return PerlPick::Fits;
         };
         let older = self.cpan_module_from(&found, None);
-        job.diag(&format!("Skipping {} for {module}: it needs perl {want}, and the cpanfile's requires 'perl' allows {}; using {}\n", dist.distvname, ceiling.canonical(), older.distvname), true);
+        let allows = if self.perl_ceiling_running { format!("the perl in use is {}", ceiling.canonical()) } else { format!("the cpanfile's requires 'perl' allows {}", ceiling.canonical()) };
+        job.diag(&format!("Skipping {} for {module}: it needs perl {want}, and {allows}; using {}\n", dist.distvname, older.distvname), true);
         job.emit(&Event::Resolved { module, dist: &older.distvname, pathname: older.pathname.as_deref() });
         PerlPick::Older(Box::new(older))
+    }
+
+    /// What the perl ceiling is, in messages
+    fn ceiling_name(&self) -> &'static str {
+        if self.perl_ceiling_running { "the perl in use" } else { "the cpanfile's requires 'perl'" }
     }
 
     /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work

@@ -244,6 +244,14 @@ and exits with a failure status if any suite fails.
   5.008001, the cpanfile's requires 'perl'; the oldest needs perl 5.010". Where the cpanfile
   pins a too-new release (a pin, `== V`) the snapshot isn't written, and the error says which
   release needs which perl.
+  `bead carmel` and `bead carton` apply the same check, with the perl in use as the ceiling
+  in place of `requires 'perl'` (PER-134): a deliberate difference from Carmel and Carton,
+  which build the newest release and fail. It only turns a failing build into a working one,
+  so no working setup changes. The notice reads "Skipping HTML-Tagset-3.24 for
+  HTML::Tagset: it needs perl 5.010001, and the perl in use is 5.008009; using
+  HTML-Tagset-3.20", and a range no release of which runs fails before building ("... runs
+  on perl 5.008009, the perl in use: ..."). The snapshot check after the build stays bead's
+  own: their builds are per perl, so a too-new artifact can't be among them.
 - **One resolver (PER-35).** The engine and Carmel's resolver both pick versions today; the
   plan to make them one, step by step, is in [RESOLVER.md](RESOLVER.md).
 - **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or

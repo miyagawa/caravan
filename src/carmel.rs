@@ -642,6 +642,9 @@ struct App {
     /// the last build's modules no release of which, in the range asked, runs on the
     /// cpanfile's requires 'perl': module => (range, the lowest perl one needs) (PER-35)
     perl_refused: std::cell::RefCell<BTreeMap<String, (String, String)>>,
+    /// the last `search_module` found the module, but no release it allows runs on the perl
+    /// ceiling: not "Can't find it on CPAN" (the engine says why)
+    perl_unfit: std::cell::Cell<bool>,
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh (PER-75)
     full_update: std::cell::Cell<bool>,
@@ -657,7 +660,7 @@ struct App {
 
 impl App {
     fn new(verbose: bool) -> App {
-        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), perl_refused: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
+        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), perl_refused: Default::default(), perl_unfit: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
     }
 
     fn perl(&self) -> &Perl {
@@ -1026,7 +1029,7 @@ impl App {
         // need. Not with --cached (offline, vendor/cache has what it has) or --frozen (the
         // snapshot decides): the check after the build still stands
         if perl_ceiling && let Some(v) = self.perl_ceiling() {
-            engine.set_perl_ceiling(v);
+            engine.set_perl_ceiling(v, !native());
         }
         let ok = engine.run();
         BUILT.fetch_add(engine.built_count(), std::sync::atomic::Ordering::Relaxed);
@@ -1104,7 +1107,9 @@ impl App {
                     crate::trace::mark(|| format!("{} needs a newer perl than {}: looking for an older {module}", found.distfile, min.canonical()));
                     // none known to fit: no floor, so the requirement stays as asked, and the
                     // engine (no release in it runs on the perl) or the check after the build says why
-                    crate::cooldown::older_release_for_perl(http, &cache, module, version, &below, &min)?
+                    let older = crate::cooldown::older_release_for_perl(http, &cache, module, version, &below, &min);
+                    self.perl_unfit.set(older.is_none());
+                    older?
                 } else {
                     found
                 }
@@ -1116,11 +1121,14 @@ impl App {
         Some((info.distvname, found.version.unwrap_or_else(|| "0".into())))
     }
 
-    /// The cpanfile's `requires 'perl'`, when releases that need a newer perl are passed
-    /// over as they're picked (PER-35): not with --frozen (the snapshot decides) or --cached
-    /// (offline: vendor/cache has what it has)
+    /// The perl releases that need a newer one are passed over for, as they're picked
+    /// (PER-35): bead's own commands, the cpanfile's `requires 'perl'`; `bead carmel` and
+    /// `bead carton`, the perl in use (PER-134), where Carmel and Carton would build the
+    /// newest and fail. Not with --frozen (the snapshot decides) or --cached (offline:
+    /// vendor/cache has what it has)
     fn perl_ceiling(&self) -> Option<Version> {
-        self.min_perl().filter(|_| !self.frozen.get() && !cached())
+        let v = if native() { self.min_perl() } else { Version::parse(&self.perl().version) };
+        v.filter(|_| !self.frozen.get() && !cached())
     }
 
     /// bead's own commands: why `module` (wanted as `req`) has no artifact after a build
@@ -1425,10 +1433,11 @@ impl App {
                 _ => None,
             };
             let Some((distvname, dist_version)) = self.search_module(module, version.as_deref().or(range.as_deref())) else {
+                let unfit = self.perl_unfit.take();
                 if let Some(v) = version {
                     bail!("Can't find {module} ({v}) on CPAN\n");
                 }
-                if !native() {
+                if !native() && !unfit {
                     eprintln!("Can't find {module} on CPAN");
                 }
                 return Ok(());

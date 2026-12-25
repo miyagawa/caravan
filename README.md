@@ -782,6 +782,11 @@ A few differences matter when sharing a project.
   alone can't describe them.
 * Coming from cpm with only a cpanfile? `bead install` creates the snapshot
   and checksum file. `bead cpm install` keeps cpm's workflow.
+* `bead carmel` and `bead carton` skip a release that needs a newer perl than
+  the one running them and use the newest release that does run, printing
+  which release they skipped. Carmel and Carton pick the newest release and
+  fail when it can't build. When no release in the cpanfile's range runs on
+  that perl, the install fails before building anything.
 
 ## How bead works
 
