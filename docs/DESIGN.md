@@ -107,7 +107,7 @@ remove it when the work goes back to perl.
 | `unpack.rs` | Archive::Tar / `tar`, Archive::Zip | no tar binary needed; parallel unpack | unit tests, xt suites, xt/diff | path sanitizing; `BEAD_DISABLE=par-unpack` |
 | `perl.rs` `Layout`, `.bead/Bead/Setup.pm` | local::lib's paths and env; Carmel::Setup | | xt suites | |
 | `libs.rs` (`bead lib list` / `uninstall`) | ExtUtils::Packlist (reading a .packlist: a path, then ` key=value` attributes), ExtUtils::Installed's view of what's installed where, cpanm -U's packlist-based removal | the records are plain files, read once; no perl or extra module needed | unit tests; xt/carmel `native_lib.t` | only the destination's own records (`.meta/*/install.json`, `auto/**/.packlist` under its arch dir), not everything on `@INC` as ExtUtils::Installed lists. Removal checks every path is under the destination first and keeps files another .packlist lists; empty directories left behind are removed up to the destination's own |
-| `distroprefs.rs` | CPAN::Distroprefs (finding and matching prefs documents) and CPAN::Distribution's patch step (`_patch_p_parameter`'s -p0/-p1 guess, `patch -N --fuzz=3`) | bead reads the user's CPAN.pm prefs without CPAN.pm, YAML.pm or a perl to run them in | unit tests; xt/carmel `native_distroprefs.t` | patterns are Rust regexes (no look-around or backreferences: such a document is reported and skipped). `module` matches the dist's main module (Dist-Name as Dist::Name), not every package in it, so a document is known to apply before the release is fetched. Patches are local files only (CPAN.pm can download a patch named by a CPAN path) |
+| `distroprefs.rs` | CPAN::Distroprefs (finding and matching prefs documents) and CPAN::Distribution's patch step (`_patch_p_parameter`'s -p0/-p1 guess, `patch -N --fuzz=3`, plus `-t` so it never prompts) | bead reads the user's CPAN.pm prefs without CPAN.pm, YAML.pm or a perl to run them in | unit tests; xt/carmel `native_distroprefs.t`, `native_distroprefs_patch.t` | patterns are Rust regexes (no look-around or backreferences: such a document is reported and skipped). `module` matches the dist's main module (Dist-Name as Dist::Name), not every package in it, so a document is known to apply before the release is fetched. Patches are local files only (CPAN.pm can download a patch named by a CPAN path) |
 
 ## Artifact repository
 
@@ -542,7 +542,10 @@ What a recipe does: `pl.args` is the configure arguments unless the cpanfile has
 `configure_args` for the dist (the project's options win); `pl`/`make`/`test`/`install`
 `env` go to that step under the cpanfile's `env`; `make`/`test`/`install` `args` go before
 the run's own; a `test.commandline` that only echoes skips the tests; `patches` are
-applied after unpacking with `patch -N --fuzz=3 -pN`; `depends` is added to
+applied after unpacking with `patch -N -t --fuzz=3 -pN -i FILE` (`-pN` as CPAN.pm guesses it,
+from the `+++`/`***` file names but not a context diff's `*** 1,3 ****` hunk headers), which
+never asks: `-t` answers GNU's and BSD's questions with "skip", stdin is /dev/null, and a
+patch still running after 60 seconds is killed and fails the build; `depends` is added to
 the configure requirements, and to MYMETA.json after configure, so the
 artifact, its dependents and the snapshot see it. Static install is off for a dist
 with a recipe. Anything else (`expect`, other `commandline`s, `cpanconfig`, `goto`,

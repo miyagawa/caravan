@@ -503,12 +503,26 @@ fn read_patch(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 /// `-p0` when every file the patch names exists as written (from `dir`), else `-p1`
-/// (CPAN::Distribution::_patch_p_parameter)
+/// (CPAN::Distribution::_patch_p_parameter). The names are on a unified diff's `+++`
+/// lines and a context diff's `***` lines; a context hunk's own `*** 1,3 ****` header
+/// names no file.
 pub fn strip_level(patch: &[u8], dir: &Path) -> &'static str {
     let text = String::from_utf8_lossy(patch);
     let (mut files, mut p0) = (0, 0);
     for l in text.lines() {
-        let Some(rest) = l.strip_prefix("+++").or_else(|| l.strip_prefix("***")).filter(|r| r.starts_with([' ', '\t'])) else { continue };
+        let rest = if let Some(r) = l.strip_prefix("+++") {
+            r
+        } else if let Some(r) = l.strip_prefix("***") {
+            if is_context_hunk_header(r) {
+                continue;
+            }
+            r
+        } else {
+            continue;
+        };
+        if !rest.starts_with([' ', '\t']) {
+            continue;
+        }
         let Some(f) = rest.split_whitespace().next() else { continue };
         files += 1;
         if dir.join(f).is_file() {
@@ -518,10 +532,23 @@ pub fn strip_level(patch: &[u8], dir: &Path) -> &'static str {
     if files > 0 && files == p0 { "-p0" } else { "-p1" }
 }
 
-/// Apply the recipe's patches in `dir`, in order, with `patch -N [--fuzz=3] -pN` as CPAN.pm
-/// does; `log` gets each command and its output. Err says which patch failed and why.
+/// After the leading `***`: ` 1,3 ****` or ` 5 ****`
+fn is_context_hunk_header(rest: &str) -> bool {
+    let Some(range) = rest.strip_prefix(' ').and_then(|r| r.trim_end().strip_suffix("****")).map(str::trim_end) else { return false };
+    let mut parts = range.splitn(2, ',');
+    parts.all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// How long one `patch` may run before it's killed and the build fails
+const PATCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Apply the recipe's patches in `dir`, in order, with `patch -N -t [--fuzz=3] -pN` as
+/// CPAN.pm does, except that it never asks: `-t` (GNU and BSD alike) answers patch's
+/// questions (a file it can't find, a patch that looks reversed) with "skip", stdin is
+/// /dev/null, and a patch that runs past [`PATCH_TIMEOUT`] is killed. `log` gets each
+/// command and its output. Err says which patch failed and why.
 pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), String> {
-    use std::io::Write;
+    use std::io::Read;
     if a.patches.is_empty() {
         return Ok(());
     }
@@ -530,14 +557,25 @@ pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), 
     };
     static GNU: OnceLock<bool> = OnceLock::new();
     let gnu = *GNU.get_or_init(|| {
-        std::process::Command::new(&bin).arg("--version").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.starts_with("patch ") && l[6..].starts_with(|c: char| c.is_ascii_digit())))
+        std::process::Command::new(&bin).arg("--version").stdin(std::process::Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.starts_with("patch ") && l[6..].starts_with(|c: char| c.is_ascii_digit())))
     });
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     for p in &a.patches {
         let Some(path) = &p.path else {
             return Err(format!("Could not find patch '{}'", p.name));
         };
         let body = read_patch(path).map_err(|e| format!("reading patch {}: {e}", path.display()))?;
-        let mut args = vec!["-N".to_string()];
+        // the patch (gunzipped, maybe) goes in a file, so stdin can be /dev/null
+        let input = std::env::temp_dir().join(format!("bead-patch-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::write(&input, &body).map_err(|e| format!("writing {}: {e}", input.display()))?;
+        struct Remove<'a>(&'a Path);
+        impl Drop for Remove<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0);
+            }
+        }
+        let _remove = Remove(&input);
+        let mut args = vec!["-N".to_string(), "-t".to_string()];
         if gnu {
             args.push("--fuzz=3".into());
         }
@@ -545,21 +583,45 @@ pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), 
         log(&format!("Applying patch {}\n  {} {}\n", path.display(), bin.display(), args.join(" ")));
         let mut child = std::process::Command::new(&bin)
             .args(&args)
+            .arg("-i")
+            .arg(&input)
             .current_dir(dir)
             .env("PATCH_GET", "0")
-            .stdin(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("running {}: {e}", bin.display()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(&body);
-        }
-        let out = child.wait_with_output().map_err(|e| format!("running {}: {e}", bin.display()))?;
-        log(&String::from_utf8_lossy(&out.stdout));
-        log(&String::from_utf8_lossy(&out.stderr));
-        if !out.status.success() {
-            return Err(format!("Could not apply patch '{}'", path.display()));
+        let drain = |r: Option<Box<dyn Read + Send>>| {
+            std::thread::spawn(move || {
+                let mut s = vec![];
+                if let Some(mut r) = r {
+                    let _ = r.read_to_end(&mut s);
+                }
+                s
+            })
+        };
+        let out = drain(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+        let err = drain(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+        let deadline = std::time::Instant::now() + PATCH_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                Err(e) => return Err(format!("running {}: {e}", bin.display())),
+            }
+        };
+        log(&String::from_utf8_lossy(&out.join().unwrap_or_default()));
+        log(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
+        match status {
+            None => return Err(format!("Could not apply patch '{}': {} was still running after {} seconds and was stopped", path.display(), bin.display(), PATCH_TIMEOUT.as_secs())),
+            Some(st) if !st.success() => return Err(format!("Could not apply patch '{}'", path.display())),
+            Some(_) => {}
         }
     }
     Ok(())
@@ -568,9 +630,10 @@ pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), 
 /// Add a recipe's `depends` to the MYMETA a configure wrote (MYMETA.json, from
 /// MYMETA.yml if that's all there is), so every later reader of the build's requirements
 /// (its dependencies, the artifact, the snapshot) sees them. A version in the recipe
-/// replaces the dist's own for that module.
+/// replaces the dist's own for that module. Configure-phase ones were installed before
+/// the configure already, but they go in too: the snapshot records them from here.
 pub fn add_depends(a: &Applied, dir: &Path) -> std::io::Result<bool> {
-    if a.depends.iter().all(|(p, _, _)| *p == "configure") {
+    if a.depends.is_empty() {
         return Ok(false);
     }
     let json = dir.join("MYMETA.json");
@@ -758,6 +821,61 @@ mod tests {
         assert!(apply_patches(&a, &src, &|_| {}).is_err());
         let b = p.for_pathname(Some("A/AB/ABC/Bar-1.tar.gz"), &perl()).unwrap();
         assert_eq!(apply_patches(&b, &src, &|_| {}).unwrap_err(), "Could not find patch 'nope.patch'");
+    }
+
+    #[test]
+    fn strip_levels_unified_and_context() {
+        let (d, _) = prefs_with(&[]);
+        let src = d.0.join("Foo-1");
+        std::fs::create_dir_all(src.join("lib")).unwrap();
+        std::fs::write(src.join("lib/Foo.pm"), "package Foo;\nour $X = 1;\n1;\n").unwrap();
+        let unified_p0 = "--- lib/Foo.pm.orig\t2026-01-01\n+++ lib/Foo.pm\t2026-01-02\n@@ -1,3 +1,3 @@\n package Foo;\n-our $X = 1;\n+our $X = 2;\n 1;\n";
+        let unified_p1 = "--- a/lib/Foo.pm\n+++ b/lib/Foo.pm\n@@ -1,3 +1,3 @@\n package Foo;\n-our $X = 1;\n+our $X = 2;\n 1;\n";
+        let context = |old: &str, new: &str| format!("*** {old}\t2026-01-01 00:00:00\n--- {new}\t2026-01-01 00:00:01\n***************\n*** 1,3 ****\n  package Foo;\n! our $X = 1;\n  1;\n--- 1,3 ----\n  package Foo;\n! our $X = 2;\n  1;\n***************\n*** 7 ****\n--- 7 ----\n");
+        assert_eq!(strip_level(unified_p0.as_bytes(), &src), "-p0");
+        assert_eq!(strip_level(unified_p1.as_bytes(), &src), "-p1");
+        assert_eq!(strip_level(context("lib/Foo.pm", "lib/Foo.pm").as_bytes(), &src), "-p0");
+        assert_eq!(strip_level(context("Foo-1.orig/lib/Foo.pm", "Foo-1/lib/Foo.pm").as_bytes(), &src), "-p1");
+        // a patch that names no file
+        assert_eq!(strip_level(b"*** 1,3 ****\n", &src), "-p1");
+        assert!(is_context_hunk_header(" 1,3 ****") && is_context_hunk_header(" 12 ****"));
+        assert!(!is_context_hunk_header(" lib/Foo.pm\t2026") && !is_context_hunk_header(" 1,3") && !is_context_hunk_header(" ,3 ****"));
+    }
+
+    #[test]
+    fn patches_never_wait_for_an_answer() {
+        let (d, _) = prefs_with(&[]);
+        let src = d.0.join("Foo-1");
+        std::fs::create_dir_all(src.join("lib")).unwrap();
+        std::fs::write(src.join("lib/Foo.pm"), "package Foo;\nour $X = 1;\n1;\n").unwrap();
+        let prefs = d.0.join("prefs");
+        std::fs::create_dir_all(&prefs).unwrap();
+        // a context diff at -p0, and one for a file the dist doesn't have (patch would ask
+        // "File to patch:")
+        std::fs::write(prefs.join("ctx.patch"), "*** lib/Foo.pm\t2026-01-01 00:00:00\n--- lib/Foo.pm\t2026-01-01 00:00:01\n***************\n*** 1,3 ****\n  package Foo;\n! our $X = 1;\n  1;\n--- 1,3 ----\n  package Foo;\n! our $X = 2;\n  1;\n").unwrap();
+        std::fs::write(prefs.join("gone.patch"), "--- lib/Gone.pm\n+++ lib/Gone.pm\n@@ -1 +1 @@\n-a\n+b\n").unwrap();
+        std::fs::write(prefs.join("f.yml"), "---\nmatch:\n  distribution: 'Foo-'\npatches: [ctx.patch]\n---\nmatch:\n  distribution: 'Bar-'\npatches: [gone.patch]\n").unwrap();
+        let p = Prefs::load(&[prefs]);
+        let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
+        apply_patches(&a, &src, &|_| {}).unwrap();
+        assert!(std::fs::read_to_string(src.join("lib/Foo.pm")).unwrap().contains("$X = 2"));
+        let b = p.for_pathname(Some("A/AB/ABC/Bar-1.tar.gz"), &perl()).unwrap();
+        let t = std::time::Instant::now();
+        assert!(apply_patches(&b, &src, &|_| {}).unwrap_err().starts_with("Could not apply patch"));
+        assert!(t.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn configure_only_depends_go_into_mymeta() {
+        let (d, p) = prefs_with(&[("x.yml", "---\nmatch:\n  distribution: 'Foo-'\ndepends:\n  configure_requires:\n    Module::Build: 0.4\n---\nmatch:\n  distribution: 'Bar-'\npl:\n  args: [X]\n")]);
+        let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
+        std::fs::write(d.0.join("MYMETA.json"), r#"{"name":"Foo","version":"1","meta-spec":{"version":2},"prereqs":{"runtime":{"requires":{"Carp":"0"}}}}"#).unwrap();
+        assert!(add_depends(&a, &d.0).unwrap());
+        let m = crate::meta::Meta::load(&d.0.join("MYMETA.json")).unwrap();
+        assert_eq!(m.prereqs.get("configure", "requires").unwrap().get("Module::Build").map(String::as_str), Some("0.4"));
+        // no depends: MYMETA as the configure wrote it
+        let b = p.for_pathname(Some("A/AB/ABC/Bar-1.tar.gz"), &perl()).unwrap();
+        assert!(!add_depends(&b, &d.0).unwrap());
     }
 
     #[test]
