@@ -751,6 +751,15 @@ fn absolute_sources(args: Vec<String>) -> Vec<String> {
     out
 }
 
+/// `bead diff OLD NEW`'s two snapshot files made absolute against the working directory,
+/// which they're given from: the diff runs from the project's root. (One argument is a git
+/// ref, and stays.)
+fn absolute_diff_files(args: Vec<String>) -> Vec<String> {
+    let files = args.iter().filter(|a| !a.starts_with('-')).count() == 2;
+    let Ok(cwd) = std::env::current_dir() else { return args };
+    args.into_iter().map(|a| if files && !a.starts_with('-') && std::path::Path::new(&a).is_relative() { cwd.join(&a).display().to_string() } else { a }).collect()
+}
+
 /// What a front end other than bead's own CLI (cpm) adds to an install of modules
 #[derive(Default)]
 pub(crate) struct InstallExtra {
@@ -1424,7 +1433,10 @@ fn real_main() -> ExitCode {
         Command::TestDeps { args } if is_help(&args) => print_help("test-deps"),
         Command::Diff { args } if is_help(&args) => print_help("diff"),
         Command::TestDeps { args } => in_project("test-deps", true, || carmel::main_native(std::iter::once("test-deps".to_string()).chain(args).collect())),
-        Command::Diff { args } => in_project("diff", true, || carmel::main_native(std::iter::once("diff".to_string()).chain(args).collect())),
+        Command::Diff { args } => {
+            let args = absolute_diff_files(args);
+            in_project("diff", true, || carmel::main_native(std::iter::once("diff".to_string()).chain(args).collect()))
+        }
         Command::Tree { module, invert, .. } => in_project("tree", true, || {
             let mut a = vec!["tree".to_string()];
             a.extend(module);

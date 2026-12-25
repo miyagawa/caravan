@@ -48,4 +48,11 @@ $old->spew(scalar `git -C $dir show HEAD:cpanfile.snapshot`);
 $app->cmd_ok($bead, "diff", "--no-changes", "$old", $dir->child('cpanfile.snapshot')->stringify);
 like $app->stdout, qr/^M Try-Tiny \(0\.30 -> 0\.32\)$/m;
 
+# two snapshot files, named from a subdirectory: read from there
+$dir->child('sub')->mkpath;
+$dir->child('sub/old.snapshot')->spew(scalar `git -C $dir show HEAD:cpanfile.snapshot`);
+$app->cmd_in_dir('sub', $bead, "diff", "--no-changes", "old.snapshot", "../cpanfile.snapshot");
+is $app->exit_code, 0, "bead diff OLD NEW from a subdirectory" or diag $app->stderr;
+like $app->stdout, qr/^M Try-Tiny \(0\.30 -> 0\.32\)$/m;
+
 done_testing;
