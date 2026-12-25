@@ -3082,6 +3082,51 @@ fn is_cpan_mirror(url: &str) -> bool {
     matches!(host.as_str(), "www.cpan.org" | "cpan.org" | "cpan.metacpan.org")
 }
 
+
+/// cpanm's --auto-cleanup: remove work directories (`<epoch>.<pid>`) older than `days`;
+/// 0 keeps them all
+fn prune_work_dirs(work: &Path, days: u64) {
+    if days == 0 {
+        return;
+    }
+    let Some(cutoff) = std::time::SystemTime::now().checked_sub(Duration::from_secs(days * 86400)) else { return };
+    let Ok(rd) = std::fs::read_dir(work) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let named_like_run = name.to_str().and_then(|n| n.split_once('.')).is_some_and(|(a, b)| a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit()));
+        let old = e.metadata().ok().filter(|m| m.is_dir()).and_then(|m| m.modified().ok()).is_some_and(|t| t < cutoff);
+        if named_like_run && old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// A file on cpan.metacpan.org is also tried on www.cpan.org, after: one CDN edge has
+/// served 404 for a single file it has (Test-Fatal-0.019, to GitHub's runners, on every
+/// try) while the other served it
+fn with_cpan_fallback(uris: &[String]) -> Vec<String> {
+    let mut out = uris.to_vec();
+    for u in uris {
+        for prefix in ["https://cpan.metacpan.org/authors/id/", "http://cpan.metacpan.org/authors/id/"] {
+            if let Some(path) = u.strip_prefix(prefix) {
+                let alt = format!("https://www.cpan.org/authors/id/{path}");
+                if !out.contains(&alt) {
+                    out.push(alt);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// "5.010001" -> "v5.10.1", as version->parse($])->normal
+fn normal_version(v: &str) -> String {
+    let (major, frac) = v.split_once('.').unwrap_or((v, ""));
+    let frac = format!("{frac:0<6}");
+    let n = |s: &str| s.parse::<u32>().unwrap_or(0);
+    format!("v{}.{}.{}", major, n(&frac[0..3]), n(&frac[3..6]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3130,48 +3175,4 @@ mod tests {
         assert_eq!(pause_path("Plack"), None);
         assert_eq!(pause_path("JV/Getopt-Long-2.39.tar.gz").as_deref(), Some("JV/Getopt-Long-2.39.tar.gz"));
     }
-}
-
-/// cpanm's --auto-cleanup: remove work directories (`<epoch>.<pid>`) older than `days`;
-/// 0 keeps them all
-fn prune_work_dirs(work: &Path, days: u64) {
-    if days == 0 {
-        return;
-    }
-    let Some(cutoff) = std::time::SystemTime::now().checked_sub(Duration::from_secs(days * 86400)) else { return };
-    let Ok(rd) = std::fs::read_dir(work) else { return };
-    for e in rd.flatten() {
-        let name = e.file_name();
-        let named_like_run = name.to_str().and_then(|n| n.split_once('.')).is_some_and(|(a, b)| a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit()));
-        let old = e.metadata().ok().filter(|m| m.is_dir()).and_then(|m| m.modified().ok()).is_some_and(|t| t < cutoff);
-        if named_like_run && old {
-            let _ = std::fs::remove_dir_all(e.path());
-        }
-    }
-}
-
-/// A file on cpan.metacpan.org is also tried on www.cpan.org, after: one CDN edge has
-/// served 404 for a single file it has (Test-Fatal-0.019, to GitHub's runners, on every
-/// try) while the other served it
-fn with_cpan_fallback(uris: &[String]) -> Vec<String> {
-    let mut out = uris.to_vec();
-    for u in uris {
-        for prefix in ["https://cpan.metacpan.org/authors/id/", "http://cpan.metacpan.org/authors/id/"] {
-            if let Some(path) = u.strip_prefix(prefix) {
-                let alt = format!("https://www.cpan.org/authors/id/{path}");
-                if !out.contains(&alt) {
-                    out.push(alt);
-                }
-            }
-        }
-    }
-    out
-}
-
-/// "5.010001" -> "v5.10.1", as version->parse($])->normal
-fn normal_version(v: &str) -> String {
-    let (major, frac) = v.split_once('.').unwrap_or((v, ""));
-    let frac = format!("{frac:0<6}");
-    let n = |s: &str| s.parse::<u32>().unwrap_or(0);
-    format!("v{}.{}.{}", major, n(&frac[0..3]), n(&frac[3..6]))
 }

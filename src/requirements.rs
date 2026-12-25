@@ -258,6 +258,18 @@ impl Requirements {
     }
 }
 
+
+/// Merge two requirement strings (as CPAN::Meta::Requirements::add_string_requirement).
+pub fn merge_strings(a: &str, b: &str) -> String {
+    match (Requirement::parse(a), Requirement::parse(b)) {
+        (Ok(mut x), Ok(y)) => {
+            x.merge(&y);
+            x.as_string()
+        }
+        _ => format!("{a}, {b}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,16 +326,5 @@ mod tests {
         r.add("M", "0.90");
         r.add("M", "0.9");
         assert_eq!(r.get("M"), Some("0.9"));
-    }
-}
-
-/// Merge two requirement strings (as CPAN::Meta::Requirements::add_string_requirement).
-pub fn merge_strings(a: &str, b: &str) -> String {
-    match (Requirement::parse(a), Requirement::parse(b)) {
-        (Ok(mut x), Ok(y)) => {
-            x.merge(&y);
-            x.as_string()
-        }
-        _ => format!("{a}, {b}"),
     }
 }

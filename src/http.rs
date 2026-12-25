@@ -196,6 +196,14 @@ pub fn uri_escape(s: &str) -> String {
     out
 }
 
+
+/// A temp file next to `dest`, unique per process and per call (threads share the pid).
+fn temp_path(dest: &Path) -> std::path::PathBuf {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dest.with_extension(format!("part.{}.{}", std::process::id(), n))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -228,11 +236,4 @@ mod tests {
         let _ = std::fs::remove_file(&dest);
         let _ = std::fs::remove_dir(&dir);
     }
-}
-
-/// A temp file next to `dest`, unique per process and per call (threads share the pid).
-fn temp_path(dest: &Path) -> std::path::PathBuf {
-    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    dest.with_extension(format!("part.{}.{}", std::process::id(), n))
 }

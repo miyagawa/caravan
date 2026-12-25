@@ -3898,95 +3898,6 @@ pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
     repo.find(module, req).map(|a| a.path.clone())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn live_summaries() {
-        assert_eq!(live_summary(131, 131, "4.02s"), "Installed 131 dists in 4.02s (built 131)");
-        assert_eq!(live_summary(36, 7, "1.10s"), "Installed 36 dists in 1.10s (built 7, reused 29)");
-        assert_eq!(live_summary(1, 0, "17ms"), "Installed 1 dist in 17ms (all reused)");
-        // a dist built twice (a second pass) isn't counted past the total
-        assert_eq!(live_summary(2, 3, "1.00s"), "Installed 2 dists in 1.00s (built 2)");
-    }
-
-    #[test]
-    fn outdated_hints() {
-        let row = |cpanfile: bool, cooldown: bool| Outdated {
-            dist: "Plack".into(),
-            current: "1.0030".into(),
-            latest: "1.0057".into(),
-            pkg: "Plack".into(),
-            blockers: [cpanfile.then(|| "the cpanfile's Plack < 1.0050".to_string()), cooldown.then(|| "the cooldown (2d old; cooldown 7d)".to_string())].into_iter().flatten().collect(),
-            by_cpanfile: cpanfile,
-            by_cooldown: cooldown,
-        };
-        assert_eq!(row(false, false).hint(), "`bead update Plack` takes it");
-        assert_eq!(row(false, true).hint(), "held back by the cooldown (2d old; cooldown 7d); `bead update --cooldown-exempt Plack Plack` to take it");
-        assert_eq!(
-            row(true, true).hint(),
-            "held back by the cpanfile's Plack < 1.0050, the cooldown (2d old; cooldown 7d); `bead add 'Plack>=1.0057'` and `bead update --cooldown-exempt Plack Plack` to take it"
-        );
-        let adv = |id: &str, affected: &str, severity: Option<&str>| crate::audit::Advisory {
-            id: id.into(),
-            dist: "Plack".into(),
-            cves: vec![],
-            severity: severity.map(String::from),
-            description: String::new(),
-            reported: None,
-            affected: vec![affected.into()],
-            fixed: vec![],
-            references: vec![],
-            source: "release",
-        };
-        let data = crate::audit::Data {
-            advisories: [("Plack".to_string(), vec![adv("A", "<1.0034", None), adv("B", "<=1.0053", Some("critical")), adv("C", ">0", Some("high"))])].into_iter().collect(),
-            release_date: None,
-            live_newest: None,
-        };
-        let now = data.affecting("Plack", "1.0030");
-        assert_eq!(advisories_then(&data, "Plack", "1.0030", &now, "1.0057"), "3 advisories (1 critical, 1 high, 1 unrated) affect 1.0030; 1.0057 fixes 2 of them");
-        let now = data.affecting("Plack", "1.0055");
-        assert_eq!(advisories_then(&data, "Plack", "1.0055", &now, "1.0057"), "1 advisory (1 high) affects 1.0055; 1.0057 is affected too");
-    }
-
-    #[test]
-    fn integrity_lines() {
-        let h = "a".repeat(64);
-        let ok = parse_integrity(&format!("{h}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n\n{h}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n")).unwrap();
-        assert_eq!(ok.get("E/ET/ETHER/Try-Tiny-0.32.tar.gz"), Some(&h));
-        assert!(parse_integrity("not a hash line\n").unwrap_err().contains("line 1"));
-        assert!(parse_integrity(&format!("{}  X/Foo-1.tar.gz\n", "z".repeat(64))).is_err());
-        let two = format!("{h}  X/Foo-1.tar.gz\n{}  X/Foo-1.tar.gz\n", "b".repeat(64));
-        assert!(parse_integrity(&two).unwrap_err().contains("listed twice"));
-    }
-
-    #[test]
-    fn changelog_newest_first() {
-        let old = "Revision history for Foo\n\n0.30  2017-01-01\n  - old thing\n";
-        let new = "Revision history for Foo\n\n0.32  2024-08-16\n  - newest\n\n0.31  2021-11-23\n  - newer\n\n0.30  2017-01-01\n  - old thing\n";
-        assert_eq!(changelog_added(old, new, "0.30", "0.32"), vec!["0.32  2024-08-16", "  - newest", "", "0.31  2021-11-23", "  - newer"]);
-        // markdown headings, v-prefixed versions
-        let md = "# Changes\n\n## [v2.0] - 2024\n- big\n\n## [v1.9] - 2023\n- small\n";
-        assert_eq!(changelog_added("", md, "1.9", "2.0"), vec!["## [v2.0] - 2024", "- big"]);
-    }
-
-    #[test]
-    fn changelog_newest_last() {
-        let old = "1.0 first\n  - a\n";
-        let new = "1.0 first\n  - a\n1.1 second\n  - b\n";
-        assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["1.1 second", "  - b"]);
-    }
-
-    #[test]
-    fn changelog_without_versions() {
-        // no line starts an entry: the text that's new, up to where the old text goes on
-        let old = "Changes\n\n* fixed x\n* fixed y\n* fixed z\n";
-        let new = "Changes\n\n* added w\n\n* fixed x\n* fixed y\n* fixed z\n";
-        assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["* added w"]);
-    }
-}
 
 /// A snapshot dist with a newer release (`bead list --outdated`)
 struct Outdated {
@@ -4100,4 +4011,94 @@ fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
         Ok(text) => CpanfileText { bytes, text, latin1: false },
         Err(_) => CpanfileText { text: bytes.iter().map(|&b| char::from(b)).collect(), bytes, latin1: true },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_summaries() {
+        assert_eq!(live_summary(131, 131, "4.02s"), "Installed 131 dists in 4.02s (built 131)");
+        assert_eq!(live_summary(36, 7, "1.10s"), "Installed 36 dists in 1.10s (built 7, reused 29)");
+        assert_eq!(live_summary(1, 0, "17ms"), "Installed 1 dist in 17ms (all reused)");
+        // a dist built twice (a second pass) isn't counted past the total
+        assert_eq!(live_summary(2, 3, "1.00s"), "Installed 2 dists in 1.00s (built 2)");
+    }
+
+    #[test]
+    fn outdated_hints() {
+        let row = |cpanfile: bool, cooldown: bool| Outdated {
+            dist: "Plack".into(),
+            current: "1.0030".into(),
+            latest: "1.0057".into(),
+            pkg: "Plack".into(),
+            blockers: [cpanfile.then(|| "the cpanfile's Plack < 1.0050".to_string()), cooldown.then(|| "the cooldown (2d old; cooldown 7d)".to_string())].into_iter().flatten().collect(),
+            by_cpanfile: cpanfile,
+            by_cooldown: cooldown,
+        };
+        assert_eq!(row(false, false).hint(), "`bead update Plack` takes it");
+        assert_eq!(row(false, true).hint(), "held back by the cooldown (2d old; cooldown 7d); `bead update --cooldown-exempt Plack Plack` to take it");
+        assert_eq!(
+            row(true, true).hint(),
+            "held back by the cpanfile's Plack < 1.0050, the cooldown (2d old; cooldown 7d); `bead add 'Plack>=1.0057'` and `bead update --cooldown-exempt Plack Plack` to take it"
+        );
+        let adv = |id: &str, affected: &str, severity: Option<&str>| crate::audit::Advisory {
+            id: id.into(),
+            dist: "Plack".into(),
+            cves: vec![],
+            severity: severity.map(String::from),
+            description: String::new(),
+            reported: None,
+            affected: vec![affected.into()],
+            fixed: vec![],
+            references: vec![],
+            source: "release",
+        };
+        let data = crate::audit::Data {
+            advisories: [("Plack".to_string(), vec![adv("A", "<1.0034", None), adv("B", "<=1.0053", Some("critical")), adv("C", ">0", Some("high"))])].into_iter().collect(),
+            release_date: None,
+            live_newest: None,
+        };
+        let now = data.affecting("Plack", "1.0030");
+        assert_eq!(advisories_then(&data, "Plack", "1.0030", &now, "1.0057"), "3 advisories (1 critical, 1 high, 1 unrated) affect 1.0030; 1.0057 fixes 2 of them");
+        let now = data.affecting("Plack", "1.0055");
+        assert_eq!(advisories_then(&data, "Plack", "1.0055", &now, "1.0057"), "1 advisory (1 high) affects 1.0055; 1.0057 is affected too");
+    }
+
+    #[test]
+    fn integrity_lines() {
+        let h = "a".repeat(64);
+        let ok = parse_integrity(&format!("{h}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n\n{h}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n")).unwrap();
+        assert_eq!(ok.get("E/ET/ETHER/Try-Tiny-0.32.tar.gz"), Some(&h));
+        assert!(parse_integrity("not a hash line\n").unwrap_err().contains("line 1"));
+        assert!(parse_integrity(&format!("{}  X/Foo-1.tar.gz\n", "z".repeat(64))).is_err());
+        let two = format!("{h}  X/Foo-1.tar.gz\n{}  X/Foo-1.tar.gz\n", "b".repeat(64));
+        assert!(parse_integrity(&two).unwrap_err().contains("listed twice"));
+    }
+
+    #[test]
+    fn changelog_newest_first() {
+        let old = "Revision history for Foo\n\n0.30  2017-01-01\n  - old thing\n";
+        let new = "Revision history for Foo\n\n0.32  2024-08-16\n  - newest\n\n0.31  2021-11-23\n  - newer\n\n0.30  2017-01-01\n  - old thing\n";
+        assert_eq!(changelog_added(old, new, "0.30", "0.32"), vec!["0.32  2024-08-16", "  - newest", "", "0.31  2021-11-23", "  - newer"]);
+        // markdown headings, v-prefixed versions
+        let md = "# Changes\n\n## [v2.0] - 2024\n- big\n\n## [v1.9] - 2023\n- small\n";
+        assert_eq!(changelog_added("", md, "1.9", "2.0"), vec!["## [v2.0] - 2024", "- big"]);
+    }
+
+    #[test]
+    fn changelog_newest_last() {
+        let old = "1.0 first\n  - a\n";
+        let new = "1.0 first\n  - a\n1.1 second\n  - b\n";
+        assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["1.1 second", "  - b"]);
+    }
+
+    #[test]
+    fn changelog_without_versions() {
+        // no line starts an entry: the text that's new, up to where the old text goes on
+        let old = "Changes\n\n* fixed x\n* fixed y\n* fixed z\n";
+        let new = "Changes\n\n* added w\n\n* fixed x\n* fixed y\n* fixed z\n";
+        assert_eq!(changelog_added(old, new, "1.0", "1.1"), vec!["* added w"]);
+    }
 }
