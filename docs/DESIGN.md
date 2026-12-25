@@ -196,7 +196,9 @@ and exits with a failure status if any suite fails.
   `~/.bead/index/<mirror-hash>/`, and memory-maps it on later runs. Lookups are then local
   and instant, which removes cpanm's per-module cpanmetadb round trips. `--mirror-only` and
   darkpans work the same way. MetaCPAN is used only when an exact or ranged version needs a
-  release that is not the latest (as cpanm 1.7 does), and for `Foo@1.23`.
+  release that is not the latest (as cpanm 1.7 does), and for `Foo@1.23`. MetaCPAN counts
+  developer releases for an exact `== V` (not for ranges), so `Foo@1.23` can be a TRIAL, as
+  with cpanm and Carmel; `bead update` says so ("Foo 1.23 is a developer release").
 - **Requirements** merge per CPAN::Meta::Requirements (>=, <=, ==, !=, <, > and ranges).
   Core modules come from the target perl itself (`Module::CoreList` is not assumed; bead
   asks the perl what is installed in its core/site libs and at what version, then caches it).
@@ -229,7 +231,10 @@ and exits with a failure status if any suite fails.
   set to each of darwin, linux and MSWin32 other than this OS, in one perl, and those
   evaluations' requires (runtime, test, develop, every feature) reach old entries too, so a
   cpanfile that branches on `$^O` keeps another OS's pins. An OS whose evaluation dies is
-  skipped.
+  skipped. A requirement this machine has as well (the same one, from the same dist or from
+  the cpanfile as this OS reads it) keeps nothing: this run resolved it, so an old entry it
+  left out is now core's. `bead update Time::Local@1.30` on a perl with Time::Local 1.30
+  drops the old 1.31 pin (PER-190).
   A release that needs a newer perl than `requires 'perl'` allows is passed over for an older
   one (PER-35), before it's built. The engine reads the perl a release needs from what it
   already has: the artifact's MYMETA when the release is built, MetaCPAN's answer when it's

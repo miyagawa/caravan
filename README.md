@@ -370,7 +370,10 @@ with status 1 if any distribution is out of date.
 `bead update Plack` installs the newest Plack the cpanfile allows and updates
 the snapshot. Run `bead update` to update everything. A requirement your
 perl's own copy satisfies stays with it, even when CPAN has a newer release;
-name it (`bead update Time::Local`) to take the CPAN release. To change a limit in
+name it (`bead update Time::Local`) to take the CPAN release, and give your
+perl's version (`bead update Time::Local@1.30`) to go back to it, which drops the
+pin. `bead update Foo@1.33` takes that exact version even when it's only a
+developer (TRIAL) release, as cpanm does, and says so. To change a limit in
 the cpanfile, use `bead add 'Plack>=1.0050'`. Both `bead update` and
 `bead list --outdated` report [security advisories](#check-for-security-advisories).
 

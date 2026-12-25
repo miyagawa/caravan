@@ -1576,6 +1576,12 @@ impl App {
             if is_perl_dist(&distvname) {
                 return Ok(());
             }
+            // an exact version can be a developer release: MetaCPAN, as cpanm asks it, counts
+            // them for `== V` (Time::Local 1.31 to 1.34 are TRIALs only). cpanm and Carmel take
+            // it as well; bead says so
+            if native() && version.is_some() && is_dev_release(&distvname) {
+                say_or_print(&format!("{module} {dist_version} is a developer release: using {distvname}"));
+            }
             let old = requirements.get(module).unwrap_or("0").to_string();
             match version {
                 Some(v) => requirements.try_add(module, &v).map_err(|e| {
@@ -2147,13 +2153,17 @@ impl App {
     /// dist keeps the union of both machines' requirements, so the edges outlast the next run. A
     /// requirement the cpanfile dropped, or a dist that moved to another release, lets them go.
     /// What the cpanfile requires when evaluated as another OS (`$^O` branches) reaches them too.
-    /// Install plans from each build's own MYMETA, so the union adds nothing there. Returns the
-    /// kept pathnames.
+    /// Install plans from each build's own MYMETA, so the union adds nothing there. An edge
+    /// this machine has too (the same requirement, from the same dist or the cpanfile) keeps
+    /// nothing: this run resolved it, and an old entry it left out is one that's now on core
+    /// (PER-190: `bead update Time::Local@1.30` drops the 1.31 pin). Returns the kept pathnames.
     fn keep_other_platform_pins(&self, snap: &mut Snapshot) -> Vec<String> {
         if !native() {
             return vec![];
         }
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
+        // what this machine's builds require, before the union below
+        let here: HashMap<String, BTreeMap<String, String>> = snap.dists.iter().map(|n| (n.name.clone(), n.requirements.clone())).collect();
         // a dist both have keeps what either machine recorded, so the edges last
         for n in snap.dists.iter_mut() {
             if let Some(d) = old.dists.iter().find(|d| d.name == n.name) {
@@ -2174,8 +2184,8 @@ impl App {
         let mut wants: Vec<(String, String)> = old
             .dists
             .iter()
-            .filter(|d| snap.dists.iter().any(|n| n.name == d.name))
-            .flat_map(|d| d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())))
+            .filter_map(|d| Some((d, here.get(&d.name)?)))
+            .flat_map(|(d, own)| d.requirements.iter().filter(|(m, r)| own.get(*m) != Some(*r)).map(|(m, r)| (m.clone(), r.clone())))
             .collect();
         // and what the cpanfile requires on another OS: `if ($^O eq 'MSWin32') { requires ... }`
         wants.extend(self.other_os_requirements());
@@ -2202,23 +2212,20 @@ impl App {
 
     /// The cpanfile's requires (runtime, test and develop, every feature's, as `requirements`)
     /// when perl runs it on the OSes other than this one (darwin, linux, MSWin32): what a
-    /// cpanfile that branches on `$^O` asks for elsewhere. One perl evaluates them all.
+    /// cpanfile that branches on `$^O` asks for elsewhere. One perl evaluates them all. Not
+    /// what it requires here as well: this machine resolved those.
     fn other_os_requirements(&self) -> Vec<(String, String)> {
         let perl = self.perl();
         let here = perl.cfg("osname");
-        let os: Vec<&str> = ["darwin", "linux", "MSWin32"].into_iter().filter(|o| *o != here).collect();
+        let os: Vec<&str> = std::iter::once(here).chain(["darwin", "linux", "MSWin32"].into_iter().filter(|o| *o != here)).collect();
         let Ok(evals) = CpanFile::load_for_os(&self.cpanfile_path(), &perl.path, &os) else { return vec![] };
-        let mut wants = vec![];
-        for (_, cf) in evals {
+        let requires = |cf: &CpanFile| -> Vec<(String, String)> {
             let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).collect();
             let prereqs = cf.prereqs_with(&feats);
-            for phase in ["runtime", "test", "develop"] {
-                if let Some(m) = prereqs.get(phase, "requires") {
-                    wants.extend(m.iter().map(|(m, r)| (m.clone(), r.clone())));
-                }
-            }
-        }
-        wants
+            ["runtime", "test", "develop"].into_iter().filter_map(|phase| prereqs.get(phase, "requires")).flat_map(|m| m.iter().map(|(m, r)| (m.clone(), r.clone()))).collect()
+        };
+        let own: HashSet<(String, String)> = evals.iter().filter(|(o, _)| o == here).flat_map(|(_, cf)| requires(cf)).collect();
+        evals.iter().filter(|(o, _)| o != here).flat_map(|(_, cf)| requires(cf)).filter(|w| !own.contains(w)).collect()
     }
 
     fn check_and_save_integrity_keeping(&self, artifacts: &[&Artifact], kept: &[String]) -> Result<()> {
@@ -3295,6 +3302,12 @@ fn is_perl_dist(distvname: &str) -> bool {
     let Some(rest) = distvname.strip_prefix("perl-5.") else { return false };
     let parts: Vec<&str> = rest.split('.').collect();
     parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// A developer release, as CPAN::DistnameInfo's maturity reads the name: `-TRIAL`, or an
+/// underscore in the version (Foo-1.23_01)
+fn is_dev_release(distvname: &str) -> bool {
+    distvname.contains("-TRIAL") || distvname.rsplit_once('-').is_some_and(|(_, v)| v.contains('_'))
 }
 
 fn strip_illegal(e: &str) -> String {
@@ -4743,6 +4756,14 @@ fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_releases() {
+        assert!(is_dev_release("Time-Local-1.33-TRIAL"));
+        assert!(is_dev_release("Foo-Bar-1.23_01"));
+        assert!(!is_dev_release("Time-Local-1.35"));
+        assert!(!is_dev_release("Foo_Bar-1.0"));
+    }
 
     #[test]
     fn rollout_target() {
