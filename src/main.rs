@@ -245,7 +245,7 @@ Provide any local, URL or Git sources separately.")]
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Install modules into a perl's site library or a local::lib
+    /// Manage CPAN modules outside a project, in a perl's site library or a local::lib
     #[command(subcommand_required = true, arg_required_else_help = true)]
     Lib {
         #[command(subcommand)]

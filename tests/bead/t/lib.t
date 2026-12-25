@@ -110,7 +110,7 @@ isnt $app->exit_code, 0, "bead install -g Foo fails";
 like $app->stderr, qr/bead lib install Try::Tiny/, "... and points to bead lib install";
 
 $app->cmd_ok($bead, "--help");
-like $app->stdout, qr/^  lib\s+Install modules into a perl's site library or a local::lib$/m, "bead --help lists lib";
+like $app->stdout, qr/^  lib\s+Manage CPAN modules outside a project, in a perl's site library or a local::lib$/m, "bead --help lists lib";
 for my $cmd (qw(install list uninstall)) {
     $app->cmd_ok($bead, "lib", $cmd, "--help");
     like $app->stdout, qr/^Usage: bead lib \Q$cmd\E\b/m, "lib $cmd --help";
