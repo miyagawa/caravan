@@ -5,6 +5,10 @@
 //! It never touches what the snapshot pins, or explicit pins (`== 1.0`, dist, url, git).
 //! Release dates come from MetaCPAN, cached (they never change). Not the tarball's
 //! Last-Modified: a re-copied BackPAN served 2025 for releases from 2014-2021.
+//! A public CPAN release whose date isn't known counts as too new (PER-202): a fresh upload
+//! is on the mirrors and in 02packages before MetaCPAN's API has it, and that's the upload a
+//! cooldown is for; so is every release while MetaCPAN can't be reached. A DarkPAN's
+//! releases aren't on MetaCPAN, so the cooldown doesn't hold them back for that.
 //! The same answer says which perl a release requires, which the perl ceiling (PER-35)
 //! reads to pass over releases that need a newer perl than the cpanfile's `requires 'perl'`;
 //! `older_release_where` serves both.
@@ -34,7 +38,7 @@ pub fn parse(s: &str) -> Result<u64, String> {
     };
     let secs = n.saturating_mul(mult);
     if secs > MAX {
-        return Err(format!("cooldown '{s}' is longer than the most, 7d"));
+        return Err(format!("cooldown '{s}' is too long: the most is 7d"));
     }
     Ok(secs)
 }
@@ -47,10 +51,11 @@ pub fn parse(s: &str) -> Result<u64, String> {
 // one set but empty (`BEAD_COOLDOWN_EXEMPT=`, `--cooldown-exempt ''`) clears them.
 
 /// bead.toml's layer: the cooldown and the exemptions it sets, each with where it says so
-/// (`path:line`)
+/// (`path:line`). The cooldown is kept as parsed, or why it doesn't parse: a bad value is an
+/// error only when no higher layer overrides it.
 #[derive(Clone, Debug, Default)]
 pub struct FilePolicy {
-    pub secs: Option<(u64, String)>,
+    pub secs: Option<(Result<u64, String>, String)>,
     pub exempt: Option<(Vec<String>, String)>,
 }
 
@@ -92,29 +97,44 @@ fn env_nonempty(var: &str) -> Option<String> {
     std::env::var(var).ok().filter(|v| !v.is_empty())
 }
 
+/// The policy from the layers as set so far; an error when the cooldown in effect doesn't
+/// parse (a lower layer's bad value doesn't matter once a higher one sets it).
+/// `BEAD_COOLDOWN=` (set but empty) is unset, as if not there; `BEAD_COOLDOWN=0` turns
+/// bead.toml's cooldown off.
+fn current() -> Result<Policy, String> {
+    let env_secs = env_nonempty("BEAD_COOLDOWN").map(|v| parse(&v));
+    // set but empty is a list too: it clears bead.toml's
+    let env_exempt = std::env::var("BEAD_COOLDOWN_EXEMPT").ok().map(|v| split(&v).collect());
+    let cli_exempt = CLI_EXEMPT.lock().unwrap().clone();
+    resolve(CLI_SECS.get().copied(), cli_exempt, env_secs, env_exempt, FILE.get())
+}
+
+/// Check the cooldown in effect, at startup: a bad BEAD_COOLDOWN, or a bad bead.toml
+/// `cooldown` once that's read, fails the command before it does anything, not when the
+/// first release is looked up (PER-202)
+pub fn check() -> Result<(), String> {
+    current().map(|_| ())
+}
+
 fn policy() -> &'static Policy {
+    // checked at startup (`check`); this is for a caller that didn't
     POLICY.get_or_init(|| {
-        let env_secs = env_nonempty("BEAD_COOLDOWN").map(|v| {
-            parse(&v).unwrap_or_else(|e| {
-                eprintln!("! BEAD_COOLDOWN: {e}");
-                std::process::exit(2)
-            })
-        });
-        // set but empty is a list too: it clears bead.toml's
-        let env_exempt = std::env::var("BEAD_COOLDOWN_EXEMPT").ok().map(|v| split(&v).collect());
-        let cli_exempt = CLI_EXEMPT.lock().unwrap().clone();
-        resolve(CLI_SECS.get().copied(), cli_exempt, env_secs, env_exempt, FILE.get())
+        current().unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            std::process::exit(2)
+        })
     })
 }
 
-/// The cooldown and the exemptions, each from the highest layer that sets it
-fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Option<u64>, env_exempt: Option<Vec<String>>, file: Option<&FilePolicy>) -> Policy {
+/// The cooldown and the exemptions, each from the highest layer that sets it; an error when
+/// the cooldown taken doesn't parse
+fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Option<Result<u64, String>>, env_exempt: Option<Vec<String>>, file: Option<&FilePolicy>) -> Result<Policy, String> {
     let (secs, secs_from) = if let Some(s) = cli_secs {
         (s, "--cooldown".to_string())
     } else if let Some(s) = env_secs {
-        (s, "BEAD_COOLDOWN".to_string())
+        (s.map_err(|e| format!("BEAD_COOLDOWN: {e}"))?, "BEAD_COOLDOWN".to_string())
     } else if let Some((s, at)) = file.and_then(|f| f.secs.clone()) {
-        (s, at)
+        (s.map_err(|e| format!("{at}: install.cooldown: {e}"))?, at)
     } else {
         (0, "default".to_string())
     };
@@ -127,7 +147,7 @@ fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Opt
     } else {
         (vec![], "default".to_string())
     };
-    Policy { secs, secs_from, exempt, exempt_from }
+    Ok(Policy { secs, secs_from, exempt, exempt_from })
 }
 
 /// BEAD_TRACE: the cooldown and its exemptions in effect, and where each came from
@@ -155,6 +175,45 @@ pub fn exempt(module: &str) -> bool {
 /// Whether the cooldown applies to `module`
 pub fn applies(module: &str) -> bool {
     active() && !exempt(module)
+}
+
+/// Whether `url` (a mirror, or a file on one) is public CPAN, whose releases MetaCPAN
+/// dates. A DarkPAN's aren't on MetaCPAN: the cooldown can't date them, and doesn't hold
+/// them back for that (PER-202). With BEAD_TEST_WEB, its cpan.metacpan.org stands in.
+pub fn public_cpan(url: &str) -> bool {
+    let url = match std::env::var_os("BEAD_TEST_WEB").filter(|d| !d.is_empty()) {
+        Some(dir) => match url.strip_prefix(&crate::http::file_url(Path::new(&dir))) {
+            Some(rest) => format!("https:/{rest}"),
+            None => url.to_string(),
+        },
+        None => url.to_string(),
+    };
+    let Some(rest) = url.split_once("://").map(|(_, r)| r) else { return false };
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    crate::engine::public_cpan_host(&host)
+}
+
+/// Why a release with no known date is held back, for messages
+pub fn unknown_date() -> &'static str {
+    if METACPAN_DOWN.load(std::sync::atomic::Ordering::Relaxed) {
+        "its upload date can't be checked (MetaCPAN can't be reached)"
+    } else {
+        "its upload date isn't known yet"
+    }
+}
+
+/// Whether to say that `module`'s release was held back for an unknown date: once a run
+static MENTIONED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn first_mention(module: &str) -> bool {
+    let mut m = MENTIONED.lock().unwrap();
+    if m.iter().any(|x| x == module) {
+        return false;
+    }
+    m.push(module.to_string());
+    true
 }
 
 /// "7d" back from seconds, for messages
@@ -481,32 +540,48 @@ mod tests {
     #[test]
     fn policy_layers() {
         let v = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        let file = FilePolicy { secs: Some((3 * 86400, "bead.toml:2".into())), exempt: Some((vec!["Internal".into()], "bead.toml:3".into())) };
+        let file = FilePolicy { secs: Some((Ok(3 * 86400), "bead.toml:2".into())), exempt: Some((vec!["Internal".into()], "bead.toml:3".into())) };
         // bead.toml alone
-        let p = resolve(None, None, None, None, Some(&file));
+        let p = resolve(None, None, None, None, Some(&file)).unwrap();
         assert_eq!((p.secs, p.exempt.clone()), (3 * 86400, vec!["Internal".to_string()]));
         assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("bead.toml:2", "bead.toml:3"));
         // bead.toml's cooldown, the command line's exemptions
-        let p = resolve(None, v(&["Foo"]), None, None, Some(&file));
+        let p = resolve(None, v(&["Foo"]), None, None, Some(&file)).unwrap();
         assert_eq!((p.secs, p.exempt.clone()), (3 * 86400, vec!["Foo".to_string()]));
         // independent keys: the environment's cooldown, bead.toml's exemptions
-        let p = resolve(None, None, Some(86400), None, Some(&file));
+        let p = resolve(None, None, Some(Ok(86400)), None, Some(&file)).unwrap();
         assert_eq!((p.secs, p.exempt.clone()), (86400, vec!["Internal".to_string()]));
         assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("BEAD_COOLDOWN", "bead.toml:3"));
         // a higher layer's list replaces a lower one's, never merges
-        let p = resolve(Some(86400), v(&["Bar"]), None, v(&["Foo"]), Some(&file));
+        let p = resolve(Some(86400), v(&["Bar"]), None, v(&["Foo"]), Some(&file)).unwrap();
         assert_eq!((p.exempt.clone(), p.exempt_from.as_str()), (vec!["Bar".to_string()], "--cooldown-exempt"));
-        let p = resolve(None, None, None, v(&["Foo"]), Some(&file));
+        let p = resolve(None, None, None, v(&["Foo"]), Some(&file)).unwrap();
         assert_eq!(p.exempt, vec!["Foo".to_string()]);
         // an empty list clears the lower layers'
-        let p = resolve(None, None, None, v(&[]), Some(&file));
+        let p = resolve(None, None, None, v(&[]), Some(&file)).unwrap();
         assert!(p.exempt.is_empty());
         assert_eq!(p.exempt_from, "BEAD_COOLDOWN_EXEMPT");
-        let p = resolve(None, v(&[]), None, v(&["Foo"]), Some(&file));
+        let p = resolve(None, v(&[]), None, v(&["Foo"]), Some(&file)).unwrap();
         assert!(p.exempt.is_empty());
+        // only the cooldown in effect is checked: a bad lower layer under a good higher one is fine
+        let bad = FilePolicy { secs: Some((parse("9d"), "bead.toml:2".into())), exempt: None };
+        assert_eq!(resolve(None, None, None, None, Some(&bad)).unwrap_err(), "bead.toml:2: install.cooldown: cooldown '9d' is too long: the most is 7d");
+        assert_eq!(resolve(None, None, Some(parse("garbage")), None, Some(&file)).unwrap_err(), "BEAD_COOLDOWN: bad cooldown 'garbage': use 7d, 12h, 30m or 90s");
+        assert_eq!(resolve(Some(86400), None, Some(parse("garbage")), None, Some(&bad)).unwrap().secs, 86400);
+        assert_eq!(resolve(None, None, Some(Ok(0)), None, Some(&bad)).unwrap().secs, 0);
         // nothing set
-        let p = resolve(None, None, None, None, None);
+        let p = resolve(None, None, None, None, None).unwrap();
         assert_eq!((p.secs, p.secs_from.as_str(), p.exempt_from.as_str()), (0, "default", "default"));
+    }
+
+    #[test]
+    fn public_cpan_mirrors() {
+        for m in ["https://cpan.metacpan.org/", "http://www.cpan.org/authors/id/A/AU/AUTHOR/Foo-1.0.tar.gz", "https://fastly.metacpan.org", "https://u:p@www.cpan.org:443/"] {
+            assert!(public_cpan(m), "{m}");
+        }
+        for m in ["https://darkpan.example.com/", "file:///srv/minicpan", "cpan.metacpan.org", "https://cpan.metacpan.org.example.com/"] {
+            assert!(!public_cpan(m), "{m}");
+        }
     }
 
     #[test]

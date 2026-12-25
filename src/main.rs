@@ -754,13 +754,26 @@ fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), Str
     Ok((out, named))
 }
 
+/// The commands that pick versions and take `--cooldown`
+fn takes_cooldown(argv: &[String], prog: &str) -> bool {
+    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "list" | "lib" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
+    // carmel/carton exec and run: what follows is the command's, --cooldown included (PER-116)
+    let sub = if matches!(prog, "carmel" | "carton") { argv.get(1) } else { argv.get(1).filter(|c| matches!(c.as_str(), "carmel" | "carton")).and(argv.get(2)) };
+    picks && !sub.is_some_and(|c| matches!(c.as_str(), "exec" | "run"))
+}
+
+/// Whether the command may pick versions, so the cooldown in effect is checked at startup
+/// (PER-202): those that take `--cooldown`, and `bead run` and `bead tool`, which install
+/// with BEAD_COOLDOWN or bead.toml's. Not for --help.
+fn checks_cooldown(argv: &[String], prog: &str) -> bool {
+    let help = argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help");
+    !help && (takes_cooldown(argv, prog) || !matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") && argv.get(1).is_some_and(|c| matches!(c.as_str(), "run" | "tool")))
+}
+
 /// `--cooldown 7d` / `--cooldown=7d` (PER-91), for the commands that pick versions: taken out
 /// of the arguments before they're parsed, and set for the run. Nothing after `--` is looked at.
 fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
-    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "update" | "list" | "lib" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
-    // carmel/carton exec and run: what follows is the command's, --cooldown included (PER-116)
-    let sub = if matches!(prog, "carmel" | "carton") { argv.get(1) } else { argv.get(1).filter(|c| matches!(c.as_str(), "carmel" | "carton")).and(argv.get(2)) };
-    if !picks || sub.is_some_and(|c| matches!(c.as_str(), "exec" | "run")) {
+    if !takes_cooldown(&argv, prog) {
         return Ok(argv);
     }
     let mut out = Vec::with_capacity(argv.len());
@@ -925,6 +938,14 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<PathBuf, ExitCode>
             eprintln!("error: {e}");
             return Err(ExitCode::from(2));
         }
+    }
+    // the cooldown in effect, bead.toml's included, before anything runs; not for the
+    // commands that never pick a version
+    if !matches!(cmd, "exec" | "tree" | "show" | "diff")
+        && let Err(e) = cooldown::check()
+    {
+        eprintln!("error: {e}");
+        return Err(ExitCode::from(2));
     }
     cooldown::trace_policy();
     if chdir && let Err(e) = std::env::set_current_dir(&root) {
@@ -1226,6 +1247,7 @@ fn real_main() -> ExitCode {
     runner::install_signal_handlers();
     let argv: Vec<String> = std::env::args().collect();
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
+    let checks = checks_cooldown(&argv, &prog);
     let argv = match take_cooldown(argv, &prog) {
         Ok(a) => a,
         Err(e) => {
@@ -1233,6 +1255,12 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // a bad BEAD_COOLDOWN fails here, not when the first release is looked up (PER-202);
+    // bead.toml's is checked once it's read (enter_project)
+    if checks && let Err(e) = cooldown::check() {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
     auto(prog != "cpanm");
     match prog.as_str() {

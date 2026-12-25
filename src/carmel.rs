@@ -74,6 +74,8 @@ of the cpanfile.
 Reinstall the project and update cpanfile.snapshot. A module stays in the snapshot
 if another dependency needs it. If installation fails, bead restores the cpanfile.
 
+  --cooldown TIME            Skip releases younger than TIME (up to 7d)
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
   --cpanfile FILE            Use FILE instead of the project's cpanfile
   -q, --quiet                Print only errors
   -v, --verbose              Show each dist's steps; -vv also the build commands' output
@@ -1371,17 +1373,20 @@ impl App {
     /// The distribution on CPAN for a module (latest, or matching `version`). None when
     /// there's none, or none the cooldown or the cpanfile's requires 'perl' is known to allow.
     fn search_module(&self, module: &str, version: Option<&str>) -> Option<(String, String)> {
+        // and whether it's from public CPAN, whose releases MetaCPAN dates (PER-202)
         let latest = || {
-            let from_mirror = self.mirror().and_then(|m| self.mirror_index(&m)?.lookup(module));
-            from_mirror.or_else(|| self.cpan_index()?.lookup(module))
+            let mirror = self.mirror();
+            let from_mirror = mirror.as_ref().and_then(|m| Some((self.mirror_index(m)?.lookup(module)?, crate::cooldown::public_cpan(m))));
+            from_mirror.or_else(|| Some((self.cpan_index()?.lookup(module)?, true)))
         };
-        let found = match version {
+        let (found, public) = match version {
             // the latest, when it satisfies `v`, is what the history would give (PER-64)
-            Some(v) if let Some(f) = latest().filter(|f| Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")))) => Some(f),
+            Some(v) if let Some(f) = latest().filter(|(f, _)| Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")))) => Some(f),
             Some(v) => crate::index::search_cpanmetadb(&self.http, "https://cpanmetadb.plackperl.org/v1.0/", module, Some(v), false)
                 .ok()
                 .flatten()
-                .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()),
+                .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten())
+                .map(|f| (f, true)),
             None => latest(),
         }?;
         // a cooldown (PER-91): the newest release old enough, unless an exact version was asked
@@ -1390,7 +1395,18 @@ impl App {
             Some(v) if v.trim_start().starts_with("==") => found,
             _ => {
                 let path = crate::dist::expand_pause_path(&found.distfile);
+                let cool = || crate::cooldown::human(crate::cooldown::secs());
                 match crate::cooldown::release_date(&self.http, &cache_dir(), &path) {
+                    // not known: too new, when it's public CPAN's
+                    None if public => {
+                        let below = found.version.clone().unwrap_or_default();
+                        let older = crate::cooldown::older_release(&self.http, &cache_dir(), module, version, &below);
+                        if crate::cooldown::first_mention(module) {
+                            let tail = if older.is_some() { "" } else { ": no older release with a known date fits" };
+                            say_or_print(&format!("Skipping {module} {below}: {} (cooldown {}){tail}", crate::cooldown::unknown_date(), cool()));
+                        }
+                        older?
+                    }
                     Some(date) if crate::cooldown::too_new(date) => {
                         let below = found.version.clone().unwrap_or_default();
                         let older = crate::cooldown::older_release(&self.http, &cache_dir(), module, version, &below);
@@ -1478,8 +1494,10 @@ impl App {
                 if req.accepts_str(&v) || req.is_any() {
                     let path = crate::dist::expand_pause_path(&f.distfile);
                     let name = crate::dist::DistnameInfo::new(&path).distvname;
+                    // too new, or not dated though on public CPAN (PER-202)
+                    let held = |date: Option<u64>| date.map_or(mirror.is_none_or(crate::cooldown::public_cpan), crate::cooldown::too_new);
                     if crate::cooldown::applies(module)
-                        && crate::cooldown::release_date(&self.http, &cache_dir(), &path).is_some_and(crate::cooldown::too_new)
+                        && held(crate::cooldown::release_date(&self.http, &cache_dir(), &path))
                         && crate::cooldown::older_release(&self.http, &cache_dir(), module, Some(&req.as_string()), &v).is_none()
                     {
                         return format!(
@@ -2556,6 +2574,7 @@ impl App {
     /// version there doesn't meet, or the cooldown
     fn outdated_rows(&self, snapshot: &Snapshot) -> Result<Vec<Outdated>> {
         let index = self.latest_index(self.mirror().as_deref()).ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
+        let public = self.mirror().is_none_or(|m| crate::cooldown::public_cpan(&m));
         let cpanfile = self.requirements()?;
         let mut rows = vec![];
         for d in &snapshot.dists {
@@ -2589,11 +2608,20 @@ impl App {
             }
             // within the cooldown (PER-91): an update won't take it yet
             let mut by_cooldown = false;
-            if crate::cooldown::applies(&pkg)
-                && let Some(date) = crate::cooldown::release_date(&self.http, &cache_dir(), &crate::dist::expand_pause_path(&found.distfile)).filter(|d| crate::cooldown::too_new(*d))
-            {
-                blockers.push(format!("the cooldown ({} old; cooldown {})", crate::cooldown::age(date), crate::cooldown::human(crate::cooldown::secs())));
-                by_cooldown = true;
+            if crate::cooldown::applies(&pkg) {
+                let cool = crate::cooldown::human(crate::cooldown::secs());
+                match crate::cooldown::release_date(&self.http, &cache_dir(), &crate::dist::expand_pause_path(&found.distfile)) {
+                    Some(date) if crate::cooldown::too_new(date) => {
+                        blockers.push(format!("the cooldown ({} old; cooldown {cool})", crate::cooldown::age(date)));
+                        by_cooldown = true;
+                    }
+                    // not dated on public CPAN: too new (PER-202)
+                    None if public => {
+                        blockers.push(format!("the cooldown ({}; cooldown {cool})", crate::cooldown::unknown_date()));
+                        by_cooldown = true;
+                    }
+                    _ => {}
+                }
             }
             rows.push(Outdated { dist: info.dist, current: info.version, latest: latest.version, pkg, blockers, by_cpanfile, by_cooldown });
         }
@@ -4360,13 +4388,12 @@ impl<'a> Resolver<'a> {
                     // before the engine ran: let it pick, by date
                     None => None,
                     // the fallback pass (PER-119): the engine's pick, else a build in the
-                    // artifact repository released before the cooldown (one with no known date
-                    // goes, as the engine's "Couldn't find when ... was released; using it")
+                    // artifact repository released before the cooldown, by a known date (PER-202)
                     Some(c) => repo.find_match(module, |a| ok(a) && c.contains(&a.path) && accepts_all(root, a.provides())).or_else(|| {
                         let http = Http::new();
                         repo.find_match(module, |a| {
                             ok(a) && accepts_all(root, a.provides())
-                                && !crate::cooldown::release_date(&http, &cache_dir(), &crate::dist::expand_pause_path(a.pathname())).is_some_and(crate::cooldown::too_new)
+                                && crate::cooldown::release_date(&http, &cache_dir(), &crate::dist::expand_pause_path(a.pathname())).is_some_and(|t| !crate::cooldown::too_new(t))
                         })
                     }),
                 })

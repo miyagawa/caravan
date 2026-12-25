@@ -1459,37 +1459,52 @@ impl Engine {
         if let Some(path) = pause_path(module) {
             return cpan_dist(job, module, &path, None, &self.mirrors);
         }
-        let found = self.search_module(job, module, version)?;
-        self.cooldown(job, module, version, found)
+        let (found, public) = self.search_module(job, module, version)?;
+        self.cooldown(job, module, version, found, public)
     }
 
     /// --cooldown / BEAD_COOLDOWN (PER-91): a release uploaded less than that ago is skipped
-    /// for the newest older one that fits. An exact version (`== 1.0`) is taken as asked.
-    fn cooldown(&self, job: &mut Job, module: &str, version: Option<&str>, dist: Dist) -> Option<Dist> {
+    /// for the newest older one that fits. An exact version (`== 1.0`) is taken as asked. A
+    /// release found on public CPAN (`public`) whose date isn't known counts as too new
+    /// (PER-202); a DarkPAN's, which MetaCPAN never dates, is used.
+    fn cooldown(&self, job: &mut Job, module: &str, version: Option<&str>, dist: Dist, public: bool) -> Option<Dist> {
         // a snapshot pin is the lock's choice: an empty artifact repository installs it as a full one does
         // (PER-116: it failed, "within the cooldown, and no older release fits")
         if dist.pinned || !crate::cooldown::applies(module) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
             return Some(dist);
         }
         let Some(pathname) = dist.pathname.clone() else { return Some(dist) };
-        let Some(date) = crate::cooldown::release_date(&self.http, &self.cache_dir, &pathname) else {
-            job.chat(&format!("Couldn't find when {pathname} was released; using it\n"));
-            return Some(dist);
-        };
-        if !crate::cooldown::too_new(date) {
-            return Some(dist);
+        let date = crate::cooldown::release_date(&self.http, &self.cache_dir, &pathname);
+        match date {
+            Some(date) if !crate::cooldown::too_new(date) => return Some(dist),
+            None if !public => {
+                job.chat(&format!("Couldn't find when {pathname} was released (not from public CPAN); using it\n"));
+                return Some(dist);
+            }
+            _ => {}
         }
         let cool = crate::cooldown::human(crate::cooldown::secs());
         let newest = if dist.version.is_empty() { dist.distvname.clone() } else { format!("{} {}", dist.dist, dist.version) };
         let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
-        match crate::cooldown::older_release(&self.http, &self.cache_dir, module, version, &below) {
-            Some(f) => {
-                let older = self.cpan_module_from(&f, None);
+        let range = version.filter(|v| !v.is_empty()).unwrap_or("0");
+        let older = crate::cooldown::older_release(&self.http, &self.cache_dir, module, version, &below).map(|f| self.cpan_module_from(&f, None));
+        match (date, older) {
+            (Some(date), Some(older)) => {
                 job.diag(&format!("Skipping {newest} for {module}, released {} ago (cooldown {cool}): using {}\n", crate::cooldown::age(date), older.distvname), true);
                 Some(older)
             }
-            None => {
-                job.fail(&format!("{newest} for {module} was released {} ago, within the cooldown ({cool}), and no older release fits {}", crate::cooldown::age(date), version.filter(|v| !v.is_empty()).unwrap_or("0")), true);
+            (Some(date), None) => {
+                job.fail(&format!("{newest} for {module} was released {} ago, within the cooldown ({cool}), and no older release fits {range}", crate::cooldown::age(date)), true);
+                None
+            }
+            (None, Some(older)) => {
+                if crate::cooldown::first_mention(module) {
+                    job.detail(&format!("Skipping {} for {module}: {} (cooldown {cool}); using {}\n", dist.distvname, crate::cooldown::unknown_date(), older.distvname));
+                }
+                Some(older)
+            }
+            (None, None) => {
+                job.fail(&format!("{} for {module}: {}, so the cooldown ({cool}) holds it back, and no older release with a known date fits {range}", dist.distvname, crate::cooldown::unknown_date()), true);
                 None
             }
         }
@@ -1625,8 +1640,9 @@ impl Engine {
         d
     }
 
-    /// Look `module` up in the sources, in order (see `Lookup`).
-    fn search_module(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
+    /// Look `module` up in the sources, in order (see `Lookup`), and whether it was found on
+    /// public CPAN (MetaDB, MetaCPAN, a public mirror's index), not a DarkPAN (PER-202)
+    fn search_module(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<(Dist, bool)> {
         let vs = version.unwrap_or("");
         for src in self.lookups() {
             match src {
@@ -1637,7 +1653,7 @@ impl Engine {
                     let found = index.as_ref().and_then(|i| i.lookup(module));
                     if let Some(mut d) = self.search_common(job, found, version) {
                         d.pinned = true;
-                        return Some(d);
+                        return Some((d, false));
                     }
                     if strict {
                         job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror index {name} failed.")), false);
@@ -1650,17 +1666,17 @@ impl Engine {
                     if let Some(f) = self.mirror_index(&mirror).and_then(|i| i.lookup(module))
                         && satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))
                     {
-                        return Some(self.cpan_module_from(&f, Some(&mirror)));
+                        return Some((self.cpan_module_from(&f, Some(&mirror)), crate::cooldown::public_cpan(&mirror)));
                     }
                 }
                 Lookup::MetaDB => {
                     if let Some(d) = self.search_cpanmetadb(job, module, version) {
-                        return Some(d);
+                        return Some((d, true));
                     }
                 }
                 Lookup::MetaCPAN => {
                     if let Some(d) = self.search_metacpan(job, module, version) {
-                        return Some(d);
+                        return Some((d, true));
                     }
                 }
                 Lookup::Index(mirror) => {
@@ -1670,7 +1686,7 @@ impl Engine {
                     if let Some(f) = &found
                         && self.search_common(job, found.clone(), version).is_some()
                     {
-                        return Some(self.cpan_module_from(f, Some(&mirror)));
+                        return Some((self.cpan_module_from(f, Some(&mirror)), crate::cooldown::public_cpan(&mirror)));
                     }
                     job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror {mirror} failed.")), false);
                 }
@@ -1678,7 +1694,7 @@ impl Engine {
                     if let Some((_, v)) = pins.iter().find(|(m, _)| m == module)
                         && let Some(d) = self.search_metacpan(job, module, Some(&format!("== {v}")))
                     {
-                        return Some(d);
+                        return Some((d, true));
                     }
                 }
                 Lookup::IndexFile(file, mirror) => {
@@ -1688,7 +1704,7 @@ impl Engine {
                     if let Some(f) = &found
                         && self.search_common(job, found.clone(), version).is_some()
                     {
-                        return Some(self.cpan_module_from(f, Some(&mirror)));
+                        return Some((self.cpan_module_from(f, Some(&mirror)), crate::cooldown::public_cpan(&mirror)));
                     }
                     job.fail(&format!("Finding {module} ({vs}) in {} failed.", file.display()), false);
                 }
@@ -3479,8 +3495,7 @@ fn cache_namespace(uri: &str) -> String {
         None => (None, authority),
     };
     let host = host.to_ascii_lowercase();
-    const PUBLIC: &[&str] = &["www.cpan.org", "cpan.org", "cpan.metacpan.org", "backpan.perl.org", "cpan.cpantesters.org", "www.cpan.org.", "cpan.perl.org"];
-    if PUBLIC.contains(&host.as_str()) || host.ends_with(".metacpan.org") {
+    if public_cpan_host(&host) {
         return "cpan".into();
     }
     let path = path.trim_matches('/');
@@ -3501,6 +3516,12 @@ fn cpan_dist(job: &mut Job, what: &str, path: &str, url: Option<String>, mirrors
             None
         }
     }
+}
+
+/// A host of the public CPAN mirror network (lowercase, no port)
+pub(crate) fn public_cpan_host(host: &str) -> bool {
+    const PUBLIC: &[&str] = &["www.cpan.org", "cpan.org", "cpan.metacpan.org", "backpan.perl.org", "cpan.cpantesters.org", "www.cpan.org.", "cpan.perl.org"];
+    PUBLIC.contains(&host) || host.ends_with(".metacpan.org")
 }
 
 /// Where a dist's archive goes in the work directory, and what keys its lookahead fetch:

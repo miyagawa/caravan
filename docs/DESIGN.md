@@ -1104,7 +1104,17 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   exemptions). A layer that sets a list replaces the lower ones' and never merges, so
   `--cooldown-exempt` replaces `BEAD_COOLDOWN_EXEMPT` (they used to be unioned); a list set
   empty clears them (`BEAD_COOLDOWN_EXEMPT=`, set but empty, is distinct from unset, and
-  `--cooldown-exempt ''`), which is how a CI drops the project's exemptions. env.json records
+  `--cooldown-exempt ''`), which is how a CI drops the project's exemptions. The cooldown
+  in effect is checked at startup (`cooldown::check`: after `take_cooldown` for
+  BEAD_COOLDOWN, in `enter_project` once bead.toml is read; not for exec), so a bad value
+  fails the command before it does anything rather than at the first lookup; a bad value
+  in a layer a higher one overrides is never looked at, and bead.toml keeps `cooldown` as
+  written for that. `BEAD_COOLDOWN=` (set but empty) is unset; `BEAD_COOLDOWN=0` is the
+  way to turn bead.toml's off. Under a cooldown, a release found on public CPAN (MetaDB,
+  MetaCPAN, a public mirror's index; `cooldown::public_cpan`) whose date MetaCPAN doesn't
+  give counts as too new (PER-202): a fresh upload is in 02packages and on the mirrors
+  before MetaCPAN's API has it, and while MetaCPAN can't be reached nothing is dated. One
+  from a DarkPAN mirror, which MetaCPAN never dates, is used as before. env.json records
   `features_from`: `explicit` (`--feature`, `--all-features`, `--no-features`), `bead.toml`
   or `default`; add, update and run keep an explicit selection and recompute an inherited
   one, and run's up-to-date check reinstalls when bead.toml now selects other features than

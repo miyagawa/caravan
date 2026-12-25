@@ -89,6 +89,6 @@ like $app->stderr, qr/bad cooldown '7w'/;
 
 $app->cmd($bead, "install", "--cooldown", "30d");
 isnt $app->exit_code, 0, "longer than 7d";
-like $app->stderr, qr/cooldown '30d' is longer than the most, 7d/;
+like $app->stderr, qr/cooldown '30d' is too long: the most is 7d/;
 
 done_testing;

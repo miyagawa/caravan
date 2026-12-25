@@ -26,7 +26,9 @@ sub new {
 sub dir { "$_[0]{dir}" }
 sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 
-# Name-VERSION.tar.gz by BEADTEST, its module at VERSION; perl => V makes it require perl V
+# Name-VERSION.tar.gz by BEADTEST, its module at VERSION; perl => V makes it require perl V;
+# undated => 1 leaves it out of MetaCPAN's release API, as a fresh upload MetaCPAN hasn't
+# indexed yet (on the mirror and in the history, with no date)
 sub release {
     my($self, $name, $version, %opt) = @_;
     (my $pkg = $name) =~ s/-/::/g;
@@ -48,10 +50,12 @@ sub release {
     $tar->write("$file", COMPRESS_GZIP) or die $tar->error;
 
     # MetaCPAN's release API: its date and what it depends on
-    my @deps = map +{ module => 'perl', phase => 'runtime', relationship => 'requires', version => $_ }, grep defined, $opt{perl};
-    my $api = $self->{dir}->child("fastapi.metacpan.org/v1/release/$AUTHOR/$name-$version");
-    $api->parent->mkpath;
-    $api->spew(JSON::PP->new->encode({ release => { name => "$name-$version", author => $AUTHOR, date => '2010-01-01T00:00:00', dependency => \@deps } }));
+    unless ($opt{undated}) {
+        my @deps = map +{ module => 'perl', phase => 'runtime', relationship => 'requires', version => $_ }, grep defined, $opt{perl};
+        my $api = $self->{dir}->child("fastapi.metacpan.org/v1/release/$AUTHOR/$name-$version");
+        $api->parent->mkpath;
+        $api->spew(JSON::PP->new->encode({ release => { name => "$name-$version", author => $AUTHOR, date => '2010-01-01T00:00:00', dependency => \@deps } }));
+    }
 
     push @{$self->{releases}}, [ $pkg, $version, $path ];
     $self->_index;

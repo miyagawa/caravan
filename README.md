@@ -475,12 +475,25 @@ module to update.
 
 Use days, hours, minutes or seconds (`7d`, `12h`, `30m` or `90s`). A bare
 number means days. The maximum is seven days. bead checks release dates
-on MetaCPAN and caches them. If a date is unavailable, bead
-may still use that release. The limit leaves existing snapshot versions and
-exact requests such as `== 0.30` alone.
+on MetaCPAN and caches them. A CPAN release whose date isn't known counts
+as too new: a fresh upload reaches the mirrors before MetaCPAN lists it, and
+while MetaCPAN can't be reached no date can be checked. bead takes the newest
+older release with a known date instead, and says so, or fails naming the
+cooldown when there's none. Releases from a DarkPAN mirror aren't on MetaCPAN,
+so bead uses them as they are; the limit only skips one with a known date. A
+regional CPAN mirror (any host but www.cpan.org, cpan.org, cpan.perl.org,
+backpan.perl.org, cpan.cpantesters.org and the metacpan.org hosts) counts as a
+DarkPAN here, so a release from it with no known date is used. The
+limit leaves existing snapshot versions, exact requests such as `== 0.30`, and
+modules from a `dist`, `url` or `git` source alone.
+
+A bad `--cooldown`, `BEAD_COOLDOWN` or bead.toml `cooldown` stops the command
+before it starts, but only the one in effect counts: `--cooldown 1d` runs with
+a broken `BEAD_COOLDOWN`. `BEAD_COOLDOWN=` (empty) is the same as unset, so
+bead.toml's cooldown still applies; `BEAD_COOLDOWN=0` turns it off.
 
 Both `--cooldown` and `--cooldown-exempt` work with `bead install`, `add`,
-`update`, `list --outdated`, `audit --fix` and `test-deps`. They also work
+`remove`, `update`, `list --outdated`, `audit --fix` and `test-deps`. They also work
 when `bead cpm`, `bead cpanm`, `bead carmel` or `bead carton` choose versions.
 Set `BEAD_COOLDOWN` to use the same limit across commands, or set it for the
 project in [bead.toml](#share-project-settings-in-beadtoml).
@@ -1045,7 +1058,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_PERL` | Choose a perl by version or path. |
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | bead sends the token only to GitHub's API, which it queries for perl releases. Useful when CI hits the rate limit. `GITHUB_TOKEN` takes precedence. |
-| `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. |
+| `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. `0` turns bead.toml's cooldown off; set but empty is the same as unset. |
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. |
 | `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. |
 | `BEAD_NO_AUDIT` | Set to `1` to skip the security advisory checks in `bead update`, `bead list --outdated` and `bead diff`. `bead audit` still runs. |

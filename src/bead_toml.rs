@@ -35,8 +35,9 @@ pub struct Setting<T> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
     pub path: PathBuf,
-    /// seconds, and as written
-    pub cooldown: Option<Setting<(u64, String)>>,
+    /// as written: checked (`cooldown::parse`) only when it's the cooldown in effect, so a
+    /// higher layer (--cooldown, BEAD_COOLDOWN) can override a bad one
+    pub cooldown: Option<Setting<String>>,
     pub cooldown_exempt: Option<Setting<Vec<String>>>,
     pub features: Option<Setting<Vec<String>>>,
     pub test: Option<Setting<bool>>,
@@ -51,7 +52,7 @@ impl Config {
     /// The cooldown half of the policy (cooldown.rs combines it with the higher layers)
     pub fn cooldown_policy(&self) -> crate::cooldown::FilePolicy {
         crate::cooldown::FilePolicy {
-            secs: self.cooldown.as_ref().map(|s| (s.value.0, self.at(s.line))),
+            secs: self.cooldown.as_ref().map(|s| (crate::cooldown::parse(&s.value), self.at(s.line))),
             exempt: self.cooldown_exempt.as_ref().map(|s| (s.value.clone(), self.at(s.line))),
         }
     }
@@ -133,10 +134,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
             let bad = |want: &str| (line(v), format!("install.{key} must be {want}, not {}", kind(val)));
             match key {
                 "cooldown" => match val {
-                    DeValue::String(s) => match crate::cooldown::parse(s) {
-                        Ok(secs) => c.cooldown = Some(Setting { value: (secs, s.to_string()), line: kline }),
-                        Err(e) => errors.push((line(v), format!("install.cooldown: {e}"))),
-                    },
+                    DeValue::String(s) => c.cooldown = Some(Setting { value: s.to_string(), line: line(v) }),
                     _ => errors.push(bad("a duration such as \"3d\" or \"12h\"")),
                 },
                 "cooldown-exempt" | "features" => match strings(val) {
@@ -199,7 +197,8 @@ mod tests {
     #[test]
     fn the_keys() {
         let c = p("# policy\n[install]\ncooldown = \"3d\"\ncooldown-exempt = [\"My::Internal\"]\nfeatures = [\"postgres\", \"x\"]\ntest = true\n").unwrap();
-        assert_eq!(c.cooldown, Some(Setting { value: (3 * 86400, "3d".into()), line: 3 }));
+        assert_eq!(c.cooldown, Some(Setting { value: "3d".into(), line: 3 }));
+        assert_eq!(c.cooldown_policy().secs, Some((Ok(3 * 86400), "/p/bead.toml:3".into())));
         assert_eq!(c.cooldown_exempt.unwrap().value, vec!["My::Internal"]);
         assert_eq!(c.features, Some(Setting { value: vec!["postgres".into(), "x".into()], line: 5 }));
         assert_eq!(c.test, Some(Setting { value: true, line: 6 }));
@@ -240,8 +239,10 @@ mod tests {
         assert!(e.starts_with("/p/bead.toml:2: install.features must be a list of names"), "{e}");
         let e = p("[install]\ncooldown-exempt = [1]\n").unwrap_err();
         assert!(e.contains("install.cooldown-exempt must be a list of names"), "{e}");
-        let e = p("[install]\ncooldown = \"8d\"\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:2: install.cooldown: cooldown '8d' is longer than the most, 7d");
+        // a bad duration is an error once it's the cooldown in effect (cooldown::check), not
+        // when a higher layer overrides it
+        let c = p("[install]\ncooldown = \"8d\"\n").unwrap();
+        assert_eq!(c.cooldown_policy().secs, Some((Err("cooldown '8d' is too long: the most is 7d".into()), "/p/bead.toml:2".into())));
         let e = p("[install]\ncooldown = 3\n").unwrap_err();
         assert!(e.contains("must be a duration"), "{e}");
         // TOML syntax errors carry the line too
