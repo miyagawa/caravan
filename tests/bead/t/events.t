@@ -45,7 +45,8 @@ subtest 'a project install: the summary, and a rollout' => sub {
     $app->write_cpanfile("requires 'Bead::EvGood', url => 'file://$good';\n");
     my $lib = File::Temp::tempdir(CLEANUP => 1) . "/lib";
     $app->cmd_ok("env", "BEAD_EVENTS=json:$events", $bead, "install", "-L", $lib);
-    like $app->stdout, qr/^Resolved 1 dist \(1 needed at run time\), built 1 in \S+\n \+ Bead-EvGood 0\.01\nCopied 1 dist into \Q$lib\E$/m, "the terminal lines as before";
+    like $app->stderr, qr/^Installed 1 dist in \S+ \(built 1\)\n \+ Bead-EvGood 0\.01\nCopied 1 dist into \Q$lib\E$/m, "the summary, the change and the rollout, on stderr";
+    is $app->stdout, "", "nothing on stdout";
     my $ev = events();
     my ($s) = @{ $ev->{summary} || [] };
     is_deeply [ @$s{qw(dists runtime built)} ], [ 1, 1, 1 ], "the summary's counts" or diag explain $ev->{summary};

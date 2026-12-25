@@ -324,9 +324,9 @@ pub(crate) struct ProjectInstallArgs {
     /// Omit the build log on failure
     #[arg(long)]
     no_show_build_log_on_failure: bool,
-    /// Show each build's output
-    #[arg(short, long)]
-    verbose: bool,
+    /// Show each dist's steps; -vv also shows the build commands' output
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
     /// Print only errors
     #[arg(short, long)]
     quiet: bool,
@@ -483,15 +483,15 @@ fn init_main(perl: Option<&str>) -> anyhow::Result<()> {
         None => None,
     };
     std::fs::write(cpanfile, NEW_CPANFILE)?;
-    println!("Created cpanfile");
+    event::say("Created cpanfile");
     if let Some((name, path)) = pin
         && !std::path::Path::new(".perl-version").exists()
     {
         std::fs::write(".perl-version", format!("{name}\n"))?;
-        println!("Pinned perl {name} ({}) in .perl-version", path.display());
+        event::say(&format!("Pinned perl {name} ({}) in .perl-version", path.display()));
     }
     ignore_project_dirs()?;
-    println!("Next: bead add Plack, then bead run app.pl or bead exec -- plackup");
+    event::say("Next: bead add Plack, then bead run app.pl or bead exec -- plackup");
     Ok(())
 }
 
@@ -522,8 +522,8 @@ fn ignore_project_dirs() -> anyhow::Result<Option<Option<String>>> {
     }
     std::fs::write(gi, &text)?;
     match old {
-        None => println!("Created .gitignore with {}", added.join(" and ")),
-        Some(_) => println!("Added {} to .gitignore", added.join(" and ")),
+        None => event::say(&format!("Created .gitignore with {}", added.join(" and "))),
+        Some(_) => event::say(&format!("Added {} to .gitignore", added.join(" and "))),
     }
     Ok(Some(old))
 }
@@ -557,7 +557,7 @@ fn start_project() -> anyhow::Result<Started> {
     let bead_dir = !std::path::Path::new(".bead").exists();
     let snapshot = !std::path::Path::new("cpanfile.snapshot").exists();
     std::fs::write("cpanfile", NEW_CPANFILE)?;
-    println!("Created cpanfile");
+    event::say("Created cpanfile");
     let gitignore = match ignore_project_dirs() {
         Ok(g) => g,
         Err(e) => {
@@ -603,6 +603,8 @@ fn add_main(args: Vec<String>) -> ExitCode {
     if args.iter().take_while(|a| *a != "--").any(|a| matches!(a.as_str(), "-h" | "--help" | "--version")) {
         return carmel::main_native(std::iter::once("add".to_string()).chain(args).collect());
     }
+    // -q and -v first: what starting a project says follows them
+    carmel::set_native_verbosity(&args);
     let named = project_state::named().is_some();
     let started = if !named && find_project().is_none() && can_start_project() {
         // arguments that would fail the add leave no project behind
@@ -791,13 +793,13 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, quiet: a.quiet, show_build_log, features: Some(a.features.clone()), all_features: a.all_features, with_test: a.with_test, with_develop: a.with_develop });
-    if a.quiet {
-        event::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
+    carmel::set_project_opts(carmel::ProjectOpts { jobs: a.jobs, test: a.test, force: a.force, show_build_log, features: Some(a.features.clone()), all_features: a.all_features, with_test: a.with_test, with_develop: a.with_develop });
     let mut args = vec!["install".to_string()];
-    if a.verbose {
-        args.push("--verbose".into());
+    if a.quiet {
+        args.push("-q".into());
+    }
+    for _ in 0..a.verbose {
+        args.push("-v".into());
     }
     if a.frozen {
         args.push("--frozen".into());
@@ -972,6 +974,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         perl: if found_perl.is_some() { None } else { a.perl },
         verbose: a.verbose,
         quiet: a.quiet,
+        // bead lib install: bead's own output (the status line, a summary)
+        live: lib_dest.is_some(),
         argv: a.targets,
         dev_release: x.dev,
         pure_perl: x.pure_perl,
@@ -1107,7 +1111,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
     if !closure.is_empty() {
-        event::report(a.verbose, false, &event::Event::Installed { n: closure.len(), into: &where_, kept });
+        event::report(a.verbose, lib_dest.is_some(), &event::Event::Installed { n: closure.len(), into: &where_, kept });
     }
     if let (Some(dest), Some(perl)) = (&lib_dest, &lib_perl) {
         libs::finish(dest, perl, &layout, &installed);

@@ -6,12 +6,19 @@
 //! and hands it to the logger's [`Sink`]:
 //!
 //! - [`Cpanm`]: cpanm's terminal lines ("Configuring Foo-1.0 ... OK", "! ..."), which the
-//!   cpanm, cpm, Carmel and Carton front ends print, and bead's own commands with -v or
-//!   when stderr isn't a terminal;
+//!   cpanm, cpm, Carmel and Carton front ends print, each with its tool's -q and -v; and
+//!   bead's own commands with -v (the step lines) or -vv (and the commands' output);
 //! - [`Live`]: bead's own commands on a terminal: one status line redrawn in place
 //!   ("Building 12/131 · Moose, DBI"), cleared when the run ends;
+//! - [`Plain`]: bead's own commands otherwise (piped, CI, -q): no line per dist, only
+//!   warnings and errors;
 //! - [`Json`]: one JSON object per line, for tests (`BEAD_EVENTS=json` on stdout in place
 //!   of the terminal lines, or `BEAD_EVENTS=json:FILE` appended to FILE next to them).
+//!
+//! bead's own commands set their [`Verbosity`] once (-q, default, -v, -vv); the front ends
+//! leave it unset. Whatever it is, build.log gets every event and every command's output.
+//! bead's own commands print progress, summaries and diagnostics on stderr; stdout is for
+//! the data a command was asked for (list, tree, show).
 //!
 //! The renderer is chosen once per logger, so the cost per event is one virtual call; a
 //! JSON object is only built when JSON is on.
@@ -19,7 +26,87 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+
+/// How much bead's own commands print. The front ends (cpanm, cpm, Carmel, Carton) follow
+/// their own tool's -q and -v and leave it unset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Verbosity {
+    /// -q: errors only
+    Quiet = 1,
+    /// the status line on a terminal, then a summary and what changed
+    Normal = 2,
+    /// -v: each dist's steps (Fetching, Configuring, Building ... OK; Built, Using prebuilt)
+    Steps = 3,
+    /// -vv: and the commands' own output (Makefile.PL, make, tests)
+    Raw = 4,
+}
+
+static VERBOSITY: AtomicU8 = AtomicU8::new(0);
+
+impl Verbosity {
+    /// -q, and how many -v
+    pub fn from_flags(quiet: bool, verbose: u8) -> Verbosity {
+        match (quiet, verbose) {
+            (true, _) => Verbosity::Quiet,
+            (_, 0) => Verbosity::Normal,
+            (_, 1) => Verbosity::Steps,
+            _ => Verbosity::Raw,
+        }
+    }
+}
+
+/// bead's own command sets how much it prints, once
+pub fn set_verbosity(v: Verbosity) {
+    VERBOSITY.store(v as u8, Ordering::Relaxed);
+}
+
+/// The verbosity of bead's own command; None for a front end
+pub fn verbosity() -> Option<Verbosity> {
+    match VERBOSITY.load(Ordering::Relaxed) {
+        1 => Some(Verbosity::Quiet),
+        2 => Some(Verbosity::Normal),
+        3 => Some(Verbosity::Steps),
+        4 => Some(Verbosity::Raw),
+        _ => None,
+    }
+}
+
+/// bead's own command with -q: errors only
+pub fn errors_only() -> bool {
+    verbosity() == Some(Verbosity::Quiet)
+}
+
+/// bead's own command with -v or -vv
+pub fn verbose_steps() -> bool {
+    verbosity() >= Some(Verbosity::Steps)
+}
+
+/// A line of bead's own commands' progress or outcome ("Adding Foo to cpanfile"): on stderr,
+/// above the status line, and not with -q
+pub fn say(text: &str) {
+    if errors_only() {
+        return;
+    }
+    let mut t = text.to_string();
+    if !t.ends_with('\n') {
+        t.push('\n');
+    }
+    above_line(|| print_to(&t, true));
+}
+
+/// Whether to colour what goes to a stream (`tty`: it's a terminal): not with a non-empty
+/// NO_COLOR, CLICOLOR=0 or TERM=dumb; a non-empty CLICOLOR_FORCE other than 0 forces it
+pub fn color_ok(tty: bool) -> bool {
+    let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if set("NO_COLOR").is_some() {
+        return false;
+    }
+    if set("CLICOLOR_FORCE").is_some_and(|v| v != "0") {
+        return true;
+    }
+    tty && set("CLICOLOR").is_none_or(|v| v != "0") && std::env::var("TERM").map_or(true, |t| t != "dumb")
+}
 
 /// A step of a job that runs and then ends in OK, N/A or FAIL: printed by cpanm as one line,
 /// "Configuring Foo-1.0 ... OK".
@@ -84,7 +171,41 @@ pub enum Level {
     Diag { always: bool },
     /// cpanm's chat: on the terminal with --verbose only
     Chat,
+    /// a step's detail ("==> Found dependencies: ..."): with the front ends' --verbose, and
+    /// bead's own -v
+    Detail,
 }
+
+/// A change to a project's snapshot, as its summary lists it
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Change {
+    /// the dist's name, "Plack"
+    pub name: String,
+    /// the version it had (None: added)
+    pub old: Option<String>,
+    /// the version it has (None: removed)
+    pub new: Option<String>,
+    /// one of the cpanfile's own requirements
+    pub direct: bool,
+}
+
+impl Change {
+    /// " + Plack 1.0057", " - Foo 1.0", " ~ URI 5.30 -> 5.40"
+    pub fn line(&self) -> String {
+        let line = match (&self.old, &self.new) {
+            (None, Some(n)) => format!(" + {} {n}", self.name),
+            (Some(o), None) => format!(" - {} {o}", self.name),
+            (Some(o), Some(n)) => format!(" ~ {} {o} -> {n}", self.name),
+            (None, None) => format!("   {}", self.name),
+        };
+        // a dist without a version (from a directory)
+        line.trim_end().to_string()
+    }
+}
+
+/// How many changes a summary lists whole; past that, the cpanfile's own requirements
+/// and a count of the rest (all of them with -v)
+const CHANGES_SHOWN: usize = 10;
 
 #[derive(Debug)]
 pub enum Event<'a> {
@@ -108,8 +229,8 @@ pub enum Event<'a> {
     /// build-only dependencies stay in the artifact repository
     Installed { n: usize, into: &'a str, kept: usize },
     /// a project's install: `dists` in the snapshot, `runtime` of them on @INC, `built` in this
-    /// run, `secs` since bead started; `changes`: the snapshot's dists added ('+') or removed ('-')
-    Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [(String, char)] },
+    /// run, `secs` since bead started; `changes`: the snapshot's dists added, removed or changed
+    Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [Change] },
     /// artifacts copied into the lib `into` (Carmel's rollout, Carton's and a project's local/):
     /// each dist and the files it wrote there (relative to `into`)
     RolledOut { into: &'a Path, dists: &'a [(String, Vec<std::path::PathBuf>)], lines: RolloutLines },
@@ -151,17 +272,27 @@ pub fn next_job_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The renderer for a logger: BEAD_EVENTS picks JSON, else cpanm's lines, or for bead's
-/// own commands (`live`) the status line when `live_wanted`
-pub fn sink(quiet: bool, verbose: bool, live: bool) -> Box<dyn Sink> {
-    let term: Box<dyn Sink> = if live && live_wanted(verbose) { Box::new(Live::start()) } else { Box::new(Cpanm { quiet, verbose, term: Mutex::new(()) }) };
+/// The renderer for a logger: BEAD_EVENTS picks JSON; else for a front end, cpanm's lines
+/// with its tool's -q and -v (`quiet`, `verbose`); for bead's own commands (`native`), by
+/// [`verbosity`]: the step lines with -v, the status line on a terminal, else [`Plain`]
+pub fn sink(quiet: bool, verbose: bool, native: bool) -> Box<dyn Sink> {
+    let term: Box<dyn Sink> = if !native {
+        Box::new(Cpanm::new(quiet, verbose, false))
+    } else {
+        match verbosity().unwrap_or(Verbosity::Normal) {
+            Verbosity::Raw => Box::new(Cpanm::new(false, true, true)),
+            Verbosity::Steps => Box::new(Cpanm::new(false, false, true)),
+            _ if live_wanted() => Box::new(Live::start()),
+            _ => Box::new(Plain),
+        }
+    };
     with_json(term, |s| s)
 }
 
 /// An event from a front end outside the engine's run (a summary, a rollout), rendered as the
-/// run's are: `live` for bead's own commands, which show the status line's summary
-pub fn report(verbose: bool, live: bool, ev: &Event) {
-    let term: Box<dyn Sink> = if live && live_wanted(verbose) { Box::new(Live { generation: 0 }) } else { Box::new(Cpanm { quiet: false, verbose, term: Mutex::new(()) }) };
+/// run's are: `native` for bead's own commands
+pub fn report(verbose: bool, native: bool, ev: &Event) {
+    let term: Box<dyn Sink> = if native { Box::new(Plain) } else { Box::new(Cpanm::new(false, verbose, false)) };
     with_json(term, |s| s.emit(0, ev));
 }
 
@@ -184,13 +315,26 @@ fn with_json<T>(term: Box<dyn Sink>, f: impl FnOnce(Box<dyn Sink>) -> T) -> T {
 
 /// Set once the status line has been shown: the step lines it replaces aren't on screen,
 /// so a failure's log tail is printed by default ([`crate::log::print_failures`])
-pub static LIVE_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static LIVE_USED: AtomicBool = AtomicBool::new(false);
 
-/// Whether bead's own commands show the status line ([`Live`]) rather than cpanm's lines:
-/// on a terminal (stderr), without -v, -q or BEAD_EVENTS=json, and not with TERM=dumb
-pub fn live_wanted(verbose: bool) -> bool {
-    !verbose
-        && !ERRORS_ONLY.load(Ordering::Relaxed)
+/// The status line is on the terminal now: a signal clears it ([`clear_line_on_signal`])
+static LINE_ON_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// For a signal handler, before the process ends: clear the status line, if it's on the
+/// terminal, so the prompt starts on a clean line. Only write(2): async-signal-safe.
+pub fn clear_line_on_signal() {
+    if LINE_ON_SCREEN.load(Ordering::Relaxed) {
+        // SAFETY: write(2) of a static buffer to stderr
+        unsafe {
+            libc::write(2, CLEAR.as_ptr().cast(), CLEAR.len());
+        }
+    }
+}
+
+/// Whether bead's own commands show the status line ([`Live`]): at the default verbosity, on
+/// a terminal (stderr), without BEAD_EVENTS=json, and not with TERM=dumb
+pub fn live_wanted() -> bool {
+    verbosity().unwrap_or(Verbosity::Normal) == Verbosity::Normal
         && std::io::IsTerminal::is_terminal(&std::io::stderr())
         && std::env::var("TERM").map_or(true, |t| t != "dumb")
         && std::env::var("BEAD_EVENTS").map_or(true, |e| e != "json")
@@ -228,10 +372,12 @@ pub fn log_text(ev: &Event, out: &mut String) {
     }
 }
 
-/// A front end's event ([`report`]) on the terminal: the text, and whether it goes to stderr.
-/// `live`: the status line was used, and the summary says what was reused.
-fn report_text(ev: &Event, verbose: bool, live: bool) -> Option<(String, bool)> {
-    let dists = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+fn dists(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A front end's event ([`report`]) on the terminal: the text, and whether it goes to stderr
+fn report_text(ev: &Event, verbose: bool) -> Option<(String, bool)> {
     Some(match ev {
         Event::Installed { n, into, kept } => {
             let extra = match kept {
@@ -241,62 +387,120 @@ fn report_text(ev: &Event, verbose: bool, live: bool) -> Option<(String, bool)> 
             };
             (format!("---> Installed {} into {into}{extra}\n", dists(*n, "distribution")), true)
         }
-        Event::Summary { dists: n, runtime, built, secs, changes } => {
-            let took = if *secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
-            let mut out = if live {
-                // after the status line: what's installed, and how much of it was built now
-                let built = (*built).min(*n);
-                let how = match (built, n - built) {
-                    (0, _) => "all reused".to_string(),
-                    (b, 0) => format!("built {b}"),
-                    (b, r) => format!("built {b}, reused {r}"),
-                };
-                format!("Installed {} in {took} ({how})\n", dists(*n, "dist"))
-            } else {
-                let built = if *built > 0 { format!(", built {built}") } else { String::new() };
-                format!("Resolved {} ({runtime} needed at run time){built} in {took}\n", dists(*n, "dist"))
-            };
-            for (d, c) in changes.iter() {
-                out.push_str(&format!(" {c} {d}\n"));
-            }
-            (out, false)
-        }
-        Event::RolledOut { into, dists: arts, lines } => {
-            let mut out = String::new();
-            match lines {
-                RolloutLines::Each => {
-                    for (name, files) in arts.iter() {
-                        out.push_str(&format!("Installing {name} to {}\n", into.display()));
-                        if verbose {
-                            for f in files {
-                                out.push_str(&format!("Installing {}\n", into.join(f).display()));
-                            }
-                        }
-                    }
-                }
-                RolloutLines::Count => out = format!("Copied {} into {}\n", dists(arts.len(), "dist"), into.display()),
-                RolloutLines::Nothing => {}
-            }
-            (out, false)
-        }
-        Event::Failures { failures, tails, hint } => {
-            let mut out = String::new();
-            if *tails {
-                for (step, tail) in failures.iter() {
-                    out.push_str(&format!("---> {step} failed. The end of its build log:\n"));
-                    for l in tail.lines() {
-                        out.push_str(&format!("  | {l}\n"));
-                    }
-                }
-            }
-            if *hint && !failures.is_empty() {
-                out.push_str("! If cpanm builds it, try again with BEAD_DISABLE=all (bead's build shortcuts off), then with -j1;\n");
-                out.push_str("! which one fixes it tells what to report.\n");
-            }
-            (out, true)
-        }
+        Event::Summary { .. } => (native_report_text(ev)?.0, false),
+        Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbose), false),
+        Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint), true),
         _ => return None,
     })
+}
+
+/// "Installing Foo-1.0 to local" for each dist (and each file, `files`), or a count
+fn rollout_text(into: &Path, arts: &[(String, Vec<std::path::PathBuf>)], lines: RolloutLines, files: bool) -> String {
+    let mut out = String::new();
+    match lines {
+        RolloutLines::Each => {
+            for (name, written) in arts.iter() {
+                out.push_str(&format!("Installing {name} to {}\n", into.display()));
+                if files {
+                    for f in written {
+                        out.push_str(&format!("Installing {}\n", into.join(f).display()));
+                    }
+                }
+            }
+        }
+        RolloutLines::Count => out = format!("Copied {} into {}\n", dists(arts.len(), "dist"), into.display()),
+        RolloutLines::Nothing => {}
+    }
+    out
+}
+
+fn failures_text(failures: &[(String, String)], tails: bool, hint: bool) -> String {
+    let mut out = String::new();
+    if tails {
+        for (step, tail) in failures.iter() {
+            out.push_str(&format!("---> {step} failed. The end of its build log:\n"));
+            for l in tail.lines() {
+                out.push_str(&format!("  | {l}\n"));
+            }
+        }
+    }
+    if hint && !failures.is_empty() {
+        out.push_str("! If cpanm builds it, try again with BEAD_DISABLE=all (bead's build shortcuts off), then with -j1;\n");
+        out.push_str("! which one fixes it tells what to report.\n");
+    }
+    out
+}
+
+/// A path under $HOME as ~/...
+pub fn tilde(p: &str) -> String {
+    match std::env::var("HOME").ok().filter(|h| h.len() > 1) {
+        Some(h) if p == h => "~".into(),
+        Some(h) if p.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('/')) => format!("~{}", &p[h.len()..]),
+        _ => p.to_string(),
+    }
+}
+
+/// The changes a summary lists: all of them when there are few (or with -v, `all`); else the
+/// cpanfile's own requirements, and how many more
+fn change_lines(changes: &[Change], all: bool) -> String {
+    let mut out = String::new();
+    let shown: Vec<&Change> = if all || changes.len() <= CHANGES_SHOWN {
+        changes.iter().collect()
+    } else {
+        let direct: Vec<&Change> = changes.iter().filter(|c| c.direct).collect();
+        if direct.is_empty() { changes.iter().take(CHANGES_SHOWN).collect() } else { direct }
+    };
+    for c in &shown {
+        out.push_str(&c.line());
+        out.push('\n');
+    }
+    if shown.len() < changes.len() {
+        out.push_str(&format!(" … and {} more\n", changes.len() - shown.len()));
+    }
+    out
+}
+
+/// bead's own commands' summaries ([`report`]) on stderr: the text, and whether it's an
+/// error (shown with -q too)
+fn native_report_text(ev: &Event) -> Option<(String, bool)> {
+    Some(match ev {
+        Event::Installed { n, into, kept } => {
+            let extra = match kept {
+                0 => String::new(),
+                1 => " (1 build-only dependency stays in the artifact repository)".into(),
+                k => format!(" ({k} build-only dependencies stay in the artifact repository)"),
+            };
+            (format!("Installed {} into {}{extra}\n", dists(*n, "dist"), tilde(into)), false)
+        }
+        Event::Summary { dists: n, built, secs, changes, .. } => {
+            let took = if *secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
+            // a dist built twice (a second pass) isn't counted past the total
+            let built = (*built).min(*n);
+            let how = match (built, n - built) {
+                (0, _) => "all reused".to_string(),
+                (b, 0) => format!("built {b}"),
+                (b, r) => format!("built {b}, reused {r}"),
+            };
+            let mut out = format!("Installed {} in {took} ({how})\n", dists(*n, "dist"));
+            out.push_str(&change_lines(changes, verbose_steps()));
+            (out, false)
+        }
+        Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbosity() == Some(Verbosity::Raw)), false),
+        // how to narrow a build failure down: with -v
+        Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint && verbose_steps()), true),
+        _ => return None,
+    })
+}
+
+/// What bead's own commands print for an event without -v: warnings and errors, and the
+/// summaries. The text (for stderr), and whether it's an error (shown with -q too).
+fn native_line(ev: &Event) -> Option<(String, bool)> {
+    match ev {
+        Event::Failed { msg, always: true, .. } if !msg.is_empty() => Some((format!("! {msg}\n"), true)),
+        Event::Message { level: Level::Diag { always: true }, text } => Some((text.to_string(), false)),
+        Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => native_report_text(ev),
+        _ => None,
+    }
 }
 
 fn finished_text(dist: &str, how: Done) -> String {
@@ -309,26 +513,26 @@ fn finished_text(dist: &str, how: Done) -> String {
     }
 }
 
-/// `bead install -q`: print errors only (cpanm's -q still prints what it installed)
-pub static ERRORS_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// cpanm's terminal output. Jobs run in parallel, so a step's line is printed whole when
 /// the step ends ("Configuring Foo-1.0 ... OK"); with --verbose, when it starts ("... ")
 /// and its result after the command's own output.
 pub struct Cpanm {
     pub quiet: bool,
     pub verbose: bool,
+    /// bead's own -v and -vv: everything on stderr, with the step details and the reused builds
+    native: bool,
     term: Mutex<()>,
 }
 
 impl Cpanm {
+    fn new(quiet: bool, verbose: bool, native: bool) -> Cpanm {
+        Cpanm { quiet, verbose, native, term: Mutex::new(()) }
+    }
+
     fn out(&self, msg: &str, always: bool, error: bool) {
-        if !error && ERRORS_ONLY.load(Ordering::Relaxed) {
-            return;
-        }
         if always || self.verbose || !self.quiet {
             let _g = self.term.lock().unwrap();
-            print_to(msg, error);
+            print_to(msg, error || self.native);
         }
     }
 
@@ -337,6 +541,11 @@ impl Cpanm {
             Level::Diag { always } => self.out(text, always, false),
             Level::Chat => {
                 if self.verbose {
+                    self.out(text, true, true)
+                }
+            }
+            Level::Detail => {
+                if self.verbose || self.native {
                     self.out(text, true, true)
                 }
             }
@@ -376,14 +585,30 @@ impl Sink for Cpanm {
             }
             Event::UsingArtifact { dir } => self.message(Level::Chat, &format!("Using the prebuilt artifact {}\n", dir.display())),
             // reusing a build is the normal case: say so with --verbose only (the log has it)
-            Event::Finished { dist, how: how @ Done::Prebuilt { into_lib: false } } => self.message(Level::Chat, &finished_text(dist, *how)),
+            Event::Finished { dist, how: how @ Done::Prebuilt { into_lib: false } } => self.message(Level::Detail, &finished_text(dist, *how)),
             Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
             Event::Message { level, text } => self.message(*level, text),
             Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => {
-                if let Some((text, err)) = report_text(ev, self.verbose, false) {
+                let text = if self.native { native_report_text(ev).map(|(t, _)| (t, true)) } else { report_text(ev, self.verbose) };
+                if let Some((text, err)) = text {
                     self.out(&text, true, err);
                 }
             }
+        }
+    }
+}
+
+/// bead's own commands when the status line isn't wanted (stderr isn't a terminal, -q):
+/// no line per dist; warnings, errors and the summaries, on stderr; with -q, errors only
+pub struct Plain;
+
+impl Sink for Plain {
+    fn emit(&self, _job: u64, ev: &Event) {
+        if let Some((text, error)) = native_line(ev)
+            && !text.is_empty()
+            && (error || !errors_only())
+        {
+            above_line(|| print_to(&text, true));
         }
     }
 }
@@ -429,13 +654,16 @@ impl Json {
                     Level::Diag { always: true } => "always",
                     Level::Diag { always: false } => "diag",
                     Level::Chat => "chat",
+                    Level::Detail => "detail",
                 };
                 json!({"event": "message", "level": level, "text": text})
             }
             Event::Installed { n, into, kept } => json!({"event": "installed", "count": n, "lib": into, "kept": kept}),
             Event::Summary { dists, runtime, built, secs, changes } => {
-                let with = |c: char| changes.iter().filter(|x| x.1 == c).map(|x| x.0.as_str()).collect::<Vec<_>>();
-                json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": with('+'), "removed": with('-')})
+                // an upgrade is the old version removed and the new one added
+                let added: Vec<String> = changes.iter().filter_map(|c| Some(format!("{} {}", c.name, c.new.as_ref()?).trim_end().to_string())).collect();
+                let removed: Vec<String> = changes.iter().filter_map(|c| Some(format!("{} {}", c.name, c.old.as_ref()?).trim_end().to_string())).collect();
+                json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": added, "removed": removed})
             }
             Event::RolledOut { into, dists, .. } => {
                 let dists: Vec<serde_json::Value> = dists.iter().map(|(d, files)| json!({"dist": d, "files": files.len()})).collect();
@@ -524,25 +752,22 @@ fn short_name(s: &str) -> String {
 }
 
 impl LiveState {
-    /// Count an event in; what to print above the status line (on stderr if `.1`)
-    fn update(&mut self, job: u64, ev: &Event) -> Option<(String, bool)> {
+    /// Count an event in
+    fn update(&mut self, job: u64, ev: &Event) {
         self.dirty = true;
         match ev {
-            Event::Resolved { .. } => None,
             Event::Ended { .. } => {
                 if let Some(a) = self.active.get_mut(&job) {
                     a.0 = Phase::Waiting;
                 }
-                None
             }
             Event::Working { module } => {
                 self.seen.insert(job);
                 self.active.entry(job).or_insert((Phase::Fetch, module.to_string()));
-                None
             }
             Event::Started(step) => {
                 if job == 0 {
-                    return None;
+                    return;
                 }
                 self.seen.insert(job);
                 let (phase, name) = match step {
@@ -551,19 +776,16 @@ impl LiveState {
                     Step::Build { dist, .. } => (Phase::Build, short_name(dist)),
                 };
                 self.active.insert(job, (phase, name));
-                None
             }
             Event::UsingArtifact { .. } => {
                 self.seen.insert(job);
-                None
             }
-            Event::Failed { msg, always, .. } => {
+            Event::Failed { .. } => {
                 self.active.remove(&job);
                 if self.seen.contains(&job) && self.ended.insert(job) {
                     self.done += 1;
                     self.failed += 1;
                 }
-                (*always && !msg.is_empty()).then(|| (format!("! {msg}\n"), true))
             }
             Event::Finished { how, .. } => {
                 self.active.remove(&job);
@@ -578,25 +800,23 @@ impl LiveState {
                     Done::Prebuilt { .. } => self.reused += 1,
                     _ => self.built += 1,
                 }
-                None
             }
-            Event::Message { level: Level::Diag { always: true }, text } => Some((text.to_string(), false)),
-            Event::Message { .. } => None,
-            Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => None,
+            _ => {}
         }
     }
 
     /// "Building 12/131 · Moose, DBI +3", at most `width - 1` characters (a full line would wrap)
     fn status(&self, width: usize) -> String {
         let total = self.seen.len().max(self.done);
-        let verb = match self.active.values().map(|(p, _)| *p).min() {
-            Some(Phase::Configure) => "Configuring",
-            Some(Phase::Fetch) => "Downloading",
-            None if total == 0 => "Resolving",
-            _ => "Building",
+        // no job running: resolving (before the first, after the last, between passes)
+        let mut out = match self.active.values().map(|(p, _)| *p).min() {
+            Some(Phase::Configure) => format!("Configuring {}/{total}", self.done),
+            Some(Phase::Fetch) => format!("Downloading {}/{total}", self.done),
+            Some(_) => format!("Building {}/{total}", self.done),
+            None if self.done < total => format!("Resolving {}/{total}", self.done),
+            None => "Resolving".to_string(),
         };
-        let max = width.saturating_sub(1).max(20);
-        let mut out = format!("{verb} {}/{total}", self.done);
+        let max = width.saturating_sub(1);
         let mut names: Vec<(Phase, u64, &str)> = self.active.iter().filter(|(_, (p, _))| *p != Phase::Waiting).map(|(id, (p, n))| (*p, *id, n.as_str())).collect();
         names.sort();
         let mut shown = 0;
@@ -631,11 +851,14 @@ fn print_to(text: &str, stderr: bool) {
     }
 }
 
-/// The terminal's width (stderr), or 80
+/// The terminal's width (stderr), asked at each redraw (a resized window); else $COLUMNS, or 80
 fn term_width() -> usize {
     // SAFETY: TIOCGWINSZ fills a winsize, which is plain data
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    if unsafe { libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 { ws.ws_col as usize } else { 80 }
+    if unsafe { libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
+        return ws.ws_col as usize;
+    }
+    std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()).filter(|&c: &usize| c > 0).unwrap_or(80)
 }
 
 const CLEAR: &str = "\r\x1b[2K";
@@ -645,19 +868,26 @@ const CLEAR: &str = "\r\x1b[2K";
 pub fn above_line(f: impl FnOnce()) {
     let mut g = LIVE.lock().unwrap();
     if let Some(st) = g.as_mut().filter(|st| st.shown) {
-        let mut e = std::io::stderr();
-        let _ = e.write_all(CLEAR.as_bytes());
-        let _ = e.flush();
+        clear_line();
         st.shown = false;
         st.dirty = true;
     }
     f();
 }
 
+/// Take the status line off the terminal
+fn clear_line() {
+    let mut e = std::io::stderr();
+    let _ = e.write_all(CLEAR.as_bytes());
+    let _ = e.flush();
+    LINE_ON_SCREEN.store(false, Ordering::Relaxed);
+}
+
 /// bead's own commands on a terminal, as uv shows an install: one status line on stderr,
 /// redrawn in place a few times a second ("Building 12/131 · Moose, DBI"), cleared when the
-/// run ends; the caller prints the summary. Failures and the messages cpanm prints even
-/// with -q still print, above the line. No colour.
+/// run ends; the caller prints the summary. Warnings and errors print above the line, as
+/// [`Plain`] prints them. The first draw waits a tick (80ms), so a quick run never shows
+/// it. No colour.
 pub struct Live {
     generation: u64,
 }
@@ -681,6 +911,7 @@ impl Live {
                         let _ = e.flush();
                         st.shown = true;
                         st.dirty = false;
+                        LINE_ON_SCREEN.store(true, Ordering::Relaxed);
                     }
                 }
             });
@@ -691,31 +922,30 @@ impl Live {
 
 impl Sink for Live {
     fn emit(&self, job: u64, ev: &Event) {
-        if let Some((text, to_stderr)) = report_text(ev, false, true) {
-            if !text.is_empty() {
-                above_line(|| print_to(&text, to_stderr));
+        if matches!(ev, Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. }) {
+            if let Some((text, _)) = native_report_text(ev)
+                && !text.is_empty()
+            {
+                above_line(|| print_to(&text, true));
             }
             return;
         }
         let mut g = LIVE.lock().unwrap();
         let Some(st) = g.as_mut().filter(|st| st.generation == self.generation) else { return };
-        let Some((text, to_stderr)) = st.update(job, ev) else { return };
+        st.update(job, ev);
+        let Some((text, _)) = native_line(ev) else { return };
         if st.shown {
-            let mut e = std::io::stderr();
-            let _ = e.write_all(CLEAR.as_bytes());
-            let _ = e.flush();
+            clear_line();
             st.shown = false;
         }
-        print_to(&text, to_stderr);
+        print_to(&text, true);
     }
 
     fn finish(&self) {
         let mut g = LIVE.lock().unwrap();
         if let Some(st) = g.as_mut().filter(|st| st.generation == self.generation) {
             if st.shown {
-                let mut e = std::io::stderr();
-                let _ = e.write_all(CLEAR.as_bytes());
-                let _ = e.flush();
+                clear_line();
             }
             st.on = false;
             st.shown = false;
@@ -748,7 +978,7 @@ mod tests {
     #[test]
     fn live_counts() {
         let mut st = LiveState::default();
-        assert_eq!(st.status(80), "Resolving 0/0");
+        assert_eq!(st.status(80), "Resolving");
         st.update(1, &Event::Working { module: "Moose" });
         let fetch = Step::Fetch("https://cpan.example/authors/id/E/ET/ETHER/Moose-2.2207.tar.gz".into());
         st.update(1, &Event::Started(&fetch));
@@ -770,14 +1000,18 @@ mod tests {
         st.update(3, &Event::Working { module: "DBI" });
         st.update(3, &Event::Started(&Step::Configure("DBI-1.643".into())));
         assert_eq!(st.status(80), "Building 1/3 · Moose, DBI");
-        // what cpanm prints even with -q still prints, above the line
-        let shown = st.update(3, &Event::Failed { step: None, msg: "Configure failed for DBI-1.643.", always: true, log: None });
-        assert_eq!(shown, Some(("! Configure failed for DBI-1.643.\n".to_string(), true)));
-        assert_eq!(st.update(1, &Event::Message { level: Level::Chat, text: "chat\n" }), None);
-        assert_eq!(st.update(1, &Event::Message { level: Level::Diag { always: true }, text: "You have Foo\n" }), Some(("You have Foo\n".to_string(), false)));
+        let failed = Event::Failed { step: None, msg: "Configure failed for DBI-1.643.", always: true, log: None };
+        st.update(3, &failed);
         st.update(1, &Event::Finished { dist: "Moose-2.2207", how: Done::Built });
-        assert_eq!(st.status(80), "Building 3/3");
+        // nothing building any more: not "Building 3/3"
+        assert_eq!(st.status(80), "Resolving");
         assert_eq!((st.done, st.built, st.reused, st.failed), (3, 1, 1, 1));
+        // what prints above the line: warnings and errors, on stderr
+        assert_eq!(native_line(&failed), Some(("! Configure failed for DBI-1.643.\n".to_string(), true)));
+        assert_eq!(native_line(&Event::Message { level: Level::Chat, text: "chat\n" }), None);
+        assert_eq!(native_line(&Event::Message { level: Level::Detail, text: "==> Found dependencies: Foo\n" }), None);
+        assert_eq!(native_line(&Event::Message { level: Level::Diag { always: true }, text: "You have Foo\n" }), Some(("You have Foo\n".to_string(), false)));
+        assert_eq!(native_line(&Event::Finished { dist: "Moose-2.2207", how: Done::Built }), None);
     }
 
     #[test]
@@ -790,38 +1024,88 @@ mod tests {
         }
         assert_eq!(st.status(200), "Building 0/5 · Moose, DBI, Plack, HTTP-Message, Try-Tiny");
         assert_eq!(st.status(36), "Building 0/5 · Moose, DBI, Plack +2");
-        assert!(st.status(10).chars().count() <= 20);
+        // names go before the counts; nothing wraps a narrow terminal
+        assert_eq!(st.status(20), "Building 0/5 +5");
+        assert!(st.status(10).chars().count() <= 9);
         assert_eq!(short_name("Foo-Bar-v1.2.3"), "Foo-Bar");
         assert_eq!(short_name("https://github.com/me/foo-bar.git"), "foo-bar");
         assert_eq!(short_name("/tmp/Plack-1.0057.tar.gz"), "Plack");
     }
 
+    fn change(name: &str, old: Option<&str>, new: Option<&str>, direct: bool) -> Change {
+        Change { name: name.into(), old: old.map(String::from), new: new.map(String::from), direct }
+    }
+
     #[test]
     fn summaries() {
-        let summary = |dists, built, secs, live| {
+        let summary = |dists, built, secs| {
             let ev = Event::Summary { dists, runtime: 3, built, secs, changes: &[] };
-            report_text(&ev, false, live).unwrap().0
+            native_report_text(&ev).unwrap().0
         };
-        assert_eq!(summary(131, 131, 4.02, true), "Installed 131 dists in 4.02s (built 131)\n");
-        assert_eq!(summary(36, 7, 1.1, true), "Installed 36 dists in 1.10s (built 7, reused 29)\n");
-        assert_eq!(summary(1, 0, 0.017, true), "Installed 1 dist in 17ms (all reused)\n");
+        assert_eq!(summary(131, 131, 4.02), "Installed 131 dists in 4.02s (built 131)\n");
+        assert_eq!(summary(36, 7, 1.1), "Installed 36 dists in 1.10s (built 7, reused 29)\n");
+        assert_eq!(summary(1, 0, 0.017), "Installed 1 dist in 17ms (all reused)\n");
         // a dist built twice (a second pass) isn't counted past the total
-        assert_eq!(summary(2, 3, 1.0, true), "Installed 2 dists in 1.00s (built 2)\n");
-        assert_eq!(summary(36, 7, 1.1, false), "Resolved 36 dists (3 needed at run time), built 7 in 1.10s\n");
-        let changes = [("Plack 1.0057".to_string(), '+')];
+        assert_eq!(summary(2, 3, 1.0), "Installed 2 dists in 1.00s (built 2)\n");
+        let changes = [change("Plack", None, Some("1.0057"), true), change("URI", Some("5.30"), Some("5.40"), false), change("Foo", Some("1.0"), None, false)];
         let ev = Event::Summary { dists: 1, runtime: 1, built: 0, secs: 0.5, changes: &changes };
-        assert_eq!(report_text(&ev, false, false).unwrap().0, "Resolved 1 dist (1 needed at run time) in 500ms\n + Plack 1.0057\n");
+        assert_eq!(native_report_text(&ev).unwrap().0, "Installed 1 dist in 500ms (all reused)\n + Plack 1.0057\n ~ URI 5.30 -> 5.40\n - Foo 1.0\n");
+        let v = Json::value(0, &ev);
+        assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
+        assert_eq!(v["removed"], serde_json::json!(["URI 5.30", "Foo 1.0"]));
+        // many: the cpanfile's own, and a count
+        let many: Vec<Change> = (0..12).map(|i| change(&format!("D{i:02}"), None, Some("1"), i == 3 || i == 7)).collect();
+        assert_eq!(change_lines(&many, false), " + D03 1\n + D07 1\n … and 10 more\n");
+        assert_eq!(change_lines(&many, true).lines().count(), 12);
+        assert_eq!(change_lines(&many[..10], false).lines().count(), 10);
         let ev = Event::Installed { n: 1, into: "/x/local", kept: 2 };
-        assert_eq!(report_text(&ev, false, false), Some(("---> Installed 1 distribution into /x/local (2 build-only dependencies stay in the artifact repository)\n".to_string(), true)));
+        assert_eq!(report_text(&ev, false), Some(("---> Installed 1 distribution into /x/local (2 build-only dependencies stay in the artifact repository)\n".to_string(), true)));
+        assert_eq!(native_report_text(&Event::Installed { n: 2, into: "/x/local", kept: 0 }), Some(("Installed 2 dists into /x/local\n".to_string(), false)));
         let dists = [("Foo-1.0".to_string(), vec![std::path::PathBuf::from("lib/perl5/Foo.pm")])];
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Each };
-        assert_eq!(report_text(&ev, true, false).unwrap().0, "Installing Foo-1.0 to /x/local\nInstalling /x/local/lib/perl5/Foo.pm\n");
+        assert_eq!(report_text(&ev, true).unwrap().0, "Installing Foo-1.0 to /x/local\nInstalling /x/local/lib/perl5/Foo.pm\n");
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Count };
-        assert_eq!(report_text(&ev, false, true).unwrap().0, "Copied 1 dist into /x/local\n");
+        assert_eq!(native_report_text(&ev).unwrap().0, "Copied 1 dist into /x/local\n");
         let failures = [("Building Foo-1.0".to_string(), "make\nError 1\n".to_string())];
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
-        assert_eq!(report_text(&ev, false, false).unwrap().0, "---> Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n");
+        assert_eq!(report_text(&ev, false).unwrap().0, "---> Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n");
         assert_eq!(Json::value(0, &ev)["failures"][0]["step"], "Building Foo-1.0");
+        // the hint: the front ends', and bead's own with -v only
+        let ev = Event::Failures { failures: &failures, tails: false, hint: true };
+        assert!(report_text(&ev, false).unwrap().0.contains("BEAD_DISABLE=all"));
+        assert_eq!(native_report_text(&ev).unwrap().0, "");
+    }
+
+    #[test]
+    fn colors_and_paths() {
+        // SAFETY: tests that touch these variables run in this one test
+        unsafe {
+            std::env::remove_var("CLICOLOR_FORCE");
+            std::env::set_var("TERM", "xterm");
+            std::env::set_var("NO_COLOR", "");
+            std::env::remove_var("CLICOLOR");
+        }
+        assert!(color_ok(true), "an empty NO_COLOR doesn't count");
+        assert!(!color_ok(false));
+        unsafe { std::env::set_var("NO_COLOR", "1") };
+        assert!(!color_ok(true));
+        unsafe {
+            std::env::remove_var("NO_COLOR");
+            std::env::set_var("CLICOLOR", "0");
+        }
+        assert!(!color_ok(true));
+        unsafe {
+            std::env::remove_var("CLICOLOR");
+            std::env::set_var("TERM", "dumb");
+        }
+        assert!(!color_ok(true));
+        unsafe { std::env::set_var("CLICOLOR_FORCE", "1") };
+        assert!(color_ok(false));
+        unsafe { std::env::remove_var("CLICOLOR_FORCE") };
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(tilde(&format!("{home}/perl5")), "~/perl5");
+        assert_eq!(tilde(&format!("{home}x/perl5")), format!("{home}x/perl5"));
+        assert_eq!(tilde("/opt/perl5"), "/opt/perl5");
     }
 
     #[test]

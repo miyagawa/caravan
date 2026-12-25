@@ -19,7 +19,7 @@ my $json = sub { JSON::PP::decode_json($tools->child(@_, 'tool.json')->slurp) };
 
 $app->cmd($bead, "tool", "install", "App::FatPacker");
 is $app->exit_code, 0 or diag $app->stderr;
-like $app->stdout, qr/^Installed App-FatPacker [\d.]+: fatpack$/m, "installs the tool";
+like $app->stderr, qr/^Installed App-FatPacker [\d.]+: fatpack$/m, "installs the tool";
 like $app->stderr, qr/^---> Installing App::FatPacker as a tool, for perl 5\.\d+\.\d+ \(\S+\)$/m, "... saying which perl";
 like $app->stderr, qr/\Q$bin\E isn't on your PATH/, "... and that the bin directory isn't on PATH";
 ok -x $bin->child('fatpack'), "a launcher in \$BEAD_HOME/bin";
@@ -46,13 +46,13 @@ like $app->stdout, qr/^App-FatPacker [\d.]+ \(perl 5\.\d+\.\d+, \S+\)\n  - fatpa
 
 $app->cmd($bead, "tool", "install", "App::FatPacker");
 is $app->exit_code, 0;
-like $app->stdout, qr/^App-FatPacker [\d.]+ is already installed: fatpack$/m, "installing it again";
+like $app->stderr, qr/^App-FatPacker [\d.]+ is already installed: fatpack$/m, "installing it again";
 unlike $app->stderr, qr/Installing/, "... builds nothing";
 
 for my $name (qw(fatpack App::FatPacker App-FatPacker)) {
     $app->cmd($bead, "tool", "upgrade", $name);
     is $app->exit_code, 0 or diag $app->stderr;
-    like $app->stdout, qr/^App-FatPacker [\d.]+ is up to date: fatpack$/m, "tool upgrade $name";
+    like $app->stderr, qr/^App-FatPacker [\d.]+ is up to date: fatpack$/m, "tool upgrade $name";
 }
 
 # a library is refused, pointing to the ways to use one
@@ -79,7 +79,7 @@ $dir->child('cpanfile')->remove;
 
 # collisions: a file bead didn't write is never replaced without --force
 $app->cmd_ok($bead, "tool", "uninstall", "fatpack");
-like $app->stdout, qr/^Removed App-FatPacker: fatpack$/m, "tool uninstall by command name";
+like $app->stderr, qr/^Removed App-FatPacker: fatpack$/m, "tool uninstall by command name";
 ok !$bin->child('fatpack')->exists && !$tools->child('App-FatPacker')->exists, "... removes the launcher and the environment";
 $bin->child('fatpack')->spew("#!/bin/sh\necho mine\n");
 $app->cmd($bead, "tool", "install", "App::FatPacker");
@@ -95,14 +95,14 @@ like $bin->child('fatpack')->slurp, qr/^# bead-tool: App-FatPacker$/m, "--force 
 # a second tool, with --with; upgrade --all
 $app->cmd($bead, "tool", "install", "App::cpanminus", "--with", "Try::Tiny");
 is $app->exit_code, 0 or diag $app->stderr;
-like $app->stdout, qr/^Installed App-cpanminus [\d.]+: cpanm$/m;
+like $app->stderr, qr/^Installed App-cpanminus [\d.]+: cpanm$/m;
 $app->cmd_ok($bead, "tool", "list");
 like $app->stdout, qr/^App-cpanminus [\d.]+ \(perl .*\)\n  with Try::Tiny\n  - cpanm$/m, "tool list shows --with";
 ok $tools->child('App-cpanminus/cpanfile')->slurp =~ /requires 'Try::Tiny';/, "... in the tool's cpanfile";
 $app->cmd($bead, "tool", "upgrade", "--all");
 is $app->exit_code, 0 or diag $app->stderr;
-like $app->stdout, qr/^App-FatPacker [\d.]+ is up to date/m, "upgrade --all";
-like $app->stdout, qr/^App-cpanminus [\d.]+ is up to date/m;
+like $app->stderr, qr/^App-FatPacker [\d.]+ is up to date/m, "upgrade --all";
+like $app->stderr, qr/^App-cpanminus [\d.]+ is up to date/m;
 
 # a perl that's gone: flagged, and rebound with --perl
 my $perl = $tool->{perl}{path};
@@ -116,7 +116,7 @@ is $app->exit_code, 1, "upgrade without --perl fails";
 like $app->stderr, qr/--perl VERSION App-FatPacker/;
 $app->cmd($bead, "tool", "upgrade", "--perl", $perl, "App-FatPacker");
 is $app->exit_code, 0 or diag $app->stderr;
-like $app->stdout, qr/^Rebuilt App-FatPacker [\d.]+ for perl 5\.\d+\.\d+ \(\Q$perl\E\): fatpack$/m, "upgrade --perl rebinds it";
+like $app->stderr, qr/^Rebuilt App-FatPacker [\d.]+ for perl 5\.\d+\.\d+ \(\Q$perl\E\): fatpack$/m, "upgrade --perl rebinds it";
 is $json->('App-FatPacker')->{perl}{path}, $perl;
 
 # uninstall leaves a file it didn't write

@@ -42,8 +42,8 @@ pub fn print_failures(force: Option<bool>) {
     }
     if !failures.is_empty() {
         let hint = std::env::var("BEAD_DISABLE").unwrap_or_default().is_empty();
-        // the same on every terminal renderer
-        crate::event::report(false, false, &Event::Failures { failures: &failures, tails, hint });
+        // the same on every terminal renderer; bead's own commands give the hint with -v only
+        crate::event::report(false, crate::event::verbosity().is_some(), &Event::Failures { failures: &failures, tails, hint });
     }
 }
 
@@ -134,6 +134,11 @@ impl<'a> Job<'a> {
 
     pub fn chat(&mut self, msg: &str) {
         self.emit(&Event::Message { level: Level::Chat, text: msg });
+    }
+
+    /// A step's detail, which bead's own -v shows ([`Level::Detail`])
+    pub fn detail(&mut self, msg: &str) {
+        self.emit(&Event::Message { level: Level::Detail, text: msg });
     }
 
     /// A step starts; `ok` or `fail` ends it

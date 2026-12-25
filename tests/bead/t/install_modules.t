@@ -47,7 +47,7 @@ is $app->stdout, "ok", "exec works from a subdirectory" or diag $app->stderr;
 $app->cmd($bead, "install", "-L", "local");
 is $app->exit_code, 0 or diag $app->stderr;
 ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "-L DIR copies the project";
-like $app->stdout, qr/^Copied \d+ dists? into /m;
+like $app->stderr, qr/^Copied \d+ dists? into /m;
 
 $app->cmd($bead, "cpm", "install", "-L", "extlib", "File::pushd");
 is $app->exit_code, 0 or diag $app->stderr;

@@ -28,7 +28,7 @@ $app->cmd($bead, "install", "--frozen", "-L", "local");
 is $app->exit_code, 0 or diag $app->stderr;
 ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "install --frozen -L local fills local/";
 ok $app->dir->child('local/.bead-rollout')->exists, "... and marks it";
-like $app->stdout, qr/^Copied \d+ dists? into /m;
+like $app->stderr, qr/^Copied \d+ dists? into /m;
 unlike $app->stdout . $app->stderr, qr/Successfully installed|\bbuilt \d+/, "... from the builds in the artifact repository";
 is $app->dir->child('cpanfile.snapshot')->slurp_raw, $snap, "snapshot untouched";
 is $app->dir->child('cpanfile.snapshot.sha256')->slurp_raw, $lock, "lock untouched";

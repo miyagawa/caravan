@@ -28,7 +28,7 @@ is $app->stderr, "", "a second run uses the cached environment";
 
 $app->cmd($bead, "run", "--refresh", "app.pl");
 is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n";
-like $app->stderr, qr/^Resolved /m, "--refresh resolves again";
+like $app->stderr, qr/^Installed \d+ dists? in /m, "--refresh resolves again";
 
 $app->cmd($bead, "run", "--with", "Class::Tiny", "app.pl");
 is $app->stdout, "Try::Tiny 0.32\nClass::Tiny\nargs=\n", "--with adds to the block";

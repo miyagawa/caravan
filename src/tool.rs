@@ -485,11 +485,11 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
     let names: Vec<&str> = b.executables.keys().map(String::as_str).collect();
     let (dist, v, exes) = (&b.dist, &b.version, names.join(", "));
     match old {
-        Some(o) if o.perl_path() != perl.path => println!("Rebuilt {dist} {v} for perl {} ({}): {exes}", perl.cfg("version"), perl.path.display()),
-        Some(o) if o.version() != v => println!("Upgraded {dist} {} -> {v}: {exes}", o.version()),
-        Some(_) if upgrading => println!("{dist} {v} is up to date: {exes}"),
-        Some(_) => println!("Reinstalled {dist} {v}: {exes}"),
-        None => println!("Installed {dist} {v}: {exes}"),
+        Some(o) if o.perl_path() != perl.path => eprintln!("Rebuilt {dist} {v} for perl {} ({}): {exes}", perl.cfg("version"), perl.path.display()),
+        Some(o) if o.version() != v => eprintln!("Upgraded {dist} {} -> {v}: {exes}", o.version()),
+        Some(_) if upgrading => eprintln!("{dist} {v} is up to date: {exes}"),
+        Some(_) => eprintln!("Reinstalled {dist} {v}: {exes}"),
+        None => eprintln!("Installed {dist} {v}: {exes}"),
     }
     let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == bin));
     if !on_path {
@@ -527,7 +527,7 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool) -> Exit
         && old.with() == with
         && old.perl_path() == perl.path
     {
-        println!("{} {} is already installed: {}", old.dist(), old.version(), old.executables().join(", "));
+        eprintln!("{} {} is already installed: {}", old.dist(), old.version(), old.executables().join(", "));
         eprintln!("  bead tool upgrade {}    get a newer release", old.dist());
         return ExitCode::SUCCESS;
     }
@@ -700,9 +700,9 @@ fn uninstall(all: bool, force: bool, names: &[String]) -> ExitCode {
             continue;
         }
         if removed.is_empty() {
-            println!("Removed {}", t.dist());
+            eprintln!("Removed {}", t.dist());
         } else {
-            println!("Removed {}: {}", t.dist(), removed.join(", "));
+            eprintln!("Removed {}: {}", t.dist(), removed.join(", "));
         }
     }
     code

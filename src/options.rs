@@ -62,7 +62,8 @@ pub struct Options {
     /// Build into the artifact repository through a staging lib, then roll out only the targets'
     /// runtime closure into this lib (like `carmel rollout`; cpm's --final-install=runtime).
     pub final_lib: Option<String>,
-    /// The caller installs the results from the artifact repository (bead install, -L or -g).
+    /// The caller installs the results from the artifact repository (bead install, -L or -g):
+    /// a build is reported as built (`Done::Built`), not installed.
     pub store_install: bool,
     /// build against dependencies' blibs instead of installing them into a staging lib
     pub no_staging: bool,
@@ -98,8 +99,8 @@ pub struct Options {
     pub auto_cleanup: u64,
     /// the caller reports what was installed (bead's own commands)
     pub no_summary: bool,
-    /// bead's own commands: a live status line on a terminal instead of cpanm's lines
-    /// (event::Live), when `event::live_wanted` says the terminal is right for it
+    /// bead's own commands: their renderers, by `event::verbosity` (the status line on a
+    /// terminal, a summary otherwise, cpanm's step lines with -v) instead of cpanm's lines
     pub live: bool,
     /// --format for --scandeps: tree (default), dists, json, yaml
     pub format: String,

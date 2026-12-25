@@ -51,6 +51,8 @@ restores the original cpanfile.
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules
   --cpanfile FILE            Use FILE instead of the project's cpanfile
+  -q, --quiet                Print only errors
+  -v, --verbose              Show each dist's steps; -vv also the build commands' output
 
 Project installs use only runtime, test and develop requirements. A module
 listed only under build or configure stays out of the install and snapshot.
@@ -72,6 +74,8 @@ Reinstall the project and update cpanfile.snapshot. A module stays in the snapsh
 if another dependency needs it. If installation fails, bead restores the cpanfile.
 
   --cpanfile FILE            Use FILE instead of the project's cpanfile
+  -q, --quiet                Print only errors
+  -v, --verbose              Show each dist's steps; -vv also the build commands' output
 ",
         "update" => "Usage: bead update [OPTIONS] [MODULE...]
 
@@ -85,6 +89,8 @@ To change a requirement, use bead add 'Foo>=2'.
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules
   --cpanfile FILE            Use FILE instead of the project's cpanfile
+  -q, --quiet                Print only errors
+  -v, --verbose              Show each dist's steps; -vv also the build commands' output
 ",
         "diff" => "Usage: bead diff [REF | OLD NEW] [--no-changes] [--code[=MODULE,...]]
 
@@ -351,7 +357,6 @@ pub struct ProjectOpts {
     pub jobs: Option<usize>,
     pub test: bool,
     pub force: bool,
-    pub quiet: bool,
     /// Some(true/false): --show-build-log-on-failure / --no-show-build-log-on-failure
     pub show_build_log: Option<bool>,
     /// bead install --feature NAME / --all-features: the cpanfile features installed. The
@@ -407,11 +412,46 @@ fn native() -> bool {
     NATIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A line of progress: bead's own commands' on stderr ([`crate::event::say`]), the front
+/// ends' on stdout, as Carmel prints it
+fn say_or_print(line: &str) {
+    if native() {
+        crate::event::say(line);
+    } else {
+        println!("{line}");
+    }
+}
+
 /// carmel::main for bead's own commands
 pub fn main_native(args: Vec<String>) -> ExitCode {
     NATIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = STARTED.set(std::time::Instant::now());
+    match args.first() {
+        Some(c) if takes_verbosity(c) => set_native_verbosity(&args[1..]),
+        // `bead run` installs what's missing first: quietly, as it does
+        _ => crate::event::set_verbosity(crate::event::Verbosity::Normal),
+    }
     main(args)
+}
+
+/// The commands that take bead's -q, -v and -vv (the others' arguments are their own)
+fn takes_verbosity(cmd: &str) -> bool {
+    matches!(cmd, "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "test-deps")
+}
+
+/// bead's own -q, -v and -vv in a native command's arguments (before any `--`), as its
+/// output level ([`crate::event::Verbosity`]); unset, the default
+pub fn set_native_verbosity(args: &[String]) {
+    let (mut quiet, mut verbose) = (false, 0u8);
+    for a in args.iter().take_while(|a| *a != "--") {
+        match a.as_str() {
+            "-q" | "--quiet" => quiet = true,
+            "-v" | "--verbose" => verbose += 1,
+            "-vv" => verbose += 2,
+            _ => {}
+        }
+    }
+    crate::event::set_verbosity(crate::event::Verbosity::from_flags(quiet, verbose));
 }
 
 /// `bead add`'s arguments, read: the phase, and the requirements to write
@@ -480,7 +520,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
 /// `bead add`'s arguments checked before it starts a project for them, so that a bad one
 /// leaves nothing behind; Err is the exit code, its message printed
 pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
-    let args: Vec<String> = args.iter().filter(|a| !matches!(a.as_str(), "-v" | "--verbose" | "--no-verbose" | "--noverbose")).cloned().collect();
+    let args: Vec<String> = args.iter().filter(|a| !matches!(a.as_str(), "-v" | "-vv" | "-q" | "--quiet" | "--verbose" | "--no-verbose" | "--noverbose")).cloned().collect();
     parse_add(&args, &cwd().join("cpanfile")).map(|_| ()).map_err(die)
 }
 
@@ -578,17 +618,28 @@ fn conflict_message(module: &str, lines: &[(String, String)]) -> String {
     out
 }
 
-/// What changed in the snapshot, sorted: ("Plack 1.0057", '+'), ("Foo 1.0", '-')
-fn dist_changes(old: &[String], new: &[String]) -> Vec<(String, char)> {
+/// What changed in the snapshot, by dist name: added, removed, or another version.
+/// `direct`: the dists (Foo-1.0) of the cpanfile's own requirements.
+fn dist_changes(old: &[String], new: &[String], direct: &HashSet<String>) -> Vec<crate::event::Change> {
     let split = |d: &str| match d.rsplit_once('-') {
-        Some((n, v)) if v.starts_with(|c: char| c.is_ascii_digit() || c == 'v') => format!("{n} {v}"),
-        _ => d.to_string(),
+        Some((n, v)) if v.starts_with(|c: char| c.is_ascii_digit() || c == 'v') => (n.to_string(), Some(v.to_string())),
+        _ => (d.to_string(), None),
     };
     let olds: HashSet<&String> = old.iter().collect();
     let news: HashSet<&String> = new.iter().collect();
-    let mut lines: Vec<(String, char)> = old.iter().filter(|d| !news.contains(d)).map(|d| (split(d), '-')).chain(new.iter().filter(|d| !olds.contains(d)).map(|d| (split(d), '+'))).collect();
-    lines.sort();
-    lines
+    let mut by_name: BTreeMap<String, crate::event::Change> = BTreeMap::new();
+    for (d, is_old) in old.iter().filter(|d| !news.contains(d)).map(|d| (d, true)).chain(new.iter().filter(|d| !olds.contains(d)).map(|d| (d, false))) {
+        let (name, v) = split(d);
+        let c = by_name.entry(name.clone()).or_insert_with(|| crate::event::Change { name, old: None, new: None, direct: false });
+        let v = v.unwrap_or_default();
+        if is_old {
+            c.old = Some(v);
+        } else {
+            c.new = Some(v);
+        }
+        c.direct |= direct.contains(d);
+    }
+    by_name.into_values().collect()
 }
 
 pub fn main(mut args: Vec<String>) -> ExitCode {
@@ -599,9 +650,16 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
             Err(e) => die(e),
         };
     }
-    // Getopt::Long pass_through, permute: these are taken from anywhere
+    // Getopt::Long pass_through, permute: these are taken from anywhere; bead's own commands
+    // also take -q and -vv (set_native_verbosity read them)
     let mut cmd_override = None;
+    let native_levels = native() && args.first().is_none_or(|c| takes_verbosity(c));
     args.retain(|a| match a.as_str() {
+        "-q" | "--quiet" if native_levels => false,
+        "-vv" if native_levels => {
+            verbose = true;
+            false
+        }
         "-h" | "--help" => {
             cmd_override = Some("help");
             false
@@ -1099,7 +1157,12 @@ impl App {
             pin_configure_deps: true,
             rebuild,
             no_summary: native(),
-            live: native() && !self.verbose,
+            // bead's own commands: its output levels; -vv streams the builds' output
+            live: native(),
+            verbose: native() && crate::event::verbosity() == Some(crate::event::Verbosity::Raw),
+            // the dists are built into the artifact repository, not installed: bead's own
+            // commands say so (Carmel and Carton print cpanm's "Successfully installed")
+            store_install: native(),
             mirror_first: mirror.is_some() && !mirror_only,
             ..defaults
         };
@@ -1179,11 +1242,11 @@ impl App {
                         match older {
                             Some(o) => {
                                 // what's used shows in the changes; a newer pin stays (no downgrade)
-                                println!("Skipping {} {below}, released {} ago (cooldown {cool})", module, crate::cooldown::age(date));
+                                say_or_print(&format!("Skipping {} {below}, released {} ago (cooldown {cool})", module, crate::cooldown::age(date)));
                                 o
                             }
                             None => {
-                                println!("Skipping {} {below}, released {} ago (cooldown {cool}): no older release fits", module, crate::cooldown::age(date));
+                                say_or_print(&format!("Skipping {} {below}, released {} ago (cooldown {cool}): no older release fits", module, crate::cooldown::age(date)));
                                 return None;
                             }
                         }
@@ -1341,7 +1404,7 @@ impl App {
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
             let from = s.opts.first().map(|(_, v)| format!(" from {v}")).unwrap_or_default();
             if native() {
-                println!("Adding {}{v}{from} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
+                crate::event::say(&format!("Adding {}{v}{from} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
             } else {
                 println!("---> Adding {}{v}{from} to {}", s.module, path.display());
             }
@@ -1436,7 +1499,7 @@ impl App {
         for m in args {
             text = crate::cpanfile_edit::remove(&text, m).ok_or_else(|| anyhow!("{m} isn't in {}\n", path.display()))?;
             if native() {
-                println!("Removing {m} from {}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
+                crate::event::say(&format!("Removing {m} from {}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
             } else {
                 println!("---> Removing {m} from {}", path.display());
             }
@@ -1622,7 +1685,8 @@ impl App {
             self.dump_bootstrap(&runtime)?;
             crate::trace::mark(|| "MySetup written".into());
         }
-        let before: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
+        let before_snapshot = self.snapshot().ok().flatten();
+        let before: Vec<String> = before_snapshot.as_ref().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
         if self.frozen.get() {
             // the lock is the input; check it, don't rewrite it
             self.check_integrity_only(&arts)?;
@@ -1638,9 +1702,17 @@ impl App {
             let changes = if self.frozen.get() {
                 vec![]
             } else {
-                let mut after: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
+                let after_snapshot = self.snapshot().ok().flatten();
+                let mut after: Vec<String> = after_snapshot.as_ref().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
                 after.sort();
-                dist_changes(&before, &after)
+                // the dists of the cpanfile's own requirements, before and after
+                let direct: HashSet<String> = self
+                    .requirements()?
+                    .map
+                    .keys()
+                    .flat_map(|m| [&before_snapshot, &after_snapshot].into_iter().flatten().filter_map(move |s| s.find_module(m).map(|d| d.name.clone())))
+                    .collect();
+                dist_changes(&before, &after, &direct)
             };
             let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
             let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
@@ -1747,7 +1819,8 @@ impl App {
                 continue;
             }
             if missing.map.is_empty() {
-                if !native() && !test_deps {
+                // Carmel's; Carton never printed them
+                if !native() && self.carton.is_none() && !test_deps {
                     for l in &using {
                         println!("{l}");
                     }
@@ -1973,9 +2046,7 @@ impl App {
                 if root.clone().try_add(m, &req).is_err() {
                     root.map.insert(m.to_string(), cpanfile.get(m).unwrap_or("0").to_string());
                 }
-                if !project_opts().quiet {
-                    eprintln!("{} needs perl {need}, and the cpanfile's requires 'perl' allows {}: looking for an older {m}", a.distname(), min.canonical());
-                }
+                crate::event::say(&format!("{} needs perl {need}, and the cpanfile's requires 'perl' allows {}: looking for an older {m}", a.distname(), min.canonical()));
                 let why = format!("the cpanfile's requires 'perl' allows {}, and {} needs perl {need}", min.canonical(), a.distname());
                 constraints.push(Constraint { module: m.to_string(), req, why });
                 added = true;
@@ -2640,7 +2711,7 @@ impl App {
     /// An event after the engine's run, rendered as the run's are (bead's own commands: the
     /// status line's summary)
     fn report(&self, ev: &crate::event::Event) {
-        crate::event::report(self.verbose, native() && !self.verbose, ev);
+        crate::event::report(self.verbose, native(), ev);
     }
 
     /// One cpanfile's lib: another of the project's cpanfiles doesn't replace it unasked. The
@@ -3025,7 +3096,7 @@ struct ChangeSide {
 impl SnapshotChange {
     fn summary(&self) -> String {
         let color = |code: u8, t: &str| {
-            if std::io::IsTerminal::is_terminal(&std::io::stdout()) && std::env::var_os("NO_COLOR").is_none() {
+            if crate::event::color_ok(std::io::IsTerminal::is_terminal(&std::io::stdout())) {
                 format!("\x1b[{code}m{t}\x1b[0m")
             } else {
                 t.to_string()
@@ -3180,7 +3251,7 @@ impl App {
         }
         let mut c = std::process::Command::new("git");
         c.arg("diff").arg("--no-index");
-        if std::io::IsTerminal::is_terminal(&std::io::stdout()) && std::env::var_os("NO_COLOR").is_none() {
+        if crate::event::color_ok(std::io::IsTerminal::is_terminal(&std::io::stdout())) {
             c.arg("--color");
         }
         if let Ok(out) = c.arg(&files[0]).arg(&files[1]).output() {
@@ -3439,9 +3510,9 @@ impl App {
             let after: Vec<String> = self.snapshot()?.map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
             if before != after {
                 println!("Pinned the test suites' requirements in cpanfile.snapshot:");
-                if !project_opts().quiet {
-                    for (d, c) in dist_changes(&before, &after) {
-                        println!(" {c} {d}");
+                if !crate::event::errors_only() {
+                    for c in dist_changes(&before, &after, &HashSet::new()) {
+                        println!("{}", c.line());
                     }
                 }
             }

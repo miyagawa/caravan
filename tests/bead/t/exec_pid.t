@@ -19,6 +19,8 @@ sub started_pid {
     my $pid = open(my $fh, "-|") // die "fork: $!";
     if (!$pid) {
         chdir $dir or die;
+        # what installing a script's environment says goes to stderr: not the test's output
+        open STDERR, ">", "/dev/null" or die;
         exec "env", "BEAD_HOME=" . $app->dir->child(".state/bead-home"), @cmd or die "exec: $!";
     }
     my $out = do { local $/; <$fh> };

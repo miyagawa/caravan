@@ -88,21 +88,35 @@ and its dependencies. It also writes two files.
 While it works, bead shows one status line, redrawn in place, with the number of
 distributions done and the ones in progress, such as
 `Building 12/36 · Plack, HTTP-Message`. When the install finishes, the line goes
-away and bead prints a summary and the snapshot's changes.
+away and bead prints a summary and the snapshot's changes, on stderr.
 
 ```
 Adding Plack to cpanfile
 Installed 36 dists in 1.66s (built 7, reused 29)
- + Apache-LogFormat-Compiler 0.36
- + Class-Inspector 1.36
- ...
+ + Plack 1.0057
+ … and 35 more
 ```
 
 "Reused" counts distributions bead had already built, for this project or
-another. Errors still print as they happen. With `-v`, bead prints cpanm's
-lines instead, such as `--> Working on Plack` and
-`Configuring Plack-1.0057 ... OK`. It does the same when stderr isn't a
-terminal, as in CI logs. `-q` prints only errors.
+another. A short list of changes is printed whole; a long one lists the
+cpanfile's own requirements and counts the rest. A new version shows as
+` ~ URI 5.30 -> 5.40`. Warnings and errors print as they happen. When stderr
+isn't a terminal, as in CI logs, there's no status line and the rest is the same.
+
+| option | prints |
+|---|---|
+| `-q` | errors only |
+| (none) | the status line on a terminal, then the summary and the changes |
+| `-v` | each distribution's steps, such as `Configuring Plack-1.0057 ... OK` and `Built Plack-1.0057`, and every change |
+| `-vv` | the build commands' own output too (Makefile.PL, make, tests) |
+
+At every level, the run's build log (`~/.bead/work/*/build.log`, linked from
+`~/.bead/build.log`) has everything, including each command's output. When a
+build fails, bead prints the end of its log and the log's path. `NO_COLOR`,
+`CLICOLOR=0` and `TERM=dumb` turn colour and the status line off.
+
+The `bead cpanm`, `bead cpm`, `bead carmel` and `bead carton` front ends print
+what their tool prints, with its `-q` and `-v`.
 
 ### Run a one-liner and a web app
 

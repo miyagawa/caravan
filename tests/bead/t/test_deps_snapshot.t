@@ -30,7 +30,7 @@ $app->cmd_ok($bead, "test-deps", "Cookie::Baker");
 unlike $app->stdout, qr/Pinned/, "a second run tests against the same set";
 
 $app->cmd_ok($bead, "update");
-like $app->stdout, qr/^ - Test-Time /m, "a full update lets it go";
+like $app->stderr, qr/^ - Test-Time /m, "a full update lets it go";
 unlike $snap->(), qr/Test-Time/;
 
 $app->cmd($bead, "test-deps", "No::Such");

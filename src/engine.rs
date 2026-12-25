@@ -2052,9 +2052,9 @@ impl Engine {
         }
 
         if !install.is_empty() {
-            // cpanm prints this unless --quiet; bead shows it with --verbose only, since most
-            // dependencies come from the artifact repository and the line is mostly noise
-            job.chat(&format!("==> Found dependencies: {}\n", install.iter().map(|d| d.module.as_str()).collect::<Vec<_>>().join(", ")));
+            // cpanm prints this unless --quiet; bead shows it with --verbose (bead's own -v), since
+            // most dependencies come from the artifact repository and the line is mostly noise
+            job.detail(&format!("==> Found dependencies: {}\n", install.iter().map(|d| d.module.as_str()).collect::<Vec<_>>().join(", ")));
         }
 
         let outcomes: Vec<DepOutcome> = if install.len() == 1 || self.opts.jobs == 1 {

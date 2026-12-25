@@ -123,7 +123,7 @@ subtest 'an older release when the newest needs a newer perl' => sub {
 
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset';\n");
     $run->("install");
-    like $app->stdout, qr/^Skipping HTML-Tagset-3\.24 for HTML::Tagset: it needs perl 5\.010001, and the cpanfile's requires 'perl' allows 5\.008001; using HTML-Tagset-3\.20$/m, "says why";
+    like $app->stderr, qr/^Skipping HTML-Tagset-3\.24 for HTML::Tagset: it needs perl 5\.010001, and the cpanfile's requires 'perl' allows 5\.008001; using HTML-Tagset-3\.20$/m, "says why";
     my @runs = $app->stderr =~ /\] engine run$/mg;
     is scalar @runs, 1, "one engine round";
     my $b = $built->();
@@ -168,7 +168,7 @@ subtest 'an older release when the newest needs a newer perl' => sub {
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset';\n");
     $run->("install");
     unlike $app->stderr, qr/\] engine run$/m, "no engine round";
-    unlike $app->stderr, qr/needs perl 5\.010001, and the cpanfile's requires 'perl' allows/, "the check after the build has nothing to say";
+    unlike $app->stderr, qr/needs perl 5\.010001, and the cpanfile's requires 'perl' allows \S+: looking for an older/, "the check after the build has nothing to say";
     $b = $built->();
     ok !%$b, "nothing is built" or diag explain $b;
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.20$/m, "and the release that fits is pinned";

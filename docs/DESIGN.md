@@ -305,31 +305,46 @@ writes each event's text into build.log and hands it to a `Sink`, the renderer:
 | `Failed { step, msg, always, log }` | `Building Foo-1.0 ... FAIL`, `! msg`; `log` is the failed command and its output's tail |
 | `UsingArtifact { dir }` | `Using the prebuilt artifact DIR` (-v) |
 | `Finished { dist, how }` | `Built Foo-1.0`, `Successfully installed Foo-1.0`, `Using prebuilt Foo-1.0`, ... |
-| `Message { level, text }` | everything else, in cpanm's words (diag, or chat for -v) |
+| `Message { level, text }` | everything else, in cpanm's words (diag; chat for -v; detail, such as `==> Found dependencies`, for -v and bead's own -v) |
 
 `Step` is fetch, clone, checkout, configure or build (with or without tests). build.log
 always gets cpanm's text, whatever the renderer, so a log reads the same in every mode.
 The renderers (`event.rs`):
 
-- `Cpanm`: cpanm's lines, honoring -q/-v and `bead install -q` (errors only). The cpanm,
-  cpm, Carmel and Carton front ends always show the engine this way; the native commands
-  do with -v, -q, or when stderr isn't a terminal.
-- `Live`: the native commands (`bead install`, `add`, `remove`, `update`, `test-deps`, and
-  `bead run`'s script environments) on a terminal, uv-style: one status line on stderr,
-  `Building 12/131 · Moose, DBI +3`, redrawn in place (`\r` and `\x1b[2K`, no colour, cut
-  to the terminal's width). The count is the jobs done (finished or failed) over the jobs
-  seen so far, so the total grows as requirements are found; the names are the jobs with
-  a step running (fetch, configure, build), building first, and the verb is the most
-  advanced step running. A ticker thread redraws every 80ms when something changed, so a
-  burst of events costs no terminal writes. What `Cpanm` prints even when quiet (failures'
-  `! msg`, always-diags such as "You have Foo") prints above the line; the per-dist
-  `Successfully installed` lines don't. `Sink::finish`, called at the end of
-  `Engine::execute`, clears the line before anything else prints (the failure summary,
-  carmel.rs's summary). `event::above_line` clears it for the engine's few direct prints.
-  The engine uses it when `Options::live` is set (carmel.rs sets it for the native
-  commands without -v) and `event::live_wanted` holds: stderr a terminal, no -v/-q,
-  `TERM` not `dumb`, `BEAD_EVENTS` not `json`. The compatibility front ends never set
-  `live`, so their output is unchanged byte for byte.
+- `Cpanm`: cpanm's lines, honoring each front end's -q/-v. The cpanm, cpm, Carmel and
+  Carton front ends always show the engine this way, so their output stays their tool's.
+  bead's own commands use it with -v (the step lines without the commands' output, plus
+  the `Level::Detail` messages, `==> Found dependencies`, and `Using prebuilt Foo-1.0`) and
+  -vv (cpanm's -v: the commands' output as well), everything on stderr.
+- `Live`: the native commands (`bead install`, `add`, `remove`, `update`, `test-deps`,
+  `bead lib install`, and `bead run`'s script environments) on a terminal, uv-style: one
+  status line on stderr, `Building 12/131 · Moose, DBI +3`, redrawn in place (`\r` and
+  `\x1b[2K`, no colour). The width is read at each redraw (else `$COLUMNS`, else 80) and
+  the line is cut to it, names first, then the `+N`. The count is the jobs done (finished
+  or failed) over the jobs seen so far, so the total grows as requirements are found; the
+  names are the jobs with a step running (fetch, configure, build), building first, and
+  the verb is the most advanced step running, or `Resolving` when no job is. A ticker
+  thread redraws every 80ms when something changed, so a burst of events costs no
+  terminal writes, and a run shorter than that never shows the line. Warnings and errors
+  (failures' `! msg`, always-diags such as cooldown skips) print above the line, as
+  `Plain` prints them. `Sink::finish`, called at the end of `Engine::execute`, clears the
+  line before anything else prints (the failure summary, carmel.rs's summary);
+  `event::above_line` clears it for the few direct prints, and the signal handler
+  (`runner::forward_signal`) clears it with a plain write(2) before the process dies.
+- `Plain`: the native commands when `event::live_wanted` doesn't hold (stderr not a
+  terminal, `TERM=dumb`, -q): what `Live` prints above its line, and nothing per dist;
+  with -q, errors only.
+
+bead's own commands set `event::Verbosity` once (Quiet, Normal, Steps, Raw from -q, none,
+-v, -vv); the front ends leave it unset, which is how `report` and `print_failures` tell
+them apart. The engine picks the native renderers when `Options::live` is set (carmel.rs
+and `bead lib install` set it); `Options::verbose` (-vv, or a front end's -v) makes the
+runner stream each command's output, stdout to stdout and stderr to stderr, while it
+still goes into build.log, as cpanm tees it there. carmel.rs sets `Options::store_install`
+for the native commands, so a build into the artifact repository is `Done::Built` and a
+reused one `Done::Prebuilt { into_lib: false }`; the Carmel and Carton front ends keep
+cpanm's `Successfully installed` for them, as the tools printed. Native progress and
+summaries go to stderr (`event::say`); stdout is for what a command was asked for.
 - `Json`: one object per line, `{"event": "finished", "dist": "Foo-1.0", "how": "built",
   "job": 7, "ms": 1234.5}` (`job` ties a dist's events together, `ms` is since bead
   started). `BEAD_EVENTS=json` prints them on stdout in place of the terminal renderer;
@@ -340,24 +355,26 @@ The renderer is picked once per logger, so an event costs one virtual call and a
 object is built only when JSON is on.
 
 A front end's lines after the engine are events too, reported outside any job (job 0)
-through `event::report(verbose, live, ev)`, which picks the renderer as a logger does
-(`Live` when `live` and `live_wanted`) and doesn't write build.log:
+through `event::report(verbose, native, ev)`, which renders them as `Plain` for bead's own
+commands and as `Cpanm` for the front ends, and doesn't write build.log:
 
 | event | text |
 |---|---|
-| `Installed { n, into, kept }` | cpm's and `bead install -L`'s `---> Installed 3 distributions into DIR (1 build-only dependency stays ...)` |
-| `Summary { dists, runtime, built, secs, changes }` | a project install's summary, then the snapshot's changes (` + Plack 1.0057`) |
+| `Installed { n, into, kept }` | cpm's `---> Installed 3 distributions into DIR (1 build-only dependency stays ...)`; `bead lib install`'s `Installed 3 dists into ~/perl5` |
+| `Summary { dists, runtime, built, secs, changes }` | a project install's summary, then the snapshot's changes (` + Plack 1.0057`, ` - Foo 1.0`, ` ~ URI 5.30 -> 5.40`) |
 | `RolledOut { into, dists, lines }` | a rollout: Carmel's `Installing Foo-1.0 to local` (and each file with -v), the native `Copied N dists into DIR`, or nothing (Carton) |
-| `Failures { failures, tails, hint }` | the end-of-run failure summary (`log::print_failures`): each failed step's log tail, then how to narrow it down |
+| `Failures { failures, tails, hint }` | the end-of-run failure summary (`log::print_failures`): each failed step's log tail, then how to narrow it down (the native commands: with -v only) |
 
-The summary's text depends on the renderer: `Live` says `Installed 36 dists in 1.66s
-(built 7, reused 29)`, where reused is every resolved dist not built in this run (already
-in the artifact repository, for this project or another); `Cpanm`, as before, `Resolved 36
-dists (29 needed at run time), built 7 in 1.66s`. The failure summary shows the log tails
-by default when stderr isn't a terminal or the status line was used. In JSON these are
-`installed` (`count`, `lib`, `kept`), `summary` (`dists`, `runtime`, `built`, `secs`,
-`added`, `removed`), `rolled_out` (`lib`, `dists`: `[{dist, files}]`) and `failures`
-(`failures`: `[{step, log}]`), so `BEAD_EVENTS=json` carries the whole run.
+The summary says `Installed 36 dists in 1.66s (built 7, reused 29)`, piped or not, where
+reused is every resolved dist not built in this run (already in the artifact repository,
+for this project or another). Up to 10 changes are listed; past that, the ones for the
+cpanfile's own requirements (`Change::direct`) and `… and N more`, and all of them with -v.
+The failure summary shows the log tails by default when stderr isn't a terminal or the
+status line was used; the failure itself says which build.log, the run's own. In JSON
+these are `installed` (`count`, `lib`, `kept`), `summary` (`dists`, `runtime`, `built`,
+`secs`, `added`, `removed`: a new version is in both), `rolled_out` (`lib`, `dists`:
+`[{dist, files}]`) and `failures` (`failures`: `[{step, log}]`), so `BEAD_EVENTS=json`
+carries the whole run.
 
 ### Scheduler: measurements and plan (PER-36)
 

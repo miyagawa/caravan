@@ -33,7 +33,7 @@ like $ok ? $snap->() : '', qr/^  Try-Tiny-0\.31$/m, "the newest release older th
 };
 
 $app->cmd_ok($bead, "update");
-like $app->stdout, qr/^ \+ Try-Tiny 0\.32$/m, "no cooldown: the latest";
+like $app->stderr, qr/^ [+~] Try-Tiny (?:\S+ -> )?0\.32$/m, "no cooldown: the latest";
 
 {
     local $ENV{BEAD_COOLDOWN} = "${days}d";
@@ -49,7 +49,7 @@ like $app->stdout, qr/^ \+ Try-Tiny 0\.32$/m, "no cooldown: the latest";
     }
 
     $app->cmd_ok($bead, "update");
-    like $app->stdout, qr/^Skipping Try::Tiny 0\.32, released \d+ days ago \(cooldown ${days}d\)$/m, "BEAD_COOLDOWN";
+    like $app->stderr, qr/^Skipping Try::Tiny 0\.32, released \d+ days ago \(cooldown ${days}d\)$/m, "BEAD_COOLDOWN";
     like $snap->(), qr/^  Try-Tiny-0\.32$/m, "an update never downgrades what the snapshot has";
 }
 

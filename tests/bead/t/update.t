@@ -23,7 +23,7 @@ $app->cmd($bead, "update", "Try::Tiny");
 is $app->exit_code, 0 or diag $app->stderr;
 my $snap = $app->dir->child('cpanfile.snapshot')->slurp;
 like $snap, qr/^  Try-Tiny-0\.30$/m, "newest within the cpanfile's < 0.31, not the latest";
-like $app->stderr . $app->stdout, qr/^ \+ Try-Tiny 0\.30$/m;
+like $app->stderr, qr/^ ~ Try-Tiny 0\.28 -> 0\.30$/m;
 
 $app->cmd($bead, "update");
 is $app->exit_code, 0;

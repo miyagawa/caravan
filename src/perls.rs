@@ -503,7 +503,7 @@ pub fn main(args: &[String]) -> Result<()> {
             // in a project, the pin goes at its root (where bead looks for it)
             let file = crate::find_project().unwrap_or_default().join(".perl-version");
             std::fs::write(&file, format!("{spec}\n"))?;
-            println!("Pinned perl {spec} in {}", if file.is_absolute() { file.display().to_string() } else { ".perl-version".into() });
+            eprintln!("Pinned perl {spec} in {}", if file.is_absolute() { file.display().to_string() } else { ".perl-version".into() });
             // plenv reads .perl-version too, and only knows its own version names
             let plenv_has = installed().iter().any(|f| f.source == "plenv" && f.name == *spec);
             if spec != "system" && !plenv_has && crate::perl::which("plenv").is_some() {
@@ -517,7 +517,7 @@ pub fn main(args: &[String]) -> Result<()> {
             let f = find_installed(spec).filter(|f| f.source == "bead").ok_or_else(|| anyhow!("no bead-managed perl {spec}"))?;
             let dir = f.perl.parent().and_then(Path::parent).ok_or_else(|| anyhow!("bad perl path"))?;
             std::fs::remove_dir_all(dir)?;
-            println!("Removed perl {} ({})", f.name, dir.display());
+            eprintln!("Removed perl {} ({})", f.name, dir.display());
             let tools = crate::tool::using_perl(dir);
             if !tools.is_empty() {
                 eprintln!("! These tools ran on it, and won't start until they're moved to another perl: {}", tools.join(", "));

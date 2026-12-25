@@ -17,7 +17,7 @@ local $ENV{BEAD_TEST_SITE_DIR} = "$site";
 # into the site library
 $app->cmd($bead, "lib", "install", "Try::Tiny");
 is $app->exit_code, 0 or diag $app->stderr;
-like $app->stderr, qr/^---> Installing into \Q$site\E\S* for perl 5\.\d+\.\d+ \(\S+\)$/m, "says where and for which perl first";
+like $app->stderr, qr/^Installing into \Q$site\E\S* for perl 5\.\d+\.\d+$/m, "says where and for which perl first";
 ok $site->child('lib/perl5/Try/Tiny.pm')->exists, "installed into the site library";
 my @packlist = glob("$site/lib/perl5/*/auto/Try/Tiny/.packlist");
 ok @packlist, "... with a .packlist";
@@ -35,7 +35,7 @@ like $app->stdout, qr{Try/Tiny\.pm$}m, "... the module's files";
 ok $site->child('lib/perl5/Try/Tiny.pm')->exists, "... and removes nothing";
 
 $app->cmd_ok($bead, "lib", "uninstall", "Try::Tiny");
-like $app->stdout, qr/^Removed Try-Tiny-[\d.]+ /m, "lib uninstall removes it";
+like $app->stderr, qr/^Removed Try-Tiny-[\d.]+ /m, "lib uninstall removes it";
 like $app->stderr, qr/Dependencies stay installed/, "... and says dependencies stay";
 ok !$site->child('lib/perl5/Try/Tiny.pm')->exists, "... its files";
 my @meta = glob("$site/lib/perl5/*/.meta/Try-Tiny-*");

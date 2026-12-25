@@ -26,7 +26,7 @@ like $remote->stderr, qr/needs vendor\/cache/;
 
 system("cp", "-R", $app->dir->child("vendor")->stringify, $remote->dir->stringify) == 0 or die;
 $remote->cmd_ok($bead, "install", "--cached", "--frozen");
-like $remote->stdout, qr/Resolved 2 dists/;
+like $remote->stderr, qr/Installed 2 dists/;
 my $cache = $remote->dir->child(".state/cache");
 ok !-e $cache->child("dists"), "no archive downloaded" or diag `find $cache`;
 $remote->cmd_ok($bead, "exec", "perl", "-MTry::Tiny", "-MHash::MultiValue", "-e", "print 'ok'");

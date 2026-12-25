@@ -3,7 +3,7 @@
 //! process group.
 
 use crate::log::Logger;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -105,6 +105,7 @@ extern "C" fn forward_signal(sig: libc::c_int) {
         }
     }
     restore_now();
+    crate::event::clear_line_on_signal();
     unsafe {
         libc::signal(sig, libc::SIG_DFL);
         libc::raise(sig);
@@ -192,15 +193,24 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     // temp file was used before: builds writing their output to a file ran ~3x slower here
     // (Moose's XS make: 1.5s vs 0.65s through a pipe).
     let _ = tmp_dir;
+    // with -v (cpanm's) or -vv (bead's own), the output goes to the terminal as it comes, the
+    // command's stdout to stdout and its stderr to stderr, and into build.log too, as cpanm
+    // tees it there
     let verbose = log.verbose;
-    let mut reader = None;
-    if !verbose
-        && let Ok((r, w)) = std::io::pipe()
-        && let Ok(w2) = w.try_clone()
-    {
-        cmd.stdout(Stdio::from(w));
+    let mut readers: Vec<(std::io::PipeReader, Option<bool>)> = vec![];
+    if !verbose {
+        if let Ok((r, w)) = std::io::pipe()
+            && let Ok(w2) = w.try_clone()
+        {
+            cmd.stdout(Stdio::from(w));
+            cmd.stderr(Stdio::from(w2));
+            readers.push((r, None));
+        }
+    } else if let (Ok((r1, w1)), Ok((r2, w2))) = (std::io::pipe(), std::io::pipe()) {
+        cmd.stdout(Stdio::from(w1));
         cmd.stderr(Stdio::from(w2));
-        reader = Some(r);
+        readers.push((r1, Some(false)));
+        readers.push((r2, Some(true)));
     }
 
     let spawned = cmd.spawn();
@@ -217,25 +227,38 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     // total time, so a configure that keeps making progress (IO-Tty compiles hundreds of
     // probes) isn't killed because other builds slow it down; one that hangs still is
     let last_output = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    // only a reader thread sends: an output the step inherits (-v) has no channel to wait on
-    // (PER-116: the wait below took its full 2s after every verbose step)
-    let out_rx = reader.map(|mut r| {
-        let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        let last_output = last_output.clone();
-        std::thread::spawn(move || {
-            let mut buf = vec![];
-            let mut chunk = [0u8; 8192];
-            loop {
-                match r.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        buf.extend_from_slice(&chunk[..n]);
-                        last_output.store(started.elapsed().as_millis() as u64, AtomicOrdering::Relaxed);
+    // the output, as it arrived from either pipe; each reader says when its pipe closed
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let n_readers = readers.len();
+    let out_rx = (n_readers > 0).then(|| {
+        let (out_tx, out_rx) = std::sync::mpsc::channel::<()>();
+        for (mut r, echo) in readers {
+            let (out_tx, last_output, captured) = (out_tx.clone(), last_output.clone(), captured.clone());
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match r.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            captured.lock().unwrap().extend_from_slice(&chunk[..n]);
+                            last_output.store(started.elapsed().as_millis() as u64, AtomicOrdering::Relaxed);
+                            match echo {
+                                Some(true) => {
+                                    let _ = std::io::stderr().write_all(&chunk[..n]);
+                                }
+                                Some(false) => {
+                                    let mut o = std::io::stdout();
+                                    let _ = o.write_all(&chunk[..n]);
+                                    let _ = o.flush();
+                                }
+                                None => {}
+                            }
+                        }
                     }
                 }
-            }
-            let _ = out_tx.send(buf);
-        });
+                let _ = out_tx.send(());
+            });
+        }
         out_rx
     });
     let pid = child.id() as i32;
@@ -293,7 +316,14 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     {
         // a process the step left running (a test server) may hold the pipe open: don't wait
         // for it beyond a moment after the step itself is done
-        if let Some(Ok(buf)) = out_rx.map(|rx| rx.recv_timeout(Duration::from_secs(2))) {
+        if let Some(rx) = out_rx {
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            for _ in 0..n_readers {
+                if rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).is_err() {
+                    break;
+                }
+            }
+            let buf = std::mem::take(&mut *captured.lock().unwrap());
             log.log_bytes(&buf);
             if failed {
                 let text = String::from_utf8_lossy(&buf);

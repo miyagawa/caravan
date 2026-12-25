@@ -22,6 +22,6 @@ like $snap->(), qr/^  Cpanel-JSON-XS-4\.85$/m, "the cooldown holds 4.86 back";
 $app->cmd($bead, "update", "--cooldown", "3d", "--cooldown-exempt", "Cpanel::JSON::XS", "Cpanel::JSON::XS");
 is $app->exit_code, 0, "update --cooldown-exempt X X" or diag $app->stderr;
 like $snap->(), qr/^  Cpanel-JSON-XS-4\.86$/m, "takes the release the cooldown held back";
-like $app->stdout, qr/^ \+ Cpanel-JSON-XS 4\.86$/m;
+like $app->stderr, qr/^ ~ Cpanel-JSON-XS 4\.85 -> 4\.86$/m;
 
 done_testing;

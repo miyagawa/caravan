@@ -123,9 +123,9 @@ pub(crate) struct LibInstallArgs {
     /// Omit the build log on failure
     #[arg(long)]
     no_show_build_log_on_failure: bool,
-    /// Show each build's output
-    #[arg(short, long)]
-    verbose: bool,
+    /// Show each dist's steps; -vv also shows the build commands' output
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
     /// Print only errors
     #[arg(short, long)]
     quiet: bool,
@@ -260,13 +260,11 @@ fn install(a: LibInstallArgs) -> ExitCode {
         all_features: a.all_features,
         show_build_log_on_failure: a.show_build_log_on_failure,
         no_show_build_log_on_failure: a.no_show_build_log_on_failure,
-        verbose: a.verbose,
+        verbose: a.verbose >= 2 && !a.quiet,
         quiet: a.quiet,
         ..Default::default()
     };
-    if a.quiet {
-        crate::event::ERRORS_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
+    crate::event::set_verbosity(crate::event::Verbosity::from_flags(a.quiet, a.verbose));
     crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, ..Default::default() })
 }
 
@@ -302,9 +300,11 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
         eprintln!("!   bead perl install 5.44 && bead lib install --perl 5.44 MODULE");
         return Err(ExitCode::from(2));
     }
-    eprintln!("---> Installing into {where_} for perl {} ({})", perl.cfg("version"), perl.path.display());
+    // the perl's path with -v; the version says enough to tell perls apart
+    let path = if crate::event::verbose_steps() { format!(" ({})", perl.path.display()) } else { String::new() };
+    crate::event::say(&format!("Installing into {} for perl {}{path}", crate::event::tilde(&where_), perl.cfg("version")));
     if !explicit_perl && let Some(note) = plenv_note() {
-        eprintln!("     {note}; use --perl to choose another");
+        crate::event::say(&format!("  {note}; use --perl to choose another"));
     }
     if let Some(root) = shell().local_lib_root.as_deref().and_then(|r| r.split(':').find(|s| !s.is_empty()))
         && dest.dir() != Some(Path::new(root))
@@ -368,7 +368,7 @@ pub(crate) fn finish(dest: &Dest, perl: &Perl, layout: &Layout, installed: &[(&s
     match dest.dir() {
         None => {
             if scripts && in_plenv(&perl.path) {
-                eprintln!("---> Run `plenv rehash` so plenv's shims find the new commands");
+                crate::event::say("Run `plenv rehash` so plenv's shims find the new commands");
             }
         }
         Some(dir) => {
@@ -377,12 +377,12 @@ pub(crate) fn finish(dest: &Dest, perl: &Perl, layout: &Layout, installed: &[(&s
             let lib_on = on(shell().perl5lib.clone(), &lib);
             let bin_on = on(std::env::var("PATH").ok(), &layout.bin);
             if !lib_on || (scripts && !bin_on) {
-                eprintln!("---> To use {} in your shell:", dir.display());
+                crate::event::say(&format!("To use {} in your shell:", crate::event::tilde(&dir.display().to_string())));
                 if !lib_on {
-                    eprintln!("       export PERL5LIB=\"{}${{PERL5LIB:+:$PERL5LIB}}\"", lib.display());
+                    crate::event::say(&format!("  export PERL5LIB=\"{}${{PERL5LIB:+:$PERL5LIB}}\"", lib.display()));
                 }
                 if scripts && !bin_on {
-                    eprintln!("       export PATH=\"{}:$PATH\"", layout.bin.display());
+                    crate::event::say(&format!("  export PATH=\"{}:$PATH\"", layout.bin.display()));
                 }
             }
         }
@@ -611,9 +611,9 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             ok = false;
             continue;
         }
-        println!("Removed {label} ({} files) from {where_}", gone.len());
+        eprintln!("Removed {label} ({} files) from {where_}", gone.len());
         for f in &shared {
-            println!("  kept {}: another distribution's .packlist lists it", f.display());
+            eprintln!("  kept {}: another distribution's .packlist lists it", f.display());
         }
     }
     if !dry_run && ok {
