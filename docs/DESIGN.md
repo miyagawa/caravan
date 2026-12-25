@@ -573,7 +573,9 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
   (`tests/bead/t/build_lock.t`). An import that finds a complete artifact there (its
   manifest and install.json) keeps it unless the build was forced (`--reinstall`, a broken
   artifact, or a build from a url, path or git); else the new copy is swapped in and the
-  old one deleted, and a rollout reading the deleted one (ExtUtils::Install then installs
+  old one deleted. The copy is staged as `<cpanid>/.<Dist-Version>.tmp.*`; the artifact
+  repository's listing skips every dot-name, so a staging copy an interrupted import left
+  is never an artifact (`tests/bead/t/import_staging_dir.t`). A rollout reading the deleted one (ExtUtils::Install then installs
   nothing, without an error) sees that the artifact's path names another directory and
   installs again from it (`tests/bead/t/rollout_replaced_artifact.t`). After each artifact
   the rollout checks that its manifest's files are in the target, and fails (a project's
@@ -1059,10 +1061,18 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   the features, before anything builds. `bead run --frozen` is `install --frozen`: no
   snapshot, or a cpanfile the snapshot doesn't cover, fails; pinned versions still fetch and
   build (it isn't offline). The check costs two file hashes and a stat per build, plus
-  exec's perl check. Installs (install, add, remove, update, reinstall, and run's) take
-  `.bead/lock` (flock; a second run waits, then finds the project installed), and env.json
-  is written last, after the snapshot and Bead/Setup.pm, so a run or exec never sees a
-  half-done install. exec never installs and never goes online: with no env.json it says
+  exec's perl check. Installs (install, add, remove, update, reinstall, and run's) and the
+  other commands that rewrite the snapshot (test-deps, audit --fix) take `.bead/lock`
+  (flock; a second run waits, then finds the project installed). An install publishes its
+  state once nothing else can fail, after the builds and the rollout (PER-154,
+  `carmel::Publication`): cpanfile.snapshot.sha256, cpanfile.snapshot, Bead/Setup.pm and
+  env.json are each written to a temp file beside it first, then renamed into place in that
+  order (`atomic::publish`). A failed install, or one that can't write one of them, leaves
+  all of them as they were; env.json, which records the snapshot's hash, is last, so a run
+  or exec never sees a half-done install, and a crash between renames shows as a stale
+  env.json (or a .sha256 hashing an archive the snapshot doesn't list). Every other cache
+  and state file is written with `atomic::write_atomic` (a temp name unique per process,
+  thread and call, then a rename). exec never installs and never goes online: with no env.json it says
   to run `bead install`; when the cpanfile, snapshot or a build changed, it warns. `bead
   carmel run`/`exec` and `bead carton exec`/`run` keep Carmel's and Carton's behaviour
   (neither installs).

@@ -138,9 +138,7 @@ impl PackagesIndex {
             out.push_str(d);
             out.push('\n');
         }
-        let tmp = table.with_extension(format!("table.tmp.{}", std::process::id()));
-        std::fs::write(&tmp, out)?;
-        std::fs::rename(&tmp, &table)?;
+        crate::atomic::write_atomic(&table, out, false)?;
         let m = Mmap::open(&table)?;
         if !valid(&m) {
             anyhow::bail!("index table changed while writing");

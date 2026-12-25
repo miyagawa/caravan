@@ -168,7 +168,7 @@ impl Http {
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = temp_path(dest);
+        let tmp = crate::atomic::temp_path(dest);
         // the temp file goes whatever happens: a transfer cut short, a 404, a failed copy
         let got = self.download_to(url, &tmp).and_then(|found| {
             if found {
@@ -263,7 +263,7 @@ impl Http {
                 Ok(resp) => {
                     let got = validated.then(|| [resp.header("ETag"), resp.header("Last-Modified")].map(|h| h.unwrap_or_default().to_string()));
                     let mut reader = body(url, resp);
-                    let tmp = temp_path(dest);
+                    let tmp = crate::atomic::temp_path(dest);
                     let copied = std::fs::File::create(&tmp).map_err(|e| Fail::Fatal(e.into())).and_then(|mut f| std::io::copy(&mut reader, &mut f).map_err(Fail::Retry));
                     if let Err(e) = copied {
                         let _ = std::fs::remove_file(&tmp);
@@ -356,12 +356,6 @@ pub fn uri_escape(s: &str) -> String {
 }
 
 
-/// A temp file next to `dest`, unique per process and per call (threads share the pid).
-fn temp_path(dest: &Path) -> std::path::PathBuf {
-    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    dest.with_extension(format!("part.{}.{}", std::process::id(), n))
-}
 
 #[cfg(test)]
 mod tests {

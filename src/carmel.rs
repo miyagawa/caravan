@@ -609,7 +609,7 @@ fn local_main_module(path: &Path) -> Option<String> {
 /// `.bead/Bead/Setup.pm` (PER-51): `perl -I.bead -MBead::Setup script.pl`, or `use Bead::Setup;`
 /// with `-I.bead`, gives a perl the project's modules as `bead exec` does, with no bead and no
 /// JSON parser at run time: the artifact repository's directories first on @INC, site_perl taken off.
-fn write_setup_pm(state: &Path, inc: &[String], hide: &[&str], version: &str) -> Result<()> {
+fn setup_pm_text(inc: &[String], hide: &[&str], version: &str) -> String {
     let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
     let list = |v: &mut dyn Iterator<Item = &str>| v.map(|s| format!("    {},\n", q(s))).collect::<String>();
     // $] for the perl it was built with: 5.34.1 -> 5.034001
@@ -627,7 +627,7 @@ fn write_setup_pm(state: &Path, inc: &[String], hide: &[&str], version: &str) ->
             "warn \"! This project was installed for perl {version}, but this is perl \", sprintf('%vd', $^V), \" ($^X); run `bead install` to build its modules for this perl.\\n\"\n    if $] != {numeric};\n"
         )
     };
-    let text = format!(
+    format!(
         "package Bead::Setup;\n\
 # Written by `bead install`. `perl -I.bead -MBead::Setup script.pl` (or `use Bead::Setup;` with\n\
 # -I.bead) gives this perl the project's modules as `bead exec` does: the artifacts' directories\n\
@@ -644,17 +644,39 @@ my %seen;\n\
 1;\n",
         list(&mut inc.iter().map(|s| s.as_str())),
         list(&mut hide.iter().copied()),
-    );
-    let dir = state.join("Bead");
-    std::fs::create_dir_all(&dir)?;
-    let f = dir.join("Setup.pm");
-    if std::fs::read_to_string(&f).is_ok_and(|old| old == text) {
-        return Ok(());
+    )
+}
+
+/// What an install writes into the project (PER-154), staged until nothing else can fail:
+/// a failed install leaves cpanfile.snapshot, its .sha256 and env.json as they were, and
+/// `publish` writes every file before it renames any. The order is the rename order:
+/// cpanfile.snapshot.sha256, cpanfile.snapshot, then Bead/Setup.pm and env.json, which
+/// records the snapshot's hash. A publish cut short between two renames shows: a .sha256
+/// that hashes an archive the snapshot doesn't list, or an env.json whose snapshot hash
+/// isn't the snapshot's (`bead run` installs again).
+#[derive(Default)]
+struct Publication {
+    files: Vec<(PathBuf, Vec<u8>)>,
+}
+
+impl Publication {
+    fn add(&mut self, path: PathBuf, bytes: impl Into<Vec<u8>>) {
+        self.files.retain(|(p, _)| *p != path);
+        self.files.push((path, bytes.into()));
     }
-    let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &f)?;
-    Ok(())
+
+    fn get(&self, path: &Path) -> Option<&[u8]> {
+        self.files.iter().find(|(p, _)| p == path).map(|(_, b)| b.as_slice())
+    }
+
+    fn publish(&self) -> Result<()> {
+        for d in self.files.iter().filter_map(|(p, _)| p.parent()).filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(d)?;
+        }
+        let files: Vec<(&Path, &[u8])> = self.files.iter().map(|(p, b)| (p.as_path(), b.as_slice())).collect();
+        crate::atomic::publish(&files, true)?;
+        Ok(())
+    }
 }
 
 /// A requirement as a person reads it: `>= 0.07`, `< 5`, `any version`
@@ -756,8 +778,15 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     }
     let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
     let app = App::new(verbose);
-    // one install at a time per project; `bead run` waits on it too (PER-136)
-    let _lock = if native() && matches!(cmd.as_str(), "install" | "add" | "remove" | "rm" | "update" | "reinstall") {
+    // one install at a time per project; `bead run` waits on it too (PER-136). Every
+    // command that writes the snapshot takes it: test-deps pins its dists there, and
+    // audit --fix updates
+    let writes_snapshot = match cmd.as_str() {
+        "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "test-deps" => true,
+        "audit" => args.iter().any(|a| a == "--fix"),
+        _ => false,
+    };
+    let _lock = if native() && writes_snapshot {
         match crate::project_state::lock() {
             Ok(l) => Some(l),
             Err(e) => return die(anyhow!("{}: {e}\n", in_root(NATIVE_DIR).join("lock").display())),
@@ -1755,15 +1784,18 @@ impl App {
         crate::trace::mark(|| "resolved".into());
         let repo = self.repo();
         let arts: Vec<&Artifact> = graph.paths().iter().filter_map(|p| repo.by_path(p)).collect();
+        // the snapshot, its .sha256 and env.json are written once local/ is (PER-154)
+        let mut publication = Publication::default();
         if self.carton.is_some() {
             // carton: no .carmel/; the snapshot (unless deploying) and local/
             if !self.frozen.get() {
-                self.save_snapshot(&arts)?;
+                self.stage_snapshot(&arts, &mut publication)?;
             }
             let runtime = self.runtime_set(&graph)?;
             drop(repo);
             let base = self.carton.as_ref().map(|c| c.install_path.clone()).unwrap_or_default();
-            return self.rollout_into(base, &runtime, false);
+            self.rollout_into(base, &runtime, false)?;
+            return publication.publish();
         }
         // @INC gets only what's needed at run time; the snapshot pins everything
         let runtime: Vec<&Artifact> = self.runtime_set(&graph)?.iter().filter_map(|p| repo.by_path(p)).collect();
@@ -1773,12 +1805,13 @@ impl App {
         }
         let before_snapshot = self.snapshot().ok().flatten();
         let before: Vec<String> = before_snapshot.as_ref().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
-        if self.frozen.get() {
+        let after_snapshot = if self.frozen.get() {
             // the lock is the input; check it, don't rewrite it
             self.check_integrity_only(&arts)?;
+            None
         } else {
-            self.save_snapshot(&arts)?;
-        }
+            Some(self.stage_snapshot(&arts, &mut publication)?)
+        };
         if native() && !self.frozen.get() {
             // what this run adds to the snapshot, or moves to another release: a pin from
             // before stays quiet, so a no-op install doesn't repeat it
@@ -1787,14 +1820,12 @@ impl App {
         }
         if native() {
             // after the snapshot: env.json records its hash (PER-136)
-            self.dump_bootstrap(&runtime)?;
-            crate::trace::mark(|| ".bead/env.json written".into());
+            self.stage_env(&runtime, &mut publication)?;
             // what the snapshot now holds (test pins kept, PER-75); --frozen leaves it as it
             // was, so there's no change to list (a dist the cpanfile dropped just isn't installed)
             let changes = if self.frozen.get() {
                 vec![]
             } else {
-                let after_snapshot = self.snapshot().ok().flatten();
                 let mut after: Vec<String> = after_snapshot.as_ref().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
                 after.sort();
                 // the dists of the cpanfile's own requirements, before and after
@@ -1810,7 +1841,6 @@ impl App {
             let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
             self.report(&crate::event::Event::Summary { dists: arts.len(), runtime: runtime.len(), built, secs, changes: &changes });
         }
-        crate::trace::mark(|| "snapshot written".into());
         let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
         drop(repo);
         // bead's own commands copy the runtime phase only, unless --with-test / --with-develop
@@ -1832,6 +1862,8 @@ impl App {
             }
             self.rollout_into(std::path::absolute("local")?, &runtime, false)?;
         }
+        publication.publish()?;
+        crate::trace::mark(|| "snapshot and env.json written".into());
         Ok(())
     }
 
@@ -2147,7 +2179,16 @@ impl App {
         Ok(added)
     }
 
+    /// Write the snapshot of `artifacts` and its .sha256 (`stage_snapshot`), now
     fn save_snapshot(&self, artifacts: &[&Artifact]) -> Result<()> {
+        let mut publication = Publication::default();
+        self.stage_snapshot(artifacts, &mut publication)?;
+        publication.publish()
+    }
+
+    /// The snapshot of `artifacts` (with the test and other platforms' pins it keeps) and
+    /// its .sha256, staged in `publication`; the snapshot, for what changed
+    fn stage_snapshot(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<Snapshot> {
         // a release that needs a newer perl than the cpanfile allows breaks the snapshot there (PER-47)
         if let Some(min) = self.min_perl() {
             let too_new: Vec<String> = too_new_for_perl(artifacts, &min)
@@ -2173,8 +2214,9 @@ impl App {
         }
         let mut kept = self.keep_test_pins(artifacts, &mut snap);
         kept.extend(self.keep_other_platform_pins(&mut snap));
-        self.check_and_save_integrity_keeping(artifacts, &kept)?;
-        snap.save(&self.snapshot_path())
+        self.stage_integrity(artifacts, &kept, publication)?;
+        publication.add(self.snapshot_path(), snap.emit());
+        Ok(snap)
     }
 
     /// The old snapshot's dists that `bead test-deps` pinned for the dependencies' test
@@ -2302,7 +2344,9 @@ impl App {
         evals.iter().filter(|(o, _)| o != here).flat_map(|(_, cf)| requires(cf)).filter(|w| !own.contains(w)).collect()
     }
 
-    fn check_and_save_integrity_keeping(&self, artifacts: &[&Artifact], kept: &[String]) -> Result<()> {
+    /// cpanfile.snapshot.sha256 for `artifacts` and the `kept` pins' old hashes, staged;
+    /// an error if an artifact was built from other bytes than the lock says
+    fn stage_integrity(&self, artifacts: &[&Artifact], kept: &[String], publication: &mut Publication) -> Result<()> {
         if !integrity_enabled() {
             return Ok(());
         }
@@ -2318,41 +2362,37 @@ impl App {
             return Ok(());
         }
         let text: String = new.iter().map(|(p, h)| format!("{h}  {p}\n")).collect();
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-            std::fs::write(&path, text)?;
-        }
+        publication.add(path, text);
         Ok(())
     }
 
+    /// bead's own commands: `.bead/env.json` and Bead/Setup.pm for these runtime artifacts,
+    /// staged in `publication` after the snapshot, whose hash env.json records
+    fn stage_env(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<()> {
+        let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
+        let path: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_paths()).map(|p| p.display().to_string()).collect();
+        // bead exec/run: PERL5LIB, PATH, and the site dirs Bead::Isolate hides
+        let perl = self.perl();
+        let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
+        // and the perl it was built for: exec warns when it would run another (PER-81)
+        let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname});
+        let (features, features_from) = self.selected_features_from()?;
+        // what it was installed from, so `bead run` knows when to install again (PER-136):
+        // the snapshot this install publishes, or the one there (--frozen)
+        let inputs = crate::project_state::inputs_with(publication.get(&self.snapshot_path()));
+        let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "inputs": inputs});
+        // this cpanfile's own: another's install leaves it alone
+        let state = crate::project_state::project().state;
+        // env.json last: what `bead exec` reads, so the install is visible only when complete
+        publication.add(state.join("Bead/Setup.pm"), setup_pm_text(&inc, &hide, perl.cfg("version")));
+        publication.add(state.join("env.json"), json.to_string());
+        Ok(())
+    }
+
+    /// carmel: .carmel/MySetup.pm and MySetup.json for these runtime artifacts
     fn dump_bootstrap(&self, artifacts: &[&Artifact]) -> Result<()> {
         let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
         let path: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_paths()).map(|p| p.display().to_string()).collect();
-        if native() {
-            // bead exec/run: PERL5LIB, PATH, and the site dirs Bead::Isolate hides
-            let perl = self.perl();
-            let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
-            // and the perl it was built for: exec warns when it would run another (PER-81)
-            let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname});
-            let (features, features_from) = self.selected_features_from()?;
-            // what it was installed from, so `bead run` knows when to install again (PER-136):
-            // called once the snapshot is written
-            let inputs = crate::project_state::inputs();
-            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "inputs": inputs});
-            // this cpanfile's own: another's install leaves it alone
-            let state = crate::project_state::project().state;
-            std::fs::create_dir_all(&state)?;
-            let f = state.join("env.json");
-            let text = json.to_string();
-            if std::fs::read_to_string(&f).is_ok_and(|old| old == text) && state.join("Bead/Setup.pm").exists() {
-                return Ok(());
-            }
-            // env.json last: what `bead exec` reads, so the install is visible only when complete
-            write_setup_pm(&state, &inc, &hide, perl.cfg("version"))?;
-            let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
-            std::fs::write(&tmp, text)?;
-            std::fs::rename(&tmp, &f)?;
-            return Ok(());
-        }
         let mut execs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         let mut modules: BTreeMap<String, String> = BTreeMap::new();
         for a in artifacts {
@@ -3326,7 +3366,7 @@ impl App {
         }
         let tmp = bead_home().join("tmp");
         let _ = std::fs::create_dir_all(&tmp);
-        let files: Vec<PathBuf> = (0..2).map(|i| tmp.join(format!("difftool-{}-{}", std::process::id(), i))).collect();
+        let files: Vec<PathBuf> = (0..2).map(|i| crate::atomic::temp_path(&tmp.join(format!("difftool-{i}")))).collect();
         for i in 0..2 {
             let _ = std::fs::write(&files[i], &text[i]);
         }

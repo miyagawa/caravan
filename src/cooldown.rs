@@ -264,7 +264,7 @@ fn remember(cache_dir: &Path, pathname: &str, t: u64) {
     if let Some(p) = file.parent() {
         let _ = std::fs::create_dir_all(p);
     }
-    let _ = std::fs::write(&file, t.to_string());
+    let _ = crate::atomic::write_atomic(&file, t.to_string(), false);
 }
 
 /// The perl cache (PER-35): a release's `requires 'perl'`, "" for none. It never changes
@@ -293,7 +293,7 @@ fn store_release(cache_dir: &Path, pathname: &str, r: &serde_json::Value) -> Opt
     if let Some(p) = file.parent() {
         let _ = std::fs::create_dir_all(p);
     }
-    let _ = std::fs::write(&file, &perl);
+    let _ = crate::atomic::write_atomic(&file, &perl, false);
     Some((t, perl))
 }
 

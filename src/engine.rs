@@ -490,9 +490,8 @@ impl Engine {
         // work directory and build.log, laid out like ~/.cpanm
         let home = paths.home.clone();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let base = home.join("work").join(format!("{}.{}", now, std::process::id()));
         prune_work_dirs(&home.join("work"), opts.auto_cleanup);
-        std::fs::create_dir_all(&base)?;
+        let base = new_work_dir(&home.join("work"), now)?;
         let log_path = base.join("build.log");
         let log = Logger::new(&log_path, opts.quiet, opts.verbose, opts.live)?;
         let latest = home.join("latest-build");
@@ -595,7 +594,7 @@ impl Engine {
         }
         // the probe writes the cache itself, so a bead that's done first (one small dist)
         // still leaves the answer for the next run
-        let tmp = cache.with_extension(format!("tmp-{}", std::process::id()));
+        let tmp = crate::atomic::temp_path(&cache);
         let child = std::process::Command::new(&perl)
             .args(["-MExtUtils::CBuilder", "-e", CC_PROBE])
             .arg(&tmp)
@@ -1966,7 +1965,7 @@ impl Engine {
         if let Some(parent) = c.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let tmp = unique_tmp(&c);
+        let tmp = crate::atomic::temp_path(&c);
         if std::fs::copy(file, &tmp).is_ok() {
             let _ = std::fs::rename(&tmp, &c);
         }
@@ -3635,6 +3634,22 @@ fn is_cpan_mirror(url: &str) -> bool {
 
 /// cpanm's --auto-cleanup: remove work directories (`<epoch>.<pid>`) older than `days`;
 /// 0 keeps them all
+/// A new run's work directory: `<epoch>.<pid>`, as cpanm names it, or `<epoch>.<pid>.<n>`
+/// when an earlier engine run of this process took that name in the same second
+fn new_work_dir(work: &Path, now: u64) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(work)?;
+    let pid = std::process::id();
+    for n in 0u32.. {
+        let base = if n == 0 { work.join(format!("{now}.{pid}")) } else { work.join(format!("{now}.{pid}.{n}")) };
+        match std::fs::create_dir(&base) {
+            Ok(()) => return Ok(base),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 fn prune_work_dirs(work: &Path, days: u64) {
     if days == 0 {
         return;
@@ -3643,7 +3658,8 @@ fn prune_work_dirs(work: &Path, days: u64) {
     let Ok(rd) = std::fs::read_dir(work) else { return };
     for e in rd.flatten() {
         let name = e.file_name();
-        let named_like_run = name.to_str().and_then(|n| n.split_once('.')).is_some_and(|(a, b)| a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit()));
+        // <epoch>.<pid>, or <epoch>.<pid>.<n> (new_work_dir)
+        let named_like_run = name.to_str().is_some_and(|n| n.contains('.') && n.split('.').all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())));
         let old = e.metadata().ok().filter(|m| m.is_dir()).and_then(|m| m.modified().ok()).is_some_and(|t| t < cutoff);
         if named_like_run && old {
             let _ = std::fs::remove_dir_all(e.path());
@@ -3681,24 +3697,39 @@ fn normal_version(v: &str) -> String {
 /// dest. dest may already be a link to `c` (a second fetch of the same archive), and copying
 /// onto it would truncate the cached file itself.
 fn place_cached(c: &Path, dest: &Path) -> std::io::Result<()> {
-    let tmp = unique_tmp(dest);
+    let tmp = crate::atomic::temp_path(dest);
     if std::fs::hard_link(c, &tmp).is_err() {
         std::fs::copy(c, &tmp)?;
     }
     std::fs::rename(&tmp, dest)
 }
 
-/// A name beside `path` that no other thread or process uses
-fn unique_tmp(path: &Path) -> PathBuf {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!(".{name}.tmp.{}.{n}", std::process::id()))
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// two engine runs of one process in the same second get a work directory each
+    #[test]
+    fn work_dirs_in_the_same_second_differ() {
+        let w = std::env::temp_dir().join(format!("bead-workdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&w);
+        let a = new_work_dir(&w, 1000).unwrap();
+        let b = new_work_dir(&w, 1000).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.file_name().unwrap().to_string_lossy(), format!("1000.{}", std::process::id()));
+        assert_eq!(b.file_name().unwrap().to_string_lossy(), format!("1000.{}.1", std::process::id()));
+        // both are pruned as runs' directories
+        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86400);
+        for d in [&a, &b] {
+            std::fs::File::open(d).unwrap().set_modified(old).unwrap();
+        }
+        std::fs::create_dir(w.join("keep")).unwrap();
+        prune_work_dirs(&w, 1);
+        let left: Vec<String> = std::fs::read_dir(&w).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["keep"]);
+        let _ = std::fs::remove_dir_all(&w);
+    }
 
     /// A configure that writes only MYMETA.yml: blib/meta gets it as MYMETA.json, and an
     /// artifact without that copy is read from the YAML (PER-152).

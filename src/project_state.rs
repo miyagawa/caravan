@@ -140,9 +140,15 @@ fn sha(p: &Path) -> Option<String> {
 }
 
 /// What env.json's `inputs` holds: the sha256 of the cpanfile and cpanfile.snapshot (null
-/// for none) the install was made from. `bead install` calls it once the snapshot is written.
-pub(crate) fn inputs() -> serde_json::Value {
-    serde_json::json!({"cpanfile": sha(&cpanfile_path()), "snapshot": sha(&snapshot_path())})
+/// for none) the install was made from: `snapshot`, the one `bead install` is about to
+/// write, or the one there.
+pub(crate) fn inputs_with(snapshot: Option<&[u8]>) -> serde_json::Value {
+    use sha2::Digest;
+    let snap = match snapshot {
+        Some(b) => Some(sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>()),
+        None => sha(&snapshot_path()),
+    };
+    serde_json::json!({"cpanfile": sha(&cpanfile_path()), "snapshot": snap})
 }
 
 /// This cpanfile's env.json, parsed; None when there's none (or it isn't JSON)

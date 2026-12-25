@@ -1,0 +1,202 @@
+//! Writing files so that a reader sees the old content or the new, never part of either:
+//! each file is written to a temp name beside it and renamed over it. The temp names are
+//! unique per process, thread and call, so concurrent writers (threads share the pid)
+//! never write into each other's temp file.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// A name beside `path` that no other process, thread or call uses:
+/// `.<name>.tmp.<pid>.<thread>.<n>`
+pub fn temp_path(path: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // ThreadId's number isn't public (stable): its Debug form is `ThreadId(N)`
+    let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
+    let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.tmp.{}.{thread}.{n}", std::process::id()))
+}
+
+/// Write `bytes` to a temp file beside `path` (flushed to disk with `sync`); the caller
+/// renames it. The temp file is removed on an error.
+fn write_temp(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<PathBuf> {
+    let tmp = temp_path(path);
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        if sync {
+            f.sync_all()?;
+        }
+        Ok(())
+    });
+    match written {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// With `sync`, the renames into `dir` reach the disk too
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = std::fs::File::open(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }) {
+        let _ = d.sync_all();
+    }
+}
+
+/// Replace `path` with `bytes` atomically: a temp file beside it, renamed over it. With
+/// `sync`, the data is on disk before the rename, and the rename after it.
+pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>, sync: bool) -> std::io::Result<()> {
+    let tmp = write_temp(path, bytes.as_ref(), sync)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if sync && let Some(d) = path.parent() {
+        sync_dir(d);
+    }
+    Ok(())
+}
+
+/// Publish files that belong together (a snapshot, its checksums, the env that records its
+/// hash): every new content is written to its temp file first, and only once all are
+/// written are they renamed into place, in the order given. A write error leaves every
+/// file as it was; a file whose content is already `bytes` is left alone (and its mtime).
+/// Put the file that makes the others count last: a crash between renames leaves the
+/// earlier ones new and the later ones old.
+pub fn publish(files: &[(&Path, &[u8])], sync: bool) -> std::io::Result<()> {
+    let changed: Vec<&(&Path, &[u8])> = files.iter().filter(|(p, b)| std::fs::read(p).ok().as_deref() != Some(*b)).collect();
+    let mut temps: Vec<(PathBuf, &Path)> = vec![];
+    let cleanup = |temps: &[(PathBuf, &Path)]| {
+        for (t, _) in temps {
+            let _ = std::fs::remove_file(t);
+        }
+    };
+    for (path, bytes) in &changed {
+        match write_temp(path, bytes, sync) {
+            Ok(t) => temps.push((t, path)),
+            Err(e) => {
+                cleanup(&temps);
+                return Err(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())));
+            }
+        }
+    }
+    for (i, (tmp, path)) in temps.iter().enumerate() {
+        if let Err(e) = std::fs::rename(tmp, path) {
+            cleanup(&temps[i..]);
+            return Err(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())));
+        }
+    }
+    if sync {
+        let mut dirs: Vec<&Path> = temps.iter().filter_map(|(_, p)| p.parent()).collect();
+        dirs.dedup();
+        for d in dirs {
+            sync_dir(d);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bead-atomic-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn names(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn temp_paths_are_unique_across_threads() {
+        let p = Path::new("/x/cpanfile.snapshot");
+        let all: Vec<PathBuf> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8).map(|_| s.spawn(|| (0..100).map(|_| temp_path(p)).collect::<Vec<_>>())).collect();
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        });
+        let set: std::collections::HashSet<&PathBuf> = all.iter().collect();
+        assert_eq!(set.len(), all.len());
+        assert!(all.iter().all(|t| t.parent() == p.parent() && t.file_name().unwrap().to_string_lossy().starts_with(".cpanfile.snapshot.tmp.")), "{:?}", all[0]);
+    }
+
+    #[test]
+    fn write_atomic_replaces_and_leaves_no_temp() {
+        let d = dir("write");
+        let f = d.join("a.json");
+        write_atomic(&f, "one", false).unwrap();
+        write_atomic(&f, b"two".as_slice(), true).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "two");
+        assert_eq!(names(&d), ["a.json"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_atomic_error_keeps_the_old_file() {
+        let d = dir("werr");
+        // a directory where the file goes: the rename fails, the temp is removed
+        let f = d.join("taken");
+        std::fs::create_dir(&f).unwrap();
+        std::fs::write(f.join("x"), "").unwrap();
+        assert!(write_atomic(&f, "new", false).is_err());
+        assert_eq!(names(&d), ["taken"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn concurrent_writers_each_leave_a_whole_file() {
+        let d = dir("conc");
+        let f = d.join("index");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let f = &f;
+                s.spawn(move || {
+                    for _ in 0..50 {
+                        write_atomic(f, format!("{i}").repeat(4096), false).unwrap();
+                    }
+                });
+            }
+        });
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(text.len(), 4096);
+        assert!(text.chars().all(|c| c == text.chars().next().unwrap()));
+        assert_eq!(names(&d), ["index"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn publish_writes_all_or_none() {
+        let d = dir("publish");
+        let (a, b) = (d.join("a"), d.join("b"));
+        std::fs::write(&a, "old a").unwrap();
+        std::fs::write(&b, "old b").unwrap();
+        publish(&[(&a, b"new a"), (&b, b"new b")], true).unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "new a");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "new b");
+
+        // the second file's temp can't be written (its directory is gone): neither changes
+        let c = d.join("gone").join("c");
+        assert!(publish(&[(&a, b"newer a"), (&c, b"c")], false).is_err());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "new a");
+        assert_eq!(names(&d), ["a", "b"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn publish_leaves_unchanged_files_alone() {
+        let d = dir("same");
+        let a = d.join("a");
+        std::fs::write(&a, "same").unwrap();
+        let before = std::fs::metadata(&a).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        publish(&[(&a, b"same")], false).unwrap();
+        assert_eq!(std::fs::metadata(&a).unwrap().modified().unwrap(), before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

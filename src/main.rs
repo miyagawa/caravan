@@ -5,6 +5,7 @@
 //!   bead cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
 //!   bead carmel / cpm ...      Carmel / cpm-compatible wrappers (phase 2)
 
+mod atomic;
 mod audit;
 mod bead_toml;
 mod carmel;

@@ -85,9 +85,7 @@ impl Manifest {
     /// Write it into `dir` (an artifact or an import in progress), atomically.
     pub fn write(&self, dir: &Path) -> Result<()> {
         let f = dir.join(MANIFEST);
-        let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
-        std::fs::write(&tmp, self.to_json())?;
-        std::fs::rename(&tmp, &f)?;
+        crate::atomic::write_atomic(&f, self.to_json(), false)?;
         Ok(())
     }
 
@@ -372,12 +370,15 @@ struct Entry {
 impl Repository {
     pub fn load(path: &Path) -> Repository {
         let mut repo = Repository { entries: vec![], by_name: HashMap::new(), by_path: HashMap::new(), packages: OnceLock::new() };
-        // <builds>/<PAUSEID>/<Dist-Version>/blib
+        // <builds>/<PAUSEID>/<Dist-Version>/blib. A dot-name is import's: a staging copy
+        // (`.<Dist-Version>.tmp.*`, complete or not, left by an interrupted import) or a
+        // build lock (`.<Dist-Version>.lock`), never an artifact
         let list = |d: &Path| -> Vec<PathBuf> {
             let mut v: Vec<PathBuf> = std::fs::read_dir(d)
                 .into_iter()
                 .flatten()
                 .flatten()
+                .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
                 .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
                 .map(|e| e.path())
                 .collect();
@@ -393,7 +394,7 @@ impl Repository {
                 continue;
             }
             for p in list(&author) {
-                // `<dist>.tmp-*` and the like are half-written imports; blib/meta marks a done one
+                // blib/meta marks a done one
                 if p.join("blib/meta").is_dir() {
                     repo.add(p);
                 }
@@ -547,7 +548,7 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     if !replace && complete(&dest) {
         return Ok((dest, false));
     }
-    let tmp = store.join(format!(".{}.tmp-{}", distvname, std::process::id()));
+    let tmp = crate::atomic::temp_path(&dest);
     let _ = std::fs::remove_dir_all(&tmp);
     // the build dir is disposable: move it (same filesystem under BEAD_HOME) and leave a
     // symlink behind so the work dir still shows it; copy across filesystems
@@ -567,7 +568,7 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
         if swap(&tmp, &dest).is_ok() {
             // tmp now holds the old artifact
         } else {
-            let old = store.join(format!(".{}.old-{}", distvname, std::process::id()));
+            let old = crate::atomic::temp_path(&dest);
             std::fs::rename(&dest, &old)?;
             std::fs::rename(&tmp, &dest)?;
             let _ = std::fs::remove_dir_all(&old);
@@ -1220,7 +1221,7 @@ pub fn rewrite_la(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
         })
         .collect();
     if changed {
-        let tmp = file.with_extension(format!("la.tmp.{}", std::process::id()));
+        let tmp = crate::atomic::temp_path(file);
         let mut body = out.join("\n");
         if text.ends_with('\n') {
             body.push('\n');
@@ -1784,6 +1785,22 @@ mod import_tests {
         assert_eq!(std::fs::read_to_string(a.join("blib/lib/Foo.pm")).unwrap(), "fourth");
         let left: Vec<_> = std::fs::read_dir(store.join("AU")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, vec![std::ffi::OsString::from("Foo-1")]);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// an interrupted import's staging copy (`.<dist>.tmp.*`, blib/meta and all) and a build
+    /// lock aren't artifacts
+    #[test]
+    fn load_skips_dot_names() {
+        let t = std::env::temp_dir().join(format!("bead-load-dots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let store = t.join("store");
+        import(&build(&t, "a", "first"), &store, "AU", "Foo-1", false, false).unwrap();
+        super::copy_tree(&store.join("AU/Foo-1"), &store.join("AU/.Foo-1.tmp-123")).unwrap();
+        std::fs::write(store.join("AU/.Foo-1.lock"), "").unwrap();
+        let repo = super::Repository::load(&store);
+        let paths: Vec<&PathBuf> = repo.entries.iter().map(|e| &e.path).collect();
+        assert_eq!(paths, [&store.join("AU/Foo-1")]);
         let _ = std::fs::remove_dir_all(&t);
     }
 

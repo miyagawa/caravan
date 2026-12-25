@@ -257,7 +257,7 @@ fn load(http: &crate::http::Http, url: &str, file: &Path, fetch: Fetch, what: &s
             match before {
                 Some(v) => {
                     eprintln!("! {url}: the download isn't JSON ({e}); using the copy fetched before");
-                    let _ = std::fs::write(file, v.to_string());
+                    let _ = crate::atomic::write_atomic(file, v.to_string(), false);
                     Ok(v)
                 }
                 None => {
