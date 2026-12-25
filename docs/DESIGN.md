@@ -858,8 +858,10 @@ root.
 (`.git` here) or empty (no entries but `.git`; dotfiles count), and isn't `$HOME`; not with
 `PERL_CARMEL_CPANFILE` set. It writes the cpanfile `bead init` would and the same
 `.gitignore` lines (at a Git root, only the missing ones), printing each file. If the add
-fails it removes what that run created: the cpanfile, a new `.gitignore` or the lines it
-added, and a `.bead/` or snapshot that wasn't there before.
+fails or is interrupted (Ctrl-C, SIGTERM, SIGHUP) it removes what that run created: the
+cpanfile, a new `.gitignore` or the lines it added, and a `.bead/` or snapshot that wasn't
+there before (PER-189). On a signal the handler does it with plain system calls, prepared
+beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
 
 - `bead install` with no arguments installs the project the way `carmel install` does: it
   resolves the cpanfile, builds what's missing into the artifact repository and writes the snapshot. There is

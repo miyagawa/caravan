@@ -571,6 +571,28 @@ fn start_project() -> anyhow::Result<Started> {
 }
 
 impl Started {
+    /// The same as `undo`, for the signal handler: an interrupted add takes back what it
+    /// created too (PER-189)
+    fn on_signal(&self) -> runner::UndoOnSignal {
+        use runner::UndoStep;
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let mut steps = vec![(UndoStep::Unlink(cwd.join("cpanfile")), "cpanfile".to_string())];
+        if self.snapshot {
+            for f in ["cpanfile.snapshot", "cpanfile.snapshot.sha256"] {
+                steps.push((UndoStep::Unlink(cwd.join(f)), f.to_string()));
+            }
+        }
+        if self.bead_dir {
+            steps.push((UndoStep::RemoveTree(cwd.join(".bead")), ".bead/".to_string()));
+        }
+        match &self.gitignore {
+            Some(None) => steps.push((UndoStep::Unlink(cwd.join(".gitignore")), ".gitignore".to_string())),
+            Some(Some(old)) => steps.push((UndoStep::Write(cwd.join(".gitignore"), old.clone().into_bytes()), ".gitignore".to_string())),
+            None => {}
+        }
+        runner::undo_on_signal(steps)
+    }
+
     /// Remove what this run created, from the project root (the current directory)
     fn undo(self) {
         let mut gone = vec![];
@@ -623,7 +645,9 @@ fn add_main(args: Vec<String>) -> ExitCode {
     } else {
         None
     };
+    let guard = started.as_ref().map(Started::on_signal);
     let code = in_project("add", true, || carmel::main_native(std::iter::once("add".to_string()).chain(args).collect()));
+    drop(guard);
     if let Some(s) = started
         && code != ExitCode::SUCCESS
     {

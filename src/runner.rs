@@ -95,6 +95,126 @@ fn restore_now() {
     }
 }
 
+/// One thing a signal takes back of a project `bead add` started: a file it created, a file
+/// it changed (and the bytes it had), or a directory it created
+pub enum UndoStep {
+    Unlink(PathBuf),
+    Write(PathBuf, Vec<u8>),
+    RemoveTree(PathBuf),
+}
+
+/// `UndoStep`s made ready for the handler: C paths, the name each is reported by
+enum Prepared {
+    Unlink(std::ffi::CString),
+    Write(std::ffi::CString, Vec<u8>),
+    RemoveTree(std::ffi::CString),
+}
+
+struct Undo {
+    steps: Vec<(Prepared, Vec<u8>)>,
+}
+
+static UNDO: std::sync::atomic::AtomicPtr<Undo> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// While this lives, a SIGINT/SIGTERM/SIGHUP takes back what `bead add` created to start a
+/// project (PER-189); a cpanfile restore registered meanwhile is then moot
+pub struct UndoOnSignal(());
+
+impl Drop for UndoOnSignal {
+    fn drop(&mut self) {
+        // left allocated, as RESTORE is
+        UNDO.store(std::ptr::null_mut(), AtomicOrdering::SeqCst);
+    }
+}
+
+/// Take `steps` back, should a signal end bead before the guard is dropped. Each step is
+/// reported by `name` (its path relative to the project, say).
+pub fn undo_on_signal(steps: Vec<(UndoStep, String)>) -> UndoOnSignal {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).ok();
+    let steps = steps
+        .into_iter()
+        .filter_map(|(s, name)| {
+            let p = match s {
+                UndoStep::Unlink(p) => Prepared::Unlink(c(&p)?),
+                UndoStep::Write(p, b) => Prepared::Write(c(&p)?, b),
+                UndoStep::RemoveTree(p) => Prepared::RemoveTree(c(&p)?),
+            };
+            Some((p, name.into_bytes()))
+        })
+        .collect();
+    UNDO.store(Box::leak(Box::new(Undo { steps })), AtomicOrdering::SeqCst);
+    UndoOnSignal(())
+}
+
+/// The handler's part: unlink, write back and remove, with plain system calls (a directory
+/// tree by fork and exec of rm, which needs nothing else from this process). Whether there
+/// was anything to undo.
+fn undo_now() -> bool {
+    let u = UNDO.swap(std::ptr::null_mut(), AtomicOrdering::SeqCst);
+    if u.is_null() {
+        return false;
+    }
+    let u = unsafe { &*u };
+    let say = |b: &[u8]| unsafe {
+        libc::write(2, b.as_ptr().cast(), b.len());
+    };
+    let mut removed = false;
+    for (step, name) in &u.steps {
+        let gone = unsafe {
+            match step {
+                Prepared::Unlink(p) => libc::unlink(p.as_ptr()) == 0,
+                Prepared::RemoveTree(p) if libc::access(p.as_ptr(), libc::F_OK) == 0 => {
+                    let argv = [c"/bin/rm".as_ptr(), c"-rf".as_ptr(), c"--".as_ptr(), p.as_ptr(), std::ptr::null()];
+                    let envp = [std::ptr::null()];
+                    let pid = libc::fork();
+                    if pid == 0 {
+                        libc::execve(argv[0], argv.as_ptr(), envp.as_ptr());
+                        libc::_exit(127);
+                    }
+                    if pid > 0 {
+                        let mut status = 0;
+                        libc::waitpid(pid, &mut status, 0);
+                    }
+                    libc::access(p.as_ptr(), libc::F_OK) != 0
+                }
+                _ => false,
+            }
+        };
+        if gone {
+            say(if removed { b", " } else { b"\n! Removed " });
+            say(name);
+            removed = true;
+        }
+    }
+    if removed {
+        say(b"\n");
+    }
+    for (step, name) in &u.steps {
+        if let Prepared::Write(p, bytes) = step {
+            unsafe {
+                let fd = libc::open(p.as_ptr(), libc::O_WRONLY | libc::O_TRUNC | libc::O_CREAT, 0o644 as libc::c_uint);
+                if fd < 0 {
+                    continue;
+                }
+                let mut done = 0;
+                while done < bytes.len() {
+                    let n = libc::write(fd, bytes[done..].as_ptr().cast(), bytes.len() - done);
+                    if n <= 0 {
+                        break;
+                    }
+                    done += n as usize;
+                }
+                libc::close(fd);
+            }
+            say(b"! Restored ");
+            say(name);
+            say(b"\n");
+        }
+    }
+    true
+}
+
 extern "C" fn forward_signal(sig: libc::c_int) {
     for slot in RUNNING.iter() {
         let pid = slot.load(AtomicOrdering::SeqCst);
@@ -104,7 +224,12 @@ extern "C" fn forward_signal(sig: libc::c_int) {
             }
         }
     }
-    restore_now();
+    // a project the add started goes as a whole, its cpanfile with it
+    if undo_now() {
+        RESTORE.store(std::ptr::null_mut(), AtomicOrdering::SeqCst);
+    } else {
+        restore_now();
+    }
     crate::event::clear_line_on_signal();
     unsafe {
         libc::signal(sig, libc::SIG_DFL);

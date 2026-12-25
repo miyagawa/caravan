@@ -72,7 +72,7 @@ With no `cpanfile` here or above, `bead add` starts a project: it creates the
 `.gitignore` (only the lines it lacks). It does this only at a Git root or in an
 empty directory (one with no entries but `.git`; dotfiles count), and never in
 your home directory. It prints each file it creates, and removes them again if
-the add fails. Inside a project, from any subdirectory, it adds to the
+the add fails or you interrupt it. Inside a project, from any subdirectory, it adds to the
 project's `cpanfile`. Elsewhere, or for an empty cpanfile, run `bead init`
 first. The project uses the perl on your `PATH`; to pin a version for everyone,
 see [Manage perls](#manage-perls).

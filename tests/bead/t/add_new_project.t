@@ -1,11 +1,13 @@
 # bead: `bead add` with no project here or above starts one (PER-137), at a Git root or in
 # an empty directory (no entries but .git; dotfiles count), never in $HOME. It writes the
 # cpanfile and bead init's .gitignore lines, says which files it created, and removes them
-# again when the add fails. In a project's subdirectory it adds to the project's cpanfile.
+# again when the add fails or is interrupted. In a project's subdirectory it adds to the project's cpanfile.
 use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'carmel';
+use POSIX ();
+use Time::HiRes ();
 
 
 my $bead = Bead::Test::bead_bin();
@@ -44,6 +46,41 @@ subtest 'a failed add removes what it created' => sub {
     isnt $app->exit_code, 0, "add fails";
     is $app->dir->child('.gitignore')->slurp, "*.o\n", ".gitignore restored";
     ok !$app->dir->child('cpanfile')->exists, "no cpanfile left";
+};
+
+# PER-189: Ctrl-C during the install takes the project back too, not only the cpanfile edit
+subtest 'an interrupted add removes what it created' => sub {
+    my $app = cli();
+    $app->cmd_ok("git", "init", "-q", ".");
+    $app->write_file(".gitignore", "*.o\n");
+    my $started = $app->dir->child('.git/started');
+    my $root = $app->dir->child('vendor/Bead-Test-NewSlow-1');
+    $root->child('lib/Bead/Test')->mkpath;
+    $root->child('Makefile.PL')->spew(qq{use ExtUtils::MakeMaker;\nopen my \$fh, '>', '$started'; close \$fh; sleep 60;\nWriteMakefile(NAME => "Bead::Test::NewSlow", VERSION_FROM => "lib/Bead/Test/NewSlow.pm");\n});
+    $root->child('lib/Bead/Test/NewSlow.pm')->spew(qq{package Bead::Test::NewSlow;\nour \$VERSION = "1";\n1;\n});
+    $root->child('META.json')->spew(qq({"name":"Bead-Test-NewSlow","version":"1","meta-spec":{"version":2},"provides":{"Bead::Test::NewSlow":{"file":"lib/Bead/Test/NewSlow.pm","version":"1"}}}\n));
+    my %env = $app->_env;
+    my $pid = fork // die;
+    if (!$pid) {
+        @ENV{keys %env} = values %env;
+        chdir $app->dir or die;
+        open STDOUT, '>', $app->dir->child('.git/out') or die;
+        open STDERR, '>', $app->dir->child('.git/err') or die;
+        exec $bead, "add", "./vendor/Bead-Test-NewSlow-1";
+        POSIX::_exit(127);
+    }
+    my $deadline = time + 60;
+    Time::HiRes::sleep(0.1) until -e $started || time > $deadline;
+    ok -e $started, "the build started" or diag $app->dir->child('.git/err')->slurp;
+    ok $app->dir->child('cpanfile')->exists, "the cpanfile exists meanwhile";
+    kill 'INT', $pid;
+    waitpid $pid, 0;
+    is $? & 127, POSIX::SIGINT(), "bead died of the SIGINT";
+    ok !$app->dir->child($_)->exists, "no $_ left" for qw(cpanfile cpanfile.snapshot .bead);
+    is $app->dir->child('.gitignore')->slurp, "*.o\n", ".gitignore restored";
+    my $err = $app->dir->child('.git/err')->slurp;
+    like $err, qr/! Removed cpanfile/, "says what it removed";
+    like $err, qr/! Restored \.gitignore/;
 };
 
 subtest 'an empty directory, without Git' => sub {

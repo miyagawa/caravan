@@ -32,8 +32,8 @@ Add requirements to the cpanfile, then run bead install to update cpanfile.snaps
 bead looks for the project's cpanfile here and in the directories above, up to the
 Git root. With none, it starts a project here when this directory is a Git root or
 empty (no entries but .git; dotfiles count), never in $HOME: it creates the cpanfile,
-adds local/ and .bead/ to .gitignore at a Git root, and removes both again if the add
-fails. Elsewhere, run bead init first.
+adds local/ and .bead/ to .gitignore at a Git root, and removes what it created again if
+the add fails or is interrupted. Elsewhere, run bead init first.
 
   bead add Plack               Require any version
   bead add Try::Tiny@0.30      Require exactly 0.30
