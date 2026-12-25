@@ -1,5 +1,5 @@
 # bead: an XS module linked against an Alien's shared library keeps working when its
-# rollout moves away from the store (Carmel #61): the library path is rewritten to
+# rollout moves away from the artifact repository (Carmel #61): the library path is rewritten to
 # @loader_path (macOS) or $ORIGIN (Linux's RUNPATH) and the library is rolled out with it,
 # though HTML::T5 needs Alien::TidyHTML5 only at configure time.
 use strict;
@@ -16,11 +16,11 @@ my $app = cli();
 $app->write_cpanfile("requires 'HTML::T5';\n");
 $app->run_ok("install");
 # some toolchains link the bundle with no LC_RPATH at all, so it can't find @rpath/libtidy
-# even in the store (seen on GitHub's macOS runners): nothing for a rollout to rewrite
+# even in the artifact repository (seen on GitHub's macOS runners): nothing for a rollout to rewrite
 $app->run("exec", "perl", "-MHTML::T5", "-e", "print q{ok}");
 if ($app->stdout ne "ok") {
     diag $app->stderr;
-    pass "skipped: HTML::T5 doesn't load from the store here either";
+    pass "skipped: HTML::T5 doesn't load from the artifact repository here either";
     done_testing;
     exit;
 }
@@ -32,11 +32,11 @@ ok $bundle, "rolled out $name";
 if ($^O eq 'darwin') {
     my $cmds = `otool -l $bundle`;
     like $cmds, qr{path \@loader_path/}, "rpath is relative";
-    unlike $cmds, qr{path .*/builds/}, "no rpath into the store";
+    unlike $cmds, qr{path .*/builds/}, "no rpath into the artifact repository";
 } else {
     my $dyn = `readelf -d $bundle`;
     diag grep { /PATH/ } split /^/m, $dyn;
-    unlike $dyn, qr{R(?:UN)?PATH.*/builds/}, "no RUNPATH into the store";
+    unlike $dyn, qr{R(?:UN)?PATH.*/builds/}, "no RUNPATH into the artifact repository";
 }
 
 my $elsewhere = Path::Tiny->tempdir;

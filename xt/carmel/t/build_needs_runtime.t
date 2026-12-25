@@ -1,4 +1,4 @@
-# bead: store builds run make while their runtime requirements install (PER-53). A dist
+# bead: builds into the artifact repository run make while their runtime requirements install (PER-53). A dist
 # whose make loads a module it declares only as a runtime requirement builds again once
 # they are done, instead of failing. (Digest::SHA3: an XS build, and not installed in a usual
 # perl, whose site_perl make would otherwise find it in.)

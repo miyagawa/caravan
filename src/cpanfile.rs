@@ -26,7 +26,7 @@ pub struct ModuleOptions {
 }
 
 impl ModuleOptions {
-    /// A build made with these options is a different build: this names it in the store
+    /// A build made with these options is a different build: this names it in the artifact repository
     /// (`<PAUSEID>@<key>/Dist-1.0`) and install.json. None without build options.
     pub fn build_key(&self) -> Option<String> {
         if self.configure_args.is_none() && self.env.is_empty() {

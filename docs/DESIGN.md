@@ -21,9 +21,9 @@ Status: phases 1 to 4 done; the four ported suites pass. Updated with the user's
 - **Scope:** cpanm, Carmel and Carton in full, and a thin cpm shim (`cpm install` and its
   common options; no plugins or alternative resolver/builder engines). Their integration
   tests are ported into xt/ (cpanm, carmel, carton, cpm suites) and all pass.
-- **Artifact store (Carmel/cpm style) is the core model.** Dists are built once into a
-  store and not installed; `exec`/`run` put the right artifacts into @INC dynamically, and
-  `install -L local` (or `carmel rollout`) copies them into a directory on demand. See "Artifact store".
+- **Artifact repository (Carmel/cpm style) is the core model.** Dists are built once into an
+  artifact repository and not installed; `exec`/`run` put the right artifacts into @INC dynamically, and
+  `install -L local` (or `carmel rollout`) copies them into a directory on demand. See "Artifact repository".
 - **Perl management** (`bead perl install`, `.perl-version` pin) is phase 4. The code keeps
   room for it: every perl-specific value is reached through a `Perl` handle (path, version,
   archname, Config values), never a global.
@@ -39,7 +39,7 @@ Native commands (`bead --help` has the full list and options):
 | bead | Perl original | notes |
 |---|---|---|
 | `init [--perl VER]` | (new) | cpanfile, `.perl-version` pin, `local/` in .gitignore |
-| `install` | carmel install | the cpanfile into the store + cpanfile.snapshot; `--frozen`: exactly the snapshot; `--cached`: from vendor/cache only |
+| `install` | carmel install | the cpanfile into the artifact repository + cpanfile.snapshot; `--frozen`: exactly the snapshot; `--cached`: from vendor/cache only |
 | `install -L local` | carmel rollout / carton install | ... and copy the project's runtime modules into `local/` (skipped when unchanged) |
 | `install -L DIR Foo` / `-g Foo` | uv pip install --target / --system | modules into a lib, never the cpanfile (in a project too) |
 | `add Foo Foo@1.2 'Foo>=1.0,<2'` / `remove Foo` | (new, uv style) | edit the cpanfile, then install |
@@ -103,7 +103,7 @@ remove it when the work goes back to perl.
 | `unpack.rs` | Archive::Tar / `tar`, Archive::Zip | no tar binary needed; parallel unpack | unit tests, xt suites, xt/diff | path sanitizing; `BEAD_DISABLE=par-unpack` |
 | `perl.rs` `Layout`, `.bead/Bead/Setup.pm` | local::lib's paths and env; Carmel::Setup | | xt suites | |
 
-## Artifact store
+## Artifact repository
 
 Carmel keeps built distributions in `~/.carmel/<perl-version>-<archname>/builds/<Dist-1.0>/`
 and cpm keeps prebuilt ones in `~/.perl-cpm/builds/`. bead does the same, and makes it
@@ -115,12 +115,12 @@ the default way of working:
   changes the build output (configure args, PUREPERL_ONLY, and for XS the perl binary's id).
 - Several versions of a dist live side by side. A build is immutable once written, so it can
   be shared by every project that uses that perl.
-- **Resolution against the store:** a requirement that a stored artifact satisfies (by its
+- **Resolution against the artifacts:** a requirement that an artifact satisfies (by its
   provides) needs no fetch or build. Only missing dists are fetched and built. When the
-  snapshot and the store don't already satisfy the cpanfile, the engine resolves the whole
-  project in one pass (the snapshot's pins first, then the index; store builds it reuses
+  snapshot and the artifact repository don't already satisfy the cpanfile, the engine resolves the whole
+  project in one pass (the snapshot's pins first, then the index; artifacts it reuses
   count as its choice), and the project's set is what it chose, not whatever else in the
-  store also satisfies a requirement. `bead cpm install -L DIR Foo` uses the same engine, so
+  artifact repository also satisfies a requirement. `bead cpm install -L DIR Foo` uses the same engine, so
   both pick the same versions (PER-52 phase 1).
 - **`bead exec cmd`**: run cmd with PERL5LIB = the resolved artifacts' blib/lib + blib/arch
   dirs and PATH = their blib/script dirs, from `.bead/env.json`. Nothing is copied.
@@ -128,13 +128,13 @@ the default way of working:
 - **`bead install -L local`** (Carmel's rollout, Carton's local/) copies the runtime
   artifacts into a lib on demand (clonefile/hardlinks where possible), and
   **`bead package`** puts the archives into vendor/cache for offline installs.
-- **Builds against the store:** a dist being built gets its deps' blib dirs in PERL5LIB, not
+- **Builds against the artifacts:** a dist being built gets its deps' blib dirs in PERL5LIB, not
   an installed tree. That is also what makes the scheduler fast: a dependent can configure
   and build as soon as its deps are *built*. Their tests can still be running, and a dep
-  whose tests fail fails its dependents before anything is committed to the store or rolled
+  whose tests fail fails its dependents before anything is committed to the artifact repository or rolled
   out.
 - The cpanm wrapper keeps real installs (`make install` into -L/-l/site), because that is
-  what cpanm users expect. It can still take its builds from the store.
+  what cpanm users expect. It can still take its builds from the artifact repository.
 
 ## Performance plan
 
@@ -147,7 +147,7 @@ Where the time goes, and the order of attack (from the user):
 | Tree-based parallel dependency resolution | done (each dist resolves its deps concurrently) |
 | Don't run tests while installing (user: a mis-feature). `bead install` skips them by default (`--test` opts in); the cpanm wrapper keeps cpanm's default | done |
 | Skip building (`x_static_install: 1`) and testing (`--no-test`) | done |
-| Skip `make install` (artifacts are copied from the store, not installed) | done |
+| Skip `make install` (artifacts are copied from the artifact repository, not installed) | done |
 | Build once into blib and load from there (Carmel/cpm artifacts) | in progress |
 
 Static install is opt-in, as in cpm and `cpanm --static-install`: only a dist whose META.json
@@ -158,7 +158,7 @@ that only copy files); a differential test against cpanm on the top 2,000 dists 
 guesses dropping scripts and files, and they gave only 1.3-1.4x on Plack, Moose and
 Dist::Zilla, so they were removed (PER-69). bead's speed comes from scheduling instead:
 parallel builds and `make -j`, starting a build while its runtime prereqs install, and
-copying finished builds from the store.
+copying finished builds from the artifact repository.
 
 Plack with tests, cold cache: bead 1:23 vs cpanm 2:50; tests dominate (a few suites sleep
 for 15-40s on the dependency chain). That is not worth optimizing: tests at install time are
@@ -169,7 +169,7 @@ a mis-feature. Testing belongs to a Carmel-managed project instead:
 Once cpanfile + snapshot determine the exact set of artifacts, `test-deps` runs the test
 suite of every one of them against exactly that set: each dist's tests see the resolved
 artifacts' blibs on @INC (as `exec` does) plus its own blib. Test-only requirements are
-resolved against the store (built if missing) and put on @INC for the tests only; they never
+resolved against the artifact repository (built if missing) and put on @INC for the tests only; they never
 enter the snapshot or MySetup. Suites run in parallel (`-j`); the output is one line per
 dist and a summary, with each dist's output in a log, and the exit code says whether all
 passed. This answers "does my locked dependency set work on this perl/platform?" in one
@@ -237,7 +237,7 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
   plus a .packlist and the MYMETA) is stored in `~/.bead/builds/<perl-archname>-<perl-version>/<Dist-Version>-<hash>/`.
   The key includes the perl binary's version and archname, and the resolved versions of its XS deps.
 - Dependents are configured, built and tested against their deps' blib dirs (PERL5LIB built
-  from the store). Nothing is written into the target until the end.
+  from the artifact repository). Nothing is written into the target until the end.
 - **Install** links (hardlink, falling back to copy) the needed builds into the target
   (`local/`, `-L dir`, or site_perl), updating packlists in one place. Install never races.
 - A second project, or `bead install` after `rm -rf local`, gets instant installs from the
@@ -268,7 +268,7 @@ sorted by pathname. The file is on by default; `BEAD_NO_INTEGRITY=1` turns it of
 
 * Each build records its archive's sha256 in the artifact's install.json.
 * A download whose hash differs from the lock fails before unpacking.
-* A store artifact built from other bytes than the lock fails the install before
+* An artifact built from other bytes than the lock fails the install before
   MySetup, the snapshot or local/ are written.
 * Artifacts from before hashes were recorded get theirs from the archive in the
   download cache.
@@ -344,9 +344,9 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
 - Decided (user, 2026-12-23):
   - #55: a cpanfile `mirror` is searched first, CPAN is the fallback, so pins work.
     `BEAD_MIRROR_ONLY=1` keeps DarkPAN-only.
-  - #60: the store is `builds/<perl>-<arch>/<PAUSEID>/<Dist-Version>`.
+  - #60: the artifact repository is `builds/<perl>-<arch>/<PAUSEID>/<Dist-Version>`.
   - #65: in `install`, a requirement that's not in the snapshot resolves to CPAN's latest,
-    not whatever satisfying artifact happens to be in the local store. `update` and pins
+    not whatever satisfying artifact happens to be in the local artifact repository. `update` and pins
     are unaffected.
 - Later: #86/#83/PR #103/PR #85 (code diff, changes), #104 (rollout --install), #78 (help),
   #61 (Alien relocation: skip artifacts for Alien-based dists), #109 (Net::SNMP::Util
@@ -355,10 +355,10 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
 ## Only the runtime closure is installed
 
 Like cpm's `--final-install=runtime` and `carmel rollout`: configure/build dependencies are
-built (into the artifact store) and on @INC while their dependents build, but they're not
+built (into the artifact repository) and on @INC while their dependents build, but they're not
 installed. Only the runtime closure of the targets goes into the lib:
 
-- `bead install -L dir`: builds into the store through a staging lib, then installs the
+- `bead install -L dir`: builds into the artifact repository through a staging lib, then installs the
   targets' runtime closure into `dir` (files, .packlist, .meta). What's already in `dir`
   satisfies dependencies. Prebuilt artifacts are reused, so a second project gets Plack in 0.3s.
 - `bead carmel`: the snapshot keeps everything (build deps stay pinned for reproducible
@@ -371,11 +371,11 @@ lists Test::Deep there). cpm has no heuristic for that; it falls out of the same
 ## Carton
 
 `bead carton ...` (or `bead` installed as `carton`) runs Carton's commands on Carmel's
-machinery: the artifact store, the resolver and cpanfile.snapshot. Carton's behaviour
+machinery: the artifact repository, the resolver and cpanfile.snapshot. Carton's behaviour
 was largely an accident of its cpanm-based implementation, so this keeps its command
 surface and files and fixes the rest.
 
-- `install` builds into the store and always materializes `local/`, next to the cpanfile
+- `install` builds into the artifact repository and always materializes `local/`, next to the cpanfile
   (or `--path` / PERL_CARTON_PATH). Only the runtime closure of the selected cpanfile
   requirements goes in, as with `carmel rollout`. It writes no `.carmel/`.
 - `--without develop,feature` decides what goes into local/. The snapshot always pins the
@@ -398,7 +398,7 @@ surface and files and fixes the rest.
 
 Fixed in the shared resolver along the way (Carmel benefits too):
 - A cpanfile `dist => 'AUTHOR/Dist-1.0.tar.gz'` pins the module to that distribution,
-  even when the store has a newer one that satisfies the version.
+  even when the artifact repository has a newer one that satisfies the version.
 - Requirements new to the snapshot (all of them, without a snapshot) resolve to the
   index's version exactly. The index is the project mirror's if there is one, else
   CPAN's. Before, it was CPAN's only, and as a minimum.
@@ -430,12 +430,12 @@ Fixed in the shared resolver along the way (Carmel benefits too):
   can, bead warns and uses the PATH perl.
 - `carmel exec` and `carton exec` put the selected perl's bin (pinned or cpanfile-selected) first
   in PATH.
-- The artifact store is keyed by `<perl version>-<archname>`, so several perls share one
+- The artifact repository is keyed by `<perl version>-<archname>`, so several perls share one
   `$BEAD_HOME`.
 
 ## The native front end: Carmel-style projects
 
-`bead` works the way Carmel does: modules are built into the artifact store, a project is a
+`bead` works the way Carmel does: modules are built into the artifact repository, a project is a
 cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless you ask for it.
 
 The native commands (install, add, remove, update, package, exec, run) work only in a
@@ -448,7 +448,7 @@ project they say so and point to `bead init` and `bead cpanm`. `bead init` and `
 work anywhere; `bead perl pin` writes the root's `.perl-version`.
 
 - `bead install` with no arguments installs the project the way `carmel install` does: it
-  resolves the cpanfile, builds what's missing into the store and writes the snapshot. There is
+  resolves the cpanfile, builds what's missing into the artifact repository and writes the snapshot. There is
   no `local/`. `--frozen` (alias `--deployment`) installs only what the snapshot has.
 - `bead install -L DIR` with no targets does the same, then rolls the project out into DIR.
   DIR is replaced as a whole, so it must be new, empty, or made by an earlier rollout (it has a
@@ -461,7 +461,7 @@ work anywhere; `bead perl pin` writes the root's `.perl-version`.
     `on 'P' => sub { ... }`.
   - The project is installed afterwards. If that fails, the cpanfile is restored.
 - `bead remove Foo` drops `Foo`'s requires lines and installs.
-- `bead exec CMD` runs against the store, with the project's perl. `bead run X` is uv's
+- `bead exec CMD` runs against the artifact repository, with the project's perl. `bead run X` is uv's
   `run`: a script (`.pl`, `.t`, or a perl `#!`, whatever perl it names) or a perl switch
   (`-e`, `-MFoo`) goes to the project's perl, anything else runs as with exec. (Carmel's
   `run`, exec without replacing the process, isn't native; `bead carmel run` keeps it.)

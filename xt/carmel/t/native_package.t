@@ -1,6 +1,6 @@
 # bead: `bead package` writes vendor/cache (like carmel package / carton bundle), and
 # on another host `bead install --cached` installs the project from it, downloading
-# nothing: a fresh store and download cache end up with no archives fetched from CPAN.
+# nothing: a fresh artifact repository and download cache end up with no archives fetched from CPAN.
 use strict;
 use Test::More;
 use Bead::XT;

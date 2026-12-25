@@ -19,7 +19,7 @@ my $perl = sub {
     my $out = `cd $dir && $^X -I.bead -MBead::Setup -MConfig -e '$code' 2>&1`;
     $out;
 };
-is $perl->('require Try::Tiny; print $Try::Tiny::VERSION'), "0.30", "the project's Try::Tiny, from the store";
+is $perl->('require Try::Tiny; print $Try::Tiny::VERSION'), "0.30", "the project's Try::Tiny, from the artifact repository";
 like $perl->('require Try::Tiny; print $INC{q{Try/Tiny.pm}}'), qr{/builds/.*/Try-Tiny-0\.30/}, "loaded from its build";
 is $perl->('print scalar grep { $_ eq $Config{sitelibexp} } @INC'), "0", "site_perl is off \@INC";
 

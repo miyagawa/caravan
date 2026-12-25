@@ -1,4 +1,4 @@
-# bead: cpanfile `git => URL, ref => REF` builds that commit into the store.
+# bead: cpanfile `git => URL, ref => REF` builds that commit into the artifact repository.
 use strict;
 use Test::More;
 use Bead::XT;

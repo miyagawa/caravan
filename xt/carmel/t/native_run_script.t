@@ -1,5 +1,5 @@
 # bead: `bead run` gives a script its own environment, as `uv run` does with inline
-# metadata (PER-72): a =for cpanfile or =begin cpanfile block, or --with, installs into the store once and runs
+# metadata (PER-72): a =for cpanfile or =begin cpanfile block, or --with, installs into the artifact repository once and runs
 # with exactly those modules, in a project or not; a project's own modules aren't in it.
 use strict;
 use Test::More;

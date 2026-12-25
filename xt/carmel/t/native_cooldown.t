@@ -42,11 +42,11 @@ like $app->stdout, qr/^ \+ Try-Tiny 0\.32$/m, "no cooldown: the latest";
     like $snap->(), qr/^  Try-Tiny-0\.32$/m, "what the snapshot pins is never cooled down";
 
     {
-        # PER-116: with an empty store too (a fresh CI machine), not "no older release fits"
+        # PER-116: with an empty artifact repository too (a fresh CI machine), not "no older release fits"
         # the harness sets BEAD_HOME for each command: env sets the empty one after it
         require File::Temp;
         $app->cmd_ok("env", "BEAD_HOME=" . File::Temp::tempdir(CLEANUP => 1), $bead, "install");
-        like $snap->(), qr/^  Try-Tiny-0\.32$/m, "what the snapshot pins is never cooled down, from an empty store";
+        like $snap->(), qr/^  Try-Tiny-0\.32$/m, "what the snapshot pins is never cooled down, from an empty artifact repository";
     }
 
     $app->cmd_ok($bead, "update");

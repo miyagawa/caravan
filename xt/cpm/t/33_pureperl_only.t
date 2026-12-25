@@ -20,7 +20,7 @@ subtest env => sub () {
     is $r->exit, 0 or diag $r->err, $r->log;
     unlike $r->log, qr{cc.*Scalar.Induce\.o};
     # ported: cpm logs the options it passes; bead turns them into --pp
-    ok glob($r->home . "/builds/*-pp/*/Scalar-Induce-*"), "built into the pure-Perl store";
+    ok glob($r->home . "/builds/*-pp/*/Scalar-Induce-*"), "built into the pure-Perl artifact repository";
     note $r->log;
 };
 

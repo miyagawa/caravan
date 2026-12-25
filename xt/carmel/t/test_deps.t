@@ -1,5 +1,5 @@
 # bead: `carmel test-deps` runs the resolved set's test suites, each in a disposable
-# copy of its artifact, never inside the store.
+# copy of its artifact, never inside the artifact repository.
 use strict;
 use Test::More;
 use Bead::XT::CLI 'carmel';

@@ -1,7 +1,8 @@
-//! The artifact store (Carmel/cpm style): each distribution is built once into
+//! The artifact repository (Carmel/cpm style): each distribution is built once into
 //! `<BEAD_HOME>/builds/<perl version>-<archname>/<Dist-Version>/` (the build directory,
 //! with `blib/` and `blib/meta/{install.json,MYMETA.json}`). Projects resolve against the
-//! store and load modules straight from the blib directories, or roll them out into a lib.
+//! artifacts and load modules straight from their blib directories, or roll them out into
+//! a lib.
 
 use crate::meta::Meta;
 use crate::requirements::Requirements;
@@ -12,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// A built distribution in the store. `blib/meta/install.json` (cpanm's .meta format) is
+/// A built distribution in the artifact repository. `blib/meta/install.json` (cpanm's .meta format) is
 /// read once, at load: the known-bad metadata is patched and `provides` cleaned there.
 #[derive(Debug)]
 pub struct Artifact {
@@ -333,10 +334,10 @@ fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// All artifacts in a store directory. Loading only lists the directories; an artifact's
+/// All artifacts in a artifact repository directory. Loading only lists the directories; an artifact's
 /// install.json is read when it's asked for, and the package index is built the first
 /// time a lookup by package needs it, so resolving a pinned snapshot reads only the
-/// pinned artifacts however big the store is.
+/// pinned artifacts however big the artifact repository is.
 pub struct Repository {
     entries: Vec<Entry>,
     /// directory name (Dist-Version) -> entries
@@ -354,7 +355,7 @@ struct Entry {
 impl Repository {
     pub fn load(path: &Path) -> Repository {
         let mut repo = Repository { entries: vec![], by_name: HashMap::new(), by_path: HashMap::new(), packages: OnceLock::new() };
-        // <store>/<PAUSEID>/<Dist-Version>/blib
+        // <builds>/<PAUSEID>/<Dist-Version>/blib
         let list = |d: &Path| -> Vec<PathBuf> {
             let mut v: Vec<PathBuf> = std::fs::read_dir(d)
                 .into_iter()
@@ -367,7 +368,7 @@ impl Repository {
             v
         };
         for author in list(path) {
-            // a pre-PAUSE-ID store had <Dist-Version>/blib right here: move it under its author
+            // a pre-PAUSE-ID artifact repository had <Dist-Version>/blib right here: move it under its author
             if author.join("blib/meta/install.json").is_file() {
                 if let Some(moved) = migrate_flat(path, &author) {
                     repo.add(moved);
@@ -452,7 +453,7 @@ impl Repository {
     }
 
     /// The artifact of `distname` (as a snapshot names it) providing `pkg`: looked up by
-    /// its directory first, without reading the rest of the store.
+    /// its directory first, without reading the rest of the artifact repository.
     pub fn find_dist(&self, pkg: &str, distname: &str) -> Option<&Artifact> {
         if let Some(ix) = self.by_name.get(distname)
             && let Some(a) = ix.iter().filter_map(|&i| self.get(i)).find(|a| a.distname() == distname)
@@ -464,7 +465,7 @@ impl Repository {
 
     /// The first artifact of `distname` providing `pkg` that `cb` accepts, as find_match
     /// would pick it, but looked up by directory first: a project no-op then reads only its
-    /// snapshot's artifacts, not the whole store (PER-66).
+    /// snapshot's artifacts, not the whole artifact repository (PER-66).
     pub fn find_dist_where(&self, pkg: &str, distname: &str, cb: impl Fn(&Artifact) -> bool) -> Option<&Artifact> {
         if let Some(ix) = self.by_name.get(distname)
             && let Some(a) = ix.iter().filter_map(|&i| self.get(i)).find(|a| a.distname() == distname && a.provides().contains_key(pkg) && cb(a))
@@ -479,8 +480,8 @@ impl Repository {
     }
 }
 
-/// Move an artifact from the old flat layout (<store>/<Dist-Version>) to
-/// <store>/<PAUSEID>/<Dist-Version>, using its install.json pathname.
+/// Move an artifact from the old flat layout (<builds>/<Dist-Version>) to
+/// <builds>/<PAUSEID>/<Dist-Version>, using its install.json pathname.
 fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(dir.join("blib/meta/install.json")).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
@@ -497,7 +498,7 @@ fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
     Some(dest)
 }
 
-/// Where a distribution's artifact lives: <store>/<PAUSEID>/<Dist-Version>.
+/// Where a distribution's artifact lives: <builds>/<PAUSEID>/<Dist-Version>.
 /// A Perl package name: Foo, Foo::Bar, Foo::Bar_2 (what a snapshot's provides may hold)
 /// A package name as Perl takes one: only the first part can't start with a digit, so
 /// Encode::JP::2022_JP is one (PER-116: it was dropped from the artifact's provides)
@@ -511,7 +512,7 @@ pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> PathBuf {
     store.join(if cpanid.is_empty() { "_" } else { cpanid }).join(distvname)
 }
 
-/// Copy a build directory into the store, replacing what's there (atomically, by rename).
+/// Copy a build directory into the artifact repository, replacing what's there (atomically, by rename).
 pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, copy: bool) -> Result<PathBuf> {
     let store = &artifact_dir(store, cpanid, distvname).parent().unwrap().to_path_buf();
     std::fs::create_dir_all(store)?;
@@ -679,7 +680,7 @@ for my $job (@{ $req->{jobs} }) {
 
 /// Install artifacts' blib directories into `layout` with the perl's own ExtUtils::Install
 /// (PER-98): the dist's INSTALL.SKIP, blib/lib going to the arch dir when blib/arch has files,
-/// modes and mtimes are all ExtUtils::Install's. Then links into the store in XS modules are
+/// modes and mtimes are all ExtUtils::Install's. Then links into the artifact repository in XS modules are
 /// rewritten (relink_macho / relink_elf). Returns each artifact's installed files, in order.
 ///
 /// A few perls share the work; artifacts that ship the same file go to the same one, in their
@@ -752,7 +753,7 @@ pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout) -> Vec<Result
         for ((job, manifest), r) in jobs.iter().zip(&manifests).zip(&results) {
             let (Ok(files), Some(store)) = (r, job.dir.parent().and_then(Path::parent).and_then(Path::parent)) else { continue };
             let to_dir = blib_targets(manifest, layout);
-            // libtool archives: store paths in them become the lib's, as cpanm's are (PER-97)
+            // libtool archives: artifact paths in them become the lib's, as cpanm's are (PER-97)
             for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "la")) {
                 rewrite_la(f, &|p: &str| {
                     let rest = Path::new(p).strip_prefix(store).ok()?;
@@ -950,9 +951,9 @@ pub fn par_each<T: Sync>(items: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Re
     }
 }
 
-/// A rolled-out XS module can point into the store for a shared library another dist
+/// A rolled-out XS module can point into the artifact repository for a shared library another dist
 /// built, Alien:: ones mostly (an rpath to Alien-TidyHTML5's blib, Carmel #61), and then
-/// breaks once the copy moves to a host without the store. Such paths are rewritten to
+/// breaks once the copy moves to a host without the artifact repository. Such paths are rewritten to
 /// @loader_path-relative ones into the same layout (where that dist is rolled out too),
 /// and the file is signed again (arm64 refuses unsigned code). Best effort: without
 /// otool/install_name_tool it stays as it was.
@@ -1074,11 +1075,11 @@ fn trim_slash(p: &str) -> String {
 /// of its shared libraries, and the libraries linked against them load them from there; its
 /// .la files, and on Linux the RUNPATH of an XS module linked against an Alien library (Tickit.so
 /// against libtickit), also name the dependencies' work dirs. Nothing is there later, so the
-/// next link fails, or the module doesn't load (PER-97, PER-113). Point them into the store: a
+/// next link fails, or the module doesn't load (PER-97, PER-113). Point them into the artifact repository: a
 /// path under `staging_arch` to this artifact's blib/arch when it has it, else to the closure
 /// artifact that has it; a dir that resolves into an artifact (a work dir left as a symlink to
-/// the store) to where it resolves. An ELF RUNPATH entry is rewritten in place, so it gets the
-/// shorter of an `$ORIGIN`-relative path and the store path. Rollout then makes them the lib's.
+/// the artifact repository) to where it resolves. An ELF RUNPATH entry is rewritten in place, so it gets the
+/// shorter of an `$ORIGIN`-relative path and the artifact repository path. Rollout then makes them the lib's.
 pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBuf]) {
     let arch = artifact.join("blib/arch");
     let mut files = vec![];
@@ -1095,7 +1096,7 @@ pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBu
     if cfg!(target_os = "macos") {
         let needle = staging_arch.to_string_lossy();
         for f in others.iter().filter(|f| may_be_macho(f) && !f.is_symlink()) {
-            // a library's own install name is where it is in the store
+            // a library's own install name is where it is in the artifact repository
             let id = |p: &str| Path::new(p).strip_prefix(staging_arch).ok().map(|_| f.display().to_string());
             edit_macho(f, &needle, &in_staging, &id);
         }
@@ -1109,7 +1110,7 @@ pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBu
         (real != path && closure.iter().chain(std::iter::once(&artifact.to_path_buf())).any(|c| real.starts_with(c))).then(|| real.display().to_string())
     };
     if cfg!(target_os = "linux") {
-        // the shorter of the relative and the store path, so it more likely fits
+        // the shorter of the relative and the artifact repository path, so it more likely fits
         for f in others.iter().filter(|f| may_be_macho(f) && !f.is_symlink()) {
             let Some(dir) = f.parent().and_then(|d| std::fs::canonicalize(d).ok()) else { continue };
             let rel = |p: &str| -> Option<String> {
@@ -1126,7 +1127,7 @@ pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBu
     }
 }
 
-/// A store path's rolled-out location (<store>/<AUTHOR>/<Dist>/blib/<d>/REST -> to_dir(d)/REST),
+/// An artifact path's rolled-out location (<builds>/<AUTHOR>/<Dist>/blib/<d>/REST -> to_dir(d)/REST),
 /// relative to `dir`. The library's dist may not be rolled out: Alien:: dists are often
 /// configure-time requirements only, yet their shared libraries are loaded at run time, so
 /// it's copied there then.
@@ -1148,11 +1149,11 @@ fn rolled_out(p: &str, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>, d
     Some(relative_path(&dir, &target))
 }
 
-/// Linux's side of relink_macho: an ELF's DT_RUNPATH / DT_RPATH entries into the store become
+/// Linux's side of relink_macho: an ELF's DT_RUNPATH / DT_RPATH entries into the artifact repository become
 /// `$ORIGIN`-relative ones into the layout, written in place (padded with NULs) when they fit,
-/// which they do unless the rollout is deeper than the store. An entry is into the store when
-/// it's a store path, a `$ORIGIN`-relative one (fix_staging_paths writes those), resolved from
-/// `src`, the file's own place in the store, or a work dir that resolves into the store.
+/// which they do unless the rollout is deeper than the artifact repository. An entry is into the artifact repository when
+/// it's a artifact repository path, a `$ORIGIN`-relative one (fix_staging_paths writes those), resolved from
+/// `src`, the file's own place in the artifact repository, or a work dir that resolves into the artifact repository.
 fn relink_elf(file: &Path, src: Option<&Path>, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>) {
     let Some(dir) = file.parent() else { return };
     let real_store = std::fs::canonicalize(store).ok();
@@ -1427,7 +1428,7 @@ mod elf_tests {
         assert_eq!(*off, at);
         assert_eq!(new.len(), old.len(), "rewritten in place");
         assert_eq!(std::str::from_utf8(&new[..new.iter().position(|&c| c == 0).unwrap()]).unwrap(), "$ORIGIN/../../share/lib:/usr/lib");
-        // nothing into the store, or a longer string: no edit
+        // nothing into the artifact repository, or a longer string: no edit
         assert!(elf_rpath_edits(&tiny_elf("/usr/lib").0, &map).is_empty());
         assert!(elf_rpath_edits(&tiny_elf("/store/x").0, &|_| Some("x".repeat(40))).is_empty());
         // not ELF64 LE
@@ -1443,7 +1444,7 @@ mod elf_tests {
     }
 
     /// An XS module linked against an Alien library names the Alien's work dir (a symlink into
-    /// the store) in its RUNPATH (PER-113): import makes it `$ORIGIN`-relative into the store,
+    /// the artifact repository) in its RUNPATH (PER-113): import makes it `$ORIGIN`-relative into the artifact repository,
     /// and rollout makes that relative into the layout.
     #[test]
     fn runpath_through_a_work_dir() {

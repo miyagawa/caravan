@@ -1,6 +1,6 @@
 //! `bead carmel`: a port of Carmel (CPAN Artifact Repository Manager).
 //!
-//! Distributions are built into the artifact store and never installed; a project's
+//! Distributions are built into the artifact repository and never installed; a project's
 //! cpanfile + cpanfile.snapshot select artifacts, `.carmel/MySetup.pm` records them, and
 //! `exec` puts their blib directories into @INC (via Carmel::Setup) at runtime.
 
@@ -45,7 +45,7 @@ versions the cpanfile's ranges allow, then installs. To go past a range, change 
 ",
         "exec" => "Usage: bead exec [--] COMMAND [ARGS...]
 
-Runs COMMAND with the project's perl first in PATH and its modules (from the store) on
+Runs COMMAND with the project's perl first in PATH and its modules (from the artifact repository) on
 PERL5LIB, as `carmel exec` does. Run `bead install` first.
 ",
         "run" => "Usage: bead run [--with MODULE]... [--refresh] [--script] SCRIPT|-e CODE|COMMAND [ARGS...]
@@ -65,7 +65,7 @@ inside a project or not (the project's modules aren't in it), as uv run does:
 
 A line is a module, optionally with a version range (as --with takes it), or a cpanfile
 line (requires 'Foo', url => ...). The block ends at a blank line; =begin cpanfile ...
-=end cpanfile takes blank lines too. The modules are built into the store once; later runs start at once. Outside a project, a
+=end cpanfile takes blank lines too. The modules are built into the artifact repository once; later runs start at once. Outside a project, a
 script without a block runs with core modules only.
 
   --with MODULE   also install MODULE (Foo, or 'Foo>=1.0'); repeatable
@@ -246,7 +246,7 @@ fn local_main_module(path: &Path) -> Option<String> {
 
 /// `.bead/Bead/Setup.pm` (PER-51): `perl -I.bead -MBead::Setup script.pl`, or `use Bead::Setup;`
 /// with `-I.bead`, gives a perl the project's modules as `bead exec` does, with no bead and no
-/// JSON parser at run time: the store's directories first on @INC, site_perl taken off.
+/// JSON parser at run time: the artifact repository's directories first on @INC, site_perl taken off.
 fn write_setup_pm(inc: &[String], hide: &[&str], version: &str) -> Result<()> {
     let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
     let list = |v: &mut dyn Iterator<Item = &str>| v.map(|s| format!("    {},\n", q(s))).collect::<String>();
@@ -268,7 +268,7 @@ fn write_setup_pm(inc: &[String], hide: &[&str], version: &str) -> Result<()> {
     let text = format!(
         "package Bead::Setup;\n\
 # Written by `bead install`. `perl -I.bead -MBead::Setup script.pl` (or `use Bead::Setup;` with\n\
-# -I.bead) gives this perl the project's modules as `bead exec` does: the store's directories\n\
+# -I.bead) gives this perl the project's modules as `bead exec` does: the artifacts' directories\n\
 # first on @INC, and site_perl, where global installs live, taken off. The project's scripts\n\
 # (PATH) are still `bead exec`'s job. Machine-specific: .bead/ isn't committed.\n\
 use strict;\n\
@@ -484,9 +484,9 @@ impl App {
     fn repo(&self) -> std::rc::Rc<Repository> {
         let mut r = self.repo.borrow_mut();
         if r.is_none() {
-            crate::trace::mark(|| "loading the store".into());
+            crate::trace::mark(|| "loading the artifact repository".into());
             *r = Some(std::rc::Rc::new(Repository::load(&self.builds_dir())));
-            crate::trace::mark(|| "store loaded".into());
+            crate::trace::mark(|| "artifact repository loaded".into());
         }
         r.as_ref().unwrap().clone()
     }
@@ -652,7 +652,7 @@ impl App {
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
-    /// latest rather than whatever the local store happens to have (Carmel #65).
+    /// latest rather than whatever the local artifact repository happens to have (Carmel #65).
     /// A mirror's 02packages, fetched (or read from the hour-old cache) and parsed once per
     /// run per mirror; None if it can't be had.
     fn mirror_index(&self, mirror: &str) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
@@ -677,7 +677,7 @@ impl App {
         }
     }
 
-    /// Resolve the cpanfile against the store. A missing artifact is an error (you need to
+    /// Resolve the cpanfile against the artifact repository. A missing artifact is an error (you need to
     /// run install first).
     fn graph(&self) -> Result<ResolvedGraph> {
         let repo = self.repo();
@@ -707,11 +707,11 @@ impl App {
 
     /// The runtime closure of the cpanfile's requirements within a resolved set: what goes on
     /// @INC and into local/. Configure/build-only dependencies (and test modules some dists
-    /// declare as build requires) are left out; they're in the store and the snapshot only.
+    /// declare as build requires) are left out; they're in the artifact repository and the snapshot only.
     fn runtime_set<'a>(&self, arts: &[&'a Artifact]) -> Result<Vec<&'a Artifact>> {
         let reqs = match &self.carton {
             Some(c) => self.requirements_without(&c.without)?,
-            // the features bead install didn't choose stay in the store and the snapshot
+            // the features bead install didn't choose stay in the artifact repository and the snapshot
             None if native() => {
                 let chosen = self.selected_features()?;
                 let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
@@ -753,7 +753,7 @@ impl App {
         Some(m)
     }
 
-    /// Build what's missing into the artifact store (Carmel::Builder->install).
+    /// Build what's missing into the artifact repository (Carmel::Builder->install).
     fn build(&self, reqs: &Requirements, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool) -> Result<Vec<PathBuf>> {
         let home = bead_home();
         let tmp = home.join("tmp").join(format!("carmel-{}", std::process::id()));
@@ -793,8 +793,8 @@ impl App {
             mirror_only: mirror.is_some() && mirror_only,
             mirrors,
             notest: !po.test,
-            // a lib of its own, which the store build never installs into: dependencies come
-            // from the store, and its path is what fix_staging_paths rewrites
+            // a lib of its own, which the artifact never installs into: dependencies come
+            // from the artifact repository, and its path is what fix_staging_paths rewrites
             local_lib: Some(std::path::absolute(&lib).unwrap_or(lib.clone()).to_string_lossy().into_owned()),
             self_contained: true,
             pod2man: false,
@@ -1220,7 +1220,7 @@ impl App {
                 }
             }
         } else {
-            // every dist the tree reaches through the store's builds, and the requirements
+            // every dist the tree reaches through the artifact repository's builds, and the requirements
             // nothing built provides yet
             let walk = |requirements: &Requirements| -> Result<(Vec<String>, Requirements)> {
                 let missing = std::cell::RefCell::new(requirements.clone());
@@ -1240,7 +1240,7 @@ impl App {
                 Ok((checks, missing.into_inner()))
             };
             let (mut checks, mut missing) = walk(&requirements)?;
-            // a store without the snapshot's builds (a fresh machine, another perl) stops the walk
+            // a artifact repository without the snapshot's builds (a fresh machine, another perl) stops the walk
             // at the cpanfile's own requirements, and the update left every other dist where the
             // snapshot had it: build the snapshot first, then walk the whole tree
             if let Some(s) = snapshot
@@ -1336,7 +1336,7 @@ impl App {
         self.resolve_and_build(root, snapshot, false)
     }
 
-    /// Resolve `root` against the snapshot and the store; when that falls short, the engine
+    /// Resolve `root` against the snapshot and the artifact repository; when that falls short, the engine
     /// resolves (and builds) all of it, and its choice is the answer. `test_deps`: the extra
     /// requirements `carmel test-deps` puts on @INC (no "latest" floor, no Using lines).
     fn resolve_and_build(&self, root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<Vec<PathBuf>> {
@@ -1375,7 +1375,7 @@ impl App {
             let (mut artifacts, mut missing, mut using) = pass(chosen.as_ref(), None)?;
             if chosen.is_some() && !missing.map.is_empty() {
                 // the engine counted something as satisfied that this resolver doesn't (a core
-                // module, say): what else in the store satisfies it
+                // module, say): what else in the artifact repository satisfies it
                 crate::trace::mark(|| format!("resolver and engine disagree on {:?}", missing.map.keys().collect::<Vec<_>>()));
                 (artifacts, missing, using) = pass(None, chosen.as_ref())?;
             }
@@ -1430,7 +1430,7 @@ impl App {
             }
             prev = Some(keys);
             // the engine resolves the whole project, not just what's missing, so one resolver
-            // decides every version (the snapshot's pins first, then the index); store builds
+            // decides every version (the snapshot's pins first, then the index); artifacts
             // it reuses come back as its choice too
             let mut all = root.clone();
             for (m, v) in &missing.map {
@@ -1492,7 +1492,7 @@ impl App {
     }
 
     /// cpanfile.snapshot.sha256: the archive hash of every dist in the snapshot, so that the
-    /// same bytes get installed everywhere. A store artifact built from other bytes than the
+    /// same bytes get installed everywhere. A artifact built from other bytes than the
     /// lock says is refused. Kept beside the snapshot (Carton's parser rejects unknown keys).
     /// The hashes to lock for these artifacts; an error if one was built from other bytes
     /// than the lock says.
@@ -1512,7 +1512,7 @@ impl App {
             let got = a.sha256().map(String::from).or_else(|| cached_archive_sha256(p));
             match (got, old.get(p).cloned()) {
                 (Some(got), Some(want)) if got != want => bail!(
-                    "{} in the store was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; `carmel reinstall {}` rebuilds it from a fresh download.\n",
+                    "the artifact {} was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; `carmel reinstall {}` rebuilds it from a fresh download.\n",
                     a.distname(),
                     path.display(),
                     a.package()
@@ -2815,7 +2815,7 @@ impl App {
         let snapshot = self.snapshot()?;
         let selected = |a: &Artifact| (only.is_empty() || only.iter().any(|o| a.provides_pkg(o) || &a.distname() == o)) && a.path.join("t").is_dir();
 
-        // test requirements of the suites to run, resolved against the store (built if missing)
+        // test requirements of the suites to run, resolved against the artifact repository (built if missing)
         let mut test_reqs = Requirements::default();
         {
             let repo = self.repo();
@@ -3019,13 +3019,13 @@ struct Resolver<'a> {
     /// to explain a conflict
     why: std::cell::RefCell<HashMap<String, Vec<(String, String)>>>,
     /// install --frozen: every module comes from the snapshot, never from whatever else is
-    /// in the store (a new requirement already built for another project got in)
+    /// in the artifact repository (a new requirement already built for another project got in)
     frozen: bool,
     /// after the engine resolved the project: only the artifacts it chose, so its choice is
-    /// the answer, not whichever other build in the store also satisfies a requirement
+    /// the answer, not whichever other build in the artifact repository also satisfies a requirement
     allowed: Option<&'a HashSet<PathBuf>>,
     /// the fallback pass after the engine ran (resolve_and_build): what it chose, which a
-    /// cooldown takes for a module the snapshot doesn't pin; anything else in the store
+    /// cooldown takes for a module the snapshot doesn't pin; anything else in the artifact repository
     /// otherwise (a build-only dependency the engine counted as satisfied)
     chosen: Option<&'a HashSet<PathBuf>>,
     /// what the walk chose (PER-83): the commands that show the project read it
@@ -3059,7 +3059,7 @@ struct ResolvedGraph {
 
 impl ResolvedGraph {
     fn artifact(&self, i: usize) -> &Artifact {
-        self.repo.by_path(&self.rec.nodes[i].0).expect("the resolver found it in the store")
+        self.repo.by_path(&self.rec.nodes[i].0).expect("the resolver found it in the artifact repository")
     }
 
     /// (artifact, depth) in the order the walk reached them
@@ -3158,13 +3158,13 @@ impl<'a> Resolver<'a> {
                 Some(d) => self.repo.find_dist_where(module, &d.name, ok).or_else(|| self.repo.find_dist(module, &d.name).filter(|a| ok(a))),
                 None if pin.is_some() => self.repo.find_match(module, ok),
                 // a cooldown: the engine picks each version the snapshot doesn't pin, by date
-                // (PER-91); what's in the store may be too new. Not for a module the cooldown
+                // (PER-91); what's in the artifact repository may be too new. Not for a module the cooldown
                 // exempts: refusing its fresh build failed `bead update --cooldown-exempt Foo Foo`
                 // with "didn't install" (PER-119)
                 None if crate::cooldown::applies(module) && self.allowed.is_none() => match self.chosen {
                     // before the engine ran: let it pick, by date
                     None => None,
-                    // the fallback pass (PER-119): the engine's pick, else a build in the store
+                    // the fallback pass (PER-119): the engine's pick, else a build in the artifact repository
                     // released before the cooldown (one with no known date goes, as the
                     // engine's "Couldn't find when ... was released; using it")
                     Some(c) => self.repo.find_match(module, |a| ok(a) && c.contains(&a.path) && accepts_all(root, a.provides())).or_else(|| {
@@ -3571,7 +3571,7 @@ const HELP: &str = "Usage:
   carmel find Plack \">= 1.0000, < 1.1000\"
 ";
 
-/// `bead debug find-build MODULE REQ`: the store path of the best matching artifact.
+/// `bead debug find-build MODULE REQ`: the artifact repository path of the best matching artifact.
 pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
     let app = App::new(false);
     let repo = app.repo();

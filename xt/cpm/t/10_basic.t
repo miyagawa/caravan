@@ -45,7 +45,7 @@ subtest distfile => sub () {
 };
 
 subtest use_install_command => sub () {
-    plan skip_all => "bead installs from its artifact store, never with make install (--use-install-command)";
+    plan skip_all => "bead installs from its artifact repository, never with make install (--use-install-command)";
     my $r = cpm_install "--use-install-command", "ExtUtils::Config\@0.008";
     is $r->exit, 0;
     like $r->log, qr/ExtUtils-Config-0\.008\| Executing .+(?:g?make(?:\.EXE)?|nmake(?:\.exe)?) install/i;

@@ -1,4 +1,4 @@
-# bead: a store install merges requirements across the whole tree before resolving, so a
+# bead: an install into the artifact repository merges requirements across the whole tree before resolving, so a
 # cpanfile range bounds the same module deep in the tree: Test::Fatal's Try::Tiny gets the
 # cpanfile's '< 0.30' instead of the latest, which would be built and then thrown away.
 # Serial roots make the order deterministic (Test::Fatal's tree first).

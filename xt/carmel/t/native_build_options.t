@@ -39,7 +39,7 @@ CF
 $app->cmd_ok($bead, "install");
 is $seen->(), "SEEN=one|from-env", "configure_args reach Makefile.PL, env its steps";
 
-# other options are another build; the first stays in the store
+# other options are another build; the first stays in the artifact repository
 $app->write_cpanfile(<<'CF');
 requires 'Bead::XT::Opts', url => 'vendor/Bead-XT-Opts-1.tar.gz', configure_args => 'SEEN=two';
 CF

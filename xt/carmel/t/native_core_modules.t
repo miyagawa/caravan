@@ -9,7 +9,7 @@ plan skip_all => "bead only" unless Bead::XT::is_bead();
 
 my $bead = Bead::XT::bead_bin();
 
-# Carton #270: a requirement newer than this perl's core goes into the store and the
+# Carton #270: a requirement newer than this perl's core goes into the artifact repository and the
 # snapshot, and `bead exec` loads it ahead of core
 subtest 'upgrading a core module' => sub {
     require Time::Local;
@@ -52,9 +52,9 @@ subtest 'core in every perl the cpanfile allows' => sub {
 };
 
 # PER-47: the engine counts core as the lock does. It counted this perl's core, so on an empty
-# store it skipped what Params::Util needs below 5.8.1's core (Scalar-List-Utils, IPC::Cmd), and
+# artifact repository it skipped what Params::Util needs below 5.8.1's core (Scalar-List-Utils, IPC::Cmd), and
 # the lock asked for them in more engine rounds, until one failed
-subtest 'an empty store builds what the oldest perl lacks, in one round' => sub {
+subtest 'an empty artifact repository builds what the oldest perl lacks, in one round' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'Params::Util';\n");
     {

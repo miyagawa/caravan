@@ -59,7 +59,7 @@ Perls, anywhere: bead perl install / pin / list
 
 Modules without a project, with those tools' options and defaults:
   bead cpanm -nL DIR Foo        into DIR, as cpanm does
-  bead cpm install -L DIR Foo   the same, as cpm does, through the shared store (faster)
+  bead cpm install -L DIR Foo   the same, as cpm does, through the shared artifact repository (faster)
   bead cpm install -g Foo       into the perl's site library
 
 The cpanm, cpm, carmel and carton commands also run as argv0 (link bead to cpanm, cpm,
@@ -81,7 +81,7 @@ enum Command {
         #[arg(long)]
         no_pin: bool,
     },
-    /// Install the project: cpanfile -> store + cpanfile.snapshot (and -L DIR: a copy there)
+    /// Install the project: cpanfile -> artifacts + cpanfile.snapshot (and -L DIR: a copy there)
     Install(ProjectInstallArgs),
     /// Add modules to the cpanfile (Foo, Foo@1.2, 'Foo>=1.0,<2'; or a source: ./Foo-1.0.tar.gz,
     /// AUTHOR/Foo-1.0.tar.gz, a URL, a git repo with @ref, Foo=SOURCE) and install
@@ -149,14 +149,14 @@ enum Command {
         #[arg(short, long, requires = "module")]
         invert: bool,
     },
-    /// Show a module's version, distribution and place in the store
+    /// Show a module's version, distribution and place in the artifact repository
     Show {
         module: String,
     },
     /// Copy the snapshot's distribution archives into vendor/cache, for `install --cached`
     /// on hosts without CPAN access (like carmel package / carton bundle)
     Package,
-    /// Run a command with the project's modules (from the store) and perl
+    /// Run a command with the project's modules (from the artifact repository) and perl
     #[command(disable_help_flag = true)]
     Exec {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -175,7 +175,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Carmel-compatible interface: artifact store, cpanfile.snapshot, exec/rollout
+    /// Carmel-compatible interface: artifact repository, cpanfile.snapshot, exec/rollout
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Carmel {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -225,7 +225,7 @@ pub(crate) struct ProjectInstallArgs {
     cached: bool,
     #[arg(short = 'g', long = "global", hide = true)]
     global: bool,
-    /// Run the tests of the distributions being built (builds already in the store aren't
+    /// Run the tests of the distributions being built (builds already in the artifact repository aren't
     /// tested again; `bead test-deps` tests the whole set)
     #[arg(long = "test", short = 't')]
     test: bool,
@@ -259,7 +259,7 @@ pub(crate) struct ProjectInstallArgs {
 /// What `bead cpm install` (and cpm's other front ends) install modules with
 #[derive(Default)]
 pub(crate) struct InstallArgs {
-    /// None: install the project (cpanfile -> store + cpanfile.snapshot). With -L DIR or -g,
+    /// None: install the project (cpanfile -> artifacts + cpanfile.snapshot). With -L DIR or -g,
     /// in a project or not: modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs,
     /// tarballs or directories. This never changes a cpanfile: `bead add` does
     targets: Vec<String>,
@@ -396,7 +396,7 @@ fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
     if std::path::Path::new(".git").exists() {
         let gi = std::path::Path::new(".gitignore");
         let mut text = std::fs::read_to_string(gi).unwrap_or_default();
-        // .bead/env.json holds this machine's store paths
+        // .bead/env.json holds this machine's artifact paths
         for dir in ["local/", ".bead/"] {
             if !text.lines().any(|l| l.trim() == dir || l.trim() == format!("/{dir}")) {
                 let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
@@ -495,7 +495,7 @@ fn print_help(cmd: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `bead install`: the project, Carmel-style (store + snapshot), rolled out only with -L
+/// `bead install`: the project, Carmel-style (artifacts + snapshot), rolled out only with -L
 fn install_main(a: ProjectInstallArgs) -> ExitCode {
     if !a.targets.is_empty() || a.global {
         // the old shape (bead install -L DIR Foo / -g Foo): modules go through the cpanm and
@@ -505,7 +505,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         eprintln!("error: bead install installs the project and takes no modules.\n");
         eprintln!("  bead add {names:<24} add to this project's cpanfile and install");
         eprintln!("  bead cpanm -nL {dir} {names:<14} install into a lib, as cpanm does");
-        eprintln!("  bead cpm install -L {dir} {names:<9} the same, as cpm does (bead's store and speed)");
+        eprintln!("  bead cpm install -L {dir} {names:<9} the same, as cpm does (bead's artifact repository and speed)");
         if a.global {
             eprintln!("  bead cpm install -g {names:<12} into the perl's site library");
         }
@@ -602,7 +602,7 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         eprintln!("! -L DIR (a lib to install into) or -g (global). To start a project: bead init");
         return ExitCode::from(2);
     };
-    // Like `carmel rollout`: build everything into the artifact store through a staging lib,
+    // Like `carmel rollout`: build everything into the artifact repository through a staging lib,
     // then install only the targets' runtime closure into the lib. Configure/build-only
     // dependencies (and test modules some dists misdeclare as build requires) stay out.
     let default_mirror = a.mirror.first().cloned().unwrap_or_else(|| "https://www.cpan.org/".into());
@@ -779,8 +779,8 @@ pub(crate) fn install_with(a: InstallArgs, x: InstallExtra) -> ExitCode {
         let n = closure.len();
         let extra = match kept {
             0 => String::new(),
-            1 => " (1 build-only dependency stays in the artifact store)".into(),
-            k => format!(" ({k} build-only dependencies stay in the artifact store)"),
+            1 => " (1 build-only dependency stays in the artifact repository)".into(),
+            k => format!(" ({k} build-only dependencies stay in the artifact repository)"),
         };
         eprintln!("---> Installed {} {} into {}{}", n, if n == 1 { "distribution" } else { "distributions" }, where_, extra);
     }

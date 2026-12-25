@@ -1,6 +1,6 @@
 //! `bead carton` (or a `carton` symlink): Carton's commands on Carmel's machinery.
 //!
-//! Resolution, the artifact store and cpanfile.snapshot are Carmel's. What's Carton's:
+//! Resolution, the artifact repository and cpanfile.snapshot are Carmel's. What's Carton's:
 //! `install` always materializes `local/` (next to the cpanfile, or `--path` /
 //! PERL_CARTON_PATH), PERL_CARTON_CPANFILE / PERL_CARTON_MIRROR, `--without`,
 //! `--deployment`, `--cached`, the snapshot-based `list` / `tree` / `show` / `check`, and
@@ -371,7 +371,7 @@ Run `carton help <command>` for details.
 const HELP_INSTALL: &str = "carton install [--deployment] [--cached] [--without phase,feature] [--cpanfile FILE] [--path DIR]
 
 Install the dependencies in cpanfile into local/ (next to the cpanfile), building them
-into the artifact store, and write cpanfile.snapshot.
+into the artifact repository, and write cpanfile.snapshot.
 
   --deployment   install exactly what cpanfile.snapshot says; fail if it's missing,
                  never write it

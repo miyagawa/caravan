@@ -19,7 +19,7 @@ EOF
     # HTTP::Tiny is only installed when CPAN has a newer version than core
     my $installs_http_tiny = $app->stdout =~ /installed HTTP-Tiny-/;
 
-    # bead: the store is <state>/bead-home/builds/<perl>-<arch>/<PAUSEID>/<dist>
+    # bead: the artifact repository is <state>/bead-home/builds/<perl>-<arch>/<PAUSEID>/<dist>
     my $artifact = sub { (glob($app->dir->child(".state/bead-home/builds/*/*/Try-Tiny-0.30")))[0] // "" };
 
     if ($ENV{TEST_CLEAN}) {

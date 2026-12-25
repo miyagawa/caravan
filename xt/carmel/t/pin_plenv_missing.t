@@ -12,7 +12,7 @@ my $bead = Bead::XT::bead_bin();
 
 my $app = cli(clean => 1);
 my $state = $app->dir->child(".state");
-# bead's "5.99": the perl running the tests, behind a wrapper so the store sees its own path
+# bead's "5.99": the perl running the tests, behind a wrapper so the artifact repository sees its own path
 my $managed = $state->child("bead-home/perls/5.99.0.1/bin");
 $managed->mkpath;
 $managed->child("perl")->spew("#!/bin/sh\nexec $^X \"\$@\"\n");

@@ -1,6 +1,6 @@
-# bead: a full `bead update` with a store that doesn't have the snapshot's builds (a fresh
+# bead: a full `bead update` with an artifact repository that doesn't have the snapshot's builds (a fresh
 # machine, another perl, a new BEAD_HOME) moves the dists the cpanfile doesn't name too.
-# Its walk of the tree went through the store's builds, so it stopped at the cpanfile's own
+# Its walk of the tree went through the artifacts, so it stopped at the cpanfile's own
 # requirements, and every other dist stayed where the snapshot had it.
 use strict;
 use Test::More;
@@ -20,7 +20,7 @@ like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.28$/m, "pin
 
 # the harness sets BEAD_HOME for each command: env sets the empty one after it
 $app->cmd_ok("env", "BEAD_HOME=" . File::Temp::tempdir(CLEANUP => 1), $bead, "update");
-like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.32$/m, "an empty store: the update moves Try::Tiny too"
+like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.32$/m, "an empty artifact repository: the update moves Try::Tiny too"
   or diag $app->stdout . $app->stderr;
 
 done_testing;

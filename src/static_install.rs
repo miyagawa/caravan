@@ -57,7 +57,7 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     let _ = std::fs::remove_file(to);
     std::fs::copy(from, to)?;
-    // blib files are read-only in EUMM; keep them writable (the store copies them around)
+    // blib files are read-only in EUMM; keep them writable (the artifact repository copies them around)
     Ok(())
 }
 
@@ -146,7 +146,7 @@ pub fn build(dir: &Path, meta: &Meta, perl: &Path, startperl: &str) -> std::io::
         if !st.success() {
             return Err(std::io::Error::other(format!("pm_to_blib exited with {st}")));
         }
-        // pm_to_blib leaves them 0444; keep blib writable like the rest (the store copies it)
+        // pm_to_blib leaves them 0444; keep blib writable like the rest (the artifact repository copies it)
         let mut made = vec![];
         find_files(&blib.join("lib"), &mut made);
         use std::os::unix::fs::PermissionsExt;

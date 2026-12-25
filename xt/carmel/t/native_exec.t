@@ -22,7 +22,7 @@ ok !$app->dir->child('.carmel')->exists, "no .carmel/";
 
 $app->cmd($bead, "exec", "--", "perl", "-MTry::Tiny", "-e", 'print $INC{"Try/Tiny.pm"}, "\n"; print grep(/site_perl/, @INC) ? "site\n" : "isolated\n"; print $INC{"Bead/Isolate.pm"} ? "hook\n" : "nohook\n"');
 is $app->exit_code, 0 or diag $app->stderr;
-like $app->stdout, qr{/blib/lib/Try/Tiny\.pm$}m, "loads from the store";
+like $app->stdout, qr{/blib/lib/Try/Tiny\.pm$}m, "loads from the artifact repository";
 like $app->stdout, qr/^isolated$/m, "site_perl is off \@INC";
 like $app->stdout, qr/^hook$/m;
 

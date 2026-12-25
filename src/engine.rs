@@ -170,7 +170,7 @@ impl Lookup {
 pub enum DepOutcome {
     /// already there (core, installed, up to date), or nothing to build (info, showdeps, ...)
     Satisfied,
-    /// built (or reused) and published to the artifact store
+    /// built (or reused) and published to the artifact repository
     Artifact(PathBuf),
     Failed,
 }
@@ -206,7 +206,7 @@ struct State {
     done: HashMap<TaskId, DepOutcome>,
     /// task -> tasks it is waiting for
     waits: HashMap<TaskId, HashSet<TaskId>>,
-    /// global merge (store installs): every requirement on a module seen so far, merged
+    /// global merge (installs into the artifact repository): every requirement on a module seen so far, merged
     wanted: HashMap<String, crate::requirements::Requirement>,
     /// global merge: the module version each module's task resolved to
     chosen: HashMap<String, String>,
@@ -363,7 +363,7 @@ impl Engine {
             opts.pure_perl = true;
         }
         if opts.store_install && opts.artifact_repo.is_none() {
-            // pure-Perl builds of XS dists differ from the default ones: a store of their own
+            // pure-Perl builds of XS dists differ from the default ones: a artifact repository of their own
             let pp = if opts.pure_perl { "-pp" } else { "" };
             opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}{pp}", perl.cfg("version"), perl.archname)));
         }
@@ -839,7 +839,7 @@ impl Engine {
         outcome
     }
 
-    /// Store installs merge requirements across the whole tree, as Carmel and cpm do (a
+    /// Installs into the artifact repository merge requirements across the whole tree, as Carmel and cpm do (a
     /// module gets one version); cpanm installs resolve each one where it's met
     fn global_merge(&self) -> bool {
         self.opts.artifact_repo.is_some()
@@ -943,7 +943,7 @@ impl Engine {
         self.build_stuff(job, id, module, &dist, &dir, depth)
     }
 
-    // ---- artifact store -----------------------------------------------------------
+    // ---- artifact repository -----------------------------------------------------------
 
     /// The cpanfile's build options (configure_args, env) for this dist, when it has any:
     /// set on the module the dist is resolved for, or on its main module (DBD::mysql for
@@ -953,7 +953,7 @@ impl Engine {
         cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || m.replace("::", "-") == dist.dist)).map(|(_, o)| o)
     }
 
-    /// The store's owner directory for a build: the PAUSE id ("" for a git or local build),
+    /// The artifact repository's owner directory for a build: the PAUSE id ("" for a git or local build),
     /// with `@KEY` when it was made with build options, so it never stands in for a plain one
     fn store_owner(&self, dist: &Dist, cpanid: &str) -> String {
         match self.build_options(dist).and_then(|o| o.build_key()) {
@@ -1154,7 +1154,7 @@ impl Engine {
     /// --cooldown / BEAD_COOLDOWN (PER-91): a release uploaded less than that ago is skipped
     /// for the newest older one that fits. An exact version (`== 1.0`) is taken as asked.
     fn cooldown(&self, job: &mut Job, module: &str, version: Option<&str>, dist: Dist) -> Option<Dist> {
-        // a snapshot pin is the lock's choice: a cold store installs it as a warm one does
+        // a snapshot pin is the lock's choice: an empty artifact repository installs it as a full one does
         // (PER-116: it failed, "within the cooldown, and no older release fits")
         if dist.pinned || !crate::cooldown::applies(module) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
             return Some(dist);
@@ -1867,7 +1867,7 @@ impl Engine {
         let no_dynamic = meta.dynamic_config == Some(false);
         let skip_configure = self.opts.skip_configure || static_install || (no_dynamic && self.deps_only(depth));
         // a static install needs no configure deps, but a project's snapshot pins them (as
-        // Carmel's does): build them into the store anyway, so the snapshot is the same
+        // Carmel's does): build them into the artifact repository anyway, so the snapshot is the same
         // whether or not this dist happened to install statically
         let pin_config_deps = static_install && self.opts.pin_configure_deps;
         if pin_config_deps {
@@ -1911,7 +1911,7 @@ impl Engine {
         };
 
         // provides, as cpanm does it: after configure, before the build generates files
-        // (a store build needs them whatever its source: they're how it's found again)
+        // (a artifact needs them whatever its source: they're how it's found again)
         let provides = if ((has_meta || has_skeleton) && dist.source == Source::Cpan) || self.opts.artifact_repo.is_some() { Some(self.provides_for(dir, &meta)) } else { None };
 
         let mut want_phases: Vec<&str> = if self.opts.notest && !self.deps_only(depth) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
@@ -1971,7 +1971,7 @@ impl Engine {
             self.scan_nodes.lock().unwrap().push((id, parent, name, dist.pathname.clone()));
         }
 
-        // a store build without tests needs only its build requires to run make; the runtime
+        // a artifact without tests needs only its build requires to run make; the runtime
         // ones install alongside the build and must be done before the artifact is saved
         // (PER-53: Moose's make waited ~400ms on Class::Load::XS's chain it doesn't use)
         let split = self.opts.no_staging
@@ -2211,7 +2211,7 @@ impl Engine {
     }
 
     /// Record the install (cpanm's .meta/<dist>/install.json in the lib, for CPAN dists)
-    /// and publish the build as an artifact when there's a store. Returns the artifact.
+    /// and publish the build as an artifact when there's a artifact repository. Returns the artifact.
     #[allow(clippy::too_many_arguments)]
     fn save_meta(
         &self,
@@ -2277,12 +2277,12 @@ impl Engine {
         if dir.join("MYMETA.json").exists() {
             std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json"))?;
         }
-        // a store build's lib is thrown away; rollout installs .meta from the artifact (PER-46)
+        // a artifact's lib is thrown away; rollout installs .meta from the artifact (PER-46)
         if from_cpan && self.opts.artifact_repo.is_none() {
             self.install_meta(job, dir, &distvname);
         }
         let Some(repo) = &self.opts.artifact_repo else { return Ok(None) };
-        // a build in our work dir can be moved into the store; the user's own directory is copied
+        // a build in our work dir can be moved into the artifact repository; the user's own directory is copied
         let copy = !dir.starts_with(&self.base);
         let owner = self.store_owner(dist, if from_cpan { &dist.cpanid } else { "" });
         let artifact = crate::store::import(dir, repo, &owner, &distvname, copy)?;

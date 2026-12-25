@@ -33,7 +33,7 @@ $app->write_cpanfile("requires 'X', url => 'patches/X-1.0.tar.gz';\nrequires 'Y'
 {
     local $ENV{BEAD_TRACE} = 1;
     local $ENV{BEAD_TEST_HOLD_RESOLVE} = 'Try::Tiny';
-    # an empty store, so Try::Tiny is looked up; the harness sets BEAD_HOME for each
+    # an empty artifact repository, so Try::Tiny is looked up; the harness sets BEAD_HOME for each
     # command, and env sets the empty one after it
     $app->cmd_ok("env", "BEAD_HOME=" . File::Temp::tempdir(CLEANUP => 1), $bead, "install");
 }

@@ -47,9 +47,9 @@ pub struct Options {
     pub mirror_index: Option<String>,
     pub cpanmetadb: String,
     pub cascade_search: bool,
-    /// Build into (and reuse prebuilt artifacts from) this artifact store directory.
+    /// Build into (and reuse prebuilt artifacts from) this artifact repository directory.
     pub artifact_repo: Option<std::path::PathBuf>,
-    /// Build again even when the artifact store has the distribution.
+    /// Build again even when the artifact repository has the distribution.
     pub rebuild: bool,
     /// A snapshot will pin every dist's configure deps (carmel, carton, project installs):
     /// build them even for dists that install statically and so don't need them.
@@ -59,10 +59,10 @@ pub struct Options {
     /// a MetaDB history tie (same version twice) goes to the newest line, as cpm's resolver
     /// does; cpanm (Menlo) takes the oldest
     pub metadb_newest_first: bool,
-    /// Build into the artifact store through a staging lib, then roll out only the targets'
+    /// Build into the artifact repository through a staging lib, then roll out only the targets'
     /// runtime closure into this lib (like `carmel rollout`; cpm's --final-install=runtime).
     pub final_lib: Option<String>,
-    /// The caller installs the results from the artifact store (bead install, -L or -g).
+    /// The caller installs the results from the artifact repository (bead install, -L or -g).
     pub store_install: bool,
     /// build against dependencies' blibs instead of installing them into a staging lib
     pub no_staging: bool,

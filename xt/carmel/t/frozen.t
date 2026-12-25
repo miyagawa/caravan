@@ -1,6 +1,6 @@
 # bead: install --frozen takes every module from cpanfile.snapshot and writes neither the
 # snapshot nor its sha256 lock. A new requirement is refused even when another project
-# already built it into the store.
+# already built it into the artifact repository.
 use strict;
 use Test::More;
 use Bead::XT;
@@ -10,7 +10,7 @@ plan skip_all => "bead only" unless Bead::XT::is_bead();
 
 my $other = cli();
 $other->write_cpanfile("requires 'Hash::MultiValue';\n");
-$other->run_ok("install");    # Hash::MultiValue is in the shared store now
+$other->run_ok("install");    # Hash::MultiValue is in the shared artifact repository now
 
 my $app = cli();
 $app->write_cpanfile("requires 'Try::Tiny';\n");

@@ -1,6 +1,6 @@
 //! `bead run` for scripts (PER-72), as `uv run` does with inline metadata: a script with a
 //! `=begin cpanfile` block, or run with `--with`, gets its own cached environment, a hidden
-//! project in `$BEAD_HOME/scripts/<hash>`, installed into the store and run with exec's
+//! project in `$BEAD_HOME/scripts/<hash>`, installed into the artifact repository and run with exec's
 //! isolation. Inside a project without either, `bead run` stays the project's.
 
 use std::path::{Path, PathBuf};
