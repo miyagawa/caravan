@@ -4045,7 +4045,7 @@ impl Runner {
         {
             eprintln!("! cpanfile has changed since the last `carmel install`; run it to pick up the changes.");
         }
-        Ok(Runner { base, path: paths, inc, local, runtime: runtime_lib("carmel", CARMEL_RUNTIME)?, hide_inc: None })
+        Ok(Runner { base, path: paths, inc, local, runtime: exec_runtime("carmel", CARMEL_RUNTIME)?, hide_inc: None })
     }
 
     fn new_native() -> Result<Runner> {
@@ -4062,7 +4062,7 @@ impl Runner {
         let local = rolled_out_for(&project, &in_root("local")).then(|| format!("{base}/local"));
         crate::project_state::warn_exec(&j);
         warn_other_perl(&j["perl"]);
-        Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: runtime_lib("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])) })
+        Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])) })
     }
 
     fn env(&self) -> Vec<(String, String)> {
@@ -4082,11 +4082,14 @@ impl Runner {
             path.push(bin.display().to_string());
         }
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
-        // `bead exec perl -MPlack -e ...` needs the closure on @INC without it
-        let lib = match &self.local {
-            Some(l) => vec![format!("{l}/lib/perl5")],
-            None => self.inc.clone(),
-        };
+        // `bead exec perl -MPlack -e ...` needs the closure on @INC without it. The runtime
+        // (Bead::Isolate, Carmel::Setup) comes first there, not as -I in PERL5OPT: perl splits
+        // PERL5OPT on whitespace, so a BEAD_HOME with a space in it would break every perl
+        let mut lib = vec![self.runtime.display().to_string()];
+        match &self.local {
+            Some(l) => lib.push(format!("{l}/lib/perl5")),
+            None => lib.extend(self.inc.iter().cloned()),
+        }
         if let Some(hide) = &self.hide_inc {
             // the shell's PERL5LIB (a ~/perl5 local::lib, say) would let modules the cpanfile
             // doesn't declare load, as site_perl would: dropped unless BEAD_KEEP_PERL5LIB is set
@@ -4102,15 +4105,15 @@ impl Runner {
             return vec![
                 ("PATH".into(), join(":", "PATH", path)),
                 ("PERL5LIB".into(), lib),
-                // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
-                ("PERL5OPT".into(), join(" ", "PERL5OPT", vec![format!("-I{}", self.runtime.display()), "-MBead::Isolate".into()])),
+                // the runtime is PERL5LIB's first entry: no paths here (see above)
+                ("PERL5OPT".into(), join(" ", "PERL5OPT", vec!["-MBead::Isolate".into()])),
                 ("BEAD_HIDE_INC".into(), hide.join(":")),
             ];
         }
         vec![
             ("PATH".into(), join(":", "PATH", path)),
             ("PERL5LIB".into(), join(":", "PERL5LIB", lib)),
-            ("PERL5OPT".into(), join(" ", "PERL5OPT", vec![format!("-Mlib={}", self.runtime.display()), "-MCarmel::Setup".into()])),
+            ("PERL5OPT".into(), join(" ", "PERL5OPT", vec!["-MCarmel::Setup".into()])),
             ("PERL_CARMEL_PATH".into(), self.base.clone()),
         ]
     }
@@ -4168,7 +4171,8 @@ impl Runner {
         if taint {
             let env = self.env();
             let lib = env.iter().find(|(k, _)| k == "PERL5LIB").map(|(_, v)| v.as_str()).unwrap_or("");
-            out.extend(lib.split(':').filter(|d| !d.is_empty()).map(|d| format!("-I{d}")));
+            let rt = self.runtime.to_string_lossy();
+            out.extend(lib.split(':').filter(|d| !d.is_empty() && *d != rt).map(|d| format!("-I{d}")));
         }
         out
     }
@@ -4308,6 +4312,19 @@ const CARMEL_RUNTIME: &[(&str, &str)] = &[
 const BEAD_RUNTIME: &[(&str, &str)] = &[("Bead/Isolate.pm", include_str!("runtime/Bead/Isolate.pm"))];
 
 /// Write a runtime's perl files once (per bead version and contents) and return the dir.
+/// The runtime exec and run put first on PERL5LIB, which perl splits on ':', so a
+/// BEAD_HOME with a colon in its path can't work there: refused, with what to do.
+fn exec_runtime(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
+    let dir = runtime_lib(name, files)?;
+    if dir.to_string_lossy().contains(':') {
+        bail!(
+            "bead's runtime directory {} has a ':' in its path, and perl's PERL5LIB can't hold it (':' separates its entries).\nSet BEAD_HOME to a directory without one.\n",
+            dir.display()
+        );
+    }
+    Ok(dir)
+}
+
 pub(crate) fn runtime_lib(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
     // FNV-1a over the files, so changed contents get a new directory even within a version
     let hash = files.iter().flat_map(|(n, b)| n.bytes().chain(b.bytes())).fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));

@@ -2873,10 +2873,6 @@ impl Engine {
             ("PERL_USE_UNSAFE_INC".to_string(), unsafe_inc),
         ];
         let mut env = env;
-        if let Some(Some(rt)) = self.cc_ok.get() {
-            let old = self.env_get("PERL5OPT").unwrap_or_default();
-            env.push(("PERL5OPT".to_string(), format!("{old} -I{} -MBead::HasCompiler", rt.display()).trim_start().to_string()));
-        }
         let run_args = if depth == 0 { self.opts.build_args.get("configure") } else { None };
         if let Some(a) = &job.pref {
             env.extend(a.env_for("pl"));
@@ -2894,7 +2890,7 @@ impl Engine {
 
         if dir.join("Build.PL").exists() {
             job.chat("Running Build.PL\n");
-            let spec = self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args);
+            let spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
             match self.run_step(&spec, self.opts.configure_timeout, StepKind::Configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
                 Outcome::TimedOut => job.fail(&format!("Timed out (no output for {}s). Use --verbose to retry.", self.opts.configure_timeout), false),
@@ -2905,7 +2901,7 @@ impl Engine {
         }
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
             job.chat("Running Makefile.PL\n");
-            let spec = self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args);
+            let spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
             match self.run_step(&spec, self.opts.configure_timeout, StepKind::Configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
                 Outcome::TimedOut => job.fail(&format!("Timed out (no output for {}s). Use --verbose to retry.", self.opts.configure_timeout), false),
@@ -2917,6 +2913,24 @@ impl Engine {
             st.configured = true;
         }
         st
+    }
+
+    /// A configure step's spec with Bead::HasCompiler loaded, once the probe found a compiler.
+    /// Its runtime goes first on PERL5LIB, not as -I in PERL5OPT: perl splits PERL5OPT on
+    /// whitespace, so a BEAD_HOME with a space in it would break every Makefile.PL. A ':' in
+    /// it (PERL5LIB's separator) leaves the step without it: it only saves time.
+    fn with_has_compiler(&self, mut spec: Spec) -> Spec {
+        let Some(Some(rt)) = self.cc_ok.get() else { return spec };
+        let rt = rt.to_string_lossy();
+        if rt.contains(':') {
+            return spec;
+        }
+        let last = |env: &[(String, String)], key: &str| env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| std::env::var(key).ok()).unwrap_or_default();
+        let lib = last(&spec.env, "PERL5LIB");
+        let opt = last(&spec.env, "PERL5OPT");
+        spec.env.push(("PERL5LIB".into(), if lib.is_empty() { rt.into_owned() } else { format!("{rt}{}{lib}", path_sep()) }));
+        spec.env.push(("PERL5OPT".into(), format!("{opt} -MBead::HasCompiler").trim_start().to_string()));
+        spec
     }
 
     fn base_env(&self, job: &mut Job, meta: &Meta, test: bool) -> Vec<(String, String)> {
