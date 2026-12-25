@@ -1166,7 +1166,8 @@ impl App {
         self.prefer_latest.set(true);
         if self.frozen.get() && self.snapshot()?.is_none() {
             if native() {
-                bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot.\n");
+                let cmd = if ROLLOUT_TO.get().is_some() { "bead rollout and bead install --frozen install" } else { "bead install --frozen installs" };
+                bail!("{cmd} cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot.\n");
             }
             bail!("carmel install --frozen needs cpanfile.snapshot. Run `carmel install` first.\n");
         }

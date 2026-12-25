@@ -42,6 +42,7 @@ Native commands (`bead --help` has the full list and options):
 | `init [--perl VER]` | (new) | cpanfile, `.perl-version` pin, `local/` in .gitignore |
 | `install` | carmel install | the cpanfile into the artifact repository + cpanfile.snapshot; `--frozen`: exactly the snapshot; `--cached`: from vendor/cache only |
 | `install -L local` | carmel rollout / carton install | ... and copy the project's runtime modules into `local/` (skipped when unchanged) |
+| `rollout [DIR]` | carton install --deployment | `install --frozen -L DIR` (DIR: `local`): the snapshot's versions into DIR for deployment |
 | `install -L DIR Foo` / `-g Foo` | uv pip install --target / --system | modules into a lib, never the cpanfile (in a project too) |
 | `add Foo Foo@1.2 'Foo>=1.0,<2'` / `remove Foo` | (new, uv style) | edit the cpanfile, then install |
 | `update [Foo]` | carton update | newest versions the cpanfile's ranges allow |
@@ -748,6 +749,15 @@ added, and a `.bead/` or snapshot that wasn't there before.
   DIR is replaced as a whole, so it must be new, empty, or made by an earlier rollout (it has a
   `.bead-rollout` file listing its artifacts; an install that would write the same list
   leaves DIR alone).
+- `bead rollout [DIR]` is `bead install --frozen -L DIR`, DIR `local` by default: the deploy
+  step. It never resolves or writes the snapshot, fails when there's none or the cpanfile
+  needs something it doesn't pin, and reuses builds from the artifact repository. It takes
+  the options that matter on a deploy host (`--feature`/`--all-features`, `--cached`, `-j`,
+  `--perl`, which sets `BEAD_PERL`, `-q`/`-v`, the build-log switches), not modules,
+  `--cooldown` or tests. This reverses the earlier choice to leave rollout to `bead carmel`:
+  `bead carmel rollout` is Carmel's (it rolls out whatever the last install resolved, and
+  writes `local/.carmel`), while `bead rollout` is the strict form, not another name for
+  `install -L`, so a deploy script can't change the versions by accident.
 - `bead add Foo Foo@1.2 'Foo>=1.0,<2'` adds requirements to the cpanfile, the way `uv add`
   does, and updates a `requires` line that already exists. (`bead carmel add` still creates
   a cpanfile if there's none, as before.)

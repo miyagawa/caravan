@@ -137,17 +137,32 @@ as long as they meet the cpanfile's requirements. It builds only what's missing.
 ### Deploy
 
 To run the app without bead, make a local::lib copy on a machine with the
-same perl and platform as the host. `--frozen` installs the versions in the
-snapshot without changing it.
+same perl and platform as the host. `bead rollout` puts exactly the versions
+in the snapshot into `local/`. It never changes the snapshot and fails if the
+cpanfile needs something the snapshot doesn't have. It's `bead install
+--frozen -L local`, and takes the same `--feature`, `--cached`, `-j` and
+`--quiet` options, plus `--perl`.
 
 ```sh
-bead install --frozen -L local
+bead rollout
 perl -Ilocal/lib/perl5 local/bin/plackup app.psgi
 ```
 
+In a Dockerfile with perl and bead, roll out before copying the rest of the
+app, so the layer is rebuilt only when the snapshot changes:
+
+```dockerfile
+COPY cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 ./
+RUN bead rollout
+COPY . .
+CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
+```
+
+List `local/` and `.bead/` in `.dockerignore` so `COPY . .` keeps the image's own.
+
 Ship `local/` with the app. **Use a dedicated directory.** bead replaces the
 whole directory when the set of modules changes. Later installs keep the
-project's `local/` in sync. For another directory, pass `-L DIR` again.
+project's `local/` in sync. For another directory, run `bead rollout DIR`.
 
 To build on a host without CPAN access, collect the archives on a machine
 where you've already run `bead install`.
@@ -167,6 +182,8 @@ bead install --frozen --cached
 bead exec -- plackup app.psgi
 ```
 
+Or `bead rollout --cached` for a `local/` copy from those archives.
+
 If the host has neither bead nor CPAN access, or a distribution needs its own
 `make install` step, use the same `vendor/cache` with cpanm on the host.
 
@@ -183,6 +200,7 @@ With Carton, run `carton install --cached` instead.
 | Set up a checkout or pick up a cpanfile edit | `bead install` |
 | Install in CI without changing the snapshot | `bead install --frozen` |
 | Get a copy in `local/lib/perl5` and `local/bin` | `bead install -L local` |
+| Deploy the snapshot's versions into `local/` | `bead rollout` |
 | Use the CPAN archives in `vendor/cache` | `bead install --cached` |
 | Install one module without a project | `bead cpm install -L mylib Plack` |
 
@@ -642,7 +660,7 @@ you run the project with `bead exec` or `bead run`.
 | `cpm install --feature mysql` | `bead install --feature mysql -L local` |
 | `carmel install` | `bead install` |
 | `carton install` or `carmel rollout` | `bead install -L local` |
-| `carton install --deployment` | `bead install --frozen -L local` |
+| `carton install --deployment` | `bead rollout` (`bead install --frozen -L local`) |
 | `carton install --cached` | `bead install --cached -L local` |
 | `carton exec -- CMD` or `carmel exec -- CMD` | `bead exec -- CMD` |
 | `carton update Plack` or `carmel update Plack` | `bead update Plack` |
