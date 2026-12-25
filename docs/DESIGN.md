@@ -212,6 +212,8 @@ and exits with a failure status if any suite fails.
   one (PER-35): the lock puts `< V` on the modules it was picked for, and resolves again,
   until a release fits. Where the cpanfile rules that out (a pin, `== V`, a range only newer
   releases fit) the snapshot isn't written, and the error says which release needs which perl.
+- **One resolver (PER-35).** The engine and Carmel's resolver both pick versions today; the
+  plan to make them one, step by step, is in [RESOLVER.md](RESOLVER.md).
 - **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or
   META is missing), the configure step runs and MYMETA is the truth, the same as cpanm. The
   scheduler cannot know those edges until the dist is configured, so the DAG grows while it runs.

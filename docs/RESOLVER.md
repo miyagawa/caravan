@@ -1,0 +1,156 @@
+# One resolver (PER-35): plan
+
+bead has two resolvers that decide versions, and a loop between them:
+
+- **The engine** (`src/engine.rs`) resolves while it schedules. `install_dep` dedupes by module
+  name (`State.modules`) and by dist (`State.dists`). In artifact-repository mode it merges
+  requirements globally (`State.wanted`) and remembers each module's pick (`State.chosen`); a
+  requirement that rules out a pick sends the module round again (PER-117). Lookups go through
+  `Engine::lookups()`, a `Vec<Lookup>` (pins, preferred mirror, MetaDB, MetaCPAN, 02packages,
+  `Fixed`). "Already satisfied" is answered separately, by `check_module` /
+  `unsatisfied_deps` scanning the staging @INC with three ways of counting core
+  (`target_core`, `core_floor`, `self_contained`).
+- **Carmel's `Resolver`** (`src/carmel.rs`) walks the cpanfile over the snapshot and the
+  artifact repository (`Resolver::recurse`), with its own notion of core (`should_handle`),
+  pins (`Pin`, `pin_for`), build keys, the "latest" floor (Carmel #65), the cooldown and
+  `--frozen`. It records `GraphRec` edges, which tree, show, list and the rest read.
+- **`App::resolve_and_build`** runs the resolver; if something is missing it hands the whole
+  project to the engine (`build`, targets encoded as `Module~req` strings), then runs the
+  resolver again restricted to the engine's picks (`allowed`), with a fallback pass (`chosen`)
+  when the two disagree (core, cooldown). `prev` stops the loop when a round changes nothing.
+
+The bugs of the last months (PER-52, PER-91/116/119, PER-117, PER-122, the PER-47 core floor)
+were all places where the two disagreed. The target is one resolver that both front ends
+ask, with the engine only building what it is told.
+
+## Target
+
+```
+src/resolve/
+  source.rs    an ordered Vec<Source>: candidates for (module, requirement)
+                 Pins(snapshot)          strict under --frozen
+                 Cpanfile(dist/url/git)  a pin for the module and the dist's other packages
+                 Artifacts(repository)   built, with the build key (PER-73)
+                 Core(CoreList)          one rule: this perl's, the target's, or the
+                                          requires-'perl' floor (PER-47)
+                 Installed(@INC)         cpanm: local::lib / site
+                 Index(mirror 02packages), MetaDB, MetaCPAN (ranges, history, dev releases)
+                 (today's engine::Lookup becomes the tail of this list)
+  edge.rs      Edge { from: Node | Cpanfile, module, req, phase, relationship, to: Provider }
+                 Provider = Artifact(path) | Dist(pathname, to build) | Core | Installed
+  policy.rs    merge: Global (Carmel, cpm, native) | PerDist (cpanm)
+               mode: Install | Update(modules) | Frozen; prefer latest (#65); cooldown;
+               perl ceiling (requires 'perl'); dev modules
+  worklist.rs  per module: the merged requirement, its constraints, its pick, who asked;
+               a queue of modules to (re)pick. A new requirement that rules out a pick
+               re-queues the module (PER-117 today). Not SAT: no search over alternatives,
+               a conflict is an error with provenance
+  graph.rs     ResolvedGraph (today's GraphRec) and its projections:
+                 snapshot        save_snapshot, keep_test_pins, keep_other_platform_pins
+                 configure/build env of a dist (its configure/build edges' closure)
+                 install closure (cpm --final-install, bead install -L, carton local/)
+                 exec / rollout closure (env.json, MySetup)
+                 test-deps overlay (PER-75)
+```
+
+The engine keeps scheduling, fetching and building. It asks the worklist for a pick
+(`pick(module, req, requirer, phase)`) instead of `resolve_name` + `State.wanted`, and reports
+the edges it learns from MYMETA after configure (`dynamic_config`), which go back into the
+same worklist. That is why the resolver has to be incremental: part of the graph is only known
+once a dist is configured.
+
+On CPAN, upper bounds and exact versions come almost only from cpanfiles and snapshot pins, so
+backtracking would fix little. The one known case is a release that needs a newer perl than
+the cpanfile's `requires 'perl'`, and a constraint handles it (step 1).
+
+## Steps
+
+Each step keeps the four suites green on its own.
+
+0. **Done.** `Vec<Lookup>` in the engine; the global merge; conflicts with provenance
+   (`conflict_message`, `Resolver.why`); narrowing a lookup in flight (PER-117).
+
+1. **Constraints. Done.** A `Constraint` narrows a module without asking for
+   it. The Carmel resolver merges it into the requirements it walks with (`Resolver.constraints`,
+   in `resolve`), and the engine seeds its global merge with it (`Engine::set_constraints`, into
+   `State.wanted`). The first user is the perl ceiling: `App::narrow_for_perl` finds the releases
+   that need a newer perl than `requires 'perl'` allows (`too_new_for_perl`), and adds `< V`
+   on each module that one was picked for, read off the pass's `GraphRec` edges. Then the
+   engine looks again. This removes the lock failure in the common case. A cpanfile pin, an
+   exact version (`== 3.24`) or a range only too-new releases fit still fail in
+   `save_snapshot`, with the same message as before. Guarded by
+   `xt/carmel/t/native_core_modules.t` ("an older release when the newest needs a newer perl").
+
+2. **Phase and relationship on edges.** `Artifact::requirements` flattens configure, build and
+   runtime into one `Requirements`. Keep the phase on `Edge` (and on `Resolver.why`, so a
+   conflict says "build requires"). Then `runtime_set` / `store::runtime_closure` read the
+   graph instead of walking META again, and `main.rs`'s cpm path takes the closure from the
+   same edges instead of `Engine::edges` / `record_closure`. Removes: the second closure walk,
+   and `Engine.closure` bookkeeping. Guards: `native_list_tree.t`, `build_needs_runtime.t`,
+   `test_deps.t`, `native_test_deps.t`; carton `without.t`, `deps_phase.t`, `tree.t`; cpm
+   `39_final_install.t`, `32_feature.t`.
+
+3. **One core rule.** `Resolver::should_handle` and `Engine::check_module` /
+   `unsatisfied_deps` decide "core satisfies it" in four ways between them. Make it one
+   `Core` source (perl.rs `CoreList` plus a mode: running perl, `--target-perl`, the
+   requires-'perl' floor, self-contained), used by both. Removes: the "resolver and engine
+   disagree" fallback pass in `resolve_and_build` for core (the `chosen` pass stays for the
+   cooldown until step 4). Guards: carmel `core.t`, `core_same.t`, `native_core_modules.t`,
+   `update_core.t`, `perl_count.t`; cpanm `core_contained.t`, `core_new.t`,
+   `self-contained.t`; cpm `24_core.t`, `11_target_perl.t`, `14_perl_req.t`.
+
+4. **Sources and the worklist (the big one).** Move `State.wanted` / `State.chosen` and the
+   PER-117 re-queue out of `install_dep` into `resolve::Worklist`, behind a `Picker` the engine
+   calls. cpanm gets the PerDist policy (today `global_merge()` false: each requirement resolved
+   where it's met, "Already tried" by module and dist). The Carmel resolver's candidate order
+   (snapshot pin, cpanfile pin, artifact with the latest floor, cooldown, missing) becomes the
+   head of the same `Vec<Source>`, with the engine's lookups behind it. `resolve_and_build`
+   becomes one worklist run. Picks the repository can't satisfy go to the engine as jobs with a
+   fixed pathname, not as `Module~req` targets, and MYMETA edges come back into the worklist.
+   Removes: `Resolver::recurse`, `allowed`, `chosen`, the `prev` stall check, the second engine
+   round, `cascade_search` as a separate mode, and `build()`'s target strings. Guards: all of
+   them, in particular carmel `resolver.t`, `conflict.t`, `subdep_clobbers_root.t`,
+   `submodule_dep.t`, `global_merge.t`, `global_merge_inflight.t`, `exact.t`, `pin.t`,
+   `update.t`, `native_update.t`, `native_override.t`, `git_other_package.t`,
+   `merge_config.t`, `native_cooldown.t`, `native_cooldown_fallback.t`, `frozen.t`,
+   `native_frozen.t`, `native_platform_pins.t`, `lookup.t`, `version.t`; cpanm
+   `conflict-deps.t`, `dupe.t`, `cascade_search.t`, `mirror-index.t`, `cpanfile_pin.t`,
+   `version_range.t`, `module_args_range.t`; cpm `12_range.t`, `15_snapshot.t`,
+   `21_resolver_option.t`, `23_same_module.t`, `30_prebuilt.t`, `31_circular_dep.t`.
+   This can be split in two: first the engine calls the `Picker` with today's logic moved
+   unchanged (engine-only, suites green), then the Carmel front end moves onto it.
+
+5. **Projections.** With one graph carrying phases, the snapshot writer, env.json / MySetup,
+   rollout, the test-deps overlay and a dist's build PERL5LIB are all closures of it. Removes:
+   `keep_other_platform_pins`' second graph walk over the old snapshot, the engine's own
+   staging-@INC "is it satisfied" scan for artifact-repository builds.
+
+6. **The perl ceiling at lookup time.** Step 1 finds a too-new release after building it, and
+   each one costs an engine round (HTML::Tagset: 3.24, then 3.22, then 3.20). With a `Source`
+   that knows each release's `requires 'perl'` (MetaCPAN's `release.dependency`, or the fetched
+   META before configure), the pick skips them directly. Only worth it once step 4 has the
+   Sources in one place.
+
+## Risks
+
+- **cpanm parity.** cpanm resolves per requirement, not globally, and its suite checks the
+  log lines ("Already tried", "Found X which doesn't satisfy"). The PerDist policy must keep
+  them; the cpanm suite is the guard.
+- **Dynamic configuration.** Edges arrive after configure. A late requirement can rule out a
+  pick that is already built. Today that is another engine round. The worklist still needs a
+  bounded re-plan for it.
+- **Determinism.** `ResolvedGraph::find` takes the first artifact reached. Undef-version
+  submodules (`submodule_dep.t`) and duplicate providers depend on the walk order.
+- **Speed.** A hot install takes tens of milliseconds (`xt/bench/quick`). The worklist must
+  not add lookups or allocations on that path, nor any persisted cache: derived state stays
+  in memory.
+- **Policies that look alike.** Carmel #65 (a new requirement gets the latest), carton's and
+  bead's `update` (stay in the cpanfile's range) and Carmel's (go to the latest, report a
+  conflict), the cooldown (PER-91/116/119), `--frozen`. Each is a policy bit today, spread over
+  `prefer_latest`, `frozen`, `full_update` and `Resolver.latest`. Moving them one at a time,
+  with their tests, is safer than all at once.
+- **Step 1.** Each too-new release costs an engine round and a build of a release that's
+  then thrown away. `< V` is put on the module's version: if a module's version stayed the same
+  across releases, the older ones are ruled out too, and the lock fails with the old message.
+  A module whose `bead update` floor conflicts with the constraint goes back to the cpanfile's
+  requirement for that run.
