@@ -632,7 +632,10 @@ requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x
 
 * **Patched archive.** Unpack the distribution, edit it, repack it with
   `tar czf` and commit the new archive under `patches/`. bead reads
-  `file:patches/...` relative to the cpanfile. An HTTPS archive URL also works.
+  `file:patches/...` relative to the cpanfile (to the file it links to, when
+  the cpanfile is a symlink). A `file:` URL is percent-encoded, as in URI.pm:
+  `file:patches/My%20Dist-1.0.tar.gz` names `My Dist-1.0.tar.gz`, and
+  `bead add` writes it that way. An HTTPS archive URL also works.
 * **Git fork.** Use `@ref` or `--ref REF` to choose a branch, tag or commit.
   The checkout needs to be buildable with `Makefile.PL` or `Build.PL`.
   A Dist::Zilla repository with only `dist.ini` needs a release build first.

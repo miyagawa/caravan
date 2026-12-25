@@ -1004,18 +1004,16 @@ impl App {
     fn mirror(&self) -> Option<String> {
         if cached() {
             let base = std::path::absolute(self.cpanfile_path()).ok()?.parent()?.to_path_buf();
-            return Some(format!("file://{}", base.join("vendor/cache").display()));
+            return Some(crate::http::file_url(&base.join("vendor/cache")));
         }
         if let Some(m) = self.carton.as_ref().and_then(|c| c.mirror.clone()) {
             return Some(m);
         }
         let m = self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())?;
         // a relative file:// mirror is relative to the cpanfile (Carmel #91)
-        if let Some(rest) = m.strip_prefix("file://")
-            && !rest.starts_with('/')
-        {
+        if crate::http::file_url_path(&m).is_some() {
             let base = std::path::absolute(self.cpanfile_path()).ok()?.parent()?.to_path_buf();
-            return Some(format!("file://{}", base.join(rest.trim_start_matches("./")).display()));
+            return Some(crate::cpanfile::local_url(&m, &base).unwrap_or(m));
         }
         Some(m)
     }
@@ -1120,7 +1118,10 @@ impl App {
 
     /// A local cpanfile url as a path; CpanFile::load already made it absolute
     fn local_url(&self, url: &str) -> String {
-        url.strip_prefix("file://").unwrap_or(url).to_string()
+        match crate::http::file_url_path(url).and_then(Result::ok) {
+            Some(p) => p.display().to_string(),
+            None => url.to_string(),
+        }
     }
 
     /// The distribution on CPAN for a module (latest, or matching `version`). None when
@@ -1340,26 +1341,37 @@ impl App {
             crate::cpanfile_edit::valid_module(&m).then_some(m)
         };
         let (opts, found, guess): (Vec<(String, String)>, Option<String>, bool) = match source {
-            Source::Url(u) if u.contains("://") => {
+            Source::Url(u) if u.contains("://") && crate::http::file_url_path(&u).is_none() => {
                 let file = u.rsplit('/').next().unwrap_or(&u).to_string();
                 (vec![("url".into(), u.clone())], from_dist(&file), true)
             }
             Source::Url(p) => {
-                let p = match p.strip_prefix("~/") {
-                    Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
-                    None => PathBuf::from(&p),
+                // a `file:` url names its file %-decoded (relative ones from here)
+                let p = match crate::http::file_url_path(&p) {
+                    Some(f) => f.map_err(|e| anyhow!("{e}\n"))?,
+                    None => match p.strip_prefix("~/") {
+                        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+                        None => PathBuf::from(&p),
+                    },
                 };
                 let abs = std::path::absolute(&p)?;
                 if !abs.exists() {
                     bail!("{src}: no such file or directory\n");
                 }
-                // written relative to the cpanfile, so the project can move
-                let base = std::path::absolute(cpanfile)?.parent().map(Path::to_path_buf).unwrap_or_else(cwd);
+                // written relative to the cpanfile, so the project can move: to the directory
+                // of its real path, which is where `file:rel` is read from. The file's own
+                // directory is resolved too, so the two compare (a symlinked file stays the link)
+                let real = std::fs::canonicalize(cpanfile).or_else(|_| std::path::absolute(cpanfile))?;
+                let base = real.parent().map(Path::to_path_buf).unwrap_or_else(cwd);
+                let abs = match (abs.parent().and_then(|d| std::fs::canonicalize(d).ok()), abs.file_name()) {
+                    (Some(d), Some(f)) => d.join(f),
+                    _ => abs,
+                };
                 // `file:patches/x.tar.gz`, relative, as URI::file reads it (`file://patches/x`
-                // would name a host); outside the project, `file:///abs/path`
+                // would name a host); outside the project, `file:///abs/path`; %-encoded
                 let rel = match abs.strip_prefix(&base) {
-                    Ok(r) => format!("file:{}", r.display()),
-                    Err(_) => format!("file://{}", abs.display()),
+                    Ok(r) => format!("file:{}", crate::http::encode_path(r)),
+                    Err(_) => crate::http::file_url(&abs),
                 };
                 let module = if named.is_none() { local_main_module(&abs) } else { None };
                 let fallback = abs.file_name().and_then(|f| f.to_str()).and_then(from_dist);

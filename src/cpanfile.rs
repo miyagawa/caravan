@@ -63,7 +63,7 @@ impl CpanFile {
         };
         let v = run_shim(path, &perl, &[]).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
         let mut cf = from_json(&v);
-        cf.absolute_urls(path);
+        cf.absolute_urls(path)?;
         Ok(cf)
     }
 
@@ -75,25 +75,29 @@ impl CpanFile {
             return Ok(vec![]);
         }
         let v = run_shim(path, perl, os).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
-        Ok(os
-            .iter()
-            .filter_map(|o| {
-                let mut cf = from_json(v.get(*o)?);
-                cf.absolute_urls(path);
-                Some((o.to_string(), cf))
-            })
-            .collect())
+        let mut all = vec![];
+        for o in os {
+            if let Some(v) = v.get(*o) {
+                let mut cf = from_json(v);
+                cf.absolute_urls(path)?;
+                all.push((o.to_string(), cf));
+            }
+        }
+        Ok(all)
     }
 
-    pub(crate) fn absolute_urls(&mut self, path: &Path) {
-        let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    /// Local `url`s made absolute against the directory of the cpanfile's real path, so a
+    /// symlinked cpanfile reads `file:patches/x` next to the file it links to (as cpanm does)
+    pub(crate) fn absolute_urls(&mut self, path: &Path) -> Result<()> {
+        let dir = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).ok().and_then(|p| p.parent().map(Path::to_path_buf));
         if let Some(dir) = dir {
-            for o in self.options.values_mut() {
+            for (m, o) in self.options.iter_mut() {
                 if let Some(u) = &o.url {
-                    o.url = Some(local_url(u, &dir));
+                    o.url = Some(local_url(u, &dir).map_err(|e| anyhow!("{}: {m}: {e}", path.display()))?);
                 }
             }
         }
+        Ok(())
     }
 
     pub fn prereqs_with(&self, features: &[String]) -> Prereqs {
@@ -112,17 +116,20 @@ impl CpanFile {
 }
 
 /// A cpanfile `url` that's a local path, made absolute: `file:rel` (as URI::file reads it), a
-/// plain path, or `file://rel` (what cpm reads as relative) are relative to the cpanfile's
-/// directory; `file:/abs` and `file:///abs` are absolute. Every reader of the cpanfile then
-/// gets `file:///abs`, whatever form it was written in. Other urls stay as they are.
-pub fn local_url(url: &str, dir: &Path) -> String {
+/// plain path, or `file://rel` (what cpm reads from the working directory) are relative to the
+/// cpanfile's directory; `file:/abs` and `file:///abs` are absolute. `file:` urls are
+/// %-decoded as URI::file decodes them (crate::http::file_url_path). Every reader of the
+/// cpanfile then gets `file:///abs`, %-encoded, whatever form it was written in. Other urls
+/// stay as they are.
+pub fn local_url(url: &str, dir: &Path) -> Result<String> {
     let has_scheme = url.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
-    if has_scheme && !url.starts_with("file:") {
-        return url.to_string();
-    }
-    let path = url.strip_prefix("file://").or_else(|| url.strip_prefix("file:")).unwrap_or(url);
-    let path = if path.starts_with('/') { PathBuf::from(path) } else { dir.join(path.trim_start_matches("./")) };
-    format!("file://{}", path.display())
+    let path = match crate::http::file_url_path(url) {
+        Some(p) => p?,
+        None if has_scheme => return Ok(url.to_string()),
+        None => PathBuf::from(url),
+    };
+    let path = if path.is_absolute() { path } else { dir.join(path.strip_prefix("./").unwrap_or(&path)) };
+    Ok(crate::http::file_url(&path))
 }
 
 const SHIM: &str = r#"
@@ -272,9 +279,14 @@ mod tests {
             ("file:///abs/x.tar.gz", "file:///abs/x.tar.gz"),
             ("/abs/x.tar.gz", "file:///abs/x.tar.gz"),
             ("https://example.com/x.tar.gz", "https://example.com/x.tar.gz"),
+            ("file:patches/Foo%20Bar-1.0.tar.gz", "file:///proj/patches/Foo%20Bar-1.0.tar.gz"),
+            ("file:///tmp/100%25/x", "file:///tmp/100%25/x"),
+            ("file:///tmp/x%zz", "file:///tmp/x%25zz"),
+            ("patches/a b.tar.gz", "file:///proj/patches/a%20b.tar.gz"),
         ] {
-            assert_eq!(super::local_url(u, d), want, "{u}");
+            assert_eq!(super::local_url(u, d).unwrap(), want, "{u}");
         }
+        assert!(super::local_url("file:///a%2Fb.tar.gz", d).unwrap_err().to_string().contains("%2F"));
     }
 
     #[test]

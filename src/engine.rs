@@ -141,14 +141,14 @@ impl Lookup {
         match kind {
             "02packages" | "02package" => {
                 let arg = arg.unwrap_or(default_mirror);
-                let file = arg.strip_prefix("file://").unwrap_or(arg);
-                if Path::new(file).is_file() {
-                    return Ok(Lookup::IndexFile(PathBuf::from(file), mirror.unwrap_or(default_mirror).trim_end_matches('/').to_string()));
+                let file = crate::http::file_url_path(arg).and_then(Result::ok).unwrap_or_else(|| PathBuf::from(arg));
+                if file.is_file() {
+                    return Ok(Lookup::IndexFile(file, mirror.unwrap_or(default_mirror).trim_end_matches('/').to_string()));
                 }
                 // a mirror directory given as a plain path
                 if Path::new(arg).is_dir() {
                     let abs = std::path::absolute(arg).unwrap_or_else(|_| PathBuf::from(arg));
-                    return Ok(Lookup::Index(format!("file://{}", abs.display()).trim_end_matches('/').to_string()));
+                    return Ok(Lookup::Index(crate::http::file_url(&abs).trim_end_matches('/').to_string()));
                 }
                 Ok(Lookup::Index(arg.trim_end_matches('/').to_string()))
             }
@@ -1380,7 +1380,7 @@ impl Engine {
         if p.is_file() {
             let mut d = Dist::empty(Source::Local);
             let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            d.uris = vec![format!("file://{}", abs.display())];
+            d.uris = vec![crate::http::file_url(&abs)];
             return Some(d);
         }
         if let Some(rest) = module.strip_prefix("cpan:///distfile/") {
@@ -1739,6 +1739,11 @@ impl Engine {
         'uris: for uri in uris {
             let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.clone() };
             let name = fname.rsplit('/').next().unwrap_or(&fname).to_string();
+            // a file: url's name as the file has it (`Foo%20Bar-1.0.tar.gz` is `Foo Bar-1.0.tar.gz`)
+            let name = match crate::http::file_url_path(&fname).and_then(Result::ok) {
+                Some(p) if dist.filename.is_empty() => p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or(name),
+                _ => name,
+            };
             let work = work_name(dist, &name);
             let dest = self.base.join(&work);
             if let Some(parent) = dest.parent() {

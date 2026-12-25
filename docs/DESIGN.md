@@ -104,6 +104,7 @@ remove it when the work goes back to perl.
 | `meta.rs` | CPAN::Meta / CPAN::Meta::Converter (META v1 → v2 prereqs), CPAN::Meta::YAML | read for every dist | unit tests, integration suites; `bead debug yaml` matched CPAN::Meta::YAML on all 3,416 PER-69 META.yml/MYMETA.yml; `tests/meta-diff/run` matches CPAN::Meta->load_file's prereqs and features on 6,827 of the 6,830 PER-69 META/MYMETA files | YAML scalars kept as written, a repeated key keeps the last, the last document counts. The first META/MYMETA file that exists is the one, as in cpanm (PER-109). Prereqs cleaned as Converter does: bad module names dropped, bad versions through its bad_version_hook, v1 spec rules (PER-105). The 3 left are requirement strings (`>= 0, != 1.25`; PER-108). Lenient on purpose: no CPAN::Meta validation (a META with no name or version, or `dynamic_config: false` in YAML, is still used), and a few YAML forms CPAN::Meta::YAML takes (a tab after `key:`, `\x41` escapes) are errors in bead |
 | `pmfile.rs` `static_version` | Module::Metadata (`$VERSION` of an installed module) | hundreds of installed-module checks per install | unit tests, tests/static-version-diff | Module::Metadata's package, VERSION-assignment and POD rules; plain literals only, anything else (`version->declare`, `eval`, odd literals) asks Module::Metadata in perl (PER-112) |
 | `dist.rs` | CPAN::DistnameInfo (cpanid, filename, dist and version of a PAUSE path) | every index lookup and snapshot entry | unit tests, tests/distname-diff (all of 02packages, PER-106) | distname_info's backtracking regex ported by hand; same archive types as CPAN::DistnameInfo |
+| `http.rs` `file_url_path`, `encode_path` | URI 5.34's `URI->new($url)->file` and `URI::file->new($path)` for `file:` urls | a cpanfile's url options, mirrors and downloads go through it; URI isn't core | unit tests (cases checked with URI 5.34) | `%XX` decoded, an invalid escape left as written, `?query`/`#fragment`/`;params` cut; `%2F` and `%00` are errors (URI returns undef). `file://localhost/x` is `/x`; `file://rel` is relative where URI reads a host (see cpanfile). Written urls encode all but letters, digits and `-._~!$&'()*+,=:@/`, as URI::file does |
 | `cpmfile.rs` | Module::cpmfile 1.0 (`load`, `effective_requirements`) for `bead cpm`'s cpm.yml | cpm.yml is read once per `bead cpm install`, and YAML is already parsed in Rust for META.yml; Module::cpmfile would need YAML::PP installed | unit tests; tests/cpm `19_cpmfile.t`, `39_final_install.t` | read into the same model as a cpanfile. The known phases and relationships only, versions merged through requirements.rs, a module's later options replacing earlier ones, the stream's first document. Scalars kept as written (YAML::PP reads `1.10` as 1.1; the same version either way); `dev: false` is false. A relative `file:` url is taken from the cpm.yml's directory, as bead does for a cpanfile |
 | `index.rs` | 02packages and MetaDB readers | simple formats | unit tests, integration suites | |
 | `snapshot.rs` | Carton::Snapshot (parser and emitter) | | unit round trip, tests/carton and tests/carmel suites; all 22 real snapshots on this machine round-trip as Carton's parser and emitter do | the emitter follows Carton::Snapshot::Emitter's layout; requirements are read through requirements.rs, as Carton reads them through CMR (`>= 0, != 6.04` becomes `!= 6.04`) |
@@ -531,6 +532,13 @@ modules are needed. As in Module::CPANfile, a module declared twice keeps the la
 Given OS names after the file, the shim evaluates it once per OS with `local $^O` set to
 each (so `osname` follows too) and prints them keyed by OS (`CpanFile::load_for_os`). The
 writer (used by `add`/`remove`) edits the text in place and keeps comments and formatting.
+
+A local `url` (`file:rel`, `file:/abs`, `file:///abs`, a plain path) is made absolute when
+the cpanfile is read, against the directory of the cpanfile's real path, so a symlinked
+cpanfile finds `file:patches/x` next to the file it links to (as cpanm does, cpanminus#705).
+`file:` urls are %-decoded as URI::file decodes them (`file:My%20Dist-1.0.tar.gz`); `bead add`
+writes them encoded. `file://rel` is also read relative to the cpanfile: cpm reads it from the
+working directory, and URI as the host `rel`.
 
 ## Distroprefs
 

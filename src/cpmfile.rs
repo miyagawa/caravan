@@ -18,7 +18,7 @@ const RELATIONSHIPS: [&str; 3] = ["requires", "recommends", "suggests"];
 pub fn load(path: &Path) -> Result<CpanFile> {
     let text = std::fs::read_to_string(path).map_err(|e| anyhow!("reading {}: {e}", path.display()))?;
     let mut cf = parse(&text).map_err(|e| anyhow!("{}: {e}", path.display()))?;
-    cf.absolute_urls(path);
+    cf.absolute_urls(path)?;
     Ok(cf)
 }
 

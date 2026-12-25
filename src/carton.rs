@@ -128,14 +128,14 @@ fn app(o: &Opts, verbose: bool) -> Result<App> {
         None => root.join("local"),
     };
     let (mirror, mirror_only) = if o.cached {
-        (Some(format!("file://{}", root.join("vendor/cache").display())), true)
+        (Some(crate::http::file_url(&root.join("vendor/cache"))), true)
     } else {
         // a plain directory works too
         let m = std::env::var("PERL_CARTON_MIRROR").ok().filter(|m| !m.is_empty()).map(|m| {
             if m.contains("://") {
                 m
             } else {
-                format!("file://{}", std::path::absolute(&m).map(|p| p.display().to_string()).unwrap_or(m))
+                std::path::absolute(&m).map(|p| crate::http::file_url(&p)).unwrap_or(m)
             }
         });
         (m, false)

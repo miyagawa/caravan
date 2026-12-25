@@ -52,14 +52,12 @@ pub fn classify_with(s: &str, exists: impl Fn(&str) -> bool) -> Option<Source> {
         if lower.ends_with(".git") || lower.starts_with("git") || lower.starts_with("ssh://") || (forge && !is_archive(s)) {
             return Some(Source::Git { url: s.to_string(), git_ref: None });
         }
-        if lower.starts_with("file://") {
-            return Some(Source::Url(s.trim_start_matches("file://").to_string()));
-        }
         return Some(Source::Url(s.to_string()));
     }
-    // file:patches/x.tar.gz: a relative path, as URI::file reads it
-    if let Some(rest) = s.strip_prefix("file:").filter(|r| !r.starts_with("//")) {
-        return Some(Source::Url(rest.to_string()));
+    // file:patches/x.tar.gz: a relative path, as URI::file reads it (decoded when it's added)
+    // (not a module name: File::pushd)
+    if s.starts_with("file:") && !s.starts_with("file::") {
+        return Some(Source::Url(s.to_string()));
     }
     if s.starts_with(['.', '/', '~']) || exists(s) {
         return Some(Source::Url(s.to_string()));
@@ -702,7 +700,7 @@ mod tests {
         let git = |u: &str, r: Option<&str>| Some(Source::Git { url: u.into(), git_ref: r.map(Into::into) });
         assert_eq!(c("./patches/PerlIO-eol-0.19.tar.gz"), Some(Source::Url("./patches/PerlIO-eol-0.19.tar.gz".into())));
         assert_eq!(c("vendor/Foo-1.0.tar.gz"), Some(Source::Url("vendor/Foo-1.0.tar.gz".into())));
-        assert_eq!(c("file:vendor/Foo-1.0.tar.gz"), Some(Source::Url("vendor/Foo-1.0.tar.gz".into())));
+        assert_eq!(c("file:vendor/Foo-1.0.tar.gz"), Some(Source::Url("file:vendor/Foo-1.0.tar.gz".into())));
         assert_eq!(c("ETHER/Try-Tiny-0.29.tar.gz"), Some(Source::Dist("ETHER/Try-Tiny-0.29.tar.gz".into())));
         assert_eq!(c("E/ET/ETHER/Try-Tiny-0.29.tar.gz"), Some(Source::Dist("ETHER/Try-Tiny-0.29.tar.gz".into())));
         assert_eq!(c("https://example.com/Foo-1.0.tar.gz"), Some(Source::Url("https://example.com/Foo-1.0.tar.gz".into())));
@@ -711,6 +709,7 @@ mod tests {
         assert_eq!(c("git@github.com:me/fork.git"), git("git@github.com:me/fork.git", None));
         assert_eq!(c("https://github.com/me/fork/archive/v1.tar.gz"), Some(Source::Url("https://github.com/me/fork/archive/v1.tar.gz".into())));
         assert_eq!(c("Plack"), None);
+        assert_eq!(c("File::pushd>=1.0,<2"), None);
         assert_eq!(c("Plack@1.0"), None);
         assert_eq!(c("Plack>=1.0"), None);
         assert_eq!(split_named("Foo::Bar=./x.tar.gz"), Some(("Foo::Bar", "./x.tar.gz")));
