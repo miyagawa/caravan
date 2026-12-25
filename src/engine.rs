@@ -775,21 +775,32 @@ impl Engine {
         let mut job = Job::new(&self.log);
 
         // seen: wait for the job already working on it (cpanm: "Already tried")
-        let id = {
+        let mut waited = false;
+        let id = loop {
             let mut st = self.state.lock().unwrap();
-            let narrowed = self.global_merge() && st.want(module, version);
+            let narrowed = !waited && self.global_merge() && st.want(module, version);
             if let Some(&other) = st.modules.get(module) {
                 // a requirement that rules out what the module resolved to: resolve it again
                 // (the resolver picks the artifact that satisfies everything)
-                let stale = narrowed && st.chosen.get(module).is_some_and(|v| !st.wanted[module].accepts_str(v));
+                let stale = (narrowed || waited) && st.chosen.get(module).is_some_and(|v| !st.wanted[module].accepts_str(v));
                 if !stale {
                     drop(st);
+                    if waited {
+                        return self.wait_for(parent, other).unwrap_or(DepOutcome::Satisfied);
+                    }
                     if self.is_urgent() {
                         self.urgent.lock().unwrap().insert(other);
                     }
                     job.chat(&format!("Already tried {module}. Skipping.\n"));
                     // a cycle: proceed as cpanm does (the dependency check afterwards decides)
-                    return self.wait_for(parent, other).unwrap_or(DepOutcome::Satisfied);
+                    let Some(outcome) = self.wait_for(parent, other) else { return DepOutcome::Satisfied };
+                    // this requirement narrowed what's wanted while `other` was still
+                    // resolving, so its pick may not fit: look again (PER-117)
+                    if self.global_merge() && narrowed {
+                        waited = true;
+                        continue;
+                    }
+                    return outcome;
                 }
                 st.chosen.remove(module);
             }
@@ -798,7 +809,7 @@ impl Engine {
             if let Some(p) = parent {
                 st.waits.entry(p).or_default().insert(id);
             }
-            id
+            break id;
         };
         let urgent = self.is_urgent();
         if urgent {
@@ -816,6 +827,13 @@ impl Engine {
             Some(m) if !m.is_empty() && m != "0" => Some(m.as_str()),
             _ => version,
         };
+        // a test hook: holds a module's lookup open, so another requirement on it arrives
+        // while it resolves (xt/carmel/t/global_merge_inflight.t)
+        if let Some(hold) = std::env::var_os("BEAD_TEST_HOLD_RESOLVE")
+            && hold.to_str() == Some(module)
+        {
+            std::thread::sleep(Duration::from_secs(3));
+        }
         let outcome = self.install_module_inner(&mut job, id, module, depth, version, dep);
         self.finish(id, outcome.clone());
         outcome
@@ -998,8 +1016,6 @@ impl Engine {
         self.edges.lock().unwrap().clone()
     }
 
-    /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
-    /// `name` is what the log calls it.
     /// The index a `snapshot` resolver (Lookup::Pins where it's listed) reads, without the
     /// pins-first lookup set_local_index adds. Both are the same snapshot when both are set.
     pub fn set_pins_index(&mut self, index: PackagesIndex) {
@@ -1011,6 +1027,8 @@ impl Engine {
         self.core_floor = Some(core);
     }
 
+    /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
+    /// `name` is what the log calls it.
     pub fn set_local_index(&mut self, name: &str, index: PackagesIndex) {
         self.opts.mirror_index = Some(name.to_string());
         let _ = self.local_index.set(Some(index));
