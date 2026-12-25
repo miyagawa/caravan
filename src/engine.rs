@@ -870,6 +870,18 @@ impl Engine {
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
             return DepOutcome::Failed;
         };
+        // another package of a dist the cpanfile takes from git, a url or a dist path
+        // (XML::SAX::DocumentLocator, with XML::SAX pinned to a repo): the pinned build, not
+        // CPAN's, which would be built too and shadow it in the snapshot (PER-122)
+        if dist.source == crate::dist::Source::Cpan
+            && dep.is_none_or(|d| d.git.is_none() && d.url.is_none() && d.dist.is_none())
+            && let Some(pinned) = self.cpanfile_global.get().and_then(|cf| {
+                cf.options.iter().find(|(m, o)| m.as_str() != module && (o.git.is_some() || o.url.is_some() || o.dist.is_some()) && m.replace("::", "-") == dist.dist).map(|(m, _)| m.clone())
+            })
+        {
+            job.chat(&format!("{module} is in {}, which the cpanfile takes from elsewhere for {pinned}\n", dist.dist));
+            return self.install_dep(&pinned, depth, None, Some(id), None);
+        }
         if self.global_merge()
             && let Some(v) = dist.module_version.clone().or_else(|| (!dist.version.is_empty()).then(|| dist.version.clone()))
         {

@@ -3105,7 +3105,7 @@ impl<'a> Resolver<'a> {
             if !self.should_handle(module, &want, dist) {
                 continue;
             }
-            let pin = self.pins.get(module);
+            let pin = self.pin_for(module);
             if self.frozen && dist.is_none() && self.snapshot.is_some() {
                 let src = self.why.borrow().get(module).and_then(|w| w.last().map(|(_, who)| who.clone())).unwrap_or_else(|| "cpanfile".into());
                 let by = if src == "cpanfile" { "the cpanfile".to_string() } else { src };
@@ -3267,10 +3267,17 @@ impl<'a> Resolver<'a> {
         a.build_key() == want
     }
 
+    /// The cpanfile's pin for a module: its own, or else that of a pinned build that provides
+    /// it, so another package of a pinned dist (XML::SAX::DocumentLocator, with XML::SAX
+    /// pinned to a repo) comes from that build, not from another release of the dist (PER-122)
+    fn pin_for(&self, module: &str) -> Option<&Pin> {
+        self.pins.get(module).or_else(|| self.pins.values().find(|p| self.repo.list(module).into_iter().any(|a| p.matches(a))))
+    }
+
     fn find_in_snapshot(&self, module: &str, root: &Requirements) -> Option<&'a SnapshotDist> {
         let d = self.snapshot?.find_module(module)?;
         // pinned elsewhere: the snapshot's dist counts only if its build is from there
-        match self.pins.get(module) {
+        match self.pin_for(module) {
             Some(Pin::Dist(dv)) if dv != &d.name => return None,
             Some(p @ (Pin::Url(_) | Pin::Git(..))) if self.repo.find_dist_where(module, &d.name, |a| p.matches(a)).is_none() => return None,
             _ => {}
