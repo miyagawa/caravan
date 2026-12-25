@@ -763,11 +763,19 @@ pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout) -> Vec<Result
                     target.exists().then(|| target.display().to_string())
                 });
             }
+            // where a rolled-out file is in the artifact
+            let src_of = |f: &Path| -> Option<PathBuf> {
+                ["arch", "lib", "script", "bin"].into_iter().find_map(|d| {
+                    let to = to_dir(d)?;
+                    let s = job.dir.join("blib").join(d).join(f.strip_prefix(&to).ok()?);
+                    s.exists().then_some(s)
+                })
+            };
             for f in files.iter().filter(|f| may_be_macho(f)) {
                 if cfg!(target_os = "macos") {
                     relink_macho(f, store, &to_dir);
                 } else {
-                    relink_elf(f, store, &to_dir);
+                    relink_elf(f, src_of(f).as_deref(), store, &to_dir);
                 }
             }
         }
@@ -905,9 +913,11 @@ impl Layout {
     }
 }
 
-/// Files that can't be Mach-O binaries, by extension, so the rollout doesn't open each one.
+/// Files that can't be Mach-O or ELF binaries, by extension, so the rollout doesn't open each
+/// one. A versioned shared library (libtickit.so.3) ends in what looks like a man section.
 fn may_be_macho(file: &Path) -> bool {
-    !matches!(
+    file.file_name().is_some_and(|n| n.to_string_lossy().contains(".so."))
+        || !matches!(
         file.extension().and_then(|e| e.to_str()),
         Some("pm" | "pod" | "pl" | "PL" | "pmc" | "h" | "json" | "yml" | "yaml" | "txt" | "packlist" | "ix" | "al" | "t" | "html" | "css" | "js" | "xml" | "tt" | "3pm" | "1" | "3")
     )
@@ -1062,12 +1072,13 @@ fn trim_slash(p: &str) -> String {
 /// A fresh artifact names the lib it was built for (INSTALL_BASE, bead's staging lib, which
 /// is never filled): libtool writes it as the libdir of its .la files and the install name
 /// of its shared libraries, and the libraries linked against them load them from there; its
-/// .la files also name the dependencies' work dirs. Nothing is there later, so the next link
-/// fails, or the module doesn't load (PER-97). Point them into the store: a path under
-/// `staging_arch` to this artifact's blib/arch when it has it, else to the closure artifact
-/// that has it; a dir that resolves into an artifact (a work dir left as a symlink to the
-/// store) to where it resolves. Rollout then makes them the lib's. ELF RUNPATHs aren't done
-/// yet (a store path is longer than the staging one, and they're rewritten in place).
+/// .la files, and on Linux the RUNPATH of an XS module linked against an Alien library (Tickit.so
+/// against libtickit), also name the dependencies' work dirs. Nothing is there later, so the
+/// next link fails, or the module doesn't load (PER-97, PER-113). Point them into the store: a
+/// path under `staging_arch` to this artifact's blib/arch when it has it, else to the closure
+/// artifact that has it; a dir that resolves into an artifact (a work dir left as a symlink to
+/// the store) to where it resolves. An ELF RUNPATH entry is rewritten in place, so it gets the
+/// shorter of an `$ORIGIN`-relative path and the store path. Rollout then makes them the lib's.
 pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBuf]) {
     let arch = artifact.join("blib/arch");
     let mut files = vec![];
@@ -1089,9 +1100,6 @@ pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBu
             edit_macho(f, &needle, &in_staging, &id);
         }
     }
-    if las.is_empty() {
-        return;
-    }
     let map = |p: &str| -> Option<String> {
         let path = Path::new(p);
         if path.starts_with(staging_arch) {
@@ -1100,6 +1108,19 @@ pub fn fix_staging_paths(artifact: &Path, staging_arch: &Path, closure: &[PathBu
         let real = std::fs::canonicalize(path).ok()?;
         (real != path && closure.iter().chain(std::iter::once(&artifact.to_path_buf())).any(|c| real.starts_with(c))).then(|| real.display().to_string())
     };
+    if cfg!(target_os = "linux") {
+        // the shorter of the relative and the store path, so it more likely fits
+        for f in others.iter().filter(|f| may_be_macho(f) && !f.is_symlink()) {
+            let Some(dir) = f.parent().and_then(|d| std::fs::canonicalize(d).ok()) else { continue };
+            let rel = |p: &str| -> Option<String> {
+                let target = std::fs::canonicalize(map(p)?).ok()?;
+                let relative = format!("$ORIGIN/{}", relative_path(&dir, &target).display());
+                let absolute = target.display().to_string();
+                Some(if absolute.len() < relative.len() { absolute } else { relative })
+            };
+            edit_elf(f, &rel);
+        }
+    }
     for la in &las {
         rewrite_la(la, &map);
     }
@@ -1128,27 +1149,46 @@ fn rolled_out(p: &str, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>, d
 }
 
 /// Linux's side of relink_macho: an ELF's DT_RUNPATH / DT_RPATH entries into the store become
-/// `$ORIGIN`-relative ones, written in place (padded with NULs) when they fit, which they do
-/// unless the rollout is deeper than the store. 64-bit little-endian ELF only; anything else
-/// stays as it was.
-fn relink_elf(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>) {
+/// `$ORIGIN`-relative ones into the layout, written in place (padded with NULs) when they fit,
+/// which they do unless the rollout is deeper than the store. An entry is into the store when
+/// it's a store path, a `$ORIGIN`-relative one (fix_staging_paths writes those), resolved from
+/// `src`, the file's own place in the store, or a work dir that resolves into the store.
+fn relink_elf(file: &Path, src: Option<&Path>, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>) {
+    let Some(dir) = file.parent() else { return };
+    let real_store = std::fs::canonicalize(store).ok();
+    let map = |e: &str| -> Option<String> {
+        let p = match e.strip_prefix("$ORIGIN") {
+            Some(rest) => normalize_path(&src?.parent()?.join(rest.trim_start_matches('/'))),
+            None if Path::new(e).starts_with(store) => PathBuf::from(e),
+            None if e.starts_with('/') => {
+                let real = std::fs::canonicalize(e).ok()?;
+                store.join(real.strip_prefix(real_store.as_ref()?).ok()?)
+            }
+            None => return None,
+        };
+        rolled_out(&p.to_string_lossy(), store, to_dir, dir).map(|r| format!("$ORIGIN/{}", r.display()))
+    };
+    edit_elf(file, &map);
+}
+
+/// Rewrite an ELF file's DT_RUNPATH / DT_RPATH entries through `map` (None keeps one), in
+/// place, into a fresh file so a hard link elsewhere keeps its bytes. 64-bit little-endian
+/// ELF only; anything else stays as it was.
+fn edit_elf(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
     if file.is_symlink() {
         return;
     }
     let Ok(mut bytes) = std::fs::read(file) else { return };
-    let needle = store.to_string_lossy();
-    if bytes.len() < 64 || bytes[..4] != [0x7f, b'E', b'L', b'F'] || !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()) {
+    if bytes.len() < 64 || bytes[..4] != [0x7f, b'E', b'L', b'F'] {
         return;
     }
-    let Some(dir) = file.parent() else { return };
-    let edits = elf_rpath_edits(&bytes, &|p| rolled_out(p, store, to_dir, dir).map(|r| format!("$ORIGIN/{}", r.display())));
+    let edits = elf_rpath_edits(&bytes, map);
     if edits.is_empty() {
         return;
     }
     for (off, new) in edits {
         bytes[off..off + new.len()].copy_from_slice(&new);
     }
-    // a fresh file, so a hard link elsewhere keeps its bytes
     let tmp = file.with_extension("bead-relink");
     let mode = std::fs::metadata(file).map(|m| m.permissions());
     if std::fs::write(&tmp, &bytes).is_ok() {
@@ -1159,6 +1199,21 @@ fn relink_elf(file: &Path, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf
             crate::trace::mark(|| format!("relinked {}", file.display()));
         }
     }
+}
+
+/// `p` with its `.` and `..` components resolved by name, as `$ORIGIN/..` is
+fn normalize_path(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The in-place edits that rewrite `bytes`' DT_RUNPATH / DT_RPATH strings: (offset, new bytes,
@@ -1335,7 +1390,7 @@ mod elf_tests {
     /// A minimal ELF64 LE: one PT_LOAD over the whole file, a PT_DYNAMIC with DT_STRTAB and
     /// DT_RUNPATH, and the string table
     fn tiny_elf(runpath: &str) -> (Vec<u8>, usize) {
-        let mut b = vec![0u8; 0x200];
+        let mut b = vec![0u8; 0x400];
         b[..4].copy_from_slice(b"\x7fELF");
         b[4] = 2;
         b[5] = 1;
@@ -1349,7 +1404,7 @@ mod elf_tests {
             b[at + 32..at + 40].copy_from_slice(&size.to_le_bytes());
         };
         // loaded at 0x1000: vaddr = offset + 0x1000
-        ph(&mut b, 64, 1, 0, 0x1000, 0x200);
+        ph(&mut b, 64, 1, 0, 0x1000, 0x400);
         ph(&mut b, 120, 2, 0x100, 0x1100, 48);
         let ent = |b: &mut Vec<u8>, at: usize, tag: u64, val: u64| {
             b[at..at + 8].copy_from_slice(&tag.to_le_bytes());
@@ -1379,6 +1434,51 @@ mod elf_tests {
         let mut be = b.clone();
         be[5] = 2;
         assert!(elf_rpath_edits(&be, &map).is_empty());
+    }
+
+    fn runpath_of(file: &std::path::Path) -> String {
+        let b = std::fs::read(file).unwrap();
+        let s = &b[0x181..];
+        String::from_utf8(s[..s.iter().position(|&c| c == 0).unwrap()].to_vec()).unwrap()
+    }
+
+    /// An XS module linked against an Alien library names the Alien's work dir (a symlink into
+    /// the store) in its RUNPATH (PER-113): import makes it `$ORIGIN`-relative into the store,
+    /// and rollout makes that relative into the layout.
+    #[test]
+    fn runpath_through_a_work_dir() {
+        use std::path::Path;
+        let t = std::env::temp_dir().join(format!("be-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (store, staging) = (t.join("s"), t.join("tmp/install-1/arch"));
+        let (alien, xs) = (store.join("A/Alien-L-1"), store.join("A/Mod-1"));
+        std::fs::create_dir_all(alien.join("blib/arch")).unwrap();
+        std::fs::create_dir_all(xs.join("blib/arch/auto/Mod")).unwrap();
+        std::fs::create_dir_all(t.join("w/1798159005.3839480/.unpack-Alien-L-1.tar.gz")).unwrap();
+        std::os::unix::fs::symlink(&alien, t.join("w/1798159005.3839480/.unpack-Alien-L-1.tar.gz/Alien-L-1")).unwrap();
+        let so = xs.join("blib/arch/auto/Mod/Mod.so");
+        let work = t.join("w/1798159005.3839480/.unpack-Alien-L-1.tar.gz/Alien-L-1/blib/arch").display().to_string();
+        std::fs::write(&so, tiny_elf(&format!("{work}:/usr/lib")).0).unwrap();
+        super::fix_staging_paths(&xs, &staging, std::slice::from_ref(&alien));
+        // the shorter of the two
+        let (rel, abs) = ("$ORIGIN/../../../../../Alien-L-1/blib/arch".to_string(), format!("{}/blib/arch", std::fs::canonicalize(&alien).unwrap().display()));
+        if cfg!(target_os = "linux") {
+            assert_eq!(runpath_of(&so), format!("{}:/usr/lib", if abs.len() < rel.len() { &abs } else { &rel }));
+        }
+        std::fs::write(&so, tiny_elf(&format!("{rel}:/usr/lib")).0).unwrap();
+        let arch = t.join("l/arch");
+        std::fs::create_dir_all(arch.join("auto/Mod")).unwrap();
+        let rolled = arch.join("auto/Mod/Mod.so");
+        std::fs::copy(&so, &rolled).unwrap();
+        let to_dir = |d: &str| (d == "arch").then(|| arch.clone());
+        super::relink_elf(&rolled, Some(&so), &store, &to_dir);
+        assert_eq!(runpath_of(&rolled), "$ORIGIN/../..:/usr/lib");
+        // a work dir path left in an older artifact is mapped too
+        std::fs::write(&rolled, tiny_elf(&work).0).unwrap();
+        super::relink_elf(&rolled, Some(&so), &store, &to_dir);
+        assert_eq!(runpath_of(&rolled), "$ORIGIN/../..");
+        assert!(super::may_be_macho(Path::new("libtickit.so.3")) && !super::may_be_macho(Path::new("man1/ack.1")));
+        let _ = std::fs::remove_dir_all(&t);
     }
 }
 
