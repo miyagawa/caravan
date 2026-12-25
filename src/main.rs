@@ -425,6 +425,7 @@ fn init_main(perl: Option<&str>, no_pin: bool) -> anyhow::Result<()> {
             if !std::path::Path::new(".perl-version").exists() {
                 std::fs::write(".perl-version", format!("{name}\n"))?;
                 println!("Pinned perl {name} ({}) in .perl-version", path.display());
+                perls::after_pin(&name);
             }
         }
         None if !no_pin => println!("No perl pinned: `bead perl install` gets one, `bead perl pin VERSION` pins it."),
