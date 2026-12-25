@@ -1031,14 +1031,21 @@ impl Engine {
                 self.state.lock().unwrap().chosen.insert(module.to_string(), v);
             }
 
-            if !dist.distvname.is_empty() {
+            // a dist with no CPAN name by what it's built from: two targets naming the same
+            // archive (a path and a file: url) build it once (PER-192)
+            let key = if dist.distvname.is_empty() { source_key(&dist) } else { Some(dist.distvname.clone()) };
+            if let Some(key) = key {
                 let mut st = self.state.lock().unwrap();
-                if let Some(&other) = st.dists.get(&dist.distvname) {
-                    drop(st);
-                    job.chat(&format!("Already tried {}. Skipping.\n", dist.distvname));
-                    return self.wait_for(Some(id), other).unwrap_or(DepOutcome::Satisfied);
+                match st.dists.get(&key) {
+                    Some(&other) if other != id => {
+                        drop(st);
+                        job.chat(&format!("Already tried {}. Skipping.\n", if dist.distvname.is_empty() { module } else { &dist.distvname }));
+                        return self.wait_for(Some(id), other).unwrap_or(DepOutcome::Satisfied);
+                    }
+                    _ => {
+                        st.dists.insert(key, id);
+                    }
                 }
-                st.dists.insert(dist.distvname.clone(), id);
             }
 
             if self.opts.cmd == Cmd::Info {
@@ -3247,6 +3254,21 @@ impl Engine {
 
 /// Whether `file` is in `dir`, by path components: /tmp/l doesn't hold /tmp/lib2/x (cpanm
 /// compares the strings)
+/// What a dist without a CPAN name is built from, the same for a path and a `file:` url
+/// naming one archive: its directory or file (real path), else its url
+fn source_key(dist: &Dist) -> Option<String> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string();
+    if let Some(d) = &dist.dir {
+        return Some(format!("dir:{}", real(d)));
+    }
+    let uri = dist.uris.first()?;
+    match crate::http::file_url_path(uri) {
+        Some(Ok(p)) => Some(format!("file:{}", real(&p))),
+        Some(Err(_)) => None,
+        None => Some(format!("url:{uri}")),
+    }
+}
+
 fn path_under(file: &str, dir: &str) -> bool {
     Path::new(file).starts_with(dir)
 }

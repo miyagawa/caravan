@@ -1203,10 +1203,12 @@ impl App {
         Ok(artifacts)
     }
 
-    /// A local cpanfile url as a path; CpanFile::load already made it absolute
+    /// A local cpanfile url as a path; CpanFile::load already made it absolute. Its real
+    /// path, so two urls naming one file (through a symlinked directory) are one target, and
+    /// pin the same artifact (PER-192)
     fn local_url(&self, url: &str) -> String {
         match crate::http::file_url_path(url).and_then(Result::ok) {
-            Some(p) => p.display().to_string(),
+            Some(p) => std::fs::canonicalize(&p).unwrap_or(p).display().to_string(),
             None => url.to_string(),
         }
     }
