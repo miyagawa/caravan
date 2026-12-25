@@ -256,12 +256,16 @@ pub struct CoreList {
 }
 
 // the core modules of this perl, or of the perl version given as an argument (normalized
-// as cpm's --target-perl does: 5.36 means v5.36.0, 5.008000 is 5.008)
+// as cpm's --target-perl does: 5.36 means v5.36.0, 5.008000 is 5.008). With a `+` after it,
+// the modules core in that perl, this one and every stable perl in between or after it that
+// Module::CoreList knows, each at its lowest version among them.
 const CORELIST: &str = r#"
 my $v = $]+0;
+my $range;
 if (@ARGV) {
     require version;
     my $t = shift;
+    $range = $t =~ s/\+$//;
     $t = "v$t" if $t =~ /^5\.[1-9]\d*$/;
     $v = eval { version->parse($t)->numify + 0 };
     print("KNOWN\t0\n"), exit unless defined $v;
@@ -271,6 +275,22 @@ print "KNOWN\t", ($ok ? 1 : 0), "\n";
 print "VERSION\t", sprintf("%.6f", $v), "\n";
 exit unless $ok;
 my $h = $Module::CoreList::version{$v};
+if ($range) {
+    my $self = $]+0;
+    my %floor = %$h;
+    for my $pv (keys %Module::CoreList::version) {
+        my $minor = int(($pv - 5) * 1000 + 0.5);
+        next unless $pv == $self or ($pv > $v and $minor % 2 == 0);
+        my $o = $Module::CoreList::version{$pv};
+        for my $m (keys %floor) {
+            if (!exists $o->{$m}) { delete $floor{$m}; next }
+            next unless defined $floor{$m};
+            if (!defined $o->{$m}) { $floor{$m} = undef; next }
+            $floor{$m} = $o->{$m} if eval { version->parse($o->{$m}) < version->parse($floor{$m}) };
+        }
+    }
+    $h = \%floor;
+}
 for my $m (keys %$h) {
     my $d = eval { Module::CoreList::is_deprecated($m) } ? 1 : 0;
     print join("\t", $m, (defined $h->{$m} ? $h->{$m} : "\x02"), $d), "\n";
@@ -283,7 +303,8 @@ impl CoreList {
     }
 
     /// The core list of another perl version, from this perl's Module::CoreList (cpm's
-    /// --target-perl); `known` is false when Module::CoreList doesn't have it
+    /// --target-perl), or with a `+` after it of that perl and every later one (see CORELIST);
+    /// `known` is false when Module::CoreList doesn't have it
     pub fn load_for(perl: &Perl, target: Option<&str>) -> CoreList {
         let mut h = std::hash::DefaultHasher::new();
         std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname, target), &mut h);

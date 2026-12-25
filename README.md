@@ -175,6 +175,16 @@ vendor/cache"). With `--frozen`, it installs exactly the snapshot from the cache
 | deploy | `bead install --frozen`, with `-L local` if the app runs without bead |
 | deploy without CPAN access | `bead package` where the project installs; ship `vendor/cache` with the project; `bead install --frozen --cached` on the host |
 
+### One snapshot for several perls
+
+Like Carton's, a snapshot leaves out a module the perl's core satisfies. With
+`requires 'perl', '5.036'` in the cpanfile, a module only counts as core if every perl from
+5.36 up has it in core at a version that satisfies the requirement. Otherwise the snapshot
+pins it. So a snapshot written on perl 5.40 also installs with `--frozen` on 5.36, where
+core is older. On every perl, the pin is installed even when that perl's core has a newer
+copy, so all of them get the same version. Without `requires 'perl'`, the snapshot is
+judged against the perl that writes it.
+
 ### Scripts: bead run
 
 `bead run app.pl` runs a script with the project's perl and modules. A script can instead

@@ -189,6 +189,13 @@ to be installed at that moment).
   asks the perl what is installed in its core/site libs and at what version, then caches it).
 - **Snapshot first.** With a cpanfile.snapshot, a requirement that the pinned dist satisfies
   resolves to that dist with no network lookup, as in Carmel.
+- **Snapshots across perls (PER-47).** The snapshot stays Carton's format: a union of pins,
+  with no markers. Install resolves the cpanfile and takes versions from it, so an entry a
+  machine doesn't reach is ignored there. When the cpanfile has `requires 'perl', R`, the
+  project's own resolver leaves a module out as core only if every stable perl from R up
+  (by the running perl's Module::CoreList) has it in core. It uses the lowest of their
+  versions, and the running perl is always among them. So the snapshot also pins what
+  older or newer perls lack, and since install uses the same rule, every perl gets the pin.
 - **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or
   META is missing), the configure step runs and MYMETA is the truth, the same as cpanm. The
   scheduler cannot know those edges until the dist is configured, so the DAG grows while it runs.

@@ -38,4 +38,16 @@ subtest 'a core module this perl has too old' => sub {
     like $app->stderr, qr/Carp >= \Q$newer\E .*doesn't record core modules, and this perl's core has Carp \Q$Carp::VERSION\E/, "and says why";
 };
 
+# PER-47: with `requires 'perl'`, core counts only if every perl from that one up satisfies
+# it. perl 5.8.1's core Carp is 1.01, so the snapshot pins Carp for it, and exec loads the pin.
+subtest 'core in every perl the cpanfile allows' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'Carp', '1.22';\n");
+    $app->cmd_ok($bead, "install");
+    my ($pin) = $app->dir->child('cpanfile.snapshot')->slurp =~ /^  (Carp-[\d.]+)$/m;
+    ok $pin, "Carp is pinned";
+    $app->cmd_ok($bead, "exec", "perl", "-MCarp", "-e", 'print "Carp-$Carp::VERSION"');
+    is $app->stdout, $pin, "exec loads the pin, not core's Carp";
+};
+
 done_testing;

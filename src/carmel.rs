@@ -592,10 +592,22 @@ impl App {
         Ok(reqs)
     }
 
-    /// This perl's core modules and their versions ("" for undef), cached per perl.
+    /// The core modules and their versions ("" for undef) the snapshot can leave out: this
+    /// perl's, or when the cpanfile has `requires 'perl'`, those core in every perl from that
+    /// version up, each at its lowest version among them, so the snapshot installs on all of
+    /// them (PER-47; bead's own commands only). Cached per perl.
     fn core(&self) -> &HashMap<String, String> {
         self.core.get_or_init(|| {
-            let c = crate::perl::CoreList::load(self.perl());
+            // bead's own commands only: `bead carmel` and `bead carton` lock as Carmel and Carton do
+            let min = self.cpanfile().ok().filter(|_| native()).and_then(|cf| {
+                let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
+                Requirement::parse(&want).ok()?.minimum.filter(|v| !v.is_zero()).map(|v| v.canonical())
+            });
+            let c = match min {
+                Some(m) => Some(crate::perl::CoreList::load_for(self.perl(), Some(&format!("{m}+")))).filter(|c| c.known),
+                None => None,
+            }
+            .unwrap_or_else(|| crate::perl::CoreList::load(self.perl()));
             c.versions.into_iter().map(|(k, v)| (k, v.unwrap_or_default())).collect()
         })
     }
