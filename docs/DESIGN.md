@@ -618,10 +618,11 @@ working directory, and URI as the host `rel`.
 
 A relative `file:` mirror written in the cpanfile (`mirror 'file:darkpan'`, or a module's
 `dist => ..., mirror => 'file:...'`) is made absolute the same way, for bead's project
-commands and `bead carmel` (Carmel #91 read it from the cpanfile's directory; PER-189 from
-its real path): `CpanFile::absolute_mirrors`, called by `App::cpanfile`. `--mirror` on the
-command line stays relative to the working directory, as in cpanm, and `bead cpm` reads a
-cpanfile's mirror from the working directory, as cpm does.
+commands, `bead carmel` and `bead cpm install` (Carmel #91 read it from the cpanfile's
+directory; PER-189 from its real path): `CpanFile::absolute_mirrors`, called by
+`App::cpanfile` and cpm.rs's `dependency_file`. Real cpm reads a cpanfile's mirror from the
+working directory; bead's cpm follows the cpanfile, as its `url`s already did. `--mirror` on
+the command line stays relative to the working directory, as in cpanm and cpm.
 
 ## Distroprefs
 

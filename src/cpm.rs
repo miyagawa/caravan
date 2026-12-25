@@ -294,7 +294,10 @@ fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(St
     let loading = |path: &str| eprintln!("Loading requirements from {path}...");
     let from_cpanfile = |path: String| -> anyhow::Result<_> {
         loading(&path);
-        let cf = CpanFile::load(Path::new(&path), perl.as_deref())?;
+        let mut cf = CpanFile::load(Path::new(&path), perl.as_deref())?;
+        // a relative file: mirror in it is next to the cpanfile's real path, as its file:
+        // urls are; --mirror stays relative to the working directory
+        cf.absolute_mirrors(Path::new(&path))?;
         Ok((path, cf.prereqs_with(&a.features), Some(cf)))
     };
     let from_meta = |path: &str, meta: crate::meta::Meta| {

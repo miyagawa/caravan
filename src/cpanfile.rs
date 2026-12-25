@@ -101,8 +101,8 @@ impl CpanFile {
     }
 
     /// Relative `file:` mirrors (`mirror 'file:darkpan'`, and a module's `mirror =>` option)
-    /// made absolute against the directory of the cpanfile's real path, as `url`s are. bead's
-    /// project commands only: cpm reads them from the working directory, as `--mirror` is.
+    /// made absolute against the directory of the cpanfile's real path, as `url`s are (real
+    /// cpm reads them from the working directory; bead's cpm and project commands don't).
     pub(crate) fn absolute_mirrors(&mut self, path: &Path) -> Result<()> {
         let Some(dir) = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).ok().and_then(|p| p.parent().map(Path::to_path_buf)) else {
             return Ok(());
