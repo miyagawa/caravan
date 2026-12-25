@@ -204,6 +204,7 @@ With Carton, run `carton install --cached` instead.
 | Use the CPAN archives in `vendor/cache` | `bead install --cached` |
 | Use a module outside a project | `bead lib install Plack` |
 | Install a module into a local::lib | `bead lib install -l ~/perl5 Plack` |
+| Put a CPAN command on your PATH | `bead tool install App::Ack` |
 
 `--frozen` leaves the snapshot unchanged and fails if it's missing or can't
 satisfy the cpanfile. `--cached` uses only `vendor/cache` for CPAN archives
@@ -456,6 +457,40 @@ next install there replaces it.
 the `.packlist` and its install record. It leaves dependencies installed,
 and a file another distribution's `.packlist` also lists.
 
+## Install commands on your PATH
+
+To run a CPAN command such as `ack`, `perltidy` or `dzil` from anywhere, install it as a
+tool. Each tool gets an environment of its own, so tools never conflict with each
+other, with a project, or with the perl's site library:
+
+```sh
+bead tool install App::Ack                     # ack
+bead tool install Perl::Tidy                   # perltidy
+bead tool install --perl 5.44 Dist::Zilla      # dzil, on a perl bead downloaded
+bead tool install App::Sqitch --with DBD::Pg   # sqitch, with a database driver
+bead tool list                                 # tools, their commands and perls
+bead tool upgrade --all                        # newer releases for every tool
+bead tool uninstall ack                        # a module, distribution or command name
+```
+
+Name the module whose distribution has the command (`App::Ack` for `ack`). Only that
+distribution's commands are installed, not its dependencies'. bead puts a small
+launcher for each in `~/.local/bin` (`BEAD_TOOL_BIN_DIR` changes that; with `BEAD_HOME`
+set it's `$BEAD_HOME/bin`), which should be on your `PATH`. The launcher runs the tool
+on the perl it was installed with, with only the tool's modules: not the shell's
+`PERL5LIB`, nor a project's modules inside `bead exec`. The tool itself lives in
+`~/.bead/tools/<Dist>/`, built from the artifact repository like a project.
+
+The perl is `--perl`, then `BEAD_PERL`, then the perl on `PATH`, never a project's
+`.perl-version`. A tool stays on that perl: `bead tool upgrade --perl 5.44 TOOL` moves it.
+If the perl is removed, `bead tool list` flags the tools that used it. An upgrade builds
+the new environment first, so a failed one leaves the tool as it was.
+
+bead never replaces or removes a file in the bin directory that it didn't write for
+that tool, unless you pass `--force`. A module without commands is refused: use
+`bead add` in a project, `bead run --with` for a script, or `bead lib install`. To run
+a command once without installing it, use `bead run --with Perl::Tidy perltidy`.
+
 ## Manage perls
 
 ```sh
@@ -477,7 +512,8 @@ doesn't add its own perls to plenv.
 `bead perl find` without a version checks `BEAD_PERL`, then the nearest
 `.perl-version`. It fails if neither is set. You can also ask for a version
 directly with `bead perl find 5.44`. Like `pin`, `find` downloads a missing
-version. `bead perl uninstall VERSION` removes a perl that bead installed.
+version. `bead perl uninstall VERSION` removes a perl that bead installed, and
+names the [tools](#install-commands-on-your-path) that ran on it.
 
 For a new project, `bead init --perl 5.44` creates the cpanfile and pins the
 perl in one step. Plain `bead init` doesn't pin a perl. Neither overwrites an

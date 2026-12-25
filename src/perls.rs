@@ -496,6 +496,11 @@ pub fn main(args: &[String]) -> Result<()> {
             let dir = f.perl.parent().and_then(Path::parent).ok_or_else(|| anyhow!("bad perl path"))?;
             std::fs::remove_dir_all(dir)?;
             println!("Removed perl {} ({})", f.name, dir.display());
+            let tools = crate::tool::using_perl(dir);
+            if !tools.is_empty() {
+                eprintln!("! These tools ran on it, and won't start until they're moved to another perl: {}", tools.join(", "));
+                eprintln!("!   bead tool upgrade --perl VERSION {}", tools.join(" "));
+            }
             Ok(())
         }
         "help" | "-h" | "--help" => {

@@ -34,6 +34,7 @@ mod static_install;
 mod store;
 mod sync;
 mod threads;
+mod tool;
 mod trace;
 mod unpack;
 mod version;
@@ -66,12 +67,14 @@ Work on an existing project
 Work without a project
   bead lib install Plack             Install Plack into the site library of the perl on PATH
   bead lib install -l ~/perl5 Plack  Install into the local::lib ~/perl5
+  bead tool install App::Ack         Put ack on your PATH, in an environment of its own
   bead perl install 5.44             Download a ready-to-use perl
   bead cpanm -nL mylib Plack         Install with cpanm's options (bead cpm: cpm's)
 
 A module for a project, or for a perl
   bead add Perl::Tidy                Use Perl::Tidy in this project
   bead lib install Perl::Tidy        `use Perl::Tidy` (and run perltidy) outside a project
+  bead tool install Perl::Tidy       Run perltidy anywhere, with modules of its own
 
 Each built distribution is an artifact. Projects share these builds in the
 artifact repository, ~/.bead/builds/ by default.
@@ -235,6 +238,12 @@ Provide any local, URL or Git sources separately.")]
     Lib {
         #[command(subcommand)]
         cmd: libs::LibCommand,
+    },
+    /// Install CPAN commands on your PATH, each in an environment of its own
+    #[command(subcommand_required = true, arg_required_else_help = true)]
+    Tool {
+        #[command(subcommand)]
+        cmd: tool::ToolCommand,
     },
     /// List, download and choose perl versions
     #[command(disable_help_flag = true)]
@@ -721,6 +730,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
                 Some(dir) => (format!("bead lib install -l {dir} {names}"), format!("install into the local::lib {dir}")),
                 None => (format!("bead lib install {names}"), "install into the perl's site library, outside any project".to_string()),
             },
+            (format!("bead tool install {}", a.targets.first().map(String::as_str).unwrap_or("Foo")), "put its commands on your PATH, in an environment of their own".to_string()),
         ];
         let w = lines.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
         for (c, what) in &lines {
@@ -841,6 +851,7 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<PathBuf, ExitCode>
         }
         eprintln!("  bead init                start a project here");
         eprintln!("  bead lib install Foo     install modules into a perl or a local::lib without a project");
+        eprintln!("  bead tool install Foo    put Foo's commands on your PATH");
         return Err(ExitCode::from(2));
     };
     carmel::set_project_root(&root);
@@ -1212,6 +1223,7 @@ fn real_main() -> ExitCode {
             }
         }
         Command::Lib { cmd } => libs::main(cmd),
+        Command::Tool { cmd } => tool::main(cmd),
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

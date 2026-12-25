@@ -44,6 +44,7 @@ Native commands (`bead --help` has the full list and options):
 | `install -L local` | carmel rollout / carton install | ... and copy the project's runtime modules into `local/` (skipped when unchanged) |
 | `rollout [DIR]` | carton install --deployment | `install --frozen -L DIR` (DIR: `local`): the snapshot's versions into DIR for deployment |
 | `lib install Foo` / `-l DIR Foo` / `-L DIR Foo` | cpanm Foo / cpanm -l / cpanm -L (uv pip install --system / --target) | modules outside a project: into a perl's site library or a local::lib, from the artifact repository, never the cpanfile (in a project too); `lib list`, `lib uninstall` |
+| `tool install App::Ack` / `list` / `upgrade` / `uninstall` | uv tool install, pipx; cpanm App::Ack | a distribution's commands on PATH, each tool a hidden project in `~/.bead/tools/<Dist>/` on the perl it was installed with; launchers in `~/.local/bin` |
 | `add Foo Foo@1.2 'Foo>=1.0,<2'` / `remove Foo` | (new, uv style) | edit the cpanfile, then install |
 | `update [Foo]` | carton update | newest versions the cpanfile's ranges allow |
 | `package` | carmel package / carton bundle | archives, build tools included, into vendor/cache |
@@ -830,5 +831,32 @@ added, and a `.bead/` or snapshot that wasn't there before.
   file another .packlist lists, and never touches dependencies. Tests set
   `BEAD_TEST_SITE_DIR`, an install base that stands in for the site library (the real
   site directories are dropped from `@INC` then), so no real perl is installed into.
+- `bead tool` (PER-140) is `uv tool`: `tool install App::Ack` puts the commands of
+  App::Ack's distribution (only the root distribution's `Artifact::executables`, not its
+  dependencies') on PATH, each tool in its own environment, so tools never share a
+  resolution. On-demand use stays `bead run --with Perl::Tidy perltidy` (no `tool run`).
+  A tool is a hidden project in `$BEAD_HOME/tools/<Dist>/`: cpanfile (the root spec and
+  `--with` extras), cpanfile.snapshot, `.bead/env.json` and `Bead/Setup.pm`, a
+  `.perl-version` holding the perl's path, and `tool.json` (spec, `--with`, the release,
+  the perl's path, version and archname, the executables and the bin directory it owns).
+  It is built with script.rs's environment code (`write_cpanfile`, `enter_env`,
+  `install_quietly`), not the hashed `scripts/` cache. The perl is `Perl::find_unpinned`'s
+  (`--perl`, `$BEAD_PERL`, PATH's; never a project's pin), recorded and kept: upgrades
+  stay on it unless `--perl` rebinds them, `tool list` flags one that's gone, and `bead perl
+  uninstall` names the tools that used it. A launcher is a POSIX sh script with a
+  `# bead-tool: <Dist>` marker; it unsets PERL5LIB and BEAD_HIDE_INC, strips an inherited
+  `-I<runtime> -MBead::Isolate` from PERL5OPT (so tools run inside `bead exec`), and execs
+  the recorded perl with `-I<tool>/.bead -MBead::Setup` and the script in the artifact
+  repository (`-T` added when the script's `#!` has it; a non-perl script is exec'd
+  directly). bead never replaces or removes a file without its marker for that dist unless
+  `--force`. Install and upgrade build in `tools/.new-<pid>` and swap directories before
+  writing launchers, so a failed build leaves the old tool working; a dist without
+  executables is refused with `bead add`, `bead run --with` and `bead lib install`. The
+  bin directory is `$BEAD_TOOL_BIN_DIR`, `$BEAD_HOME/bin` when BEAD_HOME is set, then
+  `$XDG_BIN_HOME`, then `~/.local/bin`. list/upgrade/uninstall take a module, a dist or a
+  command name; a bare lowercase name CPAN Meta DB doesn't know (`ack`) suggests
+  `App::Ack`. The process-wide project root and pin (OnceLocks) mean one environment per
+  bead process, so `tool upgrade` with several tools runs a child bead for each; `tools/.lock`
+  serialises changes.
 - `carmel add`, `carmel remove` and `carmel rollout --path DIR` are available through the
   Carmel interface too.

@@ -151,19 +151,15 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
         }
     };
     let env = dir.join(".bead/env.json");
-    let cf = dir.join("cpanfile");
-    if std::fs::read_to_string(&cf).ok().as_deref() != Some(cpanfile.as_str())
-        && let Err(e) = std::fs::write(&cf, &cpanfile)
-    {
-        eprintln!("! {}: {e}", cf.display());
+    if let Err(e) = write_cpanfile(&dir, &cpanfile) {
+        eprintln!("! {e}");
         return ExitCode::from(1);
     }
     if r.refresh {
         let _ = std::fs::remove_file(dir.join("cpanfile.snapshot"));
         let _ = std::fs::remove_file(&env);
     }
-    crate::carmel::set_project_root(&dir);
-    crate::perls::set_pin_base(&dir);
+    enter_env(&dir);
     if !env.exists() {
         let code = install_quietly(&dir, vec!["install".into()]);
         if code != ExitCode::SUCCESS {
@@ -201,6 +197,22 @@ fn perl_shebang(path: &Path) -> bool {
     !first.starts_with("#!") || first.lines().next().is_some_and(|l| l.contains("perl"))
 }
 
+/// A hidden environment's cpanfile (a script's, a tool's), written when it changed
+pub(crate) fn write_cpanfile(dir: &Path, text: &str) -> Result<(), String> {
+    let cf = dir.join("cpanfile");
+    if std::fs::read_to_string(&cf).ok().as_deref() == Some(text) {
+        return Ok(());
+    }
+    std::fs::write(&cf, text).map_err(|e| format!("{}: {e}", cf.display()))
+}
+
+/// Make `dir` the project bead's native commands work on, its .perl-version the pin: one
+/// environment per process (both are set once)
+pub(crate) fn enter_env(dir: &Path) {
+    crate::carmel::set_project_root(dir);
+    crate::perls::set_pin_base(dir);
+}
+
 /// An install in `dir` (`args`: bead install's), with what it prints on stderr: stdout is the
 /// script's. For a script's environment, and `bead run` installing its project first.
 pub(crate) fn install_quietly(dir: &Path, args: Vec<String>) -> ExitCode {
@@ -231,10 +243,10 @@ pub(crate) fn install_quietly(dir: &Path, args: Vec<String>) -> ExitCode {
 }
 
 /// An flock(2) on a file, released when dropped.
-struct Lock(std::fs::File);
+pub(crate) struct Lock(std::fs::File);
 
 impl Lock {
-    fn take(path: &Path) -> std::io::Result<Lock> {
+    pub(crate) fn take(path: &Path) -> std::io::Result<Lock> {
         use std::os::fd::AsRawFd;
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
         // SAFETY: flock on an fd this File owns
