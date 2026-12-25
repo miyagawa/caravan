@@ -114,9 +114,10 @@ drops those test-only entries.
   bead exec -- plackup app.psgi
   bead exec -- prove -lr t
 
-Run a command with the project's perl and scripts on PATH and its modules on @INC.
-Run bead install first on a fresh checkout. Use -- before the command to pass
-options such as --help to that command.
+Run a command with the project's perl and scripts on PATH and its modules on @INC,
+as the last bead install left them. bead exec never installs or goes online: run
+bead install first on a fresh checkout, or use bead run, which installs first.
+Use -- before the command to pass options such as --help to that command.
 ",
         "run" => "Usage: bead run [OPTIONS] SCRIPT|-e CODE|COMMAND [ARGS...]
 
@@ -124,9 +125,16 @@ options such as --help to that command.
   bead run -MPlack -e 'print \"Plack $Plack::VERSION on perl $^V\\n\"'
   bead run --with Try::Tiny script.pl
 
-Run bead install first to use the project's modules. The project's perl runs .pl
-and .t files, files with a Perl #! line and switches such as -e and -MFoo.
-Other commands run as with bead exec. Put bead options before the script.
+In a project, bead run installs first when the project isn't installed or has
+changed since the last install: the cpanfile, cpanfile.snapshot, the perl or a
+build it uses. That install is bead install's, with the snapshot's versions and
+the features the last install chose (none at first); with no snapshot yet, it
+writes one. A line on stderr says why and what it installs before anything
+builds. Concurrent runs wait for one install.
+
+The project's perl runs .pl and .t files, files with a Perl #! line and switches
+such as -e and -MFoo. Other commands run as with bead exec. Put bead options
+before the script.
 
 A script can list its own modules in POD. Start each line at the left margin.
 
@@ -146,6 +154,8 @@ core modules.
 
   --with MODULE  Include a module such as 'Plack>=1.0' (repeat for more)
   --refresh      Check for newer versions of the script's modules
+  --frozen       Install only what cpanfile.snapshot pins; fail rather than
+                 write or change it (builds still run; it isn't offline)
   --script       Treat the file as a Perl script, as in this first line
                  #!/usr/bin/env -S bead run --script
 ",
@@ -336,7 +346,7 @@ pub fn set_project_root(root: &Path) {
 }
 
 /// A project path: under the root bead's native commands found, else relative to cwd
-fn in_root(rel: &str) -> PathBuf {
+pub(crate) fn in_root(rel: &str) -> PathBuf {
     PROJECT_ROOT.get().map(|r| r.join(rel)).unwrap_or_else(|| PathBuf::from(rel))
 }
 
@@ -508,6 +518,15 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     }
     let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
     let app = App::new(verbose);
+    // one install at a time per project; `bead run` waits on it too (PER-136)
+    let _lock = if native() && matches!(cmd.as_str(), "install" | "add" | "remove" | "rm" | "update" | "reinstall") {
+        match crate::project_state::lock() {
+            Ok(l) => Some(l),
+            Err(e) => return die(anyhow!("{}: {e}\n", in_root(NATIVE_DIR).join("lock").display())),
+        }
+    } else {
+        None
+    };
 
     if cmd == "run" {
         return match Runner::new().and_then(|r| r.run(&args)) {
@@ -1463,8 +1482,10 @@ impl App {
         }
         // @INC gets only what's needed at run time; the snapshot pins everything
         let runtime: Vec<&Artifact> = self.runtime_set(&graph)?.iter().filter_map(|p| repo.by_path(p)).collect();
-        self.dump_bootstrap(&runtime)?;
-        crate::trace::mark(|| if native() { ".bead/env.json written".into() } else { "MySetup written".into() });
+        if !native() {
+            self.dump_bootstrap(&runtime)?;
+            crate::trace::mark(|| "MySetup written".into());
+        }
         let before: Vec<String> = self.snapshot().ok().flatten().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
         if self.frozen.get() {
             // the lock is the input; check it, don't rewrite it
@@ -1473,6 +1494,9 @@ impl App {
             self.save_snapshot(&arts)?;
         }
         if native() {
+            // after the snapshot: env.json records its hash (PER-136)
+            self.dump_bootstrap(&runtime)?;
+            crate::trace::mark(|| ".bead/env.json written".into());
             // what the snapshot now holds (test pins kept, PER-75); --frozen leaves it as it
             // was, so there's no change to list (a dist the cpanfile dropped just isn't installed)
             let changes = if self.frozen.get() {
@@ -1976,17 +2000,21 @@ impl App {
             // and the perl it was built for: exec warns when it would run another (PER-81)
             let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname});
             let features = self.selected_features()?;
-            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features});
+            // what it was installed from, so `bead run` knows when to install again (PER-136):
+            // called once the snapshot is written
+            let inputs = crate::project_state::inputs();
+            let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "inputs": inputs});
             std::fs::create_dir_all(NATIVE_DIR)?;
             let f = Path::new(NATIVE_DIR).join("env.json");
             let text = json.to_string();
             if std::fs::read_to_string(&f).is_ok_and(|old| old == text) && Path::new(NATIVE_DIR).join("Bead/Setup.pm").exists() {
                 return Ok(());
             }
+            // env.json last: what `bead exec` reads, so the install is visible only when complete
+            write_setup_pm(&inc, &hide, perl.cfg("version"))?;
             let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
             std::fs::write(&tmp, text)?;
             std::fs::rename(&tmp, &f)?;
-            write_setup_pm(&inc, &hide, perl.cfg("version"))?;
             return Ok(());
         }
         let mut execs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -3738,19 +3766,7 @@ fn accepts_all(reqs: &Requirements, provides: &BTreeMap<String, Option<String>>)
 /// version and archname the project was installed for, whose builds are on @INC (PER-81;
 /// Carton #98, #128, #213). Only a different path costs a (cached) perl probe.
 fn warn_other_perl(built: &serde_json::Value) {
-    let (Some(path), Some(version), Some(arch)) = (built["path"].as_str(), built["version"].as_str(), built["archname"].as_str()) else { return };
-    let now = match crate::perls::pinned_bin() {
-        Some(bin) => bin.join("perl"),
-        None => match crate::perl::which("perl") {
-            Some(p) => crate::perl::resolve_plenv_shim(&p).unwrap_or(p),
-            None => return,
-        },
-    };
-    if now == Path::new(path) {
-        return;
-    }
-    let Ok(p) = crate::perl::Perl::detect_cached(&now) else { return };
-    if p.cfg("version") != version || p.archname != arch {
+    if let Some((version, arch, p, now)) = other_perl(built) {
         eprintln!(
             "! This project was installed for perl {version} ({arch}), but this runs perl {} ({}) at {}; run `bead install` to build its modules for this perl.",
             p.cfg("version"),
@@ -3760,9 +3776,27 @@ fn warn_other_perl(built: &serde_json::Value) {
     }
 }
 
+/// The perl `bead exec` would run, when it isn't the version and archname env.json's `perl`
+/// says the project was installed for: (that version, that archname, this perl, its path).
+pub(crate) fn other_perl(built: &serde_json::Value) -> Option<(String, String, crate::perl::Perl, PathBuf)> {
+    let (Some(path), Some(version), Some(arch)) = (built["path"].as_str(), built["version"].as_str(), built["archname"].as_str()) else { return None };
+    let now = match crate::perls::pinned_bin() {
+        Some(bin) => bin.join("perl"),
+        None => {
+            let p = crate::perl::which("perl")?;
+            crate::perl::resolve_plenv_shim(&p).unwrap_or(p)
+        }
+    };
+    if now == Path::new(path) {
+        return None;
+    }
+    let p = crate::perl::Perl::detect_cached(&now).ok()?;
+    (p.cfg("version") != version || p.archname != arch).then(|| (version.to_string(), arch.to_string(), p, now))
+}
+
 /// Where native projects keep what `bead exec` needs (`env.json`); `bead carmel` keeps
 /// Carmel's `.carmel/MySetup.pm`.
-const NATIVE_DIR: &str = ".bead";
+pub(crate) const NATIVE_DIR: &str = ".bead";
 
 struct Runner {
     base: String,
@@ -3824,12 +3858,7 @@ impl Runner {
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
         let base = j["base"].as_str().unwrap_or(".").to_string();
         let local = in_root("local").join(ROLLOUT_MARK).exists().then(|| format!("{base}/local"));
-        let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        if let (Some(cf), Some(e)) = (mtime(&in_root("cpanfile")), mtime(&env))
-            && cf > e
-        {
-            eprintln!("! cpanfile has changed since the last `bead install`; run it to pick up the changes.");
-        }
+        crate::project_state::warn_exec(&j);
         warn_other_perl(&j["perl"]);
         Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: runtime_lib("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])) })
     }

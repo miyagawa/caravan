@@ -773,6 +773,23 @@ added, and a `.bead/` or snapshot that wasn't there before.
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.
   `bead carmel` keeps Carmel's `.carmel/MySetup.pm`, Carmel::Setup (with its
   module map) and Carmel::Preload.
+- `bead run` prepares the project; `bead exec` stays literal (PER-136). In a project, run
+  first checks `.bead/env.json` against the project: its `inputs` (the sha256 of the cpanfile
+  and of cpanfile.snapshot, null for none), its `perl` (version and archname, as exec's
+  warning compares them) and its `inc`/`path` builds (still in the artifact repository).
+  When any differs, or there's no env.json, it runs `bead install` (output on stderr, the
+  snapshot's versions, the last feature selection: env.json's `features`), after one stderr
+  line saying why, that it installs with the snapshot's versions or writes the snapshot, and
+  the features, before anything builds. `bead run --frozen` is `install --frozen`: no
+  snapshot, or a cpanfile the snapshot doesn't cover, fails; pinned versions still fetch and
+  build (it isn't offline). The check costs two file hashes and a stat per build, plus
+  exec's perl check. Installs (install, add, remove, update, reinstall, and run's) take
+  `.bead/lock` (flock; a second run waits, then finds the project installed), and env.json
+  is written last, after the snapshot and Bead/Setup.pm, so a run or exec never sees a
+  half-done install. exec never installs and never goes online: with no env.json it says
+  to run `bead install`; when the cpanfile, snapshot or a build changed, it warns. `bead
+  carmel run`/`exec` and `bead carton exec`/`run` keep Carmel's and Carton's behaviour
+  (neither installs).
 - `bead install` takes no modules: it installs the project (uv's `uv sync`). Installing
   modules without a project is the compatibility commands' job, `bead cpanm -nL DIR Foo` or
   `bead cpm install -L DIR Foo` / `-g Foo` (uv's `uv pip install`, RubyGems' `gem install`

@@ -15,6 +15,9 @@ pub struct RunArgs {
     pub refresh: bool,
     /// `--script`: the target is a script file (the `#!/usr/bin/env -S bead run --script` form)
     pub script: bool,
+    /// `--frozen`: a project's run installs only what cpanfile.snapshot pins, and fails
+    /// rather than write it (PER-136)
+    pub frozen: bool,
     /// the target and its arguments
     pub rest: Vec<String>,
 }
@@ -29,6 +32,7 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
             "--with" => r.with.push(it.next().ok_or("--with needs a module, as in --with Plack or --with 'JSON::PP>=4'")?),
             "--refresh" => r.refresh = true,
             "--script" => r.script = true,
+            "--frozen" => r.frozen = true,
             _ if a.starts_with("--with=") => r.with.push(a["--with=".len()..].to_string()),
             _ => {
                 r.rest.push(a);
@@ -161,7 +165,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     crate::carmel::set_project_root(&dir);
     crate::perls::set_pin_base(&dir);
     if !env.exists() {
-        let code = install(&dir);
+        let code = install_quietly(&dir, vec!["install".into()]);
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -197,8 +201,9 @@ fn perl_shebang(path: &Path) -> bool {
     !first.starts_with("#!") || first.lines().next().is_some_and(|l| l.contains("perl"))
 }
 
-/// The environment's install, with what it prints on stderr: stdout is the script's.
-fn install(dir: &Path) -> ExitCode {
+/// An install in `dir` (`args`: bead install's), with what it prints on stderr: stdout is the
+/// script's. For a script's environment, and `bead run` installing its project first.
+pub(crate) fn install_quietly(dir: &Path, args: Vec<String>) -> ExitCode {
     let cwd = std::env::current_dir().ok();
     if let Err(e) = std::env::set_current_dir(dir) {
         eprintln!("! {}: {e}", dir.display());
@@ -211,7 +216,7 @@ fn install(dir: &Path) -> ExitCode {
     if saved >= 0 {
         unsafe { libc::dup2(2, 1) };
     }
-    let code = crate::carmel::main_native(vec!["install".into()]);
+    let code = crate::carmel::main_native(args);
     let _ = std::io::stdout().flush();
     if saved >= 0 {
         unsafe {
@@ -264,6 +269,8 @@ mod tests {
         assert_eq!(r.rest, v(&["app.pl", "--with", "x"]), "after the target, the arguments are the script's");
         assert_eq!(parse(v(&["--script", "--", "--x"])).unwrap().rest, v(&["--x"]));
         assert!(parse(v(&["--with"])).is_err());
+        assert!(parse(v(&["--frozen", "app.pl", "--frozen"])).unwrap().frozen, "--frozen before the target is bead's");
+        assert_eq!(parse(v(&["app.pl", "--frozen"])).unwrap().rest, v(&["app.pl", "--frozen"]));
     }
 
     #[test]

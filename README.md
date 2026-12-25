@@ -100,9 +100,15 @@ Open the address printed by `plackup`. Press Ctrl-C to stop the server.
 
 Use `bead run app.pl` for a Perl script and `bead exec -- COMMAND` for any
 command. Both use the project's perl and modules. You don't need to set
-`PERL5LIB` or activate a local::lib. In a fresh checkout, both commands need
-`bead install` first. Run it again after editing the cpanfile or switching
-perl. Otherwise bead may warn and use the paths from the last install.
+`PERL5LIB` or activate a local::lib.
+
+`bead run` installs the project first when it needs to: in a fresh checkout,
+or after the cpanfile, `cpanfile.snapshot` or the perl changed. It prints one
+line saying why before anything builds, and uses the snapshot's versions and
+the features the last `bead install` chose. `bead run --frozen` fails instead
+of writing or changing the snapshot. `bead exec` never installs: in a fresh
+checkout it asks for `bead install` first, and after a change it warns and
+uses the last install.
 
 ### Share the project
 
@@ -124,7 +130,8 @@ bead install
 bead exec -- plackup app.psgi
 ```
 
-After a pull, run `bead install` again. bead keeps the versions in the snapshot
+`bead run plackup app.psgi` does both. After a pull, run `bead install` again,
+or let `bead run` do it. bead keeps the versions in the snapshot
 as long as they meet the cpanfile's requirements. It builds only what's missing.
 
 ### Deploy

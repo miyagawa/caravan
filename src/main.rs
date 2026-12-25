@@ -24,6 +24,7 @@ mod options;
 mod perl;
 mod perls;
 mod pmfile;
+mod project_state;
 mod requirements;
 mod runner;
 mod script;
@@ -1044,12 +1045,24 @@ fn real_main() -> ExitCode {
             // the script's own environment, as uv run gives a script with inline metadata (PER-72)
             let block = r.rest.first().filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
             if script::wanted(&r, block.as_deref(), find_project().is_some()) {
+                if r.frozen {
+                    eprintln!("error: bead run --frozen is for a project's cpanfile.snapshot, not a script's own modules.");
+                    return ExitCode::from(2);
+                }
                 return script::run(r, block);
             }
-            in_project("run", false, || {
+            let root = match enter_project("run", false) {
+                Ok(root) => root,
+                Err(code) => return code,
+            };
+            // the project installed first when it's out of date; exec never installs (PER-136)
+            if let Err(code) = project_state::prepare_run(&root, r.frozen) {
+                return code;
+            }
+            {
                 let perl = r.rest.first().is_some_and(|a| runs_with_perl(a));
                 carmel::main_native(["exec".to_string()].into_iter().chain(perl.then(|| "perl".to_string())).chain(r.rest).collect())
-            })
+            }
         }
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
