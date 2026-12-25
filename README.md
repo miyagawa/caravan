@@ -397,17 +397,10 @@ bead install                  # Build the project for that perl
 
 `bead perl pin` records the full version in `.perl-version` at the project
 root, or in the current directory outside a project. Use `bead perl pin system`
-for the perl on `PATH`.
-
-plenv reads the same file. When plenv is installed (`$PLENV_ROOT`, or
-`~/.plenv`), bead links each perl it downloads or pins into plenv's `versions`
-directory under the name `.perl-version` uses, such as `5.44.0`, and runs
-`plenv rehash`. `plenv versions` then lists it, and plain `perl` through plenv's
-shim runs it. bead leaves alone a version plenv installed itself and a link
-that points somewhere else, and `bead perl uninstall` removes only its own
-link. `bead perl list` shows a linked perl once, as bead's. Set
-`BEAD_NO_PLENV_LINK=1` to turn the links off; `bead run` and `bead exec` still
-put the pinned perl first in `PATH`.
+for the perl on `PATH`. plenv reads the same file. If only bead has the pinned
+version, running plain `perl` through plenv fails here. Use `bead run` or
+`bead exec`, or install that version in plenv too (`plenv install 5.44.0`). bead
+doesn't add its own perls to plenv.
 
 `bead perl find` without a version checks `BEAD_PERL`, then the nearest
 `.perl-version`. It fails if neither is set. You can also ask for a version
@@ -712,7 +705,6 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_MIRROR_ONLY` | Set to `1` to install from the project's configured mirror without falling back to the public CPAN mirror. |
 | `BEAD_PERL` | Choose a perl by version or path. |
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl is an error instead. `bead perl install` still works. |
-| `BEAD_NO_PLENV_LINK` | Set to `1` to stop linking the perls bead downloads or pins into plenv's `versions` directory. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | bead sends the token only to GitHub's API, which it queries for perl releases. Useful when CI hits the rate limit. `GITHUB_TOKEN` takes precedence. |
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. |
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. |

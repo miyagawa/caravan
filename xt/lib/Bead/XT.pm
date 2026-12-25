@@ -17,10 +17,6 @@ use File::Spec;
 use File::Temp ();
 use Test::More ();
 
-# bead links the perls it downloads into plenv's versions: never into the user's plenv
-# from a test (a test that checks it sets PLENV_ROOT to a temp dir and deletes this)
-$ENV{BEAD_NO_PLENV_LINK} = 1;
-
 our $ROOT = Cwd::abs_path(File::Spec->catdir(File::Basename::dirname(__FILE__), ('..') x 3));
 our $XT   = "$ROOT/xt";
 

@@ -612,14 +612,6 @@ Fixed in the shared resolver along the way (Carmel benefits too):
     rate limited.
 - `bead perl list` shows bead's perls and the ones plenv (`~/.plenv/versions`) and
   perlbrew (`~/perl5/perlbrew/perls`) have, plus the perl in PATH and the active pin.
-- plenv links: when a plenv root exists (`$PLENV_ROOT` or `~/.plenv`, with `versions/`,
-  `bin/plenv`, or `plenv` on PATH), each bead perl that is downloaded, or pinned by `bead perl
-  pin` / `bead init --perl`, is symlinked as `versions/<x.y.z>` (its `.perl-version` name), the
-  newest build of that version winning, and `plenv rehash` runs. So plenv's shim runs the pinned
-  perl too. A version plenv has as a directory, or a link pointing outside `$BEAD_HOME/perls`, is
-  left alone; `bead perl uninstall` removes or repoints only a link into bead's perls. `bead perl
-  list` skips plenv entries that resolve into `$BEAD_HOME/perls`. `BEAD_NO_PLENV_LINK=1` turns it
-  off (the xt harness sets it, so tests never touch the user's plenv).
 - Pins:
   - `$BEAD_PERL`, or the nearest `.perl-version` (first word, as plenv reads it).
   - A version like `5.44` matches the highest installed perl with that prefix; managed

@@ -53,15 +53,9 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
-fn plenv_root() -> PathBuf {
-    std::env::var_os("PLENV_ROOT").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".plenv"))
-}
-
 /// Every perl we know about: managed ones, then plenv's and perlbrew's.
 pub fn installed() -> Vec<Found> {
     let mut out = vec![];
-    // bead's perls linked into plenv's versions (see link_plenv) are listed once, as bead's
-    let ours = perls_dir().canonicalize().ok();
     let mut scan = |dir: PathBuf, source: &'static str| {
         let Ok(rd) = std::fs::read_dir(&dir) else { return };
         let mut v: Vec<Found> = rd
@@ -70,12 +64,6 @@ pub fn installed() -> Vec<Found> {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let perl = e.path().join("bin/perl");
                 (!name.starts_with('.') && perl.is_file()).then_some(())?;
-                if source != "bead"
-                    && let Some(ours) = &ours
-                    && e.path().canonicalize().is_ok_and(|p| p.starts_with(ours))
-                {
-                    return None;
-                }
                 Some(Found { version: parse_version(&name)?, name, perl, source })
             })
             .collect();
@@ -83,7 +71,8 @@ pub fn installed() -> Vec<Found> {
         out.extend(v);
     };
     scan(perls_dir(), "bead");
-    scan(plenv_root().join("versions"), "plenv");
+    let plenv = std::env::var_os("PLENV_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join(".plenv"));
+    scan(plenv.join("versions"), "plenv");
     let perlbrew = std::env::var_os("PERLBREW_ROOT").map(PathBuf::from).unwrap_or_else(|| home().join("perl5/perlbrew"));
     scan(perlbrew.join("perls"), "perlbrew");
     out
@@ -110,7 +99,7 @@ pub fn pin_name(spec: &str) -> String {
         return spec.to_string();
     }
     match find_installed(spec) {
-        Some(f) if f.source == "bead" => plenv_name(&f.version),
+        Some(f) if f.source == "bead" => f.version.iter().take(3).map(u64::to_string).collect::<Vec<_>>().join("."),
         Some(f) => f.name.strip_prefix("perl-").unwrap_or(&f.name).to_string(),
         None => spec.to_string(),
     }
@@ -227,115 +216,6 @@ pub fn for_cpanfile(perl: &Path, current: &str) -> Option<PathBuf> {
     install(&rel.tag, false).ok().map(|f| f.perl)
 }
 
-/// The name plenv would know a bead perl by, as .perl-version pins it: 5.44.0.1 -> 5.44.0.
-fn plenv_name(version: &[u64]) -> String {
-    version.iter().take(3).map(u64::to_string).collect::<Vec<_>>().join(".")
-}
-
-/// plenv's root, if plenv is in use here and bead may link its perls into it. A root
-/// that doesn't exist is never created.
-fn plenv_link_root() -> Option<PathBuf> {
-    if std::env::var_os("BEAD_NO_PLENV_LINK").is_some_and(|v| !v.is_empty() && v != "0") {
-        return None;
-    }
-    let root = plenv_root();
-    let looks_like_plenv = root.join("versions").is_dir() || root.join("bin/plenv").is_file() || crate::perl::which("plenv").is_some();
-    (root.is_dir() && looks_like_plenv).then_some(root)
-}
-
-/// Where a symlink in plenv's versions points, made absolute.
-fn link_target(link: &Path) -> Option<PathBuf> {
-    let raw = std::fs::read_link(link).ok()?;
-    Some(if raw.is_absolute() { raw } else { link.parent()?.join(raw) })
-}
-
-/// Is `path` (a link target, maybe gone) inside bead's perls directory?
-fn in_perls_dir(path: &Path) -> bool {
-    let dir = perls_dir();
-    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    abs(path).starts_with(abs(&dir)) || path.canonicalize().ok().zip(dir.canonicalize().ok()).is_some_and(|(p, d)| p.starts_with(d))
-}
-
-/// Make bead's perl `name` (a version as .perl-version pins it, 5.44.0) visible to plenv,
-/// as plenv's download plugins do: $PLENV_ROOT/versions/5.44.0 becomes a symlink to the
-/// newest bead build of it, so `plenv versions` lists it and plenv's `perl` shim runs it.
-/// A version plenv has of its own is left alone, and so is a link to somewhere else.
-fn link_plenv(name: &str) {
-    let Some(want) = parse_version(name).filter(|v| v.len() == 3) else { return };
-    let Some(f) = installed().into_iter().filter(|f| f.source == "bead" && matches(&f.version, &want)).max_by(|a, b| a.version.cmp(&b.version)) else { return };
-    let Some(target) = f.perl.parent().and_then(Path::parent).map(|d| std::path::absolute(d).unwrap_or_else(|_| d.to_path_buf())) else { return };
-    let Some(root) = plenv_link_root() else { return };
-    let versions = root.join("versions");
-    let link = versions.join(name);
-    match std::fs::symlink_metadata(&link) {
-        Ok(m) if m.file_type().is_symlink() => {
-            let to = link_target(&link);
-            if to.as_ref().and_then(|t| t.canonicalize().ok()) == target.canonicalize().ok() {
-                return;
-            }
-            if !to.as_deref().is_some_and(in_perls_dir) {
-                eprintln!(
-                    "! plenv's {name} is a link to {}, not to bead's perl {}: leaving it",
-                    to.map(|t| t.display().to_string()).unwrap_or_default(),
-                    f.name
-                );
-                return;
-            }
-            // a link to another (or a removed) bead build of this version: point it at this one
-            if std::fs::remove_file(&link).is_err() {
-                return;
-            }
-        }
-        Ok(_) => return, // plenv's own perl
-        Err(_) => {}
-    }
-    let made = std::fs::create_dir_all(&versions).and_then(|_| symlink_dir(&target, &link));
-    match made {
-        Ok(()) => {
-            eprintln!("---> Linked perl {} into plenv as {name} ({})", f.name, link.display());
-            plenv_rehash();
-        }
-        Err(e) => eprintln!("! Couldn't link perl {} into plenv ({}): {e}", f.name, link.display()),
-    }
-}
-
-/// After removing bead's perl in `dir`: remove plenv's link to it, or point it at
-/// another bead build of the same version.
-fn unlink_plenv(name: &str, dir: &Path) {
-    let link = plenv_root().join("versions").join(name);
-    let ours = std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink())
-        && link_target(&link).is_some_and(|t| {
-            let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-            abs(&t) == abs(dir) || !t.exists() && in_perls_dir(&t)
-        });
-    if ours && std::fs::remove_file(&link).is_ok() {
-        eprintln!("---> Removed plenv's link {}", link.display());
-        link_plenv(name);
-        plenv_rehash();
-    }
-}
-
-fn plenv_rehash() {
-    if let Some(plenv) = crate::perl::which("plenv") {
-        let _ = std::process::Command::new(plenv)
-            .arg("rehash")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-}
-
-#[cfg(unix)]
-fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(not(unix))]
-fn symlink_dir(_target: &Path, _link: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "symlinks are unsupported here"))
-}
-
 #[derive(Debug, Clone)]
 pub struct Release {
     pub tag: String,
@@ -409,7 +289,6 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
     let found = |dest: &Path| Found { name: rel.tag.clone(), version: rel.version.clone(), perl: dest.join("bin/perl"), source: "bead" };
     if dest.join("bin/perl").is_file() && !reinstall {
         eprintln!("perl {} is already installed in {}", rel.tag, dest.display());
-        link_plenv(&plenv_name(&rel.version));
         return Ok(found(&dest));
     }
     eprintln!("---> Downloading perl {} ({})", rel.tag, rel.url);
@@ -473,7 +352,6 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
     std::fs::rename(&unpacked, &dest)?;
     let _ = std::fs::remove_dir_all(&tmp);
     eprintln!("---> Installed perl {} into {}", rel.tag, dest.display());
-    link_plenv(&plenv_name(&rel.version));
     Ok(found(&dest))
 }
 
@@ -540,10 +418,8 @@ With no version, install and find use BEAD_PERL first, then the nearest
 fails. Both find and pin download a missing version if needed.
 Downloads are available for macOS and Linux on x86_64 and arm64.
 
-plenv also reads .perl-version. When plenv is installed, bead links each perl
-it downloads (or pins) into plenv's versions, so plain perl through plenv's shim
-runs it too. BEAD_NO_PLENV_LINK=1 turns that off; bead run and bead exec still
-put the pinned perl first in PATH.
+plenv also reads .perl-version. If plenv lacks that version, plain perl through
+plenv fails here. Use bead run or bead exec, or install that version in plenv too.
 
 Project installs, bead cpm, bead carmel and bead carton use BEAD_PERL or
 .perl-version and can download a missing perl. bead cpanm normally uses perl
@@ -551,17 +427,6 @@ on PATH. Its --perl option takes a path or an already installed version.
 
   bead cpanm --perl 5.44 -nL mylib Plack
 ";
-
-/// After pinning `spec` (a version): link bead's perl into plenv, which reads
-/// .perl-version too, and warn if plenv still has no such version.
-pub fn after_pin(spec: &str) {
-    link_plenv(spec);
-    let plenv_has = plenv_root().join("versions").join(spec).join("bin/perl").is_file();
-    if !plenv_has && crate::perl::which("plenv").is_some() {
-        eprintln!("! plenv reads .perl-version as well and has no version named {spec}: its `perl` shim fails in this directory.");
-        eprintln!("! `bead run` and `bead exec` put the pinned perl first in PATH.");
-    }
-}
 
 /// `bead perl ...`
 pub fn main(args: &[String]) -> Result<()> {
@@ -617,8 +482,11 @@ pub fn main(args: &[String]) -> Result<()> {
             let file = crate::find_project().unwrap_or_default().join(".perl-version");
             std::fs::write(&file, format!("{spec}\n"))?;
             println!("Pinned perl {spec} in {}", if file.is_absolute() { file.display().to_string() } else { ".perl-version".into() });
-            if spec != "system" {
-                after_pin(spec);
+            // plenv reads .perl-version too, and only knows its own version names
+            let plenv_has = installed().iter().any(|f| f.source == "plenv" && f.name == *spec);
+            if spec != "system" && !plenv_has && crate::perl::which("plenv").is_some() {
+                eprintln!("! plenv reads .perl-version too and has no perl {spec}, so plain `perl` fails here.");
+                eprintln!("! Run your code with `bead run` or `bead exec`, or `plenv install {spec}`.");
             }
             Ok(())
         }
@@ -628,7 +496,6 @@ pub fn main(args: &[String]) -> Result<()> {
             let dir = f.perl.parent().and_then(Path::parent).ok_or_else(|| anyhow!("bad perl path"))?;
             std::fs::remove_dir_all(dir)?;
             println!("Removed perl {} ({})", f.name, dir.display());
-            unlink_plenv(&plenv_name(&f.version), dir);
             Ok(())
         }
         "help" | "-h" | "--help" => {
