@@ -712,9 +712,10 @@ every tool, and tests off. Each time is the median of three runs.
 | Seconds | bead install | cpanm -L | cpm | carmel |
 |---|---:|---:|---:|---:|
 | Nothing downloaded or built | 4.8 | 64.4 | 13.8 | 66.5 |
-| Fresh checkout, already built | < 0.1 | 63.0 | 2.9 | 1.7 |
+| Fresh checkout, already built | < 0.1 | | 2.9 | 1.7 |
 
-cpanm builds everything again in a fresh checkout. Times are rounded to 0.1 seconds.
+cpanm doesn't reuse builds, so a fresh checkout builds everything again (63.0
+seconds). Times are rounded to 0.1 seconds.
 
 ## Troubleshooting and environment
 
