@@ -149,6 +149,9 @@ pub fn resolve(spec: &str) -> Result<Option<PathBuf>> {
     if !AUTO_INSTALL.load(Ordering::Relaxed) {
         bail!("perl {spec} isn't installed: run `bead perl install {spec}`");
     }
+    if std::env::var_os("BEAD_NO_PERL_DOWNLOAD").is_some_and(|v| !v.is_empty() && v != "0") {
+        bail!("perl {spec} isn't installed and BEAD_NO_PERL_DOWNLOAD is set: run `bead perl install {spec}`");
+    }
     eprintln!("---> perl {spec} isn't installed; installing it");
     Ok(Some(install(spec, false)?.perl))
 }

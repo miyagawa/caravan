@@ -675,6 +675,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_CACHE_DIR` | Downloads and indexes. Defaults to `$BEAD_HOME/cache`. |
 | `BEAD_MIRROR_ONLY` | Set to `1` to install from the project's configured mirror without falling back to the public CPAN mirror. |
 | `BEAD_PERL` | Choose a perl by version or path. |
+| `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl is an error instead. `bead perl install` still works. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | bead sends the token only to GitHub's API, which it queries for perl releases. Useful when CI hits the rate limit. `GITHUB_TOKEN` takes precedence. |
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. |
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. |
