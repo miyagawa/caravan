@@ -2706,11 +2706,7 @@ impl Engine {
     /// itself, and into a root-owned lib that failed without a word). A failure is logged, as
     /// in cpanm, and doesn't fail the install.
     fn install_meta(&self, job: &Job, dir: &Path, distvname: &str) {
-        let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
-            Some(ib) => format!("{ib}/lib/perl5"),
-            None => self.perl.cfg("sitelibexp").to_string(),
-        };
-        let dest = Path::new(&base).join(&self.perl.archname).join(".meta").join(distvname);
+        let dest = self.meta_root().join(distvname);
         let mut cmd = vec![self.perl.path.display().to_string(), "-MExtUtils::Install=install".into(), "-e".into(), "install({ 'blib/meta' => shift })".into(), dest.display().to_string()];
         if self.opts.sudo {
             cmd.insert(0, "sudo".into());
@@ -2718,6 +2714,16 @@ impl Engine {
         let spec = self.spec(job, dir, cmd, vec![], None);
         let _g = self.install_lock.lock().unwrap();
         runner::run(&self.log, &spec, None);
+    }
+
+    /// Where install records go (cpanm's save_meta): `<base>/$archname/.meta`, the base
+    /// PERL_MM_OPT's INSTALL_BASE's lib/perl5, else the site library
+    pub(super) fn meta_root(&self) -> PathBuf {
+        let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
+            Some(ib) => format!("{ib}/lib/perl5"),
+            None => self.perl.cfg("sitelibexp").to_string(),
+        };
+        Path::new(&base).join(&self.perl.archname).join(".meta")
     }
 
     fn provides_for(&self, dir: &Path, meta: &Meta) -> std::collections::BTreeMap<String, crate::pmfile::Provided> {

@@ -36,15 +36,66 @@ impl Engine {
         }
         job.diag("\n", false);
         job.diag("\n", false);
-        for f in files.iter().chain(std::iter::once(&packlist.to_string_lossy().into_owned())) {
+        let mut failed = 0;
+        for f in &files {
             job.diag(&format!("Unlink: {f}\n"), false);
-            if let Err(e) = std::fs::remove_file(f) {
+            if let Err(e) = self.unlink(f, false) {
                 job.fail(&format!("{e}: {f}"), false);
+                failed += 1;
+            }
+        }
+        // a file that's still there means the module may be too: the run fails, and the
+        // .packlist stays, so it can be uninstalled again (cpanminus #262)
+        if failed > 0 {
+            job.diag("\n", false);
+            job.fail(&format!("Uninstalling {module} failed: {failed} {} couldn't be removed.", if failed == 1 { "file" } else { "files" }), true);
+            return false;
+        }
+        job.diag(&format!("Unlink: {}\n", packlist.display()), false);
+        if let Err(e) = self.unlink(&packlist.to_string_lossy(), false) {
+            job.fail(&format!("{e}: {}", packlist.display()), false);
+        }
+        // the install record (.meta/<dist>/install.json), which `bead lib list` reads: a
+        // dist whose files are gone isn't installed (cpanm leaves it, cpanminus #415)
+        for d in self.meta_records(&packlist, module) {
+            job.diag(&format!("Unlink: {}\n", d.display()), false);
+            if let Err(e) = self.unlink(&d.to_string_lossy(), true) {
+                job.fail(&format!("{e}: {}", d.display()), false);
             }
         }
         job.diag("\n", false);
         job.diag(&format!("Successfully uninstalled {module}\n"), true);
         true
+    }
+
+    /// Remove a file (or with `tree`, a directory), through sudo with --sudo (cpanm doesn't,
+    /// cpanminus #262)
+    fn unlink(&self, path: &str, tree: bool) -> std::io::Result<()> {
+        if self.opts.sudo {
+            let st = std::process::Command::new("sudo").args(["rm", if tree { "-rf" } else { "-f" }, "--", path]).status()?;
+            return if st.success() { Ok(()) } else { Err(std::io::Error::other(format!("sudo rm exited with {st}"))) };
+        }
+        if tree { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+    }
+
+    /// The `.meta/<dist>` directories that record the install a .packlist is of: their
+    /// install.json names the packlist's module (auto/Foo/Bar/.packlist is Foo::Bar's), or
+    /// lists `module` among what it provides
+    fn meta_records(&self, packlist: &Path, module: &str) -> Vec<PathBuf> {
+        let owner = packlist
+            .parent()
+            .and_then(|d| d.to_str())
+            .and_then(|d| d.rsplit_once("/auto/"))
+            .map(|(_, rel)| rel.replace('/', "::"));
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(self.meta_root()).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        dirs.into_iter()
+            .filter(|d| {
+                let Ok(text) = std::fs::read_to_string(d.join("install.json")) else { return false };
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+                v["name"].as_str().is_some_and(|n| Some(n) == owner.as_deref()) || v["provides"].get(module).is_some()
+            })
+            .collect()
     }
 
     pub(super) fn should_unlink(&self, file: &str) -> bool {
