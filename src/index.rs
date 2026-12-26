@@ -336,16 +336,29 @@ pub fn search_metacpan(http: &Http, package: &str, range: Option<&str>, dev: boo
     if !pause_path_ok("MetaCPAN", package, &distfile) {
         return Ok(None);
     }
-    let version = v.get("version").map(|x| match x {
+    let release_version = v.get("version").map(|x| match x {
         serde_json::Value::String(s) => s.clone(),
         other => other.to_string(),
     });
+    let version = metacpan_module_version(package, v.get("distribution").and_then(|d| d.as_str()), release_version, range);
     Ok(Some(Found {
         package: package.to_string(),
         version,
         download_uri: Some(format!("https://cpan.metacpan.org/authors/id/{distfile}")),
         distfile,
     }))
+}
+
+/// The module's version in what MetaCPAN's download_url found. Its `version` is the
+/// release's: the module's only when it's the release's main module (Pod::Simple in
+/// Pod-Simple). Another one's (Pod::Simple::HTMLLegacy 5.02 in Pod-Simple-3.48) isn't
+/// there, but an exact pin is what MetaCPAN matched it by (cpanminus #684); else unknown.
+fn metacpan_module_version(package: &str, distribution: Option<&str>, release_version: Option<String>, range: Option<&str>) -> Option<String> {
+    if distribution.is_none_or(|d| d == package.replace("::", "-")) {
+        return release_version;
+    }
+    let pin = range?.trim().strip_prefix("==")?.trim();
+    (!pin.is_empty() && !pin.contains(',')).then(|| pin.to_string())
 }
 
 impl Table {
@@ -493,6 +506,23 @@ mod table_tests {
             assert!(idx.lookup("Acme::A").is_some());
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod metacpan_tests {
+    use super::*;
+
+    #[test]
+    fn module_version() {
+        let v = |pkg, dist, range| metacpan_module_version(pkg, dist, Some("3.48".into()), range);
+        assert_eq!(v("Pod::Simple", Some("Pod-Simple"), Some("== 3.48")).as_deref(), Some("3.48"));
+        assert_eq!(v("Pod::Simple", Some("Pod-Simple"), None).as_deref(), Some("3.48"));
+        assert_eq!(v("Pod::Simple::HTMLLegacy", Some("Pod-Simple"), Some("== 5.02")).as_deref(), Some("5.02"));
+        assert_eq!(v("Pod::Simple::HTMLLegacy", Some("Pod-Simple"), Some("==5.02")).as_deref(), Some("5.02"));
+        assert_eq!(v("Pod::Simple::HTMLLegacy", Some("Pod-Simple"), Some(">= 5")), None);
+        assert_eq!(v("Pod::Simple::HTMLLegacy", Some("Pod-Simple"), None), None);
+        assert_eq!(v("Foo", None, None).as_deref(), Some("3.48"));
     }
 }
 
