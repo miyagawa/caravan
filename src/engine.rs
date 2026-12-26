@@ -2403,6 +2403,9 @@ impl Engine {
             b.meta_name = m.name;
             b.meta_version = m.version;
         }
+        if b.state.cpanfile.is_none() {
+            self.drop_own_packages(job, dir, &b, &mut deps);
+        }
 
         if self.opts.showdeps {
             for dep in b.config_deps.iter().chain(deps.iter()) {
@@ -2451,6 +2454,37 @@ impl Engine {
         let distname = b.distname.clone();
         w.build = Some(b);
         self.deps_await(w, &distname, deps, false, Engine::build_ready)
+    }
+
+    /// A dist that lists its own packages as prereqs (Bundle::CPAN does) can't have them
+    /// installed first: they're dropped, as cpanminus PR #503 does
+    fn drop_own_packages(&self, job: &mut Job, dir: &Path, b: &Build, deps: &mut Vec<Dep>) {
+        // a .pm file that could hold the package, before reading packages (a perl run)
+        let files = || crate::pmfile::list_files(dir);
+        let own = match &b.provides {
+            Some(p) => p.clone(),
+            None => {
+                let files = files();
+                let maybe = deps.iter().any(|d| {
+                    let path = format!("{}.pm", d.module.replace("::", "/"));
+                    let leaf = d.module.rsplit("::").next().map(|l| format!("{l}.pm")).unwrap_or_default();
+                    files.iter().any(|f| *f == path || f.ends_with(&format!("/{path}")) || *f == leaf)
+                });
+                if !maybe {
+                    return;
+                }
+                self.provides_for(dir, &b.meta)
+            }
+        };
+        let mut mine: Vec<String> = deps.iter().filter(|d| d.module != "perl" && own.contains_key(&d.module)).map(|d| d.module.clone()).collect();
+        if mine.is_empty() {
+            return;
+        }
+        mine.sort();
+        mine.dedup();
+        deps.retain(|d| !mine.contains(&d.module));
+        let name = if b.meta_name.is_empty() { b.target.clone() } else { b.meta_name.replace('-', "::") };
+        job.chat(&format!("! {name} specifies its own modules as dependencies.\n! Omitting the following module(s) from the list of dependencies to be installed: {}.\n", mine.join(", ")));
     }
 
     /// What the build needs is there: build, with the requirements it only needs at run
