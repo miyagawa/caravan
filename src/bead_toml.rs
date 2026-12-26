@@ -7,21 +7,32 @@
 //! cooldown-exempt = ["My::Internal"]
 //! features = ["postgres"]
 //! test = true
+//! mirror-only = true
+//! distroprefs = ["etc/prefs"]
+//! disable = ["make-j"]
+//! show-logs = true
+//!
+//! [perl]
+//! download = false
+//!
+//! [exec]
+//! keep-perl5lib = true
 //! ```
 //!
 //! Only these keys: any other is an error naming the file and line, so a typo never turns a
 //! policy off. What would weaken integrity or the audit (`no-integrity`, audit settings,
-//! `force`) and hooks or commands are refused. The command line wins over the file, and so
-//! does the environment for the cooldown keys (BEAD_COOLDOWN, BEAD_COOLDOWN_EXEMPT), the only
-//! ones it sets (`test` and `features` have none: --test, --no-test, --feature and
-//! --no-features on the command line override them); a higher layer's list replaces the
-//! file's. A `cooldown-exempt` entry is one module or dist name: one with a comma or
-//! whitespace is an error. Only the main CLI's commands in
-//! the project read it, and only the bead.toml next to its cpanfile (no parent directories);
-//! a bead.toml alone doesn't make a project. Paths in it, when a key takes one, are relative
-//! to its directory. The compatibility front ends (cpanm, cpm, carton, carmel) ignore it.
+//! `force`) and hooks or commands are refused. Each key has a BEAD_ variable (`ENV`), and
+//! the command line wins over it where a flag exists, which wins over the file; each setting
+//! is taken on its own, and a higher layer's list replaces the file's. A `cooldown-exempt`
+//! entry is one module or dist name: one with a comma or whitespace is an error. Only the
+//! main CLI's commands in the project read it, and only the bead.toml next to its cpanfile
+//! (no parent directories); a bead.toml alone doesn't make a project. `distroprefs` paths
+//! are relative to its directory. The compatibility front ends (cpanm, cpm, carton,
+//! carmel), scripts' and tools' environments ignore it, and the new variables
+//! (BEAD_FEATURES, BEAD_TEST) with it.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use toml::de::{DeTable, DeValue};
 use toml::Spanned;
 
@@ -44,12 +55,24 @@ pub struct Config {
     pub cooldown_exempt: Option<Setting<Vec<String>>>,
     pub features: Option<Setting<Vec<String>>>,
     pub test: Option<Setting<bool>>,
+    pub mirror_only: Option<Setting<bool>>,
+    /// absolute: relative to bead.toml's directory
+    pub distroprefs: Option<Setting<Vec<PathBuf>>>,
+    pub disable: Option<Setting<Vec<String>>>,
+    pub show_logs: Option<Setting<bool>>,
+    pub perl_download: Option<Setting<bool>>,
+    pub keep_perl5lib: Option<Setting<bool>>,
 }
 
 impl Config {
     /// `path:line`, for messages and traces
     pub fn at(&self, line: usize) -> String {
         format!("{}:{line}", self.path.display())
+    }
+
+    /// A setting's value and where it is, as `pick` takes a layer
+    pub fn layer<T: Clone>(&self, s: &Option<Setting<T>>) -> Option<(T, String)> {
+        s.as_ref().map(|s| (s.value.clone(), self.at(s.line)))
     }
 
     /// The cooldown half of the policy (cooldown.rs combines it with the higher layers)
@@ -61,7 +84,32 @@ impl Config {
     }
 }
 
-const KEYS: &str = "install.cooldown, install.cooldown-exempt, install.features, install.test";
+/// Each table and its keys, and the BEAD_ variable each key has
+pub const ENV: &[(&str, &[(&str, &str)])] = &[
+    (
+        "install",
+        &[
+            ("cooldown", "BEAD_COOLDOWN"),
+            ("cooldown-exempt", "BEAD_COOLDOWN_EXEMPT"),
+            ("features", "BEAD_FEATURES"),
+            ("test", "BEAD_TEST"),
+            ("mirror-only", "BEAD_MIRROR_ONLY"),
+            ("distroprefs", "BEAD_DISTROPREFS"),
+            ("disable", "BEAD_DISABLE"),
+            ("show-logs", "BEAD_SHOW_LOGS"),
+        ],
+    ),
+    ("perl", &[("download", "BEAD_NO_PERL_DOWNLOAD")]),
+    ("exec", &[("keep-perl5lib", "BEAD_KEEP_PERL5LIB")]),
+];
+
+/// What a table takes, for an unknown key's message
+fn takes(table: Option<&str>) -> String {
+    match table.and_then(|t| ENV.iter().find(|(n, _)| *n == t)) {
+        Some((t, keys)) => format!("; [{t}] takes {}", keys.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")),
+        None => format!("; bead.toml takes {}", ENV.iter().map(|(t, _)| format!("[{t}]")).collect::<Vec<_>>().join(", ")),
+    }
+}
 
 /// Why a key that isn't taken isn't: refused ones say so, and settings that have a home
 /// elsewhere say where
@@ -70,15 +118,15 @@ fn not_taken(table: Option<&str>, key: &str) -> String {
         Some(t) => format!("{t}.{key}"),
         None => key.to_string(),
     };
-    let hint = format!("; bead.toml takes {KEYS}");
+    let hint = takes(table);
     match (table, key) {
         (_, "no-integrity" | "integrity" | "no-verify") => "bead.toml can't turn off integrity checks".to_string(),
         (_, "force") => "bead.toml can't make failed tests install (use -f on the command line)".to_string(),
         (Some("audit"), _) | (None, "audit" | "no-audit") => "bead.toml can't change or suppress the audit".to_string(),
         (_, "hooks" | "hook" | "commands" | "command" | "scripts" | "script" | "run" | "exec") => "bead.toml runs no hooks or commands".to_string(),
         (_, "mirror" | "mirrors") => format!("unknown key `{name}`: the cpanfile's `mirror` sets the project's mirror{hint}"),
-        (_, "perl") => format!("unknown key `{name}`: .perl-version pins the perl, and the cpanfile's `requires 'perl'` sets the minimum{hint}"),
-        (_, "prefs" | "distroprefs") => format!("unknown key `{name}`: vendor/prefs holds the project's distroprefs{hint}"),
+        (_, "perl") | (Some("perl"), "version" | "pin") => format!("unknown key `{name}`: .perl-version pins the perl, and the cpanfile's `requires 'perl'` sets the minimum{hint}"),
+        (_, "prefs" | "distroprefs") => format!("unknown key `{name}`: vendor/prefs holds the project's distroprefs, and install.distroprefs names more directories{hint}"),
         _ => format!("unknown key `{name}`{hint}"),
     }
 }
@@ -123,20 +171,27 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
         let line = e.span().map(|s| line_of(text, s.start)).unwrap_or(1);
         format!("{}: {}", at(line), e.message().trim_end())
     })?;
+    let dir = path.parent().unwrap_or(Path::new("."));
     let mut c = Config { path: path.to_path_buf(), ..Config::default() };
     let mut errors: Vec<(usize, String)> = vec![];
     let line = |s: &Spanned<DeValue>| line_of(text, s.span().start);
     for (k, v) in root.get_ref().iter() {
         let kline = line_of(text, k.span().start);
-        let key = k.get_ref().as_ref();
+        let table = k.get_ref().as_ref();
+        let known = ENV.iter().any(|(t, _)| *t == table);
         let t = match v.get_ref() {
-            DeValue::Table(t) if key == "install" => t,
-            other if key == "install" => {
-                errors.push((kline, format!("install must be a table ([install]), not {}", kind(other))));
+            DeValue::Table(t) if known => t,
+            other if known => {
+                let why = match table {
+                    "perl" => ": .perl-version pins the perl",
+                    "exec" => ": bead.toml runs no hooks or commands",
+                    _ => "",
+                };
+                errors.push((kline, format!("{table} must be a table ([{table}]), not {}{why}", kind(other))));
                 continue;
             }
             _ => {
-                errors.push((kline, not_taken(None, key)));
+                errors.push((kline, not_taken(None, table)));
                 continue;
             }
         };
@@ -144,13 +199,17 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
             let kline = line_of(text, k.span().start);
             let key = k.get_ref().as_ref();
             let val = v.get_ref();
-            let bad = |want: &str| (line(v), format!("install.{key} must be {want}, not {}", kind(val)));
-            match key {
-                "cooldown" => match val {
+            let bad = |want: &str| (line(v), format!("{table}.{key} must be {want}, not {}", kind(val)));
+            let flag = |slot: &mut Option<Setting<bool>>, errors: &mut Vec<(usize, String)>| match val {
+                DeValue::Boolean(b) => *slot = Some(Setting { value: *b, line: kline }),
+                _ => errors.push(bad("true or false")),
+            };
+            match (table, key) {
+                ("install", "cooldown") => match val {
                     DeValue::String(s) => c.cooldown = Some(Setting { value: s.to_string(), line: line(v) }),
                     _ => errors.push(bad("a duration such as \"3d\" or \"12h\"")),
                 },
-                "cooldown-exempt" | "features" => match strings(val) {
+                ("install", "cooldown-exempt" | "features" | "disable") => match strings(val) {
                     // one exact name per entry: "A,B" or " Foo " would exempt nothing
                     Some(_) if key == "cooldown-exempt" && let Some(bad) = bad_exempt(val) => {
                         let (eline, entry) = bad;
@@ -164,15 +223,24 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                             list.dedup();
                         }
                         let s = Some(Setting { value: list, line: kline });
-                        if key == "features" { c.features = s } else { c.cooldown_exempt = s }
+                        match key {
+                            "features" => c.features = s,
+                            "disable" => c.disable = s,
+                            _ => c.cooldown_exempt = s,
+                        }
                     }
                     None => errors.push(bad("a list of names, such as [\"Foo\", \"Bar\"]")),
                 },
-                "test" => match val {
-                    DeValue::Boolean(b) => c.test = Some(Setting { value: *b, line: kline }),
-                    _ => errors.push(bad("true or false")),
+                ("install", "distroprefs") => match strings(val) {
+                    Some(list) => c.distroprefs = Some(Setting { value: list.iter().map(|p| dir.join(p)).collect(), line: kline }),
+                    None => errors.push(bad("a list of directories, such as [\"etc/prefs\"]")),
                 },
-                _ => errors.push((kline, not_taken(Some("install"), key))),
+                ("install", "test") => flag(&mut c.test, &mut errors),
+                ("install", "mirror-only") => flag(&mut c.mirror_only, &mut errors),
+                ("install", "show-logs") => flag(&mut c.show_logs, &mut errors),
+                ("perl", "download") => flag(&mut c.perl_download, &mut errors),
+                ("exec", "keep-perl5lib") => flag(&mut c.keep_perl5lib, &mut errors),
+                _ => errors.push((kline, not_taken(Some(table), key))),
             }
         }
     }
@@ -193,14 +261,73 @@ pub fn load(dir: &Path) -> Result<Option<Config>, String> {
     }
 }
 
+/// A BEAD_ switch: unset or empty says nothing, `0` is off, anything else on
+pub fn env_bool(var: &str) -> Option<bool> {
+    std::env::var_os(var).filter(|v| !v.is_empty()).map(|v| v != "0")
+}
+
+/// A BEAD_ list of names, comma-separated: set but empty is an empty list, which clears
+/// bead.toml's
+pub fn env_list(var: &str) -> Option<Vec<String>> {
+    std::env::var(var).ok().map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+}
+
+/// A setting's value from the highest layer that has one (the command line, the
+/// environment, bead.toml), else `default`; BEAD_TRACE says which, when `trace` (the main
+/// CLI's project commands: the front ends' settings aren't bead.toml's)
+pub fn pick<T>(key: &str, trace: bool, layers: impl IntoIterator<Item = Option<(T, String)>>, default: T, show: impl Fn(&T) -> String) -> T {
+    let (v, from) = layers.into_iter().flatten().next().unwrap_or((default, "default".to_string()));
+    if trace {
+        crate::trace::mark(|| format!("setting {key} = {} ({from})", show(&v)));
+    }
+    v
+}
+
+/// `[a, b]`, as a list setting is traced
+pub fn show_list<T: AsRef<std::ffi::OsStr>>(l: &[T]) -> String {
+    format!("[{}]", l.iter().map(|s| s.as_ref().to_string_lossy().into_owned()).collect::<Vec<_>>().join(", "))
+}
+
+/// The main CLI project command's bead.toml (None inside: the project has none), for the
+/// settings read where no project is at hand: `disable` and `perl.download`, which, as the
+/// cooldown, hold for the whole command. Unset for the front ends.
+static PROJECT: OnceLock<Option<Config>> = OnceLock::new();
+
+fn project_file() -> Option<&'static Config> {
+    PROJECT.get().and_then(Option::as_ref)
+}
+
+/// BEAD_DISABLE, else bead.toml's `disable` (a main CLI project command), else none
+pub fn disable() -> &'static [String] {
+    static LIST: OnceLock<Vec<String>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        let file = project_file().and_then(|c| c.layer(&c.disable));
+        pick("install.disable", PROJECT.get().is_some(), [env_list("BEAD_DISABLE").map(|l| (l, "BEAD_DISABLE".into())), file], vec![], |l| show_list(l))
+    })
+}
+
+/// Whether bead may download a perl it needs, and why not: BEAD_NO_PERL_DOWNLOAD, else
+/// bead.toml's `perl.download`, else it may
+pub fn perl_download() -> &'static (bool, String) {
+    static ON: OnceLock<(bool, String)> = OnceLock::new();
+    ON.get_or_init(|| {
+        let env = env_bool("BEAD_NO_PERL_DOWNLOAD").map(|no| ((!no, "BEAD_NO_PERL_DOWNLOAD is set".to_string()), "BEAD_NO_PERL_DOWNLOAD".to_string()));
+        let file = project_file().and_then(|c| c.perl_download.as_ref().map(|s| ((s.value, format!("{} sets perl.download = false", c.at(s.line))), c.at(s.line))));
+        pick("perl.download", PROJECT.get().is_some(), [env, file], (true, String::new()), |(on, _)| on.to_string())
+    })
+}
+
 /// The project's bead.toml, read for a main CLI command (`enter_project`): traced, and its
-/// cooldown handed to cooldown.rs at once, before anything resolves. The rest of it goes
-/// with the project (`Ctx::toml`).
+/// cooldown handed to cooldown.rs at once, before anything resolves; `disable` and
+/// `perl.download` taken for the command. The rest of it goes with the project (`Ctx::toml`).
 pub fn apply(c: Option<&Config>) {
     if let Some(c) = c {
         crate::trace::mark(|| format!("read {}", c.path.display()));
         crate::cooldown::set_file(c.cooldown_policy());
     }
+    let _ = PROJECT.set(c.cloned());
+    disable();
+    perl_download();
 }
 
 #[cfg(test)]
@@ -228,9 +355,51 @@ mod tests {
     }
 
     #[test]
+    fn the_other_keys() {
+        let c = p("[install]\nmirror-only = true\ndistroprefs = [\"etc/prefs\", \"/abs\"]\ndisable = [\"make-j\"]\nshow-logs = false\n[perl]\ndownload = false\n[exec]\nkeep-perl5lib = true\n").unwrap();
+        assert_eq!(c.mirror_only, Some(Setting { value: true, line: 2 }));
+        // relative to bead.toml's directory
+        assert_eq!(c.distroprefs.clone().unwrap().value, vec![PathBuf::from("/p/etc/prefs"), PathBuf::from("/abs")]);
+        assert_eq!(c.disable.clone().unwrap().value, vec!["make-j"]);
+        assert_eq!(c.show_logs, Some(Setting { value: false, line: 5 }));
+        assert_eq!(c.perl_download, Some(Setting { value: false, line: 7 }));
+        assert_eq!(c.keep_perl5lib.as_ref().map(|s| s.value), Some(true));
+        assert_eq!(c.layer(&c.keep_perl5lib), Some((true, "/p/bead.toml:9".into())));
+        let e = p("[perl]\ndownload = \"no\"\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:2: perl.download must be true or false, not a string");
+        let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: install.distroprefs must be a list of directories"), "{e}");
+        // every key has its variable
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 10);
+    }
+
+    #[test]
+    fn pick_takes_the_highest_layer() {
+        let l = |v: u8, f: &str| Some((v, f.to_string()));
+        assert_eq!(pick("k", false, [None, l(2, "env"), l(3, "file")], 0, u8::to_string), 2);
+        assert_eq!(pick("k", false, [l(1, "cli"), l(2, "env"), l(3, "file")], 0, u8::to_string), 1);
+        assert_eq!(pick("k", false, [None, None, None], 9, u8::to_string), 9);
+    }
+
+    #[test]
     fn unknown_and_refused_keys() {
         let e = p("[install]\ntest = true\njobs = 4\n").unwrap_err();
-        assert!(e.starts_with("/p/bead.toml:3: unknown key `install.jobs`; bead.toml takes install.cooldown,"), "{e}");
+        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable, show-logs");
+        let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
+        assert!(e.ends_with("; [perl] takes download"), "{e}");
+        let e = p("perl = \"5.40\"\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:1: perl must be a table ([perl]), not a string: .perl-version pins the perl");
+        let e = p("exec = \"make\"\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:1: exec must be a table ([exec]), not a string: bead.toml runs no hooks or commands");
+        let e = p("[exec]\ncommand = \"make\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: bead.toml runs no hooks or commands"), "{e}");
+        let e = p("[exec]\nkeep-perl5lib = true\nnope = 1\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:3: unknown key `exec.nope`; [exec] takes keep-perl5lib");
+        let e = p("[build]\njobs = 4\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:1: unknown key `build`; bead.toml takes [install], [perl], [exec]");
+        let e = p("[install]\nprefs = [\"x\"]\n").unwrap_err();
+        assert!(e.contains("unknown key `install.prefs`: vendor/prefs holds the project's distroprefs, and install.distroprefs names more directories"), "{e}");
         let e = p("[install]\nno-integrity = true\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: bead.toml can't turn off integrity checks"), "{e}");
         let e = p("\n[install]\nforce = true\n").unwrap_err();

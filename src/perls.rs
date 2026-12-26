@@ -123,8 +123,11 @@ fn plenv_named(name: &str) -> Option<PathBuf> {
     perl.is_file().then_some(perl)
 }
 
-fn downloads_disabled() -> bool {
-    std::env::var_os("BEAD_NO_PERL_DOWNLOAD").is_some_and(|v| !v.is_empty() && v != "0")
+/// Why a missing perl isn't downloaded (BEAD_NO_PERL_DOWNLOAD, bead.toml's `perl.download`),
+/// None when it may be
+fn downloads_off() -> Option<&'static str> {
+    let (on, why) = crate::bead_toml::perl_download();
+    (!on).then_some(why.as_str())
 }
 
 /// A perl given by its path (or a command name on PATH): it must exist and run as a perl,
@@ -214,8 +217,8 @@ fn resolve_with(spec: &str, download: bool) -> Result<Option<PathBuf>> {
     if !AUTO_INSTALL.load(Ordering::Relaxed) || !download {
         bail!("perl {spec} isn't installed: run `bead perl install {spec}`");
     }
-    if downloads_disabled() {
-        bail!("perl {spec} isn't installed and BEAD_NO_PERL_DOWNLOAD is set: run `bead perl install {spec}`");
+    if let Some(why) = downloads_off() {
+        bail!("perl {spec} isn't installed and {why}: run `bead perl install {spec}`");
     }
     // --cached is offline (PER-155)
     if !crate::sources::allowed(crate::sources::Service::GitHub) {
@@ -457,8 +460,8 @@ fn for_requirement(perl: &Path, current: &str, want: &str) -> Result<Option<Path
     let considered = considered(&format!("{} ({})", crate::perl::dotted(current), perl.display()), &candidates);
     let hint = decimal_hint(want).unwrap_or_default();
     let none = format!("cpanfile requires perl {want}{hint}, and no installed perl satisfies it (considered: {considered})");
-    if downloads_disabled() {
-        bail!("{none}; BEAD_NO_PERL_DOWNLOAD is set, so none is downloaded");
+    if let Some(why) = downloads_off() {
+        bail!("{none}; {why}, so none is downloaded");
     }
     let rels = releases().map_err(|e| anyhow!("{none}, and the prebuilt perls couldn't be listed: {e:#}"))?;
     let Some(rel) = rels.iter().find(|r| ok(&decimal(&r.version))) else {

@@ -1,18 +1,22 @@
-# bead: bead.toml (PER-144), a project's committed defaults for bead's own options:
-# [install] cooldown, cooldown-exempt, features, test. Any other key is an error naming
-# the file and line; integrity, audit, force and hooks are refused. The command line, then
-# the environment, win over it, each key on its own, and a higher layer's list replaces
-# a lower one's (an empty one clears it). BEAD_TRACE says where each setting came from. Only the
-# bead.toml next to the project's cpanfile counts, only for bead's own commands. env.json
-# records whether the feature selection was explicit or inherited from bead.toml.
+# bead: bead.toml (PER-144), a project's committed defaults for the main CLI's settings:
+# [install] cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable,
+# show-logs; [perl] download; [exec] keep-perl5lib. Any other key is an error naming the
+# file and line; integrity, audit, force and hooks are refused. The command line, then the
+# environment (a BEAD_ variable for each key), win over it, each key on its own, and a
+# higher layer's list replaces a lower one's (an empty one clears it). BEAD_TRACE says where
+# each setting came from. Only the bead.toml next to the project's cpanfile counts, only for
+# the main CLI. env.json records whether the feature selection was explicit or inherited
+# (from BEAD_FEATURES or bead.toml).
 use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'carmel';
 use JSON::PP;
+use Path::Tiny;
 
 my $bead = Bead::Test::bead_bin();
-my $setting = sub { my($text, $key) = @_; $text =~ /^\[trace [^\]]*\] setting install\.\Q$key\E = (.*)$/m ? $1 : undef };
+my $traced = sub { my($text, $key) = @_; $text =~ /^\[trace [^\]]*\] setting \Q$key\E = (.*)$/m ? $1 : undef };
+my $setting = sub { $traced->($_[0], "install.$_[1]") };
 
 subtest 'features: bead.toml, explicit choices and what env.json records' => sub {
     my $app = cli();
@@ -97,11 +101,13 @@ subtest 'unknown and refused keys' => sub {
         like $app->stderr, $re, $name;
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$name: nothing installed";
     };
-    $fails->("[install]\ntest = true\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; bead\.toml takes install\.cooldown, install\.cooldown-exempt, install\.features, install\.test$}m, "an unknown key");
+    $fails->("[install]\ntest = true\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable, show-logs$}m, "an unknown key");
     $fails->("[install]\nno-integrity = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off integrity checks}, "no-integrity");
     $fails->("[install]\ntest = true\nforce = true\n", qr{\S+/bead\.toml:3: bead\.toml can't make failed tests install}, "force");
     $fails->("[audit]\nignore = [\"CVE-2020-1\"]\n", qr{\S+/bead\.toml:1: bead\.toml can't change or suppress the audit}, "audit suppression");
     $fails->("[hooks]\npre-install = \"make\"\n", qr{\S+/bead\.toml:1: bead\.toml runs no hooks or commands}, "hooks");
+    $fails->("[perl]\ndownload = true\nversion = \"5.40\"\n", qr{^error: \S+/bead\.toml:3: unknown key `perl\.version`: \.perl-version pins the perl.*; \[perl\] takes download$}m, "an unknown key in [perl]");
+    $fails->("[exec]\nkeep-perl5lib = \"yes\"\n", qr{\S+/bead\.toml:2: exec\.keep-perl5lib must be true or false, not a string}, "a bad value in [exec]");
     $fails->("[install]\ntest = \"yes\"\n", qr{\S+/bead\.toml:2: install\.test must be true or false, not a string}, "a bad value");
     $fails->("[install\n", qr{\S+/bead\.toml:1: }, "a TOML error");
 
@@ -164,6 +170,109 @@ subtest 'tests: bead.toml, --test, --no-test' => sub {
     $app->cmd_ok($bead, "run", "--test", "-e", "print qq{ran\\n}");
     is $setting->($app->stderr, 'test'), "true (--test)", "bead run --test, for its install";
     is $app->stdout, "ran\n";
+};
+
+subtest 'BEAD_TEST and BEAD_FEATURES: between the command line and bead.toml' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\nfeature 'tf', 'TF' => sub { requires 'Test::Fatal' };\n");
+    $app->write_file('bead.toml', "[install]\ntest = true\nfeatures = []\n");
+    my $env = sub { decode_json($app->dir->child('.bead/env.json')->slurp) };
+    local $ENV{BEAD_TRACE} = 1;
+    {
+        local $ENV{BEAD_TEST} = 0;
+        local $ENV{BEAD_FEATURES} = "tf";
+        $app->cmd_ok($bead, "install");
+        is $setting->($app->stderr, 'test'), "false (BEAD_TEST)", "BEAD_TEST wins over bead.toml";
+        is $setting->($app->stderr, 'features'), "[tf] (BEAD_FEATURES)", "BEAD_FEATURES too";
+        is_deeply [$env->()->{features}, $env->()->{features_from}], [["tf"], "BEAD_FEATURES"], "env.json: inherited from BEAD_FEATURES";
+        $app->cmd_ok($bead, "install", "--test", "--no-features");
+        is $setting->($app->stderr, 'test'), "true (--test)", "--test wins over BEAD_TEST";
+        is $setting->($app->stderr, 'features'), "[] (--no-features)", "--no-features over BEAD_FEATURES";
+        $app->cmd_ok($bead, "install");
+    }
+    $app->cmd($bead, "exec", "perl", "-e1");
+    like $app->stderr, qr/bead\.toml's features have changed since the last `bead install`/, "an inherited selection follows BEAD_FEATURES going away";
+    {
+        local $ENV{BEAD_FEATURES} = "";
+        $app->write_file('bead.toml', "[install]\nfeatures = [\"tf\"]\n");
+        $app->cmd_ok($bead, "install");
+        is $setting->($app->stderr, 'features'), "[] (BEAD_FEATURES)", "set empty, it clears bead.toml's";
+        local $ENV{BEAD_FEATURES} = "nope";
+        $app->cmd($bead, "install");
+        like $app->stderr, qr/BEAD_FEATURES: the cpanfile has no feature 'nope' \(its features: tf\)/, "an unknown feature names the variable";
+    }
+    {
+        # the front ends don't read them
+        local $ENV{BEAD_FEATURES} = "nope";
+        local $ENV{BEAD_TEST} = 1;
+        $app->cmd_ok($bead, "carmel", "install");
+        is $setting->($app->stderr, 'test'), "false (default)", "bead carmel install ignores BEAD_TEST";
+    }
+};
+
+subtest 'the other settings: bead.toml, the environment, the command line' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->cmd_ok($bead, "install");
+    $app->write_file('bead.toml', <<'TOML');
+[install]
+mirror-only = true
+disable = ["make-j"]
+show-logs = true
+
+[perl]
+download = false
+
+[exec]
+keep-perl5lib = true
+TOML
+    local $ENV{BEAD_TRACE} = 1;
+    $app->cmd_ok($bead, "install");
+    my $err = $app->stderr;
+    like $setting->($err, 'mirror-only'), qr/^true \(\S+bead\.toml:2\)$/, "mirror-only";
+    like $setting->($err, 'disable'), qr/^\[make-j\] \(\S+bead\.toml:3\)$/, "disable";
+    like $setting->($err, 'show-logs'), qr/^true \(\S+bead\.toml:4\)$/, "show-logs";
+    like $traced->($err, 'perl.download'), qr/^false \(\S+bead\.toml:7\)$/, "perl.download";
+    {
+        local $ENV{BEAD_MIRROR_ONLY} = 0;
+        local $ENV{BEAD_DISABLE} = "";
+        local $ENV{BEAD_SHOW_LOGS} = 0;
+        $app->cmd_ok($bead, "install");
+        $err = $app->stderr;
+        is $setting->($err, 'mirror-only'), "false (BEAD_MIRROR_ONLY)", "BEAD_MIRROR_ONLY=0 wins over bead.toml";
+        is $setting->($err, 'disable'), "[] (BEAD_DISABLE)", "BEAD_DISABLE set empty clears its list";
+        is $setting->($err, 'show-logs'), "false (BEAD_SHOW_LOGS)", "BEAD_SHOW_LOGS wins over bead.toml";
+        $app->cmd_ok($bead, "install", "--show-logs");
+        is $setting->($app->stderr, 'show-logs'), "true (--show-logs)", "--show-logs wins over BEAD_SHOW_LOGS";
+    }
+
+    # exec.keep-perl5lib: the shell's PERL5LIB stays, unless BEAD_KEEP_PERL5LIB=0
+    my $lib = Path::Tiny->tempdir;
+    $lib->child("Undeclared.pm")->spew("package Undeclared; 1;\n");
+    my $probe = 'print eval { require Undeclared; 1 } ? "kept" : "dropped"';
+    local $ENV{PERL5LIB} = "$lib";
+    $app->cmd_ok($bead, "exec", "perl", "-e", $probe);
+    is $app->stdout, "kept", "bead.toml keeps the shell's PERL5LIB";
+    like $traced->($app->stderr, 'exec.keep-perl5lib'), qr/^true \(\S+bead\.toml:10\)$/;
+    {
+        local $ENV{BEAD_KEEP_PERL5LIB} = 0;
+        $app->cmd_ok($bead, "exec", "perl", "-e", $probe);
+        is $app->stdout, "dropped", "BEAD_KEEP_PERL5LIB=0 wins over it";
+        is $traced->($app->stderr, 'exec.keep-perl5lib'), "false (BEAD_KEEP_PERL5LIB)";
+    }
+
+    # perl.download = false: a missing pinned perl is an error, not a download
+    $app->write_file('.perl-version', "5.6.2\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/perl 5\.6\.2 isn't installed and \S+bead\.toml:7 sets perl\.download = false/, "and says where it's off";
+    unlike $app->stderr, qr/installing it/, "without trying a download";
+    $app->dir->child('.perl-version')->remove;
+
+    # the front ends: none of it
+    $app->cmd_ok($bead, "carton", "install");
+    is $traced->($app->stderr, 'install.mirror-only'), undef, "bead carton install doesn't trace bead.toml's settings";
+    is $traced->($app->stderr, 'install.disable'), undef;
 };
 
 subtest 'the cooldown and its exemptions' => sub {

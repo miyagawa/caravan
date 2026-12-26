@@ -17,7 +17,9 @@ pub(crate) struct Ctx {
     /// the cpanfile named (`--cpanfile FILE`, PERL_CARMEL_CPANFILE), absolute; None: the
     /// root's `cpanfile`
     pub(crate) cpanfile: Option<PathBuf>,
-    /// the project's bead.toml
+    /// the project's bead.toml, for a main CLI project command (empty when there's none): its
+    /// settings and the BEAD_ variables only it reads (BEAD_FEATURES, BEAD_TEST). None: the
+    /// front ends, scripts' and tools' environments, which read neither
     pub(crate) toml: Option<Arc<crate::bead_toml::Config>>,
     /// `bead install`'s build options
     pub(crate) opts: ProjectOpts,
@@ -43,6 +45,11 @@ pub(crate) struct Ctx {
     pub(crate) features: OnceLock<(Vec<String>, &'static str)>,
     /// worked out once per install: whether it runs the tests of what it builds
     pub(crate) tests_on: OnceLock<bool>,
+    /// worked out once each (`Ctx::mirror_only` and the rest), traced then
+    pub(crate) mirror_only: OnceLock<bool>,
+    pub(crate) distroprefs: OnceLock<Vec<PathBuf>>,
+    pub(crate) show_logs: OnceLock<Option<bool>>,
+    pub(crate) keep_perl5lib: OnceLock<bool>,
 }
 
 /// The snapshot an environment layered on a project is held to (`Ctx::locked`)
@@ -72,7 +79,8 @@ impl Locked {
 impl Ctx {
     /// A project at `root`, with the cpanfile named for the run (if any)
     pub(crate) fn project_at(root: &Path, cpanfile: Option<PathBuf>, toml: Option<crate::bead_toml::Config>) -> Ctx {
-        Ctx { root: Some(root.to_path_buf()), cpanfile, toml: toml.map(Arc::new), ..Default::default() }
+        let toml = toml.unwrap_or_else(|| crate::bead_toml::Config { path: root.join(crate::bead_toml::NAME), ..Default::default() });
+        Ctx { root: Some(root.to_path_buf()), cpanfile, toml: Some(Arc::new(toml)), ..Default::default() }
     }
 
     /// A hidden environment's (a script's, a tool's): its own cpanfile at `dir`, no bead.toml
@@ -114,23 +122,75 @@ impl Ctx {
         Project { cpanfile, snapshot, state, name, default }
     }
 
+    /// A switch from the environment, for `pick`
+    fn env_bool(var: &str) -> Option<(bool, String)> {
+        crate::bead_toml::env_bool(var).map(|b| (b, var.to_string()))
+    }
+
+    /// A bead.toml setting, for `pick`
+    fn file<T: Clone>(&self, get: impl Fn(&crate::bead_toml::Config) -> &Option<crate::bead_toml::Setting<T>>) -> Option<(T, String)> {
+        self.toml().and_then(|c| c.layer(get(c)))
+    }
+
     /// Whether the main CLI's install runs the tests of what it builds: --test / --no-test, else
-    /// bead.toml's `test`, else not
+    /// BEAD_TEST, else bead.toml's `test`, else not
     pub(crate) fn tests_on(&self) -> bool {
         *self.tests_on.get_or_init(|| {
-            let file = self.toml().and_then(|c| c.test.as_ref().map(|t| (t.value, c.at(t.line))));
-            let (on, from) = match (self.opts.test, file) {
-                (Some(t), _) => (t, if t { "--test".to_string() } else { "--no-test".to_string() }),
-                (None, Some((t, at))) => (t, at),
-                (None, None) => (false, "default".to_string()),
-            };
-            crate::trace::mark(|| format!("setting install.test = {on} ({from})"));
-            on
+            let cli = self.opts.test.map(|t| (t, if t { "--test" } else { "--no-test" }.to_string()));
+            let env = self.toml.as_ref().and_then(|_| Self::env_bool("BEAD_TEST"));
+            crate::bead_toml::pick("install.test", true, [cli, env, self.file(|c| &c.test)], false, bool::to_string)
         })
     }
 
-    /// bead.toml's `features`, as written
-    pub(crate) fn toml_features(&self) -> Vec<String> {
-        self.toml().and_then(|c| c.features.as_ref()).map(|f| f.value.clone()).unwrap_or_default()
+    /// The features a project inherits, as given: BEAD_FEATURES (a main CLI project command),
+    /// else bead.toml's `features`, else none; and where they came from (None: the default)
+    pub(crate) fn inherited_features(&self) -> (Vec<String>, Option<String>) {
+        if self.toml.is_some()
+            && let Some(mut l) = crate::bead_toml::env_list("BEAD_FEATURES")
+        {
+            l.sort();
+            l.dedup();
+            return (l, Some("BEAD_FEATURES".into()));
+        }
+        match self.file(|c| &c.features) {
+            Some((l, at)) => (l, Some(at)),
+            None => (vec![], None),
+        }
+    }
+
+    /// What an inherited feature selection follows, as a message names it
+    pub(crate) fn features_source(&self) -> String {
+        if self.toml.is_some() && std::env::var_os("BEAD_FEATURES").is_some() { "BEAD_FEATURES".into() } else { format!("{}'s features", crate::bead_toml::NAME) }
+    }
+
+    /// Whether the install keeps to the project's mirror: BEAD_MIRROR_ONLY, else bead.toml's
+    /// `mirror-only`, else not
+    pub(crate) fn mirror_only(&self) -> bool {
+        *self.mirror_only.get_or_init(|| crate::bead_toml::pick("install.mirror-only", self.toml.is_some(), [Self::env_bool("BEAD_MIRROR_ONLY"), self.file(|c| &c.mirror_only)], false, bool::to_string))
+    }
+
+    /// The prefs directories read after the project's vendor/prefs: BEAD_DISTROPREFS (a colon
+    /// list), else bead.toml's `distroprefs`, else none
+    pub(crate) fn distroprefs(&self) -> &[PathBuf] {
+        self.distroprefs.get_or_init(|| {
+            let env = std::env::var_os("BEAD_DISTROPREFS").map(|e| (crate::distroprefs::split(&e), "BEAD_DISTROPREFS".to_string()));
+            crate::bead_toml::pick("install.distroprefs", self.toml.is_some(), [env, self.file(|c| &c.distroprefs)], vec![], |l| crate::bead_toml::show_list(l))
+        })
+    }
+
+    /// Whether a failure prints the end of its build log: --show-logs / --no-show-logs, else
+    /// BEAD_SHOW_LOGS, else bead.toml's `show-logs`; None: as `log::print_failures` decides
+    pub(crate) fn show_logs(&self) -> Option<bool> {
+        *self.show_logs.get_or_init(|| {
+            let some = |l: Option<(bool, String)>| l.map(|(b, f)| (Some(b), f));
+            let cli = self.opts.show_logs.map(|b| (b, if b { "--show-logs" } else { "--no-show-logs" }.to_string()));
+            crate::bead_toml::pick("install.show-logs", self.toml.is_some(), [some(cli), some(Self::env_bool("BEAD_SHOW_LOGS")), some(self.file(|c| &c.show_logs))], None, |v| v.map_or("auto".to_string(), |b| b.to_string()))
+        })
+    }
+
+    /// Whether bead exec and bead run keep the shell's PERL5LIB: BEAD_KEEP_PERL5LIB, else
+    /// bead.toml's `exec.keep-perl5lib`, else not
+    pub(crate) fn keep_perl5lib(&self) -> bool {
+        *self.keep_perl5lib.get_or_init(|| crate::bead_toml::pick("exec.keep-perl5lib", self.toml.is_some(), [Self::env_bool("BEAD_KEEP_PERL5LIB"), self.file(|c| &c.keep_perl5lib)], false, bool::to_string))
     }
 }

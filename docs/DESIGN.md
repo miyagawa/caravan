@@ -1343,21 +1343,41 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   to run `bead install`; when the cpanfile, snapshot or a build changed, it warns. `bead
   carmel run`/`exec` and `bead carton exec`/`run` keep Carmel's and Carton's behaviour
   (neither installs).
-- bead.toml (PER-144, `src/bead_toml.rs`): committed defaults for bead's own options, read
+- bead.toml (PER-144, `src/bead_toml.rs`): committed defaults for the main CLI's settings, read
   from the project root (the directory of the cpanfile `find_project` found, or of
   `--cpanfile FILE`) by `enter_project`, so only the main CLI's project commands see it; the front
   ends, script environments, `bead lib` and `bead tool` never do, a bead.toml alone doesn't
   make a project, and no parent directory's is merged. TOML (the `toml` crate, parser only),
   not YAML: YAML's implicit typing turns `5.40` into a number and `no` into false. A strict
-  allowlist, `[install]` `cooldown`, `cooldown-exempt`, `features`, `test`; any other key is
-  an error with `path:line`, and the ones that would weaken integrity or the audit
-  (`no-integrity`, `[audit]`, `force`) or run commands (hooks) say they're refused. A path
-  key, when one comes, resolves from the file's directory. Precedence: command line >
-  environment > bead.toml > default, a higher layer's list replacing a lower one's
-  (`--no-features`, `--no-test` clear the file's), the order npm uses (flags >
-  `npm_config_*` > a project's `.npmrc`). Only the cooldown keys have an environment
-  layer (`BEAD_COOLDOWN`, `BEAD_COOLDOWN_EXEMPT`); `features` and `test` have none, by
-  choice, and only the command line overrides them. `--test`/`--no-test` are taken on
+  allowlist (`bead_toml::ENV`): `[install]` `cooldown`, `cooldown-exempt`, `features`,
+  `test`, `mirror-only`, `distroprefs`, `disable`, `show-logs`; `[perl]` `download`;
+  `[exec]` `keep-perl5lib`. Any other key is an error with `path:line` naming what its
+  table takes, and the ones that would weaken integrity or the audit (`no-integrity`,
+  `[audit]`, `force`) or run commands (hooks, `exec = "..."`) say they're refused.
+  `distroprefs` paths resolve from the file's directory, made absolute when parsed.
+  Precedence: command line > environment > bead.toml > default (`bead_toml::pick`, which
+  traces the winner), a higher layer's list replacing a lower one's (`--no-features`,
+  `--no-test` clear the file's), the order npm uses (flags > `npm_config_*` > a project's
+  `.npmrc`). Every key has a BEAD_ variable: the existing ones (`BEAD_COOLDOWN`,
+  `BEAD_COOLDOWN_EXEMPT`, `BEAD_MIRROR_ONLY`, `BEAD_DISTROPREFS`, `BEAD_DISABLE`,
+  `BEAD_SHOW_LOGS`, `BEAD_NO_PERL_DOWNLOAD`, `BEAD_KEEP_PERL5LIB`), and `BEAD_FEATURES`
+  (comma list, set but empty clears) and `BEAD_TEST` (1/0), which only the main CLI's
+  project commands read, as bead.toml. A switch reads as `bead_toml::env_bool`: unset or
+  empty says nothing, `0` is off (so `BEAD_MIRROR_ONLY=0` overrides `mirror-only = true`;
+  it used to mean on), anything else on. The settings live on the `Ctx` (`tests_on`,
+  `inherited_features`, `mirror_only`, `distroprefs`, `show_logs`, `keep_perl5lib`, each
+  worked out once), so the front ends' and scripts' environments, whose `Ctx::toml` is
+  None, see only the variables, as before; `Ctx::project_at` gives every main CLI project
+  a Config, empty when there's no file. Two are read where no `Ctx` reaches: `disable`
+  (`crate::disabled`, from the engine, the rollout and unpacking) and `perl.download`
+  (perl selection), so `bead_toml::apply` keeps the project's file for the command, as it
+  hands the cooldown to cooldown.rs; the front ends never call it. The distroprefs
+  directories reach the engine as `Opts::prefs_dirs` (None: BEAD_DISTROPREFS), part of
+  `distroprefs::for_project`'s cache key. Kept out of bead.toml: `BEAD_NO_AUDIT`,
+  `BEAD_NO_INTEGRITY` (a committed file must not switch checks off), the per-machine
+  `BEAD_HOME`, `BEAD_CACHE_DIR`, `BEAD_TOOL_BIN_DIR`, `BEAD_PERL` (`.perl-version` is the
+  project's), `BEAD_TRACE`, `BEAD_EVENTS`, proxies, `SSL_CERT_FILE` and tokens.
+  `--test`/`--no-test` are taken on
   every main CLI command that installs: install (clap), update and remove (`take_test`, out
   of the arguments before they're read as modules), run (its own options, for the install
   it makes first), and add, which takes only `--no-test` since its `--test` is the test
@@ -1388,13 +1408,13 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   whitespace (`path:line`, the key and the entry), and the command line and
   `BEAD_COOLDOWN_EXEMPT` reject a comma-separated name with a space in it; empty names in
   those comma lists are dropped (`''` is the empty list). env.json records
-  `features_from`: `explicit` (`--feature`, `--all-features`, `--no-features`), `bead.toml`
-  or `default`; add, update and run keep an explicit selection and recompute an inherited
-  one, and run's up-to-date check reinstalls when bead.toml now selects other features than
+  `features_from`: `explicit` (`--feature`, `--all-features`, `--no-features`),
+  `BEAD_FEATURES`, `bead.toml` or `default`; add, update and run keep an explicit selection
+  and recompute an inherited one, and run's up-to-date check reinstalls when BEAD_FEATURES
+  or bead.toml now selects other features than
   an inherited selection (an env.json from before counts a non-empty selection as
-  explicit). `BEAD_TRACE` prints `setting install.X = V (source)` for each. Not in it:
-  requirements, the perl, mirrors, distroprefs, `frozen`/`cached`/rollout, jobs, paths,
-  credentials, logging; `audit.fail-on` is deferred (the audit fails on any open advisory).
+  explicit). `BEAD_TRACE` prints `setting TABLE.KEY = V (source)` for each. Not in it:
+  requirements, the perl, mirrors, `frozen`/`cached`/rollout, jobs, paths, credentials; `audit.fail-on` is deferred (the audit fails on any open advisory).
 - `bead install` takes no modules: it installs the project (uv's `uv sync`). Modules
   outside a project go through `bead lib install Foo` (the perl's site library), `-l DIR`
   (a local::lib, as cpanm -l) or `-L DIR` (self-contained, as cpanm -L): uv's

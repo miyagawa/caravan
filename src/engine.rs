@@ -1317,7 +1317,7 @@ impl Engine {
         if dist.dir.is_some() {
             return None;
         }
-        let prefs = crate::distroprefs::for_project(self.opts.prefs_project.as_deref());
+        let prefs = crate::distroprefs::for_project(self.opts.prefs_project.as_deref(), self.opts.prefs_dirs.as_deref());
         for w in prefs.take_load_warnings() {
             self.log.diag(&format!("! {w}\n"), true);
         }
@@ -1327,7 +1327,7 @@ impl Engine {
     /// Say that a build follows a distroprefs document (it depends on the user's own
     /// files), with its notes, and once per document what bead ignores in it
     fn announce_pref(&self, job: &mut Job, dist: &Dist, a: &crate::distroprefs::Applied) {
-        let prefs = crate::distroprefs::for_project(self.opts.prefs_project.as_deref());
+        let prefs = crate::distroprefs::for_project(self.opts.prefs_project.as_deref(), self.opts.prefs_dirs.as_deref());
         job.diag(&format!("Applying distroprefs {} to {}\n", a.label, dist.distvname), true);
         for n in &a.notes {
             job.diag(&format!("  {}\n", n.trim_end().replace('\n', "\n  ")), true);

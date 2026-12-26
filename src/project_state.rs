@@ -159,7 +159,7 @@ impl Stale {
             Stale::Snapshot(false) => format!("there's no {snap}"),
             Stale::Perl(now, was) => format!("this is perl {now}, and the project was installed for perl {was}"),
             Stale::Build(p) => format!("a build it uses is gone ({p})"),
-            Stale::Features => format!("{}'s features changed since the last install", crate::bead_toml::NAME),
+            Stale::Features => format!("{} changed since the last install", ctx.features_source()),
         }
     }
 }
@@ -223,7 +223,7 @@ fn inherited_features_changed(ctx: &Ctx, env: &serde_json::Value) -> bool {
     if explicit {
         return false;
     }
-    let mut now: Vec<String> = ctx.toml_features();
+    let mut now: Vec<String> = ctx.inherited_features().0;
     had.sort();
     now.sort();
     now.dedup();
@@ -241,7 +241,7 @@ pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
         Some(Stale::Cpanfile) => format!("{} has changed", p.name),
         Some(Stale::Snapshot(_)) => format!("{} has changed", p.snapshot_name()),
         Some(Stale::Build(_)) => "a build this project uses is gone".into(),
-        Some(Stale::Features) => format!("{}'s features have changed", crate::bead_toml::NAME),
+        Some(Stale::Features) => format!("{} have changed", ctx.features_source()),
         _ => return,
     };
     let flag = p.flag();
@@ -272,7 +272,7 @@ pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
     // the last explicit selection, else what bead.toml selects now
     let features = match env.as_ref().map(crate::carmel::recorded_features) {
         Some((f, true)) => f,
-        _ => ctx.toml_features(),
+        _ => ctx.inherited_features().0,
     };
     let features = if features.is_empty() { "none".to_string() } else { features.join(", ") };
     // before anything builds: CPAN builds run code

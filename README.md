@@ -297,7 +297,8 @@ version each release needs. Two modes narrow this:
 | Advisory feeds (`bead audit`) | yes | yes | cached copy only |
 | GitHub (perl downloads) | yes | yes | no |
 
-With `BEAD_MIRROR_ONLY=1`, a DarkPAN's package and release names never
+With `BEAD_MIRROR_ONLY=1`, or `mirror-only = true` in
+[bead.toml](#share-project-settings-in-beadtoml), a DarkPAN's package and release names never
 leave the machine. This holds for `install`, `add`, `update`,
 `list --outdated` and `diff`. Under a cooldown, releases from a DarkPAN have
 no known date, so they aren't held back. The advisory feeds send no package
@@ -374,7 +375,7 @@ a `local/` made from another, until you remove it.
 ### Share project settings in bead.toml
 
 Commit a `bead.toml` next to the cpanfile to give everyone working on the
-project, and CI, the same defaults for bead's own options:
+project, and CI, the same defaults for the main CLI's settings:
 
 ```toml
 [install]
@@ -382,12 +383,39 @@ cooldown = "3d"                    # as --cooldown 3d
 cooldown-exempt = ["My::Internal"] # as --cooldown-exempt My::Internal (a module or dist)
 features = ["postgres"]            # as --feature postgres
 test = true                        # as --test
+mirror-only = true                 # use only the cpanfile's mirror
+distroprefs = ["etc/prefs"]        # more distroprefs after vendor/prefs
+disable = ["make-j"]               # turn off build shortcuts
+show-logs = true                   # as --show-logs
+
+[perl]
+download = false                   # never download a missing perl
+
+[exec]
+keep-perl5lib = true               # bead exec and bead run keep the shell's PERL5LIB
 ```
 
-These four keys are all it takes. Any other key is an error that names the file
+These keys are all it takes. Any other key is an error that names the file
 and line, so a typo can't switch a setting off. bead.toml can't turn off integrity
 checks or the security audit, force failed tests to install, or run commands. The
 cpanfile keeps the requirements and mirrors, `.perl-version` the perl.
+`distroprefs` paths are relative to the bead.toml's directory.
+
+Each key has an environment variable, and the command-line option, where there
+is one, wins over it:
+
+| bead.toml | Environment | Command line |
+|---|---|---|
+| `install.cooldown` | `BEAD_COOLDOWN` | `--cooldown` |
+| `install.cooldown-exempt` | `BEAD_COOLDOWN_EXEMPT` | `--cooldown-exempt` |
+| `install.features` | `BEAD_FEATURES` | `--feature`, `--all-features`, `--no-features` |
+| `install.test` | `BEAD_TEST` | `--test`, `--no-test` |
+| `install.mirror-only` | `BEAD_MIRROR_ONLY` | |
+| `install.distroprefs` | `BEAD_DISTROPREFS` | |
+| `install.disable` | `BEAD_DISABLE` | |
+| `install.show-logs` | `BEAD_SHOW_LOGS` | `--show-logs`, `--no-show-logs` |
+| `perl.download` | `BEAD_NO_PERL_DOWNLOAD` (`1` is `download = false`) | |
+| `exec.keep-perl5lib` | `BEAD_KEEP_PERL5LIB` | |
 
 Command-line options win over the environment, which wins over bead.toml, as
 npm's flags win over its environment and a project's `.npmrc`. Each setting is
@@ -395,21 +423,22 @@ taken on its own from the highest level that sets it, so `cooldown = "3d"` in
 bead.toml with `--cooldown-exempt Foo` on the command line gives a three-day
 cooldown that skips Foo, and `BEAD_COOLDOWN=7d` keeps bead.toml's
 `cooldown-exempt`. A list replaces the lower levels' list rather than adding to
-it, and an empty one clears it. On `bead install`, `--feature`, `--all-features`
-and `--no-features` replace bead.toml's features. `--test` and `--no-test` override
-its `test` on `bead install`, `update`, `remove` and `run` (for the install a run
-makes first); `bead add` takes `--no-test`, since its `--test` writes in the test
-section. A CI that wants no project exemptions sets `BEAD_COOLDOWN_EXEMPT=`
-(empty). Only the cooldown settings have environment variables (`BEAD_COOLDOWN`
-and `BEAD_COOLDOWN_EXEMPT`): `features` and `test` have none, so the command line
-is the only way to override them. `BEAD_TRACE=1` prints each setting and where it
-came from.
+it, and an empty one clears it: `BEAD_FEATURES=` (empty) selects no features
+whatever bead.toml says. A switch set to `0` in the environment turns bead.toml's
+off, so `BEAD_MIRROR_ONLY=0` overrides `mirror-only = true`. On `bead install`,
+`--feature`, `--all-features` and `--no-features` replace bead.toml's features.
+`--test` and `--no-test` override its `test` on `bead install`, `update`, `remove`
+and `run` (for the install a run makes first); `bead add` takes `--no-test`, since
+its `--test` writes in the test section. A CI that wants no project exemptions
+sets `BEAD_COOLDOWN_EXEMPT=` (empty). `BEAD_TRACE=1` prints each setting and where
+it came from.
 
 bead reads only the bead.toml next to the project's cpanfile (or the one next to
 `--cpanfile FILE`), never a parent directory's, and a bead.toml alone doesn't make
-a directory a project. Only bead's own project commands read it: `bead cpanm`,
+a directory a project. Only the main CLI's project commands read it: `bead cpanm`,
 `bead cpm`, `bead carton` and `bead carmel` ignore it, as do script environments,
-`bead lib` and `bead tool`. `bead init` doesn't write one.
+`bead lib` and `bead tool`. They also ignore `BEAD_FEATURES` and `BEAD_TEST`; the
+other variables apply to them as before. `bead init` doesn't write one.
 
 ## Everyday tasks
 
@@ -1201,24 +1230,26 @@ and parallel make. Here are the other shortcuts you can turn off.
 |---|---|
 | `BEAD_HOME` | bead's home directory for builds, perls, script environments and caches. Defaults to `~/.bead`. A relative path is taken against the directory bead starts in; empty is unset. |
 | `BEAD_CACHE_DIR` | Downloads and indexes. Defaults to `$BEAD_HOME/cache`. Relative and empty as for `BEAD_HOME`. |
-| `BEAD_MIRROR_ONLY` | Set to `1` to use only the project's mirror (the cpanfile's `mirror` line): no fallback to public CPAN, and no package lookups on cpanmetadb or MetaCPAN. See [What bead contacts](#what-bead-contacts). |
+| `BEAD_MIRROR_ONLY` | Set to `1` to use only the project's mirror (the cpanfile's `mirror` line): no fallback to public CPAN, and no package lookups on cpanmetadb or MetaCPAN. `0` turns bead.toml's `mirror-only` off. See [What bead contacts](#what-bead-contacts). bead.toml: `install.mirror-only`. |
 | `BEAD_PERL` | Choose a perl by version or path. |
-| `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. |
+| `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. `0` overrides bead.toml. bead.toml: `perl.download = false`. |
 | `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |
 | `no_proxy` | Comma-separated hosts reached without the proxy: a name also covers its subdomains (`example.com`, `.example.com`), an IP or CIDR block (`10.0.0.0/8`) the addresses in it, `host:port` that port only, and `*` every host. |
 | `SSL_CERT_FILE` | A PEM file of CA certificates (a company's, a TLS-inspecting proxy's) to trust besides bead's built-in roots. A file bead can't read is reported and ignored. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | bead sends the token only to GitHub's API, which it queries for perl releases. Useful when CI hits the rate limit. `GITHUB_TOKEN` takes precedence. |
-| `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. `0` turns bead.toml's cooldown off; set but empty is the same as unset. |
-| `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module or distribution names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. |
-| `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. |
-| `BEAD_NO_AUDIT` | Set to `1` to skip the security advisory checks in `bead update`, `bead list --outdated` and `bead diff`. `bead audit` still runs. |
-| `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. |
-| `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
-| `BEAD_SHOW_LOGS` | Set to `1` to show the end of a failed build's log or `0` to hide it, as `--show-logs` and `--no-show-logs` do. By default bead shows it when stderr isn't a terminal, and for the main CLI on a terminal. |
+| `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. `0` turns bead.toml's cooldown off; set but empty is the same as unset. bead.toml: `install.cooldown`. |
+| `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module or distribution names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. bead.toml: `install.cooldown-exempt`. |
+| `BEAD_FEATURES` | The project's features, comma-separated, as bead.toml's `install.features` (which it replaces; set but empty selects none). `--feature`, `--all-features` and `--no-features` override it. Main CLI project commands only. |
+| `BEAD_TEST` | Set to `1` to run the tests of what bead builds, `0` not to, as bead.toml's `install.test`. `--test` and `--no-test` override it. Main CLI project commands only. |
+| `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. Environment only: bead.toml can't turn the checks off. |
+| `BEAD_NO_AUDIT` | Set to `1` to skip the security advisory checks in `bead update`, `bead list --outdated` and `bead diff`. `bead audit` still runs. Environment only, as for `BEAD_NO_INTEGRITY`. |
+| `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. It replaces bead.toml's `install.distroprefs`. |
+| `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`; set but empty clears bead.toml's `install.disable`. |
+| `BEAD_SHOW_LOGS` | Set to `1` to show the end of a failed build's log or `0` to hide it, as `--show-logs` and `--no-show-logs` do. By default bead shows it when stderr isn't a terminal, and for the main CLI on a terminal. bead.toml: `install.show-logs`. |
 | `PERL_CARMEL_CPANFILE` | The cpanfile project commands use, as `--cpanfile` names it. A relative path is from the current directory. |
-| `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out. |
+| `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out; `0` overrides bead.toml. bead.toml: `exec.keep-perl5lib`. |
 | `BEAD_TOOL_BIN_DIR` | Where `bead tool install` puts launchers. Defaults to `$BEAD_HOME/bin` when `BEAD_HOME` is set, else `$XDG_BIN_HOME`, else `~/.local/bin`. |
-| `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. It also prints the cooldown, features and tests in effect and where each came from (the command line, the environment, bead.toml's line, or the default). |
+| `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. It also prints each [bead.toml setting](#share-project-settings-in-beadtoml) in effect and where it came from (the command line, the environment, bead.toml's line, or the default). |
 | `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
 
 ## Working on bead

@@ -905,7 +905,7 @@ mod resolver_tests {
             snapshot,
             core,
             perl: &f.perl,
-            prefs: crate::distroprefs::for_project(None),
+            prefs: crate::distroprefs::for_project(None, None),
             latest: false,
             pins: HashMap::new(),
             build_opts: vec![],

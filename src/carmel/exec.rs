@@ -168,13 +168,13 @@ impl Runner {
         };
         if let Some(hide) = &self.hide_inc {
             // the shell's PERL5LIB (a ~/perl5 local::lib, say) would let modules the cpanfile
-            // doesn't declare load, as site_perl would: dropped unless BEAD_KEEP_PERL5LIB is set
-            let keep = std::env::var_os("BEAD_KEEP_PERL5LIB").is_some_and(|v| !v.is_empty() && v != "0");
+            // doesn't declare load, as site_perl would: dropped unless kept (`Ctx::keep_perl5lib`)
+            let keep = self.ctx.keep_perl5lib();
             let lib = if keep {
                 join(":", "PERL5LIB", lib)
             } else {
                 if let Some(old) = std::env::var_os("PERL5LIB").filter(|v| !v.is_empty()) {
-                    crate::trace::mark(|| format!("exec: dropped the shell's PERL5LIB={} (BEAD_KEEP_PERL5LIB=1 keeps it)", old.to_string_lossy()));
+                    crate::trace::mark(|| format!("exec: dropped the shell's PERL5LIB={} (BEAD_KEEP_PERL5LIB=1 or bead.toml's exec.keep-perl5lib keeps it)", old.to_string_lossy()));
                 }
                 lib.join(":")
             };

@@ -144,6 +144,26 @@ $app->cmd_ok($bead, "install");
 unlike $out->(), qr/installed Bead-Test-PrefOpts|Building Bead-Test-PrefOpts/i, "with them again: their build is reused";
 is $seen->(), "SEEN=pref|pl-env";
 
+# bead.toml's install.distroprefs, relative to its directory; BEAD_DISTROPREFS replaces it
+{
+    delete local $ENV{BEAD_DISTROPREFS};
+    $app->write_file('bead.toml', "[install]\ndistroprefs = [\"cpan/prefs\"]\n");
+    {
+        local $ENV{BEAD_TRACE} = 1;
+        $app->cmd_ok($bead, "install");
+    }
+    like $app->stderr, qr/^\[trace [^\]]*\] setting install\.distroprefs = \[\/\S+\/cpan\/prefs\] \(\S+bead\.toml:2\)$/m, "traced, made absolute";
+    is $seen->(), "SEEN=pref|pl-env", "bead.toml's distroprefs apply";
+    {
+        local $ENV{BEAD_DISTROPREFS} = "$none";
+        $app->cmd_ok($bead, "install");
+        is $seen->(), "|", "BEAD_DISTROPREFS replaces bead.toml's";
+    }
+    $app->cmd($bead, "cpanm", "--mirror", "file://$mirror", "--mirror-only", "-L", "$dir/cpanm-toml", "Bead::Test::PrefOpts");
+    isnt $app->exit_code, 0, "bead cpanm ignores bead.toml's distroprefs: the test fails";
+    $dir->child('bead.toml')->remove;
+}
+
 # test.commandline "echo ...": the tests are skipped (bead cpanm runs them)
 my @cpanm = ($bead, "cpanm", "--mirror", "file://$mirror", "--mirror-only", "-L", "$dir/cpanm-local");
 $with->(0);

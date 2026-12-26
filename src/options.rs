@@ -119,6 +119,9 @@ pub struct Options {
     /// The project whose committed `vendor/prefs` distroprefs builds follow: project
     /// commands only, never `bead lib`, cpanm or cpm (distroprefs::for_project)
     pub prefs_project: Option<std::path::PathBuf>,
+    /// The prefs directories after vendor/prefs, when the main CLI worked them out
+    /// (`Ctx::distroprefs`); None: BEAD_DISTROPREFS
+    pub prefs_dirs: Option<Vec<std::path::PathBuf>>,
     pub argv: Vec<String>,
     pub jobs: usize,
 }
@@ -185,6 +188,7 @@ impl Default for Options {
             pure_perl: false,
             cpanfile_path: "cpanfile".into(),
             prefs_project: None,
+            prefs_dirs: None,
             argv: vec![],
             jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         }

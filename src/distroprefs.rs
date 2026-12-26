@@ -137,26 +137,35 @@ pub struct Prefs {
 }
 
 /// The prefs directories: `project`'s committed `vendor/prefs` first (so its recipes win),
-/// then the directories BEAD_DISTROPREFS lists (a colon list; per-user recipes such as
-/// `~/.cpan/prefs` are read only when named there). None with BEAD_DISABLE=distroprefs (or
-/// all: cpanm doesn't read them). Only project commands name a project: `bead lib`, cpanm,
-/// cpm, scripts' and tools' environments read BEAD_DISTROPREFS alone.
-pub fn dirs(project: Option<&Path>) -> Vec<PathBuf> {
+/// then `more` (the main CLI's `Ctx::distroprefs`: BEAD_DISTROPREFS, else bead.toml's
+/// `install.distroprefs`), else the directories BEAD_DISTROPREFS lists (a colon list;
+/// per-user recipes such as `~/.cpan/prefs` are read only when named there). None with
+/// BEAD_DISABLE=distroprefs (or all: cpanm doesn't read them). Only project commands name a
+/// project: `bead lib`, cpanm, cpm, scripts' and tools' environments read BEAD_DISTROPREFS alone.
+pub fn dirs(project: Option<&Path>, more: Option<&[PathBuf]>) -> Vec<PathBuf> {
     if crate::disabled("distroprefs") {
         return vec![];
     }
     let mut v: Vec<PathBuf> = project.map(|p| p.join("vendor/prefs")).into_iter().collect();
-    if let Some(e) = std::env::var_os("BEAD_DISTROPREFS") {
-        v.extend(std::env::split_paths(&e).filter(|p| !p.as_os_str().is_empty()));
+    match more {
+        Some(more) => v.extend(more.iter().cloned()),
+        None => v.extend(std::env::var_os("BEAD_DISTROPREFS").map(|e| split(&e)).unwrap_or_default()),
     }
     v.into_iter().filter(|d| d.is_dir()).collect()
 }
 
-/// The prefs for builds of `project` (None: not a project's), loaded on first use
-pub fn for_project(project: Option<&Path>) -> &'static Prefs {
-    static P: OnceLock<Mutex<HashMap<Option<PathBuf>, &'static Prefs>>> = OnceLock::new();
+/// BEAD_DISTROPREFS's directories
+pub fn split(list: &std::ffi::OsStr) -> Vec<PathBuf> {
+    std::env::split_paths(list).filter(|p| !p.as_os_str().is_empty()).collect()
+}
+
+/// The prefs for builds of `project` (None: not a project's), with `dirs`' `more`, loaded on
+/// first use
+pub fn for_project(project: Option<&Path>, more: Option<&[PathBuf]>) -> &'static Prefs {
+    type Key = (Option<PathBuf>, Option<Vec<PathBuf>>);
+    static P: OnceLock<Mutex<HashMap<Key, &'static Prefs>>> = OnceLock::new();
     let mut m = P.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    m.entry(project.map(Path::to_path_buf)).or_insert_with(|| Box::leak(Box::new(Prefs::load(&dirs(project)))))
+    m.entry((project.map(Path::to_path_buf), more.map(<[PathBuf]>::to_vec))).or_insert_with(|| Box::leak(Box::new(Prefs::load(&dirs(project, more)))))
 }
 
 fn pref_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {

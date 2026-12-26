@@ -360,21 +360,20 @@ pub enum FeatureChoice {
 }
 
 /// Where a feature selection came from, as env.json's `features_from` records it: chosen on
-/// the command line ("explicit"), or inherited ("bead.toml", or "default": none). An
-/// inherited one follows bead.toml when it changes; an explicit one stays until the next
-/// bead install chooses again.
+/// the command line ("explicit"), or inherited ("BEAD_FEATURES", "bead.toml", or "default":
+/// none). An inherited one follows them when they change; an explicit one stays until the
+/// next bead install chooses again.
 pub(crate) const FEATURES_EXPLICIT: &str = "explicit";
 
-/// The features a project inherits: bead.toml's `features` (each one the cpanfile's), else
-/// none
-fn default_features(toml: Option<&crate::bead_toml::Config>, names: &[String]) -> Result<(Vec<String>, &'static str, String)> {
-    let Some((want, at)) = toml.and_then(|c| c.features.as_ref().map(|f| (f.value.clone(), c.at(f.line)))) else {
+/// The features a project inherits (`Ctx::inherited_features`), each one the cpanfile's
+fn default_features(ctx: &Ctx, names: &[String]) -> Result<(Vec<String>, &'static str, String)> {
+    let (want, Some(at)) = ctx.inherited_features() else {
         return Ok((vec![], "default", "default".into()));
     };
     if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
         bail!("{at}: the cpanfile has no feature '{bad}'{}\n", if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) });
     }
-    Ok((want, "bead.toml", at))
+    Ok((want, if at == "BEAD_FEATURES" { "BEAD_FEATURES" } else { "bead.toml" }, at))
 }
 
 /// The features env.json records and whether they were chosen explicitly; an env.json from
@@ -415,9 +414,10 @@ pub fn run_from_main_cli(ctx: Ctx, args: Vec<String>) -> ExitCode {
         // `bead run` installs what's missing first: quietly, as it does
         _ => crate::event::set_verbosity(crate::event::Verbosity::Normal),
     }
-    // BEAD_TRACE: the commands that install say whether they test, and why, up front
+    // BEAD_TRACE: the commands that install say how they install, and why, up front
     if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "audit")) {
         let _ = ctx.tests_on();
+        let _ = (ctx.mirror_only(), ctx.distroprefs(), ctx.show_logs());
     }
     main_with(ctx, args)
 }
@@ -752,7 +752,7 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         None
     };
     // a recipe file that doesn't parse: stop, rather than build without its recipes
-    if writes_snapshot && let Err(e) = crate::distroprefs::for_project(app.prefs_root().as_deref()).check() {
+    if writes_snapshot && let Err(e) = crate::distroprefs::for_project(app.prefs_root().as_deref(), Some(app.ctx.distroprefs())).check() {
         return die(anyhow!("{e}\n"));
     }
 
@@ -1014,12 +1014,12 @@ impl App {
                 }
                 (want.clone(), FEATURES_EXPLICIT, if want.is_empty() { "--no-features" } else { "--feature" }.to_string())
             }
-            FeatureChoice::Default => default_features(self.ctx.toml(), &names)?,
+            FeatureChoice::Default => default_features(&self.ctx, &names)?,
             FeatureChoice::Keep => {
                 let env = std::fs::read_to_string(self.ctx.project().env_json()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
                 match env.as_ref().map(recorded_features) {
                     Some((last, true)) => (last.into_iter().filter(|n| names.contains(n)).collect(), FEATURES_EXPLICIT, "chosen by an earlier bead install, in env.json".to_string()),
-                    _ => default_features(self.ctx.toml(), &names)?,
+                    _ => default_features(&self.ctx, &names)?,
                 }
             }
         };
@@ -1098,7 +1098,7 @@ impl App {
             })
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
-        let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref());
+        let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()));
         Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
     }
 
@@ -1149,13 +1149,14 @@ impl App {
     }
 
     /// What the run may contact (PER-155): `bead install --cached` is offline;
-    /// BEAD_MIRROR_ONLY (and Carton's --cached) keeps to the project mirror. Made the
+    /// BEAD_MIRROR_ONLY or bead.toml's `mirror-only` (and Carton's --cached) keeps to the
+    /// project mirror. Made the
     /// process-wide mode, which the cooldown's and the perl ceiling's lookups go by.
     fn sources(&self) -> crate::sources::Sources {
         use crate::sources::{Mode, Sources};
         let mode = if self.ctx.cached || self.ctx.package_cached {
             Mode::Offline
-        } else if std::env::var_os("BEAD_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only) {
+        } else if self.ctx.mirror_only() || self.carton.as_ref().is_some_and(|c| c.mirror_only) {
             Mode::MirrorOnly
         } else {
             Mode::Normal
@@ -1373,6 +1374,7 @@ impl App {
             // the project's own recipes (vendor/prefs); a script's or a tool's environment
             // has none
             prefs_project: self.prefs_root(),
+            prefs_dirs: Some(self.ctx.distroprefs().to_vec()),
             ..defaults
         };
         (opts, home, tmp)
@@ -1444,7 +1446,7 @@ impl App {
         self.built.set(self.built.get() + built - b.counted);
         b.counted = built;
         if !ok {
-            crate::log::print_failures(self.ctx.opts.show_logs);
+            crate::log::print_failures(self.ctx.show_logs());
         }
         *self.bailed.borrow_mut() = b.engine.bailed();
         *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();

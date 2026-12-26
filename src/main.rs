@@ -142,10 +142,10 @@ source the new commit ID as its ref.
 The snapshot covers all features. Only the ones you select go on @INC.
 Tests are off by default. Use bead test-deps to test previously built distributions.
 Later installs keep the project's local/ copy up to date.
-A bead.toml next to the cpanfile can set defaults for the features, tests and cooldown.
---feature, --all-features, --no-features, --test and --no-test override its features and
-tests. Only the cooldown settings also have environment variables (BEAD_COOLDOWN,
-BEAD_COOLDOWN_EXEMPT); the command line overrides those too.
+A bead.toml next to the cpanfile can set defaults for the features, tests, cooldown and
+other settings. Each has an environment variable (BEAD_FEATURES, BEAD_TEST, BEAD_COOLDOWN,
+...) that overrides it, and --feature, --all-features, --no-features, --test, --no-test
+and the cooldown options override both.
 
 Other options
 
@@ -452,11 +452,11 @@ fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
 
-/// BEAD_DISABLE=static,make-j,split-deps,cc-probe,par-rollout,config-first,mm-shell,quiet-cc (or all):
-/// turn off one of bead's departures from cpanm's build, to measure what it's worth
+/// BEAD_DISABLE=static,make-j,split-deps,cc-probe,par-rollout,config-first,mm-shell,quiet-cc (or all),
+/// or bead.toml's `disable`: turn off one of bead's departures from cpanm's build, to
+/// measure what it's worth
 pub(crate) fn disabled(name: &str) -> bool {
-    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| std::env::var("BEAD_DISABLE").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).iter().any(|s| s == name || s == "all")
+    bead_toml::disable().iter().any(|s| s == name || s == "all")
 }
 
 /// The candidate a mistyped command or option most likely meant: the nearest within two
