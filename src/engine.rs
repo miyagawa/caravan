@@ -1265,6 +1265,8 @@ impl Engine {
             let Some(dir) = dir else {
                 let why = take_fetch_error().unwrap_or_default();
                 let name = if dist.distvname.is_empty() { dist.uris.first().map(|u| mask_uri_passwords(u)).unwrap_or_default() } else { dist.distvname.clone() };
+                // a url target's one cause names the url the message already does
+                let why = why.strip_prefix(&format!("{name}: ")).filter(|w| !w.contains("; ")).map(str::to_string).unwrap_or(why);
                 w.job.fail(&format!("Failed to fetch distribution {name}{}", if why.is_empty() { String::new() } else { format!(": {why}") }), true);
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
                 return Next::Done(w, DepOutcome::Failed);
@@ -1667,8 +1669,10 @@ impl Engine {
                     true => Ok(dest.clone()),
                     false => match self.download_cached(dist, &uri, &dest) {
                         Ok(true) => Ok(dest.clone()),
+                        Ok(false) if crate::http::file_url_path(&uri).is_some() => Err("no such file".to_string()),
                         Ok(false) => Err("not found (HTTP 404)".to_string()),
-                        Err(e) => Err(mask_uri_passwords(e.to_string().trim())),
+                        // a connection error names the url; the messages below do already
+                        Err(e) => Err(mask_uri_passwords(e.to_string().trim().trim_start_matches(&format!("{uri}: ")))),
                     },
                 };
                 let file = match file {

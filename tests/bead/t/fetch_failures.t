@@ -1,6 +1,8 @@
 # bead: a failure to fetch says why. An archive that doesn't download, or a repository that
 # doesn't clone, isn't "failed to build" and isn't about the module's guessed name; a 404 isn't
-# tried again; a mirror that can't be reached isn't "not on CPAN" (PER-164)
+# tried again; a mirror that can't be reached isn't "not on CPAN" (PER-164). Each error names
+# the url once: an index's 401 says whose, a url target's error doesn't repeat it, and a
+# missing file: archive isn't an HTTP 404 (cpanminus #337, #575)
 use strict;
 use Test::More;
 use Bead::Test;
@@ -27,7 +29,9 @@ if (!$pid) {
         my ($path) = $req =~ m{^\w+ (\S+)};
         (my $name = $path) =~ s{.*/}{};
         my $f = $files->child($name);
-        if ($name ne '' && -f $f) {
+        if ($path =~ m{^/private/}) {
+            print $c "HTTP/1.0 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        } elsif ($name ne '' && -f $f) {
             my $body = $f->slurp_raw;
             print $c "HTTP/1.0 200 OK\r\nContent-Length: " . length($body) . "\r\nConnection: close\r\n\r\n$body";
         } else {
@@ -101,6 +105,24 @@ subtest 'mirror-only with the mirror up: not a network error' => sub {
     $app->cmd("env", "BEAD_MIRROR_ONLY=1", $bead, "install");
     isnt $app->exit_code, 0;
     is $app->stderr, "error: Bead::Test::Elsewhere isn't on the project's mirror, and mirror-only is set: CPAN wasn't asked\n";
+};
+
+subtest 'urls named once' => sub {
+    my $app = cli(clean => 1);
+    $app->cmd($bead, "cpanm", "-L", "lib", "--mirror", "http://127.0.0.1:$port/private/", "--mirror-only", "Bead::Test::Gone");
+    like $app->stdout . $app->stderr, qr{^!   http://127\.0\.0\.1:$port/private/modules/02packages\.details\.txt\.gz: 401 Unauthorized$}m, "an index's 401 names the url" or diag $app->stdout, $app->stderr;
+
+    my $url = "http://127.0.0.1:$port/private/Bead-Test-Nope-1.0.tar.gz";
+    $app->cmd($bead, "cpanm", "-L", "lib", $url);
+    like $app->stdout . $app->stderr, qr{^! Failed to fetch distribution \Q$url\E: 401 Unauthorized$}m, "a url target's error says it once" or diag $app->stdout, $app->stderr;
+    $url = "http://127.0.0.1:1/Bead-Test-Nope-1.0.tar.gz";
+    $app->cmd($bead, "cpanm", "-L", "lib", $url);
+    my @twice = grep { my @n = /\Q$url\E/g; @n > 1 } split /\n/, $app->stdout . $app->stderr;
+    is_deeply \@twice, [], "a connection error too: no line names it twice" or diag $app->stdout, $app->stderr;
+
+    my $missing = Path::Tiny->tempdir->child('Bead-Test-Nope-1.0.tar.gz');
+    $app->cmd($bead, "cpanm", "-L", "lib", "file://$missing");
+    like $app->stdout . $app->stderr, qr{^! Failed to fetch distribution file://\Q$missing\E: no such file$}m, "a missing file: archive" or diag $app->stdout, $app->stderr;
 };
 
 done_testing;

@@ -192,7 +192,12 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
     let fresh = crate::http::file_url_path(mirror).is_none()
         && crate::http::checked_at(&local).is_some_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() < max_age);
     let url = format!("{}/modules/02packages.details.txt.gz", mirror.trim_end_matches('/'));
-    if !fresh && !http.mirror(&url, &local)? {
+    // a status ("401 Unauthorized") doesn't say which url; a connection error does
+    let named = |e: anyhow::Error| {
+        let e = e.to_string();
+        if e.contains(&url) { anyhow::anyhow!(e) } else { anyhow::anyhow!("{url}: {}", e.trim()) }
+    };
+    if !fresh && !http.mirror(&url, &local).map_err(named)? {
         anyhow::bail!("Cannot fetch {url}");
     }
     match PackagesIndex::load_file(&local) {
@@ -201,7 +206,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
         _ => {
             let _ = std::fs::remove_file(&local);
             crate::http::forget_validators(&local);
-            if !http.download(&url, &local)? {
+            if !http.download(&url, &local).map_err(named)? {
                 anyhow::bail!("Cannot fetch {url}");
             }
             let idx = PackagesIndex::load_file(&local)?;
