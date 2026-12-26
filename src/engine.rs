@@ -3540,6 +3540,19 @@ fn cache_namespace(uri: &str) -> String {
     format!("{readable}-{}", crate::index::short_hash(&key))
 }
 
+/// Where the engine keeps `pathname` fetched from `mirror`: its copy in the download
+/// cache's namespace for that mirror, or, for a file: mirror (not cached), the mirror's
+/// own file. None when the path would leave the cache or the mirror.
+pub(crate) fn mirror_archive(cache_dir: &Path, mirror: &str, pathname: &str) -> Option<PathBuf> {
+    let mirror = mirror.trim_end_matches('/');
+    if let Some(dir) = crate::http::file_url_path(mirror) {
+        let root = dir.ok()?.join("authors/id");
+        return crate::dist::contained(&root, &root.join(pathname)).ok();
+    }
+    let root = cache_dir.join("dists");
+    crate::dist::contained(&root, &root.join(cache_namespace(&format!("{mirror}/authors/id/{pathname}"))).join(pathname)).ok()
+}
+
 /// `Dist::cpan`, or the job fails with what's wrong with `path` (`what` gave it)
 fn cpan_dist(job: &mut Job, what: &str, path: &str, url: Option<String>, mirrors: &[String]) -> Option<Dist> {
     match Dist::cpan(path, url, mirrors) {

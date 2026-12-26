@@ -177,7 +177,7 @@ Where the time goes, and the order of attack (from the user):
 
 | Lever | Status |
 |---|---|
-| Cache file downloads (by PAUSE path, per mirror namespace: the public CPAN mirrors share one, any other mirror is keyed by its full base URL, credentials hashed). An archive is cached only once it unpacked and matched its lock; a cached one that fails either is evicted and downloaded again | done |
+| Cache file downloads (by PAUSE path, per mirror namespace: the public CPAN mirrors share one, any other mirror is keyed by its full base URL, credentials hashed). An archive is cached only once it unpacked and matched its lock; a cached one that fails either is evicted and downloaded again. `bead package` and the lock's hash for an older artifact look only in the namespaces of the dist's own mirrors (its `dist` pin's `mirror`, else the project's), never another mirror's archive at the same path | done |
 | Parallel downloads and unpacking | done (fetch pool of 16, pure-Rust unpack) |
 | Tree-based parallel dependency resolution | done (each dist resolves its deps concurrently) |
 | Don't run tests while installing (user: a mis-feature). `bead install` skips them by default (`--test` opts in); the cpanm wrapper keeps cpanm's default | done |

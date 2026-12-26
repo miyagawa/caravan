@@ -282,14 +282,6 @@ fn integrity_enabled() -> bool {
 }
 
 /// sha256 of a CPAN archive in the download cache (any mirror's), if it's there
-fn cached_archive_sha256(pathname: &str) -> Option<String> {
-    let dists = cache_dir().join("dists");
-    std::fs::read_dir(&dists).ok()?.flatten().find_map(|ns| {
-        let f = ns.path().join(pathname);
-        f.is_file().then(|| crate::perls::sha256_file(&f).ok()).flatten()
-    })
-}
-
 /// `<sha256>  <pathname>` lines. No file is no lock; any other read error, or a line that
 /// isn't one of those, is an error rather than a lock that checks nothing (PER-116).
 fn read_integrity(path: &Path) -> Result<HashMap<String, String>> {
@@ -1268,6 +1260,36 @@ impl App {
         self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())
     }
 
+    fn mirror_only(&self) -> bool {
+        cached() || std::env::var_os("BEAD_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only)
+    }
+
+    /// The mirrors a build fetches from, in order: the project mirror first, then CPAN
+    /// (Carmel #55); BEAD_MIRROR_ONLY=1 for DarkPAN-only
+    fn mirrors(mirror: Option<&str>, mirror_only: bool) -> Vec<String> {
+        match mirror {
+            Some(m) if mirror_only => vec![m.to_string()],
+            Some(m) => vec![m.to_string(), DEFAULT_MIRROR.into()],
+            None => vec![DEFAULT_MIRROR.into()],
+        }
+    }
+
+    /// The download cache's copies of a dist's archive, from the mirrors a build would have
+    /// fetched it from, in that order: the `mirror` of a cpanfile `dist` pin to it, else the
+    /// project's. Only those mirrors' namespaces: another mirror's archive at the same PAUSE
+    /// path (another team's DarkPAN, a host-wide namespace from before PER-149) isn't this
+    /// dist's (PER-176)
+    fn cached_archives(&self, pathname: &str) -> Vec<PathBuf> {
+        let pinned = self.cpanfile().ok().and_then(|cf| {
+            cf.options.values().find(|o| o.dist.as_deref().and_then(|d| crate::dist::check_pause_path(d).ok()).as_deref() == Some(pathname)).and_then(|o| o.mirror.clone())
+        });
+        let mirrors = match pinned {
+            Some(m) => vec![m],
+            None => Self::mirrors(self.mirror().as_deref(), self.mirror_only()),
+        };
+        mirrors.iter().filter_map(|m| crate::engine::mirror_archive(&cache_dir(), m, pathname)).filter(|p| p.is_file()).collect()
+    }
+
     /// Build what's missing into the artifact repository (Carmel::Builder->install).
     /// `constraints`: (module, requirement) pairs that narrow a module without asking for it
     /// (see `Constraint`). `perl_ceiling`: pass over releases that need a newer perl than
@@ -1280,13 +1302,8 @@ impl App {
         let lib = tmp.join("perl5");
 
         let po = project_opts();
-        let mirror_only = cached() || std::env::var_os("BEAD_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only);
-        // the project mirror first, then CPAN (Carmel #55); BEAD_MIRROR_ONLY=1 for DarkPAN-only
-        let mirrors = match &mirror {
-            Some(m) if mirror_only => vec![m.clone()],
-            Some(m) => vec![m.clone(), DEFAULT_MIRROR.into()],
-            None => vec![DEFAULT_MIRROR.into()],
-        };
+        let mirror_only = self.mirror_only();
+        let mirrors = Self::mirrors(mirror.as_deref(), mirror_only);
         // cpanfile dist/url options (Carmel #72, #96): build those from where the cpanfile says.
         // A `dist` pin is built by its module's name: the engine takes the dist from the
         // module's options, with its `mirror` and build options (PER-166)
@@ -2208,7 +2225,7 @@ impl App {
                 continue;
             }
             // an artifact built before bead recorded hashes: the archive in the download cache
-            let got = a.sha256().map(String::from).or_else(|| cached_archive_sha256(p));
+            let got = a.sha256().map(String::from).or_else(|| self.cached_archives(p).first().and_then(|f| crate::perls::sha256_file(f).ok()));
             match (got, old.get(p).cloned()) {
                 (Some(got), Some(want)) if got != want => bail!(
                     "the artifact {} was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; `carmel reinstall {}` rebuilds it from a fresh download.\n",
@@ -3104,17 +3121,16 @@ impl App {
         let cache = cache_dir().join("dists");
         let target = PathBuf::from("vendor/cache");
         let locked = if integrity_enabled() { read_integrity(&self.integrity_path())? } else { HashMap::new() };
-        // each mirror caches into its own directory: looked through in order, and when the
-        // lock has the archive's hash, the copy that matches it (PER-116)
-        let mut namespaces: Vec<PathBuf> = std::fs::read_dir(&cache).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        namespaces.sort_by_key(|p| (p.file_name().is_none_or(|n| n != "cpan"), p.clone()));
+        // each mirror caches into its own directory: the dist's mirrors' are looked through
+        // in order, and when the lock has the archive's hash, the copy that matches it
+        // (PER-116, PER-176)
         let mut done = HashSet::new();
         let mut copies = vec![];
         for (_, (_, pathname)) in sorted_ci(&pkgs) {
             if !done.insert(pathname.clone()) {
                 continue;
             }
-            let found: Vec<PathBuf> = namespaces.iter().map(|ns| ns.join(pathname)).filter(|p| p.is_file()).collect();
+            let found = self.cached_archives(pathname);
             let source = match locked.get(pathname) {
                 Some(want) if !found.is_empty() => Some(found.iter().find(|p| crate::perls::sha256_file(p).is_ok_and(|h| h == *want)).cloned().ok_or_else(|| {
                     anyhow!("No cached copy of {pathname} matches its hash in {} ({want})\n", self.integrity_path().display())
@@ -3139,6 +3155,11 @@ impl App {
             }
             let dest = target.join("authors/id").join(pathname);
             std::fs::create_dir_all(dest.parent().unwrap())?;
+            // a file: mirror's archive can be vendor/cache's own (with --cached, or a
+            // cpanfile `mirror 'file:vendor/cache'`): copying it onto itself would empty it
+            if std::fs::canonicalize(source).ok().is_some_and(|s| std::fs::canonicalize(&dest).ok() == Some(s)) {
+                continue;
+            }
             std::fs::copy(source, &dest)?;
         }
         let index_file = target.join("modules/02packages.details.txt.gz");
