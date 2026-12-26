@@ -29,6 +29,7 @@ mod perls;
 mod pmfile;
 mod project_state;
 mod requirements;
+mod resolve;
 mod runner;
 mod script;
 mod snapshot;
