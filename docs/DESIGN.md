@@ -215,7 +215,11 @@ and exits with a failure status if any suite fails.
 ## Resolution
 
 - **Index.** By default bead downloads 02packages.details.txt.gz (about 3 MB) from the
-  mirror with If-Modified-Since, parses it once into a compact sorted binary index under
+  mirror, sending back the ETag and Last-Modified the server gave for the copy (kept in
+  `<file>.validators` next to it; with none, it's fetched whole), not the copy's download
+  time, which would miss an index republished with an older mtime, as a private mirror
+  synced with `rsync -t` does (PER-167). A 304 touches the validators file, not the copy,
+  so the table built from the copy (stamped with its size and mtime) stays good. It parses it once into a compact sorted binary index under
   `~/.bead/index/<mirror-hash>/`, and memory-maps it on later runs. Lookups are then local
   and instant, which removes cpanm's per-module cpanmetadb round trips. `--mirror-only` and
   darkpans work the same way. MetaCPAN is used only when an exact or ranged version needs a

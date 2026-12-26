@@ -375,19 +375,13 @@ impl Http {
         })
     }
 
-    /// Conditional download: re-fetch only if the remote is newer than `dest`.
+    /// A conditional download (a mirror's 02packages, the advisory feeds): it sends back the
+    /// validators the server gave for the copy, its ETag and Last-Modified, kept in
+    /// `<dest>.validators`, and fetches the file whole when there are none. Not the copy's
+    /// mtime: that's when it was downloaded, so a newer index published with an older mtime
+    /// (a private mirror synced with `rsync -t`) was never fetched (PER-167), and a server
+    /// that compares If-Modified-Since exactly (nginx does) never matches it.
     pub fn mirror(&self, url: &str, dest: &Path) -> Result<bool> {
-        if file_url_path(url).is_some() || !dest.exists() {
-            return self.download(url, dest);
-        }
-        self.conditional(url, dest, false)
-    }
-
-    /// A conditional download for a file asked for again on every run (the advisory feeds):
-    /// it sends back the validators the server gave last time, kept in `<dest>.validators`,
-    /// since a server that compares If-Modified-Since exactly (nginx does) never matches
-    /// the copy's mtime.
-    pub fn refresh(&self, url: &str, dest: &Path) -> Result<bool> {
         if file_url_path(url).is_some() {
             forget_validators(dest);
             return self.download(url, dest);
@@ -395,26 +389,18 @@ impl Http {
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        self.conditional(url, dest, true)
-    }
-
-    fn conditional(&self, url: &str, dest: &Path, validated: bool) -> Result<bool> {
         let have = dest.exists();
         let mut headers: Vec<(&str, String)> = vec![];
-        let stored = if validated && have { std::fs::read_to_string(validators_path(dest)).ok() } else { None };
-        match stored.as_deref().map(|s| s.split_once('\n').unwrap_or((s, ""))) {
-            Some((etag, modified)) => {
-                // what the server sent, as it was: a mismatched If-Modified-Since next to a
-                // matching If-None-Match gets nginx's 200
-                if !etag.trim().is_empty() {
-                    headers.push(("If-None-Match", etag.trim().to_string()));
-                }
-                if !modified.trim().is_empty() {
-                    headers.push(("If-Modified-Since", modified.trim().to_string()));
-                }
+        let stored = if have { std::fs::read_to_string(validators_path(dest)).ok() } else { None };
+        if let Some((etag, modified)) = stored.as_deref().map(|s| s.split_once('\n').unwrap_or((s, ""))) {
+            // what the server sent, as it was: a mismatched If-Modified-Since next to a
+            // matching If-None-Match gets nginx's 200
+            if !etag.trim().is_empty() {
+                headers.push(("If-None-Match", etag.trim().to_string()));
             }
-            None if have => headers.push(("If-Modified-Since", httpdate(dest.metadata()?.modified()?))),
-            None => {}
+            if !modified.trim().is_empty() {
+                headers.push(("If-Modified-Since", modified.trim().to_string()));
+            }
         }
         crate::trace::HTTP_REQUESTS.add(1);
         crate::trace::mark(|| format!("mirror {url}"));
@@ -428,13 +414,18 @@ impl Http {
                 // ureq turns only 4xx/5xx into errors: a 304 comes back as a response with an
                 // empty body, which replaced the cached copy (the advisory file; 02packages,
                 // fetched whole again once its empty copy was noticed)
+                // the copy is as new as the server's: its validators say when that was last
+                // asked (`checked_at`), and the copy keeps its mtime, so the index table
+                // built from it stays good
                 Ok(resp) if resp.status() == 304 && have => {
-                    let _ = filetime_now(dest);
+                    if filetime_now(&validators_path(dest)).is_err() {
+                        let _ = filetime_now(dest);
+                    }
                     Ok(true)
                 }
                 Ok(resp) if resp.status() == 304 => Err(Fail::Fatal(anyhow!("304 Not Modified, with no copy to keep"))),
                 Ok(resp) => {
-                    let got = validated.then(|| [resp.header("ETag"), resp.header("Last-Modified")].map(|h| h.unwrap_or_default().to_string()));
+                    let [etag, modified] = [resp.header("ETag"), resp.header("Last-Modified")].map(|h| h.unwrap_or_default().to_string());
                     let mut reader = body(url, resp);
                     let tmp = crate::atomic::temp_path(dest);
                     let copied = std::fs::File::create(&tmp).map_err(|e| Fail::Fatal(e.into())).and_then(|mut f| std::io::copy(&mut reader, &mut f).map_err(Fail::Retry));
@@ -443,12 +434,10 @@ impl Http {
                         return Err(e);
                     }
                     std::fs::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
-                    match got {
-                        Some([etag, modified]) if !(etag.is_empty() && modified.is_empty()) => {
-                            let _ = std::fs::write(validators_path(dest), format!("{etag}\n{modified}\n"));
-                        }
-                        Some(_) => forget_validators(dest),
-                        None => {}
+                    // the copy's validators: none (a server that sends neither) means the next
+                    // request fetches it whole; one that can't be written, the same
+                    if etag.is_empty() && modified.is_empty() || crate::atomic::write_atomic(&validators_path(dest), format!("{etag}\n{modified}\n"), false).is_err() {
+                        forget_validators(dest);
                     }
                     Ok(true)
                 }
@@ -483,10 +472,16 @@ fn validators_path(dest: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Drop what `Http::refresh` kept for `dest`, so its next request fetches it whole (for a
+/// Drop what `Http::mirror` kept for `dest`, so its next request fetches it whole (for a
 /// copy that turned out bad, or was replaced)
 pub fn forget_validators(dest: &Path) {
     let _ = std::fs::remove_file(validators_path(dest));
+}
+
+/// When `Http::mirror` last had `dest` from the server, or found it unchanged there
+pub fn checked_at(dest: &Path) -> Option<std::time::SystemTime> {
+    let at = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    at(dest).max(at(&validators_path(dest))).filter(|_| dest.exists())
 }
 
 fn filetime_now(p: &Path) -> std::io::Result<()> {
@@ -579,35 +574,66 @@ mod tests {
         assert_eq!(super::file_url_path(&super::file_url(p)).unwrap().unwrap(), p);
     }
 
-    /// a 304 keeps the cached copy (ureq hands it back as a response, not an error)
+    /// PER-167: an index published with a Last-Modified older than the copy (a private
+    /// mirror synced with `rsync -t`) is still fetched: the copy's validators are the
+    /// server's, not its download time. A copy with none is fetched whole; a 304 keeps it
+    /// (ureq hands it back as a response, not an error)
     #[test]
-    fn mirror_not_modified() {
+    fn mirror_sends_the_servers_validators() {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = s.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
-            s.write_all(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-            req.contains("if-modified-since:")
+            let mut reqs = vec![];
+            for i in 0..4 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                reqs.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                let resp = match i {
+                    0 => "HTTP/1.1 200 OK\r\nLast-Modified: Wed, 01 Jan 2020 00:00:00 GMT\r\nContent-Length: 3\r\nConnection: close\r\n\r\nold",
+                    // republished, still with an mtime older than the copy's download
+                    1 => "HTTP/1.1 200 OK\r\nLast-Modified: Fri, 01 Jan 2021 00:00:00 GMT\r\nETag: \"v2\"\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnew",
+                    _ => "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                };
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+            reqs
         });
         let dir = std::env::temp_dir().join(format!("bead-http-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let dest = dir.join("index.json");
-        std::fs::write(&dest, "{\"cached\":true}").unwrap();
-        assert!(super::Http::new().mirror(&format!("http://127.0.0.1:{port}/index.json"), &dest).unwrap());
-        assert!(server.join().unwrap(), "sent If-Modified-Since");
-        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "{\"cached\":true}");
-        let _ = std::fs::remove_file(&dest);
-        let _ = std::fs::remove_dir(&dir);
+        let dest = dir.join("02packages.details.txt");
+        let url = format!("http://127.0.0.1:{port}/modules/02packages.details.txt");
+        let http = super::Http::new();
+        // a copy from before validators were kept: fetched whole
+        std::fs::write(&dest, "stale").unwrap();
+        super::forget_validators(&dest);
+        assert!(http.mirror(&url, &dest).unwrap());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "old");
+        assert!(http.mirror(&url, &dest).unwrap());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new", "the republished index");
+        let mtime = std::fs::metadata(&dest).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(http.mirror(&url, &dest).unwrap());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new", "the 304 kept it");
+        assert_eq!(std::fs::metadata(&dest).unwrap().modified().unwrap(), mtime, "and its mtime (the index table's stamp)");
+        assert!(super::checked_at(&dest).unwrap() > mtime, "the check is the validators'");
+        // the validators that went with a copy go with it
+        super::forget_validators(&dest);
+        assert!(http.mirror(&url, &dest).unwrap());
+        let reqs = server.join().unwrap();
+        assert!(!reqs[0].contains("if-"), "{}", reqs[0]);
+        assert!(reqs[1].contains("if-modified-since: wed, 01 jan 2020 00:00:00 gmt\r\n") && !reqs[1].contains("if-none-match"), "{}", reqs[1]);
+        assert!(reqs[2].contains("if-none-match: \"v2\"\r\n") && reqs[2].contains("if-modified-since: fri, 01 jan 2021 00:00:00 gmt\r\n"), "{}", reqs[2]);
+        assert!(!reqs[3].contains("if-"), "{}", reqs[3]);
+        super::forget_validators(&dest);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// refresh: a gzipped body is decoded, the server's validators are kept and sent back as
+    /// mirror: a gzipped body is decoded, the server's validators are kept and sent back as
     /// they were (not the copy's mtime), and the 304 keeps the copy
     #[test]
-    fn refresh_gzip_and_validators() {
+    fn mirror_gzip_and_validators() {
         use std::io::{Read, Write};
         let body = b"{\"live\":true}";
         let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
@@ -636,9 +662,9 @@ mod tests {
         let dest = dir.join("feed.json");
         let url = format!("http://127.0.0.1:{port}/feed.json");
         let http = super::Http::new();
-        assert!(http.refresh(&url, &dest).unwrap());
+        assert!(http.mirror(&url, &dest).unwrap());
         assert_eq!(std::fs::read(&dest).unwrap(), body, "decoded");
-        assert!(http.refresh(&url, &dest).unwrap());
+        assert!(http.mirror(&url, &dest).unwrap());
         assert_eq!(std::fs::read(&dest).unwrap(), body, "the 304 kept it");
         let reqs = server.join().unwrap();
         assert!(reqs[0].contains("accept-encoding: gzip") && !reqs[0].contains("if-"), "{}", reqs[0]);
@@ -682,7 +708,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let http = super::Http::new();
         let dest = dir.join("feed.json");
-        // a fresh one (download), then one with a copy there (the conditional GET)
+        // a fresh one, then one with a copy there (with no validators from the server: whole)
         assert!(http.mirror(&format!("http://127.0.0.1:{port}/feed.json"), &dest).unwrap());
         assert_eq!(std::fs::read(&dest).unwrap(), b"{\"plain\":true}");
         std::fs::write(&dest, "old").unwrap();
@@ -694,7 +720,7 @@ mod tests {
         assert_eq!(&std::fs::read(&tgz).unwrap()[..2], &[0x1f, 0x8b], "still gzip");
         let reqs = server.join().unwrap();
         assert!(reqs[..3].iter().all(|r| r.contains("accept-encoding: gzip")), "{reqs:?}");
-        assert!(reqs[1].contains("if-modified-since:"), "{}", reqs[1]);
+        assert!(!reqs[1].contains("if-"), "{}", reqs[1]);
         assert!(!reqs[3].contains("accept-encoding"), "{}", reqs[3]);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -190,11 +190,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
     // a file:// mirror is read again each time: it's local, and it may have just changed (a
     // copy's mtime is the copy's on Linux, so the age check would keep a stale one for an hour)
     let fresh = crate::http::file_url_path(mirror).is_none()
-        && local
-        .metadata()
-        .and_then(|m| m.modified())
-        .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() < max_age)
-        .unwrap_or(false);
+        && crate::http::checked_at(&local).is_some_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() < max_age);
     let url = format!("{}/modules/02packages.details.txt.gz", mirror.trim_end_matches('/'));
     if !fresh && !http.mirror(&url, &local)? {
         anyhow::bail!("Cannot fetch {url}");
@@ -204,6 +200,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
         // a truncated or empty cached copy: drop it and fetch it once more
         _ => {
             let _ = std::fs::remove_file(&local);
+            crate::http::forget_validators(&local);
             if !http.download(&url, &local)? {
                 anyhow::bail!("Cannot fetch {url}");
             }

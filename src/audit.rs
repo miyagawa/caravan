@@ -242,7 +242,7 @@ fn load(http: &crate::http::Http, url: &str, file: &Path, fetch: Fetch, what: &s
     let cached = || std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let before = if fetch == Fetch::Refresh { cached() } else { None };
     if fetch == Fetch::Refresh {
-        match http.refresh(url, file) {
+        match http.mirror(url, file) {
             Ok(true) => {}
             Ok(false) => eprintln!("! {url}: not found"),
             Err(e) => eprintln!("! Can't fetch {what} ({url}): {e:#}"),
