@@ -231,7 +231,7 @@ fn run(cmd: &str, args: Vec<String>, verbose: bool) -> Result<ExitCode> {
 
 /// What an install or update changed in the snapshot, one line per distribution.
 fn report_changes(old: &Snapshot, new: &Snapshot) {
-    let info = |d: &SnapshotDist| crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&d.pathname));
+    let info = SnapshotDist::info;
     let olds: BTreeMap<String, crate::dist::DistnameInfo> = old.dists.iter().map(|d| (info(d).dist.clone(), info(d))).collect();
     let news: BTreeMap<String, crate::dist::DistnameInfo> = new.dists.iter().map(|d| (info(d).dist.clone(), info(d))).collect();
     for (dist, n) in &news {

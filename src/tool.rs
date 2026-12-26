@@ -343,7 +343,7 @@ fn build(spec: &str, with: &[String], perl: &Perl) -> Result<Built, ExitCode> {
         let Some(sd) = snap.find_module(&module) else {
             return Err(fail(format!("error: {module} comes with perl itself, not in a CPAN distribution bead can install as a tool."), 2));
         };
-        let (dist, version) = crate::dist::distname_info(&sd.name);
+        let crate::dist::DistnameInfo { dist, version, .. } = sd.info();
         let env: Value = std::fs::read_to_string(staging.join(".bead/env.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         // the root distribution's artifact: its blib/lib or blib/script is on the environment's @INC or PATH
         let artifact = strs(&env["inc"])
@@ -498,9 +498,9 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
 }
 
 /// One `bead tool` change at a time
-fn lock() -> Result<crate::script::Lock, ExitCode> {
+fn lock() -> Result<crate::atomic::FileLock, ExitCode> {
     let dir = tools_dir();
-    std::fs::create_dir_all(&dir).and_then(|_| crate::script::Lock::take(&dir.join(".lock"))).map_err(|e| {
+    std::fs::create_dir_all(&dir).and_then(|_| crate::atomic::FileLock::take(&dir.join(".lock"))).map_err(|e| {
         eprintln!("! {}: {e}", dir.display());
         ExitCode::from(1)
     })

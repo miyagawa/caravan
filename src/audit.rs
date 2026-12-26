@@ -370,9 +370,9 @@ impl Data {
     }
 }
 
-/// A snapshot dist's name and version (from its pathname, or its name for one from a url)
+/// A snapshot dist's name and version (`SnapshotDist::info`)
 pub fn dist_version(d: &crate::snapshot::SnapshotDist) -> (String, String) {
-    let info = if d.pathname.is_empty() { crate::dist::DistnameInfo::new(&format!("{}.tar.gz", d.name)) } else { crate::dist::DistnameInfo::new(&d.pathname) };
+    let info = d.info();
     (info.dist, info.version)
 }
 

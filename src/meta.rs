@@ -172,7 +172,7 @@ impl Prereqs {
         match v {
             Value::Object(mods) => {
                 for (m, r) in mods {
-                    if !is_module_name(m) {
+                    if !crate::module_name::is_meta_module(m) {
                         continue;
                     }
                     let r = match r {
@@ -180,7 +180,7 @@ impl Prereqs {
                         r => value_str(r),
                     };
                     let r = if r.is_empty() || r == "undef" || r == "<undef>" { "0".to_string() } else { r };
-                    if is_module_name(&r) && !crate::version::is_lax(&r) {
+                    if crate::module_name::is_meta_module(&r) && !crate::version::is_lax(&r) {
                         add(self, m, "0");
                         add(self, &r, "0");
                     }
@@ -200,15 +200,6 @@ impl Prereqs {
             }
         }
     }
-}
-
-/// Converter's _is_module_name
-fn is_module_name(s: &str) -> bool {
-    let mut parts = s.split("::");
-    let first = parts.next().unwrap_or("");
-    first.starts_with(|c: char| c.is_ascii_alphabetic())
-        && first.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
 /// Converter's _prefix_custom: `x_` in front, replacing a leading `x-` or `x`

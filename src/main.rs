@@ -24,6 +24,7 @@ mod index;
 mod libs;
 mod log;
 mod meta;
+mod module_name;
 mod options;
 mod perl;
 mod perls;

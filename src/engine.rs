@@ -4021,8 +4021,7 @@ fn sanitize(s: &str) -> String {
 pub fn parse_module_args(arg: &str) -> (String, Option<String>) {
     let mut m = arg.to_string();
     if let Some((name, ver)) = arg.split_once('@')
-        && !name.is_empty()
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+        && crate::module_name::is_loose(name)
             && !ver.is_empty()
             && ver.chars().all(|c| c.is_ascii_digit() || c == 'v' || c == '.' || c == '_')
         {

@@ -20,7 +20,7 @@ impl App {
                 if d.pathname.is_empty() {
                     return None; // from a url or git: no "latest" to compare with
                 }
-                let info = crate::dist::DistnameInfo::new(&d.pathname);
+                let info = d.info();
                 let main = info.dist.replace('-', "::");
                 let pkg = if d.provides.contains_key(&main) { main } else { d.provides.keys().next()?.clone() };
                 let found = index.lookup(&pkg)?;
@@ -43,7 +43,7 @@ impl App {
         crate::cooldown::prefetch_dates(&self.http, &cache_dir(), &dated);
         let mut rows = vec![];
         for (d, pkg, found) in newer {
-            let info = crate::dist::DistnameInfo::new(&d.pathname);
+            let info = d.info();
             let latest = crate::dist::DistnameInfo::new(&found.distfile);
             let mut blockers = vec![];
             let mut by_cpanfile = false;

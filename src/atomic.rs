@@ -97,6 +97,50 @@ pub fn publish(files: &[(&Path, &[u8])], sync: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Replace `path`, an existing file, with `bytes`, keeping its permissions: as
+/// `write_atomic`, for a file rewritten in place (a script's #! line, a relinked binary)
+pub fn rewrite(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let tmp = write_temp(path, bytes.as_ref(), false)?;
+    if let Ok(m) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&tmp, m.permissions());
+    }
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// An flock(2) on a file (made if needed), released when dropped
+pub struct FileLock(std::fs::File);
+
+impl FileLock {
+    /// Wait for the lock on `path`
+    pub fn take(path: &Path) -> std::io::Result<FileLock> {
+        Self::take_or(path, || {})
+    }
+
+    /// Wait for the lock on `path`, calling `waiting` first when another process holds it
+    pub fn take_or(path: &Path, waiting: impl FnOnce()) -> std::io::Result<FileLock> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+        // SAFETY: flock on an fd this File owns
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            waiting();
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(FileLock(f))
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: as above
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

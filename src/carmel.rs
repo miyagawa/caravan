@@ -565,7 +565,7 @@ fn local_main_module(path: &Path) -> Option<String> {
         m
     }?;
     let m = meta.name.replace('-', "::");
-    (crate::cpanfile_edit::valid_module(&m) && (meta.provides.is_empty() || meta.provides.contains_key(&m))).then_some(m)
+    (crate::module_name::is_package(&m) && (meta.provides.is_empty() || meta.provides.contains_key(&m))).then_some(m)
 }
 
 /// `.bead/Bead/Setup.pm` (PER-51): `perl -I.bead -MBead::Setup script.pl`, or `use Bead::Setup;`
@@ -1731,7 +1731,7 @@ impl App {
         let from_dist = |name: &str| -> Option<String> {
             let d = crate::dist::DistnameInfo::new(name);
             let m = d.dist.replace('-', "::");
-            crate::cpanfile_edit::valid_module(&m).then_some(m)
+            crate::module_name::is_package(&m).then_some(m)
         };
         let (opts, found, guess): (Vec<(String, String)>, Option<String>, bool) = match source {
             Source::Url(u) if u.contains("://") && crate::http::file_url_path(&u).is_none() => {
@@ -1784,7 +1784,7 @@ impl App {
                 if let Some(r) = r {
                     opts.push(("ref".into(), r));
                 }
-                (opts, crate::cpanfile_edit::valid_module(&m).then_some(m), true)
+                (opts, crate::module_name::is_package(&m).then_some(m), true)
             }
         };
         let (module, guess) = match named {

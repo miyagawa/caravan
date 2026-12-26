@@ -131,7 +131,7 @@ impl Artifact {
             // a stale META can list files as packages ("Net::SNMP::Util::OID.pm",
             // Carmel #109); neither Carton's snapshot parser nor ours reads those
             let k = k.strip_suffix(".pm").unwrap_or(k);
-            if valid_package(k) {
+            if crate::module_name::is_package(k) {
                 provides.entry(k.to_string()).or_insert_with(|| v.get("version").and_then(value_str));
             }
         }
@@ -608,15 +608,6 @@ fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
     std::fs::create_dir_all(dest.parent()?).ok()?;
     std::fs::rename(dir, &dest).ok()?;
     Some(dest)
-}
-
-/// A Perl package name: Foo, Foo::Bar, Foo::Bar_2 (what a snapshot's provides may hold)
-/// A package name as Perl takes one: only the first part can't start with a digit, so
-/// Encode::JP::2022_JP is one (PER-116: it was dropped from the artifact's provides)
-pub fn valid_package(s: &str) -> bool {
-    !s.is_empty()
-        && !s.starts_with(|c: char| c.is_ascii_digit())
-        && s.split("::").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
 /// Where a distribution's artifact lives: <builds>/<PAUSEID>/<Dist-Version>.
@@ -1393,17 +1384,11 @@ pub fn rewrite_la(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
         })
         .collect();
     if changed {
-        let tmp = crate::atomic::temp_path(file);
         let mut body = out.join("\n");
         if text.ends_with('\n') {
             body.push('\n');
         }
-        if std::fs::write(&tmp, body).is_ok() {
-            if let Ok(m) = std::fs::metadata(file) {
-                let _ = std::fs::set_permissions(&tmp, m.permissions());
-            }
-            let _ = std::fs::rename(&tmp, file);
-        }
+        let _ = crate::atomic::rewrite(file, body);
     }
 }
 
@@ -1536,15 +1521,8 @@ fn edit_elf(file: &Path, map: &dyn Fn(&str) -> Option<String>) {
     for (off, new) in edits {
         bytes[off..off + new.len()].copy_from_slice(&new);
     }
-    let tmp = file.with_extension("bead-relink");
-    let mode = std::fs::metadata(file).map(|m| m.permissions());
-    if std::fs::write(&tmp, &bytes).is_ok() {
-        if let Ok(m) = mode {
-            let _ = std::fs::set_permissions(&tmp, m);
-        }
-        if std::fs::rename(&tmp, file).is_ok() {
-            crate::trace::mark(|| format!("relinked {}", file.display()));
-        }
+    if crate::atomic::rewrite(file, &bytes).is_ok() {
+        crate::trace::mark(|| format!("relinked {}", file.display()));
     }
 }
 
@@ -1810,21 +1788,6 @@ mod la_tests {
         let out = std::fs::read_to_string(a.join("blib/arch/liba.la")).unwrap();
         assert_eq!(out, format!("# x\ndependency_libs=' -L/nowhere {}/blib/arch/libb.la -lm'\ninstalled=yes\nlibdir='{}/blib/arch'\n", dep.display(), a.display()));
         let _ = std::fs::remove_dir_all(&t);
-    }
-}
-
-#[cfg(test)]
-mod package_tests {
-    use super::valid_package;
-
-    #[test]
-    fn package_names() {
-        for ok in ["Foo", "Foo::Bar", "Encode::JP::2022_JP", "_Private", "Foo::_x"] {
-            assert!(valid_package(ok), "{ok}");
-        }
-        for bad in ["", "2Foo", "Foo::", "Foo::::Bar", "Net::SNMP::Util::OID.pm", "Foo-Bar"] {
-            assert!(!valid_package(bad), "{bad}");
-        }
     }
 }
 

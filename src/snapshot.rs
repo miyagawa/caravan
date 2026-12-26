@@ -16,7 +16,15 @@ pub struct SnapshotDist {
 }
 
 impl SnapshotDist {
-
+    /// Its dist name and version, as CPAN::DistnameInfo reads them: from its pathname, or
+    /// for a dist from a url or git (no pathname), from its name
+    pub fn info(&self) -> crate::dist::DistnameInfo {
+        if self.pathname.is_empty() {
+            crate::dist::DistnameInfo::new(&format!("{}.tar.gz", self.name))
+        } else {
+            crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&self.pathname))
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -193,7 +201,7 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                     let body = line.strip_prefix("      ");
                     let parsed = body.and_then(|b| {
                         let (m, v) = b.split_once(' ')?;
-                        let ok = !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
+                        let ok = crate::module_name::is_loose(m);
                         ok.then_some((m, v))
                     });
                     if let Some((m, v)) = parsed.and_then(|(m, v)| req_value(v).map(|v| (m, v))) {

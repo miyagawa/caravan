@@ -202,7 +202,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
         return ExitCode::from(1);
     }
     // one install at a time per environment: a second run waits, then finds it installed
-    let _lock = match Lock::take(&dir.join(".lock")) {
+    let _lock = match crate::atomic::FileLock::take(&dir.join(".lock")) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("! {}: {e}", dir.display());
@@ -354,29 +354,6 @@ pub(crate) fn install_quietly(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         let _ = std::env::set_current_dir(c);
     }
     code
-}
-
-/// An flock(2) on a file, released when dropped.
-pub(crate) struct Lock(std::fs::File);
-
-impl Lock {
-    pub(crate) fn take(path: &Path) -> std::io::Result<Lock> {
-        use std::os::fd::AsRawFd;
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
-        // SAFETY: flock on an fd this File owns
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(Lock(f))
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-        // SAFETY: as above
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
-    }
 }
 
 #[cfg(test)]

@@ -612,7 +612,7 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
 fn publish_locked(dest: &Path, reinstall: bool, make: impl FnOnce(&Path) -> Result<PathBuf>) -> Result<bool> {
     let dir = dest.parent().ok_or_else(|| anyhow!("{} has no parent", dest.display()))?;
     std::fs::create_dir_all(dir)?;
-    let _lock = crate::script::Lock::take(&dir.join(".lock")).with_context(|| format!("locking {}", dir.join(".lock").display()))?;
+    let _lock = crate::atomic::FileLock::take(&dir.join(".lock")).with_context(|| format!("locking {}", dir.join(".lock").display()))?;
     if dest.join("bin/perl").is_file() && !reinstall {
         return Ok(false);
     }

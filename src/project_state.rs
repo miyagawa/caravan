@@ -296,14 +296,13 @@ pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
 /// locks belong to an open file, so a second open in the same process would wait on itself.
 /// A process can hold more than one project's (`bead run --with`'s environment, inside the
 /// project's install).
-static LOCKS: Mutex<Vec<(PathBuf, std::fs::File, usize)>> = Mutex::new(Vec::new());
+static LOCKS: Mutex<Vec<(PathBuf, crate::atomic::FileLock, usize)>> = Mutex::new(Vec::new());
 
 /// Holds a project's lock until dropped.
 pub(crate) struct Guard(PathBuf);
 
 /// Take the project's `.bead/lock` (made if needed), waiting for another bead's install to finish.
 pub(crate) fn lock(ctx: &Ctx) -> std::io::Result<Guard> {
-    use std::os::fd::AsRawFd;
     let dir = ctx.in_root(NATIVE_DIR);
     let path = std::path::absolute(dir.join("lock")).unwrap_or_else(|_| dir.join("lock"));
     let mut held = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
@@ -312,14 +311,7 @@ pub(crate) fn lock(ctx: &Ctx) -> std::io::Result<Guard> {
         return Ok(Guard(path));
     }
     std::fs::create_dir_all(&dir)?;
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
-    // SAFETY: flock on an fd this File owns
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        eprintln!("bead: waiting for another bead to finish installing this project");
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
+    let f = crate::atomic::FileLock::take_or(&path, || eprintln!("bead: waiting for another bead to finish installing this project"))?;
     held.push((path.clone(), f, 1));
     Ok(Guard(path))
 }
@@ -330,7 +322,7 @@ impl Drop for Guard {
         if let Some(i) = held.iter().position(|(p, _, _)| *p == self.0) {
             held[i].2 -= 1;
             if held[i].2 == 0 {
-                // closing the file releases the flock
+                // dropping it releases the flock
                 held.remove(i);
             }
         }

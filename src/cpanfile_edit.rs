@@ -35,7 +35,7 @@ fn is_archive(s: &str) -> bool {
 pub fn split_named(s: &str) -> Option<(&str, &str)> {
     let i = s.find('=')?;
     let (m, rest) = (&s[..i], &s[i + 1..]);
-    (valid_module(m) && !rest.starts_with('=') && classify(rest).is_some()).then_some((m, rest))
+    (crate::module_name::is_package(m) && !rest.starts_with('=') && classify(rest).is_some()).then_some((m, rest))
 }
 
 /// What a `bead add` argument is, when it isn't a module name: a git repo (`URL@REF`), an
@@ -61,7 +61,7 @@ pub fn classify_with(s: &str, exists: impl Fn(&str) -> bool) -> Option<Source> {
         return Some(Source::Url(s.to_string()));
     }
     // a module name is a module, even with a directory of that name here (./Foo is the path)
-    if valid_module(s) {
+    if crate::module_name::is_package(s) {
         return None;
     }
     if s.starts_with(['.', '/', '~']) || exists(s) {
@@ -87,7 +87,7 @@ pub fn classify(s: &str) -> Option<Source> {
 pub fn parse_spec(s: &str) -> Result<Spec> {
     let s = s.trim();
     if let Some((m, v)) = s.split_once('~')
-        && valid_module(m)
+        && crate::module_name::is_package(m)
     {
         let r = v.trim().replace(' ', "");
         let r = if r.starts_with(['<', '>', '=', '!']) { r } else { format!(">={r}") };
@@ -100,7 +100,7 @@ pub fn parse_spec(s: &str) -> Result<Spec> {
     } else {
         (s, None)
     };
-    if !valid_module(module) {
+    if !crate::module_name::is_package(module) {
         bail!("not a module name: {module}");
     }
     // a range CPAN::Meta::Requirements can't read is refused here, before the cpanfile changes
@@ -110,10 +110,6 @@ pub fn parse_spec(s: &str) -> Result<Spec> {
         bail!("{module}: {e}");
     }
     Ok(Spec { module: module.to_string(), version: version.filter(|v| !v.is_empty() && v != "0"), opts: vec![] })
-}
-
-pub fn valid_module(m: &str) -> bool {
-    !m.is_empty() && m.split("::").all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) && !m.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// `>=1.0,<2` -> `>= 1.0, < 2`, CPAN::Meta's spelling

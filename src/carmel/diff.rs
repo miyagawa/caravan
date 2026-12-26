@@ -209,7 +209,7 @@ impl App {
         for (i, s) in [old, new].iter().enumerate() {
             for d in &s.dists {
                 let path = strip_pause_prefix(&d.pathname);
-                let info = crate::dist::DistnameInfo::new(&d.pathname);
+                let info = d.info();
                 dists.entry(info.dist).or_default()[i] = Some(path);
             }
         }
@@ -283,7 +283,7 @@ pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot) -> Vec<SnapshotCh
     let mut dists: BTreeMap<String, [Option<SideKey>; 2]> = BTreeMap::new();
     for (i, s) in [old, new].iter().enumerate() {
         for d in &s.dists {
-            let info = crate::dist::DistnameInfo::new(if d.pathname.is_empty() { &d.name } else { &d.pathname });
+            let info = d.info();
             let key = if info.dist.is_empty() { d.name.clone() } else { info.dist.clone() };
             dists.entry(key).or_default()[i] = Some((info.distvname, info.version, d.pathname.clone()));
         }
