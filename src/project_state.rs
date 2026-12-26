@@ -73,7 +73,6 @@ pub(crate) fn ignore_named() {
 
 /// The project a native command acts on: its cpanfile, snapshot and installed state
 pub(crate) struct Project {
-    pub root: PathBuf,
     pub cpanfile: PathBuf,
     pub snapshot: PathBuf,
     /// what `bead install` writes for this cpanfile and `bead exec` reads: env.json and
@@ -101,7 +100,7 @@ pub(crate) fn project() -> Project {
     };
     let state = if default { root.join(NATIVE_DIR) } else { root.join(NATIVE_DIR).join("projects").join(state_id(&name)) };
     let snapshot = PathBuf::from(format!("{}.snapshot", cpanfile.display()));
-    Project { root, cpanfile, snapshot, state, name, default }
+    Project { cpanfile, snapshot, state, name, default }
 }
 
 impl Project {
@@ -119,11 +118,6 @@ impl Project {
         if self.default { String::new() } else { format!(" --cpanfile {}", self.name) }
     }
 
-    /// Who a rolled-out lib in `dir` belongs to, as `.bead-cpanfile` in it records: the
-    /// cpanfile's name in the project when the lib is in it, else its absolute path
-    pub(crate) fn owner_for(&self, dir: &Path) -> String {
-        if dir.starts_with(&self.root) { self.name.clone() } else { self.cpanfile.display().to_string() }
-    }
 }
 
 fn cpanfile_path() -> PathBuf {

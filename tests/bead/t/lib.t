@@ -90,7 +90,7 @@ ok $dir->child('cont/lib/perl5/File/pushd.pm')->exists, "-L DIR installs into DI
 $dir->child('copy')->mkpath;
 $dir->child('copy/.bead-rollout')->touch;
 $app->cmd($bead, "lib", "install", "-l", "copy", "File::pushd");
-is $app->exit_code, 2, "a bead install -L copy is refused";
+is $app->exit_code, 2, "a bead install --local copy is refused";
 like $app->stderr, qr/local::lib copy/;
 
 # in a project: bead lib and bead cpm install -g use PATH's perl, not the one the project asks for

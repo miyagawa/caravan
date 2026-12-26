@@ -24,7 +24,7 @@ Status: phases 1 to 4 done; the five suites pass (cpanm, carmel, carton and cpm,
   bead's own integration tests are the tests/bead suite.
 - **Shared builds.** A built distribution is an artifact. Projects share builds in
   the artifact repository, `~/.bead/builds/` by default. `exec` and `run` put the
-  project's library directories on `@INC`. `install -L local` or `carmel rollout`
+  project's library directories on `@INC`. `install --local` or `carmel rollout`
   copies the project's modules into `local/` on demand.
 - **Perl management** (`bead perl install`, `.perl-version` pin) is done; see "Perls". Every
   perl-specific value is reached through a `Perl` handle (path, version, archname, Config
@@ -42,8 +42,8 @@ Native commands (`bead --help` has the full list and options):
 |---|---|---|
 | `init [--perl VER]` | (new) | cpanfile, `.perl-version` pin, `local/` in .gitignore |
 | `install` | carmel install | the cpanfile into the artifact repository + cpanfile.snapshot; `--frozen`: exactly the snapshot; `--cached`: from vendor/cache only |
-| `install -L local` | carmel rollout / carton install | ... and copy the project's runtime modules into `local/` (skipped when unchanged) |
-| `install --frozen -L local` | carton install --deployment | the snapshot's versions into `local/` for deployment |
+| `install --local` | carmel rollout / carton install | ... and copy the project's runtime modules into `local/` (skipped when unchanged) |
+| `install --frozen --local` | carton install --deployment | the snapshot's versions into `local/` for deployment |
 | `lib install Foo` / `-l DIR Foo` / `-L DIR Foo` | cpanm Foo / cpanm -l / cpanm -L (uv pip install --system / --target) | modules outside a project: into a perl's site library or a local::lib, from the artifact repository, never the cpanfile (in a project too); `lib list`, `lib uninstall` |
 | `tool install App::Ack` / `list` / `upgrade` / `uninstall` | uv tool install, pipx; cpanm App::Ack | a distribution's commands on PATH, each tool a hidden project in `~/.bead/tools/<Dist>/` on the perl it was installed with; launchers in `~/.local/bin` |
 | `add Foo Foo@1.2 'Foo>=1.0,<2'` / `remove Foo` | (new, uv style) | edit the cpanfile, then install |
@@ -189,8 +189,8 @@ the default way of working:
 - **`bead exec cmd`**: run cmd with PERL5LIB = the resolved artifacts' blib/lib + blib/arch
   dirs and PATH = their blib/script dirs, from `.bead/env.json`. Nothing is copied.
   (`bead carmel exec` also offers Carmel::Preload, to load them all up front.)
-- **`bead install -L local`** (Carmel's rollout, Carton's local/) copies the runtime
-  artifacts into a lib on demand with the perl's ExtUtils::Install (import into the artifact
+- **`bead install --local`** (Carmel's rollout, Carton's local/) copies the runtime
+  artifacts into the project's `local/` on demand with the perl's ExtUtils::Install (import into the artifact
   repository is what clones files, with clonefile on APFS), and
   **`bead package`** puts the archives of every snapshot entry (another platform's pins
   too; without a snapshot, the resolved artifacts) into vendor/cache for offline installs.
@@ -808,7 +808,7 @@ the same. Output and logs are not part of parity. Intentional differences are li
    configure_requires first, MakeMaker and Module::Build, test, install. Parallel scheduler and
    build cache from the start, because retrofitting them is harder than starting with them.
 2. **Project workflow:** cpanfile, snapshot, `install`, `update`, `add`/`remove`,
-   `list`/`tree`/`show`, `exec`/`run`, `package`, `install -L`.
+   `list`/`tree`/`show`, `exec`/`run`, `package`, `install --local`.
 3. **cpanm parity:** the full flag set, URL/git/tarball/path targets, uninstall, `--look`,
    `--installdeps .`, mirrors and darkpans, `--self-contained`, `--scandeps` where reasonable.
 4. **Perl management:** `bead perl install 5.40`, `.perl-version`, projects pinned to a perl.
@@ -1043,11 +1043,11 @@ installed state: `.bead/` (env.json, Bead/Setup.pm) for the root's `cpanfile`,
 up-to-date check are per file, switching reinstalls nothing (the artifact repository is
 shared), and exec reads only its own file's env.json: with none it fails, never falling back
 to another's. `.bead/lock` stays one per root, so the project's installs (of any cpanfile)
-run one at a time. A native rollout writes `.bead-cpanfile` (the cpanfile's path from the
-root, or its absolute path for a lib outside the project) next to `.bead-rollout`; a
-rollout from another cpanfile refuses that lib (a lib from an older bead, with no
-`.bead-cpanfile`, counts as the root `cpanfile`'s), install keeps only its own file's
-`local/` in sync, and exec adds only its own `local/`. All of these paths come from
+run one at a time. A project has one `local/`: a native rollout writes `.bead-cpanfile`
+(the cpanfile's path from the root) next to `.bead-rollout`; `--local` for another cpanfile
+refuses it until it's removed (a lib from an older bead, with no `.bead-cpanfile`, counts
+as the root `cpanfile`'s), install keeps only its own file's `local/` in sync, and exec
+adds `local/` only when it's its own file's. All of these paths come from
 `project_state::project()`. `bead carton --cpanfile`/`PERL_CARTON_CPANFILE` and `bead
 carmel` keep their behaviour; a script's or a tool's environment ignores the named file, and
 `bead run --cpanfile` with `--with` or `--script` is an error. vendor/cache stays one per
@@ -1065,29 +1065,32 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
 - `bead install` with no arguments installs the project the way `carmel install` does: it
   resolves the cpanfile, builds what's missing into the artifact repository and writes the snapshot. There is
   no `local/`. `--frozen` (alias `--deployment`) installs only what the snapshot has.
-- `bead install -L DIR` with no targets does the same, then rolls the project out into DIR.
-  DIR is replaced as a whole, so it must be new, empty, or made by an earlier rollout (it has a
-  `.bead-rollout` file listing its artifacts, or Carmel's `.carmel`; an install that would
-  write the same list leaves DIR alone). The list has each artifact's path and when it was
-  imported (its file list's modification time), so a build made again at the same path is
-  rolled out again. `bead exec` puts `local/` first only while every artifact its list
-  names is one of the install's (`.bead/env.json`), as imported then: not after an install
-  to another `-L DIR` changed the set, or with a list an older bead wrote (PER-150). "Empty" means empty directories only. Any other DIR
-  is refused before anything is built or written, the snapshot, its checksums and
-  `.bead/env.json` included: one with a `lib/Project.pm`, and also a local::lib cpanm or
-  Carton made, though every file in it is in a `.packlist` (PER-201). Taking those would let
-  `bead install -L ~/perl5` swap a user's global local::lib for the project's few dists. The
-  error says to remove DIR or pick another, and that `bead lib install -L DIR Foo` adds to a
-  lib instead. There's no override flag (`-f` already means installing a dist whose tests
-  fail). `bead carton install` and `bead carmel rollout` keep the front ends' rule and take
-  an installer-made lib (only `lib/`, `bin/`, `man/` and `share/`, every file under
-  `lib/perl5/` or listed in one of its `.packlist`s), so a Carton project's `local/` still
-  rolls out.
-- `bead install --frozen -L DIR` is the deploy step (`--deployment` and `--rollout DIR` are
-  aliases, as in Carton). It never resolves or writes the snapshot, fails when there's none or
+- `bead install --local` does the same, then rolls the project out into its `local/`, next
+  to the cpanfile. A project's copy only ever goes there (PER-207): `bead install -L DIR`
+  is an error that points to `--local` and, for another directory, to `bead lib install -L
+  DIR`, and `bead carmel rollout` takes no `--path` (Carmel's has none; `bead carton
+  install --path` is Carton's own and stays). That leaves one lib per project to keep in
+  sync, to mark and to pick for exec, and a second cpanfile no lib of its own.
+  `local/` is replaced as a whole, so it must be new, empty, or made by an earlier rollout
+  (it has a `.bead-rollout` file listing its artifacts, or Carmel's `.carmel`; an install
+  that would write the same list leaves it alone). The list has each artifact's path and
+  when it was imported (its file list's modification time), so a build made again at the
+  same path is rolled out again (PER-150). `bead exec` puts `local/` first whenever it's
+  this cpanfile's rollout: every install of the cpanfile keeps it in sync. "Empty" means
+  empty directories only. Any other `local/` is refused before anything is built or
+  written, the snapshot, its checksums and `.bead/env.json` included: one with a
+  `lib/Project.pm`, and also a local::lib cpanm or Carton made, though every file in it
+  is in a `.packlist` (PER-201). The error says to remove it, and that `bead lib install
+  -L DIR Foo` adds to a lib instead. There's no override flag (`-f` already means
+  installing a dist whose tests fail). `bead carton install` and `bead carmel rollout` keep
+  the front ends' rule and take an installer-made lib (only `lib/`, `bin/`, `man/` and
+  `share/`, every file under `lib/perl5/` or listed in one of its `.packlist`s), so a
+  Carton project's `local/` still rolls out.
+- `bead install --frozen --local` is the deploy step (`--deployment` is an alias, as in
+  Carton). It never resolves or writes the snapshot, fails when there's none or
   the cpanfile needs something it doesn't pin, and builds whatever is missing from the
-  artifact repository. DIR gets the runtime requirements of the selected features and their
-  runtime closure, as with `install -L` (`deploy_set`);
+  artifact repository. `local/` gets the runtime requirements of the selected features and
+  their runtime closure (`deploy_set`);
   `--with-test` and `--with-develop` add those phases' requirements. The install still
   builds and pins every phase, and `.bead/env.json`'s @INC keeps them, so `bead exec`
   (which puts a rolled-out `local/` first, then the artifacts) still finds test and develop
@@ -1354,5 +1357,4 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `App::Ack`. The process-wide project root and pin (OnceLocks) mean one environment per
   bead process, so `tool upgrade` with several tools runs a child bead for each; `tools/.lock`
   serialises changes.
-- `carmel add`, `carmel remove` and `carmel rollout --path DIR` are available through the
-  Carmel interface too.
+- `carmel add` and `carmel remove` are available through the Carmel interface too.

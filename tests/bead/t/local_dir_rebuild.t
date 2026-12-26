@@ -39,19 +39,15 @@ $app->cmd_ok($bead, "install");
 like $says->(), qr/^two /, "an edit is built, at the same version";
 
 # rolled out: the lib follows a rebuild at the same path
-$app->cmd_ok($bead, "install", "-L", "local");
+$app->cmd_ok($bead, "install", "--local");
 like $says->(), qr{^two .*/local/lib/perl5/}, "exec loads the rolled-out lib";
 $write->("0.01", "three");
 $app->cmd_ok($bead, "install");
 like $says->(), qr{^three .*/local/lib/perl5/}, "which a rebuild at the same path refreshes";
 
-# a second destination leaves local/ as it was: exec doesn't load what's stale there
 $write->("0.02", "four");
-$app->cmd_ok($bead, "install", "-L", "deploy");
-like $app->dir->child('deploy/lib/perl5/Bead/Test/Ld.pm')->slurp, qr/four/, "install -L to a second directory";
-like $says->(), qr{^four }, "exec loads the new build, not the lib left behind";
 $app->cmd_ok($bead, "install");
-like $says->(), qr{^four .*/local/lib/perl5/}, "and local/ again once an install has brought it up to date";
+like $says->(), qr{^four .*/local/lib/perl5/}, "and a new version";
 like $app->dir->child('cpanfile.snapshot')->slurp, qr/Bead::Test::Ld 0\.02/;
 
 done_testing;

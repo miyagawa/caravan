@@ -4,6 +4,7 @@
 # already met
 use strict;
 use Test::More;
+use Cwd ();
 use File::Temp ();
 use JSON::PP ();
 use Bead::Test;
@@ -44,8 +45,8 @@ sub events {
 subtest 'a project install: the summary, and a rollout' => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::EvGood', url => 'file://$good';\n");
-    my $lib = File::Temp::tempdir(CLEANUP => 1) . "/lib";
-    $app->cmd_ok("env", "BEAD_EVENTS=json:$events", $bead, "install", "-L", $lib);
+    my $lib = Cwd::realpath($app->dir->stringify) . "/local";
+    $app->cmd_ok("env", "BEAD_EVENTS=json:$events", $bead, "install", "--local");
     # the summary once the rollout is done (PER-206)
     like $app->stderr, qr/^Copied 1 dist into \Q$lib\E\nInstalled 1 dist in \S+ \(built 1\)\n \+ Bead-EvGood 0\.01$/m, "the rollout, the summary and the change, on stderr";
     is $app->stdout, "", "nothing on stdout";
@@ -67,10 +68,23 @@ subtest 'a project install: the summary, and a rollout' => sub {
 subtest 'a failed rollout: no summary' => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::EvGood', url => 'file://$good';\n");
-    my $ro = File::Temp::tempdir(CLEANUP => 1);
-    chmod 0555, $ro;
-    $app->cmd("env", "BEAD_EVENTS=json:$events", $bead, "install", "-L", "$ro/lib");
-    chmod 0755, $ro;
+    # the rollout's ExtUtils::Install puts nothing in place
+    my $hook = $app->dir->child('hook');
+    $hook->mkpath;
+    $hook->child('InstallNothing.pm')->spew(<<'PERL');
+package InstallNothing;
+use strict;
+use Cwd ();
+use ExtUtils::Install ();
+no warnings 'redefine';
+my $install = \&ExtUtils::Install::install;
+*ExtUtils::Install::install = sub {
+    return 1 if Cwd::getcwd() =~ m{/builds/.+/Bead-EvGood-0\.01\z};
+    goto &$install;
+};
+1;
+PERL
+    $app->cmd("env", "PERL5OPT=-I$hook -MInstallNothing", "BEAD_EVENTS=json:$events", $bead, "install", "--local");
     isnt $app->exit_code, 0, "the rollout fails";
     unlike $app->stderr, qr/^Installed \d+ dist/m, "no summary before the error" or diag $app->stderr;
     ok !events()->{summary}, "no summary event";

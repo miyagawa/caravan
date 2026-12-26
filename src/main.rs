@@ -65,7 +65,7 @@ Work on an existing project
   bead install                Install the versions in cpanfile.snapshot after a checkout
   bead update Plack           Get the newest Plack the cpanfile allows
   bead tree --invert URI      See which modules require URI
-  bead install --frozen -L local
+  bead install --frozen --local
                               Deploy: put the snapshot's versions into local/
 
 Work without a project
@@ -113,20 +113,23 @@ to .gitignore. bead add also starts a project, at a Git root or in an empty dire
 Use bead add to add a module or bead update to get newer versions.
 
   bead install --frozen                     Install from the snapshot in CI
-  bead install --frozen -L local            Deploy: replace local/ with the snapshot's versions
-  bead install --frozen --cached -L extlib  Into extlib/, with the archives from bead package
+  bead install --frozen --local             Deploy: replace local/ with the snapshot's versions
+  bead install --frozen --cached --local    The same, with the archives from bead package
 
 --frozen installs exactly the versions in cpanfile.snapshot and never resolves or writes
 it. It fails if there's no snapshot or the cpanfile needs something the snapshot doesn't
 have. Builds come from the artifact repository when they're there.
 
--L DIR gets a local::lib copy of the project's modules: the runtime requirements of the
-selected features and what they need at run time. --with-test and --with-develop add the
-test and develop requirements; bead install builds those either way, for bead exec. They
-aren't remembered: a later bead install copies the runtime requirements again. bead
-replaces DIR as a whole when its modules change, so it must be new, empty, made by an
-earlier bead install -L, or a lib cpanm -L or Carton installed. A DIR bead made is bead's:
-files you add there by hand are lost when it's replaced.
+--local puts a local::lib copy of the project's modules into local/, next to the cpanfile:
+the runtime requirements of the selected features and what they need at run time.
+--with-test and --with-develop add the test and develop requirements, which bead install
+builds either way, for bead exec. The two flags
+aren't remembered: a later bead install copies the runtime requirements again.
+
+bead replaces local/ as a whole when its modules change, so it must be new, empty or made
+by an earlier bead install --local. It's bead's:
+files you add there by hand are lost when it's replaced. A project has one local/, for one
+of its cpanfiles. To install modules into another directory, use bead lib install -L DIR.
 
 The snapshot covers all features. Only the ones you select go on @INC.
 Tests are off by default. Use bead test-deps to test previously built distributions.
@@ -140,8 +143,7 @@ Other options
 
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
-  --deployment               Same as --frozen
-  --rollout DIR              Same as -L DIR")]
+  --deployment               Same as --frozen")]
     Install(ProjectInstallArgs),
     /// Add requirements to the cpanfile and reinstall the project
     #[command(disable_help_flag = true)]
@@ -318,8 +320,11 @@ pub(crate) struct ProjectInstallArgs {
     /// bead lib install installs modules without one)
     #[arg(hide = true)]
     targets: Vec<String>,
-    /// Replace DIR with a local::lib copy of the project modules
-    #[arg(short = 'L', long = "local-lib", alias = "rollout", value_name = "DIR")]
+    /// Replace local/ with a local::lib copy of the project modules
+    #[arg(long)]
+    local: bool,
+    /// Not taken: a project's copy goes into local/ (--local)
+    #[arg(short = 'L', long = "local-lib", alias = "rollout", value_name = "DIR", hide = true)]
     local_lib: Option<String>,
     /// Require the snapshot and leave it unchanged
     #[arg(long, alias = "deployment")]
@@ -362,10 +367,10 @@ pub(crate) struct ProjectInstallArgs {
     /// Install no cpanfile features, whatever bead.toml says
     #[arg(long, conflicts_with_all = ["features", "all_features"])]
     no_features: bool,
-    /// With -L, also copy the test requirements into DIR
+    /// With --local, also copy the test requirements into local/
     #[arg(long)]
     with_test: bool,
-    /// With -L, also copy the develop requirements into DIR
+    /// With --local, also copy the develop requirements into local/
     #[arg(long)]
     with_develop: bool,
     #[command(flatten)]
@@ -944,7 +949,7 @@ fn print_help(cmd: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `bead install`: the project, Carmel-style (artifacts + snapshot), rolled out only with -L
+/// `bead install`: the project, Carmel-style (artifacts + snapshot), copied into local/ only with --local
 fn install_main(a: ProjectInstallArgs) -> ExitCode {
     if !a.targets.is_empty() || a.global {
         // the old shape (bead install -L DIR Foo / -g Foo): modules go through the cpanm and
@@ -965,9 +970,12 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         }
         return ExitCode::from(2);
     }
-    let mut a = a;
+    // a project's copy only goes into its local/ (PER-207)
     if let Some(dir) = &a.local_lib {
-        a.local_lib = std::path::absolute(dir).ok().map(|p| p.to_string_lossy().into_owned());
+        eprintln!("error: bead install doesn't take -L {dir}: a project's modules are copied only into its local/.\n");
+        eprintln!("  bead install --local              copy this project's modules into local/");
+        eprintln!("  bead lib install -L {dir} MODULE  install modules into {dir}, outside the project");
+        return ExitCode::from(2);
     }
     if let Err(code) = enter_project("install", true) {
         return code;
@@ -1018,12 +1026,8 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         }
         carmel::set_cached();
     }
-    // -L DIR was made absolute against the invocation directory before entering the project
-    if let Some(dir) = &a.local_lib
-        && let Err(e) = carmel::set_rollout(dir)
-    {
-        eprintln!("! {dir}: {e}");
-        return ExitCode::from(2);
+    if a.local {
+        carmel::set_rollout_local();
     }
     carmel::main_native(args)
 }
@@ -1436,7 +1440,7 @@ fn real_main() -> ExitCode {
     };
     // the old deploy command; bead carmel rollout is Carmel's and stays
     if argv.get(1).map(String::as_str) == Some("rollout") || argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) == Some("rollout") {
-        eprintln!("error: bead rollout is now `bead install --frozen -L local` (or -L DIR)");
+        eprintln!("error: bead rollout is now `bead install --frozen --local`");
         return ExitCode::from(2);
     }
     let cli = Cli::parse_from(&argv);

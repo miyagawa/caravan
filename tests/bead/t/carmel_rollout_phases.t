@@ -1,5 +1,5 @@
 # bead: `bead carmel rollout` copies the runtime, test and develop requirements, as Carmel's
-# rollout does; `bead install -L` copies the runtime ones only, unless --with-test or
+# rollout does; `bead install --local` copies the runtime ones only, unless --with-test or
 # --with-develop (PER-174)
 use strict;
 use Test::More;
@@ -35,9 +35,18 @@ $app->cmd_ok($bead, "carmel", "rollout");
 my $lib = $app->dir->child("local/lib/perl5/Bead");
 ok -e $lib->child("Ro$_.pm"), "carmel rollout copies Bead::Ro$_" for qw(Run Test Dev);
 
-my $dir = File::Temp::tempdir(CLEANUP => 1) . "/lib";
-$app->cmd_ok($bead, "install", "-L", $dir);
-ok -e "$dir/lib/perl5/Bead/RoRun.pm", "install -L copies the runtime requirement";
+# carmel rollout takes no directory (PER-207)
+for my $opt (qw(--path -p -L)) {
+    $app->cmd($bead, "carmel", "rollout", $opt, "elsewhere");
+    isnt $app->exit_code, 0, "carmel rollout $opt DIR is refused";
+    like $app->stderr, qr/Usage: carmel rollout\n/;
+}
+ok !$app->dir->child('elsewhere')->exists;
+
+my $dir = $app->dir->child('local');
+$dir->remove_tree({ safe => 0 });
+$app->cmd_ok($bead, "install", "--local");
+ok -e "$dir/lib/perl5/Bead/RoRun.pm", "install --local copies the runtime requirement";
 ok !-e "$dir/lib/perl5/Bead/Ro$_.pm", "but not Bead::Ro$_" for qw(Test Dev);
 
 done_testing;

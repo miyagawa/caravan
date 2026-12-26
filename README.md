@@ -183,7 +183,7 @@ as long as they meet the cpanfile's requirements. It builds only what's missing.
 ### Deploy
 
 To run the app without bead, make a local::lib copy on a machine with the
-same perl and platform as the host. `bead install --frozen -L local` puts
+same perl and platform as the host. `bead install --frozen --local` puts
 exactly the versions in the snapshot into `local/`. `--frozen` never changes
 the snapshot and fails if the cpanfile needs something the snapshot doesn't
 have. `local/` gets the runtime requirements of the features you select, and
@@ -191,14 +191,11 @@ what they need at run time. Add `--with-test` or `--with-develop` to copy the
 test or develop requirements too (`carmel rollout` copies all three). `bead install`
 builds those either way, so `bead exec` still finds them. The flags aren't
 remembered: a later `bead install` copies the runtime requirements again, so
-pass them each time. bead replaces a `-L` directory it made as a whole, so
-don't add files there by hand; they're lost the next time it changes.
-`bead exec` loads from `local/` only while it matches the last install. After
-`bead install -L` to another directory, or a rebuild, it loads the builds
-themselves until an install brings `local/` up to date.
+pass them each time. bead replaces `local/` as a whole, so don't add files
+there by hand; they're lost the next time it changes.
 
 ```sh
-bead install --frozen -L local
+bead install --frozen --local
 perl -Ilocal/lib/perl5 local/bin/plackup app.psgi
 ```
 
@@ -207,20 +204,19 @@ app, so the layer is rebuilt only when the snapshot changes:
 
 ```dockerfile
 COPY cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 ./
-RUN bead install --frozen -L local
+RUN bead install --frozen --local
 COPY . .
 CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
 ```
 
 List `local/` and `.bead/` in `.dockerignore` so `COPY . .` keeps the image's own.
 
-Ship `local/` with the app. **Use a dedicated directory.** bead replaces the
-whole directory when the set of modules changes, so it must be new, empty, or
-made by an earlier `bead install -L`. It refuses any other directory, a lib
-cpanm -L or Carton installed included, so `bead install -L ~/perl5` can't wipe
-your own local::lib; `bead lib install -L DIR Foo` adds to one instead. Later
-installs keep the project's `local/` in sync. For another directory, run
-`bead install --frozen -L DIR`.
+Ship `local/` with the app. The copy always goes into `local/`, next to the
+cpanfile. bead replaces the whole directory when the set of modules changes,
+so it must be new, empty, or made by an earlier `bead install --local`. It
+refuses a `local/` that cpanm -L or Carton installed, or that has other
+files; remove it first. Later installs keep the project's `local/` in sync.
+To install modules into some other directory, use `bead lib install -L DIR Foo`.
 
 To build on a host without CPAN access, collect the archives on a machine
 where you've already run `bead install`.
@@ -245,7 +241,7 @@ bead install --frozen --cached
 bead exec -- plackup app.psgi
 ```
 
-Or `bead install --frozen --cached -L local` for a `local/` copy from those archives.
+Or `bead install --frozen --cached --local` for a `local/` copy from those archives.
 
 If the host has neither bead nor CPAN access, or a distribution needs its own
 `make install` step, use the same `vendor/cache` with cpanm on the host.
@@ -262,8 +258,8 @@ With Carton, run `carton install --cached` instead.
 |---|---|
 | Set up a checkout or pick up a cpanfile edit | `bead install` |
 | Install in CI without changing the snapshot | `bead install --frozen` |
-| Get a copy in `local/lib/perl5` and `local/bin` | `bead install -L local` |
-| Deploy the snapshot's versions into `local/` | `bead install --frozen -L local` |
+| Get a copy in `local/lib/perl5` and `local/bin` | `bead install --local` |
+| Deploy the snapshot's versions into `local/` | `bead install --frozen --local` |
 | Use the CPAN archives in `vendor/cache` | `bead install --cached` |
 | Use a module outside a project (copies builds, like cpm) | `bead lib install Plack` |
 | Install a module into a local::lib | `bead lib install -l ~/perl5 Plack` |
@@ -362,8 +358,8 @@ bead add --cpanfile cpanfile.worker Minion
 Each cpanfile has its own snapshot (`cpanfile.worker.snapshot`) and its own install,
 so switching between them reinstalls nothing, and `bead exec` never runs with the
 other file's modules. Builds are shared. `PERL_CARMEL_CPANFILE` names the file
-too. A `local/` installed from one cpanfile isn't replaced by another's: install
-that one into another directory, as in `bead install --cpanfile cpanfile.worker -L extlib`.
+too. A project has one `local/`: `bead install --local` for one cpanfile refuses
+a `local/` made from another, until you remove it.
 
 ### Share project settings in bead.toml
 
@@ -676,7 +672,7 @@ you name it with `-l`.
 
 If the site library isn't writable, as with a system perl, bead refuses and
 suggests `-l ~/perl5` or a perl of your own. It never runs sudo. It also refuses
-a directory made by `bead install -L` or `carmel rollout`, because the project's
+a directory made by `bead install --local` or `carmel rollout`, because the project's
 next install there replaces it.
 
 `bead lib uninstall` removes the files the distribution's `.packlist` lists,
@@ -975,7 +971,7 @@ Running it under that name selects the corresponding commands and options.
   doesn't switch interpreters. Custom plugins and `--sudo` aren't supported.
 * `bead cpm install` reads `cpm.yml` as cpm does: `--cpmfile FILE`, or
   `./cpm.yml` ahead of `./cpanfile` when no modules are given.
-* `bead carton install` and `bead install -L local` copy builds into `local/`.
+* `bead carton install` and `bead install --local` copy builds into `local/`.
   They skip `.packlist` files (the lists of installed files used by uninstallers)
   and custom `make install` steps. For example, XML::SAX writes its parser list,
   `ParserDetails.ini`, during installation. Use `bead cpanm` to run that step.
@@ -990,7 +986,7 @@ Commit the new `cpanfile.snapshot.sha256` and ignore `.bead/` and `local/`.
 The first install may rebuild distributions already in `~/.carmel`.
 bead keeps its own builds in `~/.bead/builds/`.
 
-Use `-L local` to get Carton's `local/` directory; remove the `local/` Carton
+Use `--local` to get Carton's `local/` directory; remove the `local/` Carton
 made first, as bead doesn't replace a directory it didn't make. You can leave
 it off if you run the project with `bead exec` or `bead run`.
 
@@ -998,11 +994,11 @@ it off if you run the project with `bead exec` or `bead run`.
 |---|---|
 | `cpanm -nL mylib Plack` | `bead cpanm -nL mylib Plack` |
 | `cpm install -L mylib Plack` | `bead cpm install -L mylib Plack` |
-| `cpm install --feature mysql` | `bead install --feature mysql -L local` |
+| `cpm install --feature mysql` | `bead install --feature mysql --local` |
 | `carmel install` | `bead install` |
-| `carton install` or `carmel rollout` | `bead install -L local` |
-| `carton install --deployment` | `bead install --frozen -L local` |
-| `carton install --cached` | `bead install --cached -L local` |
+| `carton install` or `carmel rollout` | `bead install --local` |
+| `carton install --deployment` | `bead install --frozen --local` |
+| `carton install --cached` | `bead install --cached --local` |
 | `carton exec -- CMD` or `carmel exec -- CMD` | `bead exec -- CMD` |
 | `carton update Plack` or `carmel update Plack` | `bead update Plack` |
 | `carton bundle` or `carmel package` | `bead package` |
@@ -1014,10 +1010,10 @@ snapshot, run `bead install` and commit any checksum changes.
 A few differences matter when sharing a project.
 
 * Use `--all-features` to include every cpanfile feature as Carton does.
-* `bead install -L local` copies only the runtime requirements. Carton's
+* `bead install --local` copies only the runtime requirements. Carton's
   `local/` and `carmel rollout` also have the test and develop ones: add
   `--with-test --with-develop` to get the same.
-* `bead install -L local` leaves out Carmel's `local/.carmel` marker.
+* `bead install --local` leaves out Carmel's `local/.carmel` marker.
   Use `bead carmel rollout` if Carmel needs to recognize that copy.
 * If the app uses `Carmel::Setup`, see [how to use Bead::Setup](#can-i-use-plain-perl)
   with the same perl.

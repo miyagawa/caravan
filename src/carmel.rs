@@ -292,12 +292,17 @@ static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::n
 /// bead install --cached: everything comes from vendor/cache (bead package)
 static CACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// bead install -L DIR: roll the project out into DIR once it's resolved
-static ROLLOUT_TO: OnceLock<PathBuf> = OnceLock::new();
+/// bead install --local: copy the project's modules into its local/ once it's resolved.
+/// A project's copy only ever goes there (PER-207); another directory is `bead lib
+/// install -L DIR`'s.
+static ROLLOUT_LOCAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn set_rollout(dir: &str) -> Result<()> {
-    let _ = ROLLOUT_TO.set(std::path::absolute(dir)?);
-    Ok(())
+pub fn set_rollout_local() {
+    ROLLOUT_LOCAL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn rollout_local() -> bool {
+    ROLLOUT_LOCAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Written into a rolled-out lib: the artifacts in it, each with when it was built
@@ -313,37 +318,23 @@ fn rollout_mark(archname: &str, arts: &[PathBuf]) -> String {
     format!("{archname}\n{}\n", list.join("\n"))
 }
 
-/// Whether the lib rolled out in `dir` still holds this install's builds: each artifact its
-/// mark lists is one of the install's (`inc`, env.json's), as it was built then. Not after
-/// an install that rolled out somewhere else (`-L DIR`) and left this lib behind, or after a
-/// rebuild; `bead exec` then loads from the artifacts alone.
-fn rollout_current(dir: &Path, inc: &[String]) -> bool {
-    let Ok(mark) = std::fs::read_to_string(dir.join(ROLLOUT_MARK)) else { return false };
-    let installed: HashSet<&str> = inc.iter().filter_map(|i| i.strip_suffix("/blib/lib").or_else(|| i.strip_suffix("/blib/arch"))).collect();
-    mark.lines().skip(1).filter(|l| !l.is_empty()).all(|l| l.split_once('\t').is_some_and(|(path, stamp)| installed.contains(path) && crate::store::artifact_stamp(Path::new(path)) == stamp))
-}
-
-/// Written into a lib bead's native commands roll out: the cpanfile it's from (Project::owner_for),
-/// so a project's other cpanfile never takes it over unasked
+/// Written into the local/ bead's native commands roll out: the name of the cpanfile it's
+/// from, so a project's other cpanfile never takes it over unasked
 const ROLLOUT_OWNER: &str = ".bead-cpanfile";
 
-/// Who rolled out the lib in `dir`, if a native rollout did: the cpanfile `.bead-cpanfile`
-/// names; an older bead's, with none, counts as the project's `cpanfile` when it's in the
-/// project (None: nothing to go by)
-fn rollout_owner(p: &crate::project_state::Project, dir: &Path) -> Option<String> {
+/// Which of the project's cpanfiles rolled out the local/ in `dir`, if a native rollout
+/// did: the one `.bead-cpanfile` names; an older bead's, with none, is `cpanfile`'s
+fn rollout_owner(dir: &Path) -> Option<String> {
     if !dir.join(ROLLOUT_MARK).exists() {
         return None;
     }
-    match std::fs::read_to_string(dir.join(ROLLOUT_OWNER)) {
-        Ok(o) => Some(o.trim_end().to_string()),
-        Err(_) => dir.starts_with(&p.root).then(|| "cpanfile".to_string()),
-    }
+    Some(std::fs::read_to_string(dir.join(ROLLOUT_OWNER)).map(|o| o.trim_end().to_string()).unwrap_or_else(|_| "cpanfile".to_string()))
 }
 
-/// Whether `dir` is a lib rolled out from this cpanfile: `bead install` keeps it in sync, and
-/// `bead exec` puts its bin/ on PATH
+/// Whether `dir` is the local/ rolled out from this cpanfile: `bead install` keeps it in
+/// sync, and `bead exec` loads from it first
 fn rolled_out_for(p: &crate::project_state::Project, dir: &Path) -> bool {
-    dir.join(ROLLOUT_MARK).exists() && rollout_owner(p, dir).is_none_or(|o| o == p.owner_for(dir))
+    rollout_owner(dir).is_some_and(|o| o == p.name)
 }
 
 /// Add to `snap` the `candidates` (an older snapshot's dists it doesn't have) that `wants`
@@ -383,8 +374,8 @@ pub struct ProjectOpts {
     /// the cpanfile features installed. The snapshot pins every feature; these say which go
     /// on @INC, as uv sync --extra does (`selected_features`)
     pub features: FeatureChoice,
-    /// bead install -L DIR --with-test / --with-develop: also copy the test or develop
-    /// requirements into DIR, which otherwise gets the runtime ones only (`deploy_set`)
+    /// bead install --local --with-test / --with-develop: also copy the test or develop
+    /// requirements into local/, which otherwise gets the runtime ones only (`deploy_set`)
     pub with_test: bool,
     pub with_develop: bool,
 }
@@ -1274,7 +1265,7 @@ impl App {
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 
-    /// bead install -L DIR: what goes into DIR. The runtime requirements of the selected
+    /// bead install --local: what goes into local/. The runtime requirements of the selected
     /// features and their runtime closure; the test and develop requirements only with
     /// --with-test and --with-develop (`carmel rollout` copies all three: `runtime_set`). The install still builds every
     /// phase, and @INC (`runtime_set`) still has them for bead exec.
@@ -2065,7 +2056,8 @@ impl App {
     fn update_dependencies(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<()> {
         // a lib the rollout would refuse to replace stops it before the build and before the
         // snapshot, checksums and env.json are written (PER-148)
-        if let Some(dir) = self.carton.as_ref().map(|c| &c.install_path).or(ROLLOUT_TO.get()) {
+        let local = std::path::absolute("local")?;
+        if let Some(dir) = self.carton.as_ref().map(|c| &c.install_path).or(rollout_local().then_some(&local)) {
             self.check_rollout_owner(dir)?;
             check_rollout_target(dir)?;
         }
@@ -2141,18 +2133,18 @@ impl App {
         // cpanfile's stays as it is)
         let sync_local = if native() {
             let p = crate::project_state::project();
-            p.default && Path::new("local/.carmel").exists() || rolled_out_for(&p, &std::path::absolute("local")?)
+            p.default && Path::new("local/.carmel").exists() || rolled_out_for(&p, &local)
         } else {
             Path::new("local/.carmel").exists()
         };
-        if let Some(dir) = ROLLOUT_TO.get() {
-            self.rollout_into(dir.clone(), &runtime, false)?;
+        if rollout_local() {
+            self.rollout_into(local, &runtime, false)?;
         } else if sync_local {
             // local/ was rolled out before: keep it in sync (Carmel #93)
             if !native() {
                 println!("---> Updating the rolled out local/");
             }
-            self.rollout_into(std::path::absolute("local")?, &runtime, false)?;
+            self.rollout_into(local, &runtime, false)?;
         }
         publication.publish()?;
         crate::trace::mark(|| "snapshot and env.json written".into());
@@ -3121,21 +3113,13 @@ impl App {
         Ok(())
     }
 
-    /// `rollout [--path DIR]`: DIR (default local/) must be new, empty, or one an earlier
-    /// rollout made (it's replaced as a whole).
+    /// `rollout`: into local/, as Carmel's does (Carton's install path under carton). It
+    /// takes no directory: a project's copy only goes there (PER-207).
     fn cmd_rollout_args(&self, args: &[String]) -> Result<()> {
-        let mut path = None;
-        let mut it = args.iter();
-        while let Some(a) = it.next() {
-            match a.as_str() {
-                "-p" | "--path" | "-L" => path = Some(it.next().ok_or_else(|| anyhow!("{a} needs a directory\n"))?.clone()),
-                _ => bail!("Usage: carmel rollout [--path DIR]\n"),
-            }
+        if !args.is_empty() {
+            bail!("Usage: carmel rollout\n(it copies into local/. To install modules into another directory: bead lib install -L DIR MODULE)\n");
         }
-        let Some(p) = path else { return self.cmd_rollout() };
-        let dir = std::path::absolute(&p)?;
-        check_rollout_target(&dir)?;
-        self.rollout_into(dir, &self.resolved_runtime()?, true)
+        self.cmd_rollout()
     }
 
     fn cmd_rollout(&self) -> Result<()> {
@@ -3152,26 +3136,19 @@ impl App {
         crate::event::report(self.verbose, native(), ev);
     }
 
-    /// One cpanfile's lib: another of the project's cpanfiles doesn't replace it unasked. The
-    /// owner a rollout into `base` records (None: not bead's native commands).
+    /// local/ is one cpanfile's: another of the project's cpanfiles doesn't replace it
+    /// unasked. The owner a rollout into `base` records (None: not bead's native commands).
     fn check_rollout_owner(&self, base: &Path) -> Result<Option<String>> {
         if !native() {
             return Ok(None);
         }
         let p = crate::project_state::project();
-        let mine = p.owner_for(base);
-        if let Some(o) = rollout_owner(&p, base)
-            && o != mine
+        if let Some(o) = rollout_owner(base)
+            && o != p.name
         {
-            bail!(
-                "{} holds the modules rolled out from {o}; not replacing them with {}'s. Roll out somewhere else (bead install{} -L DIR), or remove {} first.\n",
-                base.display(),
-                p.name,
-                p.flag(),
-                base.display()
-            );
+            bail!("{} holds the modules copied from {o}; not replacing them with {}'s. A project has one local/: remove it first to give it to {}.\n", base.display(), p.name, p.name);
         }
-        Ok(Some(mine))
+        Ok(Some(p.name.clone()))
     }
 
     /// Copy the artifacts' files into `base` (a local::lib layout), replacing what's there,
@@ -3210,6 +3187,8 @@ impl App {
                     if lines == RolloutLines::Each {
                         self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
                     }
+                    // nothing of the half-made lib stays next to local/
+                    let _ = std::fs::remove_dir_all(&tmp);
                     bail!("installing {}: {e:#}", p.display());
                 }
             }
@@ -3888,8 +3867,8 @@ pub fn project_cpanfile() -> Option<PathBuf> {
 /// Carton and cpanm -L leave, so a Carton project's local/ still rolls out): only lib/, bin/,
 /// man/ and share/, every file under lib/perl5/ or listed in one of its .packlists. Anything
 /// else, such as a lib/Project.pm, is someone else's, and the lib isn't replaced. bead's own
-/// commands take no unmarked lib with files in it (PER-201): `bead install -L ~/perl5` would
-/// otherwise swap a user's cpanm-made local::lib for the project's few dists.
+/// commands take no unmarked local/ with files in it (PER-201): what cpanm -L local or
+/// Carton put there isn't swapped for the project's dists unasked.
 fn check_rollout_target(dir: &Path) -> Result<()> {
     let names: Vec<String> = match std::fs::read_dir(dir) {
         Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
@@ -3904,7 +3883,7 @@ fn check_rollout_target(dir: &Path) -> Result<()> {
         if !files.is_empty() {
             let more = if files.len() > 3 { ", ..." } else { "" };
             bail!(
-                "{d} isn't empty and wasn't made by bead install -L (it has {}{more}, and no {ROLLOUT_MARK}); not replacing it. bead install -L replaces the directory as a whole: remove {d} first, or roll out somewhere else. To add modules to a local::lib instead, use bead lib install -L {d} MODULE.\n",
+                "{d} isn't empty and wasn't made by bead install --local (it has {}{more}, and no {ROLLOUT_MARK}); not replacing it. bead install --local replaces the directory as a whole: remove {d} first. To add modules to a local::lib instead, use bead lib install -L {d} MODULE.\n",
                 files.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
                 d = dir.display(),
             );
@@ -4320,7 +4299,7 @@ impl Runner {
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
         let base = j["base"].as_str().unwrap_or(".").to_string();
         let inc = strs(&j["inc"]);
-        let local = (rolled_out_for(&project, &in_root("local")) && rollout_current(&in_root("local"), &inc)).then(|| format!("{base}/local"));
+        let local = rolled_out_for(&project, &in_root("local")).then(|| format!("{base}/local"));
         crate::project_state::warn_exec(&j);
         let requires_perl = crate::project_state::recorded_requires_perl(&j);
         warn_other_perl(&j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));

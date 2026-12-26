@@ -58,14 +58,26 @@ isnt $code, 0, "an install that can't write the snapshot fails";
 like $err, qr/cpanfile\.snapshot/, "and says which file" or diag $err;
 $unchanged->("the snapshot can't be written");
 
-# the builds are done, and the rollout fails: -L into a directory that can't be written
-my $ro = $app->dir->child('ro');
-$ro->mkpath;
-chmod 0555, "$ro" or die;
-$app->cmd($bead, "install", "-L", "ro/dest");
+# the builds are done, and the rollout fails: its ExtUtils::Install puts nothing in place
+my $hook = $app->dir->child('hook');
+$hook->mkpath;
+$hook->child('InstallNothing.pm')->spew(<<'PERL');
+package InstallNothing;
+use strict;
+use Cwd ();
+use ExtUtils::Install ();
+no warnings 'redefine';
+my $install = \&ExtUtils::Install::install;
+*ExtUtils::Install::install = sub {
+    return 1 if Cwd::getcwd() =~ m{/builds/.+/Class-Tiny-1\.008\z};
+    goto &$install;
+};
+1;
+PERL
+$app->cmd("env", "PERL5OPT=-I$hook -MInstallNothing", $bead, "install", "--local");
 isnt $app->exit_code, 0, "an install whose rollout fails fails";
+like $app->stderr, qr/Class-Tiny-1\.008/, "at the rollout" or diag $app->stderr;
 $unchanged->("the rollout failed");
-chmod 0755, "$ro";
 
 # and once it can, the install writes all three
 $app->cmd_ok($bead, "install");

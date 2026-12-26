@@ -275,7 +275,7 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
     if let Some(dir) = dest.dir() {
         for mark in [".bead-rollout", ".carmel"] {
             if dir.join(mark).exists() {
-                eprintln!("! {} is a project's local::lib copy ({mark}): the next `bead install -L` or rollout there", dir.display());
+                eprintln!("! {} is a project's local::lib copy ({mark}): the project's next `bead install` or rollout", dir.display());
                 eprintln!("! replaces it, and what bead lib adds would be lost. Pick another directory.");
                 return Err(ExitCode::from(2));
             }

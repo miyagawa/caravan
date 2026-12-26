@@ -1,4 +1,4 @@
-# bead: `bead install -L DIR` copies the runtime requirements only, as `carmel rollout`
+# bead: `bead install --local` copies the runtime requirements only, as `carmel rollout`
 # does; --with-test and --with-develop add those phases. The install still builds every
 # phase, and bead exec still finds the test and develop modules next to a rolled-out local/.
 use strict;
@@ -29,20 +29,20 @@ $app->cmd_ok($bead, "install");
 my $snap = $app->dir->child('cpanfile.snapshot')->slurp;
 like $snap, qr/^  $_-/m, "the snapshot pins $_" for qw(Try-Tiny Hash-MultiValue Class-Accessor-Lite);
 
-$app->cmd_ok($bead, "install", "--frozen", "-L", "local");
-is $in->("local"), "runtime", "install --frozen -L local: runtime requirements only";
+$app->cmd_ok($bead, "install", "--frozen", "--local");
+is $in->("local"), "runtime", "install --frozen --local: runtime requirements only";
 
 $app->cmd($bead, "exec", "perl", "-e", 'print join ",", map { eval "require $_; 1" ? "yes" : "no" } qw(Try::Tiny Hash::MultiValue Class::Accessor::Lite)');
 is $app->stdout, "yes,yes,yes", "bead exec still has the test and develop modules" or diag $app->stderr;
 
-$app->cmd_ok($bead, "install", "--frozen", "-L", "local", "--with-test");
+$app->cmd_ok($bead, "install", "--frozen", "--local", "--with-test");
 is $in->("local"), "runtime,test", "--with-test adds the test requirements";
 
-$app->cmd_ok($bead, "install", "--frozen", "-L", "local", "--with-develop");
+$app->cmd_ok($bead, "install", "--frozen", "--local", "--with-develop");
 is $in->("local"), "runtime,develop", "--with-develop adds the develop requirements";
 
-$app->cmd_ok($bead, "install", "-L", "extlib", "--with-test", "--with-develop");
-is $in->("extlib"), "runtime,test,develop", "both: every phase, as Carton's local/";
+$app->cmd_ok($bead, "install", "--local", "--with-test", "--with-develop");
+is $in->("local"), "runtime,test,develop", "both: every phase, as Carton's local/";
 
 # a later install keeps local/ in sync, with the runtime requirements
 $app->cmd_ok($bead, "install");

@@ -1,7 +1,8 @@
 # bead: native commands work on a project (a cpanfile here or above, up to a git root).
 # `bead install` installs the project and takes no modules: `bead add Foo` adds one, and
-# `bead lib install` (or `bead cpanm` / `bead cpm install`) installs modules without a project. -L DIR copies the
-# project into DIR. Run from a subdirectory, the project's files stay at its root.
+# `bead lib install` (or `bead cpanm` / `bead cpm install`) installs modules without a project. --local copies the
+# project into its local/, and -L DIR isn't taken (PER-207). Run from a subdirectory, the
+# project's files stay at its root.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -35,18 +36,25 @@ like $app->stderr, qr/bead add Try::Tiny/, "... and points to bead add";
 
 $app->dir->child('sub')->mkpath;
 $app->cmd("sh", "-c", "cd sub && exec $bead install -L lib");
+is $app->exit_code, 2, "install -L DIR is refused";
+like $app->stderr, qr/bead install doesn't take -L lib: a project's modules are copied only into its local\/.*bead install --local .*bead lib install -L lib MODULE/s, "... and points to --local and bead lib install";
+ok !$app->dir->child('sub/lib')->exists, "... writing nothing";
+ok !$app->dir->child('cpanfile.snapshot')->exists;
+$app->cmd("sh", "-c", "cd sub && exec $bead install --local");
 is $app->exit_code, 0 or diag $app->stderr;
 ok $app->dir->child('.bead/env.json')->exists, "from a subdirectory, .bead/ is at the root";
 ok !$app->dir->child('sub/.bead')->exists, "... not in the subdirectory";
 ok $app->dir->child('cpanfile.snapshot')->exists, "the snapshot is the root's";
-ok $app->dir->child('sub/lib/lib/perl5/Try/Tiny.pm')->exists, "-L DIR is relative to where bead ran";
+ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "--local is the project's local/, from a subdirectory too";
+ok !$app->dir->child('sub/local')->exists;
 
 $app->cmd("sh", "-c", "cd sub && exec $bead exec perl -MTry::Tiny -e 'print qq{ok}'");
 is $app->stdout, "ok", "exec works from a subdirectory" or diag $app->stderr;
 
-$app->cmd($bead, "install", "-L", "local");
+$app->dir->child('local')->remove_tree({ safe => 0 });
+$app->cmd($bead, "install", "--local");
 is $app->exit_code, 0 or diag $app->stderr;
-ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "-L DIR copies the project";
+ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "--local copies the project";
 like $app->stderr, qr/^Copied \d+ dists? into /m;
 
 $app->cmd($bead, "cpm", "install", "-L", "extlib", "File::pushd");
