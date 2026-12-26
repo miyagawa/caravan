@@ -16,7 +16,7 @@ bead had two resolvers that decide versions, and a loop between them:
   `unsatisfied_deps` scanning the staging @INC with three ways of counting core
   (`target_core`, `core_floor`, `self_contained`).
 - **Carmel's `Resolver`** (`src/carmel.rs`) walks the cpanfile over the snapshot and the
-  artifact repository (`Resolver::recurse`), with its own notion of core (`should_handle`),
+  artifact repository (`Resolver::recurse`, now `Resolver::walk`), with its own notion of core (`should_handle`),
   pins (`Pin`, `pin_for`), build keys, the "latest" floor (Carmel #65), the cooldown and
   `--frozen`. It records `GraphRec` edges, which tree, show, list and the rest read. The walk
   is greedy, so `Resolver::resolve` runs it to a fixpoint: when a dist reached later rules out
@@ -230,6 +230,34 @@ Each step keeps the four suites green on its own.
    One order serves both callers. The engine used to try a target's own path before the
    snapshot's pin, so a file in the working directory named as a module the snapshot pins
    was built in place of the pinned release; the pin is asked first now.
+
+   **4d done: the walk is on the worklist.** `resolve::Worklist` is the one merge: what's
+   wanted of each module (as `Requirements`, for the engine's tasks too), who asked
+   (`why`, which was `Resolver.why`), the engine's picks, and the walk's queue of
+   requirements still to resolve. `Resolver::walk` queues the cpanfile's requirements and
+   takes them from the front; a build picked for one has its requirements merged
+   (`Worklist::ask`) and queued ahead of everything else. `Resolver::recurse` is gone.
+
+   The queue is taken in depth-first order, and that's a decision, not a leftover.
+   Carmel's `Using` lines, the depths of `carmel tree` and `bead tree`, which requirement
+   a conflict names as the earlier one, and the pick itself all follow from the order
+   requirements are merged in: the walk is greedy, so a module is picked against what's
+   merged when its turn comes. Taken breadth-first instead, the carmel and bead suites
+   still pass (tried), but the `Using` lines come out in another order, a dist's depth in
+   `tree` becomes its shortest path, not where the walk first met it, and
+   `resolver_tests` (`queue_keeps_depth_first_order`, `later_requirement_replaces_a_pick`,
+   `runtime_closure_from_the_graph`) fail. An ordering step over the finished graph could
+   restore the lines, not a pick that came out differently. So a build's requirements go
+   to the front of the queue: the order of Carmel's recursion, without the recursion.
+
+   A pick that a later requirement rules out is still found when the queue is empty, not
+   when the requirement arrives, and the cpanfile's requirements are then queued again
+   with what ruled it out carried over (`Carried`, which was `Seeds`). Picking the one
+   module again in place would keep the requirements its first pick merged, and whatever
+   was picked against them; stopping the pass early would carry a looser requirement and
+   name the requirers in another order in a conflict. The engine's half re-queues one
+   module (`Worklist::requeue`) because its tasks merge without order and its picks aren't
+   printed.
 
    **Left, and why:**
    - `App::search_module` (the floor `bead update` raises a module to, and what

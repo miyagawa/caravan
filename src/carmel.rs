@@ -1093,7 +1093,7 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref());
-        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: None, latest_index: OnceLock::new(), pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's

@@ -8,48 +8,77 @@ use crate::snapshot::{Snapshot, SnapshotDist};
 use crate::store::{Artifact, Repository};
 use crate::version::Version;
 use anyhow::{anyhow, bail, Result};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub(crate) mod picker;
 pub(crate) use picker::Picker;
 
-/// What's asked of each module across the whole tree, and what each was picked as: the
-/// merge the engine resolves against when one version of a module serves every requirer
-/// (installs into the artifact repository, as Carmel and cpm do; cpanm resolves each
-/// requirement where it's met and keeps none of this). A requirement that rules out a pick
-/// makes it `stale`, and the module is picked again (PER-117). Not SAT: there's no search
-/// over alternatives, and requirements that can't all hold are an error with who asked.
+/// One requirement waiting to be resolved: `parent`'s (a node of the graph; None: the
+/// cpanfile's) on `module`, as it declared it, and which of its phases ask for it
+struct Item {
+    parent: Option<usize>,
+    module: String,
+    req: String,
+    phases: u8,
+    depth: usize,
+}
+
+/// What's asked of each module across the whole tree, who asked, and what each was picked
+/// as: the merge both halves of the resolver work against. The project's walk queues the
+/// requirements it has yet to resolve here and merges each build's into `wanted` as it
+/// picks it (`Resolver::walk`); the engine merges what its tasks discover when one version
+/// of a module serves every requirer (installs into the artifact repository, as Carmel and
+/// cpm do; cpanm resolves each requirement where it's met and keeps none of this). A
+/// requirement that rules out a pick makes it `stale`, and the module is picked again
+/// (PER-117; the walk queues the cpanfile's requirements again, with what ruled it out
+/// carried over). Not SAT: there's no search over alternatives, and requirements that can't
+/// all hold are an error with who asked.
 #[derive(Default)]
 pub(crate) struct Worklist {
     /// module -> every requirement on it seen so far, merged
-    wanted: HashMap<String, Requirement>,
-    /// module -> the version its pick provides
+    wanted: Requirements,
+    /// module -> the version its pick provides (the engine's; the walk's picks are its graph)
     chosen: HashMap<String, String>,
+    /// module -> each requirement merged into it and who asked (a dist, or the cpanfile),
+    /// to explain a conflict
+    why: HashMap<String, Vec<(String, String)>>,
+    /// the walk's requirements still to resolve, next first
+    queue: VecDeque<Item>,
 }
 
 impl Worklist {
     /// Merge `version` into what's wanted of `module`; true if that narrowed it. A
     /// conflicting requirement isn't merged: the walk reports it, with its source.
     pub(crate) fn want(&mut self, module: &str, version: Option<&str>) -> bool {
-        let Some(r) = version.and_then(|v| Requirement::parse(v).ok()) else {
-            self.wanted.entry(module.to_string()).or_default();
+        let Some(v) = version.filter(|v| Requirement::parse(v).is_ok()) else {
+            self.wanted.map.entry(module.to_string()).or_insert_with(|| "0".into());
             return false;
         };
-        let cur = self.wanted.entry(module.to_string()).or_default();
-        let before = cur.as_string();
-        let mut next = cur.clone();
-        if next.try_merge(&r).is_err() {
+        let before = self.wanted.get(module).unwrap_or("0").to_string();
+        if self.wanted.try_add(module, v).is_err() {
             return false;
         }
-        *cur = next;
-        cur.as_string() != before
+        self.wanted.get(module) != Some(before.as_str())
+    }
+
+    /// Merge `req`, which `who` asks of `module`, and note who asked; Err on a conflict
+    /// (CPAN::Meta::Requirements' message), with nothing merged
+    fn ask(&mut self, module: &str, req: &str, who: &str) -> Result<(), String> {
+        self.wanted.try_add(module, req)?;
+        self.why.entry(module.to_string()).or_default().push((req.to_string(), who.to_string()));
+        Ok(())
+    }
+
+    /// Who asked what of `module`
+    fn why(&self, module: &str) -> Vec<(String, String)> {
+        self.why.get(module).cloned().unwrap_or_default()
     }
 
     /// Everything asked of `module` so far, as one requirement; None when nothing narrows it
     pub(crate) fn merged(&self, module: &str) -> Option<String> {
-        self.wanted.get(module).map(Requirement::as_string).filter(|m| !m.is_empty() && m != "0")
+        self.wanted.get(module).filter(|m| !m.is_empty() && *m != "0").map(str::to_string)
     }
 
     /// `module` was picked at `version`
@@ -59,7 +88,7 @@ impl Worklist {
 
     /// The pick for `module` no longer satisfies what's wanted of it
     pub(crate) fn stale(&self, module: &str) -> bool {
-        self.chosen.get(module).is_some_and(|v| self.wanted.get(module).is_some_and(|w| !w.accepts_str(v)))
+        self.chosen.get(module).is_some_and(|v| self.wanted.map.contains_key(module) && !self.wanted.accepts_module(module, v))
     }
 
     /// Forget `module`'s pick: it's picked again
@@ -218,9 +247,6 @@ pub(crate) struct Resolver<'a> {
     pub(crate) perl: &'a Perl,
     /// the project's distroprefs, as its builds were made with (Engine::pref)
     pub(crate) prefs: &'static crate::distroprefs::Prefs,
-    /// module -> each requirement merged into it and who asked (a dist, or the cpanfile),
-    /// to explain a conflict
-    pub(crate) why: std::cell::RefCell<HashMap<String, Vec<(String, String)>>>,
     /// install --frozen: every module comes from the snapshot, never from whatever else is
     /// in the artifact repository (a new requirement already built for another project got in)
     pub(crate) frozen: bool,
@@ -487,31 +513,32 @@ pub(crate) struct Query<'q, 'a> {
 
 pub(crate) type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
 pub(crate) type MissingCb<'b> = dyn FnMut(&str, &str, usize) + 'b;
-/// module -> the merged requirement an earlier walk ended with, and who asked for it
-pub(crate) type Seeds = BTreeMap<String, (String, Vec<(String, String)>)>;
+/// module -> the merged requirement an earlier pass ended with, and who asked for it
+type Carried = BTreeMap<String, (String, Vec<(String, String)>)>;
 
 impl<'a> Resolver<'a> {
-    /// Walk the cpanfile's requirements to a fixpoint. The walk is greedy: a module is
+    /// Resolve the cpanfile's requirements to a fixpoint. The walk is greedy: a module is
     /// picked against the requirements merged so far, so a dist reached later can tighten
     /// the requirement on a module already picked (Module::Implementation's Try::Tiny 0 took
-    /// the snapshot's 0.06, then Test::Fatal asked for >= 0.07). Then the walk starts again
-    /// with each such module's final merged requirement in from the start, as Carmel's root
-    /// requirements carry over from one pass to the next, until every pick satisfies every
-    /// requirement on what the walk took from it (a stale copy of a package inside a dist
-    /// picked for something else, where the walk took that package from another dist or from
-    /// core, isn't checked); `found` and `missing` hear only that last walk. A pick
-    /// that still doesn't (a cpanfile pin) is an error naming the module, the requirers and
-    /// their ranges; under --frozen, the walk itself says the snapshot's pin is ruled out.
+    /// the snapshot's 0.06, then Test::Fatal asked for >= 0.07). Such a pick is stale: the
+    /// cpanfile's requirements are queued again, with each stale module's final merged
+    /// requirement carried over and in from the start, as Carmel's root requirements carry
+    /// over from one pass to the next, until every pick satisfies every requirement on what
+    /// the walk took from it (a stale copy of a package inside a dist picked for something
+    /// else, where the walk took that package from another dist or from core, isn't
+    /// checked); `found` and `missing` hear only that last pass. A pick that still doesn't
+    /// (a cpanfile pin) is an error naming the module, the requirers and their ranges; under
+    /// --frozen, the walk itself says the snapshot's pin is ruled out.
     pub(crate) fn resolve(&self, root: &mut Requirements, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
-        let mut seeds = Seeds::new();
+        let mut carried = Carried::new();
         for round in 0.. {
             *self.graph.borrow_mut() = GraphRec::default();
-            self.why.borrow_mut().clear();
             self.unbuilt_pins.borrow_mut().clear();
-            let mut r = root.clone();
+            let mut work = Worklist::default();
             let mut picks: Vec<(PathBuf, usize)> = vec![];
             let mut absent: Vec<(String, String, usize)> = vec![];
-            self.walk(&mut r, &seeds, &mut |a, d| picks.push((a.path.clone(), d)), &mut |m, v, d| absent.push((m.to_string(), v.to_string(), d)))?;
+            self.walk(&mut work, root, &carried, &mut |a, d| picks.push((a.path.clone(), d)), &mut |m, v, d| absent.push((m.to_string(), v.to_string(), d)))?;
+            let r = &work.wanted;
             // what a pick provides that the final requirements rule out
             let mut tighter = vec![];
             let mut stuck = vec![];
@@ -538,8 +565,8 @@ impl<'a> Resolver<'a> {
                         continue;
                     }
                     let want = r.get(pkg).unwrap_or("0").to_string();
-                    let lines = self.why.borrow().get(pkg).cloned().unwrap_or_default();
-                    if seeds.get(pkg).is_some_and(|(s, _)| s == &want) {
+                    let lines = work.why(pkg);
+                    if carried.get(pkg).is_some_and(|(s, _)| s == &want) {
                         stuck.push(not_satisfied_message(pkg, &a.distname(), v, &lines, self.pin_for(pkg).is_some()));
                     } else {
                         tighter.push((pkg.clone(), (want, lines)));
@@ -555,7 +582,7 @@ impl<'a> Resolver<'a> {
                 bail!("{}", stuck.concat());
             }
             if tighter.is_empty() {
-                *root = r;
+                *root = work.wanted;
                 for (p, d) in &picks {
                     if let Some(a) = self.repo.by_path(p) {
                         found(a, *d);
@@ -566,72 +593,60 @@ impl<'a> Resolver<'a> {
                 }
                 return Ok(());
             }
-            crate::trace::mark(|| format!("resolver: picks ruled out later, walking again with {:?}", tighter.iter().map(|(m, (v, _))| format!("{m} {v}")).collect::<Vec<_>>()));
-            seeds.extend(tighter);
+            crate::trace::mark(|| format!("resolver: picks ruled out later, queued again with {:?}", tighter.iter().map(|(m, (v, _))| format!("{m} {v}")).collect::<Vec<_>>()));
+            carried.extend(tighter);
         }
         unreachable!()
     }
 
-    /// One walk of the cpanfile's requirements: `seeds` narrow what's asked for from the start
-    pub(crate) fn walk(&self, root: &mut Requirements, seeds: &Seeds, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
-        let clone = root.clone();
-        {
-            let mut why = self.why.borrow_mut();
-            for (m, v) in &root.map {
-                why.entry(m.clone()).or_default().push((v.clone(), self.root_why.get(m).cloned().unwrap_or_else(|| "cpanfile".into())));
-            }
-            // they narrow what's asked for, and aren't walked themselves
-            for c in &self.constraints {
-                let lines = why.entry(c.module.clone()).or_default();
-                lines.push((c.req.clone(), c.why.clone()));
-                if root.try_add(&c.module, &c.req).is_err() {
-                    bail!("{}", conflict_message(&c.module, lines));
-                }
-            }
-            // from an earlier walk: who asked, so a conflict names them, not the seed
-            for (m, (req, from)) in seeds {
-                let lines = why.entry(m.clone()).or_default();
-                for l in from {
-                    if !lines.contains(l) {
-                        lines.push(l.clone());
-                    }
-                }
-                if root.try_add(m, req).is_err() {
-                    bail!("{}", conflict_message(m, lines));
-                }
+    /// One pass over the worklist: `root`, the cpanfile's requirements, are queued, with
+    /// `carried` narrowing what's asked for from the start, and each is resolved in turn. A
+    /// build picked for one has its own requirements merged into what's wanted and queued
+    /// ahead of everything else, so they're resolved next, and theirs before the rest of its
+    /// own: the order of a depth-first walk, which is the order Carmel prints (`Using`
+    /// lines, the depths of `tree`) and merges in (which requirement a conflict names
+    /// first). A module is picked against what's merged when its turn comes.
+    fn walk(&self, work: &mut Worklist, root: &Requirements, carried: &Carried, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
+        work.wanted = root.clone();
+        for (m, v) in &root.map {
+            work.why.entry(m.clone()).or_default().push((v.clone(), self.root_why.get(m).cloned().unwrap_or_else(|| "cpanfile".into())));
+        }
+        // they narrow what's asked for, and aren't resolved themselves
+        for c in &self.constraints {
+            let lines = work.why.entry(c.module.clone()).or_default();
+            lines.push((c.req.clone(), c.why.clone()));
+            if work.wanted.try_add(&c.module, &c.req).is_err() {
+                bail!("{}", conflict_message(&c.module, lines));
             }
         }
-        let mut seen = HashSet::new();
-        self.recurse(&clone, &BTreeMap::new(), root, &mut seen, None, 0, found, missing)
-    }
-
-    /// Record that `parent`'s requirement on `module` resolved to `to` (None: core)
-    pub(crate) fn add_edge(&self, parent: Option<usize>, module: &str, reqs: &Requirements, phases: &BTreeMap<String, u8>, to: Option<usize>) {
-        let e = Edge { module: module.to_string(), req: reqs.map.get(module).cloned().unwrap_or_default(), phases: phases.get(module).copied().unwrap_or(0), to };
-        let mut g = self.graph.borrow_mut();
-        match parent {
-            Some(p) => g.edges[p].push(e),
-            None => g.roots.push(e),
+        // from an earlier pass: who asked, so a conflict names them, not what's carried
+        for (m, (req, from)) in carried {
+            let lines = work.why.entry(m.clone()).or_default();
+            for l in from {
+                if !lines.contains(l) {
+                    lines.push(l.clone());
+                }
+            }
+            if work.wanted.try_add(m, req).is_err() {
+                bail!("{}", conflict_message(m, lines));
+            }
         }
-    }
-
-    /// `parent`: the node whose requirements `reqs` are (and `phases`, which of its phases
-    /// ask for each); None for the cpanfile's
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn recurse(&self, reqs: &Requirements, phases: &BTreeMap<String, u8>, root: &mut Requirements, seen: &mut HashSet<PathBuf>, parent: Option<usize>, depth: usize, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
-        for module in reqs.map.keys() {
+        work.queue.extend(root.map.iter().map(|(m, v)| Item { parent: None, module: m.clone(), req: v.clone(), phases: 0, depth: 0 }));
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        while let Some(Item { parent, module, req, phases, depth }) = work.queue.pop_front() {
             if module == "perl" {
                 continue;
             }
-            let mut want = root.get(module).unwrap_or("0").to_string();
-            let dist = self.find_in_snapshot(module, root);
+            let module = module.as_str();
+            let mut want = work.wanted.get(module).unwrap_or("0").to_string();
+            let dist = self.find_in_snapshot(module, &work.wanted);
             if !self.should_handle(module, &want, dist) {
-                self.add_edge(parent, module, reqs, phases, None);
+                self.add_edge(parent, Edge { module: module.to_string(), req, phases, to: None });
                 continue;
             }
             let pin = self.pin_for(module);
             if self.frozen && dist.is_none() && self.snapshot.is_some() {
-                let src = self.why.borrow().get(module).and_then(|w| w.last().map(|(_, who)| who.clone())).unwrap_or_else(|| "cpanfile".into());
+                let src = work.why.get(module).and_then(|w| w.last().map(|(_, who)| who.clone())).unwrap_or_else(|| "cpanfile".into());
                 let by = if src == "cpanfile" { "the cpanfile".to_string() } else { src };
                 // a core module the snapshot's perl had new enough, and this perl doesn't
                 // (Carton #125): the snapshot records no core modules
@@ -647,8 +662,7 @@ impl<'a> Resolver<'a> {
                     && let Some(d) = self.snapshot.and_then(|s| s.find_module(module))
                 {
                     let pinned = d.provides.get(module).cloned().flatten().filter(|v| !v.is_empty()).unwrap_or_else(|| "0".into());
-                    let why = self.why.borrow().get(module).cloned().unwrap_or_default();
-                    let fails = why.iter().find(|(r, _)| !crate::engine::satisfy_version(&pinned, r)).cloned();
+                    let fails = work.why(module).iter().find(|(r, _)| !crate::engine::satisfy_version(&pinned, r)).cloned();
                     let msg = match fails {
                         Some((r, who)) => format!(
                             "cpanfile.snapshot pins {}, and {} needs {module} {}",
@@ -667,52 +681,61 @@ impl<'a> Resolver<'a> {
                 }
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
             }
-            let q = Query { module, want: &want, dist, pin, root };
-            let artifact = self.picker.build(self, &q);
-            match artifact {
-                Some(a) => {
-                    let node = {
-                        let mut g = self.graph.borrow_mut();
-                        match g.index.get(&a.path) {
-                            Some(&i) => i,
-                            None => {
-                                let i = g.nodes.len();
-                                g.nodes.push((a.path.clone(), depth));
-                                g.index.insert(a.path.clone(), i);
-                                g.edges.push(vec![]);
-                                i
-                            }
-                        }
-                    };
-                    self.add_edge(parent, module, reqs, phases, Some(node));
-                    if !seen.insert(a.path.clone()) {
-                        continue;
-                    }
-                    found(a, depth);
-                    let (areqs, aphases) = a.phased_requirements();
-                    for (m, new) in &areqs.map {
-                        let old = root.get(m).unwrap_or("0").to_string();
-                        root.try_add(m, new).map_err(|e| {
-                            if native() {
-                                let mut lines = self.why.borrow().get(m).cloned().unwrap_or_default();
-                                lines.push((new.clone(), a.distname()));
-                                return anyhow!("{}", conflict_message(m, &lines));
-                            }
-                            anyhow!("Found conflicting requirement for {}: '{}' <=> '{}' ({}): {}\n", m, old, new, a.distname(), strip_illegal(&e))
-                        })?;
-                        self.why.borrow_mut().entry(m.clone()).or_default().push((new.clone(), a.distname()));
-                    }
-                    self.recurse(&areqs, &aphases, root, seen, Some(node), depth + 1, found, missing)?;
+            let q = Query { module, want: &want, dist, pin, root: &work.wanted };
+            let Some(a) = self.picker.build(self, &q) else {
+                if let Some(d) = dist {
+                    want = d.provides.get(module).cloned().flatten().unwrap_or_else(|| "0".into());
                 }
-                None => {
-                    if let Some(d) = dist {
-                        want = d.provides.get(module).cloned().flatten().unwrap_or_else(|| "0".into());
+                missing(module, &want, depth);
+                continue;
+            };
+            let node = {
+                let mut g = self.graph.borrow_mut();
+                match g.index.get(&a.path) {
+                    Some(&i) => i,
+                    None => {
+                        let i = g.nodes.len();
+                        g.nodes.push((a.path.clone(), depth));
+                        g.index.insert(a.path.clone(), i);
+                        g.edges.push(vec![]);
+                        i
                     }
-                    missing(module, &want, depth);
                 }
+            };
+            self.add_edge(parent, Edge { module: module.to_string(), req, phases, to: Some(node) });
+            if !seen.insert(a.path.clone()) {
+                continue;
+            }
+            found(a, depth);
+            let (areqs, aphases) = a.phased_requirements();
+            let who = a.distname();
+            for (m, new) in &areqs.map {
+                let old = work.wanted.get(m).unwrap_or("0").to_string();
+                work.ask(m, new, &who).map_err(|e| {
+                    if native() {
+                        let mut lines = work.why(m);
+                        lines.push((new.clone(), who.clone()));
+                        return anyhow!("{}", conflict_message(m, &lines));
+                    }
+                    anyhow!("Found conflicting requirement for {}: '{}' <=> '{}' ({}): {}\n", m, old, new, who, strip_illegal(&e))
+                })?;
+            }
+            // its requirements are next, in their order, before what's already queued
+            for (m, r) in areqs.map.into_iter().rev() {
+                let phases = aphases.get(&m).copied().unwrap_or(0);
+                work.queue.push_front(Item { parent: Some(node), module: m, req: r, phases, depth: depth + 1 });
             }
         }
         Ok(())
+    }
+
+    /// Record a requirement of `parent` (None: the cpanfile) and what it resolved to
+    fn add_edge(&self, parent: Option<usize>, e: Edge) {
+        let mut g = self.graph.borrow_mut();
+        match parent {
+            Some(p) => g.edges[p].push(e),
+            None => g.roots.push(e),
+        }
     }
 
     /// A build from another source than the cpanfile's doesn't count, even the snapshot's
@@ -865,7 +888,6 @@ mod resolver_tests {
             latest_index: OnceLock::new(),
             pins: HashMap::new(),
             build_opts: vec![],
-            why: Default::default(),
             frozen: false,
             picked: None,
             deferred: HashSet::new(),
@@ -905,6 +927,57 @@ mod resolver_tests {
             text.push_str("    requirements:\n      perl 5.008\n");
         }
         crate::snapshot::parse(&text).unwrap()
+    }
+
+    /// The merge the engine's tasks and the walk share: a requirement narrows what's
+    /// wanted, a conflicting one isn't merged, and a pick the merge rules out is stale
+    #[test]
+    fn worklist_merge() {
+        let mut w = Worklist::default();
+        assert!(!w.want("Foo", None));
+        assert_eq!(w.merged("Foo"), None);
+        assert!(!w.want("Foo", Some("0")));
+        assert!(w.want("Foo", Some("1.0")));
+        assert!(!w.want("Foo", Some("0.5")), "already wanted");
+        assert!(w.want("Foo", Some("< 3")));
+        assert_eq!(w.merged("Foo").as_deref(), Some(">= 1.0, < 3"));
+        assert!(!w.want("Foo", Some("== 5")), "a conflict isn't merged");
+        assert!(!w.want("Foo", Some("not a version")));
+        assert_eq!(w.merged("Foo").as_deref(), Some(">= 1.0, < 3"));
+        w.choose("Foo", "2.0".into());
+        assert!(!w.stale("Foo"));
+        assert!(w.want("Foo", Some("< 2")));
+        assert!(w.stale("Foo"));
+        w.requeue("Foo");
+        assert!(!w.stale("Foo"));
+        assert!(w.ask("Foo", "== 9", "Bar-1.0").is_err());
+        assert!(w.ask("Foo", "1.5", "Bar-1.0").is_ok());
+        assert_eq!(w.why("Foo"), vec![("1.5".to_string(), "Bar-1.0".to_string())]);
+    }
+
+    /// A build's requirements are resolved before what was queued before them, and theirs
+    /// first: the order Carmel walks in, which its `Using` lines and tree depths follow
+    #[test]
+    fn queue_keeps_depth_first_order() {
+        let f = Fixture::new("order");
+        f.artifact("A-1.0", &[("A", "1.0")], &[("C", "0"), ("D", "0")], &[]);
+        f.artifact("B-1.0", &[("B", "1.0")], &[("E", "0")], &[]);
+        f.artifact("C-1.0", &[("C", "1.0")], &[("E", "0"), ("F", "0")], &[]);
+        for d in ["D", "E", "F"] {
+            f.artifact(&format!("{d}-1.0"), &[(d, "1.0")], &[], &[]);
+        }
+        let repo = f.repo();
+        let core = HashMap::new();
+        let r = resolver(&f, &repo, None, &core);
+        let mut root = reqs(&[("A", "0"), ("B", "0")]);
+        let mut found = vec![];
+        r.resolve(&mut root, &mut |a, d| found.push((a.distname(), d)), &mut |_, _, _| {}).unwrap();
+        let want = [("A-1.0", 0), ("C-1.0", 1), ("E-1.0", 2), ("F-1.0", 2), ("D-1.0", 1), ("B-1.0", 0)];
+        assert_eq!(found, want.map(|(d, n)| (d.to_string(), n)));
+        // B's requirement on E is an edge to the build C's reached first
+        let g = r.graph.borrow();
+        assert_eq!(g.nodes.iter().map(|(_, d)| *d).collect::<Vec<_>>(), vec![0, 1, 2, 2, 1, 0]);
+        assert_eq!(g.edges[5].iter().map(|e| e.to).collect::<Vec<_>>(), vec![Some(2)]);
     }
 
     /// `URI != 5.40` with URI::Escape also required: the latest release, 5.40, is ruled out for
