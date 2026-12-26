@@ -1,8 +1,10 @@
 # One resolver (PER-35): plan
 
-**Where it stands (PER-133):** steps 0 to 4 and 6 are done, and step 5 in part. A project
-install is one run of `resolve::Resolver` with one engine, and both ask one `Picker`, as
-the front end does for what's latest (see step 4's notes). What follows
+**Where it stands (PER-133):** steps 0 to 4 and 6 are done, and step 5 in part (what's
+left of it, the engine's staging-@INC scan, is noted there; other-platform pins as graph
+nodes were decided against). A project install is one run of `resolve::Resolver` with one
+engine, and both ask one `Picker`, as the front end does for what's latest (see step 4's
+notes). What follows
 describes where the plan started, then the steps with what each left.
 
 bead had two resolvers that decide versions, and a loop between them:
@@ -316,8 +318,35 @@ Each step keeps the four suites green on its own.
    it as it goes. Adding the nodes would be `keep_reached` run after the walk with its
    result stored in the graph and read back by the snapshot writer: the same second walk,
    plus a node kind every reader of the graph (`artifact(i)`, tree, the closures) has to
-   skip. It becomes worth it when the snapshot writer takes the graph instead of a list of
-   artifacts; `stage_snapshot` doesn't yet.
+   skip.
+
+   **Decided against** (looked at again once the Picker and the worklist were in). What
+   it would take, and what it would buy:
+
+   - The writer can't take one graph. `bead test-deps` writes the snapshot from two walks
+     (the project's, then the test requirements' with `test_deps` set: no "latest" floor,
+     no ceiling), as a list with the second's builds appended; a writer that takes a graph
+     needs a merge of two graphs first, which nothing else wants.
+   - The decision's inputs aren't the graph's: the old snapshot's recorded requirements,
+     the cpanfile evaluated as the other OSes (a perl run, made only when there's a
+     candidate to keep), `full_update`. Its output isn't only nodes either: a dist both
+     snapshots have is written with the union of both machines' requirements, so the edges
+     last, and that union is snapshot text, not a resolved edge (most of its entries reach
+     nothing).
+   - A node without a build breaks what every reader assumes: `artifact(i)` (which
+     panics by design when the repository hasn't the path), `artifacts()`, `paths()`,
+     `picks`, `tree_lines`, `root_nodes`, `find`, both `runtime_closure`s and
+     `runtime_order`, `bead tree --invert`'s requirer listing, `note_dev_releases`. A root edge from
+     the other-OS cpanfile would put an unbuilt dist in the runtime closure, and so in
+     local/ and env.json, unless each of them skips the kind.
+   - Nothing reads the nodes but the writer, in the same function that would add them, and
+     `keep_reached` stays as it is (kept only where the finished snapshot has nothing for
+     the module). So it's the same walk, a node kind, a dozen guards and a graph merge, for
+     no reader and no change in what's written.
+
+   The pins stay what they are: entries the snapshot writer carries over from the old
+   snapshot (`keep_reached`), outside the graph. `bead package` reads them from the
+   snapshot, which is where another machine looks for them.
 
 6. **The perl ceiling at lookup time. Done (ahead of step 4).** Step 1 found a too-new release
    after building it, and each one cost a build and an engine round (HTML::Tagset: 3.24, then
