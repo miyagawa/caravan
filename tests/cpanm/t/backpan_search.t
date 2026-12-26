@@ -4,8 +4,11 @@ site_perl_required();
 use Test::More;
 
 {
+    # an older release cpanmetadb's history places on BackPAN: the configured mirror
+    # is tried first, and has it (cpanminus #703)
     run 'Net::LDAP::Server::Test@0.14';
-    like last_build_log, qr/Fetching .*backpan/;
+    like last_build_log, qr/Fetching \S+Net-LDAP-Server-Test-0\.14\.tar\.gz\n-> OK/;
+    unlike last_build_log, qr/Fetching .*backpan/;
 }
 
 {

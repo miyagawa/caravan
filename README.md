@@ -292,7 +292,10 @@ requires 'Try::Tiny', mirror => 'https://darkpan.example.com/';
 By default bead asks the project's mirror first and then public CPAN:
 CPAN's index, cpanmetadb and MetaCPAN. When the mirror can't be reached, bead
 says so once and looks modules up on CPAN. Each download still tries the mirror
-first, so the install is slower until the mirror is back. Under a cooldown or a
+first, so the install is slower until the mirror is back. A release cpanmetadb
+or MetaCPAN finds on BackPAN or MetaCPAN's CDN also downloads from the mirrors
+first, and from that host only when they don't have it, so a DarkPAN's copy of
+an older release wins. Under a cooldown or a
 `requires 'perl'`, it also asks MetaCPAN for release dates and the perl
 version each release needs. Two modes narrow this:
 

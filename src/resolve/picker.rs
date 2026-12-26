@@ -827,13 +827,20 @@ impl Picker {
         Some(self.cpan_module_from(&found, None))
     }
 
-    /// A dist found in `mirror`'s index downloads from that mirror first.
+    /// A dist found in `mirror`'s index downloads from that mirror first, then from the
+    /// configured mirrors. The host a lookup service named for it (BackPAN, MetaCPAN's CDN)
+    /// comes last, so a DarkPAN's copy of the release wins (cpanminus #703); under
+    /// mirror-only or offline it isn't used.
     pub(crate) fn cpan_module_from(&self, found: &Found, mirror: Option<&str>) -> Dist {
-        let mirrors = match (&found.download_uri, mirror) {
-            (Some(u), _) => vec![u[..u.find("/authors/id/").unwrap_or(u.len())].to_string()],
-            (None, Some(m)) => std::iter::once(m.to_string()).chain(self.mirrors.iter().filter(|x| x.as_str() != m).cloned()).collect(),
-            (None, None) => self.mirrors.clone(),
-        };
+        let mut mirrors: Vec<String> = mirror.map(str::to_string).into_iter().chain(self.mirrors.iter().filter(|x| Some(x.as_str()) != mirror).cloned()).collect();
+        if let Some(u) = &found.download_uri
+            && self.services.mode == crate::sources::Mode::Normal
+        {
+            let base = u[..u.find("/authors/id/").unwrap_or(u.len())].to_string();
+            if !mirrors.iter().any(|m| m.trim_end_matches('/') == base) {
+                mirrors.push(base);
+            }
+        }
         // a Found's path was checked where it was made (index.rs, cooldown.rs); one that
         // wasn't is a dist with nothing to download
         let mut d = Dist::cpan(&found.distfile, None, &mirrors).unwrap_or_else(|e| {
@@ -1288,6 +1295,26 @@ mod tests {
 
     /// One list: the picks and pins, the artifact repository, then where releases are
     /// looked up, cpanm's order by default
+    /// The configured mirrors come before the host a lookup service names (cpanminus #703),
+    /// which mirror-only never uses
+    #[test]
+    fn download_uri_after_the_mirrors() {
+        let dark = "https://darkpan.example";
+        let found = Found { package: "Foo".into(), version: Some("0.28".into()), distfile: "A/AU/AUTHOR/Foo-0.28.tar.gz".into(), download_uri: Some("https://backpan.perl.org/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz".into()) };
+        let uris = |p: &Picker, m: Option<&str>| p.cpan_module_from(&found, m).uris;
+        let p = picker(|o| o.mirrors = vec![dark.into(), "https://www.cpan.org".into()]);
+        assert_eq!(
+            uris(&p, None),
+            ["https://darkpan.example/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz", "https://www.cpan.org/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz", "https://backpan.perl.org/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz"]
+        );
+        assert_eq!(uris(&p, Some("https://www.cpan.org"))[..2], ["https://www.cpan.org/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz", "https://darkpan.example/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz"]);
+        let p = picker(|o| {
+            o.mirror_only = true;
+            o.mirrors = vec![dark.into()];
+        });
+        assert_eq!(uris(&p, None), ["https://darkpan.example/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz"]);
+    }
+
     #[test]
     fn source_order() {
         let p = picker(|_| {});
