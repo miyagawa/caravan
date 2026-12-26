@@ -1555,18 +1555,24 @@ impl Engine {
             if let Some(lowest) = crate::cooldown::lowest_perl_in_range(&self.http, &self.cache_dir, module, version).filter(|p| perl_too_new(p, ceiling)) {
                 let range = version.unwrap_or("0").to_string();
                 let shown = if range.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", range.trim()) } else { range.clone() };
-                job.fail(&format!("No release of {module} matching {shown} runs on perl {}, {}: the oldest needs perl {lowest}", ceiling.canonical(), self.ceiling_name()), true);
+                job.fail(&format!("No release of {module} matching {shown} runs on perl {}, {}: the oldest needs perl {lowest}", self.ceiling_shown(ceiling), self.ceiling_name()), true);
                 self.perl_refused.lock().unwrap().insert(module.to_string(), (range, lowest));
                 return PerlPick::Refused;
             }
-            job.chat(&format!("{} needs perl {want}, newer than {} ({}), and no older {module} is known to fit: using it\n", dist.distvname, self.ceiling_name(), ceiling.canonical()));
+            job.chat(&format!("{} needs perl {want}, newer than {} ({}), and no older {module} is known to fit: using it\n", dist.distvname, self.ceiling_name(), self.ceiling_shown(ceiling)));
             return PerlPick::Fits;
         };
         let older = self.cpan_module_from(&found, None);
-        let allows = if self.perl_ceiling_running { format!("the perl in use is {}", ceiling.canonical()) } else { format!("the cpanfile's requires 'perl' allows {}", ceiling.canonical()) };
+        let allows = if self.perl_ceiling_running { format!("the perl in use is {}", self.ceiling_shown(ceiling)) } else { format!("the cpanfile's requires 'perl' allows {}", self.ceiling_shown(ceiling)) };
         job.diag(&format!("Skipping {} for {module}: it needs perl {want}, and {allows}; using {}\n", dist.distvname, older.distvname), true);
         job.emit(&Event::Resolved { module, dist: &older.distvname, pathname: older.pathname.as_deref() });
         PerlPick::Older(Box::new(older))
+    }
+
+    /// The ceiling's version, in messages: the perl in use as 5.34.1 (not its `$]`,
+    /// 5.034001); `requires 'perl'` as the cpanfile writes it
+    fn ceiling_shown(&self, ceiling: &Version) -> String {
+        if self.perl_ceiling_running { crate::perl::dotted(&ceiling.canonical()) } else { ceiling.canonical() }
     }
 
     /// What the perl ceiling is, in messages

@@ -15,7 +15,7 @@ $web->release('Bead-Test-Ceiling', '1.0');
 $web->release('Bead-Test-Ceiling', '2.0', perl => '5.999');
 local $ENV{BEAD_TEST_WEB} = $web->dir;
 local $ENV{PERL_CARTON_MIRROR} = $web->mirror;
-(my $version = `perl -e 'printf "%.6f", \$]'`) or plan skip_all => "perl doesn't run";
+(my $version = `perl -e 'printf "%vd", \$^V'`) or plan skip_all => "perl doesn't run";
 
 subtest 'the newest release that runs on this perl' => sub {
     my $app = cli(clean => 1);
