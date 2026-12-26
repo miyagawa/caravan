@@ -1287,7 +1287,9 @@ impl App {
             Some(m) => vec![m.clone(), DEFAULT_MIRROR.into()],
             None => vec![DEFAULT_MIRROR.into()],
         };
-        // cpanfile dist/url options (Carmel #72, #96): build those from where the cpanfile says
+        // cpanfile dist/url options (Carmel #72, #96): build those from where the cpanfile says.
+        // A `dist` pin is built by its module's name: the engine takes the dist from the
+        // module's options, with its `mirror` and build options (PER-166)
         let cf = self.cpanfile().ok();
         let mut targets = vec![];
         for (module, req) in &reqs.map {
@@ -1295,9 +1297,8 @@ impl App {
                 continue;
             }
             let opt = cf.as_ref().and_then(|c| c.options_for(module));
-            targets.push(match (opt.and_then(|o| o.url.as_deref()), opt.and_then(|o| o.dist.as_deref())) {
-                (Some(url), _) => self.local_url(url),
-                (None, Some(dist)) => dist.to_string(),
+            targets.push(match opt.and_then(|o| o.url.as_deref()) {
+                Some(url) => self.local_url(url),
                 _ if req == "0" || req.is_empty() => module.clone(),
                 _ => format!("{module}~{req}"),
             });

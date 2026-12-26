@@ -1192,11 +1192,13 @@ impl Engine {
     // ---- artifact repository -----------------------------------------------------------
 
     /// The cpanfile's build options (configure_args, env) for this dist, when it has any:
-    /// set on the module the dist is resolved for, or on its main module (DBD::mysql for
-    /// DBD-mysql), wherever it appears in the tree (PER-73)
+    /// set on the module the dist is resolved for, on its main module (DBD::mysql for
+    /// DBD-mysql), wherever it appears in the tree (PER-73), or on a module pinned to this
+    /// release by `dist` (PER-166)
     fn build_options(&self, dist: &Dist) -> Option<&crate::cpanfile::ModuleOptions> {
         let cf = self.cpanfile_global.get()?;
-        cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || m.replace("::", "-") == dist.dist)).map(|(_, o)| o)
+        let pinned = |o: &crate::cpanfile::ModuleOptions| dist.pathname.is_some() && o.dist.as_deref().and_then(|d| crate::dist::check_pause_path(d).ok()) == dist.pathname;
+        cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || m.replace("::", "-") == dist.dist || pinned(o))).map(|(_, o)| o)
     }
 
     /// The artifact repository's owner directory for a build: the PAUSE id ("" for a git or local build),
