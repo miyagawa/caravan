@@ -188,6 +188,16 @@ pub fn pinned() -> Option<(String, Option<PathBuf>)> {
 /// path to a perl, an installed perl's name, or a version, looked up among installed perls
 /// and, when allowed, downloaded. Anything else (abc, /bin/sh, a missing file) is an error.
 pub fn resolve(spec: &str) -> Result<Option<PathBuf>> {
+    resolve_with(spec, true)
+}
+
+/// `resolve`, downloading a missing version only when `download` (and AUTO_INSTALL) says so;
+/// "latest" without a download is the newest installed release
+fn resolve_with(spec: &str, download: bool) -> Result<Option<PathBuf>> {
+    if spec == "latest" && !download {
+        let newest = installed().into_iter().filter(|f| !is_prerelease(&f.name) && !is_dev(&f.version)).max_by(prefer);
+        return newest.map(|f| Some(f.perl)).ok_or_else(|| anyhow!("no perl is installed: run `bead perl install`"));
+    }
     if spec == "system" {
         return Ok(None);
     }
@@ -206,7 +216,7 @@ pub fn resolve(spec: &str) -> Result<Option<PathBuf>> {
             return perl_at(spec).map(Some);
         }
     }
-    if !AUTO_INSTALL.load(Ordering::Relaxed) {
+    if !AUTO_INSTALL.load(Ordering::Relaxed) || !download {
         bail!("perl {spec} isn't installed: run `bead perl install {spec}`");
     }
     if downloads_disabled() {
@@ -590,6 +600,7 @@ pub const HELP: &str = "Usage: bead perl <command>
     --no-verify           Accept a change to a checksum recorded on first download
                           A published checksum must still match
   find [VERSION]          Print the path to the requested or pinned perl
+                          (never downloads)
   pin VERSION             Write .perl-version here or at the project root
   uninstall VERSION       Remove a perl installed by bead
 
@@ -600,7 +611,7 @@ pub const HELP: &str = "Usage: bead perl <command>
 
 With no version, install and find use BEAD_PERL first, then the nearest
 .perl-version. Without either, install downloads the latest release and find
-fails. Both find and pin download a missing version if needed.
+fails. pin downloads a missing version if needed.
 Downloads are available for macOS and Linux on x86_64 and arm64.
 
 plenv also reads .perl-version. If plenv lacks that version, plain perl through
@@ -665,7 +676,8 @@ pub fn main(args: &[String]) -> Result<()> {
                 Some(s) => (s.to_string(), None),
                 None => pinned().map(|(v, file)| (v, Some(file))).ok_or_else(|| anyhow!("no perl pinned here (no .perl-version)"))?,
             };
-            let found = resolve(&spec).map_err(|e| match from {
+            // never downloads, as `uv python find` doesn't
+            let found = resolve_with(&spec, false).map_err(|e| match from {
                 Some(Some(f)) => anyhow!("the perl pinned in {}: {e:#}", f.display()),
                 Some(None) => anyhow!("BEAD_PERL={spec}: {e:#}"),
                 None => e,

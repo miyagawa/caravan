@@ -1009,6 +1009,8 @@ upgrades go to site, which Bead::Isolate hides.
   - `bead install`, carmel and carton use the pin and download it if it's missing. The cpanm
     interface ignores pins, and its plenv shim resolution is unchanged.
   - `--perl` takes a version as well as a path.
+- `bead perl find` never downloads, as `uv python find` doesn't: a version that isn't installed
+  is an error pointing to `bead perl install VERSION`; `find latest` is the newest installed.
 - Without a pin, a cpanfile `requires 'perl', R` (the cpanfile the command acts on: `--cpanfile
   FILE`'s, else the root's) that the PATH perl doesn't satisfy selects the
   highest installed perl that does, or installs the newest prebuilt release that does.

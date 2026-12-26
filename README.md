@@ -748,8 +748,10 @@ doesn't add its own perls to plenv.
 
 `bead perl find` without a version checks `BEAD_PERL`, then the nearest
 `.perl-version`. It fails if neither is set. You can also ask for a version
-directly with `bead perl find 5.44`. Like `pin`, `find` downloads a missing
-version. `bead perl uninstall VERSION` removes a perl that bead installed, and
+directly with `bead perl find 5.44`. `find` never downloads: for a version
+that isn't installed it fails and says to run `bead perl install VERSION`.
+
+`bead perl uninstall VERSION` removes a perl that bead installed, and
 names the [tools](#install-commands-on-your-path) that ran on it.
 
 For a new project, `bead init --perl 5.44` creates the cpanfile and pins the
