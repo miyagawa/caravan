@@ -89,6 +89,37 @@ thread_local! {
     /// dependency (or by one): its steps then take build slots before others (PER-84).
     static CUR_TASK: std::cell::Cell<Option<TaskId>> = const { std::cell::Cell::new(None) };
     static URGENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// this thread's module lookup (search_module): whether a source answered (found it or
+    /// said it hasn't it), and the network errors of the ones that couldn't (PER-164). A
+    /// source the run may not ask (crate::sources) isn't asked, so it's neither.
+    static LOOKUP: std::cell::RefCell<(bool, Vec<String>)> = const { std::cell::RefCell::new((false, Vec::new())) };
+    /// why this thread's last download or clone failed (fetch_module, git_clone)
+    static FETCH_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn fetch_failed(e: String) {
+    FETCH_ERROR.with(|f| *f.borrow_mut() = Some(mask_uri_passwords(&e)));
+}
+
+fn take_fetch_error() -> Option<String> {
+    FETCH_ERROR.with(|f| f.borrow_mut().take())
+}
+
+/// A source answered this thread's lookup
+fn lookup_answered() {
+    LOOKUP.with(|l| l.borrow_mut().0 = true);
+}
+
+/// A source couldn't be reached for this thread's lookup
+fn lookup_failed(e: &str) {
+    LOOKUP.with(|l| l.borrow_mut().1.push(mask_uri_passwords(e.trim())));
+}
+
+/// The network errors of this thread's last lookup, when no source answered it: every one
+/// it asked failed (an unreachable mirror isn't "not on CPAN"). Cleared.
+fn take_lookup_errors() -> Vec<String> {
+    let (answered, errors) = LOOKUP.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    if answered { vec![] } else { errors }
 }
 
 /// Sets this thread's task and urgency, and puts the old ones back when dropped (a dependency
@@ -315,8 +346,25 @@ impl State {
     }
 }
 
-/// A mirror's 02packages, loaded at most once and shared between jobs.
-type IndexCell = Arc<OnceLock<Option<Arc<PackagesIndex>>>>;
+/// A lookup service's answer: what it found, if anything; a network error is logged and
+/// noted for the lookup's error (PER-164), not taken for "not there"
+fn asked(log: &Logger, r: Result<Option<Found>>) -> Option<Found> {
+    match r {
+        Ok(f) => {
+            lookup_answered();
+            f
+        }
+        Err(e) => {
+            let e = mask_uri_passwords(&e.to_string());
+            log.chat(&format!("! {e}\n"));
+            lookup_failed(&e);
+            None
+        }
+    }
+}
+
+/// A mirror's 02packages, loaded at most once and shared between jobs (or why it couldn't be).
+type IndexCell = Arc<OnceLock<Result<Arc<PackagesIndex>, String>>>;
 
 pub struct Engine {
     /// can this perl build XS? (probed once per perl, in the background; PER-54)
@@ -380,6 +428,11 @@ pub struct Engine {
     /// modules no release of which, within what's asked of them, runs on the perl ceiling
     /// (PER-35): module => (the range, the lowest perl a release in it needs)
     perl_refused: Mutex<BTreeMap<String, (String, String)>>,
+    /// modules no source could be asked about: every one failed with a network error
+    /// (PER-164): module => the errors
+    unreachable: Mutex<BTreeMap<String, Vec<String>>>,
+    /// modules whose archive couldn't be downloaded, or repository cloned: module => why
+    fetch_failed: Mutex<BTreeMap<String, String>>,
     local_versions: Mutex<HashMap<String, Option<String>>>,
     mirror_indexes: Mutex<HashMap<String, IndexCell>>,
     local_index: OnceLock<Option<PackagesIndex>>,
@@ -553,6 +606,8 @@ impl Engine {
             install_lock: Mutex::new(()),
             installed_dists: AtomicUsize::new(0),
             bailed: Mutex::new(BTreeMap::new()),
+            unreachable: Mutex::new(BTreeMap::new()),
+            fetch_failed: Mutex::new(BTreeMap::new()),
             perl_refused: Mutex::new(BTreeMap::new()),
             local_versions: Mutex::new(HashMap::new()),
             mirror_indexes: Mutex::new(HashMap::new()),
@@ -1020,12 +1075,25 @@ impl Engine {
             }
         }
 
+        let _ = (take_lookup_errors(), take_fetch_error());
         let Some(mut dist) = self.resolve_name(job, module, version, dep) else {
             let what = match version {
                 Some(v) => format!("{module} ({v})"),
                 None => module.to_string(),
             };
             job.emit(&Event::ResolveFailed { module });
+            // no source could be asked: the network, not CPAN, is why (bead's own commands
+            // say it in their error)
+            let errors = take_lookup_errors();
+            if !errors.is_empty() {
+                let list: String = errors.iter().map(|e| format!("\n!   {e}")).collect();
+                job.diag(&format!("! Couldn't reach any source to look {module} up:{list}\n"), !self.opts.no_summary);
+                self.unreachable.lock().unwrap().insert(module.to_string(), errors);
+            }
+            // a git target that didn't clone
+            if let Some(e) = take_fetch_error() {
+                self.fetch_failed.lock().unwrap().insert(module.to_string(), e);
+            }
             // bead's own commands explain a missing module themselves
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
             return DepOutcome::Failed;
@@ -1155,7 +1223,10 @@ impl Engine {
                 None => self.fetch_module(job, &mut dist),
             };
             let Some(dir) = dir else {
-                job.fail(&format!("Failed to fetch distribution {}", dist.distvname), true);
+                let why = take_fetch_error().unwrap_or_default();
+                let name = if dist.distvname.is_empty() { dist.uris.first().map(|u| mask_uri_passwords(u)).unwrap_or_default() } else { dist.distvname.clone() };
+                job.fail(&format!("Failed to fetch distribution {name}{}", if why.is_empty() { String::new() } else { format!(": {why}") }), true);
+                self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
                 return DepOutcome::Failed;
             };
             if let Some(c) = ceiling.filter(|_| tries < 4) {
@@ -1382,6 +1453,16 @@ impl Engine {
         self.bailed.lock().unwrap().clone()
     }
 
+    /// the modules no source could be asked about, with the network errors (PER-164)
+    pub fn unreachable(&self) -> BTreeMap<String, Vec<String>> {
+        self.unreachable.lock().unwrap().clone()
+    }
+
+    /// the modules whose archive couldn't be downloaded, or repository cloned, and why
+    pub fn fetch_failures(&self) -> BTreeMap<String, String> {
+        self.fetch_failed.lock().unwrap().clone()
+    }
+
     /// the modules passed over unbuilt because no release in their range runs on the perl
     /// ceiling: module => (the range, the lowest perl a release in it needs)
     pub fn perl_refused(&self) -> BTreeMap<String, (String, String)> {
@@ -1606,18 +1687,27 @@ impl Engine {
         let dir = self.base.join(format!(".git-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         job.start(Step::Clone(shown.clone()));
-        let git = |args: &[&str], cwd: &Path| -> bool {
+        // Err: what git said went wrong, for the error
+        let git = |args: &[&str], cwd: &Path| -> Result<(), String> {
             let out = std::process::Command::new("git").args(args).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output();
             match out {
                 Ok(o) => {
                     // git may say the URL
+                    let err = String::from_utf8_lossy(&o.stderr);
                     self.log.log(&String::from_utf8_lossy(&o.stdout));
-                    self.log.log(&String::from_utf8_lossy(&o.stderr));
-                    o.status.success()
+                    self.log.log(&err);
+                    if o.status.success() {
+                        return Ok(());
+                    }
+                    // its error lines (`ERROR: Repository not found.`, `fatal: ...`), not the advice after them
+                    let lines: Vec<&str> = err.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                    let said: Vec<&str> = lines.iter().copied().filter(|l| ["fatal:", "error:", "ERROR:", "remote:"].iter().any(|p| l.starts_with(p))).take(2).collect();
+                    let said = if said.is_empty() { lines.last().copied().unwrap_or("git failed").to_string() } else { said.join(" ") };
+                    Err(mask_uri_passwords(&said))
                 }
                 Err(e) => {
                     self.log.log(&format!("! Couldn't run git: {e}\n"));
-                    false
+                    Err(format!("couldn't run git: {e}"))
                 }
             }
         };
@@ -1627,15 +1717,17 @@ impl Engine {
             args.extend(["--depth", "1"]);
         }
         args.extend([url, &dirs]);
-        if !git(&args, &self.base) {
-            job.fail(&format!("Failed cloning git repository {shown}"), true);
+        if let Err(e) = git(&args, &self.base) {
+            job.fail(&format!("Failed cloning git repository {shown}: {e}"), true);
+            fetch_failed(format!("cloning {shown} failed: {e}"));
             return None;
         }
         job.ok("");
         if let Some(rev) = rev {
             job.start(Step::Checkout(rev.to_string()));
-            if !git(&["checkout", "--quiet", rev], &dir) {
-                job.fail(&format!("Failed to checkout '{rev}'"), true);
+            if let Err(e) = git(&["checkout", "--quiet", rev], &dir) {
+                job.fail(&format!("Failed to checkout '{rev}': {e}"), true);
+                fetch_failed(format!("checking out '{rev}' of {shown} failed: {e}"));
                 return None;
             }
             job.ok("");
@@ -1689,6 +1781,9 @@ impl Engine {
     fn search_module(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<(Dist, bool)> {
         let vs = version.unwrap_or("");
         for src in self.lookups() {
+            if matches!(src, Lookup::Pins { .. } | Lookup::IndexFile(..)) {
+                lookup_answered();
+            }
             match src {
                 Lookup::Pins { name, strict } => {
                     job.emit(&Event::Resolving { module, via: Via::Pins(&mask_uri_passwords(&name)) });
@@ -1707,7 +1802,7 @@ impl Engine {
                 Lookup::Preferred(mirror) => {
                     job.emit(&Event::Resolving { module, via: Via::Mirror(&mask_uri_passwords(&mirror)) });
                     job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
-                    if let Some(f) = self.mirror_index(&mirror).and_then(|i| i.lookup(module))
+                    if let Some(f) = self.mirror_index_asked(&mirror).and_then(|i| i.lookup(module))
                         && satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))
                     {
                         return Some((self.cpan_module_from(&f, Some(&mirror)), crate::cooldown::public_cpan(&mirror)));
@@ -1726,7 +1821,7 @@ impl Engine {
                 Lookup::Index(mirror) => {
                     job.emit(&Event::Resolving { module, via: Via::Mirror(&mask_uri_passwords(&mirror)) });
                     job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
-                    let found = self.mirror_index(&mirror).and_then(|i| i.lookup(module));
+                    let found = self.mirror_index_asked(&mirror).and_then(|i| i.lookup(module));
                     if let Some(f) = &found
                         && self.search_common(job, found.clone(), version).is_some()
                     {
@@ -1794,16 +1889,35 @@ impl Engine {
             m.entry(format!("file:{}", file.display())).or_insert_with(|| Arc::new(OnceLock::new())).clone()
         };
         cell.get_or_init(|| match PackagesIndex::load_file(file) {
-            Ok(i) => Some(Arc::new(i)),
+            Ok(i) => Ok(Arc::new(i)),
             Err(e) => {
                 self.log.chat(&format!("! {e}\n"));
-                None
+                Err(e.to_string())
             }
         })
         .clone()
+        .ok()
     }
 
     fn mirror_index(&self, mirror: &str) -> Option<Arc<PackagesIndex>> {
+        self.mirror_index_result(mirror).ok()
+    }
+
+    /// `mirror_index` for a lookup: the mirror answered it, or couldn't be reached
+    fn mirror_index_asked(&self, mirror: &str) -> Option<Arc<PackagesIndex>> {
+        match self.mirror_index_result(mirror) {
+            Ok(i) => {
+                lookup_answered();
+                Some(i)
+            }
+            Err(e) => {
+                lookup_failed(&e);
+                None
+            }
+        }
+    }
+
+    fn mirror_index_result(&self, mirror: &str) -> Result<Arc<PackagesIndex>, String> {
         let cell = {
             let mut m = self.mirror_indexes.lock().unwrap();
             m.entry(mirror.to_string()).or_insert_with(|| Arc::new(OnceLock::new())).clone()
@@ -1811,10 +1925,11 @@ impl Engine {
         cell.get_or_init(|| {
             let _g = self.fetch_sem.acquire();
             match index::mirror_index(&self.http, &self.cache_dir, mirror, Duration::from_secs(3600)) {
-                Ok(i) => Some(Arc::new(i)),
+                Ok(i) => Ok(Arc::new(i)),
                 Err(e) => {
-                    self.log.chat(&format!("! {}\n", mask_uri_passwords(&e.to_string())));
-                    None
+                    let e = mask_uri_passwords(&e.to_string());
+                    self.log.chat(&format!("! {e}\n"));
+                    Err(e)
                 }
             }
         })
@@ -1846,7 +1961,7 @@ impl Engine {
         job.chat(&format!("Searching {module} ({vs}) on cpanmetadb ...\n"));
         let found = {
             let _g = self.fetch_sem.acquire();
-            index::search_cpanmetadb(&self.http, &self.opts.cpanmetadb, module, if ranged { version } else { None }, self.opts.metadb_newest_first).ok().flatten()
+            asked(&self.log, index::search_cpanmetadb(&self.http, &self.opts.cpanmetadb, module, if ranged { version } else { None }, self.opts.metadb_newest_first))
         };
         if let Some(d) = self.search_common(job, found, version) {
             return Some(d);
@@ -1865,7 +1980,7 @@ impl Engine {
         job.chat(&format!("Searching {module} ({vs}) on metacpan ...\n"));
         let found = {
             let _g = self.fetch_sem.acquire();
-            index::search_metacpan(&self.http, module, version.filter(|v| !v.is_empty() && *v != "0"), dev).ok().flatten()
+            asked(&self.log, index::search_metacpan(&self.http, module, version.filter(|v| !v.is_empty() && *v != "0"), dev))
         };
         if let Some(d) = self.search_common(job, found, version) {
             return Some(d);
@@ -1878,6 +1993,16 @@ impl Engine {
 
     fn fetch_module(&self, job: &mut Job, dist: &mut Dist) -> Option<PathBuf> {
         let uris = with_cpan_fallback(&dist.uris);
+        // why each url failed, for the dist's error
+        let mut causes: Vec<String> = vec![];
+        let r = self.fetch_module_from(job, dist, uris, &mut causes);
+        if r.is_none() {
+            fetch_failed(causes.join("; "));
+        }
+        r
+    }
+
+    fn fetch_module_from(&self, job: &mut Job, dist: &mut Dist, uris: Vec<String>, causes: &mut Vec<String>) -> Option<PathBuf> {
         'uris: for uri in uris {
             let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.clone() };
             let name = fname.rsplit('/').next().unwrap_or(&fname).to_string();
@@ -1891,6 +2016,7 @@ impl Engine {
                 Ok(d) => d,
                 Err(e) => {
                     job.fail(&format!("Not fetching {uri}: {e}"), false);
+                    causes.push(format!("not fetching {uri}: {e}"));
                     continue 'uris;
                 }
             };
@@ -1906,24 +2032,23 @@ impl Engine {
             let mut refetched = false;
             let dir = loop {
                 job.start(Step::Fetch(mask_uri_passwords(&uri)));
-                let mut file = ahead.is_some().then(|| dest.clone());
-                for _try in 0..3 {
-                    if file.is_some() {
-                        break;
+                // once: a 404 won't pass, and Http has retried what might (a dropped
+                // connection, a 5xx)
+                let file = match ahead.is_some() {
+                    true => Ok(dest.clone()),
+                    false => match self.download_cached(dist, &uri, &dest) {
+                        Ok(true) => Ok(dest.clone()),
+                        Ok(false) => Err("not found (HTTP 404)".to_string()),
+                        Err(e) => Err(mask_uri_passwords(e.to_string().trim())),
+                    },
+                };
+                let file = match file {
+                    Ok(f) => f,
+                    Err(why) => {
+                        job.fail(&mask_uri_passwords(&format!("Failed to download {uri}: {why}")), false);
+                        causes.push(mask_uri_passwords(&format!("{uri}: {why}")));
+                        continue 'uris;
                     }
-                    let why = match self.download_cached(dist, &uri, &dest) {
-                        Ok(true) => {
-                            file = Some(dest.clone());
-                            break;
-                        }
-                        Ok(false) => "not found (HTTP 404)".to_string(),
-                        Err(e) => mask_uri_passwords(e.to_string().trim()),
-                    };
-                    job.fail(&mask_uri_passwords(&format!("Download {uri} failed: {why}. Retrying ... ")), false);
-                }
-                let Some(file) = file else {
-                    job.fail(&mask_uri_passwords(&format!("Failed to download {uri}")), false);
-                    continue 'uris;
                 };
                 job.ok("");
 
@@ -1976,6 +2101,7 @@ impl Engine {
                     }
                     Err(e) => {
                         job.fail(&format!("Failed to unpack {name}: {e}"), false);
+                        causes.push(format!("failed to unpack {name}: {e}"));
                         continue 'uris;
                     }
                 }

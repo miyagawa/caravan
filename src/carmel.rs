@@ -951,6 +951,10 @@ struct App {
     build_failure: std::cell::RefCell<Option<PathBuf>>,
     /// the last build's dists that stopped because a dependency failed (Engine::bailed)
     bailed: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
+    /// the last build's modules whose archive or repository couldn't be fetched, and why;
+    /// and those no source could be asked about, with the network errors (PER-164)
+    fetch_failed: std::cell::RefCell<BTreeMap<String, String>>,
+    unreachable: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// the last build's modules no release of which, in the range asked, runs on the
     /// cpanfile's requires 'perl': module => (range, the lowest perl one needs) (PER-35)
     perl_refused: std::cell::RefCell<BTreeMap<String, (String, String)>>,
@@ -972,7 +976,7 @@ struct App {
 
 impl App {
     fn new(verbose: bool) -> App {
-        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), perl_refused: Default::default(), perl_unfit: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
+        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_unfit: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
     }
 
     fn perl(&self) -> &Perl {
@@ -1184,13 +1188,43 @@ impl App {
     /// A mirror's 02packages, fetched (or read from the hour-old cache) and parsed once per
     /// run per mirror; None if it can't be had.
     fn mirror_index(&self, mirror: &str) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
-        type Indexes = std::sync::Mutex<HashMap<String, Option<std::sync::Arc<crate::index::PackagesIndex>>>>;
+        self.mirror_index_result(mirror).ok()
+    }
+
+    /// A mirror's index, or why it couldn't be fetched
+    fn mirror_index_result(&self, mirror: &str) -> Result<std::sync::Arc<crate::index::PackagesIndex>, String> {
+        type Indexes = std::sync::Mutex<HashMap<String, Result<std::sync::Arc<crate::index::PackagesIndex>, String>>>;
         static INDEXES: OnceLock<Indexes> = OnceLock::new();
         let key = mirror.trim_end_matches('/').to_string();
         let mut map = INDEXES.get_or_init(Default::default).lock().unwrap();
         map.entry(key.clone())
-            .or_insert_with(|| crate::index::mirror_index(&self.http, &cache_dir(), &key, std::time::Duration::from_secs(3600)).ok().map(std::sync::Arc::new))
+            .or_insert_with(|| {
+                crate::index::mirror_index(&self.http, &cache_dir(), &key, std::time::Duration::from_secs(3600))
+                    .map(std::sync::Arc::new)
+                    .map_err(|e| crate::log::mask_uri_passwords(&e.to_string()))
+            })
             .clone()
+    }
+
+    /// Why `module` couldn't be looked up, when it's the network: the engine reached no
+    /// source for it, or an index to say what's latest didn't download. Not a source the
+    /// run may not ask (mirror-only, --cached): that's not asked at all.
+    fn lookup_failure(&self, module: &str, mirror: Option<&str>) -> Option<Vec<String>> {
+        if let Some(e) = self.unreachable.borrow().get(module) {
+            return Some(e.clone());
+        }
+        let mut errors = vec![];
+        if let Some(m) = mirror
+            && let Err(e) = self.mirror_index_result(m)
+        {
+            errors.push(e);
+        }
+        if self.sources().allows(crate::sources::Service::CpanIndex)
+            && let Err(e) = self.mirror_index_result(DEFAULT_MIRROR)
+        {
+            errors.push(e);
+        }
+        (!errors.is_empty()).then_some(errors)
     }
 
     /// Public CPAN's index, as a fallback past the project mirror: None when the run may
@@ -1486,6 +1520,8 @@ impl App {
         let artifacts = engine.artifacts();
         let log = engine.log_path();
         *self.bailed.borrow_mut() = engine.bailed();
+        *self.fetch_failed.borrow_mut() = engine.fetch_failures();
+        *self.unreachable.borrow_mut() = engine.unreachable();
         *self.perl_refused.borrow_mut() = engine.perl_refused();
         drop(engine);
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1604,6 +1640,13 @@ impl App {
 
     /// bead's own commands: why `module` (wanted as `req`) has no artifact after a build
     fn explain_missing(&self, module: &str, req: &str, mirror: Option<&str>) -> String {
+        // its archive or repository didn't download: that's why, not its build (PER-164)
+        if let Some(why) = self.fetch_failed.borrow().get(module) {
+            let src = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone())));
+            let from = src.map(|s| format!(" (from {})", crate::log::mask_uri_passwords(&s))).unwrap_or_default();
+            let why = if why.is_empty() { String::new() } else { format!(": {why}") };
+            return format!("error: {module}{from} couldn't be fetched{why}\n");
+        }
         // the cpanfile names where it comes from (dist, url, git): CPAN's index isn't the
         // question, its build is
         if let Some(src) = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone()))) {
@@ -1631,6 +1674,11 @@ impl App {
         let sources = self.sources();
         match latest {
             None if cached() => format!("error: {module} isn't in vendor/cache (bead install --cached)\n"),
+            // a mirror that couldn't be reached isn't "not on CPAN"
+            None if let Some(errors) = self.lookup_failure(module, mirror) => {
+                let list: String = errors.iter().map(|e| format!("  {e}\n")).collect();
+                format!("error: {module} couldn't be looked up: no source could be reached\n{list}")
+            }
             None if sources.mode != crate::sources::Mode::Normal => format!("error: {module} isn't on the project's mirror, and {}: CPAN wasn't asked\n", sources.why()),
             None => format!("error: {module} isn't on CPAN{}\n", if mirror.is_some() { " or the project's mirror" } else { "" }),
             Some(f) => {
@@ -1736,7 +1784,9 @@ impl App {
         }
         let res = self.edit_and_install(&path, old, &text);
         if res.is_err() {
-            for (m, src) in &guessed {
+            // a source that didn't download isn't about the name (PER-164)
+            let fetch = |m: &str| self.fetch_failed.borrow().contains_key(m) || self.unreachable.borrow().contains_key(m);
+            for (m, src) in guessed.iter().filter(|(m, _)| !fetch(m)) {
                 eprintln!("! {m} was guessed from {src}'s name; if the dist's main module is another, name it: bead add Its::Module={src}");
             }
         }
