@@ -442,7 +442,7 @@ fn dists(n: usize, word: &str) -> String {
 /// A front end's event ([`report`]) on the terminal: the text, and whether it goes to stderr
 fn report_text(ev: &Event, verbose: bool) -> Option<(String, bool)> {
     Some(match ev {
-        Event::Summary { .. } => (main_cli_report_text(ev)?.0, false),
+        Event::Summary { dists: n, built, secs, changes, .. } => (summary_text(*n, *built, *secs, changes), false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbose), false),
         Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint), true),
         _ => return None,
@@ -515,8 +515,24 @@ fn change_lines(changes: &[Change], all: bool) -> String {
     out
 }
 
-/// bead's own commands' summaries ([`report`]) on stderr: the text, and whether it's an
-/// error (shown with -q too)
+/// A run's summary, the same for the main CLI and the front ends: "Installed 3 dists in
+/// 1.20s (built 1, reused 2)" and the snapshot's changes
+fn summary_text(n: usize, built: usize, secs: f64, changes: &[Change]) -> String {
+    let took = if secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
+    // a dist built twice (a second pass) isn't counted past the total
+    let built = built.min(n);
+    let how = match (built, n - built) {
+        (0, _) => "all reused".to_string(),
+        (b, 0) => format!("built {b}"),
+        (b, r) => format!("built {b}, reused {r}"),
+    };
+    let mut out = format!("Installed {} in {took} ({how})\n", dists(n, "dist"));
+    out.push_str(&change_lines(changes, verbose_steps()));
+    out
+}
+
+/// The main CLI's summaries ([`report`]) on stderr: the text, and whether it's an error
+/// (shown with -q too)
 fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
     Some(match ev {
         Event::Installed { n, into, kept, perl } => {
@@ -528,19 +544,7 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
             };
             (format!("Installed {} into {}{perl}{extra}\n", dists(*n, "dist"), tilde(into)), false)
         }
-        Event::Summary { dists: n, built, secs, changes, .. } => {
-            let took = if *secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
-            // a dist built twice (a second pass) isn't counted past the total
-            let built = (*built).min(*n);
-            let how = match (built, n - built) {
-                (0, _) => "all reused".to_string(),
-                (b, 0) => format!("built {b}"),
-                (b, r) => format!("built {b}, reused {r}"),
-            };
-            let mut out = format!("Installed {} in {took} ({how})\n", dists(*n, "dist"));
-            out.push_str(&change_lines(changes, verbose_steps()));
-            (out, false)
-        }
+        Event::Summary { dists: n, built, secs, changes, .. } => (summary_text(*n, *built, *secs, changes), false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbosity() == Some(Verbosity::Raw)), false),
         // how to narrow a build failure down: with -v
         Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint && verbose_steps()), true),
