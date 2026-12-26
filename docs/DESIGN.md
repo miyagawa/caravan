@@ -1158,7 +1158,10 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   (`-e`, `-MFoo`) goes to the project's perl, anything else runs as with exec. (Carmel's
   `run`, exec without replacing the process, isn't native; `bead carmel run` keeps it.)
 - Security advisories (`audit.rs`): the CPAN Security Group's release file and live feed,
-  both cached in `$BEAD_CACHE_DIR/audit`. `bead audit`, `audit --fix`, `update` and
+  both cached in `$BEAD_CACHE_DIR/audit`. The live feed's entry wins over the release file's
+  for the same advisory, and takes the release file's `fixed_versions` (the feed has none)
+  when the two give the same affected versions; otherwise its fixed versions stay empty
+  (unknown), in the text report and in `--json`. `bead audit`, `audit --fix`, `update` and
   `list --outdated` ask for both again on every run, at once, sending back the ETag and
   Last-Modified the server gave (kept in `<file>.validators`; the live feed's nginx compares
   If-Modified-Since exactly, so the copy's mtime never got a 304), and asking for gzip,

@@ -159,11 +159,19 @@ pub fn from_live(v: &Value) -> Vec<Advisory> {
     out
 }
 
-/// The live feed's advisories, then the release file's that it doesn't have.
+/// The live feed's advisories, then the release file's that it doesn't have. The live feed
+/// has no fixed versions: a live advisory takes the release file's for the same one (by id,
+/// else by dist and CVE) when both give the same affected versions, so they agree.
 pub fn merge(release: Vec<Advisory>, live: Vec<Advisory>) -> Vec<Advisory> {
     let ids: HashSet<String> = live.iter().map(|a| a.id.clone()).collect();
     let cves: HashSet<(String, String)> = live.iter().flat_map(|a| a.cves.iter().map(|c| (a.dist.clone(), c.clone()))).collect();
     let mut out = live;
+    for a in out.iter_mut().filter(|a| a.fixed.is_empty()) {
+        let same = |r: &&Advisory| r.id == a.id || r.dist == a.dist && r.cves.iter().any(|c| a.cves.contains(c));
+        if let Some(r) = release.iter().filter(same).find(|r| r.affected == a.affected) {
+            a.fixed = r.fixed.clone();
+        }
+    }
     out.extend(release.into_iter().filter(|a| !ids.contains(&a.id) && !a.cves.iter().any(|c| cves.contains(&(a.dist.clone(), c.clone())))));
     out
 }
@@ -537,5 +545,28 @@ mod tests {
         let live = vec![adv("CPANSA-Foo-1", "CVE-1", "live"), adv("CPANSA-Foo-2", "CVE-2", "live"), adv("CVE-4", "CVE-4", "live")];
         let m: Vec<(String, &str)> = merge(release, live).into_iter().map(|a| (a.id, a.source)).collect();
         assert_eq!(m, vec![("CPANSA-Foo-1".into(), "live"), ("CPANSA-Foo-2".into(), "live"), ("CVE-4".into(), "live"), ("CPANSA-Foo-3".into(), "release")]);
+    }
+
+    #[test]
+    fn live_advisory_takes_the_release_files_fixed_versions() {
+        let adv = |id: &str, affected: &str, fixed: &[&str], src: &'static str| Advisory {
+            id: id.into(),
+            dist: "Foo".into(),
+            cves: vec![format!("CVE-{id}")],
+            severity: None,
+            description: String::new(),
+            reported: None,
+            affected: vec![affected.into()],
+            fixed: fixed.iter().map(|s| s.to_string()).collect(),
+            references: vec![],
+            source: src,
+        };
+        let release = vec![adv("1", "<1.5", &[">=1.5"], "release"), adv("2", "<2.0", &[">=2.0"], "release")];
+        // 2's affected range changed since the release file: its fixed versions may not hold
+        let live = vec![adv("1", "<1.5", &[], "live"), adv("2", "<2.1", &[], "live")];
+        let m = merge(release, live);
+        assert_eq!(m[0].fixed, vec![">=1.5".to_string()]);
+        assert!(m[1].fixed.is_empty());
+        assert!(m[1].affects("2.0"));
     }
 }
