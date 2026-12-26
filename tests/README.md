@@ -38,6 +38,13 @@ before any test runs. A test that needs one sets it itself. Kept, as the harness
 `BEAD_TEST_*`, `BEAD_BIN`, and where perls are installed (`PLENV_ROOT`, `PERLBREW_ROOT`).
 `PERL5LIB` is set to the harness's own `tests/lib` and `tests/.deps`.
 
+The tests don't change the source tree. Builds write into a dist's dir (`Makefile`,
+`MYMETA.*`, `inc/`), so each cpanm test file runs from its own temp copy of the suite root
+(`testdist/` copied, `t/` and `xt/` linked), removed at exit (kept with `NO_CLEANUP=1`).
+Shared state goes to `tests/.tmp/`, which is ignored. After a full run,
+`git status --porcelain --ignored tests/` lists only `tests/.deps/`, `tests/.tmp/` and
+`tests/.scratch-perl/`.
+
 ## Logs are not part of the contract
 
 bead's output and logs don't have to match the originals'. Where a test matched a log

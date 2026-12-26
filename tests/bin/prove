@@ -13,6 +13,8 @@
 # PLENV_VERSION are unset. Kept, as inputs: BEAD_TEST_* (tests/README.md), BEAD_BIN, and
 # where perls are installed (PLENV_ROOT, PERLBREW_ROOT). Bead::Test does the same for a
 # test file run with plain prove. A test that needs one of these sets it itself.
+# Tests don't write into the source tree: the cpanm suite builds testdist/ from a copy
+# per test file (Bead::Test::Cpanm), and state goes to tests/.tmp (ignored).
 set -e
 for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
   case $v in
