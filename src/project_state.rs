@@ -39,6 +39,9 @@ pub(crate) fn set_named(arg: Option<&str>) -> Result<(), String> {
         Some("") => return Err("--cpanfile needs a file".into()),
         Some(a) => {
             let p = absolute_cpanfile(a);
+            if p.exists() && !p.is_file() {
+                return Err(format!("--cpanfile {a}: {}", crate::cpanfile::NOT_A_FILE));
+            }
             if !p.is_file() {
                 return Err(format!("--cpanfile {a}: there's no {}", p.display()));
             }

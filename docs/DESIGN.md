@@ -749,6 +749,11 @@ cpanfile's real path, mtime and size and the perl's device and inode, so `bin/pe
 `bin/perl5.34.1` are one perl): perl selection and the install read the same evaluation, and
 `add`/`remove` drop it when they rewrite the file. exec and run don't evaluate it at all while
 env.json is current (see `bead run` below).
+A cpanfile that isn't a regular file (`--cpanfile <(curl ...)` in `bead cpm install` and
+`bead cpanm --installdeps`, as cpm and cpanm take it) is read once, evaluated from a copy in
+the temp directory and kept for the run, since a pipe can't be read twice; its relative
+`file:` urls and mirrors are from the working directory. The project commands (the main
+CLI's, carton's, carmel's) refuse one, saying why: the snapshot goes next to the cpanfile.
 
 A local `url` (`file:rel`, `file:/abs`, `file:///abs`, a plain path) is made absolute when
 the cpanfile is read, against the directory of the cpanfile's real path, so a symlinked

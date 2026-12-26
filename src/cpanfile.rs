@@ -43,6 +43,10 @@ impl ModuleOptions {
     }
 }
 
+/// Why a project can't take its cpanfile from a pipe (`--cpanfile <(...)`): its snapshot and
+/// state go next to the cpanfile
+pub const NOT_A_FILE: &str = "it isn't a regular file (a pipe?). A project's cpanfile has to be a file: its cpanfile.snapshot goes next to it. To install a cpanfile's requirements without a project, use `bead cpm install --cpanfile` or `bead cpanm --installdeps --cpanfile`";
+
 #[derive(Clone, Debug, Default)]
 pub struct CpanFile {
     pub prereqs: Prereqs,
@@ -57,12 +61,15 @@ impl CpanFile {
     /// Evaluated once per process for each cpanfile and perl (`LOADED`): perl selection,
     /// the install and exec all read the same one.
     pub fn load(path: &Path, perl: Option<&Path>) -> Result<CpanFile> {
-        if !path.is_file() {
+        if !path.exists() {
             bail!("reading {}: no such file", path.display());
         }
         let Some(perl) = perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl")) else {
             bail!("reading {}: no perl to evaluate it", path.display());
         };
+        if !path.is_file() {
+            return load_stream(path, &perl);
+        }
         let key = LoadKey::new(path, &perl);
         if let Some(k) = &key
             && let Some((_, cf)) = loaded().iter().find(|(l, _)| l == k)
@@ -115,8 +122,7 @@ impl CpanFile {
     /// Local `url`s made absolute against the directory of the cpanfile's real path, so a
     /// symlinked cpanfile reads `file:patches/x` next to the file it links to (as cpanm does)
     pub(crate) fn absolute_urls(&mut self, path: &Path) -> Result<()> {
-        let dir = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).ok().and_then(|p| p.parent().map(Path::to_path_buf));
-        if let Some(dir) = dir {
+        if let Some(dir) = base_dir(path) {
             for (m, o) in self.options.iter_mut() {
                 if let Some(u) = &o.url {
                     o.url = Some(local_url(u, &dir).map_err(|e| anyhow!("{}: {m}: {e}", path.display()))?);
@@ -130,7 +136,7 @@ impl CpanFile {
     /// made absolute against the directory of the cpanfile's real path, as `url`s are (real
     /// cpm reads them from the working directory; bead's cpm and project commands don't).
     pub(crate) fn absolute_mirrors(&mut self, path: &Path) -> Result<()> {
-        let Some(dir) = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).ok().and_then(|p| p.parent().map(Path::to_path_buf)) else {
+        let Some(dir) = base_dir(path) else {
             return Ok(());
         };
         let fix = |m: &mut String| -> Result<()> {
@@ -160,6 +166,38 @@ impl CpanFile {
     pub fn options_for(&self, module: &str) -> Option<&ModuleOptions> {
         self.options.get(module)
     }
+}
+
+/// A cpanfile that isn't a regular file (`--cpanfile <(curl ...)`, a pipe), as cpm and
+/// cpanm read one: what it holds is read once, evaluated from a copy in the temp directory,
+/// and kept for the rest of the run, as a pipe can't be read again. Its local `url`s and
+/// `file:` mirrors are relative to the working directory, as it has no directory of its own.
+fn load_stream(path: &Path, perl: &Path) -> Result<CpanFile> {
+    static STREAMS: std::sync::Mutex<Vec<(PathBuf, PathBuf, CpanFile)>> = std::sync::Mutex::new(Vec::new());
+    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, cf)) = streams.iter().find(|(p, pl, _)| p == path && pl == perl) {
+        return Ok(cf.clone());
+    }
+    let text = std::fs::read(path).map_err(|e| anyhow!("reading {}: {e}", path.display()))?;
+    let dir = std::env::temp_dir().join(format!("bead-cpanfile-{}-{}", std::process::id(), streams.len()));
+    std::fs::create_dir_all(&dir)?;
+    let copy = dir.join("cpanfile");
+    let res = std::fs::write(&copy, &text).map_err(anyhow::Error::from).and_then(|()| run_shim(&copy, perl, &[]));
+    let _ = std::fs::remove_dir_all(&dir);
+    let v = res.map_err(|e| anyhow!("{}: {}", path.display(), e))?;
+    let mut cf = from_json(&v).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
+    cf.absolute_urls(path)?;
+    streams.push((path.to_path_buf(), perl.to_path_buf(), cf.clone()));
+    Ok(cf)
+}
+
+/// The directory a cpanfile's relative `file:` urls are read from: that of its real path, or
+/// the working directory for one that isn't a regular file (a pipe)
+fn base_dir(path: &Path) -> Option<PathBuf> {
+    if path.exists() && !path.is_file() {
+        return std::env::current_dir().ok();
+    }
+    std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).ok().and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
 /// What a cpanfile `load` evaluated is good for: its real path, the perl that evaluated it

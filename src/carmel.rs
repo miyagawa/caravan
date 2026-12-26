@@ -943,6 +943,9 @@ impl App {
                 if !path.exists() {
                     return Err("Can't locate 'cpanfile' to load module list.\n".into());
                 }
+                if !path.is_file() {
+                    return Err(format!("{}: {}\n", path.display(), crate::cpanfile::NOT_A_FILE));
+                }
                 let mut cf = CpanFile::load(&path, Some(&self.perl().path)).map_err(|e| e.to_string())?;
                 // a relative file: mirror is relative to the cpanfile's real path (Carmel #91, PER-189)
                 cf.absolute_mirrors(&path).map_err(|e| e.to_string())?;

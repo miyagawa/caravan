@@ -379,7 +379,8 @@ bead exec --cpanfile cpanfile.worker -- perl worker.pl
 bead add --cpanfile cpanfile.worker Minion
 ```
 
-Each cpanfile has its own snapshot (`cpanfile.worker.snapshot`) and its own install,
+Each cpanfile has its own snapshot (`cpanfile.worker.snapshot`), so it has to be a
+file, not a pipe. Each also has its own install,
 so switching between them reinstalls nothing, and `bead exec` never runs with the
 other file's modules. Builds are shared. `PERL_CARMEL_CPANFILE` names the file
 too. A project has one `local/`: `bead install --local` for one cpanfile refuses
@@ -1097,6 +1098,10 @@ Running it under that name selects the corresponding commands and options.
   doesn't switch interpreters. Custom plugins and `--sudo` aren't supported.
 * `bead cpm install` reads `cpm.yml` as cpm does: `--cpmfile FILE`, or
   `./cpm.yml` ahead of `./cpanfile` when no modules are given.
+* `bead cpm install --cpanfile <(curl -sL URL)` and `bead cpanm --installdeps
+  --cpanfile <(...) .` read a cpanfile from a pipe, as cpm and cpanm do. Its local
+  `file:` urls are relative to the working directory. A project command can't
+  take one, since the snapshot goes next to the cpanfile.
 * `bead carton install` and `bead install --local` copy builds into `local/`.
   They skip `.packlist` files (the lists of installed files used by uninstallers)
   and custom `make install` steps. For example, XML::SAX writes its parser list,

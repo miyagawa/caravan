@@ -156,6 +156,9 @@ fn app(o: &Opts, verbose: bool) -> Result<App> {
     let cpanfile = carton_path(o.cpanfile.clone()).or_else(|| carton_path(std::env::var("PERL_CARTON_CPANFILE").ok())).map(|p| std::path::absolute(&p).unwrap_or_else(|_| PathBuf::from(p)));
     app.carton = Some(Settings { cpanfile, mirror: None, mirror_only: false, without: o.without.clone(), install_path: PathBuf::new() });
     let cpanfile = app.cpanfile_path();
+    if cpanfile.exists() && !cpanfile.is_file() {
+        bail!("Can't use cpanfile {}: {}\n", cpanfile.display(), crate::cpanfile::NOT_A_FILE);
+    }
     if !cpanfile.is_file() {
         bail!("Can't locate cpanfile: {}\n", cpanfile.display());
     }
