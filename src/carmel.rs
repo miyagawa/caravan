@@ -875,6 +875,27 @@ struct App {
     /// when the command started, and how many dists it built: the summary's
     started: std::time::Instant,
     built: std::rc::Rc<std::cell::Cell<usize>>,
+    /// the commit each cpanfile git source builds (PER-237), shared with the Pickers: the
+    /// snapshot's, a full commit ID the ref is, what `git ls-remote` said the ref names
+    /// (`resolve_git_pins`), or what a clone found
+    git_revs: crate::resolve::picker::GitRevs,
+    /// `bead update`: which git sources ask their repository again rather than keep the
+    /// snapshot's commit
+    git_refresh: std::cell::RefCell<GitRefresh>,
+    /// the git sources whose repository was asked this run (`git_key`)
+    git_asked: std::cell::RefCell<HashSet<String>>,
+    /// the snapshot's dists with no PAUSE path, read once (`snapshot_git`)
+    snapshot_git: OnceLock<Vec<SnapshotDist>>,
+}
+
+/// Which of the cpanfile's git sources `bead update` asks for their ref's commit again
+#[derive(Default)]
+enum GitRefresh {
+    #[default]
+    None,
+    All,
+    /// modules named, and the snapshot dists that provide them
+    Named(HashSet<String>),
 }
 
 impl App {
@@ -886,7 +907,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1097,7 +1118,7 @@ impl App {
                     .iter()
                     .filter_map(|(m, o)| {
                         let pin = if let Some(g) = &o.git {
-                            Pin::Git(g.clone(), o.git_ref.clone())
+                            Pin::Git(g.clone(), o.git_ref.clone(), self.git_rev_known(m, g, o.git_ref.as_deref()))
                         } else if let Some(u) = &o.url {
                             Pin::Url(crate::engine::local_url(u))
                         } else {
@@ -1111,6 +1132,111 @@ impl App {
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings);
         Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
+    }
+
+    /// The snapshot's dist built from git that provides `module`
+    fn snapshot_git(&self, module: &str) -> Option<&SnapshotDist> {
+        self.snapshot_unindexed(module).filter(|d| d.git.is_some())
+    }
+
+    /// The snapshot's dist with no PAUSE path (from git or a url) that provides `module`
+    fn snapshot_unindexed(&self, module: &str) -> Option<&SnapshotDist> {
+        let dists = self.snapshot_git.get_or_init(|| self.snapshot().ok().flatten().map(|s| s.dists.into_iter().filter(|d| d.pathname.is_empty()).collect()).unwrap_or_default());
+        dists.iter().find(|d| d.provides.contains_key(module))
+    }
+
+    /// Does `bead update` ask the repository of `module`'s git source again
+    fn git_refreshes(&self, module: &str) -> bool {
+        match &*self.git_refresh.borrow() {
+            GitRefresh::None => false,
+            GitRefresh::All => true,
+            GitRefresh::Named(names) => names.contains(module) || self.snapshot_git(module).is_some_and(|d| names.contains(&d.name)),
+        }
+    }
+
+    /// The commit a cpanfile git source builds, as far as it's known without asking its
+    /// repository (PER-237): already worked out this run, the ref when it's a full commit
+    /// ID, or the snapshot's commit when it was recorded for this URL and ref (not when
+    /// `bead update` asks again)
+    fn git_rev_known(&self, module: &str, url: &str, git_ref: Option<&str>) -> Option<String> {
+        let key = crate::resolve::picker::git_key(url, git_ref);
+        if let Some(c) = self.git_revs.lock().unwrap().get(&key) {
+            return Some(c.clone());
+        }
+        let c = match git_ref.filter(|r| crate::snapshot::is_commit_id(r)) {
+            Some(r) => r.to_ascii_lowercase(),
+            None if self.git_refreshes(module) => return None,
+            None => {
+                let g = self.snapshot_git(module)?.git.as_ref()?;
+                if g.url != crate::log::mask_uri_passwords(url) || g.git_ref.as_deref() != git_ref {
+                    return None;
+                }
+                g.rev.clone()
+            }
+        };
+        self.git_revs.lock().unwrap().insert(key, c.clone());
+        Some(c)
+    }
+
+    /// Before a resolve builds anything: the commit of each cpanfile git source the snapshot
+    /// doesn't record (a new one, a changed URL or ref, an older bead's snapshot) or that
+    /// `bead update` asks for again, from `git ls-remote`, which clones nothing, so a commit
+    /// that's built already is used as it is. A ref ls-remote can't name (an abbreviated
+    /// commit ID) or a repository it can't reach is left to the clone, which finds the
+    /// commit. `--frozen` takes the snapshot's commit; one recorded for another URL or ref
+    /// than the cpanfile's is an error, and a snapshot with none (an older bead's) builds
+    /// what the ref names now, with a warning.
+    fn resolve_git_pins(&self) -> Result<()> {
+        let Ok(cf) = self.cpanfile() else { return Ok(()) };
+        for (m, o) in &cf.options {
+            let Some(url) = &o.git else { continue };
+            let git_ref = o.git_ref.as_deref();
+            let key = crate::resolve::picker::git_key(url, git_ref);
+            let refresh = self.git_refreshes(m);
+            if git_ref.is_some_and(crate::snapshot::is_commit_id) || self.git_asked.borrow().contains(&key) || (!refresh && self.git_rev_known(m, url, git_ref).is_some()) {
+                continue;
+            }
+            self.git_asked.borrow_mut().insert(key.clone());
+            let shown = crate::log::mask_uri_passwords(url);
+            let what = git_ref.map(|r| format!("'{r}'")).unwrap_or_else(|| "the default branch".into());
+            let recorded = self.snapshot_git(m).and_then(|d| d.git.clone());
+            let same_source = recorded.as_ref().is_some_and(|g| g.url == shown && g.git_ref.as_deref() == git_ref);
+            if self.frozen.get() {
+                match &recorded {
+                    Some(g) if !same_source => bail!(
+                        "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. --frozen builds only what the snapshot records: run `{} install` to update it.\n",
+                        g.url,
+                        g.git_ref.as_deref().map(|r| format!(" '{r}'")).unwrap_or_default(),
+                        short_commit(&g.rev),
+                        git_ref.map(|r| format!(" '{r}'")).unwrap_or_default(),
+                        self.prog()
+                    ),
+                    None if self.snapshot_unindexed(m).is_some() => eprintln!("! cpanfile.snapshot records no commit for {m} ({shown}), as an older bead wrote it: building the commit {what} names now. Run `{} install` to record it.", self.prog()),
+                    _ => {}
+                }
+            }
+            match crate::engine::git_ls_remote(url, git_ref) {
+                Ok(Some(c)) => {
+                    if refresh && same_source && is_main_cli() {
+                        let was = recorded.as_ref().map(|g| g.rev.as_str()).unwrap_or_default();
+                        if was == c {
+                            crate::event::say(&format!("{m} is up to date: {what} of {shown} is still at {}", short_commit(&c)));
+                        } else {
+                            crate::event::say(&format!("{m}: {what} of {shown} is at {} now (was {})", short_commit(&c), short_commit(was)));
+                        }
+                    }
+                    self.git_revs.lock().unwrap().insert(key, c);
+                }
+                // the clone checks the ref out and finds its commit
+                Ok(None) => {}
+                Err(e) => {
+                    if refresh {
+                        eprintln!("! Couldn't ask {shown} which commit {what} names: {e}");
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The Picker the front end asks what's latest, and what the newest release that fits
@@ -1408,6 +1534,7 @@ impl App {
         let (opts, _, _) = self.engine_options(snapshot.is_some(), mirror, rebuild);
         let mut picker = crate::resolve::Picker::from_options(&opts, cache_dir());
         picker.share_indexes(&self.indexes);
+        picker.share_git_revs(&self.git_revs);
         if perl_ceiling && let Some(v) = self.perl_ceiling() {
             // the front ends' ceiling is the perl in use; the main CLI's, the cpanfile's
             let is_running_perl = !is_main_cli();
@@ -1849,6 +1976,22 @@ impl App {
     }
 
     fn update_or_install(&self, snapshot: Option<&Snapshot>, args: &[String]) -> Result<()> {
+        // an update asks the git sources it updates for their ref's commit again (PER-237)
+        if snapshot.is_some() {
+            *self.git_refresh.borrow_mut() = if args.is_empty() {
+                GitRefresh::All
+            } else {
+                let mut names: HashSet<String> = HashSet::new();
+                for a in args {
+                    let m = a.split_once('@').map_or(a.as_str(), |(m, _)| m);
+                    names.insert(m.to_string());
+                    if let Some(d) = snapshot.and_then(|s| s.find_module(m)) {
+                        names.insert(d.name.clone());
+                    }
+                }
+                GitRefresh::Named(names)
+            };
+        }
         // the mode in effect before any lookup, the perl ceiling's prefetch included (PER-155)
         let _ = self.sources();
         let mut requirements = self.requirements()?;
@@ -2163,6 +2306,7 @@ impl App {
     /// `test_deps`: the extra requirements `carmel test-deps` puts on @INC (no "latest"
     /// floor, no Using lines).
     fn resolve_and_build(&self, mut root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<ResolvedGraph> {
+        self.resolve_git_pins()?;
         let mirror = self.mirror();
         // what keeps out the releases that need a newer perl than the cpanfile's requires
         // 'perl', added as the walks find them (PER-35), and the modules they narrow
@@ -2441,6 +2585,7 @@ impl App {
                 pathname: a.pathname().to_string(),
                 provides: a.provides().clone(),
                 requirements: a.requirements().map,
+                git: self.snapshot_git_source(a),
             });
         }
         let mut kept = self.keep_test_pins(artifacts, &mut snap);
@@ -2448,6 +2593,21 @@ impl App {
         self.stage_integrity(artifacts, &kept, publication)?;
         publication.add(self.snapshot_path(), snap.emit());
         Ok(snap)
+    }
+
+    /// What the snapshot records for a build from git (PER-237): its repository (credentials
+    /// masked), the ref the cpanfile asks for it at, and the commit. None for a build an
+    /// older bead made, which didn't record its commit.
+    fn snapshot_git_source(&self, a: &Artifact) -> Option<crate::snapshot::GitSource> {
+        let (url, built_ref) = a.git()?;
+        let rev = a.git_rev()?.to_string();
+        // the ref of the cpanfile's source for it: one build serves every ref naming its commit
+        let cf = self.cpanfile().ok();
+        let git_ref = match cf.as_ref().and_then(|cf| cf.options.iter().find(|(m, o)| o.git.as_deref() == Some(url) && a.provides_pkg(m))) {
+            Some((_, o)) => o.git_ref.clone(),
+            None => built_ref.map(str::to_string),
+        };
+        Some(crate::snapshot::GitSource { url: crate::log::mask_uri_passwords(url), git_ref, rev })
     }
 
     /// The old snapshot's dists that `bead test-deps` pinned for the dependencies' test
@@ -3060,6 +3220,11 @@ fn strip_pause_prefix(p: &str) -> String {
     } else {
         p.to_string()
     }
+}
+
+/// A commit ID as git shortens it in messages
+fn short_commit(c: &str) -> &str {
+    &c[..c.len().min(12)]
 }
 
 /// `path` relative to `base`, as "./x" or "../x" (git's <rev>:<path> resolves those against cwd).

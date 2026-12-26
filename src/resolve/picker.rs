@@ -141,8 +141,9 @@ pub(crate) struct Ask<'q> {
 pub(crate) enum Pick {
     /// a release to fetch and build, or a build to use (`Dist::prebuilt`)
     Dist(Box<Dist>),
-    /// a repository to clone, and the ref to check out
-    Git { url: String, rev: Option<String> },
+    /// a repository to clone, the ref to check out, and the commit it's known to name
+    /// (`Picker::git_rev`): that commit is checked out
+    Git { url: String, rev: Option<String>, commit: Option<String> },
 }
 
 /// No source has a release for it. `unreachable`: the network errors, when not one source
@@ -258,6 +259,18 @@ pub(crate) struct Picker {
     core: OnceLock<crate::perl::CoreList>,
     /// the run's cooldown (`Options::settings`)
     settings: crate::settings::Settings,
+    /// `git_key(url, ref)` -> the commit a cpanfile git source is built from (PER-237): the
+    /// project's (the snapshot's, or what the ref names now), shared with its App, and what
+    /// a clone found when none was known
+    git_revs: GitRevs,
+}
+
+/// A cpanfile git source's commit, by `git_key`
+pub(crate) type GitRevs = Arc<Mutex<HashMap<String, String>>>;
+
+/// The key of a git source in `GitRevs`: its repository and ref
+pub(crate) fn git_key(url: &str, git_ref: Option<&str>) -> String {
+    format!("{url}#{}", git_ref.unwrap_or(""))
 }
 
 impl Picker {
@@ -302,6 +315,7 @@ impl Picker {
             perl_refused: Mutex::new(BTreeMap::new()),
             core: OnceLock::new(),
             settings: opts.settings.clone(),
+            git_revs: Default::default(),
         }
     }
 
@@ -328,6 +342,21 @@ impl Picker {
     /// Use the indexes `shared` has loaded, and load into it
     pub(crate) fn share_indexes(&mut self, shared: &Indexes) {
         self.indexes = shared.clone();
+    }
+
+    /// The commits of the cpanfile's git sources: `shared`'s, and what a clone finds goes there
+    pub(crate) fn share_git_revs(&mut self, shared: &GitRevs) {
+        self.git_revs = shared.clone();
+    }
+
+    /// The commit a git source is built from, when it's known
+    pub(crate) fn git_rev(&self, url: &str, git_ref: Option<&str>) -> Option<String> {
+        self.git_revs.lock().unwrap().get(&git_key(url, git_ref)).cloned()
+    }
+
+    /// A clone found the commit a git source's ref names
+    pub(crate) fn learn_git_rev(&self, url: &str, git_ref: Option<&str>, rev: &str) {
+        self.git_revs.lock().unwrap().entry(git_key(url, git_ref)).or_insert_with(|| rev.to_string());
     }
 
     /// build.log: where an index that didn't load is noted
@@ -591,7 +620,7 @@ impl Picker {
                 Source::CpanfilePin => {
                     let Some(o) = origin else { continue };
                     if let Some(git) = o.git {
-                        return Ok(Pick::Git { url: git.to_string(), rev: o.git_ref.map(str::to_string) });
+                        return Ok(Pick::Git { url: git.to_string(), rev: o.git_ref.map(str::to_string), commit: self.git_rev(git, o.git_ref) });
                     }
                     if let Some(url) = o.url {
                         let d = if let Some(i) = url.find("authors/id/") {
@@ -680,7 +709,7 @@ impl Picker {
         let dist = |d: Option<Dist>| Some(d.map(|d| Pick::Dist(Box::new(d))).ok_or(()));
         // git
         if let Some((url, rev)) = git_target(module) {
-            return Some(Ok(Pick::Git { url: url.to_string(), rev: rev.map(str::to_string) }));
+            return Some(Ok(Pick::Git { url: url.to_string(), rev: rev.map(str::to_string), commit: None }));
         }
         // URL
         if module.starts_with("http://") || module.starts_with("https://") || module.starts_with("ftp://") || module.starts_with("file:") {

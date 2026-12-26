@@ -171,7 +171,8 @@ the default way of working:
 - A build that's no PAUSE release (a URL outside `authors/id/`, an archive file, a
   directory, a git repository) has `_<hash>` for its `<CPANID>`: 12 hex digits of the
   SHA-256 of what it's built from (`engine::source_key`: `url:URL`, `file:` or `dir:` and
-  the real path, `git:URL#REF`), so two sources with one archive name or one dist name and
+  the real path, `git:URL@COMMIT`, or `git:URL#REF` for an older bead's git build that has no
+  commit), so two sources with one archive name or one dist name and
   version are two builds (PER-150). Its archive's place in the work directory has the same
   prefix. install.json records the key as `source`, which a cpanfile `url` pin matches
   (`Artifact::built_from`; an older build by its `target`). Such a dist is named by its MYMETA when
@@ -875,6 +876,33 @@ Reads and writes the Carton/Carmel format (`# carton snapshot format: version 1.
 `DISTRIBUTIONS`, then per dist `pathname`, `provides`, `requirements`), with Carton's
 ordering: dists sorted by name, provides and requirements sorted. bead writes no fields the
 others would not understand: Carton's parser throws on an unknown per-dist key.
+
+A dist built from a cpanfile `git` source records its commit in its `pathname` line, the
+one place Carton takes any text (PER-237): `git+URL?ref=REF#COMMIT`, or `git+URL#COMMIT`
+for the default branch, as Cargo.lock writes a git source. The URL has its credentials
+masked. Carton and Carmel read such a snapshot and write it back unchanged; neither can
+install a git dist from it anyway. A bead from before PER-237 rejects the snapshot (its
+pathname isn't a PAUSE path).
+
+- The commit comes from the snapshot when it was recorded for the cpanfile's URL and ref;
+  else from `git ls-remote` (a tag, peeled, before a branch, as `git checkout` takes them;
+  HEAD with no ref), which clones nothing, so a commit that's built already is used as it
+  is (`App::resolve_git_pins`). A ref that's a full commit ID is taken as it is; one
+  ls-remote can't name (an abbreviated commit ID) or a repository it can't reach is left to
+  the clone, which reports the commit it checked out back to the Picker.
+- The engine fetches only that commit (`git fetch --depth 1 origin COMMIT`, which GitHub
+  and protocol v2 serve) and falls back to a full clone; the build is keyed by the commit
+  (`source_key`) and install.json records it as `git_rev`. A `git` pin takes only the
+  build of its commit, from whichever ref.
+- `bead update` asks again for every git source's commit, `bead update Module` for that
+  module's (or its dist's), and says whether it moved.
+- `--frozen` takes the snapshot's commit. One recorded for another URL or ref than the
+  cpanfile's is an error; a snapshot with no commit (an older bead's) builds what the ref
+  names now, with a warning, and the next `bead install` records it.
+- `cpanfile.snapshot.sha256` has no entry for a git dist: the commit ID is its hash.
+- Direct git targets in `bead cpanm` and `bead cpm` (and a cpanfile's `git` under them)
+  have no snapshot: they clone and check out the ref as before. Their builds are keyed by
+  the commit too.
 
 Archive hashes go in `cpanfile.snapshot.sha256` beside it, as `<sha256>  <pathname>` lines
 sorted by pathname. The file is on by default; `BEAD_NO_INTEGRITY=1` turns it off.

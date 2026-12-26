@@ -628,6 +628,7 @@ mod tests {
             pathname: path.into(),
             provides: pkgs.iter().map(|(p, v)| (p.to_string(), Some(v.to_string()))).collect(),
             requirements: Default::default(),
+            git: None,
         };
         let mut project = Snapshot::new();
         project.add(dist("Foo-1.0", "A/AU/AUTHOR/Foo-1.0.tar.gz", &[("Foo", "1.0"), ("Foo::Util", "1.0")]));

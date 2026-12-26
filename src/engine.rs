@@ -138,6 +138,41 @@ fn ssh_batch_mode(tty: bool, var: impl Fn(&str) -> bool, config: impl FnOnce() -
     !tty && !var("GIT_SSH_COMMAND") && !var("GIT_SSH") && !config()
 }
 
+/// A git command as bead runs them: no prompt for credentials (GIT_TERMINAL_PROMPT=0), no
+/// stdin, and ssh in batch mode off a terminal (`git_ssh_command`)
+fn git_command(args: &[&str]) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null());
+    if let Some(ssh) = git_ssh_command() {
+        cmd.env("GIT_SSH_COMMAND", ssh);
+    }
+    cmd
+}
+
+/// The commit a git repository's ref names now, asked with `git ls-remote` (no clone):
+/// a tag (the commit an annotated one points to) before a branch, as `git checkout` takes
+/// them; a full `refs/...` name as it is; with no ref, the default branch (HEAD).
+/// Ok(None): no ref of that name, as for an abbreviated commit ID, which only a clone can
+/// resolve. Err: git's error (credentials masked).
+pub(crate) fn git_ls_remote(url: &str, git_ref: Option<&str>) -> Result<Option<String>, String> {
+    let wanted: Vec<String> = match git_ref {
+        None => vec!["HEAD".into()],
+        Some(r) if r.starts_with("refs/") => vec![format!("{r}^{{}}"), r.to_string()],
+        Some(r) => vec![format!("refs/tags/{r}^{{}}"), format!("refs/tags/{r}"), format!("refs/heads/{r}")],
+    };
+    let mut args = vec!["ls-remote", "--", url];
+    args.extend(wanted.iter().map(String::as_str));
+    let out = git_command(&args).output().map_err(|e| format!("couldn't run git: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let said: Vec<&str> = err.lines().map(str::trim).filter(|l| !l.is_empty()).filter(|l| ["fatal:", "error:", "ERROR:", "remote:"].iter().any(|p| l.starts_with(p))).take(2).collect();
+        return Err(mask_uri_passwords(&if said.is_empty() { "git ls-remote failed".to_string() } else { said.join(" ") }));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let refs: HashMap<&str, &str> = text.lines().filter_map(|l| l.split_once('\t')).map(|(sha, name)| (name.trim(), sha.trim())).collect();
+    Ok(wanted.iter().find_map(|w| refs.get(w.as_str())).filter(|s| crate::snapshot::is_commit_id(s)).map(|s| s.to_ascii_lowercase()))
+}
+
 /// Sets this thread's task and urgency, and puts the old ones back when dropped (a dependency
 /// installed inline runs on its parent's thread).
 struct TaskScope(Option<TaskId>, bool);
@@ -1153,7 +1188,7 @@ impl Engine {
         let mut errors = vec![];
         let dist = match self.picker.release(job, &ask) {
             Ok(Pick::Dist(d)) => Some(*d),
-            Ok(Pick::Git { url, rev }) => self.git_clone(job, &url, rev.as_deref()),
+            Ok(Pick::Git { url, rev, commit }) => self.git_clone(job, &url, rev.as_deref(), commit.as_deref()),
             Err(miss) => {
                 errors = miss.unreachable;
                 None
@@ -1670,8 +1705,11 @@ impl Engine {
     // ---- resolution -------------------------------------------------------------
 
     /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work
-    /// directory, with its submodules, then built like a local directory.
-    fn git_clone(&self, job: &mut Job, url: &str, rev: Option<&str>) -> Option<Dist> {
+    /// directory, with its submodules, then built like a local directory. With `commit`
+    /// (the commit the project's snapshot records, or what the ref names now: PER-237), that
+    /// commit alone is fetched, or the whole repository when the host won't serve one commit,
+    /// and checked out. The build is keyed by the commit it checked out (`source_key`).
+    fn git_clone(&self, job: &mut Job, url: &str, rev: Option<&str>, commit: Option<&str>) -> Option<Dist> {
         // the URL may have credentials: they're masked wherever it's shown, and not in the
         // directory's name, which the build's output shows
         let shown = mask_uri_passwords(url);
@@ -1680,21 +1718,17 @@ impl Engine {
         let _ = std::fs::remove_dir_all(&dir);
         job.start(Step::Clone(shown.clone()));
         // Err: what git said went wrong, for the error
-        let git = |args: &[&str], cwd: &Path| -> Result<(), String> {
-            let mut cmd = std::process::Command::new("git");
-            cmd.args(args).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null());
-            if let Some(ssh) = git_ssh_command() {
-                cmd.env("GIT_SSH_COMMAND", ssh);
-            }
-            let out = cmd.output();
+        let git = |args: &[&str], cwd: &Path| -> Result<String, String> {
+            let out = git_command(args).current_dir(cwd).output();
             match out {
                 Ok(o) => {
                     // git may say the URL
                     let err = String::from_utf8_lossy(&o.stderr);
-                    self.log.log(&String::from_utf8_lossy(&o.stdout));
+                    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+                    self.log.log(&mask_uri_passwords(&stdout));
                     self.log.log(&err);
                     if o.status.success() {
-                        return Ok(());
+                        return Ok(stdout);
                     }
                     // its error lines (`ERROR: Repository not found.`, `fatal: ...`), not the advice after them
                     let lines: Vec<&str> = err.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -1709,26 +1743,46 @@ impl Engine {
             }
         };
         let dirs = dir.to_string_lossy().into_owned();
-        let mut args = vec!["clone", "--quiet"];
-        if rev.is_none() {
-            args.extend(["--depth", "1"]);
-        }
-        args.extend([url, &dirs]);
-        if let Err(e) = git(&args, &self.base) {
-            job.fail(&format!("Failed cloning git repository {shown}: {e}"), true);
-            fetch_failed(format!("cloning {shown} failed: {e}"));
-            return None;
+        // the one commit: a shallow fetch of it, as GitHub and git's own protocol v2 serve,
+        // into a repository whose origin is the URL (relative submodule URLs go by it)
+        let shallow = commit.is_some_and(|c| {
+            let ok = std::fs::create_dir_all(&dir).is_ok()
+                && git(&["init", "--quiet"], &dir).is_ok()
+                && git(&["remote", "add", "origin", url], &dir).is_ok()
+                && git(&["fetch", "--quiet", "--depth", "1", "origin", c], &dir).is_ok();
+            if !ok {
+                self.log.log(&format!("Fetching only {c} of {shown} didn't work: cloning all of it\n"));
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            ok
+        });
+        if !shallow {
+            let mut args = vec!["clone", "--quiet"];
+            if rev.is_none() && commit.is_none() {
+                args.extend(["--depth", "1"]);
+            }
+            args.extend(["--", url, &dirs]);
+            if let Err(e) = git(&args, &self.base) {
+                job.fail(&format!("Failed cloning git repository {shown}: {e}"), true);
+                fetch_failed(format!("cloning {shown} failed: {e}"));
+                return None;
+            }
         }
         job.ok("");
-        if let Some(rev) = rev {
-            job.start(Step::Checkout(rev.to_string()));
-            if let Err(e) = git(&["checkout", "--quiet", rev], &dir) {
-                job.fail(&format!("Failed to checkout '{rev}': {e}"), true);
-                fetch_failed(format!("checking out '{rev}' of {shown} failed: {e}"));
+        if let Some(want) = commit.or(rev) {
+            job.start(Step::Checkout(match (rev, commit) {
+                (Some(r), Some(c)) if r != c => format!("{r} ({})", &c[..c.len().min(12)]),
+                _ => want.to_string(),
+            }));
+            if let Err(e) = git(&["checkout", "--quiet", want], &dir) {
+                job.fail(&format!("Failed to checkout '{want}': {e}"), true);
+                let why = if commit.is_some() { " (the commit may be gone: a force-push, or a deleted branch)" } else { "" };
+                fetch_failed(format!("checking out '{want}' of {shown} failed: {e}{why}"));
                 return None;
             }
             job.ok("");
         }
+        let head = git(&["rev-parse", "HEAD"], &dir).ok().map(|s| s.trim().to_ascii_lowercase()).filter(|s| crate::snapshot::is_commit_id(s));
         // submodules at the commits the checked-out tree pins, theirs too (cpanminus PR
         // #475): a dist that keeps code or its build tooling in one can't build without it.
         // git's own settings still apply (protocol.file.allow keeps local-path submodules out).
@@ -1741,10 +1795,15 @@ impl Engine {
             }
             job.ok("");
         }
+        // what the ref names, for the project's next walk to find this build by
+        if let Some(h) = &head {
+            self.picker.learn_git_rev(url, rev, h);
+        }
         let mut d = Dist::empty(Source::Local);
         d.dir = Some(dir);
         d.git = Some(url.to_string());
         d.git_ref = rev.map(str::to_string);
+        d.git_rev = head;
         Some(d)
     }
 
@@ -2991,6 +3050,9 @@ impl Engine {
         if let Some(g) = &dist.git {
             json["git"] = g.clone().into();
             json["git_ref"] = dist.git_ref.clone().into();
+            if let Some(c) = &dist.git_rev {
+                json["git_rev"] = c.clone().into();
+            }
         }
         // made with the cpanfile's build options: only a project asking for them uses it (PER-73)
         if let Some(o) = self.build_options(dist) {
@@ -3566,8 +3628,13 @@ impl Engine {
 /// its url
 fn source_key(dist: &Dist) -> Option<String> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string();
+    // by the commit checked out (PER-237): a branch's new commits are a new build, and two
+    // refs naming one commit one build
     if let Some(g) = &dist.git {
-        return Some(format!("git:{g}#{}", dist.git_ref.as_deref().unwrap_or("")));
+        return Some(match &dist.git_rev {
+            Some(c) => format!("git:{g}@{c}"),
+            None => format!("git:{g}#{}", dist.git_ref.as_deref().unwrap_or("")),
+        });
     }
     if let Some(d) = &dist.dir {
         return Some(format!("dir:{}", real(d)));
@@ -3968,6 +4035,13 @@ mod tests {
         assert_eq!(source_owner(&git), source_owner(&other), "a git build by its repository, not its clone");
         other.git_ref = Some("v2".into());
         assert_ne!(source_owner(&git), source_owner(&other));
+        // PER-237: by the commit checked out, whichever ref named it
+        let c = "3f2a9c1e0b5d4a6f7e8c9d0a1b2c3d4e5f6a7b8c";
+        git.git_rev = Some(c.into());
+        other.git_rev = Some(c.into());
+        assert_eq!(source_owner(&git), source_owner(&other), "one commit, one build");
+        other.git_rev = Some(c.replace('3', "4"));
+        assert_ne!(source_owner(&git), source_owner(&other), "a branch's new commit is a new build");
         let mut flat = url("https://darkpan.example/authors/id/Foo-1.0.tar.gz");
         flat.pathname = Some("Foo-1.0.tar.gz".into());
         assert_eq!(source_owner(&flat), "_");

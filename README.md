@@ -1014,16 +1014,24 @@ requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x
   runs Git's ssh with `-o BatchMode=yes`, so a key that isn't loaded fails the
   clone at once instead of waiting on a passphrase prompt; `GIT_SSH_COMMAND`,
   `GIT_SSH` or `core.sshCommand`, when set, is used as it is. A Dist::Zilla repository with only `dist.ini` needs a release build first.
-  bead builds a Git source once for each repository URL and ref, and doesn't
-  fetch it again: after new commits on a branch, `bead install` and
-  `bead update` keep the old build. To take them, set `ref` to the new commit
-  ID, as in `bead add --ref 3f2a9c1 https://github.com/me/Try-Tiny.git`. Use a
-  commit ID if you want everyone to build the same revision. Direct Git
-  targets in `bead cpanm` and `bead cpm` can build again on each install.
-* **Checksums.** A `dist` entry has a CPAN archive and checksum. For a Git
-  checkout or a URL without a CPAN `authors/id/` path, the snapshot has an
-  empty `pathname` and `cpanfile.snapshot.sha256` has no checksum. Keep the
-  source information in the cpanfile.
+  `bead install` records the commit that the ref (or, with no ref, the
+  default branch) points to in `cpanfile.snapshot`, in the dist's `pathname`
+  line: `git+https://github.com/me/Try-Tiny.git?ref=fix-x#3f2a9c1...`. Carton
+  can still read that snapshot. With the snapshot, every machine builds that
+  commit, `--frozen` included, even after the branch moves on. A commit that's
+  already built isn't fetched again. `bead update Try::Tiny` (or `bead update`
+  for everything) asks the repository again, takes the branch's new commit,
+  and records it. Changing `ref` or the URL in the cpanfile takes the new
+  ref's commit on the next `bead install`; `--frozen` refuses until then. A
+  snapshot from an older bead has no commit: `--frozen` warns and builds what
+  the ref points to now, and the next `bead install` records it. `bead carton`
+  works the same way. Direct Git targets in `bead cpanm` and `bead cpm` have
+  no snapshot, so they check out the ref as it is on each install.
+* **Checksums.** A `dist` entry has a CPAN archive and checksum. For a URL
+  without a CPAN `authors/id/` path, the snapshot has an empty `pathname` and
+  `cpanfile.snapshot.sha256` has no checksum. A Git dist has no checksum
+  either: its commit ID identifies it. Keep the source information in the
+  cpanfile.
 
 ### Build options for one distribution
 

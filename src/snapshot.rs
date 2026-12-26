@@ -13,6 +13,51 @@ pub struct SnapshotDist {
     pub provides: BTreeMap<String, Option<String>>,
     /// module => requirement string
     pub requirements: BTreeMap<String, String>,
+    /// a dist built from a git repository: where from, and the commit (its `pathname` is
+    /// empty; the snapshot's pathname line says this, `GitSource::pathname`)
+    pub git: Option<GitSource>,
+}
+
+/// The git source of a snapshot dist: the repository (credentials masked), the ref the
+/// cpanfile asked for (None: the default branch), and the commit that resolved to.
+///
+/// It's written in the dist's `pathname:` line, as Cargo.lock writes a git source:
+/// `git+URL?ref=REF#COMMIT`, or `git+URL#COMMIT` without a ref. Carton's parser takes any
+/// text after `pathname: ` and dies on any other line it doesn't know, so a line of its
+/// own would make the snapshot unreadable to Carton.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitSource {
+    pub url: String,
+    pub git_ref: Option<String>,
+    pub rev: String,
+}
+
+impl GitSource {
+    pub fn pathname(&self) -> String {
+        match &self.git_ref {
+            Some(r) => format!("git+{}?ref={r}#{}", self.url, self.rev),
+            None => format!("git+{}#{}", self.url, self.rev),
+        }
+    }
+
+    /// `git+URL[?ref=REF]#COMMIT`; None when it isn't one
+    pub fn parse(p: &str) -> Option<GitSource> {
+        let rest = p.strip_prefix("git+")?;
+        let (left, rev) = rest.rsplit_once('#')?;
+        if !is_commit_id(rev) {
+            return None;
+        }
+        let (url, git_ref) = match left.rsplit_once("?ref=") {
+            Some((u, r)) if !r.is_empty() => (u, Some(r.to_string())),
+            _ => (left, None),
+        };
+        (!url.is_empty()).then(|| GitSource { url: url.to_string(), git_ref, rev: rev.to_ascii_lowercase() })
+    }
+}
+
+/// A full commit ID: 40 hex digits (SHA-1), or 64 (a SHA-256 repository)
+pub fn is_commit_id(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl SnapshotDist {
@@ -84,7 +129,10 @@ impl Snapshot {
         dists.sort_by(|a, b| a.name.cmp(&b.name));
         for d in dists {
             out.push_str(&format!("  {}\n", d.name));
-            out.push_str(&format!("    pathname: {}\n", d.pathname));
+            match &d.git {
+                Some(g) => out.push_str(&format!("    pathname: {}\n", g.pathname())),
+                None => out.push_str(&format!("    pathname: {}\n", d.pathname)),
+            }
             out.push_str("    provides:\n");
             for (p, v) in &d.provides {
                 out.push_str(&format!("      {} {}\n", p, v.as_deref().unwrap_or("undef")));
@@ -177,10 +225,19 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                         // it names the archive in the download cache and on the mirror
                         // (PER-200); a dist from git or a URL has none
                         let d = cur.as_mut().unwrap();
+                        if p.starts_with("git+") {
+                            match GitSource::parse(p) {
+                                Some(g) => d.git = Some(g),
+                                None => bail!("Could not parse snapshot file: {}'s pathname: {p:?} isn't git+URL[?ref=REF]#COMMIT", d.name),
+                            }
+                            d.pathname = String::new();
+                            break;
+                        }
                         if let Some(e) = (!p.is_empty()).then(|| crate::dist::check_pause_path(p).err()).flatten() {
                             bail!("Could not parse snapshot file: {}'s pathname: {e}", d.name);
                         }
                         d.pathname = p.to_string();
+                        d.git = None;
                     } else if indent(line) == 4 && line.trim() == "provides:" {
                         prop = "provides";
                         st = St::Props;
@@ -311,6 +368,29 @@ DISTRIBUTIONS
         let p = parse(&stripped).unwrap();
         assert_eq!(p.dists[0].pathname, "");
         assert_eq!(p.emit(), out);
+    }
+
+    /// PER-237: a git dist's commit is in its pathname line, which Carton reads as any text
+    #[test]
+    fn git_source_round_trip() {
+        let rev = "3f2a9c1e0b5d4a6f7e8c9d0a1b2c3d4e5f6a7b8c";
+        for (g, line) in [
+            (GitSource { url: "https://github.com/me/Foo.git".into(), git_ref: Some("fix-x".into()), rev: rev.into() }, format!("git+https://github.com/me/Foo.git?ref=fix-x#{rev}")),
+            (GitSource { url: "git@github.com:me/Foo.git".into(), git_ref: None, rev: rev.into() }, format!("git+git@github.com:me/Foo.git#{rev}")),
+        ] {
+            assert_eq!(g.pathname(), line);
+            assert_eq!(GitSource::parse(&line), Some(g.clone()));
+            let mut s = Snapshot::new();
+            s.add(SnapshotDist { name: "Foo-1".into(), provides: [("Foo".to_string(), Some("1".to_string()))].into(), git: Some(g.clone()), ..Default::default() });
+            let out = s.emit();
+            assert!(out.contains(&format!("\n    pathname: {line}\n")), "{out}");
+            let back = parse(&out).unwrap();
+            assert_eq!(back.dists[0].pathname, "", "no PAUSE path");
+            assert_eq!(back.dists[0].git.as_ref(), Some(&g));
+            assert_eq!(back.emit(), out);
+        }
+        assert!(GitSource::parse("git+https://x/y.git#abc").is_none(), "an abbreviated commit");
+        assert!(parse("# carton snapshot format: version 1.0\nDISTRIBUTIONS\n  Foo-1\n    pathname: git+https://x/y.git\n    provides:\n      Foo 1\n").is_err());
     }
 
     #[test]

@@ -44,6 +44,8 @@ pub struct Artifact {
     target: Option<String>,
     git: Option<String>,
     git_ref: Option<String>,
+    /// the commit it was built from (PER-237); none in an older bead's build
+    git_rev: Option<String>,
     /// made with a cpanfile's build options (configure_args, env): their key (PER-73)
     build_key: Option<String>,
     /// what a build that's no PAUSE release was made from (`engine::source_key`)
@@ -148,6 +150,7 @@ impl Artifact {
             target: s("target"),
             git: s("git"),
             git_ref: s("git_ref"),
+            git_rev: s("git_rev"),
             build_key: s("build_key"),
             source: s("source"),
             source_fingerprint: s("source_fingerprint"),
@@ -232,6 +235,11 @@ impl Artifact {
     /// a git build's repository and the ref it was asked for
     pub fn git(&self) -> Option<(&str, Option<&str>)> {
         self.git.as_deref().map(|g| (g, self.git_ref.as_deref()))
+    }
+
+    /// a git build's commit (PER-237)
+    pub fn git_rev(&self) -> Option<&str> {
+        self.git_rev.as_deref()
     }
 
     pub fn provides(&self) -> &BTreeMap<String, Option<String>> {

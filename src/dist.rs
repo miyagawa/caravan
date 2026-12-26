@@ -28,6 +28,8 @@ pub struct Dist {
     /// a git checkout's repository and the ref asked for (recorded in install.json, PER-90)
     pub git: Option<String>,
     pub git_ref: Option<String>,
+    /// the commit checked out (PER-237): the build is keyed by it
+    pub git_rev: Option<String>,
     /// found among the pinned versions (the snapshot): what the lock says, never cooled down
     pub pinned: bool,
     /// the build of it the project's resolver picked in the artifact repository: used as it
@@ -55,6 +57,7 @@ impl Dist {
             sha256: None,
             git: None,
             git_ref: None,
+            git_rev: None,
             pinned: false,
             prebuilt: None,
             asked: None,

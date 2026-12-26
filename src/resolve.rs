@@ -232,8 +232,9 @@ pub(crate) enum Pin {
     Dist(String, Option<String>),
     /// `url => ...`: what the build was made from (a URL, or an absolute path)
     Url(String),
-    /// `git => URL, ref => REF`
-    Git(String, Option<String>),
+    /// `git => URL, ref => REF`, and the commit it's built from when that's known (the
+    /// snapshot's, or what the ref names now: PER-237)
+    Git(String, Option<String>, Option<String>),
 }
 
 impl Pin {
@@ -256,7 +257,10 @@ impl Pin {
             // a url under a mirror's authors/id/ names a PAUSE release: its build from any
             // mirror is the same archive (the snapshot's sha256 lock still checks the bytes)
             Pin::Url(u) => (a.built_from(u) || u.split_once("authors/id/").is_some_and(|(_, path)| !a.pathname().is_empty() && same_pause_path(a.pathname(), path))) && a.source_unchanged(),
-            Pin::Git(g, r) => a.git() == Some((g.as_str(), r.as_deref())),
+            // the build of that commit, from whichever ref; with no commit known (an
+            // abbreviated commit ID, a repository that couldn't be asked) a build of the ref
+            Pin::Git(g, _, Some(c)) => a.git().is_some_and(|(url, _)| url == g) && a.git_rev() == Some(c.as_str()),
+            Pin::Git(g, r, None) => a.git() == Some((g.as_str(), r.as_deref())),
         }
     }
 }
@@ -851,6 +855,8 @@ impl<'a> Resolver<'a> {
             // --frozen has only the snapshot to go by: a dist it has no PAUSE path for is
             // taken as the pin's, built or not, so a new artifact repository builds it from
             // there, and only a build of the snapshot's name and version counts (PER-150)
+            // the snapshot's commit isn't the one the project builds now (`bead update` of it)
+            Some(Pin::Git(_, _, Some(c))) if d.git.as_ref().is_some_and(|g| &g.rev != c) => return None,
             Some(Pin::Url(_) | Pin::Git(..)) if self.frozen && d.pathname.is_empty() => {}
             Some(p @ (Pin::Url(_) | Pin::Git(..))) if self.repo.find_dist_where(module, &d.name, |a| p.matches(a)).is_none() => return None,
             _ => {}
