@@ -3341,7 +3341,9 @@ impl Engine {
         let owner = self.store_owner(dist, if from_cpan { &dist.cpanid } else { "" });
         // a forced rebuild replaces what's there; else the first copy wins (another process's,
         // built at the same moment, which it may be installing from)
-        let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, !self.reuses_artifact(dist))?;
+        // and so does a build from an archive at a URL or a path whose bytes have changed
+        let changed = dist.pathname.is_none() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| crate::store::import_replaces(&d, dist.sha256.as_deref()));
+        let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, changed || !self.reuses_artifact(dist))?;
         if !ours {
             self.log.log(&format!("-> using the artifact {} another process imported first\n", artifact.display()));
         }

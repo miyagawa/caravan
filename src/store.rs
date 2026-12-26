@@ -174,8 +174,17 @@ impl Artifact {
 
     /// A build from a directory: whether the directory (its `target`) still holds what it
     /// was built from (`dir_fingerprint`). A build an older bead made recorded nothing, and
-    /// counts as changed. Any other build is as its source is.
+    /// counts as changed. A build from an archive file that's no PAUSE release: whether the
+    /// file is still the archive it was built from, by its sha256 (hashed once per process).
+    /// Any other build is as its source is: an archive behind a URL is compared when it's
+    /// next downloaded (`import_replaces`).
     pub fn source_unchanged(&self) -> bool {
+        if let (true, Some(want), Some(file)) = (self.pathname.is_empty(), &self.sha256, self.target.as_deref().map(Path::new).filter(|t| t.is_absolute() && t.is_file())) {
+            static SEEN: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+            let mut seen = SEEN.get_or_init(Default::default).lock().unwrap();
+            let got = seen.entry(file.to_path_buf()).or_insert_with(|| crate::perls::sha256_file(file).ok());
+            return got.as_ref().is_none_or(|g| g == want);
+        }
         match (&self.source_fingerprint, self.target.as_deref().map(Path::new).filter(|t| t.is_absolute() && t.is_dir())) {
             (Some(fp), Some(dir)) => &dir_fingerprint(dir) == fp,
             (Some(_), None) => false,
@@ -644,6 +653,15 @@ pub fn dir_fingerprint(dir: &Path) -> String {
     let f: String = h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
     seen.lock().unwrap().insert(dir.to_path_buf(), f.clone());
     f
+}
+
+/// Whether a build from an archive that's no PAUSE release replaces the artifact at `dest`:
+/// when that was built from other bytes (another sha256), as the archive at a URL or a path
+/// can change. The same archive's build stays, for whoever is using it.
+pub fn import_replaces(dest: &Path, sha256: Option<&str>) -> bool {
+    let Some(ours) = sha256 else { return false };
+    let theirs = std::fs::read_to_string(dest.join("blib/meta/install.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["sha256"].as_str().map(String::from));
+    theirs.is_some_and(|t| t != ours)
 }
 
 /// When an artifact was put in the repository: its file list's modification time, which

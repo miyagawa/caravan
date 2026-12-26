@@ -166,6 +166,16 @@ the default way of working:
   build only while the directory's fingerprint is the recorded one; otherwise the engine
   builds it again, into the same path (a directory's build is always replaced). A build
   without a fingerprint (an older bead's) counts as changed.
+- An archive's build records the archive's `sha256`. For an archive that's no PAUSE release
+  the bytes at a URL or a path can change: a cpanfile `url` pin to a file takes the build
+  only while the file has that sha256 (`Artifact::source_unchanged`, hashed on each
+  install), and a build from a newly downloaded archive replaces the one at its path when
+  their sha256 differ (`store::import_replaces`); the same bytes keep the first build. An
+  http(s) `url` pin that's built isn't downloaded again by a project install, so a change
+  there is seen only when something downloads it (a new artifact repository, the URL as an
+  install target). `cpanfile.snapshot.sha256` has no entry for these (no PAUSE path), so
+  `--frozen` doesn't check their bytes: it builds a changed file again, and takes the
+  result when it's the snapshot's dist name and version.
 - Several versions of a dist live side by side. A build is immutable once written, so it can
   be shared by every project that uses that perl.
 - **Resolution against the artifacts:** a requirement that an artifact satisfies (by its
