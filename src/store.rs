@@ -487,8 +487,17 @@ impl Repository {
     fn packages(&self) -> &HashMap<String, Vec<usize>> {
         self.packages.get_or_init(|| {
             crate::trace::mark(|| format!("indexing {} artifacts", self.entries.len()));
+            // read the install.jsons on several threads first (each is parsed once, into
+            // its entry), then index them in order, so each list stays in load order
+            let ix: Vec<usize> = (0..self.entries.len()).collect();
+            if ix.len() >= 16 {
+                let _ = par_each(&ix, |&i| {
+                    self.get(i);
+                    Ok(())
+                });
+            }
             let mut m: HashMap<String, Vec<usize>> = HashMap::new();
-            for i in 0..self.entries.len() {
+            for i in ix {
                 if let Some(a) = self.get(i) {
                     for pkg in a.provides().keys() {
                         m.entry(pkg.clone()).or_default().push(i);
@@ -515,27 +524,22 @@ impl Repository {
         self.list(pkg).into_iter().filter(|a| req.accepts(&a.version_for(pkg))).collect()
     }
 
-    /// The artifact of `distname` (as a snapshot names it) providing `pkg`: looked up by
-    /// its directory first, without reading the rest of the artifact repository.
-    pub fn find_dist(&self, pkg: &str, distname: &str) -> Option<&Artifact> {
-        if let Some(ix) = self.by_name.get(distname)
-            && let Some(a) = ix.iter().filter_map(|&i| self.get(i)).find(|a| a.distname() == distname)
-        {
-            return Some(a);
-        }
-        self.list(pkg).into_iter().find(|a| a.distname() == distname)
+    /// The artifacts of `distname` (a Dist-Version, as a snapshot names it): its directory
+    /// name under each owner (PAUSE id, `_`, or `ID@KEY` for a build with options), so only
+    /// they are read, not the rest of the artifact repository (PER-66). An artifact's
+    /// distname is its directory name, so no other artifact can have it (PER-162).
+    pub fn by_distname(&self, distname: &str) -> impl Iterator<Item = &Artifact> {
+        self.by_name.get(distname).into_iter().flatten().filter_map(|&i| self.get(i))
     }
 
-    /// The first artifact of `distname` providing `pkg` that `cb` accepts, as find_match
-    /// would pick it, but looked up by directory first: a project no-op then reads only its
-    /// snapshot's artifacts, not the whole artifact repository (PER-66).
+    /// The artifact of `distname`, whatever it provides
+    pub fn find_dist(&self, distname: &str) -> Option<&Artifact> {
+        self.by_distname(distname).next()
+    }
+
+    /// The first artifact of `distname` providing `pkg` that `cb` accepts
     pub fn find_dist_where(&self, pkg: &str, distname: &str, cb: impl Fn(&Artifact) -> bool) -> Option<&Artifact> {
-        if let Some(ix) = self.by_name.get(distname)
-            && let Some(a) = ix.iter().filter_map(|&i| self.get(i)).find(|a| a.distname() == distname && a.provides().contains_key(pkg) && cb(a))
-        {
-            return Some(a);
-        }
-        self.find_match(pkg, |a| a.distname() == distname && cb(a))
+        self.by_distname(distname).find(|a| a.provides_pkg(pkg) && cb(a))
     }
 
     pub fn find_match(&self, pkg: &str, cb: impl Fn(&Artifact) -> bool) -> Option<&Artifact> {

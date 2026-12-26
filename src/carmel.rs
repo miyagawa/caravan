@@ -4708,7 +4708,7 @@ impl<'a> Resolver<'a> {
                 // the snapshot's own release: another author's dist of the same name and
                 // version is another archive (PER-147)
                 let ok = |a: &Artifact| ok(a) && (d.pathname.is_empty() || same_pause_path(a.pathname(), &d.pathname));
-                Some(repo.find_dist_where(module, &d.name, ok).or_else(|| repo.find_dist(module, &d.name).filter(|a| ok(a))))
+                Some(repo.find_dist_where(module, &d.name, ok).or_else(|| repo.find_dist(&d.name).filter(|a| ok(a))))
             }
             ArtifactSource::CpanfilePin => {
                 q.pin?;
@@ -4801,8 +4801,15 @@ impl<'a> Resolver<'a> {
     /// The cpanfile's pin for a module: its own, or else that of a pinned build that provides
     /// it, so another package of a pinned dist (XML::SAX::DocumentLocator, with XML::SAX
     /// pinned to a repo) comes from that build, not from another release of the dist (PER-122)
+    /// A `dist` pin's builds are found by their directory name (PER-162): only a `url` or
+    /// `git` pin needs the package index, which reads every artifact in the repository.
     fn pin_for(&self, module: &str) -> Option<&Pin> {
-        self.pins.get(module).or_else(|| self.pins.values().find(|p| self.repo.list(module).into_iter().any(|a| p.matches(a))))
+        self.pins.get(module).or_else(|| {
+            self.pins.values().filter(|p| matches!(p, Pin::Dist(..))).find(|p| {
+                let Pin::Dist(d, _) = p else { return false };
+                self.repo.by_distname(d).any(|a| a.provides_pkg(module) && p.matches(a))
+            })
+        }).or_else(|| self.pins.values().filter(|p| !matches!(p, Pin::Dist(..))).find(|p| self.repo.list(module).into_iter().any(|a| p.matches(a))))
     }
 
     fn find_in_snapshot(&self, module: &str, root: &Requirements) -> Option<&'a SnapshotDist> {
