@@ -123,11 +123,10 @@ fn plenv_named(name: &str) -> Option<PathBuf> {
     perl.is_file().then_some(perl)
 }
 
-/// Why a missing perl isn't downloaded (BEAD_NO_PERL_DOWNLOAD, bead.toml's `perl.download`),
-/// None when it may be
-fn downloads_off() -> Option<&'static str> {
-    let (on, why) = crate::bead_toml::perl_download();
-    (!on).then_some(why.as_str())
+/// Why a missing perl isn't downloaded, None when it may be: BEAD_NO_PERL_DOWNLOAD, and for
+/// the main CLI's project `ctx` its bead.toml's `perl.download` (`Settings`)
+fn downloads_off(ctx: Option<&Ctx>) -> Option<String> {
+    ctx.map_or_else(crate::settings::Settings::env, |c| c.settings.clone()).perl_download_off().map(String::from)
 }
 
 /// A perl given by its path (or a command name on PATH): it must exist and run as a perl,
@@ -184,14 +183,15 @@ pub fn pinned(ctx: Option<&Ctx>) -> Option<(String, Option<PathBuf>)> {
 
 /// Turn a --perl value or a pin into a perl binary: "system" (None: the perl on PATH), a
 /// path to a perl, an installed perl's name, or a version, looked up among installed perls
-/// and, when allowed, downloaded. Anything else (abc, /bin/sh, a missing file) is an error.
-pub fn resolve(spec: &str) -> Result<Option<PathBuf>> {
-    resolve_with(spec, true)
+/// and, when allowed, downloaded (`ctx`: the project's settings say whether). Anything else
+/// (abc, /bin/sh, a missing file) is an error.
+pub fn resolve(spec: &str, ctx: Option<&Ctx>) -> Result<Option<PathBuf>> {
+    resolve_with(spec, true, ctx)
 }
 
 /// `resolve`, downloading a missing version only when `download` (and AUTO_INSTALL) says so;
 /// "latest" without a download is the newest installed release
-fn resolve_with(spec: &str, download: bool) -> Result<Option<PathBuf>> {
+fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<PathBuf>> {
     if spec == "latest" && !download {
         let newest = installed().into_iter().filter(|f| !is_prerelease(&f.name) && !is_dev(&f.version)).max_by(prefer);
         return newest.map(|f| Some(f.perl)).ok_or_else(|| anyhow!("no perl is installed: run `bead perl install`"));
@@ -217,7 +217,7 @@ fn resolve_with(spec: &str, download: bool) -> Result<Option<PathBuf>> {
     if !AUTO_INSTALL.load(Ordering::Relaxed) || !download {
         bail!("perl {spec} isn't installed: run `bead perl install {spec}`");
     }
-    if let Some(why) = downloads_off() {
+    if let Some(why) = downloads_off(ctx) {
         bail!("perl {spec} isn't installed and {why}: run `bead perl install {spec}`");
     }
     // --cached is offline (PER-155)
@@ -384,7 +384,7 @@ pub fn pinned_bin_given(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) -> Op
             let version = crate::perl::Perl::detect_cached(&current).ok()?.version;
             QUIET.store(true, Ordering::Relaxed);
             let p = match recorded {
-                Some(Some(want)) => for_requirement(&current, &version, want),
+                Some(Some(want)) => for_requirement(ctx, &current, &version, want),
                 Some(None) => Ok(None),
                 None => for_cpanfile(ctx, &current, &version),
             };
@@ -413,7 +413,7 @@ fn decimal(v: &[u64]) -> String {
 /// R compares as CPAN::Meta does, as a decimal number: 5.36 is 5.360, so write 5.036 or v5.36.0.
 pub fn for_cpanfile(ctx: Option<&Ctx>, perl: &Path, current: &str) -> Result<Option<PathBuf>> {
     let Some(want) = requires_perl_in(&selection_cpanfile(ctx), perl) else { return Ok(None) };
-    for_requirement(perl, current, &want)
+    for_requirement(ctx, perl, current, &want)
 }
 
 /// For a `requires 'perl'` with a version like 5.36: what it means as a decimal number,
@@ -442,7 +442,7 @@ fn considered(current: &str, candidates: &[Found]) -> String {
 }
 
 /// `for_cpanfile` for a cpanfile whose `requires 'perl'` is `want`
-fn for_requirement(perl: &Path, current: &str, want: &str) -> Result<Option<PathBuf>> {
+fn for_requirement(ctx: Option<&Ctx>, perl: &Path, current: &str, want: &str) -> Result<Option<PathBuf>> {
     let ok = |v: &str| crate::engine::satisfy_version(v, want);
     if ok(current) {
         return Ok(None);
@@ -460,7 +460,7 @@ fn for_requirement(perl: &Path, current: &str, want: &str) -> Result<Option<Path
     let considered = considered(&format!("{} ({})", crate::perl::dotted(current), perl.display()), &candidates);
     let hint = decimal_hint(want).unwrap_or_default();
     let none = format!("cpanfile requires perl {want}{hint}, and no installed perl satisfies it (considered: {considered})");
-    if let Some(why) = downloads_off() {
+    if let Some(why) = downloads_off(ctx) {
         bail!("{none}; {why}, so none is downloaded");
     }
     let rels = releases().map_err(|e| anyhow!("{none}, and the prebuilt perls couldn't be listed: {e:#}"))?;
@@ -826,7 +826,7 @@ pub fn main(args: &[String]) -> Result<()> {
                 None => pinned(None).map(|(v, file)| (v, Some(file))).ok_or_else(|| anyhow!("no perl pinned here (no .perl-version)"))?,
             };
             // never downloads, as `uv python find` doesn't
-            let found = resolve_with(&spec, false).map_err(|e| match from {
+            let found = resolve_with(&spec, false, None).map_err(|e| match from {
                 Some(Some(f)) => anyhow!("the perl pinned in {}: {e:#}", f.display()),
                 Some(None) => anyhow!("BEAD_PERL={spec}: {e:#}"),
                 None => e,
@@ -852,7 +852,7 @@ pub fn main(args: &[String]) -> Result<()> {
                 {
                     return Err(unmet(&want, &Chooser::PinCommand, &decimal(&v), None));
                 }
-                let p = resolve(spec)?.ok_or_else(|| anyhow!("perl {spec} not found"))?;
+                let p = resolve(spec, None)?.ok_or_else(|| anyhow!("perl {spec} not found"))?;
                 let perl = crate::perl::Perl::detect_cached(&p)?.check_minimum()?;
                 if let Some(cf) = &cpanfile
                     && let Some(want) = requires_perl_in(cf, &p)

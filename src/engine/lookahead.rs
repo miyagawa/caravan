@@ -20,7 +20,7 @@ pub(super) type AheadQueue = Mutex<Option<std::sync::mpsc::Sender<(String, Strin
 
 impl Engine {
     pub(super) fn lookahead_on(&self) -> bool {
-        self.opts.jobs > 1 && self.opts.cmd == Cmd::Install && !(self.opts.showdeps || self.opts.scandeps || self.opts.test_only) && !crate::disabled("lookahead")
+        self.opts.jobs > 1 && self.opts.cmd == Cmd::Install && !(self.opts.showdeps || self.opts.scandeps || self.opts.test_only) && !self.opts.settings.disabled("lookahead")
     }
 
     /// Run the lookahead workers in `s` until `run` returns
@@ -72,7 +72,7 @@ impl Engine {
         if !self.ahead_seen.lock().unwrap().insert(module.to_string()) || self.state.lock().unwrap().modules.contains_key(module) {
             return;
         }
-        if self.picker.cpanfile.get().is_some_and(|cf| cf.options_for(module).is_some()) || self.opts.dev_modules.iter().any(|m| m == module) || crate::cooldown::applies(module, None) {
+        if self.picker.cpanfile.get().is_some_and(|cf| cf.options_for(module).is_some()) || self.opts.dev_modules.iter().any(|m| m == module) || self.opts.settings.cooldown().applies(module, None) {
             return;
         }
         if self.check_module(module, version).0 {
@@ -119,7 +119,7 @@ impl Engine {
         let _ = std::fs::create_dir_all(&udir);
         let dir = {
             let _g = self.unpack_sem.acquire_at(level);
-            crate::unpack::unpack(&dest, &udir).ok()?
+            crate::unpack::unpack(&dest, &udir, &self.opts.settings).ok()?
         };
         crate::trace::mark(|| format!("unpacked {name} (ahead)"));
         Some(dir)

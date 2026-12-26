@@ -37,7 +37,7 @@ impl App {
         // the cooldown's release dates, from MetaCPAN in a request or two, not one each (PER-171)
         let dated: Vec<String> = newer
             .iter()
-            .filter(|(_, pkg, f)| crate::cooldown::applies(pkg, Some(&crate::cooldown::dist_name(&f.distfile))))
+            .filter(|(_, pkg, f)| self.ctx.settings.cooldown().applies(pkg, Some(&crate::cooldown::dist_name(&f.distfile))))
             .map(|(_, _, f)| crate::dist::expand_pause_path(&f.distfile))
             .collect();
         crate::cooldown::prefetch_dates(&self.http, &cache_dir(), &dated);
@@ -61,10 +61,10 @@ impl App {
             }
             // within the cooldown (PER-91): an update won't take it yet
             let mut by_cooldown = false;
-            if crate::cooldown::applies(&pkg, Some(&latest.dist)) {
-                let cool = crate::cooldown::human(crate::cooldown::secs());
+            if self.ctx.settings.cooldown().applies(&pkg, Some(&latest.dist)) {
+                let cool = self.ctx.settings.cooldown().human();
                 match crate::cooldown::release_date(&self.http, &cache_dir(), &crate::dist::expand_pause_path(&found.distfile)) {
-                    Some(date) if crate::cooldown::too_new(date) => {
+                    Some(date) if self.ctx.settings.cooldown().too_new(date) => {
                         blockers.push(format!("the cooldown ({} old; cooldown {cool})", crate::cooldown::age(date)));
                         by_cooldown = true;
                     }

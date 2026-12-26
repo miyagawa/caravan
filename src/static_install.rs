@@ -244,9 +244,9 @@ pub fn test_files(dir: &Path, recursive: bool) -> Vec<String> {
 
 /// The `install` step: ExtUtils::Install copies blib into the install base and writes the
 /// .packlist, under the main module's path as EUMM does (auto/LWP/.packlist for libwww-perl)
-pub fn install(perl: &Path, dir: &Path, base: &Path, archname: &str, main_module: &str) -> anyhow::Result<()> {
+pub fn install(perl: &Path, dir: &Path, base: &Path, archname: &str, main_module: &str, settings: &crate::settings::Settings) -> anyhow::Result<()> {
     let packlist = base.join("lib/perl5").join(archname).join("auto").join(main_module.replace("::", "/")).join(".packlist");
-    crate::store::rollout(perl, dir, base, archname, Some(packlist))?;
+    crate::store::rollout(perl, dir, base, archname, Some(packlist), settings)?;
     Ok(())
 }
 

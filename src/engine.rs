@@ -565,7 +565,7 @@ impl Engine {
     fn start_cc_probe(&self, cache_dir: &Path) {
         const CC_PROBE: &str = "my $ok = ExtUtils::CBuilder->new(quiet => 1)->have_compiler ? 1 : 0; \
             open my $f, '>', $ARGV[0] or exit 2; print $f $ok; close $f; rename $ARGV[0], $ARGV[1]; exit !$ok";
-        if !self.opts.no_staging || self.opts.pure_perl || std::env::var_os("BEAD_NO_CC_CACHE").is_some() || crate::disabled("cc-probe") {
+        if !self.opts.no_staging || self.opts.pure_perl || std::env::var_os("BEAD_NO_CC_CACHE").is_some() || self.opts.settings.disabled("cc-probe") {
             return;
         }
         let cell = self.cc_ok.clone();
@@ -1317,7 +1317,7 @@ impl Engine {
         if dist.dir.is_some() {
             return None;
         }
-        let prefs = crate::distroprefs::for_project(self.opts.prefs_project.as_deref(), self.opts.prefs_dirs.as_deref());
+        let prefs = crate::distroprefs::for_project(self.opts.prefs_project.as_deref(), self.opts.prefs_dirs.as_deref(), &self.opts.settings);
         for w in prefs.take_load_warnings() {
             self.log.diag(&format!("! {w}\n"), true);
         }
@@ -1327,7 +1327,7 @@ impl Engine {
     /// Say that a build follows a distroprefs document (it depends on the user's own
     /// files), with its notes, and once per document what bead ignores in it
     fn announce_pref(&self, job: &mut Job, dist: &Dist, a: &crate::distroprefs::Applied) {
-        let prefs = crate::distroprefs::for_project(self.opts.prefs_project.as_deref(), self.opts.prefs_dirs.as_deref());
+        let prefs = crate::distroprefs::for_project(self.opts.prefs_project.as_deref(), self.opts.prefs_dirs.as_deref(), &self.opts.settings);
         job.diag(&format!("Applying distroprefs {} to {}\n", a.label, dist.distvname), true);
         for n in &a.notes {
             job.diag(&format!("  {}\n", n.trim_end().replace('\n', "\n  ")), true);
@@ -1412,7 +1412,7 @@ impl Engine {
             && !self.opts.no_staging
         {
             let _g = self.install_lock.lock().unwrap();
-            if let Err(e) = crate::store::rollout(&self.perl.path, &dir, Path::new(base), &self.perl.archname, None) {
+            if let Err(e) = crate::store::rollout(&self.perl.path, &dir, Path::new(base), &self.perl.archname, None, &self.opts.settings) {
                 job.fail(&format!("Installing the artifact {distvname} failed: {e}"), true);
                 return Next::Done(w, DepOutcome::Failed);
             }
@@ -1684,7 +1684,7 @@ impl Engine {
                     Some(d) => Ok(d),
                     None => {
                         let _g = self.unpack_sem.acquire_at(level);
-                        crate::unpack::unpack(&file, &udir)
+                        crate::unpack::unpack(&file, &udir, &self.opts.settings)
                     }
                 };
                 match unpacked {
@@ -1976,7 +1976,7 @@ impl Engine {
         let held = if install.is_empty() { None } else { job.build_lock.take().map(|l| l.release()) };
         let mut reqs: Vec<DepReq> = install.iter().map(|d| DepReq::new(&d.module, Some(&d.version), Some(d))).collect();
         let sequential = reqs.len() == 1 || self.opts.jobs == 1;
-        let urgent = !crate::disabled("config-first") && (urgent || self.is_urgent());
+        let urgent = !self.opts.settings.disabled("config-first") && (urgent || self.is_urgent());
         self.reqs_poll(&mut reqs, Some(id), depth + 1, urgent, sequential);
         DepWait { deps, reqs, fail, sequential, urgent, held, announced: false, unlock: false, job: None, target: target.to_string(), then }
     }
@@ -2143,7 +2143,7 @@ impl Engine {
             && self.opts.jobs > 1
             && self.opts.cmd == Cmd::Install
             && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only || self.deps_only(depth))
-            && !crate::disabled("static-early");
+            && !self.opts.settings.disabled("static-early");
         let meta = if early { Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).filter(|m| m.dynamic_config == Some(false)) } else { None };
         // one its requirements can't be merged for goes the usual way, which fails it once
         if let Some(meta) = meta
@@ -2195,7 +2195,7 @@ impl Engine {
 
         let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
         // configure_args go to a Makefile.PL, which a static install doesn't run
-        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && self.opts.static_install && !crate::disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
+        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && self.opts.static_install && !self.opts.settings.disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
             match meta.effective_prereqs(&features).and_then(|p| deps_from_prereqs(&p, &["configure"], &self.opts.install_types)) {
                 Ok(d) => d,
@@ -2396,7 +2396,7 @@ impl Engine {
             && b.state.cpanfile.is_none()
             && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
             && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none()
-            && !crate::disabled("split-deps");
+            && !self.opts.settings.disabled("split-deps");
         let deps = if split {
             // its phases merged above; the build phase's alone can't fail
             let mut build = self.find_prereqs(job, dir, &b.meta, depth, &["build"]).unwrap_or_default();
@@ -2654,7 +2654,7 @@ impl Engine {
         let Some(base) = &self.local_lib else { return false };
         let _g = self.install_lock.lock().unwrap();
         let main_module = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta.name.replace('-', "::"));
-        match crate::static_install::install(&self.perl.path, dir, Path::new(base), &self.perl.archname, &main_module) {
+        match crate::static_install::install(&self.perl.path, dir, Path::new(base), &self.perl.archname, &main_module, &self.opts.settings) {
             Ok(()) => true,
             Err(e) => {
                 job.fail(&format!("Static install failed: {e}"), true);
@@ -2902,13 +2902,13 @@ impl Engine {
 
     /// Whether the current thread's work is on a configure dependency's path.
     fn is_urgent(&self) -> bool {
-        !crate::disabled("config-first") && (URGENT.get() || CUR_TASK.get().is_some_and(|t| self.urgent.lock().unwrap().contains(&t)))
+        !self.opts.settings.disabled("config-first") && (URGENT.get() || CUR_TASK.get().is_some_and(|t| self.urgent.lock().unwrap().contains(&t)))
     }
 
     /// A build slot's priority for the next `step` of task `id` in `dir`: its level, and
     /// its rank within the level (the estimated chain of work waiting on the step)
     fn cpu_priority(&self, id: TaskId, urgent: bool, dir: &Path, step: StepKind) -> (usize, u64) {
-        let rank = if crate::disabled("chain-first") {
+        let rank = if self.opts.settings.disabled("chain-first") {
             0
         } else {
             let st = self.state.lock().unwrap();
@@ -2919,7 +2919,7 @@ impl Engine {
             };
             st.chain_ms(id, own)
         };
-        let urgent = !crate::disabled("config-first") && (urgent || self.urgent.lock().unwrap().contains(&id));
+        let urgent = !self.opts.settings.disabled("config-first") && (urgent || self.urgent.lock().unwrap().contains(&id));
         (self.slot_level(urgent, dir, step), rank)
     }
 
@@ -2932,8 +2932,8 @@ impl Engine {
             return crate::sync::LEVELS - 1;
         }
         match step {
-            StepKind::Configure if !crate::disabled("discover-first") => 2,
-            StepKind::Build if !crate::disabled("xs-first") && compiles_c(dir) => 1,
+            StepKind::Configure if !self.opts.settings.disabled("discover-first") => 2,
+            StepKind::Build if !self.opts.settings.disabled("xs-first") && compiles_c(dir) => 1,
             _ => 0,
         }
     }
@@ -3088,7 +3088,7 @@ impl Engine {
     /// uses the machine. Not every Makefile is parallel-safe: a failed parallel make is
     /// retried serially.
     fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize) -> bool {
-        if self.opts.jobs > 1 && !crate::disabled("make-j") {
+        if self.opts.jobs > 1 && !self.opts.settings.disabled("make-j") {
             let quiet = self.quiet_cc_for(dir);
             // the step holds its own slot; the free ones go on top
             let extra = self.sched.try_extra(7);
@@ -3119,7 +3119,7 @@ impl Engine {
         if let Some(j) = j {
             cmd.push(format!("-j{j}"));
         }
-        if !crate::disabled("mm-shell") && is_makemaker_makefile(dir) {
+        if !self.opts.settings.disabled("mm-shell") && is_makemaker_makefile(dir) {
             cmd.push("MKPATH=mkdir -p".into());
         }
         cmd
@@ -3134,7 +3134,7 @@ impl Engine {
     /// -Werror; gcc ignores the variable), and not over the user's own CCC_OVERRIDE_OPTIONS.
     fn mute_token_split(&self) -> bool {
         *self.cc_quiet.get_or_init(|| {
-            if crate::disabled("quiet-cc") || std::env::var_os("CCC_OVERRIDE_OPTIONS").is_some() || self.opts.pure_perl {
+            if self.opts.settings.disabled("quiet-cc") || std::env::var_os("CCC_OVERRIDE_OPTIONS").is_some() || self.opts.pure_perl {
                 return false;
             }
             let cc = self.perl.cfg("cc");

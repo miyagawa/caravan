@@ -59,8 +59,12 @@ pub struct FilePolicy {
     pub exempt: Option<(Vec<String>, String)>,
 }
 
-#[derive(Debug)]
-struct Policy {
+/// The cooldown and its exemptions in effect for an install, each from the highest layer
+/// that sets it, with where it came from. Each install's `Settings` (settings.rs) has one:
+/// a main CLI project's takes its bead.toml as the lowest layer, everything else the
+/// command line and the environment alone.
+#[derive(Debug, Clone)]
+pub struct Policy {
     secs: u64,
     secs_from: String,
     exempt: Vec<String>,
@@ -69,8 +73,6 @@ struct Policy {
 
 static CLI_SECS: OnceLock<u64> = OnceLock::new();
 static CLI_EXEMPT: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
-static FILE: OnceLock<FilePolicy> = OnceLock::new();
-static POLICY: OnceLock<Policy> = OnceLock::new();
 
 /// `--cooldown` for this run (before anything resolves)
 pub fn set(secs: u64) {
@@ -83,12 +85,6 @@ pub fn add_exempt(list: &str) -> Result<(), String> {
     let names = split(list).map_err(|e| format!("--cooldown-exempt: {e}"))?;
     CLI_EXEMPT.lock().unwrap().get_or_insert_with(Vec::new).extend(names);
     Ok(())
-}
-
-/// bead.toml's cooldown and exemptions, for a main CLI command in a project (before anything
-/// resolves)
-pub fn set_file(p: FilePolicy) {
-    let _ = FILE.set(p);
 }
 
 /// `Foo,Bar`: the names, trimmed; empty ones (`Foo,,Bar`, `''`) are dropped. A name with a
@@ -105,11 +101,11 @@ fn env_nonempty(var: &str) -> Option<String> {
     std::env::var(var).ok().filter(|v| !v.is_empty())
 }
 
-/// The policy from the layers as set so far; an error when the cooldown in effect doesn't
-/// parse (a lower layer's bad value doesn't matter once a higher one sets it).
-/// `BEAD_COOLDOWN=` (set but empty) is unset, as if not there; `BEAD_COOLDOWN=0` turns
-/// bead.toml's cooldown off.
-fn current() -> Result<Policy, String> {
+/// The policy from the command line and the environment, over bead.toml's layer `file` (a
+/// main CLI project's); an error when the cooldown in effect doesn't parse (a lower layer's
+/// bad value doesn't matter once a higher one sets it). `BEAD_COOLDOWN=` (set but empty) is
+/// unset, as if not there; `BEAD_COOLDOWN=0` turns bead.toml's cooldown off.
+pub fn current(file: Option<&FilePolicy>) -> Result<Policy, String> {
     let env_secs = env_nonempty("BEAD_COOLDOWN").map(|v| parse(&v));
     // set but empty is a list too: it clears bead.toml's
     let cli_exempt = CLI_EXEMPT.lock().unwrap().clone();
@@ -118,24 +114,7 @@ fn current() -> Result<Policy, String> {
         Ok(v) if cli_exempt.is_none() => Some(split(&v).map_err(|e| format!("BEAD_COOLDOWN_EXEMPT: {e}"))?),
         _ => None,
     };
-    resolve(CLI_SECS.get().copied(), cli_exempt, env_secs, env_exempt, FILE.get())
-}
-
-/// Check the cooldown in effect, at startup: a bad BEAD_COOLDOWN, or a bad bead.toml
-/// `cooldown` once that's read, fails the command before it does anything, not when the
-/// first release is looked up (PER-202)
-pub fn check() -> Result<(), String> {
-    current().map(|_| ())
-}
-
-fn policy() -> &'static Policy {
-    // checked at startup (`check`); this is for a caller that didn't
-    POLICY.get_or_init(|| {
-        current().unwrap_or_else(|e| {
-            eprintln!("error: {e}");
-            std::process::exit(2)
-        })
-    })
+    resolve(CLI_SECS.get().copied(), cli_exempt, env_secs, env_exempt, file)
 }
 
 /// The cooldown and the exemptions, each from the highest layer that sets it; an error when
@@ -162,26 +141,44 @@ fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Opt
     Ok(Policy { secs, secs_from, exempt, exempt_from })
 }
 
-/// BEAD_TRACE: the cooldown and its exemptions in effect, and where each came from
-pub fn trace_policy() {
-    crate::trace::mark(|| {
-        let p = policy();
-        format!("setting install.cooldown = {} ({}); install.cooldown-exempt = [{}] ({})", if p.secs == 0 { "none".to_string() } else { human(p.secs) }, p.secs_from, p.exempt.join(", "), p.exempt_from)
-    });
-}
+impl Policy {
+    /// The cooldown and its exemptions, and where each came from, as BEAD_TRACE says them
+    pub fn describe(&self) -> String {
+        format!(
+            "setting install.cooldown = {} ({}); install.cooldown-exempt = [{}] ({})",
+            if self.secs == 0 { "none".to_string() } else { human(self.secs) },
+            self.secs_from,
+            self.exempt.join(", "),
+            self.exempt_from
+        )
+    }
 
-/// The cooldown in seconds: --cooldown, else BEAD_COOLDOWN, else bead.toml's, else 0 (none)
-pub fn secs() -> u64 {
-    policy().secs
-}
+    /// The cooldown in seconds: --cooldown, else BEAD_COOLDOWN, else bead.toml's, else 0 (none)
+    pub fn secs(&self) -> u64 {
+        self.secs
+    }
 
-pub fn active() -> bool {
-    secs() > 0
-}
+    /// The cooldown as messages give it: "7d"
+    pub fn human(&self) -> String {
+        human(self.secs)
+    }
 
-/// Exempt by --cooldown-exempt, else BEAD_COOLDOWN_EXEMPT, else bead.toml's `cooldown-exempt`
-fn exempt(module: &str, dist: Option<&str>) -> bool {
-    exempted(&policy().exempt, module, dist)
+    pub fn active(&self) -> bool {
+        self.secs > 0
+    }
+
+    /// Whether the cooldown applies to `module`, from the release of `dist` (its dist name,
+    /// such as `Plack`; None when it isn't known yet, and then only the module's name can
+    /// exempt it): exempt by --cooldown-exempt, else BEAD_COOLDOWN_EXEMPT, else bead.toml's
+    /// `cooldown-exempt`
+    pub fn applies(&self, module: &str, dist: Option<&str>) -> bool {
+        self.active() && !exempted(&self.exempt, module, dist)
+    }
+
+    /// Released less than the cooldown ago
+    pub fn too_new(&self, released: u64) -> bool {
+        now().saturating_sub(released) < self.secs
+    }
 }
 
 /// Whether an exemption list covers `module`: an entry is the module's name, or the name of
@@ -192,14 +189,8 @@ fn exempted(list: &[String], module: &str, dist: Option<&str>) -> bool {
     list.iter().any(|m| m == module || dist == Some(m.as_str()))
 }
 
-/// Whether the cooldown applies to `module`, from the release of `dist` (its dist name, such
-/// as `Plack`; None when it isn't known yet, and then only the module's name can exempt it)
-pub fn applies(module: &str, dist: Option<&str>) -> bool {
-    active() && !exempt(module, dist)
-}
-
 /// The dist name of a release, by its PAUSE path (`M/MI/MIYAGAWA/Plack-1.0.tar.gz` is
-/// `Plack`), for `applies`
+/// `Plack`), for `Policy::applies`
 pub fn dist_name(pathname: &str) -> String {
     crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(pathname)).dist
 }
@@ -287,11 +278,6 @@ pub fn age(released: u64) -> String {
         a if a >= 2 * 3600 => format!("{} hours", a / 3600),
         a => format!("{} minutes", a / 60),
     }
-}
-
-/// Released less than the cooldown ago
-pub fn too_new(released: u64) -> bool {
-    now().saturating_sub(released) < secs()
 }
 
 /// `url` (MetaCPAN, cpanmetadb, cpan.metacpan.org), or with BEAD_TEST_WEB=DIR the file
@@ -489,8 +475,8 @@ pub fn cached_release_perl(cache_dir: &Path, pathname: &str) -> Option<String> {
 /// version) and is older than the cooldown. MetaDB's history lists every release, BackPAN's
 /// too, each dated by MetaCPAN; MetaCPAN's download_url (CPAN releases only) when the
 /// history can't be had.
-pub fn older_release(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str) -> Option<Found> {
-    older_release_where(http, cache_dir, package, range, below, &|f| release_date(http, cache_dir, f).is_some_and(|t| !too_new(t)))
+pub fn older_release(policy: &Policy, http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str) -> Option<Found> {
+    older_release_where(http, cache_dir, package, range, below, &|f| release_date(http, cache_dir, f).is_some_and(|t| !policy.too_new(t)))
 }
 
 /// The newest release of `package` that fits `range`, is below `below` and that `ok` takes
@@ -525,14 +511,13 @@ pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: 
     None
 }
 
-/// The newest release of `package` (from `dist`, when known) that fits `range`, is below
-/// `below` (a release that needs a newer perl than `min`), runs on `min` by MetaCPAN, and is
-/// older than the cooldown when one applies (PER-35); None when none is known to
-pub fn older_release_for_perl(http: &Http, cache_dir: &Path, package: &str, dist: Option<&str>, range: Option<&str>, below: &str, min: &crate::version::Version) -> Option<Found> {
-    let cooldown = applies(package, dist);
+/// The newest release of `package` that fits `range`, is below `below` (a release that
+/// needs a newer perl than `min`), runs on `min` by MetaCPAN, and is older than `cooldown`
+/// (Some when it applies to `package`, `Policy::applies`) (PER-35); None when none is known to
+pub fn older_release_for_perl(cooldown: Option<&Policy>, http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str, min: &crate::version::Version) -> Option<Found> {
     let ok = |f: &str| {
         release_perl(http, cache_dir, f).is_some_and(|p| p.is_empty() || !crate::engine::perl_too_new(&p, min))
-            && (!cooldown || release_date(http, cache_dir, f).is_some_and(|t| !too_new(t)))
+            && cooldown.is_none_or(|c| release_date(http, cache_dir, f).is_some_and(|t| !c.too_new(t)))
     };
     older_release_where(http, cache_dir, package, range, below, &ok)
 }

@@ -319,6 +319,27 @@ subtest 'the cooldown and its exemptions' => sub {
     $app->dir->child('cpanfile.snapshot')->remove;
     $app->cmd_ok($bead, "carton", "install");
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.32$/m, "bead carton install ignores bead.toml's cooldown";
+
+    # a script's environment run from inside the project: the command line's and the
+    # environment's settings, never the project's bead.toml, though the project's install
+    # in the same directory takes it
+    $app->write_file('bead.toml', "[install]\ncooldown = \"7d\"\ndisable = [\"make-j\"]\n");
+    $app->write_file('s.pl', "=begin cpanfile\n\n# bead_toml.t: an environment of its own (the hash names it)\nrequires 'Try::Tiny';\n\n=end cpanfile\n\n=cut\n\nuse Try::Tiny;\nprint \$Try::Tiny::VERSION;\n");
+    my $script = sub {
+        local $ENV{BEAD_TRACE} = 1;
+        $app->cmd($bead, "run", "--refresh", "s.pl");
+        is $app->exit_code, 0 or diag $app->stderr;
+        $app->stdout;
+    };
+    is $script->(), "0.32", "a script's environment ignores bead.toml's cooldown";
+    is $setting->($app->stderr, 'cooldown'), undef, "and traces no project settings";
+    is $setting->($app->stderr, 'disable'), undef;
+    {
+        local $ENV{BEAD_COOLDOWN} = "7d";
+        is $script->(), "0.31", "BEAD_COOLDOWN holds for it";
+    }
+    is $pick->($bead, "install"), "0.31", "the project's install takes bead.toml's";
+    like $setting->($app->stderr, 'disable'), qr/^\[make-j\] \(\S+bead\.toml:3\)$/;
 };
 
 subtest 'discovery: only the one next to the cpanfile' => sub {

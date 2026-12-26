@@ -307,7 +307,7 @@ enum DepFile {
 fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(String, Prereqs, Option<CpanFile>)> {
     // the real perl, once: a plenv shim on PATH costs a shell and plenv per run (~40ms)
     let perl = match a.perl.as_deref() {
-        Some(p) => crate::perls::resolve(p)?,
+        Some(p) => crate::perls::resolve(p, None)?,
         None => None,
     }
     .or_else(|| crate::perl::which("perl"))

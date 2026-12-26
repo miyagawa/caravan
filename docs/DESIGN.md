@@ -97,6 +97,7 @@ tool.rs            bead tool
 script.rs          bead run for scripts
 project_state.rs   whether .bead/ matches the project
 bead_toml.rs       bead.toml
+settings.rs        disable, perl.download and the cooldown, per install
 cooldown.rs        the release cooldown
 audit.rs           security advisories
 distroprefs.rs     CPAN.pm distroprefs
@@ -1368,10 +1369,17 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `inherited_features`, `mirror_only`, `distroprefs`, `show_logs`, `keep_perl5lib`, each
   worked out once), so the front ends' and scripts' environments, whose `Ctx::toml` is
   None, see only the variables, as before; `Ctx::project_at` gives every main CLI project
-  a Config, empty when there's no file. Two are read where no `Ctx` reaches: `disable`
-  (`crate::disabled`, from the engine, the rollout and unpacking) and `perl.download`
-  (perl selection), so `bead_toml::apply` keeps the project's file for the command, as it
-  hands the cooldown to cooldown.rs; the front ends never call it. The distroprefs
+  a Config, empty when there's no file. Three are read below the install, where no `Ctx`
+  reaches: `disable` (the engine, the rollout, unpacking, distroprefs), `perl.download`
+  (perl selection) and the cooldown (the Picker). They're a `Settings` (src/settings.rs):
+  `Ctx::settings`, the project's bead.toml under the command line and the variables, handed
+  to the engine and the Picker as `Options::settings` and passed to the rollout, unpacking,
+  the artifact repository and `perls::resolve` from there; everything else gets
+  `Settings::env()` (the command line and the variables alone). So nothing of a project's
+  bead.toml is process-wide: a script's environment run from inside a project, the front
+  ends and `bead lib` see only the variables, as with the other settings, while the
+  environment `bead run --with` adds to a project takes the project's (`Ctx::toml` and
+  `Ctx::settings`), as it builds as the project does. The distroprefs
   directories reach the engine as `Opts::prefs_dirs` (None: BEAD_DISTROPREFS), part of
   `distroprefs::for_project`'s cache key. Kept out of bead.toml: `BEAD_NO_AUDIT`,
   `BEAD_NO_INTEGRITY` (a committed file must not switch checks off), the per-machine
@@ -1388,7 +1396,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `--cooldown-exempt` replaces `BEAD_COOLDOWN_EXEMPT` (they used to be unioned); a list set
   empty clears them (`BEAD_COOLDOWN_EXEMPT=`, set but empty, is distinct from unset, and
   `--cooldown-exempt ''`), which is how a CI drops the project's exemptions. The cooldown
-  in effect is checked at startup (`cooldown::check`: after `take_cooldown` for
+  in effect is checked at startup (`Settings::check_cooldown`: after `take_cooldown` for
   BEAD_COOLDOWN, in `enter_project` once bead.toml is read; not for exec), so a bad value
   fails the command before it does anything rather than at the first lookup; a bad value
   in a layer a higher one overrides is never looked at, and bead.toml keeps `cooldown` as
@@ -1402,7 +1410,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   like a DarkPAN for unknown dates, so an upload whose date isn't known yet passes the
   cooldown there (a dated one is still held back); telling regional mirrors from DarkPANs
   isn't attempted. An exemption entry matches the package name, or the dist name of the
-  release that provides it (`cooldown::applies(module, dist)`: `Plack` covers
+  release that provides it (`cooldown::Policy::applies(module, dist)`: `Plack` covers
   Plack::Request), exactly, with no prefix or wildcard; where the dist isn't known yet
   (the lookahead) only the package name counts. bead.toml rejects an entry with a comma or
   whitespace (`path:line`, the key and the entry), and the command line and

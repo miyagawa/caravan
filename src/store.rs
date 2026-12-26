@@ -446,6 +446,8 @@ pub struct Repository {
     by_path: HashMap<PathBuf, usize>,
     /// package -> entries providing it
     packages: OnceLock<HashMap<String, Vec<usize>>>,
+    /// whose `disable` holds (par-rollout reads it one artifact at a time)
+    settings: crate::settings::Settings,
 }
 
 struct Entry {
@@ -454,8 +456,8 @@ struct Entry {
 }
 
 impl Repository {
-    pub fn load(path: &Path) -> Repository {
-        let mut repo = Repository { entries: vec![], by_name: HashMap::new(), by_path: HashMap::new(), packages: OnceLock::new() };
+    pub fn load(path: &Path, settings: &crate::settings::Settings) -> Repository {
+        let mut repo = Repository { entries: vec![], by_name: HashMap::new(), by_path: HashMap::new(), packages: OnceLock::new(), settings: settings.clone() };
         // <builds>/<PAUSEID>/<Dist-Version>/blib. A dot-name is import's: a staging copy
         // (`.<Dist-Version>.tmp.*`, complete or not, left by an interrupted import) or a
         // build lock (`.<Dist-Version>.lock`), never an artifact. A staging copy whose
@@ -514,7 +516,7 @@ impl Repository {
         if ix.len() < 16 {
             return;
         }
-        let _ = par_each(&ix, |&i| {
+        let _ = par_each(&self.settings, &ix, |&i| {
             // and its MYMETA (the resolver reads the requirements) and file list (for @INC)
             if let Some(a) = self.get(i) {
                 a.meta();
@@ -536,7 +538,7 @@ impl Repository {
             // its entry), then index them in order, so each list stays in load order
             let ix: Vec<usize> = (0..self.entries.len()).collect();
             if ix.len() >= 16 {
-                let _ = par_each(&ix, |&i| {
+                let _ = par_each(&self.settings, &ix, |&i| {
                     self.get(i);
                     Ok(())
                 });
@@ -877,9 +879,9 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 
 /// Install one artifact's blib into an install base (local::lib layout) with ExtUtils::Install;
 /// `packlist`: write the installed files there. Returns the installed files.
-pub fn rollout(perl: &Path, artifact_dir: &Path, base: &Path, archname: &str, packlist: Option<PathBuf>) -> Result<Vec<PathBuf>> {
+pub fn rollout(perl: &Path, artifact_dir: &Path, base: &Path, archname: &str, packlist: Option<PathBuf>, settings: &crate::settings::Settings) -> Result<Vec<PathBuf>> {
     let job = Rollout { dir: artifact_dir.to_path_buf(), packlist, meta: None, meta_only: false };
-    rollout_all(perl, std::slice::from_ref(&job), &Layout::base(base, archname)).pop().unwrap_or_else(|| Ok(vec![]))
+    rollout_all(perl, std::slice::from_ref(&job), &Layout::base(base, archname), settings).pop().unwrap_or_else(|| Ok(vec![]))
 }
 
 /// One artifact for rollout_all.
@@ -964,9 +966,9 @@ for my $job (@{ $req->{jobs} }) {
 ///
 /// A few perls share the work; artifacts that ship the same file go to the same one, in their
 /// order, so the last of them wins as in a one-by-one install.
-pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout) -> Vec<Result<Vec<PathBuf>>> {
+pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout, settings: &crate::settings::Settings) -> Vec<Result<Vec<PathBuf>>> {
     let manifests: Vec<Manifest> = jobs.iter().map(|j| Manifest::read(&j.dir).unwrap_or_else(|| Manifest::scan(&j.dir))).collect();
-    let n = if crate::disabled("par-rollout") { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4) };
+    let n = if settings.disabled("par-rollout") { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(4) };
     let chunks = rollout_chunks(&manifests, n);
     let mut map = serde_json::Map::new();
     for (d, to) in [("lib", Some(&layout.lib)), ("arch", Some(&layout.arch)), ("script", Some(&layout.script)), ("bin", Some(&layout.bin)), ("libdoc", layout.man3.as_ref()), ("bindoc", layout.man1.as_ref())] {
@@ -1261,9 +1263,10 @@ fn may_be_macho(file: &Path) -> bool {
     )
 }
 
-/// Run `f` on each item on up to 8 threads; the first error is returned (the rest still run).
-pub fn par_each<T: Sync>(items: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
-    let n = if crate::disabled("par-rollout") { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8).min(items.len()) };
+/// Run `f` on each item on up to 8 threads (one with par-rollout in `disable`); the first
+/// error is returned (the rest still run).
+pub fn par_each<T: Sync>(settings: &crate::settings::Settings, items: &[T], f: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
+    let n = if settings.disabled("par-rollout") { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8).min(items.len()) };
     if n <= 1 {
         return items.iter().try_for_each(f);
     }
@@ -1840,7 +1843,7 @@ mod import_tests {
         import(&build(&t, "a", "first"), &store, "AU", "Foo-1", false, false).unwrap();
         super::copy_tree(&store.join("AU/Foo-1"), &store.join("AU/.Foo-1.tmp-123")).unwrap();
         std::fs::write(store.join("AU/.Foo-1.lock"), "").unwrap();
-        let repo = super::Repository::load(&store);
+        let repo = super::Repository::load(&store, &crate::settings::Settings::env());
         let paths: Vec<&PathBuf> = repo.entries.iter().map(|e| &e.path).collect();
         assert_eq!(paths, [&store.join("AU/Foo-1")]);
         let _ = std::fs::remove_dir_all(&t);
@@ -1874,7 +1877,7 @@ mod import_tests {
         assert!(!super::stale_staging_at(&mine, later), "a live process's is kept");
         assert!(!super::stale_staging_at(&other, later), "a name import doesn't make is kept");
         // load removes only what's stale now: all of them are recent
-        super::Repository::load(&t.join("store"));
+        super::Repository::load(&t.join("store"), &crate::settings::Settings::env());
         assert!(dead.is_dir() && mine.is_dir() && other.is_dir());
         let _ = std::fs::remove_dir_all(&t);
     }

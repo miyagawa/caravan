@@ -100,13 +100,13 @@ impl Perl {
         }
         // --perl takes a path or a version; the main CLI and every front end but cpanm honor the .perl-version pin
         let path = match explicit {
-            Some(p) => match crate::perls::resolve(p)? {
+            Some(p) => match crate::perls::resolve(p, ctx)? {
                 Some(p) => p,
                 None => in_path()?,
             },
             None => match crate::perls::pinned(ctx).filter(|_| auto) {
                 Some((v, file)) => {
-                    let p = crate::perls::resolve(&v).with_context(|| match &file {
+                    let p = crate::perls::resolve(&v, ctx).with_context(|| match &file {
                         Some(f) => format!("the perl pinned in {}", f.display()),
                         None => format!("BEAD_PERL={v}"),
                     })?;
@@ -159,8 +159,8 @@ impl Perl {
     pub fn find_unpinned(explicit: Option<&str>) -> Result<Perl> {
         let env = std::env::var("BEAD_PERL").ok().filter(|v| !v.is_empty());
         let resolved = match (explicit, &env) {
-            (Some(p), _) => crate::perls::resolve(p)?,
-            (None, Some(v)) => crate::perls::resolve(v).with_context(|| format!("BEAD_PERL={v}"))?,
+            (Some(p), _) => crate::perls::resolve(p, None)?,
+            (None, Some(v)) => crate::perls::resolve(v, None).with_context(|| format!("BEAD_PERL={v}"))?,
             (None, None) => None,
         };
         let path = match resolved {

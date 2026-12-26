@@ -21,6 +21,11 @@ pub(crate) struct Ctx {
     /// settings and the BEAD_ variables only it reads (BEAD_FEATURES, BEAD_TEST). None: the
     /// front ends, scripts' and tools' environments, which read neither
     pub(crate) toml: Option<Arc<crate::bead_toml::Config>>,
+    /// what the engine, perl selection and the picker read (`disable`, `perl.download`, the
+    /// cooldown): the project's bead.toml under the command line and the environment, for a
+    /// main CLI project; the command line and the environment alone (`Settings::env`) for
+    /// the rest. Handed to the engine as `Options::settings`.
+    pub(crate) settings: crate::settings::Settings,
     /// `bead install`'s build options
     pub(crate) opts: ProjectOpts,
     /// bead install --cached: everything comes from vendor/cache
@@ -80,7 +85,8 @@ impl Ctx {
     /// A project at `root`, with the cpanfile named for the run (if any)
     pub(crate) fn project_at(root: &Path, cpanfile: Option<PathBuf>, toml: Option<crate::bead_toml::Config>) -> Ctx {
         let toml = toml.unwrap_or_else(|| crate::bead_toml::Config { path: root.join(crate::bead_toml::NAME), ..Default::default() });
-        Ctx { root: Some(root.to_path_buf()), cpanfile, toml: Some(Arc::new(toml)), ..Default::default() }
+        let toml = Arc::new(toml);
+        Ctx { root: Some(root.to_path_buf()), cpanfile, settings: crate::settings::Settings::project(toml.clone()), toml: Some(toml), ..Default::default() }
     }
 
     /// A hidden environment's (a script's, a tool's): its own cpanfile at `dir`, no bead.toml

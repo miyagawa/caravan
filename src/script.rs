@@ -327,6 +327,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     }
     let mut ctx = Ctx::env_at(&dir);
     ctx.toml = project.toml.clone();
+    ctx.settings = project.settings.clone();
     ctx.opts.test = r.test;
     ctx.opts.features = crate::carmel::FeatureChoice::Explicit(features);
     ctx.prefs_root = Some(root.clone());

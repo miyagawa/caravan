@@ -34,6 +34,7 @@ mod requirements;
 mod resolve;
 mod runner;
 mod script;
+mod settings;
 mod snapshot;
 mod sources;
 mod static_install;
@@ -452,13 +453,6 @@ fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
 
-/// BEAD_DISABLE=static,make-j,split-deps,cc-probe,par-rollout,config-first,mm-shell,quiet-cc (or all),
-/// or bead.toml's `disable`: turn off one of bead's departures from cpanm's build, to
-/// measure what it's worth
-pub(crate) fn disabled(name: &str) -> bool {
-    bead_toml::disable().iter().any(|s| s == name || s == "all")
-}
-
 /// The candidate a mistyped command or option most likely meant: the nearest within two
 /// edits (a swap of two neighbours is one), none when two are as near
 pub(crate) fn did_you_mean<'a>(word: &str, candidates: &[&'a str]) -> Option<&'a str> {
@@ -585,7 +579,7 @@ fn init_main(perl: Option<&str>) -> anyhow::Result<()> {
     }
     let pin = match perl {
         Some(spec) => {
-            let found = perls::resolve(spec)?.ok_or_else(|| anyhow::anyhow!("--perl system: nothing to pin"))?;
+            let found = perls::resolve(spec, None)?.ok_or_else(|| anyhow::anyhow!("--perl system: nothing to pin"))?;
             Some((perls::pin_name(spec), found))
         }
         None => None,
@@ -1116,7 +1110,9 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     // the project's bead.toml, next to its cpanfile: before anything resolves
     let ctx = match bead_toml::load(&root) {
         Ok(c) => {
-            bead_toml::apply(c.as_ref());
+            if let Some(c) = &c {
+                trace::mark(|| format!("read {}", c.path.display()));
+            }
             Ctx::project_at(&root, project_state::named().map(Path::to_path_buf), c)
         }
         Err(e) => {
@@ -1127,12 +1123,12 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     // the cooldown in effect, bead.toml's included, before anything runs; not for the
     // commands that never pick a version
     if !matches!(cmd, "exec" | "tree" | "show" | "diff")
-        && let Err(e) = cooldown::check()
+        && let Err(e) = ctx.settings.check_cooldown()
     {
         print_error(&e);
         return Err(ExitCode::from(2));
     }
-    cooldown::trace_policy();
+    ctx.settings.trace();
     if chdir && let Err(e) = std::env::set_current_dir(&root) {
         print_error(format!("{}: {e}", root.display()));
         return Err(ExitCode::from(1));
@@ -1282,6 +1278,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     if x.no_static_install {
         o.static_install = false;
     }
+    let settings = o.settings.clone();
     let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl: found_perl }) {
         Ok(mut e) => {
             if let Some(idx) = x.pins {
@@ -1325,7 +1322,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // the targets installed: a failure on the way didn't matter, so its log tail isn't news
         let _ = log::take_failures();
     } else if !a.verbose {
-        log::print_failures(if a.show_logs { Some(true) } else if a.no_show_logs { Some(false) } else { None });
+        log::print_failures(if a.show_logs { Some(true) } else if a.no_show_logs { Some(false) } else { None }, &settings);
     }
     // bead lib install: after the steps' own lines, which targets the failure stopped
     if lib_install && !ok {
@@ -1376,9 +1373,9 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                     Ok(true) => {
                         let files = libs::read_packlist(&store::packlist_path(a, &layout));
                         store::relink_installed(&a.path, &layout, &files);
-                        store::rollout_all(&perl_path, &[job(a, true)], &layout).pop().unwrap_or_else(|| Ok(vec![])).map(|_| files)
+                        store::rollout_all(&perl_path, &[job(a, true)], &layout, &settings).pop().unwrap_or_else(|| Ok(vec![])).map(|_| files)
                     }
-                    Ok(false) => store::rollout_all(&perl_path, &[job(a, false)], &layout).pop().unwrap_or_else(|| Ok(vec![])),
+                    Ok(false) => store::rollout_all(&perl_path, &[job(a, false)], &layout, &settings).pop().unwrap_or_else(|| Ok(vec![])),
                     Err(e) => Err(anyhow::anyhow!(e)),
                 };
                 (a, r)
@@ -1386,7 +1383,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             .collect()
     } else {
         let jobs: Vec<store::Rollout> = closure.iter().map(|a| job(a, false)).collect();
-        closure.iter().copied().zip(store::rollout_all(&perl_path, &jobs, &layout)).collect()
+        closure.iter().copied().zip(store::rollout_all(&perl_path, &jobs, &layout, &settings)).collect()
     };
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
@@ -1500,7 +1497,7 @@ fn real_main() -> ExitCode {
     };
     // a bad BEAD_COOLDOWN fails here, not when the first release is looked up (PER-202);
     // bead.toml's is checked once it's read (enter_project)
-    if checks && let Err(e) = cooldown::check() {
+    if checks && let Err(e) = settings::Settings::env().check_cooldown() {
         print_error(&e);
         return ExitCode::from(2);
     }

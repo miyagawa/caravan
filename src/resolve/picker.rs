@@ -256,6 +256,8 @@ pub(crate) struct Picker {
     /// other self-contained lib this perl's own. Unset where what's installed in perl's
     /// lib counts as it is (cpanm into this perl's @INC).
     core: OnceLock<crate::perl::CoreList>,
+    /// the run's cooldown (`Options::settings`)
+    settings: crate::settings::Settings,
 }
 
 impl Picker {
@@ -299,6 +301,7 @@ impl Picker {
             picks: Mutex::new(HashMap::new()),
             perl_refused: Mutex::new(BTreeMap::new()),
             core: OnceLock::new(),
+            settings: opts.settings.clone(),
         }
     }
 
@@ -307,6 +310,17 @@ impl Picker {
     pub(crate) fn builds() -> &'static Picker {
         static BUILDS: OnceLock<Picker> = OnceLock::new();
         BUILDS.get_or_init(|| Picker::from_options(&Options::default(), PathBuf::new()))
+    }
+
+    /// The run's cooldown and its exemptions
+    fn cooldown_policy(&self) -> &crate::cooldown::Policy {
+        self.settings.cooldown()
+    }
+
+    /// The run's cooldown, when it applies to `module` (from `dist`, when known)
+    fn cooldown_for(&self, module: &str, dist: Option<&str>) -> Option<&crate::cooldown::Policy> {
+        let c = self.cooldown_policy();
+        c.applies(module, dist).then_some(c)
     }
 
     // ---- what a run sets before it asks ---------------------------------------------
@@ -491,7 +505,7 @@ impl Picker {
                 // an exemption may name the dist: the snapshot's, else a build's in the
                 // artifact repository, says which it is
                 let dist = || q.dist.map(|d| d.pathname.as_str()).filter(|p| !p.is_empty()).or_else(|| repo.find_match(module, ok).map(Artifact::pathname)).map(crate::cooldown::dist_name);
-                (crate::cooldown::applies(module, None) && crate::cooldown::applies(module, dist().as_deref())).then_some(None)
+                (self.cooldown_policy().applies(module, None) && self.cooldown_policy().applies(module, dist().as_deref())).then_some(None)
             }
             Source::Artifacts => {
                 // CPAN's latest, unless a requirement rules its release out: on the module, or
@@ -517,7 +531,7 @@ impl Picker {
                             // the latest needs a newer perl: the newest release that fits
                             let newest = pick(floor.as_ref(), &|_| true)?;
                             let dist = crate::cooldown::dist_name(newest.pathname());
-                            let older = crate::cooldown::older_release_for_perl(&Http::new(), &crate::cache_dir(), module, Some(&dist), Some(want), latest.as_deref()?, c)?;
+                            let older = crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&dist)), &Http::new(), &crate::cache_dir(), module, Some(want), latest.as_deref()?, c)?;
                             pick(Some(&Version::parse(older.version.as_deref()?)?), &fits)
                         })
                     }
@@ -1015,7 +1029,7 @@ impl Picker {
         let found = match self.cooled(module, version, &dist, &path, &below, public) {
             Cooled::Keep | Cooled::Undated => found,
             Cooled::Passed(date, older) => {
-                let cool = crate::cooldown::human(crate::cooldown::secs());
+                let cool = self.cooldown_policy().human();
                 match date {
                     // what's used shows in the changes; a newer pin stays (no downgrade)
                     Some(date) => {
@@ -1040,7 +1054,7 @@ impl Picker {
         }
         let below = found.version.clone().unwrap_or_default();
         crate::trace::mark(|| format!("{} needs a newer perl than {}: looking for an older {module}", found.distfile, ceiling.canonical()));
-        crate::cooldown::older_release_for_perl(self.http(), &self.cache_dir, module, Some(&crate::cooldown::dist_name(&found.distfile)), version, &below, ceiling).ok_or(Unfit::Perl)
+        crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&crate::cooldown::dist_name(&found.distfile))), self.http(), &self.cache_dir, module, version, &below, ceiling).ok_or(Unfit::Perl)
     }
 
     /// A lookup service's release of `module` within the range `version`, for `newest`;
@@ -1076,7 +1090,7 @@ impl Picker {
             }
             Cooled::Passed(date, older) => (date, older.map(|f| self.cpan_module_from(&f, None))),
         };
-        let cool = crate::cooldown::human(crate::cooldown::secs());
+        let cool = self.cooldown_policy().human();
         let newest = if dist.version.is_empty() { dist.distvname.clone() } else { format!("{} {}", dist.dist, dist.version) };
         let range = version.filter(|v| !v.is_empty()).unwrap_or("0");
         match (date, older) {
@@ -1106,14 +1120,14 @@ impl Picker {
     /// with its own words. `below`: the module's version there, which an older release is
     /// below.
     fn cooled(&self, module: &str, version: Option<&str>, dist: &str, pathname: &str, below: &str, public: bool) -> Cooled {
-        if !crate::cooldown::applies(module, Some(dist)) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
+        if !self.cooldown_policy().applies(module, Some(dist)) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
             return Cooled::Keep;
         }
         let date = crate::cooldown::release_date(self.http(), &self.cache_dir, pathname);
         match date {
-            Some(date) if !crate::cooldown::too_new(date) => Cooled::Keep,
+            Some(date) if !self.cooldown_policy().too_new(date) => Cooled::Keep,
             None if !public => Cooled::Undated,
-            _ => Cooled::Passed(date, crate::cooldown::older_release(self.http(), &self.cache_dir, module, version, below)),
+            _ => Cooled::Passed(date, crate::cooldown::older_release(self.cooldown_policy(), self.http(), &self.cache_dir, module, version, below)),
         }
     }
 
@@ -1145,7 +1159,7 @@ impl Picker {
         let shown = if *running { crate::perl::dotted(&ceiling.canonical()) } else { ceiling.canonical() };
         let name = if *running { "the perl in use" } else { "the cpanfile's requires 'perl'" };
         let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
-        let found = crate::cooldown::older_release_for_perl(self.http(), &self.cache_dir, module, Some(&dist.dist), version, &below, ceiling);
+        let found = crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&dist.dist)), self.http(), &self.cache_dir, module, version, &below, ceiling);
         let Some(found) = found else {
             // every release the range allows needs a newer perl: building one only fails the lock
             if let Some(lowest) = crate::cooldown::lowest_perl_in_range(self.http(), &self.cache_dir, module, version).filter(|p| perl_too_new(p, ceiling)) {

@@ -572,7 +572,7 @@ fn local_main_module(path: &Path) -> Option<String> {
         let tmp = std::env::temp_dir().join(format!("bead-add-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).ok()?;
-        let m = crate::unpack::unpack(path, &tmp).ok().and_then(|d| crate::meta::Meta::load_first(&d, &["META.json", "META.yml"]).map(|(_, m)| m));
+        let m = crate::unpack::unpack(path, &tmp, &crate::settings::Settings::env()).ok().and_then(|d| crate::meta::Meta::load_first(&d, &["META.json", "META.yml"]).map(|(_, m)| m));
         let _ = std::fs::remove_dir_all(&tmp);
         m
     }?;
@@ -752,7 +752,7 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         None
     };
     // a recipe file that doesn't parse: stop, rather than build without its recipes
-    if writes_snapshot && let Err(e) = crate::distroprefs::for_project(app.prefs_root().as_deref(), Some(app.ctx.distroprefs())).check() {
+    if writes_snapshot && let Err(e) = crate::distroprefs::for_project(app.prefs_root().as_deref(), Some(app.ctx.distroprefs()), &app.ctx.settings).check() {
         return die(anyhow!("{e}\n"));
     }
 
@@ -912,7 +912,7 @@ impl App {
         let mut r = self.repo.borrow_mut();
         if r.is_none() {
             crate::trace::mark(|| "loading the artifact repository".into());
-            *r = Some(std::rc::Rc::new(Repository::load(&self.builds_dir())));
+            *r = Some(std::rc::Rc::new(Repository::load(&self.builds_dir(), &self.ctx.settings)));
             crate::trace::mark(|| "artifact repository loaded".into());
         }
         r.as_ref().unwrap().clone()
@@ -1098,7 +1098,7 @@ impl App {
             })
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
-        let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()));
+        let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings);
         Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
     }
 
@@ -1375,6 +1375,7 @@ impl App {
             // has none
             prefs_project: self.prefs_root(),
             prefs_dirs: Some(self.ctx.distroprefs().to_vec()),
+            settings: self.ctx.settings.clone(),
             ..defaults
         };
         (opts, home, tmp)
@@ -1446,7 +1447,7 @@ impl App {
         self.built.set(self.built.get() + built - b.counted);
         b.counted = built;
         if !ok {
-            crate::log::print_failures(self.ctx.show_logs());
+            crate::log::print_failures(self.ctx.show_logs(), &self.ctx.settings);
         }
         *self.bailed.borrow_mut() = b.engine.bailed();
         *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();
@@ -1527,15 +1528,15 @@ impl App {
                     let path = crate::dist::expand_pause_path(&f.distfile);
                     let name = crate::dist::DistnameInfo::new(&path).distvname;
                     // too new, or not dated though on public CPAN (PER-202)
-                    let held = |date: Option<u64>| date.map_or(mirror.is_none_or(crate::cooldown::public_cpan), crate::cooldown::too_new);
-                    if crate::cooldown::applies(module, Some(&crate::cooldown::dist_name(&f.distfile)))
+                    let held = |date: Option<u64>| date.map_or(mirror.is_none_or(crate::cooldown::public_cpan), |d| self.ctx.settings.cooldown().too_new(d));
+                    if self.ctx.settings.cooldown().applies(module, Some(&crate::cooldown::dist_name(&f.distfile)))
                         && held(crate::cooldown::release_date(&self.http, &cache_dir(), &path))
-                        && crate::cooldown::older_release(&self.http, &cache_dir(), module, Some(&req.as_string()), &v).is_none()
+                        && crate::cooldown::older_release(self.ctx.settings.cooldown(), &self.http, &cache_dir(), module, Some(&req.as_string()), &v).is_none()
                     {
                         return format!(
                             "error: no release of {module} satisfies {} and is older than the cooldown ({}); the latest, {v}, is too new\n",
                             show_req(&req.as_string()),
-                            crate::cooldown::human(crate::cooldown::secs())
+                            self.ctx.settings.cooldown().human()
                         );
                     }
                     // it wasn't built because what it needs failed: that's above, not its own build
@@ -1753,7 +1754,7 @@ impl App {
         };
         // what can exit or fail outside the install's Result is settled before the edit, so
         // a failure never leaves the edited cpanfile behind (PER-116)
-        let _ = crate::cooldown::secs();
+        let _ = self.ctx.settings.cooldown().secs();
         if self.perl.get().is_none() {
             let _ = self.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
         }
@@ -1927,12 +1928,12 @@ impl App {
             // which perl each release needs, from MetaCPAN in a request or two, not one
             // each; or, under a cooldown, when each was released, asked all at once (PER-171)
             let ceiling = self.perl_ceiling().is_some();
-            if ceiling || crate::cooldown::active() {
+            if ceiling || self.ctx.settings.cooldown().active() {
                 let lookups = self.lookups();
                 let index = lookups.mirrors.iter().find_map(|m| lookups.mirror_index(m).ok());
                 let paths: std::collections::BTreeSet<String> = checks
                     .iter()
-                    .filter_map(|m| index.as_ref()?.lookup(m).filter(|f| ceiling || crate::cooldown::applies(m, Some(&crate::cooldown::dist_name(&f.distfile)))))
+                    .filter_map(|m| index.as_ref()?.lookup(m).filter(|f| ceiling || self.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)))))
                     .map(|f| crate::dist::expand_pause_path(&f.distfile))
                     .collect();
                 let paths: Vec<String> = paths.into_iter().collect();
@@ -2724,7 +2725,7 @@ impl App {
         };
         // as Carmel's rollout: ExtUtils::Install from each artifact, no packlists
         let jobs: Vec<crate::store::Rollout> = arts.iter().map(|p| crate::store::Rollout { dir: p.clone(), packlist: None, meta: None, meta_only: false }).collect();
-        let results = crate::store::rollout_all(&self.perl().path, &jobs, &crate::store::Layout::base(&tmp, &archname));
+        let results = crate::store::rollout_all(&self.perl().path, &jobs, &crate::store::Layout::base(&tmp, &archname), &self.ctx.settings);
         let mut done = vec![];
         for (p, r) in arts.iter().zip(results) {
             match r {

@@ -895,7 +895,7 @@ mod resolver_tests {
         }
 
         fn repo(&self) -> Repository {
-            Repository::load(&self.dir)
+            Repository::load(&self.dir, &crate::settings::Settings::env())
         }
     }
 
@@ -905,7 +905,7 @@ mod resolver_tests {
             snapshot,
             core,
             perl: &f.perl,
-            prefs: crate::distroprefs::for_project(None, None),
+            prefs: crate::distroprefs::for_project(None, None, &crate::settings::Settings::env()),
             latest: false,
             pins: HashMap::new(),
             build_opts: vec![],

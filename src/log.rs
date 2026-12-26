@@ -20,7 +20,7 @@ pub fn take_failures() -> Vec<(String, String)> {
 /// Report the failed steps at the end of a run (event::Event::Failures): their log tails when
 /// BEAD_SHOW_LOGS is 1 (0 hides them), or by default when stderr isn't a terminal (CI) or the
 /// status line replaced the step lines, and it isn't 0. `force` overrides both.
-pub fn print_failures(force: Option<bool>) {
+pub fn print_failures(force: Option<bool>, settings: &crate::settings::Settings) {
     let tails = force.or_else(|| crate::bead_toml::env_bool("BEAD_SHOW_LOGS")).unwrap_or_else(|| !std::io::IsTerminal::is_terminal(&std::io::stderr()) || crate::event::LIVE_USED.load(std::sync::atomic::Ordering::Relaxed));
     let mut failures = take_failures();
     // a second resolve pass builds a failed dist again: its tail was shown already
@@ -37,7 +37,7 @@ pub fn print_failures(force: Option<bool>) {
         });
     }
     if !failures.is_empty() {
-        let hint = crate::bead_toml::disable().is_empty();
+        let hint = settings.disable().is_empty();
         // the same on every terminal renderer; the main CLI gives the hint with -v only
         let ui = if crate::event::verbosity().is_some() { crate::event::Ui::MainCli } else { crate::event::Ui::Compat };
         crate::event::report(false, ui, &Event::Failures { failures: &failures, tails, hint });

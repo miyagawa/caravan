@@ -32,7 +32,6 @@
 //! (BEAD_FEATURES, BEAD_TEST) with it.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use toml::de::{DeTable, DeValue};
 use toml::Spanned;
 
@@ -288,48 +287,6 @@ pub fn show_list<T: AsRef<std::ffi::OsStr>>(l: &[T]) -> String {
     format!("[{}]", l.iter().map(|s| s.as_ref().to_string_lossy().into_owned()).collect::<Vec<_>>().join(", "))
 }
 
-/// The main CLI project command's bead.toml (None inside: the project has none), for the
-/// settings read where no project is at hand: `disable` and `perl.download`, which, as the
-/// cooldown, hold for the whole command. Unset for the front ends.
-static PROJECT: OnceLock<Option<Config>> = OnceLock::new();
-
-fn project_file() -> Option<&'static Config> {
-    PROJECT.get().and_then(Option::as_ref)
-}
-
-/// BEAD_DISABLE, else bead.toml's `disable` (a main CLI project command), else none
-pub fn disable() -> &'static [String] {
-    static LIST: OnceLock<Vec<String>> = OnceLock::new();
-    LIST.get_or_init(|| {
-        let file = project_file().and_then(|c| c.layer(&c.disable));
-        pick("install.disable", PROJECT.get().is_some(), [env_list("BEAD_DISABLE").map(|l| (l, "BEAD_DISABLE".into())), file], vec![], |l| show_list(l))
-    })
-}
-
-/// Whether bead may download a perl it needs, and why not: BEAD_NO_PERL_DOWNLOAD, else
-/// bead.toml's `perl.download`, else it may
-pub fn perl_download() -> &'static (bool, String) {
-    static ON: OnceLock<(bool, String)> = OnceLock::new();
-    ON.get_or_init(|| {
-        let env = env_bool("BEAD_NO_PERL_DOWNLOAD").map(|no| ((!no, "BEAD_NO_PERL_DOWNLOAD is set".to_string()), "BEAD_NO_PERL_DOWNLOAD".to_string()));
-        let file = project_file().and_then(|c| c.perl_download.as_ref().map(|s| ((s.value, format!("{} sets perl.download = false", c.at(s.line))), c.at(s.line))));
-        pick("perl.download", PROJECT.get().is_some(), [env, file], (true, String::new()), |(on, _)| on.to_string())
-    })
-}
-
-/// The project's bead.toml, read for a main CLI command (`enter_project`): traced, and its
-/// cooldown handed to cooldown.rs at once, before anything resolves; `disable` and
-/// `perl.download` taken for the command. The rest of it goes with the project (`Ctx::toml`).
-pub fn apply(c: Option<&Config>) {
-    if let Some(c) = c {
-        crate::trace::mark(|| format!("read {}", c.path.display()));
-        crate::cooldown::set_file(c.cooldown_policy());
-    }
-    let _ = PROJECT.set(c.cloned());
-    disable();
-    perl_download();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,7 +391,7 @@ mod tests {
         assert_eq!(p("[install]\ncooldown-exempt = [\"Plack\", \"Plack-Middleware-Foo\", \"My::Internal\"]\n").unwrap().cooldown_exempt.unwrap().value.len(), 3);
         let e = p("[install]\ncooldown-exempt = [1]\n").unwrap_err();
         assert!(e.contains("install.cooldown-exempt must be a list of names"), "{e}");
-        // a bad duration is an error once it's the cooldown in effect (cooldown::check), not
+        // a bad duration is an error once it's the cooldown in effect (`Settings::check_cooldown`), not
         // when a higher layer overrides it
         let c = p("[install]\ncooldown = \"8d\"\n").unwrap();
         assert_eq!(c.cooldown_policy().secs, Some((Err("cooldown '8d' can't be more than 7d".into()), "/p/bead.toml:2".into())));

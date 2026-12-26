@@ -122,6 +122,9 @@ pub struct Options {
     /// The prefs directories after vendor/prefs, when the main CLI worked them out
     /// (`Ctx::distroprefs`); None: BEAD_DISTROPREFS
     pub prefs_dirs: Option<Vec<std::path::PathBuf>>,
+    /// `disable`, `perl.download` and the cooldown: a main CLI project's (`Ctx::settings`),
+    /// else the command line's and the environment's
+    pub settings: crate::settings::Settings,
     pub argv: Vec<String>,
     pub jobs: usize,
 }
@@ -189,6 +192,7 @@ impl Default for Options {
             cpanfile_path: "cpanfile".into(),
             prefs_project: None,
             prefs_dirs: None,
+            settings: crate::settings::Settings::env(),
             argv: vec![],
             jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         }

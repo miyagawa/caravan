@@ -157,12 +157,12 @@ fn add_top(tops: &mut Tops, rel: &Path, is_dir: bool) {
 /// the archive's (first) root directory. An archive without one (its files at the top, as
 /// Makefile.PL or lib/) is put in a directory named after the archive. Entries not
 /// unpacked for safety are listed by `take_warnings` with the returned directory.
-pub fn unpack(file: &Path, dest_dir: &Path) -> Result<PathBuf> {
+pub fn unpack(file: &Path, dest_dir: &Path, settings: &crate::settings::Settings) -> Result<PathBuf> {
     let name = file.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
     let mut warn = vec![];
     let tops = match kind(file)? {
         Kind::Zip => unzip(file, dest_dir, &mut warn)?,
-        k => untar(tar_reader(file, &k)?, dest_dir, &mut warn)?,
+        k => untar(tar_reader(file, &k)?, dest_dir, &mut warn, !settings.disabled("par-unpack"))?,
     };
     let dir = pick_root(&name, dest_dir, &tops)?;
     let mut w = WARNINGS.lock().unwrap();
@@ -327,8 +327,8 @@ fn under_link(links: &HashMap<PathBuf, PathBuf>, rel: &Path) -> bool {
 /// is checked against the tree they all made.
 /// The engine runs two unpacks at once: with all of a cold install's tarballs
 /// unpacking together (and 4 writers each), Dist::Zilla took 6.5s instead of 3.9s.
-fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>) -> Result<Tops> {
-    let writers = if crate::disabled("par-unpack") { 0 } else { 4 };
+fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) -> Result<Tops> {
+    let writers = if par { 4 } else { 0 };
     let (tx, rx) = std::sync::mpsc::sync_channel::<FileJob>(64);
     let rx = std::sync::Mutex::new(rx);
     let err: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
@@ -608,7 +608,7 @@ mod tests {
             for (i, f) in files.iter().enumerate() {
                 let d = tmp.join(i.to_string());
                 std::fs::create_dir_all(&d).unwrap();
-                super::unpack(f, &d).unwrap();
+                super::unpack(f, &d, &crate::settings::Settings::env()).unwrap();
             }
             best = best.min(t.elapsed().as_secs_f64());
         }
@@ -650,7 +650,7 @@ mod tests {
         }
         let out = tmp.join("out");
         std::fs::create_dir_all(&out).unwrap();
-        let dir = super::unpack(&tgz, &out).unwrap();
+        let dir = super::unpack(&tgz, &out, &crate::settings::Settings::env()).unwrap();
         assert_eq!(dir, out.join("Foo-1.0"));
         assert_eq!(std::fs::read_to_string(dir.join("t/199.t")).unwrap(), "test 199");
         assert_eq!(std::fs::read_to_string(dir.join("lib/Bar.pm")).unwrap(), "package Foo; 1;");
@@ -665,7 +665,7 @@ mod tests {
         let mtime = std::fs::metadata(dir.join("t/0.t")).unwrap().modified().unwrap();
         assert_eq!(mtime, std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000));
         // unpacking again over the read-only files works
-        super::unpack(&tgz, &out).unwrap();
+        super::unpack(&tgz, &out, &crate::settings::Settings::env()).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -710,7 +710,7 @@ mod tests {
     fn unpack_bytes(tmp: &Path, name: &str, bytes: &[u8]) -> (PathBuf, Vec<String>) {
         let f = tmp.join(name);
         std::fs::write(&f, bytes).unwrap();
-        let dir = super::unpack(&f, &tmp.join("out")).unwrap();
+        let dir = super::unpack(&f, &tmp.join("out"), &crate::settings::Settings::env()).unwrap();
         let w = super::take_warnings(&dir);
         (dir, w)
     }
@@ -839,7 +839,7 @@ mod tests {
         h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
         let f = tmp.join("Foo-1.0.tar.gz");
         std::fs::write(&f, gz(&t)).unwrap();
-        let e = super::unpack(&f, &tmp.join("out")).unwrap_err();
+        let e = super::unpack(&f, &tmp.join("out"), &crate::settings::Settings::env()).unwrap_err();
         assert!(format!("{e:#}").contains("Foo-1.0/big"), "{e:#}");
         // a file past the in-memory size is written as it's read
         let big = vec![b'y'; (super::IN_MEMORY + 1) as usize];
@@ -905,7 +905,7 @@ mod tests {
             std::io::Write::write_all(&mut z, b"package Bar; 1;").unwrap();
             z.finish().unwrap();
         }
-        let dir = super::unpack(&zipf, &tmp.join("out")).unwrap();
+        let dir = super::unpack(&zipf, &tmp.join("out"), &crate::settings::Settings::env()).unwrap();
         assert_eq!(dir, tmp.join("out/Bar-2.0"));
         assert!(dir.join("Build.PL").exists() && dir.join("lib/Bar.pm").exists());
 
@@ -951,7 +951,7 @@ mod tests {
             assert!(top.is_none(), "{name}");
         }
         std::fs::write(tmp.join("Foo-1.0.tar.xz"), [0xfd, b'7', b'z', b'X', b'Z', 0, 0, 0]).unwrap();
-        let e = super::unpack(&tmp.join("Foo-1.0.tar.xz"), &tmp.join("out")).unwrap_err();
+        let e = super::unpack(&tmp.join("Foo-1.0.tar.xz"), &tmp.join("out"), &crate::settings::Settings::env()).unwrap_err();
         assert!(e.to_string().contains("xz"), "{e}");
         for (name, stem) in [("Foo-1.0.tar.gz", "Foo-1.0"), ("Foo-1.0.TBZ2", "Foo-1.0"), ("Foo-1.0.zip", "Foo-1.0"), ("v1.0.tar.bz2", "v1.0"), ("Foo", "Foo"), (".tgz", ".tgz")] {
             assert_eq!(super::archive_stem(name), stem);
