@@ -1213,7 +1213,9 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
 - `bead exec CMD` runs against the artifact repository, with the project's perl. `bead run X` is uv's
   `run`: a script (`.pl`, `.t`, or a perl `#!`, whatever perl it names) or a perl switch
   (`-e`, `-MFoo`) goes to the project's perl, anything else runs as with exec. (Carmel's
-  `run`, exec without replacing the process, isn't in the main CLI; `bead carmel run` keeps it.)
+  `run`, exec without replacing the process, isn't in the main CLI; `bead carmel run` keeps it,
+  and reads carmel's options only up to the command or `--`: what follows is the command's, as
+  with exec. Carmel took `--help`, `--version` and `-v` from anywhere on the line.)
 - Security advisories (`audit.rs`): the CPAN Security Group's release file and live feed,
   both cached in `$BEAD_CACHE_DIR/audit`. The live feed's entry wins over the release file's
   for the same advisory, and takes the release file's `fixed_versions` (the feed has none)

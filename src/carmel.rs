@@ -687,13 +687,13 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
             Err(e) => die(e),
         };
     }
-    // `run COMMAND ARGS...`: what follows the command is its own (`run perl --version`), so
-    // carmel's options are only read before it (`run --help` is still carmel's)
-    let run_args = args
-        .iter()
-        .position(|a| !a.starts_with('-'))
-        .filter(|&i| args[i] == "run" && args.get(i + 1).is_some_and(|c| !c.starts_with('-')))
-        .map(|i| args.split_off(i + 1));
+    // `run [OPTIONS] [--] COMMAND ARGS...`: what follows the command is its own (`run perl
+    // --version`), as with exec, so carmel's options are only read before it or before `--`
+    // (`run --help` and `run -v perl x` are still carmel's)
+    let run_args = args.iter().position(|a| !a.starts_with('-')).filter(|&i| args[i] == "run").and_then(|i| {
+        let start = i + 1 + args[i + 1..].iter().position(|a| a == "--" || !a.starts_with('-'))?;
+        Some(args.split_off(start))
+    });
     // Getopt::Long pass_through, permute: these are taken from anywhere; bead's own commands
     // also take -q and -vv (set_main_cli_verbosity read them)
     let mut cmd_override = None;
