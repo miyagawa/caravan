@@ -1,10 +1,8 @@
 name: CI
 
 on:
-  push:
-    branches: [master]
-  pull_request:
-  # Run by hand (Actions > CI > Run workflow) to include the macOS jobs.
+  # Run by hand (Actions > CI > Run workflow). Pushes are checked with ci/run-remote
+  # (ci/README.md).
   workflow_dispatch:
 
 # the perl that cpanm's site-lib tests install into: a skaji/relocatable-perl release
@@ -17,12 +15,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# macOS runs only when started by hand: while the repo is private, Actions minutes come out
-# of the account's monthly allowance and macOS minutes count 10x. Re-enable macOS on every
-# push (os: [ubuntu-latest, macos-latest] in the test matrix) once the repo is public.
+# A run started by hand includes macOS (the test job's matrix).
 
 jobs:
-  # One job for now (Actions minutes are short while the repo is private): build, clippy,
+  # One job: build, clippy,
   # unit tests and the five integration suites one after another, on one runner with one build.
   # Each suite step runs even when an earlier one fails. Started by hand, it runs on macOS too.
   test:
@@ -191,10 +187,9 @@ jobs:
           include-hidden-files: true
 
   # bead against cpanm, cpm, Carton and Carmel, cold (empty store and download cache for
-  # every command), on every push; the table goes to the run's summary page. Informational:
+  # every command); the table goes to the run's summary page. Informational:
   # it doesn't fail the build.
-  # Off on pushes for now (Actions minutes are short while the repo is private): it runs only
-  # when CI is started by hand. Restore `on every push` by dropping this `if:`.
+  # It runs only when CI is started by hand.
   bench:
     name: benchmark vs cpanm, cpm, Carton, Carmel
     if: github.event_name == 'workflow_dispatch'
