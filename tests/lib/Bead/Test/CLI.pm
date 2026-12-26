@@ -4,16 +4,26 @@ package Bead::Test::CLI;
 # script), so stdout, stderr and the exit code are what a user sees.
 #
 #   use Bead::Test::CLI 'carmel';   # or 'carton'
+#   use Bead::Test::CLI 'carmel', removes_artifacts => 1;
+#
+# The test files of a run share one state dir per tool (see _env). A file that deletes
+# an artifact from it (`$app->repo->find(...)->path->remove_tree`) says so with
+# removes_artifacts: it then holds the state dir alone, and the files that only use it
+# share it, so the release it deletes can't vanish from under another file running in
+# parallel (pin.t's Class::Tiny 1.003 when snapshot.t deletes it).
 use strict;
 use warnings;
+use Fcntl ();
 use Bead::Test;
 use Path::Tiny ();
 
 our $TOOL;
+our $REMOVES_ARTIFACTS;
 
 sub import {
-    my($class, $tool) = @_;
+    my($class, $tool, %opt) = @_;
     $TOOL = $tool or die "use Bead::Test::CLI 'carton'|'carmel'";
+    $REMOVES_ARTIFACTS = $opt{removes_artifacts};
     my $caller = caller;
     no strict 'refs';
     *{"$caller\::cli"} = \&cli;
@@ -88,13 +98,27 @@ sub clean_local {
 sub _env {
     my $self = shift;
     my %env;
-    my $state = $self->{clean} ? $self->dir->child(".state")->stringify : Bead::Test::state_dir($self->tool);
+    my $state = $self->{clean} ? $self->dir->child(".state")->stringify : _shared_state($self->tool);
     $env{PERL_CARMEL_REPO} = "$state/carmel-repo";
     $env{BEAD_HOME}      = "$state/bead-home";
     $env{PERL_CPANM_HOME}  = "$state/cpanm-home";
     $env{BEAD_CACHE_DIR} = $self->{clean} ? "$state/cache" : ($ENV{BEAD_CACHE_DIR} || Bead::Test::state_dir("cache"));
     $env{PERL5LIB}         = Bead::Test::clean_perl5lib();
     %env;
+}
+
+# The shared state dir, locked for the rest of the test file: exclusively by a file that
+# removes artifacts from it, shared by the others.
+my %LOCK;
+sub _shared_state {
+    my $tool = shift;
+    my $dir = Bead::Test::state_dir($tool);
+    $LOCK{$tool} ||= do {
+        open my $fh, '>>', "$dir.lock" or die "open $dir.lock: $!";
+        flock $fh, $Bead::Test::CLI::REMOVES_ARTIFACTS ? Fcntl::LOCK_EX() : Fcntl::LOCK_SH() or die "flock $dir.lock: $!";
+        $fh;
+    };
+    $dir;
 }
 
 sub _system {

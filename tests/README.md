@@ -41,7 +41,9 @@ before any test runs. A test that needs one sets it itself. Kept, as the harness
 The tests don't change the source tree. Builds write into a dist's dir (`Makefile`,
 `MYMETA.*`, `inc/`), so each cpanm test file runs from its own temp copy of the suite root
 (`testdist/` copied, `t/` and `xt/` linked), removed at exit (kept with `NO_CLEANUP=1`).
-Shared state goes to `tests/.tmp/`, which is ignored. After a full run,
+Shared state goes to `tests/.tmp/`, which is ignored. A Carmel test file that deletes an
+artifact from the shared repo (`use Bead::Test::CLI 'carmel', removes_artifacts => 1`)
+holds it alone; the others share it (a lock on `tests/.tmp/<tool>.lock`). After a full run,
 `git status --porcelain --ignored tests/` lists only `tests/.deps/`, `tests/.tmp/` and
 `tests/.scratch-perl/`.
 

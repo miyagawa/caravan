@@ -1,6 +1,6 @@
 use strict;
 use Test::More;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'carmel', removes_artifacts => 1;  # ported: deletes artifacts from the shared repo
 
 subtest 'carmel install picks up the right version' => sub {
     my $app = cli();
