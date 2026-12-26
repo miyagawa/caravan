@@ -112,6 +112,11 @@ impl Manifest {
         ["lib", "arch", "script", "bin"].iter().any(|d| !m.files(d).is_empty())
     }
 
+    /// The artifact at `dir`'s manifest, or its blib scanned; None when it's gone
+    pub fn load(dir: &Path) -> Option<Manifest> {
+        Manifest::read(dir).or_else(|| dir.join("blib").is_dir().then(|| Manifest::scan(dir)))
+    }
+
     pub fn files(&self, d: &str) -> &[String] {
         self.dirs.get(d).map(|v| v.as_slice()).unwrap_or(&[])
     }
@@ -380,7 +385,7 @@ fn value_str(v: &Value) -> Option<String> {
     }
 }
 
-fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut ents: Vec<_> = rd.flatten().collect();
     ents.sort_by_key(|e| e.file_name());

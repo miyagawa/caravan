@@ -191,8 +191,9 @@ what they need at run time. Add `--with-test` or `--with-develop` to copy the
 test or develop requirements too (`carmel rollout` copies all three). `bead install`
 builds those either way, so `bead exec` still finds them. The flags aren't
 remembered: a later `bead install` copies the runtime requirements again, so
-pass them each time. bead replaces `local/` as a whole, so don't add files
-there by hand; they're lost the next time it changes.
+pass them each time. bead replaces the modules in `local/` (`lib/perl5/`,
+and the scripts and man pages the dists installed) as a whole; files you add
+next to them are kept.
 
 ```sh
 bead install --frozen --local
@@ -212,10 +213,12 @@ CMD ["perl", "-Ilocal/lib/perl5", "local/bin/plackup", "app.psgi"]
 List `local/` and `.bead/` in `.dockerignore` so `COPY . .` keeps the image's own.
 
 Ship `local/` with the app. The copy always goes into `local/`, next to the
-cpanfile. bead replaces the whole directory when the set of modules changes,
-a `local/` that cpanm -L or Carton installed too. It builds the new copy next
-to it and swaps it in, so a failed install leaves the old one. It refuses only
-a `local/` with files no installer put there, such as your own `lib/App.pm`.
+cpanfile. bead replaces the modules in it when the set of modules changes,
+in a `local/` that cpanm -L or Carton installed too. It builds the new copy
+next to it and swaps it in, so a failed install leaves the old one. Files
+bead didn't put there, such as a `notes.txt` or `bin/mine`, are kept. It
+refuses only a `local/` it didn't make and that has files no installer put in
+its `lib/`, `bin/` or `man/`, such as your own `lib/App.pm`.
 Later installs keep the project's `local/` in sync.
 To install modules into some other directory, use `bead lib install -L DIR Foo`.
 

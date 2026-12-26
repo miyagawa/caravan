@@ -2794,20 +2794,20 @@ impl App {
             std::fs::write(tmp.join(ROLLOUT_OWNER), format!("{o}\n"))?;
         }
         self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
-        if base.exists() {
-            let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
-            std::fs::rename(&base, &old)?;
-            if let Err(e) = std::fs::rename(&tmp, &base) {
-                // the old lib goes back rather than staying moved aside
-                let _ = std::fs::rename(&old, &base);
-                let _ = std::fs::remove_dir_all(&tmp);
-                bail!("Can't move the new lib into {}: {e}\n", base.display());
+        // what's in bin/ and man/ that no artifact of the last rollout installed is kept
+        // (Carton #248): moved into the new lib unless the new one writes the same path
+        for rel in kept_files(&base) {
+            let to = tmp.join(&rel);
+            if std::fs::symlink_metadata(&to).is_err() {
+                if let Some(d) = to.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                std::fs::rename(base.join(&rel), &to)?;
             }
-            let _ = std::fs::remove_dir_all(&old);
-        } else {
-            std::fs::rename(&tmp, &base)?;
         }
-        Ok(())
+        let swapped = swap_rollout(&base, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        swapped
     }
 
     /// package => (version, pathname), from the resolved artifacts.
@@ -3068,11 +3068,13 @@ pub fn project_cpanfile() -> Option<PathBuf> {
 /// included, PER-116) and before a command writes its lock files: missing, empty (empty
 /// directories only), or made by a rollout (`.bead-rollout`, or `.carmel` from Carmel or an
 /// older bead), or a Perl lib an installer made (what Carton and cpanm -L leave, so a
-/// project's local/ from Carton or cpanm is taken over): only lib/, bin/, man/ and share/,
-/// every file under lib/perl5/ or listed in one of its .packlists. Anything else, such as a
-/// lib/Project.pm or a notes.txt, is a file no installer can put back, and the lib isn't
-/// replaced. The same for the main CLI and the front ends: the lib is the
-/// project's local/ (or Carton's --path), which is theirs to replace.
+/// project's local/ from Carton or cpanm is taken over): in lib/, bin/, man/ and share/,
+/// only files under lib/perl5/ or listed in one of its .packlists. Another file there, such
+/// as a lib/Project.pm or a bin/mine, says the directory isn't a lib, and it isn't taken
+/// over. Entries next to those (a notes.txt, the vendor/cache of Carton's --path vendor) are
+/// never the rollout's and don't count: swap_rollout leaves them alone. The same for the
+/// main CLI and the front ends: the lib is the project's local/ (or Carton's --path), which
+/// is theirs to replace.
 fn check_rollout_target(dir: &Path) -> Result<()> {
     let names: Vec<String> = match std::fs::read_dir(dir) {
         Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
@@ -3094,8 +3096,75 @@ fn check_rollout_target(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What a rollout puts in a lib, the only entries of it that a rollout replaces: anything
+/// else (a vendor/cache next to Carton's --path vendor, a notes.txt, a lib/App.pm) is left
+/// where it is. The mark goes last, so a lib half-swapped isn't taken for a finished one.
+const ROLLOUT_ENTRIES: [&str; 6] = ["lib/perl5", "bin", "man", ".carmel", ROLLOUT_OWNER, ROLLOUT_MARK];
+
+/// Swap the rollout's entries of `base` for the new lib's in `tmp`: the old ones are moved
+/// aside and put back if a rename fails, so a failed swap leaves `base` as it was.
+fn swap_rollout(base: &Path, tmp: &Path) -> Result<()> {
+    let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::create_dir_all(old.join("lib"))?;
+    let mut moved: Vec<&str> = vec![];
+    let mut placed: Vec<&str> = vec![];
+    let res = (|| -> Result<()> {
+        std::fs::create_dir_all(base.join("lib"))?;
+        for e in ROLLOUT_ENTRIES {
+            if std::fs::symlink_metadata(base.join(e)).is_ok() {
+                std::fs::rename(base.join(e), old.join(e))?;
+                moved.push(e);
+            }
+        }
+        for e in ROLLOUT_ENTRIES {
+            if std::fs::symlink_metadata(tmp.join(e)).is_ok() {
+                std::fs::rename(tmp.join(e), base.join(e))?;
+                placed.push(e);
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        // the old lib goes back rather than staying moved aside
+        for p in placed {
+            let _ = std::fs::rename(base.join(p), tmp.join(p));
+        }
+        for m in moved {
+            let _ = std::fs::rename(old.join(m), base.join(m));
+        }
+        let _ = std::fs::remove_dir_all(&old);
+        bail!("Can't move the new lib into {}: {e}\n", base.display());
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// The files under `base`'s bin/ and man/, relative to it, that the rollout it holds didn't
+/// install: those its `.bead-rollout` names no artifact for. Every file is the installer's in
+/// a lib without one (check_rollout_target refused it otherwise) or with Carmel's `.carmel`.
+/// An artifact that's gone since leaves its files unknown, and they're kept.
+fn kept_files(base: &Path) -> Vec<String> {
+    let Ok(mark) = std::fs::read_to_string(base.join(ROLLOUT_MARK)) else { return vec![] };
+    let mut known = std::collections::HashSet::new();
+    for line in mark.lines().skip(1) {
+        let art = Path::new(line.split('\t').next().unwrap_or_default());
+        let Some(m) = crate::store::Manifest::load(art) else { continue };
+        for (d, to) in [("script", "bin"), ("bin", "bin"), ("libdoc", "man/man3"), ("bindoc", "man/man1")] {
+            known.extend(m.files(d).iter().map(|f| format!("{to}/{f}")));
+        }
+    }
+    let mut kept = vec![];
+    for d in ["bin", "man"] {
+        let mut files = vec![];
+        crate::store::walk_files(&base.join(d), &mut files);
+        kept.extend(files.iter().filter_map(|f| f.strip_prefix(base).ok()).map(|r| r.to_string_lossy().into_owned()).filter(|r| !known.contains(r) && !r.ends_with("/.DS_Store")));
+    }
+    kept
+}
+
 /// The files in `dir` (top-level `names`), relative to it: everything under lib/, bin/, man/
-/// and share/ but empty directories, and any other entry
+/// and share/ but empty directories
 fn lib_files(dir: &Path, names: &[String]) -> Vec<String> {
     fn walk(d: &Path, rel: &str, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(d) else {
@@ -3122,8 +3191,15 @@ fn lib_files(dir: &Path, names: &[String]) -> Vec<String> {
         let is_dir = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir());
         match n.as_str() {
             ".DS_Store" => {}
-            "lib" | "bin" | "man" | "share" if is_dir => walk(&p, n, &mut files),
-            _ => files.push(if is_dir { format!("{n}/") } else { n.clone() }),
+            "lib" | "bin" | "man" | "share" => {
+                if is_dir {
+                    walk(&p, n, &mut files)
+                } else {
+                    files.push(n.clone())
+                }
+            }
+            // left as they are by the rollout
+            _ => {}
         }
     }
     files
@@ -3313,8 +3389,13 @@ mod tests {
         w(".bead-rollout", "");
         assert!(check_rollout_target(&tmp).is_ok(), "made by a rollout");
         std::fs::remove_file(tmp.join(".bead-rollout")).unwrap();
+        // entries next to the lib directories are left alone, so they don't count
+        std::fs::remove_file(tmp.join("lib/Project.pm")).unwrap();
         w("README", "");
-        assert!(check_rollout_target(&tmp).unwrap_err().to_string().contains("README"));
+        w("cache/modules/02packages.details.txt", "");
+        assert!(check_rollout_target(&tmp).is_ok(), "{:?}", check_rollout_target(&tmp));
+        w("share/mine", "");
+        assert!(check_rollout_target(&tmp).unwrap_err().to_string().contains("share/mine"));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

@@ -1137,22 +1137,29 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   DIR`, and `bead carmel rollout` takes no `--path` (Carmel's has none; `bead carton
   install --path` is Carton's own and stays). That leaves one lib per project to keep in
   sync, to mark and to pick for exec, and a second cpanfile no lib of its own.
-  `local/` is replaced as a whole, so it must be new, empty, or made by an earlier rollout
+  The rollout's part of `local/` (`lib/perl5/`, `bin/`, `man/` and its marks) is replaced
+  as a whole; nothing else in it is the rollout's, and it's never touched (Carton #248: a
+  `notes.txt`, a `lib/App.pm`, the `vendor/cache` beside `bead carton install --path
+  vendor`). A file in `bin/` or `man/` that no artifact the old `.bead-rollout` lists
+  installed (their manifests say which) is moved into the new lib, unless the new one has
+  that path; an artifact that's gone since leaves its files unknown, so they're kept.
+  `local/` must be new, empty, or made by an earlier rollout
   (it has a `.bead-rollout` file listing its artifacts, or Carmel's `.carmel`; an install
   that would write the same list leaves it alone). The list has each artifact's path and
   when it was imported (its file list's modification time), so a build made again at the
   same path is rolled out again (PER-150). `bead exec` puts `local/` first whenever it's
   this cpanfile's rollout: every install of the cpanfile keeps it in sync. A `local/` an
-  installer made is taken over too (what Carton and cpanm -L leave: only `lib/`, `bin/`,
-  `man/` and `share/`, every file under `lib/perl5/` or listed in one of its `.packlist`s),
+  installer made is taken over too (what Carton and cpanm -L leave: in `lib/`, `bin/`,
+  `man/` and `share/`, only files under `lib/perl5/` or listed in one of its `.packlist`s;
+  other entries beside those don't count),
   the same rule as `bead carton install` and `bead carmel rollout`: the directory is the
   project's own `local/`, not a lib somewhere else (PER-201 refused these while `-L DIR`
-  could name `~/perl5`). Only a `local/` with other files (a `lib/Project.pm`, a
-  `notes.txt`) is refused, before anything is built or written, the snapshot, its
+  could name `~/perl5`). Only a `local/` with other files there (a `lib/Project.pm`, a
+  `bin/mine`) is refused, before anything is built or written, the snapshot, its
   checksums and `.bead/env.json` included; `bead lib install -L DIR Foo` adds to a lib
-  and never replaces one. The new lib is built next to `local/` and renamed into place,
-  with the old one moved aside and put back if the rename fails, so a failed rollout
-  leaves `local/` as it was and nothing beside it.
+  and never replaces one. The new lib is built next to `local/` and its entries renamed
+  into place (`swap_rollout`), with the old ones moved aside and put back if a rename
+  fails, so a failed rollout leaves `local/` as it was and nothing beside it.
 - `bead install --frozen --local` is the deploy step (`--deployment` is an alias, as in
   Carton). It never resolves or writes the snapshot, fails when there's none or
   the cpanfile needs something it doesn't pin, and builds whatever is missing from the
@@ -1162,8 +1169,8 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   builds and pins every phase, and `.bead/env.json`'s @INC keeps them, so `bead exec`
   (which puts a rolled-out `local/` first, then the artifacts) still finds test and develop
   tools. They aren't remembered: a later plain `bead install` re-syncs `local/` to the
-  runtime requirements. A marked DIR (PER-148) is bead's and is replaced wholesale, so a
-  file added there by hand is lost on the next rollout; bead doesn't look for one. Phases
+  runtime requirements. A marked DIR (PER-148) is bead's: its modules are replaced
+  wholesale, and a file added there by hand is kept (see above). Phases
   and features are kept apart (`requirements_without(phases, features)`, PER-189), so a
   cpanfile `feature 'test'` is neither the test phase for `--with-test` nor left out with
   it; `bead carton install --without` names both in one list, as Carton does. The names are cpanm's and cpm's `--with-develop` and cpm's `--with-test`; bead

@@ -22,6 +22,32 @@ subtest 'a dist pinned through one of its modules is recorded once' => sub {
     is_deeply \@mailtools, ['MailTools-2.18'], "one MailTools in the snapshot";
 };
 
+# Carton #248: a repeat install replaces the lib, but nothing in it the install didn't put
+# there; with --path vendor, the vendor/cache of `carton bundle` stays
+subtest 'an install keeps the files it did not put in the lib' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->run_ok("install");
+    my %mine = ('notes.txt' => "mine\n", 'bin/mine' => "#!/bin/sh\n", 'lib/App.pm' => "1;\n");
+    $app->dir->child("local/$_")->touchpath->spew($mine{$_}) for keys %mine;
+    $app->write_cpanfile("requires 'Try::Tiny';\nrequires 'Class::Tiny';\n");
+    $app->run_ok("install");
+    ok $app->dir->child('local/lib/perl5/Class/Tiny.pm')->exists, "the new module is in local/";
+    is $app->dir->child("local/$_")->slurp, $mine{$_}, "local/$_ is kept" for sort keys %mine;
+
+    $app->run_ok("bundle");
+    my $tarball = $app->dir->child('vendor/cache/modules/02packages.details.txt.gz');
+    ok $tarball->exists, "bundled";
+    $app->run_ok("install", "--path", "vendor");
+    ok $app->dir->child('vendor/lib/perl5/Class/Tiny.pm')->exists, "installed into vendor/";
+    ok $tarball->exists, "... keeping vendor/cache";
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->run_ok("install", "--path", "vendor");
+    ok !$app->dir->child('vendor/lib/perl5/Class/Tiny.pm')->exists, "a repeat install replaces the modules";
+    ok $tarball->exists, "... and keeps vendor/cache";
+    $app->run_ok("install", "--path", "vendor", "--cached");
+};
+
 sub snapshot_text { $_[0]->dir->child('cpanfile.snapshot')->slurp }
 
 done_testing;
