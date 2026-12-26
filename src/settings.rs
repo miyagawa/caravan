@@ -1,7 +1,8 @@
 //! The settings read below the project's install, where no `Ctx` reaches: `disable` (the
-//! engine, the rollout, unpacking, distroprefs), `perl.download` (perl selection) and the
-//! cooldown (the picker). A `Settings` is the command line's and the BEAD_ variables' values
-//! (BEAD_DISABLE, BEAD_NO_PERL_DOWNLOAD, BEAD_COOLDOWN, BEAD_COOLDOWN_EXEMPT), and for a
+//! engine, the rollout, unpacking, distroprefs), `perl.download` (perl selection), the
+//! cooldown (the picker) and the step timeouts (the engine). A `Settings` is the command
+//! line's and the BEAD_ variables' values (BEAD_DISABLE, BEAD_NO_PERL_DOWNLOAD, BEAD_COOLDOWN,
+//! BEAD_COOLDOWN_EXEMPT, BEAD_CONFIGURE_TIMEOUT, BEAD_BUILD_TIMEOUT, BEAD_TEST_TIMEOUT), and for a
 //! main CLI project its bead.toml under them. Each install carries its own (`Ctx::settings`,
 //! then `Options::settings` into the engine and the Picker), so only the project's work sees
 //! its bead.toml: the front ends, `bead lib`, scripts' and tools' environments get
@@ -19,6 +20,22 @@ struct Inner {
     disable: OnceLock<Vec<String>>,
     perl_download: OnceLock<(bool, String)>,
     cooldown: OnceLock<crate::cooldown::Policy>,
+    timeouts: OnceLock<Result<Timeouts, String>>,
+}
+
+/// Seconds a configure, build or test step may go without output; 0: no limit
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timeouts {
+    pub configure: u64,
+    pub build: u64,
+    pub test: u64,
+}
+
+impl Default for Timeouts {
+    /// cpanm's
+    fn default() -> Timeouts {
+        Timeouts { configure: 60, build: 3600, test: 1800 }
+    }
 }
 
 impl std::fmt::Debug for Settings {
@@ -46,7 +63,7 @@ impl Settings {
     }
 
     fn new(file: Option<Arc<Config>>) -> Settings {
-        Settings(Arc::new(Inner { file, disable: OnceLock::new(), perl_download: OnceLock::new(), cooldown: OnceLock::new() }))
+        Settings(Arc::new(Inner { file, disable: OnceLock::new(), perl_download: OnceLock::new(), cooldown: OnceLock::new(), timeouts: OnceLock::new() }))
     }
 
     fn file(&self) -> Option<&Config> {
@@ -100,11 +117,41 @@ impl Settings {
         })
     }
 
-    /// Check the cooldown in effect, at startup: a bad BEAD_COOLDOWN, or a bad bead.toml
-    /// `cooldown`, fails the command before it does anything, not when the first release is
-    /// looked up (PER-202)
-    pub fn check_cooldown(&self) -> Result<(), String> {
-        crate::cooldown::current(self.file().map(Config::cooldown_policy).as_ref()).map(|_| ())
+    /// The step timeouts: BEAD_CONFIGURE_TIMEOUT / BEAD_BUILD_TIMEOUT / BEAD_TEST_TIMEOUT,
+    /// else bead.toml's `configure-timeout` / `build-timeout` / `test-timeout`, else cpanm's
+    /// (a front end's --configure-timeout and the rest win over them: `Options::timeouts`).
+    /// An error when a variable isn't a number (`check` says so at startup)
+    fn timeouts_checked(&self) -> &Result<Timeouts, String> {
+        self.0.timeouts.get_or_init(|| {
+            let d = Timeouts::default();
+            let one = |key: &str, var: &str, get: fn(&Config) -> &Option<crate::bead_toml::Setting<u64>>, default: u64| -> Result<u64, String> {
+                let env = crate::bead_toml::env_secs(var)?.map(|n| (n, var.to_string()));
+                let file = self.file().and_then(|c| c.layer(get(c)));
+                Ok(pick(key, self.traced(), [env, file], default, u64::to_string))
+            };
+            Ok(Timeouts {
+                configure: one("install.configure-timeout", "BEAD_CONFIGURE_TIMEOUT", |c| &c.configure_timeout, d.configure)?,
+                build: one("install.build-timeout", "BEAD_BUILD_TIMEOUT", |c| &c.build_timeout, d.build)?,
+                test: one("install.test-timeout", "BEAD_TEST_TIMEOUT", |c| &c.test_timeout, d.test)?,
+            })
+        })
+    }
+
+    /// The step timeouts in effect (`timeouts_checked`); a bad variable a caller didn't
+    /// `check` ends the command
+    pub fn timeouts(&self) -> Timeouts {
+        self.timeouts_checked().clone().unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            std::process::exit(2)
+        })
+    }
+
+    /// Check the settings that can be wrong, at startup: a bad BEAD_COOLDOWN or bead.toml
+    /// `cooldown` fails the command before it does anything, not when the first release is
+    /// looked up (PER-202), and a bad BEAD_*_TIMEOUT before the first build
+    pub fn check(&self) -> Result<(), String> {
+        crate::cooldown::current(self.file().map(Config::cooldown_policy).as_ref())?;
+        self.timeouts_checked().clone().map(|_| ())
     }
 
     /// BEAD_TRACE: the settings in effect and where each came from, as a project command
@@ -113,5 +160,6 @@ impl Settings {
         crate::trace::mark(|| self.cooldown().describe());
         self.disable();
         self.perl_download();
+        let _ = self.timeouts_checked();
     }
 }

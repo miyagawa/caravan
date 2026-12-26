@@ -77,9 +77,11 @@ pub struct Options {
     /// `requires 'perl'` from its Module::CoreList entry); implies self_contained
     pub target_perl: Option<String>,
     pub exclude_vendor: bool,
-    pub configure_timeout: u64,
-    pub build_timeout: u64,
-    pub test_timeout: u64,
+    /// --configure-timeout / --build-timeout / --test-timeout (cpanm, cpm); None: the
+    /// settings' (`Options::timeouts`)
+    pub configure_timeout: Option<u64>,
+    pub build_timeout: Option<u64>,
+    pub test_timeout: Option<u64>,
     pub uninstall_shadows: bool,
     pub skip_installed: bool,
     pub skip_satisfied: bool,
@@ -122,7 +124,7 @@ pub struct Options {
     /// The prefs directories after vendor/prefs, when the main CLI worked them out
     /// (`Ctx::distroprefs`); None: BEAD_DISTROPREFS
     pub prefs_dirs: Option<Vec<std::path::PathBuf>>,
-    /// `disable`, `perl.download` and the cooldown: a main CLI project's (`Ctx::settings`),
+    /// `disable`, `perl.download`, the cooldown and the timeouts: a main CLI project's (`Ctx::settings`),
     /// else the command line's and the environment's
     pub settings: crate::settings::Settings,
     pub argv: Vec<String>,
@@ -161,9 +163,9 @@ impl Default for Options {
             self_contained: false,
             target_perl: None,
             exclude_vendor: false,
-            configure_timeout: 60,
-            build_timeout: 3600,
-            test_timeout: 1800,
+            configure_timeout: None,
+            build_timeout: None,
+            test_timeout: None,
             uninstall_shadows: false, // only default on perl < 5.12
             skip_installed: true,
             skip_satisfied: false,
@@ -246,6 +248,16 @@ fn short_to_long(c: char) -> Option<&'static str> {
 }
 
 impl Options {
+    /// The step timeouts: the command line's, else the settings' (BEAD_*_TIMEOUT, bead.toml)
+    pub fn timeouts(&self) -> crate::settings::Timeouts {
+        let t = self.settings.timeouts();
+        crate::settings::Timeouts {
+            configure: self.configure_timeout.unwrap_or(t.configure),
+            build: self.build_timeout.unwrap_or(t.build),
+            test: self.test_timeout.unwrap_or(t.test),
+        }
+    }
+
     pub fn parse(args: &[String]) -> Result<Options> {
         Options::parse_with_env(args, std::env::var("PERL_CPANM_OPT").ok().as_deref())
     }
@@ -371,9 +383,9 @@ impl Options {
                 self.skip_installed = false;
             }
             "save-dists" => self.save_dists = Some(maybe_abs(&v())),
-            "configure-timeout" => self.configure_timeout = v().parse().unwrap_or(60),
-            "build-timeout" => self.build_timeout = v().parse().unwrap_or(3600),
-            "test-timeout" => self.test_timeout = v().parse().unwrap_or(1800),
+            "configure-timeout" => self.configure_timeout = v().parse().ok(),
+            "build-timeout" => self.build_timeout = v().parse().ok(),
+            "test-timeout" => self.test_timeout = v().parse().ok(),
             "with-develop" => self.with_develop = true,
             "without-develop" => self.with_develop = false,
             "with-configure" => self.with_configure = true,

@@ -465,7 +465,12 @@ the last 4 MiB of a command's output, with a line counting what's left out betwe
 The configure, build and test timeouts (cpanm's `--configure-timeout` and the others)
 count time without output, so a step that keeps making progress on a busy machine isn't
 stopped (PER-69); one that keeps printing is still stopped after three times its timeout
-in all. A timeout sends SIGTERM to the command's process group, then SIGKILL. carmel.rs sets `Options::store_install`
+in all, and not before an hour (`runner::total_for`), so a configure step that builds a
+library and says so isn't cut off at three minutes. They're `Settings::timeouts`:
+BEAD_CONFIGURE_TIMEOUT / BEAD_BUILD_TIMEOUT / BEAD_TEST_TIMEOUT, then a project's bead.toml,
+then cpanm's 60/3600/1800; a front end's flag (`Options::configure_timeout` and the others,
+None when not given) wins over them (`Options::timeouts`). A timeout's message is always
+shown by the main CLI, which otherwise prints only the step's failure. A timeout sends SIGTERM to the command's process group, then SIGKILL. carmel.rs sets `Options::store_install`
 for the main CLI, so a build into the artifact repository is `Done::Built` and a
 reused one `Done::Prebuilt { into_lib: false }`; the Carmel and Carton front ends keep
 cpanm's `Successfully installed` for them, as the tools printed. The main CLI's progress and
@@ -1354,7 +1359,8 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   make a project, and no parent directory's is merged. TOML (the `toml` crate, parser only),
   not YAML: YAML's implicit typing turns `5.40` into a number and `no` into false. A strict
   allowlist (`bead_toml::ENV`): `[install]` `cooldown`, `cooldown-exempt`, `features`,
-  `test`, `mirror-only`, `distroprefs`, `disable`, `show-logs`; `[perl]` `download`;
+  `test`, `mirror-only`, `distroprefs`, `disable`, `show-logs`, `configure-timeout`,
+  `build-timeout`, `test-timeout`; `[perl]` `download`;
   `[exec]` `keep-perl5lib`. Any other key is an error with `path:line` naming what its
   table takes, and the ones that would weaken integrity or the audit (`no-integrity`,
   `[audit]`, `force`) or run commands (hooks, `exec = "..."`) say they're refused.
@@ -1364,7 +1370,8 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `--no-test` clear the file's), the order npm uses (flags > `npm_config_*` > a project's
   `.npmrc`). Every key has a BEAD_ variable: the existing ones (`BEAD_COOLDOWN`,
   `BEAD_COOLDOWN_EXEMPT`, `BEAD_MIRROR_ONLY`, `BEAD_DISTROPREFS`, `BEAD_DISABLE`,
-  `BEAD_SHOW_LOGS`, `BEAD_NO_PERL_DOWNLOAD`, `BEAD_KEEP_PERL5LIB`), and `BEAD_FEATURES`
+  `BEAD_SHOW_LOGS`, `BEAD_NO_PERL_DOWNLOAD`, `BEAD_KEEP_PERL5LIB`), the timeouts'
+  (`BEAD_CONFIGURE_TIMEOUT`, `BEAD_BUILD_TIMEOUT`, `BEAD_TEST_TIMEOUT`), and `BEAD_FEATURES`
   (comma list, set but empty clears) and `BEAD_TEST` (1/0), which only the main CLI's
   project commands read, as bead.toml. A switch reads as `bead_toml::env_bool`: unset or
   empty says nothing, `0` is off (so `BEAD_MIRROR_ONLY=0` overrides `mirror-only = true`;
@@ -1372,9 +1379,9 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `inherited_features`, `mirror_only`, `distroprefs`, `show_logs`, `keep_perl5lib`, each
   worked out once), so the front ends' and scripts' environments, whose `Ctx::toml` is
   None, see only the variables, as before; `Ctx::project_at` gives every main CLI project
-  a Config, empty when there's no file. Three are read below the install, where no `Ctx`
+  a Config, empty when there's no file. Four are read below the install, where no `Ctx`
   reaches: `disable` (the engine, the rollout, unpacking, distroprefs), `perl.download`
-  (perl selection) and the cooldown (the Picker). They're a `Settings` (src/settings.rs):
+  (perl selection), the cooldown (the Picker) and the step timeouts (the engine). They're a `Settings` (src/settings.rs):
   `Ctx::settings`, the project's bead.toml under the command line and the variables, handed
   to the engine and the Picker as `Options::settings` and passed to the rollout, unpacking,
   the artifact repository and `perls::resolve` from there; everything else gets

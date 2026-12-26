@@ -11,6 +11,9 @@
 //! distroprefs = ["etc/prefs"]
 //! disable = ["make-j"]
 //! show-logs = true
+//! configure-timeout = 300
+//! build-timeout = 3600
+//! test-timeout = 1800
 //!
 //! [perl]
 //! download = false
@@ -59,6 +62,10 @@ pub struct Config {
     pub distroprefs: Option<Setting<Vec<PathBuf>>>,
     pub disable: Option<Setting<Vec<String>>>,
     pub show_logs: Option<Setting<bool>>,
+    /// seconds a configure, build or test step may go without output (0: no limit)
+    pub configure_timeout: Option<Setting<u64>>,
+    pub build_timeout: Option<Setting<u64>>,
+    pub test_timeout: Option<Setting<u64>>,
     pub perl_download: Option<Setting<bool>>,
     pub keep_perl5lib: Option<Setting<bool>>,
 }
@@ -96,6 +103,9 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
             ("distroprefs", "BEAD_DISTROPREFS"),
             ("disable", "BEAD_DISABLE"),
             ("show-logs", "BEAD_SHOW_LOGS"),
+            ("configure-timeout", "BEAD_CONFIGURE_TIMEOUT"),
+            ("build-timeout", "BEAD_BUILD_TIMEOUT"),
+            ("test-timeout", "BEAD_TEST_TIMEOUT"),
         ],
     ),
     ("perl", &[("download", "BEAD_NO_PERL_DOWNLOAD")]),
@@ -237,6 +247,17 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                 ("install", "test") => flag(&mut c.test, &mut errors),
                 ("install", "mirror-only") => flag(&mut c.mirror_only, &mut errors),
                 ("install", "show-logs") => flag(&mut c.show_logs, &mut errors),
+                ("install", "configure-timeout" | "build-timeout" | "test-timeout") => match val {
+                    DeValue::Integer(i) if let Ok(n) = u64::from_str_radix(i.as_str(), i.radix()) => {
+                        let s = Some(Setting { value: n, line: kline });
+                        match key {
+                            "configure-timeout" => c.configure_timeout = s,
+                            "build-timeout" => c.build_timeout = s,
+                            _ => c.test_timeout = s,
+                        }
+                    }
+                    _ => errors.push(bad("a number of seconds (0: no limit)")),
+                },
                 ("perl", "download") => flag(&mut c.perl_download, &mut errors),
                 ("exec", "keep-perl5lib") => flag(&mut c.keep_perl5lib, &mut errors),
                 _ => errors.push((kline, not_taken(Some(table), key))),
@@ -269,6 +290,15 @@ pub fn env_bool(var: &str) -> Option<bool> {
 /// bead.toml's
 pub fn env_list(var: &str) -> Option<Vec<String>> {
     std::env::var(var).ok().map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+}
+
+/// A BEAD_ number of seconds: unset or empty says nothing; anything but a whole number is
+/// an error
+pub fn env_secs(var: &str) -> Result<Option<u64>, String> {
+    match std::env::var(var) {
+        Ok(v) if !v.trim().is_empty() => v.trim().parse().map(Some).map_err(|_| format!("{var} must be a number of seconds (0: no limit), not {v:?}")),
+        _ => Ok(None),
+    }
 }
 
 /// A setting's value from the highest layer that has one (the command line, the
@@ -327,7 +357,15 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 10);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 13);
+        let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
+        assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));
+        assert_eq!(c.build_timeout.map(|s| s.value), Some(0));
+        assert_eq!(c.test_timeout.map(|s| s.value), Some(7200));
+        for bad in ["\"10m\"", "-1", "1.5", "true"] {
+            let e = p(&format!("[install]\ntest-timeout = {bad}\n")).unwrap_err();
+            assert!(e.starts_with("/p/bead.toml:2: install.test-timeout must be a number of seconds"), "{bad}: {e}");
+        }
     }
 
     #[test]
@@ -341,7 +379,7 @@ mod tests {
     #[test]
     fn unknown_and_refused_keys() {
         let e = p("[install]\ntest = true\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable, show-logs");
+        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout");
         let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
         assert!(e.ends_with("; [perl] takes download"), "{e}");
@@ -391,7 +429,7 @@ mod tests {
         assert_eq!(p("[install]\ncooldown-exempt = [\"Plack\", \"Plack-Middleware-Foo\", \"My::Internal\"]\n").unwrap().cooldown_exempt.unwrap().value.len(), 3);
         let e = p("[install]\ncooldown-exempt = [1]\n").unwrap_err();
         assert!(e.contains("install.cooldown-exempt must be a list of names"), "{e}");
-        // a bad duration is an error once it's the cooldown in effect (`Settings::check_cooldown`), not
+        // a bad duration is an error once it's the cooldown in effect (`Settings::check`), not
         // when a higher layer overrides it
         let c = p("[install]\ncooldown = \"8d\"\n").unwrap();
         assert_eq!(c.cooldown_policy().secs, Some((Err("cooldown '8d' can't be more than 7d".into()), "/p/bead.toml:2".into())));

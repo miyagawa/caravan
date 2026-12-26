@@ -1123,7 +1123,7 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     // the cooldown in effect, bead.toml's included, before anything runs; not for the
     // commands that never pick a version
     if !matches!(cmd, "exec" | "tree" | "show" | "diff")
-        && let Err(e) = ctx.settings.check_cooldown()
+        && let Err(e) = ctx.settings.check()
     {
         print_error(&e);
         return Err(ExitCode::from(2));
@@ -1259,17 +1259,11 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         ..Default::default()
     };
     let mut o = o;
+    o.configure_timeout = x.configure_timeout;
+    o.build_timeout = x.build_timeout;
+    o.test_timeout = x.test_timeout;
     if x.man_pages {
         o.pod2man = true;
-    }
-    if let Some(t) = x.configure_timeout {
-        o.configure_timeout = t;
-    }
-    if let Some(t) = x.build_timeout {
-        o.build_timeout = t;
-    }
-    if let Some(t) = x.test_timeout {
-        o.test_timeout = t;
     }
     o.keep_satisfying_targets = x.keep_satisfying_targets;
     o.dev_modules = x.dev_modules;
@@ -1497,7 +1491,7 @@ fn real_main() -> ExitCode {
     };
     // a bad BEAD_COOLDOWN fails here, not when the first release is looked up (PER-202);
     // bead.toml's is checked once it's read (enter_project)
-    if checks && let Err(e) = settings::Settings::env().check_cooldown() {
+    if checks && let Err(e) = settings::Settings::env().check() {
         print_error(&e);
         return ExitCode::from(2);
     }

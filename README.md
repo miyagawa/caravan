@@ -397,6 +397,9 @@ mirror-only = true                 # use only the cpanfile's mirror
 distroprefs = ["etc/prefs"]        # more distroprefs after vendor/prefs
 disable = ["make-j"]               # turn off build shortcuts
 show-logs = true                   # as --show-logs
+configure-timeout = 300            # seconds a configure step may go without output
+build-timeout = 3600               # the same for the build (0: no limit)
+test-timeout = 1800                # and for the tests
 
 [perl]
 download = false                   # never download a missing perl
@@ -424,6 +427,9 @@ is one, wins over it:
 | `install.distroprefs` | `BEAD_DISTROPREFS` | |
 | `install.disable` | `BEAD_DISABLE` | |
 | `install.show-logs` | `BEAD_SHOW_LOGS` | `--show-logs`, `--no-show-logs` |
+| `install.configure-timeout` | `BEAD_CONFIGURE_TIMEOUT` | |
+| `install.build-timeout` | `BEAD_BUILD_TIMEOUT` | |
+| `install.test-timeout` | `BEAD_TEST_TIMEOUT` | |
 | `perl.download` | `BEAD_NO_PERL_DOWNLOAD` (`1` is `download = false`) | |
 | `exec.keep-perl5lib` | `BEAD_KEEP_PERL5LIB` | |
 
@@ -1258,6 +1264,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. It replaces bead.toml's `install.distroprefs`. |
 | `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`; set but empty clears bead.toml's `install.disable`. |
 | `BEAD_SHOW_LOGS` | Set to `1` to show the end of a failed build's log or `0` to hide it, as `--show-logs` and `--no-show-logs` do. By default bead shows it when stderr isn't a terminal, and for the main CLI on a terminal. bead.toml: `install.show-logs`. |
+| `BEAD_CONFIGURE_TIMEOUT` / `BEAD_BUILD_TIMEOUT` / `BEAD_TEST_TIMEOUT` | How many seconds a configure, build or test step may go without printing anything before bead stops it; `0` means no limit. The defaults are cpanm's: 60, 3600 and 1800. A step that keeps printing runs for up to three times as long, and at least an hour, so a hang that keeps printing still ends. They apply to every command, the cpanm, cpm, Carton and Carmel front ends included; there, `--configure-timeout`, `--build-timeout` and `--test-timeout` override them. bead.toml: `install.configure-timeout` and the others. |
 | `PERL_CARMEL_CPANFILE` | The cpanfile project commands use, as `--cpanfile` names it. A relative path is from the current directory. |
 | `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out; `0` overrides bead.toml. bead.toml: `exec.keep-perl5lib`. |
 | `BEAD_TOOL_BIN_DIR` | Where `bead tool install` puts launchers. Defaults to `$BEAD_HOME/bin` when `BEAD_HOME` is set, else `$XDG_BIN_HOME`, else `~/.local/bin`. |

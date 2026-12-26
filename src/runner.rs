@@ -264,8 +264,16 @@ const HEAD_BYTES: usize = 1 << 20;
 const TAIL_BYTES: usize = 4 << 20;
 
 /// The timeout counts time without output; a step that keeps printing is stopped once it
-/// has run this many times as long in all (a chatty hang: a test looping on a warning)
+/// has run this many times as long in all (a chatty hang: a test looping on a warning), and
+/// not before `TOTAL_FLOOR`, so a configure step that builds a library and says so as it goes
+/// isn't cut off at three minutes (Carton #139)
 const TOTAL_FACTOR: u32 = 3;
+const TOTAL_FLOOR: Duration = if cfg!(test) { Duration::ZERO } else { Duration::from_secs(3600) };
+
+/// How long a step with a timeout of `t` may run in all while it keeps printing
+fn total_for(t: Duration) -> Duration {
+    t.saturating_mul(TOTAL_FACTOR).max(TOTAL_FLOOR)
+}
 
 #[derive(Default)]
 struct Capture {
@@ -353,7 +361,7 @@ thread_local! {
 /// Why the last step on this thread with a timeout of `secs` timed out
 pub fn timeout_message(secs: u64) -> String {
     if TIMED_OUT_IN_ALL.with(|t| t.get()) {
-        format!("Timed out (still running after {}s). Use --verbose to retry.", secs * TOTAL_FACTOR as u64)
+        format!("Timed out (still running after {}s). Use --verbose to retry.", total_for(Duration::from_secs(secs)).as_secs())
     } else {
         format!("Timed out (no output for {secs}s). Use --verbose to retry.")
     }
@@ -500,7 +508,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
         if let Some(t) = timeout {
             let (timed_out, in_all) = (&timed_out, &in_all);
             let last_output = &last_output;
-            let total = t.saturating_mul(TOTAL_FACTOR);
+            let total = total_for(t);
             sc.spawn(move || {
                 let too_long = || loop {
                     let quiet = || started.elapsed().saturating_sub(Duration::from_millis(last_output.load(AtomicOrdering::Relaxed)));
@@ -602,7 +610,7 @@ mod tests {
     }
 
     /// a step that never stops printing still times out, after TOTAL_FACTOR times its
-    /// timeout, and the grandchild it started goes with it
+    /// timeout (and TOTAL_FLOOR, zero in tests), and the grandchild it started goes with it
     #[test]
     fn chatty_hang_times_out() {
         let dir = std::env::temp_dir().join(format!("bead-runner-chatty-{}", std::process::id()));
