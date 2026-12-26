@@ -2141,10 +2141,11 @@ impl Engine {
             }
             return (fail.is_empty(), fail);
         }
-        let mut not_ok = self.unsatisfied_deps(&dw.deps);
-        if !fail.is_empty() && not_ok.is_empty() {
-            not_ok = fail;
-        }
+        // as cpanm's install_deps: what's installed decides, and a `perl` the dist needs is
+        // checked at its own version (requires_version). "Needs perl" may have been about
+        // the version the cpanfile's `requires 'perl'` merged in, which fails the project,
+        // not this dist
+        let not_ok = self.unsatisfied_deps(&dw.deps);
         (not_ok.is_empty(), not_ok)
     }
 
