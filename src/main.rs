@@ -527,6 +527,7 @@ pub(crate) fn cache_dir() -> PathBuf {
 }
 
 fn run_engine(opts: options::Options, home: PathBuf) -> ExitCode {
+    let settings = opts.settings.clone();
     let engine = match engine::Engine::new(opts, engine::Paths { home, cache_dir: cache_dir(), perl: None }) {
         Ok(e) => e,
         Err(e) => {
@@ -534,7 +535,15 @@ fn run_engine(opts: options::Options, home: PathBuf) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if engine.run() { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    let ok = engine.run();
+    // cpanm's output says where build.log is; BEAD_SHOW_LOGS=1 adds the failed steps' log
+    // tails, as for the other commands (cpanminus #552). Unset, the output stays cpanm's.
+    if bead_toml::env_bool("BEAD_SHOW_LOGS") == Some(true) && !ok {
+        log::print_failures(Some(true), &settings);
+    } else {
+        let _ = log::take_failures();
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
 fn cpanm_main(args: &[String]) -> ExitCode {
