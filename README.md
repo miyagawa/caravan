@@ -565,6 +565,15 @@ bead diff
 prevent an update, such as another module's version requirement. It exits
 with status 1 if any distribution is out of date.
 
+`bead list --outdated --dev` also shows each dependency's newest developer
+(TRIAL) release on MetaCPAN, when it's newer than both the pinned version and
+the newest stable release, with the `bead update Foo@VERSION` that takes it.
+A dependency whose stable release is current shows only with `--dev`. A
+developer release doesn't change the exit status, so CI doesn't fail because
+a TRIAL is out. The cooldown doesn't hide one, but one within it says so.
+Under `--mirror-only` with a DarkPAN, `--dev` says it can't check, as
+MetaCPAN isn't asked.
+
 `bead update Plack` installs the newest Plack the cpanfile allows and updates
 the snapshot. It moves the whole distribution, even for a module with no
 version of its own, and says so when it's already at the newest release. Run

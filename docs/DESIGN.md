@@ -1343,6 +1343,20 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   release, or whose advisories no release fixes (affected range open above, no fixed
   range), get one line between them, `! N dists have advisories with no fixed release yet`,
   as they'd show on every run; `bead audit` lists each.
+- `bead list --outdated --dev` (PER-223, Carton #296): the snapshot's CPAN dists' newest
+  developer releases (MetaCPAN maturity "developer": TRIAL and underscore versions), which
+  02packages never lists, from MetaCPAN's release search (`cooldown::dev_releases`): one
+  request per 50 dists, those at once, collapsed on the distribution and sorted by
+  `version_numified`, so each dist's highest developer version comes back. One shows only
+  when it's newer than both the pinned version and the newest stable release: under the
+  dist's line when there's a newer stable release, or as a line of its own when the stable
+  one is current. It's informational: it doesn't make the command exit 1 (CI shouldn't
+  fail because a TRIAL exists), and the cooldown doesn't hide it, but one within the
+  cooldown says so and gives the `--cooldown-exempt` hint, as stable releases do. The hint
+  is `bead update Foo@VERSION`, which takes a developer release by its exact version. It's
+  release data (`Service::ReleaseData`): with that refused (mirror-only with a DarkPAN),
+  or no answer from MetaCPAN, `--dev` says it can't check and the rest of the output stays.
+  Main CLI only (Carton has no outdated command).
 - Scripts (PER-72), as `uv run` does with inline metadata: a script with a
   `=begin cpanfile` ... `=end cpanfile` POD block, or a run with `--script`, gets its own
   environment, in a project or not (the project's modules aren't in it), and `--with Foo>=1`

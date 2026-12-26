@@ -21,8 +21,7 @@ impl App {
                     return None; // from a url or git: no "latest" to compare with
                 }
                 let info = d.info();
-                let main = info.dist.replace('-', "::");
-                let pkg = if d.provides.contains_key(&main) { main } else { d.provides.keys().next()?.clone() };
+                let pkg = main_package(d)?;
                 let found = index.lookup(&pkg)?;
                 let latest = crate::dist::DistnameInfo::new(&found.distfile);
                 if latest.dist != info.dist || found.distfile.ends_with(&strip_pause_prefix(&d.pathname)) {
@@ -85,18 +84,31 @@ impl App {
     /// whether `bead update` takes it or what keeps it out; with the advisories that affect
     /// the pinned version, and whether the newer release fixes them (PER-115). Exits 1 when
     /// any is out of date, for CI.
-    pub(super) fn cmd_list_outdated(&self) -> Result<()> {
+    pub(super) fn cmd_list_outdated(&self, dev: bool) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
         let rows = self.outdated_rows(&snapshot)?;
+        let devs = if dev { self.dev_rows(&snapshot, &rows) } else { vec![] };
         let data = if crate::audit::passive_enabled() { crate::audit::load_data(&cache_dir(), crate::audit::Fetch::Refresh).map_err(|e| eprintln!("! Can't check advisories: {e:#}")).ok() } else { None };
-        let w = rows.iter().map(|r| r.dist.len() + r.current.len() + r.latest.len() + 5).max().unwrap_or(0);
-        for r in &rows {
-            println!("{:<w$}  {}", format!("{} {} -> {}", r.dist, r.current, r.latest), r.hint());
-            if let Some(data) = &data {
-                let now = data.affecting(&r.dist, &r.current);
-                if !now.is_empty() {
-                    println!("{:w$}  ! {}", "", advisories_then(data, &r.dist, &r.current, &now, &r.latest));
+        // the dists with only a newer developer release get a line of their own, in the
+        // snapshot's order with the rest
+        let only_dev = |d: &DevRow| !rows.iter().any(|r| r.dist == d.dist);
+        let w = rows.iter().map(|r| r.dist.len() + r.current.len() + r.latest.len() + 5).chain(devs.iter().filter(|d| only_dev(d)).map(|d| d.dist.len() + d.current.len() + d.release.shown.len() + 5)).max().unwrap_or(0);
+        for d in &snapshot.dists {
+            let name = d.info().dist;
+            let dev = devs.iter().find(|d| d.dist == name);
+            if let Some(r) = rows.iter().find(|r| r.dist == name) {
+                println!("{:<w$}  {}", format!("{} {} -> {}", r.dist, r.current, r.latest), r.hint());
+                if let Some(data) = &data {
+                    let now = data.affecting(&r.dist, &r.current);
+                    if !now.is_empty() {
+                        println!("{:w$}  ! {}", "", advisories_then(data, &r.dist, &r.current, &now, &r.latest));
+                    }
                 }
+                if let Some(dev) = dev {
+                    println!("{:w$}  {}", "", dev.line(true));
+                }
+            } else if let Some(dev) = dev {
+                println!("{:<w$}  {}", format!("{} {} -> {}", dev.dist, dev.current, dev.release.shown), dev.line(false));
             }
         }
         // affected, and no newer release to take: one line, `bead audit` lists them
@@ -104,12 +116,51 @@ impl App {
         if stuck > 0 {
             println!("{}", no_fix_line(stuck));
         }
+        // a newer developer release alone isn't out of date: no exit 1 for a TRIAL
         if rows.is_empty() {
-            println!("Every dist in cpanfile.snapshot is the latest release");
+            println!("Every dist in cpanfile.snapshot is the latest {}release", if devs.is_empty() { "" } else { "stable " });
             return Ok(());
         }
         std::io::Write::flush(&mut std::io::stdout())?;
         std::process::exit(1);
+    }
+
+    /// `bead list --outdated --dev` (PER-223): the snapshot's CPAN dists whose newest
+    /// developer release on MetaCPAN is newer than both the pinned version and the newest
+    /// stable release (`rows`'s, or the pinned one). Informational: the cooldown doesn't
+    /// keep one out, but one within it says so, as `rows` do.
+    pub(super) fn dev_rows(&self, snapshot: &Snapshot, rows: &[Outdated]) -> Vec<DevRow> {
+        let dists: Vec<&SnapshotDist> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty()).collect();
+        let names: Vec<String> = dists.iter().map(|d| d.info().dist).collect();
+        if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
+            eprintln!("! --dev can't check for developer releases: {} (they're on MetaCPAN)", crate::sources::current().why());
+            return vec![];
+        }
+        let Some(found) = crate::cooldown::dev_releases(&self.http, &names) else {
+            eprintln!("! --dev can't check for developer releases: MetaCPAN didn't answer");
+            return vec![];
+        };
+        let v = |s: &str| Version::parse(s).unwrap_or_else(Version::zero);
+        let cooldown = self.ctx.settings.cooldown();
+        let mut out = vec![];
+        for d in dists {
+            let info = d.info();
+            let Some(release) = found.get(&info.dist) else { continue };
+            let stable = rows.iter().find(|r| r.dist == info.dist).map(|r| r.latest.as_str()).unwrap_or(&info.version);
+            if v(&release.version) <= v(stable) || v(&release.version) <= v(&info.version) {
+                continue;
+            }
+            let Some(pkg) = main_package(d) else { continue };
+            let held = match release.date {
+                _ if !cooldown.applies(&pkg, Some(&info.dist)) => None,
+                Some(date) if cooldown.too_new(date) => Some(format!("{} old", crate::cooldown::age(date))),
+                Some(_) => None,
+                None => Some(crate::cooldown::unknown_date().to_string()),
+            }
+            .map(|why| format!("{why}; cooldown {}", cooldown.human()));
+            out.push(DevRow { dist: info.dist, current: info.version, release: release.clone(), pkg, cooldown: held });
+        }
+        out
     }
 
     /// After `bead update` (PER-115): the advisories it fixed, and the ones still open, each
@@ -235,6 +286,35 @@ impl App {
             std::process::exit(1);
         }
         Ok(())
+    }
+}
+
+/// The package `bead update` takes a snapshot dist by: the one named after the dist, or its first
+fn main_package(d: &SnapshotDist) -> Option<String> {
+    let main = d.info().dist.replace('-', "::");
+    if d.provides.contains_key(&main) { Some(main) } else { d.provides.keys().next().cloned() }
+}
+
+/// A snapshot dist with a newer developer release (`bead list --outdated --dev`)
+pub(super) struct DevRow {
+    pub(super) dist: String,
+    pub(super) current: String,
+    pub(super) release: crate::cooldown::DevRelease,
+    pub(super) pkg: String,
+    /// within the cooldown: why ("3 days old; cooldown 7d")
+    pub(super) cooldown: Option<String>,
+}
+
+impl DevRow {
+    /// "developer release; `bead update Plack@1.0053` takes it", with the release when
+    /// `named` (under a newer stable release's line)
+    pub(super) fn line(&self, named: bool) -> String {
+        let (pkg, v) = (&self.pkg, &self.release.version);
+        let what = if named { format!("developer release {}", self.release.shown) } else { "a developer release".to_string() };
+        match &self.cooldown {
+            None => format!("{what}; `bead update {pkg}@{v}` takes it"),
+            Some(why) => format!("{what}, within the cooldown ({why}); `bead update --cooldown-exempt {pkg} {pkg}@{v}` takes it"),
+        }
     }
 }
 

@@ -188,6 +188,7 @@ Other options
     /// List the project's distributions by main module and version
     #[command(help_template = COMMAND_HELP, after_help = "bead list --outdated exits with status 1 if a newer release is available.
 It shows which requirements or release dates prevent an update.
+--dev adds newer developer releases, which don't change the exit status.
 
   --cooldown TIME            Check updates with a minimum release age (up to 7d)
   --cooldown-exempt Foo,Bar  Ignore that limit for these modules")]
@@ -195,6 +196,9 @@ It shows which requirements or release dates prevent an update.
         /// Show newer CPAN releases and whether bead update can install them
         #[arg(long)]
         outdated: bool,
+        /// With --outdated, also show newer developer (TRIAL) releases on MetaCPAN
+        #[arg(long, requires = "outdated")]
+        dev: bool,
         #[command(flatten)]
         cf: CpanfileArg,
     },
@@ -1582,10 +1586,13 @@ fn real_main() -> ExitCode {
             }
             carmel::run_from_main_cli(c, vec!["package".into()])
         }),
-        Command::List { outdated, .. } => in_project("list", true, |c| {
+        Command::List { outdated, dev, .. } => in_project("list", true, |c| {
             let mut a = vec!["list".to_string()];
             if outdated {
                 a.push("--outdated".into());
+            }
+            if dev {
+                a.push("--dev".into());
             }
             carmel::run_from_main_cli(c, a)
         }),

@@ -1,7 +1,8 @@
 package Bead::Test::Web;
 # A directory standing in for CPAN and the services bead asks about releases: a mirror
 # (cpan.metacpan.org/, with 02packages), MetaCPAN's release API (fastapi.metacpan.org/v1/release/)
-# and cpanmetadb's history (cpanmetadb.plackperl.org/v1.0/history/). bead reads it in place of
+# with its search (fastapi.metacpan.org/v1/release/_search: the developer releases) and
+# cpanmetadb's history (cpanmetadb.plackperl.org/v1.0/history/). bead reads it in place of
 # the real ones with BEAD_TEST_WEB=DIR (each host a subdirectory).
 #
 #   my $web = Bead::Test::Web->new;
@@ -60,6 +61,20 @@ sub release {
     push @{$self->{releases}}, [ $pkg, $version, $path ];
     $self->_index;
     $path;
+}
+
+# A developer release on MetaCPAN only (not on the mirror): what its release search answers
+# for any query. $version as the release names it (1.1_01, 1.1-TRIAL); date => ISO 8601
+sub dev_release {
+    my($self, $name, $version, %opt) = @_;
+    (my $plain = $version) =~ s/-TRIAL$//;
+    push @{$self->{dev}}, { _source => {
+        distribution => $name, name => "$name-$version", version => $plain, author => $AUTHOR,
+        date => $opt{date} || '2010-01-01T00:00:00',
+    } };
+    my $f = $self->{dir}->child('fastapi.metacpan.org/v1/release/_search');
+    $f->parent->mkpath;
+    $f->spew(JSON::PP->new->encode({ hits => { hits => $self->{dev}, total => scalar @{$self->{dev}} } }));
 }
 
 # cpanmetadb's history (every release) and the mirror's 02packages (the newest)

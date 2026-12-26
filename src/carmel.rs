@@ -783,7 +783,7 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         "pin" => Err(anyhow!("carmel pin is deprecated. Use `carmel update {}` instead\n", args.join(" "))),
         "inject" => app.cmd_inject(&args),
         "reinstall" => app.cmd_reinstall(&args),
-        "list" if is_main_cli() && args.iter().any(|a| a == "--outdated") => app.cmd_list_outdated(),
+        "list" if is_main_cli() && args.iter().any(|a| a == "--outdated") => app.cmd_list_outdated(args.iter().any(|a| a == "--dev")),
         "audit" if is_main_cli() => app.cmd_audit(&args),
         "list" => app.cmd_list(),
         "tree" => app.cmd_tree_args(&args),

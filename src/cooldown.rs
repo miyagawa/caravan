@@ -435,6 +435,62 @@ pub fn prefetch(http: &Http, cache_dir: &Path, pathnames: &[String]) {
     });
 }
 
+/// A dist's newest developer release on MetaCPAN (`bead list --outdated --dev`)
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevRelease {
+    /// its version, as `bead update Foo@VERSION` takes it: 1.0053, 2.005_002
+    pub version: String,
+    /// its version as the release names it: 1.0053-TRIAL, 2.005_002
+    pub shown: String,
+    pub date: Option<u64>,
+}
+
+/// The newest developer release (maturity "developer": TRIAL, underscore versions) of each
+/// of `dists` (Plack, Try-Tiny) on MetaCPAN, by version: one search per 50 dists, those at
+/// once, as `prefetch` does. None when the source policy keeps MetaCPAN out or a search
+/// got no answer.
+pub fn dev_releases(http: &Http, dists: &[String]) -> Option<std::collections::HashMap<String, DevRelease>> {
+    if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
+        return None;
+    }
+    let found = std::sync::Mutex::new(std::collections::HashMap::<String, DevRelease>::new());
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let chunks: Vec<&[String]> = dists.chunks(50).collect();
+    crate::sync::par_for(&chunks, |chunk| {
+        let q = serde_json::json!({
+            "size": chunk.len(),
+            "query": {"bool": {"must": [{"terms": {"distribution": chunk}}, {"term": {"maturity": "developer"}}]}},
+            "collapse": {"field": "distribution"},
+            "sort": [{"version_numified": "desc"}, {"date": "desc"}],
+            "_source": ["distribution", "name", "version", "date"],
+        });
+        let url = format!("https://fastapi.metacpan.org/v1/release/_search?source={}", crate::http::uri_escape(&q.to_string()));
+        let Some(v) = metacpan_get(http, &url).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else {
+            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        };
+        let mut found = found.lock().unwrap();
+        for hit in v["hits"]["hits"].as_array().into_iter().flatten() {
+            let r = &hit["_source"];
+            let (Some(dist), Some(name)) = (r["distribution"].as_str(), r["name"].as_str()) else { continue };
+            if !chunk.iter().any(|d| d == dist) {
+                continue;
+            }
+            let version = r["version"].as_str().map(String::from).unwrap_or_else(|| r["version"].to_string());
+            let shown = name.strip_prefix(dist).and_then(|s| s.strip_prefix('-')).unwrap_or(&version).to_string();
+            let dev = DevRelease { version, shown, date: r["date"].as_str().and_then(parse_date) };
+            let v = |d: &DevRelease| crate::version::Version::parse(&d.version).unwrap_or_else(crate::version::Version::zero);
+            if found.get(dist).is_none_or(|old| v(&dev) > v(old)) {
+                found.insert(dist.to_string(), dev);
+            }
+        }
+    });
+    if failed.into_inner() {
+        return None;
+    }
+    Some(found.into_inner().unwrap())
+}
+
 /// The perl a release's `dependency` list (MetaCPAN) requires to configure, build or run:
 /// the highest of them, "" for none
 fn dependency_perl(deps: &serde_json::Value) -> String {
