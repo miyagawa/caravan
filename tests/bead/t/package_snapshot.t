@@ -2,7 +2,8 @@
 # may need any of them: one another OS needs (kept in the snapshot, PER-47) too, which
 # this machine's graph doesn't reach. A project on a file: mirror is packaged from the
 # mirror's own files (they aren't copied into the download cache); an archive gone from
-# it is reported with the mirror it was looked for on.
+# it is reported with the mirror it was looked for on. Offline: the darkpan only (no CPAN
+# fallback), and a dead proxy for anything that would still go out.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -11,6 +12,9 @@ use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 
 my $bead = Bead::Test::bead_bin();
+$ENV{BEAD_MIRROR_ONLY} = 1;
+$ENV{$_} = "http://127.0.0.1:9" for qw(http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY);
+delete @ENV{qw(no_proxy NO_PROXY)};
 my $other = $^O eq 'MSWin32' ? 'linux' : 'MSWin32';
 my $app = cli(clean => 1);
 my $dir = $app->dir;
@@ -56,7 +60,7 @@ $dir->child('vendor')->remove_tree;
 $authors->child('Bead-Test-PkgThere-1.tar.gz')->remove;
 $app->cmd($bead, "package");
 isnt $app->exit_code, 0, "an archive its mirror lacks fails";
-like $app->stderr, qr/L\/LO\/LOCAL\/Bead-Test-PkgThere-1\.tar\.gz not found in .*, nor on its mirrors? \(file:\/\/\Q$mirror\E\/?[,)]/, "naming its mirror" or diag $app->stderr;
+like $app->stderr, qr/L\/LO\/LOCAL\/Bead-Test-PkgThere-1\.tar\.gz not found in .*, nor on its mirror \(file:\/\/\Q$mirror\E\/?\)\./, "naming its mirror" or diag $app->stderr;
 unlike $app->stderr, qr/Run `bead install`/, "not a hint that doesn't help";
 
 done_testing;
