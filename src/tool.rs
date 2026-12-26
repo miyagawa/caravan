@@ -333,9 +333,8 @@ fn build(spec: &str, with: &[String], perl: &Perl) -> Result<Built, ExitCode> {
         std::fs::write(staging.join(".perl-version"), format!("{perl_path}\n")).map_err(|e| fail(format!("! {}: {e}", staging.display()), 1))?;
         // SAFETY: no other bead thread runs between installs; the pin outranks .perl-version
         unsafe { std::env::set_var("BEAD_PERL", &perl_path) };
-        crate::script::enter_env(&staging);
         eprintln!("---> Installing {spec} as a tool, for perl {} ({perl_path})", perl.cfg("version"));
-        let code = crate::script::install_quietly(&staging, vec!["install".into()]);
+        let code = crate::script::install_quietly(crate::context::Ctx::env_at(&staging), vec!["install".into()]);
         if code != ExitCode::SUCCESS {
             return Err(code);
         }

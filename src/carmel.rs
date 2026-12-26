@@ -285,25 +285,9 @@ fn parse_integrity(text: &str) -> Result<HashMap<String, String>, String> {
 
 /// The native commands (bead install/add/remove) share Carmel's machinery but not its
 /// output: no "Using X" per module, a summary and the snapshot's changes at the end.
+/// The front end's mode, for the whole process: a process runs bead's own commands or a
+/// front end's, never both.
 static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
-static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// bead install --cached: everything comes from vendor/cache (bead package)
-static CACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// bead install --local: copy the project's modules into its local/ once it's resolved.
-/// A project's copy only ever goes there (PER-207); another directory is `bead lib
-/// install -L DIR`'s.
-static ROLLOUT_LOCAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_rollout_local() {
-    ROLLOUT_LOCAL.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-fn rollout_local() -> bool {
-    ROLLOUT_LOCAL.load(std::sync::atomic::Ordering::Relaxed)
-}
 
 /// Written into a rolled-out lib: the artifacts in it, each with when it was built
 /// (`store::artifact_stamp`: a build made again at the same path is another one, PER-150).
@@ -363,7 +347,7 @@ fn keep_reached(mut candidates: Vec<&SnapshotDist>, mut wants: Vec<(String, Stri
 }
 
 /// `bead install`'s build options, for a project install
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ProjectOpts {
     pub jobs: Option<usize>,
     /// --test / --no-test; None: bead.toml's `test`, else off (`run_tests`)
@@ -381,7 +365,7 @@ pub struct ProjectOpts {
 }
 
 /// Which cpanfile features a native command installs
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub enum FeatureChoice {
     /// bead update, add, run...: what the last install chose, when it was chosen explicitly;
     /// otherwise what it inherited, as it reads now (`Default`)
@@ -401,29 +385,10 @@ pub enum FeatureChoice {
 /// bead install chooses again.
 pub(crate) const FEATURES_EXPLICIT: &str = "explicit";
 
-/// the features installed this run and where they came from (selected_features)
-static FEATURES: OnceLock<(Vec<String>, &'static str)> = OnceLock::new();
-
-/// Whether a native install runs the tests of what it builds: --test / --no-test, else
-/// bead.toml's `test`, else not
-pub fn tests_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let file = crate::bead_toml::get().and_then(|c| c.test.as_ref().map(|t| (t.value, c.at(t.line))));
-        let (on, from) = match (project_opts().test, file) {
-            (Some(t), _) => (t, if t { "--test".to_string() } else { "--no-test".to_string() }),
-            (None, Some((t, at))) => (t, at),
-            (None, None) => (false, "default".to_string()),
-        };
-        crate::trace::mark(|| format!("setting install.test = {on} ({from})"));
-        on
-    })
-}
-
 /// The features a project inherits: bead.toml's `features` (each one the cpanfile's), else
 /// none
-fn default_features(names: &[String]) -> Result<(Vec<String>, &'static str, String)> {
-    let Some((want, at)) = crate::bead_toml::get().and_then(|c| c.features.as_ref().map(|f| (f.value.clone(), c.at(f.line)))) else {
+fn default_features(toml: Option<&crate::bead_toml::Config>, names: &[String]) -> Result<(Vec<String>, &'static str, String)> {
+    let Some((want, at)) = toml.and_then(|c| c.features.as_ref().map(|f| (f.value.clone(), c.at(f.line)))) else {
         return Ok((vec![], "default", "default".into()));
     };
     if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
@@ -443,54 +408,6 @@ pub(crate) fn recorded_features(env: &serde_json::Value) -> (Vec<String>, bool) 
     (list, explicit)
 }
 
-static PROJECT_OPTS: OnceLock<ProjectOpts> = OnceLock::new();
-
-pub fn set_project_opts(o: ProjectOpts) {
-    let _ = PROJECT_OPTS.set(o);
-}
-
-fn project_opts() -> &'static ProjectOpts {
-    PROJECT_OPTS.get_or_init(ProjectOpts::default)
-}
-
-/// bead's native commands: the project's root (`find_project`), where .bead/env.json lives
-static PROJECT_ROOT: OnceLock<PathBuf> = OnceLock::new();
-
-pub fn set_project_root(root: &Path) {
-    let _ = PROJECT_ROOT.set(root.to_path_buf());
-}
-
-/// The root bead's native commands found, else the current directory
-pub(crate) fn project_root() -> PathBuf {
-    PROJECT_ROOT.get().cloned().unwrap_or_else(cwd)
-}
-
-/// A project path: under the root bead's native commands found, else relative to cwd
-pub(crate) fn in_root(rel: &str) -> PathBuf {
-    PROJECT_ROOT.get().map(|r| r.join(rel)).unwrap_or_else(|| PathBuf::from(rel))
-}
-
-pub fn set_cached() {
-    CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::sources::restrict(&crate::sources::Sources::new(crate::sources::Mode::Offline, None));
-}
-
-/// bead package --cached: vendor/cache gets only what the download cache has
-static PACKAGE_CACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_package_cached() {
-    PACKAGE_CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::sources::restrict(&crate::sources::Sources::new(crate::sources::Mode::Offline, None));
-}
-
-fn package_cached() -> bool {
-    PACKAGE_CACHED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-fn cached() -> bool {
-    CACHED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 pub(crate) fn native() -> bool {
     NATIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -506,9 +423,8 @@ fn say_or_print(line: &str) {
 }
 
 /// carmel::main for bead's own commands
-pub fn main_native(args: Vec<String>) -> ExitCode {
+pub fn main_native(ctx: Ctx, args: Vec<String>) -> ExitCode {
     NATIVE.store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = STARTED.set(std::time::Instant::now());
     match args.first() {
         Some(c) if takes_verbosity(c) => set_native_verbosity(&args[1..]),
         // `bead run` installs what's missing first: quietly, as it does
@@ -516,9 +432,9 @@ pub fn main_native(args: Vec<String>) -> ExitCode {
     }
     // BEAD_TRACE: the commands that install say whether they test, and why, up front
     if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "audit")) {
-        let _ = tests_on();
+        let _ = ctx.tests_on();
     }
-    main(args)
+    main_with(ctx, args)
 }
 
 /// The commands that take bead's -q, -v and -vv (the others' arguments are their own)
@@ -771,10 +687,15 @@ fn dist_changes(old: &[String], new: &[String], direct: &HashSet<String>) -> Vec
     by_name.into_values().collect()
 }
 
-pub fn main(mut args: Vec<String>) -> ExitCode {
+pub fn main(args: Vec<String>) -> ExitCode {
+    main_with(Ctx::default(), args)
+}
+
+/// A command, for the project `ctx` names (the current directory's, for the front ends)
+fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     let mut verbose = false;
     if args.first().map(|a| a.as_str()) == Some("exec") {
-        return match Runner::new().and_then(|r| r.execute(&args[1..])) {
+        return match Runner::new(&ctx).and_then(|r| r.execute(&args[1..])) {
             Ok(code) => ExitCode::from(code),
             Err(e) => die(e),
         };
@@ -826,7 +747,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         args.insert(0, c.to_string());
     }
     let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
-    let app = App::new(verbose);
+    let app = App::new(verbose, ctx);
     // one install at a time per project; `bead run` waits on it too (PER-136). Every
     // command that writes the snapshot takes it: test-deps pins its dists there, and
     // audit --fix updates
@@ -836,9 +757,9 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         _ => false,
     };
     let _lock = if native() && writes_snapshot {
-        match crate::project_state::lock() {
+        match crate::project_state::lock(&app.ctx) {
             Ok(l) => Some(l),
-            Err(e) => return die(anyhow!("{}: {e}\n", in_root(NATIVE_DIR).join("lock").display())),
+            Err(e) => return die(anyhow!("{}: {e}\n", app.ctx.in_root(NATIVE_DIR).join("lock").display())),
         }
     } else {
         None
@@ -850,7 +771,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
 
     if cmd == "run" {
         let args = run_args.unwrap_or(args);
-        return match Runner::new().and_then(|r| r.run(&args)) {
+        return match Runner::new(&app.ctx).and_then(|r| r.run(&args)) {
             Ok(code) => ExitCode::from(code),
             Err(e) => die(e),
         };
@@ -871,8 +792,8 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         "show" | "info" => app.cmd_show(args.first().map(|s| s.as_str())),
         "find" => app.cmd_find(args.first().map(|s| s.as_str()), args.get(1).map(|s| s.as_str())),
         "look" => app.cmd_look(args.first().map(|s| s.as_str())),
-        "env" => Runner::new().map(|r| r.print_env(false)),
-        "export" => Runner::new().map(|r| r.print_env(true)),
+        "env" => Runner::new(&app.ctx).map(|r| r.print_env(false)),
+        "export" => Runner::new(&app.ctx).map(|r| r.print_env(true)),
         "rollout" => app.cmd_rollout_args(&args),
         "add" => app.cmd_add(&args),
         "remove" | "rm" => app.cmd_remove(&args),
@@ -901,6 +822,7 @@ fn die(e: anyhow::Error) -> ExitCode {
 }
 
 use crate::{cache_dir, bead_home};
+use crate::context::Ctx;
 
 fn cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -955,15 +877,25 @@ struct App {
     http: Http,
     /// running as `carton`: its settings and conventions
     carton: Option<carton::Settings>,
+    /// the project, and how it installs
+    ctx: Ctx,
+    /// when the command started, and how many dists it built: the summary's
+    started: std::time::Instant,
+    built: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
 impl App {
-    fn new(verbose: bool) -> App {
-        App { verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_unfit: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
+    /// Another App for the same command: its project, its clock and its count of builds
+    fn again(&self) -> App {
+        App { started: self.started, built: self.built.clone(), ..App::new(self.verbose, self.ctx.clone()) }
+    }
+
+    fn new(verbose: bool, ctx: Ctx) -> App {
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_unfit: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
     }
 
     fn perl(&self) -> &Perl {
-        self.perl.get_or_init(|| match Perl::find(None) {
+        self.perl.get_or_init(|| match Perl::find_in(None, Some(&self.ctx)) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("! {e:#}");
@@ -997,7 +929,7 @@ impl App {
 
     fn cpanfile_path(&self) -> PathBuf {
         if native() {
-            return crate::project_state::project().cpanfile;
+            return self.ctx.project().cpanfile;
         }
         if let Some(c) = &self.carton {
             if let Some(p) = &c.cpanfile {
@@ -1069,11 +1001,11 @@ impl App {
 
     /// `selected_features`, and env.json's `features_from` for them
     fn selected_features_from(&self) -> Result<(Vec<String>, &'static str)> {
-        if let Some(f) = FEATURES.get() {
+        if let Some(f) = self.ctx.features.get() {
             return Ok(f.clone());
         }
         let names: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).collect();
-        let (chosen, from, why) = match &project_opts().features {
+        let (chosen, from, why) = match &self.ctx.opts.features {
             FeatureChoice::All => (names, FEATURES_EXPLICIT, "--all-features".to_string()),
             FeatureChoice::Explicit(want) => {
                 if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
@@ -1084,17 +1016,17 @@ impl App {
                 }
                 (want.clone(), FEATURES_EXPLICIT, if want.is_empty() { "--no-features" } else { "--feature" }.to_string())
             }
-            FeatureChoice::Default => default_features(&names)?,
+            FeatureChoice::Default => default_features(self.ctx.toml(), &names)?,
             FeatureChoice::Keep => {
-                let env = std::fs::read_to_string(crate::project_state::project().env_json()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+                let env = std::fs::read_to_string(self.ctx.project().env_json()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
                 match env.as_ref().map(recorded_features) {
                     Some((last, true)) => (last.into_iter().filter(|n| names.contains(n)).collect(), FEATURES_EXPLICIT, "chosen by an earlier bead install, in env.json".to_string()),
-                    _ => default_features(&names)?,
+                    _ => default_features(self.ctx.toml(), &names)?,
                 }
             }
         };
         crate::trace::mark(|| format!("setting install.features = [{}] ({why})", chosen.join(", ")));
-        Ok(FEATURES.get_or_init(|| (chosen, from)).clone())
+        Ok(self.ctx.features.get_or_init(|| (chosen, from)).clone())
     }
 
     /// `requirements`, leaving out the given phases and features. Kept apart, so a cpanfile
@@ -1260,7 +1192,7 @@ impl App {
     /// process-wide mode, which the cooldown's and the perl ceiling's lookups go by.
     fn sources(&self) -> crate::sources::Sources {
         use crate::sources::{Mode, Sources};
-        let mode = if cached() || package_cached() {
+        let mode = if self.ctx.cached || self.ctx.package_cached {
             Mode::Offline
         } else if std::env::var_os("BEAD_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only) {
             Mode::MirrorOnly
@@ -1334,7 +1266,7 @@ impl App {
     fn deploy_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
         let chosen = self.selected_features()?;
         let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
-        let o = project_opts();
+        let o = &self.ctx.opts;
         let phases: Vec<&str> = [("test", o.with_test), ("develop", o.with_develop)].into_iter().filter(|(_, with)| !with).map(|(p, _)| p).collect();
         let reqs = self.requirements_without(&phases, &left_out)?;
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
@@ -1347,7 +1279,7 @@ impl App {
     // ---- building -------------------------------------------------------------------
 
     fn mirror(&self) -> Option<String> {
-        if cached() {
+        if self.ctx.cached {
             let base = std::path::absolute(self.cpanfile_path()).ok()?.parent()?.to_path_buf();
             return Some(crate::http::file_url(&base.join("vendor/cache")));
         }
@@ -1361,7 +1293,7 @@ impl App {
     /// The project mirror alone: mirror-only (`App::sources`), or `install --cached`, whose
     /// mirror is vendor/cache
     fn mirror_only(&self) -> bool {
-        cached() || self.sources().mode == crate::sources::Mode::MirrorOnly
+        self.ctx.cached || self.sources().mode == crate::sources::Mode::MirrorOnly
     }
 
     /// The mirrors a build fetches from, in order: the project mirror first, then CPAN
@@ -1452,7 +1384,7 @@ impl App {
         std::fs::create_dir_all(&tmp)?;
         let lib = tmp.join("perl5");
 
-        let po = project_opts();
+        let po = &self.ctx.opts;
         let mirror_only = self.mirror_only();
         let mirrors = Self::mirrors(mirror.as_deref(), mirror_only);
         let cf = self.cpanfile().ok();
@@ -1468,7 +1400,7 @@ impl App {
             quiet_satisfied_targets: true,
             mirror_only: mirror.is_some() && mirror_only,
             mirrors,
-            notest: !tests_on(),
+            notest: !self.ctx.tests_on(),
             // a lib of its own, which the artifact never installs into: dependencies come
             // from the artifact repository, and its path is what fix_staging_paths rewrites
             local_lib: Some(std::path::absolute(&lib).unwrap_or(lib.clone()).to_string_lossy().into_owned()),
@@ -1537,10 +1469,10 @@ impl App {
     fn run_builder(&self, b: &mut Builder, targets: Vec<crate::engine::Target>) -> Vec<PathBuf> {
         let ok = b.engine.build_targets(targets).ok();
         let built = b.engine.built_count();
-        BUILT.fetch_add(built - b.counted, std::sync::atomic::Ordering::Relaxed);
+        self.built.set(self.built.get() + built - b.counted);
         b.counted = built;
         if !ok {
-            crate::log::print_failures(project_opts().show_build_log);
+            crate::log::print_failures(self.ctx.opts.show_build_log);
         }
         *self.bailed.borrow_mut() = b.engine.bailed();
         *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();
@@ -1654,7 +1586,7 @@ impl App {
     /// vendor/cache has what it has)
     fn perl_ceiling(&self) -> Option<Version> {
         let v = if native() { self.min_perl() } else { Version::parse(&self.perl().version) };
-        v.filter(|_| !self.frozen.get() && !cached())
+        v.filter(|_| !self.frozen.get() && !self.ctx.cached)
     }
 
     /// bead's own commands: why `module` (wanted as `req`) has no artifact after a build
@@ -1695,7 +1627,7 @@ impl App {
             .or_else(|| self.cpan_index()?.lookup(module));
         let sources = self.sources();
         match latest {
-            None if cached() => format!("error: {module} isn't in vendor/cache (bead install --cached)\n"),
+            None if self.ctx.cached => format!("error: {module} isn't in vendor/cache (bead install --cached)\n"),
             // a mirror that couldn't be reached isn't "not on CPAN"
             None if let Some(errors) = self.lookup_failure(module, mirror) => {
                 let list: String = errors.iter().map(|e| format!("  {e}\n")).collect();
@@ -1729,7 +1661,7 @@ impl App {
                         Some(log) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", log.display()),
                         None => format!("error: {name} (for {module}) didn't install\n"),
                     }
-                } else if cached() {
+                } else if self.ctx.cached {
                     // vendor/cache has only what `bead package` copied: not CPAN's latest
                     format!(
                         "error: vendor/cache has {module} {v}, which doesn't satisfy {} (run `bead package` where the project installs, to add the release it needs)\n",
@@ -1923,7 +1855,7 @@ impl App {
     /// The perl that reads the cpanfile for an edit: the project's, found without exiting
     fn edit_perl(&self) -> Result<&Perl> {
         if self.perl.get().is_none() {
-            let _ = self.perl.set(Perl::find(None).map_err(|e| anyhow!("{e:#}\n"))?);
+            let _ = self.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
         }
         Ok(self.perl())
     }
@@ -1937,7 +1869,7 @@ impl App {
         // a failure never leaves the edited cpanfile behind (PER-116)
         let _ = crate::cooldown::secs();
         if self.perl.get().is_none() {
-            let _ = self.perl.set(Perl::find(None).map_err(|e| anyhow!("{e:#}\n"))?);
+            let _ = self.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
         }
         // an interrupt is a failure too (the signal handler ends bead, so it restores)
         let guard = crate::runner::restore_on_signal(path, old.as_ref().map(|o| o.bytes.as_slice()));
@@ -2129,7 +2061,7 @@ impl App {
         // a lib the rollout would refuse to replace stops it before the build and before the
         // snapshot, checksums and env.json are written (PER-148)
         let local = std::path::absolute("local")?;
-        if let Some(dir) = self.carton.as_ref().map(|c| &c.install_path).or(rollout_local().then_some(&local)) {
+        if let Some(dir) = self.carton.as_ref().map(|c| &c.install_path).or(self.ctx.rollout_local.then_some(&local)) {
             self.check_rollout_owner(dir)?;
             check_rollout_target(dir)?;
         }
@@ -2194,7 +2126,7 @@ impl App {
                     .collect();
                 dist_changes(&before, &after, &direct)
             };
-            let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
+            let built = self.built.get();
             summary = Some((arts.len(), runtime.len(), built, changes));
         }
         let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
@@ -2204,12 +2136,12 @@ impl App {
         // local/ was rolled out before; for bead's own commands, from this cpanfile (another
         // cpanfile's stays as it is)
         let sync_local = if native() {
-            let p = crate::project_state::project();
+            let p = self.ctx.project();
             p.default && Path::new("local/.carmel").exists() || rolled_out_for(&p, &local)
         } else {
             Path::new("local/.carmel").exists()
         };
-        if rollout_local() {
+        if self.ctx.rollout_local {
             self.rollout_into(local, &runtime, false)?;
         } else if sync_local {
             // local/ was rolled out before: keep it in sync (Carmel #93)
@@ -2222,7 +2154,7 @@ impl App {
         crate::trace::mark(|| "snapshot and env.json written".into());
         if let Some((dists, runtime, built, changes)) = summary {
             // the rollout's time counts
-            let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
+            let secs = self.started.elapsed().as_secs_f64();
             self.report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes });
         }
         Ok(())
@@ -2734,10 +2666,10 @@ impl App {
         let (features, features_from) = self.selected_features_from()?;
         // what it was installed from, so `bead run` knows when to install again (PER-136):
         // the snapshot this install publishes, or the one there (--frozen)
-        let inputs = crate::project_state::inputs_with(publication.get(&self.snapshot_path()));
+        let inputs = crate::project_state::inputs_with(&self.ctx, publication.get(&self.snapshot_path()));
         let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "inputs": inputs});
         // this cpanfile's own: another's install leaves it alone
-        let state = crate::project_state::project().state;
+        let state = self.ctx.project().state;
         // env.json last: what `bead exec` reads, so the install is visible only when complete
         publication.add(state.join("Bead/Setup.pm"), setup_pm_text(&inc, &hide, perl.cfg("version")));
         publication.add(state.join("env.json"), json.to_string());
@@ -3058,10 +2990,10 @@ impl App {
             }
             for (phase, specs) in by_phase {
                 let args: Vec<String> = ["--phase".to_string(), phase].into_iter().chain(specs).collect();
-                App::new(self.verbose).cmd_add(&args)?;
+                self.again().cmd_add(&args)?;
             }
         }
-        let app = App::new(self.verbose);
+        let app = self.again();
         if !update.is_empty() {
             let now = app.snapshot()?.ok_or_else(|| anyhow!("cpanfile.snapshot went away\n"))?;
             app.update_or_install(Some(&now), &update)?;
@@ -3215,7 +3147,7 @@ impl App {
         if !native() {
             return Ok(None);
         }
-        let p = crate::project_state::project();
+        let p = self.ctx.project();
         if let Some(o) = rollout_owner(base)
             && o != p.name
         {
@@ -4252,8 +4184,8 @@ fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &s
 /// `bead exec`/`run`: say so when the perl they'd run (the pinned one, else PATH's) isn't the
 /// version and archname the project was installed for, whose builds are on @INC (PER-81;
 /// Carton #98, #128, #213). Only a different path costs a (cached) perl probe.
-fn warn_other_perl(built: &serde_json::Value, requires: Option<Option<&str>>) {
-    if let Some((version, arch, p, now)) = other_perl_given(built, requires) {
+fn warn_other_perl(ctx: &Ctx, built: &serde_json::Value, requires: Option<Option<&str>>) {
+    if let Some((version, arch, p, now)) = other_perl_given(ctx, built, requires) {
         eprintln!(
             "! This project was installed for perl {version} ({arch}), but this runs perl {} ({}) at {}; run `bead install` to build its modules for this perl.",
             p.cfg("version"),
@@ -4265,14 +4197,14 @@ fn warn_other_perl(built: &serde_json::Value, requires: Option<Option<&str>>) {
 
 /// The perl `bead exec` would run, when it isn't the version and archname env.json's `perl`
 /// says the project was installed for: (that version, that archname, this perl, its path).
-pub(crate) fn other_perl(built: &serde_json::Value) -> Option<(String, String, crate::perl::Perl, PathBuf)> {
-    other_perl_given(built, None)
+pub(crate) fn other_perl(ctx: &Ctx, built: &serde_json::Value) -> Option<(String, String, crate::perl::Perl, PathBuf)> {
+    other_perl_given(ctx, built, None)
 }
 
 /// `other_perl`, with the cpanfile's `requires 'perl'` as env.json recorded it (perls::pinned_bin_given)
-pub(crate) fn other_perl_given(built: &serde_json::Value, requires: Option<Option<&str>>) -> Option<(String, String, crate::perl::Perl, PathBuf)> {
+pub(crate) fn other_perl_given(ctx: &Ctx, built: &serde_json::Value, requires: Option<Option<&str>>) -> Option<(String, String, crate::perl::Perl, PathBuf)> {
     let (Some(path), Some(version), Some(arch)) = (built["path"].as_str(), built["version"].as_str(), built["archname"].as_str()) else { return None };
-    let now = match crate::perls::pinned_bin_given(requires) {
+    let now = match crate::perls::pinned_bin_given(Some(ctx), requires) {
         Some(bin) => bin.join("perl"),
         None => {
             let p = crate::perl::which("perl")?;
@@ -4301,14 +4233,16 @@ struct Runner {
     /// the cpanfile's `requires 'perl'` env.json recorded, when env.json is current for the
     /// cpanfile (Some(None): it has none); None: the cpanfile is evaluated to pick the perl
     requires_perl: Option<Option<String>>,
+    /// the project
+    ctx: Ctx,
 }
 
 impl Runner {
-    fn new() -> Result<Runner> {
+    fn new(ctx: &Ctx) -> Result<Runner> {
         // a bad BEAD_PERL or .perl-version fails here, not by running the perl on PATH
-        crate::perls::check_pin()?;
+        crate::perls::check_pin(Some(ctx))?;
         if native() {
-            return Self::new_native();
+            return Self::new_native(ctx);
         }
         let path = std::env::var("PERL_CARMEL_PATH").unwrap_or_else(|_| ".".into());
         let pm = Path::new(&path).join(".carmel/MySetup.pm");
@@ -4345,12 +4279,12 @@ impl Runner {
         {
             eprintln!("! cpanfile has changed since the last `carmel install`; run it to pick up the changes.");
         }
-        Ok(Runner { base, path: paths, inc, local, runtime: exec_runtime("carmel", CARMEL_RUNTIME)?, hide_inc: None, requires_perl: None })
+        Ok(Runner { base, path: paths, inc, local, runtime: exec_runtime("carmel", CARMEL_RUNTIME)?, hide_inc: None, requires_perl: None, ctx: ctx.clone() })
     }
 
-    fn new_native() -> Result<Runner> {
+    fn new_native(ctx: &Ctx) -> Result<Runner> {
         // this cpanfile's install, never another's
-        let project = crate::project_state::project();
+        let project = ctx.project();
         let env = project.env_json();
         let text = std::fs::read_to_string(&env).map_err(|_| {
             let what = if project.default { "This project".to_string() } else { format!("{} in this project", project.name) };
@@ -4360,13 +4294,13 @@ impl Runner {
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
         let base = j["base"].as_str().unwrap_or(".").to_string();
         let inc = strs(&j["inc"]);
-        let local = rolled_out_for(&project, &in_root("local")).then(|| format!("{base}/local"));
-        crate::project_state::warn_exec(&j);
-        let requires_perl = crate::project_state::recorded_requires_perl(&j);
+        let local = rolled_out_for(&project, &ctx.in_root("local")).then(|| format!("{base}/local"));
+        crate::project_state::warn_exec(ctx, &j);
+        let requires_perl = crate::project_state::recorded_requires_perl(ctx, &j);
         // a pin the cpanfile's `requires 'perl'` rules out fails here, as the install does
-        crate::perls::check_pin_requirement(requires_perl.as_ref().map(|r| r.as_deref()))?;
-        warn_other_perl(&j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));
-        Ok(Runner { base, path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])), requires_perl })
+        crate::perls::check_pin_requirement(Some(ctx), requires_perl.as_ref().map(|r| r.as_deref()))?;
+        warn_other_perl(ctx, &j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));
+        Ok(Runner { base, path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])), requires_perl, ctx: ctx.clone() })
     }
 
     fn env(&self) -> Vec<(String, String)> {
@@ -4387,7 +4321,7 @@ impl Runner {
         };
         // the pinned perl's bin dir, after the artifacts' and ahead of the shell's PATH, so
         // `perl` is the one the artifacts were built with
-        if let Some(bin) = crate::perls::pinned_bin_given(self.requires_perl.as_ref().map(|r| r.as_deref())) {
+        if let Some(bin) = crate::perls::pinned_bin_given(Some(&self.ctx), self.requires_perl.as_ref().map(|r| r.as_deref())) {
             path.push(bin.display().to_string());
         }
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
@@ -4734,7 +4668,7 @@ const HELP: &str = "Usage:
 
 /// `bead debug find-build MODULE REQ`: the artifact repository path of the best matching artifact.
 pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
-    let app = App::new(false);
+    let app = App::new(false, Ctx::default());
     let repo = app.repo();
     repo.find(module, req).map(|a| a.path.clone())
 }

@@ -79,6 +79,11 @@ impl Perl {
     }
 
     pub fn find(explicit: Option<&str>) -> Result<Perl> {
+        Self::find_in(explicit, None)
+    }
+
+    /// `find`, for the project `ctx` (its .perl-version, its cpanfile's `requires 'perl'`)
+    pub fn find_in(explicit: Option<&str>, ctx: Option<&crate::context::Ctx>) -> Result<Perl> {
         crate::trace::mark(|| "detecting perl".into());
         let _t = TraceDone("perl detected");
         let in_path = || which("perl").ok_or_else(|| anyhow!("perl not found in PATH"));
@@ -87,11 +92,11 @@ impl Perl {
         // `requires 'perl'` (the cpanm interface doesn't: cpanm never did)
         let chosen = match explicit {
             Some(p) => Some((p.to_string(), crate::perls::Chooser::Option)),
-            None => crate::perls::pinned().map(|(v, file)| (v, crate::perls::Chooser::of_pin(file))),
+            None => crate::perls::pinned(ctx).map(|(v, file)| (v, crate::perls::Chooser::of_pin(file))),
         }
         .filter(|_| auto);
         if let Some((spec, chooser)) = &chosen {
-            crate::perls::check_chosen_spec(spec, chooser)?;
+            crate::perls::check_chosen_spec(ctx, spec, chooser)?;
         }
         // --perl takes a path or a version; native front ends honor the .perl-version pin
         let path = match explicit {
@@ -99,7 +104,7 @@ impl Perl {
                 Some(p) => p,
                 None => in_path()?,
             },
-            None => match crate::perls::pinned().filter(|_| auto) {
+            None => match crate::perls::pinned(ctx).filter(|_| auto) {
                 Some((v, file)) => {
                     let p = crate::perls::resolve(&v).with_context(|| match &file {
                         Some(f) => format!("the perl pinned in {}", f.display()),
@@ -114,10 +119,10 @@ impl Perl {
             },
         };
         // no pin: a cpanfile `requires 'perl'` the PATH perl doesn't meet picks another perl
-        let path = if explicit.is_none() && auto && crate::perls::pinned().is_none() {
+        let path = if explicit.is_none() && auto && crate::perls::pinned(ctx).is_none() {
             let p = resolve_plenv_shim(&path).unwrap_or(path);
             let other = match Perl::detect_cached(&p) {
-                Ok(perl) => crate::perls::for_cpanfile(&p, &perl.version)?,
+                Ok(perl) => crate::perls::for_cpanfile(ctx, &p, &perl.version)?,
                 Err(_) => None,
             };
             other.unwrap_or(p)
@@ -129,7 +134,7 @@ impl Perl {
         // still a plenv shim: .perl-version names a perl plenv doesn't have, so the shim
         // fails here; when it's one bead installed (bead init --perl 5.44), the cpanm/cpm/
         // carton/carmel front ends run on that one
-        let path = match crate::perls::pinned() {
+        let path = match crate::perls::pinned(ctx) {
             Some((v, Some(file))) if explicit.is_none() && is_plenv_shim(&path) && v != "system" => match crate::perls::find_installed(&v) {
                 Some(f) => {
                     crate::trace::mark(|| format!("plenv has no {v} ({}): using bead's", file.display()));
@@ -142,7 +147,7 @@ impl Perl {
         crate::trace::mark(|| format!("perl is {}", path.display()));
         let perl = Perl::detect_cached(&path)?.check_minimum()?;
         if let Some((_, chooser)) = &chosen {
-            crate::perls::check_chosen(&path, &perl.version, chooser)?;
+            crate::perls::check_chosen(ctx, &path, &perl.version, chooser)?;
         }
         Ok(perl)
     }

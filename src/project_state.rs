@@ -9,7 +9,8 @@
 //! between them reinstalls nothing; the artifact repository is shared. `project()` is the one
 //! place those paths come from.
 
-use crate::carmel::{in_root, NATIVE_DIR};
+use crate::carmel::NATIVE_DIR;
+use crate::context::Ctx;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,21 +87,8 @@ pub(crate) struct Project {
 
 /// `<root>/.bead/projects/<id>`: the cpanfile's path from the root with `%` and `/` escaped,
 /// so two cpanfiles never share one and the name says which it is
-fn state_id(name: &str) -> String {
+pub(crate) fn state_id(name: &str) -> String {
     name.replace('%', "%25").replace('/', "%2F")
-}
-
-pub(crate) fn project() -> Project {
-    let root = crate::carmel::project_root();
-    let cpanfile = named().map(Path::to_path_buf).unwrap_or_else(|| root.join("cpanfile"));
-    let default = cpanfile.file_name().is_some_and(|n| n == "cpanfile") && cpanfile.parent() == Some(root.as_path());
-    let name = match cpanfile.strip_prefix(&root) {
-        Ok(rel) => rel.to_string_lossy().into_owned(),
-        Err(_) => cpanfile.to_string_lossy().into_owned(),
-    };
-    let state = if default { root.join(NATIVE_DIR) } else { root.join(NATIVE_DIR).join("projects").join(state_id(&name)) };
-    let snapshot = PathBuf::from(format!("{}.snapshot", cpanfile.display()));
-    Project { cpanfile, snapshot, state, name, default }
 }
 
 impl Project {
@@ -120,13 +108,6 @@ impl Project {
 
 }
 
-fn cpanfile_path() -> PathBuf {
-    project().cpanfile
-}
-
-fn snapshot_path() -> PathBuf {
-    project().snapshot
-}
 
 fn sha(p: &Path) -> Option<String> {
     crate::perls::sha256_file(p).ok()
@@ -135,18 +116,19 @@ fn sha(p: &Path) -> Option<String> {
 /// What env.json's `inputs` holds: the sha256 of the cpanfile and cpanfile.snapshot (null
 /// for none) the install was made from: `snapshot`, the one `bead install` is about to
 /// write, or the one there.
-pub(crate) fn inputs_with(snapshot: Option<&[u8]>) -> serde_json::Value {
+pub(crate) fn inputs_with(ctx: &Ctx, snapshot: Option<&[u8]>) -> serde_json::Value {
+    let p = ctx.project();
     use sha2::Digest;
     let snap = match snapshot {
         Some(b) => Some(sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>()),
-        None => sha(&snapshot_path()),
+        None => sha(&p.snapshot),
     };
-    serde_json::json!({"cpanfile": sha(&cpanfile_path()), "snapshot": snap})
+    serde_json::json!({"cpanfile": sha(&p.cpanfile), "snapshot": snap})
 }
 
 /// This cpanfile's env.json, parsed; None when there's none (or it isn't JSON)
-fn read_env() -> Option<serde_json::Value> {
-    serde_json::from_str(&std::fs::read_to_string(project().env_json()).ok()?).ok()
+fn read_env(ctx: &Ctx) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(ctx.project().env_json()).ok()?).ok()
 }
 
 /// Why the install doesn't match the project, if it doesn't.
@@ -167,8 +149,8 @@ pub(crate) enum Stale {
 }
 
 impl Stale {
-    pub(crate) fn reason(&self) -> String {
-        let snap = project().snapshot_name();
+    pub(crate) fn reason(&self, ctx: &Ctx) -> String {
+        let snap = ctx.project().snapshot_name();
         match self {
             Stale::NotInstalled => "the project isn't installed yet".into(),
             Stale::Unrecorded => "its env.json is from an older bead".into(),
@@ -186,24 +168,25 @@ impl Stale {
 /// exec has its own warning for that) and the artifact repository. Cheap enough for every
 /// `bead exec`: two file hashes and a stat per build; the perl is probed only when its path
 /// changed, and the cpanfile is never evaluated (env.json records its `requires 'perl'`).
-pub(crate) fn check(env: Option<&serde_json::Value>, perl: bool) -> Option<Stale> {
+pub(crate) fn check(ctx: &Ctx, env: Option<&serde_json::Value>, perl: bool) -> Option<Stale> {
+    let p = ctx.project();
     let Some(env) = env else { return Some(Stale::NotInstalled) };
     let recorded = &env["inputs"];
     if !recorded.is_object() {
         return Some(Stale::Unrecorded);
     }
-    if recorded["cpanfile"].as_str() != sha(&cpanfile_path()).as_deref() {
+    if recorded["cpanfile"].as_str() != sha(&p.cpanfile).as_deref() {
         return Some(Stale::Cpanfile);
     }
-    let snap = sha(&snapshot_path());
+    let snap = sha(&p.snapshot);
     if recorded["snapshot"].as_str() != snap.as_deref() {
         return Some(Stale::Snapshot(snap.is_some()));
     }
-    if inherited_features_changed(env) {
+    if inherited_features_changed(ctx, env) {
         return Some(Stale::Features);
     }
     // the cpanfile is as installed, so its `requires 'perl'` is as env.json recorded it
-    if perl && let Some((version, arch, p, _)) = crate::carmel::other_perl_given(&env["perl"], requires_in(env)) {
+    if perl && let Some((version, arch, p, _)) = crate::carmel::other_perl_given(ctx, &env["perl"], requires_in(env)) {
         return Some(Stale::Perl(format!("{} ({})", p.cfg("version"), p.archname), format!("{version} ({arch})")));
     }
     let dirs = ["inc", "path"].into_iter().flat_map(|k| env[k].as_array().into_iter().flatten()).filter_map(|v| v.as_str());
@@ -225,9 +208,9 @@ fn requires_in(env: &serde_json::Value) -> Option<Option<&str>> {
 /// The cpanfile's `requires 'perl'` as env.json recorded it, when env.json is from this
 /// cpanfile as it is now (its sha256 matches): exec and run pick the perl from it without
 /// evaluating the cpanfile. None: the cpanfile changed, or env.json didn't record it.
-pub(crate) fn recorded_requires_perl(env: &serde_json::Value) -> Option<Option<String>> {
+pub(crate) fn recorded_requires_perl(ctx: &Ctx, env: &serde_json::Value) -> Option<Option<String>> {
     let recorded = env["inputs"]["cpanfile"].as_str()?;
-    if Some(recorded) != sha(&cpanfile_path()).as_deref() {
+    if Some(recorded) != sha(&ctx.project().cpanfile).as_deref() {
         return None;
     }
     requires_in(env).map(|r| r.map(String::from))
@@ -235,12 +218,12 @@ pub(crate) fn recorded_requires_perl(env: &serde_json::Value) -> Option<Option<S
 
 /// Whether env.json's features were inherited (from bead.toml, or none by default) and
 /// bead.toml now selects others; an explicit selection stays as chosen
-fn inherited_features_changed(env: &serde_json::Value) -> bool {
+fn inherited_features_changed(ctx: &Ctx, env: &serde_json::Value) -> bool {
     let (mut had, explicit) = crate::carmel::recorded_features(env);
     if explicit {
         return false;
     }
-    let mut now: Vec<String> = crate::bead_toml::get().and_then(|c| c.features.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
+    let mut now: Vec<String> = ctx.toml_features();
     had.sort();
     now.sort();
     now.dedup();
@@ -249,12 +232,12 @@ fn inherited_features_changed(env: &serde_json::Value) -> bool {
 
 /// `bead exec`: what it says when the install doesn't match (it never installs). The perl
 /// has its own warning (warn_other_perl); an env.json without inputs says nothing.
-pub(crate) fn warn_exec(env: &serde_json::Value) {
-    if PREPARED.load(Ordering::Relaxed) {
+pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
+    if ctx.prepared {
         return;
     }
-    let p = project();
-    let what = match check(Some(env), false) {
+    let p = ctx.project();
+    let what = match check(ctx, Some(env), false) {
         Some(Stale::Cpanfile) => format!("{} has changed", p.name),
         Some(Stale::Snapshot(_)) => format!("{} has changed", p.snapshot_name()),
         Some(Stale::Build(_)) => "a build this project uses is gone".into(),
@@ -265,25 +248,21 @@ pub(crate) fn warn_exec(env: &serde_json::Value) {
     eprintln!("! {what} since the last `bead install{flag}`; run it (or `bead run{flag}`, which installs first) to pick up the changes.");
 }
 
-/// `bead run` checked (and installed) already: exec needn't check again
-static PREPARED: AtomicBool = AtomicBool::new(false);
-
 /// `bead run` in a project: install first, as `bead install` does (the snapshot's versions,
 /// the last feature selection), when the install doesn't match the project. `frozen`: the
 /// snapshot must be there and stay as it is (`bead install --frozen`); builds still run.
-pub fn prepare_run(root: &Path, frozen: bool) -> Result<(), ExitCode> {
-    PREPARED.store(true, Ordering::Relaxed);
-    if check(read_env().as_ref(), true).is_none() {
+pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
+    if check(ctx, read_env(ctx).as_ref(), true).is_none() {
         return Ok(());
     }
-    let _lock = lock().map_err(|e| {
-        eprintln!("! {}: {e}", in_root(NATIVE_DIR).join("lock").display());
+    let _lock = lock(ctx).map_err(|e| {
+        eprintln!("! {}: {e}", ctx.in_root(NATIVE_DIR).join("lock").display());
         ExitCode::from(1)
     })?;
     // another run may have installed it while this one waited
-    let env = read_env();
-    let Some(stale) = check(env.as_ref(), true) else { return Ok(()) };
-    let p = project();
+    let env = read_env(ctx);
+    let Some(stale) = check(ctx, env.as_ref(), true) else { return Ok(()) };
+    let p = ctx.project();
     let (snap, flag) = (p.snapshot_name(), p.flag());
     let has_snapshot = p.snapshot.exists();
     if frozen && !has_snapshot {
@@ -293,44 +272,47 @@ pub fn prepare_run(root: &Path, frozen: bool) -> Result<(), ExitCode> {
     // the last explicit selection, else what bead.toml selects now
     let features = match env.as_ref().map(crate::carmel::recorded_features) {
         Some((f, true)) => f,
-        _ => crate::bead_toml::get().and_then(|c| c.features.as_ref()).map(|f| f.value.clone()).unwrap_or_default(),
+        _ => ctx.toml_features(),
     };
     let features = if features.is_empty() { "none".to_string() } else { features.join(", ") };
     // before anything builds: CPAN builds run code
     eprintln!(
         "bead run: {}; installing the project first, {} (features: {features})",
-        stale.reason(),
+        stale.reason(ctx),
         if has_snapshot { format!("with {snap}'s versions") } else { format!("writing {snap}") }
     );
     let mut args = vec!["install".to_string()];
     if frozen {
         args.push("--frozen".into());
     }
-    let code = crate::script::install_quietly(root, args);
+    let code = crate::script::install_quietly(ctx.clone(), args);
     if code != ExitCode::SUCCESS {
         return Err(code);
     }
     Ok(())
 }
 
-/// The project's `.bead/lock`, held by this process: (the file, how many hold it). flock(2)
+/// Each project's `.bead/lock` this process holds: the file, and how many hold it. flock(2)
 /// locks belong to an open file, so a second open in the same process would wait on itself.
-static LOCK: Mutex<Option<(std::fs::File, usize)>> = Mutex::new(None);
+/// A process can hold more than one project's (`bead run --with`'s environment, inside the
+/// project's install).
+static LOCKS: Mutex<Vec<(PathBuf, std::fs::File, usize)>> = Mutex::new(Vec::new());
 
-/// Holds the project's lock until dropped.
-pub(crate) struct Guard;
+/// Holds a project's lock until dropped.
+pub(crate) struct Guard(PathBuf);
 
-/// Take `.bead/lock` (made if needed), waiting for another bead's install to finish.
-pub(crate) fn lock() -> std::io::Result<Guard> {
+/// Take the project's `.bead/lock` (made if needed), waiting for another bead's install to finish.
+pub(crate) fn lock(ctx: &Ctx) -> std::io::Result<Guard> {
     use std::os::fd::AsRawFd;
-    let mut held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, n)) = held.as_mut() {
+    let dir = ctx.in_root(NATIVE_DIR);
+    let path = std::path::absolute(dir.join("lock")).unwrap_or_else(|_| dir.join("lock"));
+    let mut held = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, n)) = held.iter_mut().find(|(p, _, _)| *p == path) {
         *n += 1;
-        return Ok(Guard);
+        return Ok(Guard(path));
     }
-    let dir = in_root(NATIVE_DIR);
     std::fs::create_dir_all(&dir)?;
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock"))?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
     // SAFETY: flock on an fd this File owns
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         eprintln!("bead: waiting for another bead to finish installing this project");
@@ -338,18 +320,18 @@ pub(crate) fn lock() -> std::io::Result<Guard> {
             return Err(std::io::Error::last_os_error());
         }
     }
-    *held = Some((f, 1));
-    Ok(Guard)
+    held.push((path.clone(), f, 1));
+    Ok(Guard(path))
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let mut held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, n)) = held.as_mut() {
-            *n -= 1;
-            if *n == 0 {
+        let mut held = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = held.iter().position(|(p, _, _)| *p == self.0) {
+            held[i].2 -= 1;
+            if held[i].2 == 0 {
                 // closing the file releases the flock
-                *held = None;
+                held.remove(i);
             }
         }
     }

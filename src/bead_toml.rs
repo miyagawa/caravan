@@ -22,7 +22,6 @@
 //! to its directory. The compatibility front ends (cpanm, cpm, carton, carmel) ignore it.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use toml::de::{DeTable, DeValue};
 use toml::Spanned;
 
@@ -194,21 +193,14 @@ pub fn load(dir: &Path) -> Result<Option<Config>, String> {
     }
 }
 
-static LOADED: OnceLock<Option<Config>> = OnceLock::new();
-
-/// The project's bead.toml, for a native command (`enter_project`); its cooldown goes to
-/// cooldown.rs at once, before anything resolves
-pub fn set(c: Option<Config>) {
-    if let Some(c) = &c {
+/// The project's bead.toml, read for a native command (`enter_project`): traced, and its
+/// cooldown handed to cooldown.rs at once, before anything resolves. The rest of it goes
+/// with the project (`Ctx::toml`).
+pub fn apply(c: Option<&Config>) {
+    if let Some(c) = c {
         crate::trace::mark(|| format!("read {}", c.path.display()));
         crate::cooldown::set_file(c.cooldown_policy());
     }
-    let _ = LOADED.set(c);
-}
-
-/// The project's bead.toml; None outside a native command in a project, or without one
-pub fn get() -> Option<&'static Config> {
-    LOADED.get().and_then(Option::as_ref)
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use crate::context::Ctx;
 
 /// What `bead run` takes before its target.
 #[derive(Debug, Default, PartialEq)]
@@ -148,24 +149,24 @@ fn path_perl() -> String {
 /// directory, where a plenv shim reads the caller's .plenv-version. The install runs in the
 /// environment's directory, where the shim would pick plenv's global perl instead. None
 /// when a pin that doesn't depend on the directory ($BEAD_PERL, a .perl-version) names it.
-fn caller_perl() -> Option<PathBuf> {
-    if crate::perls::pinned().is_some_and(|(v, _)| v != "system") {
+fn caller_perl(ctx: &Ctx) -> Option<PathBuf> {
+    if crate::perls::pinned(Some(ctx)).is_some_and(|(v, _)| v != "system") {
         return None;
     }
     // as `bead exec` picks it (carmel::other_perl)
-    match crate::perls::pinned_bin() {
+    match crate::perls::pinned_bin(Some(ctx)) {
         Some(bin) => Some(bin.join("perl")),
         None => crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p)),
     }
 }
 
 /// The script environment's install, for `perl` (as $BEAD_PERL, restored after)
-fn install_for(dir: &Path, perl: Option<PathBuf>) -> ExitCode {
-    let Some(perl) = perl else { return install_quietly(dir, vec!["install".into()]) };
+fn install_for(ctx: &Ctx, perl: Option<PathBuf>) -> ExitCode {
+    let Some(perl) = perl else { return install_quietly(ctx.clone(), vec!["install".into()]) };
     let saved = std::env::var_os("BEAD_PERL");
     // SAFETY: bead runs no other thread between installs
     unsafe { std::env::set_var("BEAD_PERL", &perl) };
-    let code = install_quietly(dir, vec!["install".into()]);
+    let code = install_quietly(ctx.clone(), vec!["install".into()]);
     match saved {
         Some(v) => unsafe { std::env::set_var("BEAD_PERL", v) },
         None => unsafe { std::env::remove_var("BEAD_PERL") },
@@ -217,24 +218,25 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
         let _ = std::fs::remove_file(dir.join("cpanfile.snapshot"));
         let _ = std::fs::remove_file(&env);
     }
-    enter_env(&dir);
+    let mut ctx = Ctx::env_at(&dir);
+    ctx.opts.test = r.test;
     // installed, and still as installed: the project check (inputs, the perl, every build
     // still in the artifact repository), else installed again
     let recorded = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-    if let Some(stale) = crate::project_state::check(recorded.as_ref(), true) {
+    if let Some(stale) = crate::project_state::check(&ctx, recorded.as_ref(), true) {
         use crate::project_state::Stale;
         match &stale {
             Stale::NotInstalled => {}
             Stale::Perl(now, was) => eprintln!("bead run: the script's environment was built for perl {was}, and this is perl {now}; installing it again"),
-            _ => eprintln!("bead run: the script's environment is out of date: {}; installing it again", stale.reason()),
+            _ => eprintln!("bead run: the script's environment is out of date: {}; installing it again", stale.reason(&ctx)),
         }
-        let code = install_for(&dir, caller_perl());
+        let code = install_for(&ctx, caller_perl(&ctx));
         if code != ExitCode::SUCCESS {
             return code;
         }
         // built for the perl that runs the script, or it doesn't run
         let built = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-        if let Some((version, arch, p, now)) = built.as_ref().and_then(|b| crate::carmel::other_perl(&b["perl"])) {
+        if let Some((version, arch, p, now)) = built.as_ref().and_then(|b| crate::carmel::other_perl(&ctx, &b["perl"])) {
             eprintln!(
                 "error: bead run: the script's environment was built for perl {version} ({arch}), but the script would run with perl {} ({}) at {}.",
                 p.cfg("version"),
@@ -253,7 +255,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     let mut args = vec!["exec".to_string()];
     args.extend(perl_for(target, r.script || block.is_some()));
     args.extend(r.rest);
-    crate::carmel::main_native(args)
+    crate::carmel::main_native(ctx, args)
 }
 
 /// What runs `target` under exec: perl for a perl script (`script`: it is one), and for a
@@ -308,13 +310,6 @@ pub(crate) fn write_cpanfile(dir: &Path, text: &str) -> Result<(), String> {
     std::fs::write(&cf, text).map_err(|e| format!("{}: {e}", cf.display()))
 }
 
-/// Make `dir` the project bead's native commands work on, its .perl-version the pin: one
-/// environment per process (both are set once)
-pub(crate) fn enter_env(dir: &Path) {
-    crate::carmel::set_project_root(dir);
-    crate::perls::set_pin_base(dir);
-}
-
 /// `bead run`'s -q / -v, as the install it makes first takes them
 static RUN_VERBOSITY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
@@ -329,13 +324,14 @@ pub fn set_run_verbosity(r: &RunArgs) {
     let _ = RUN_VERBOSITY.set(flags);
 }
 
-/// An install in `dir` (`args`: bead install's), with what it prints on stderr: stdout is the
-/// script's. For a script's environment, and `bead run` installing its project first; with
-/// `bead run`'s -q or -v.
-pub(crate) fn install_quietly(dir: &Path, mut args: Vec<String>) -> ExitCode {
+/// An install of `ctx`'s project, from its root (`args`: bead install's), with what it prints
+/// on stderr: stdout is the script's. For a script's environment, and `bead run` installing
+/// its project first; with `bead run`'s -q or -v.
+pub(crate) fn install_quietly(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
+    let dir = ctx.root();
     args.extend(RUN_VERBOSITY.get().into_iter().flatten().cloned());
     let cwd = std::env::current_dir().ok();
-    if let Err(e) = std::env::set_current_dir(dir) {
+    if let Err(e) = std::env::set_current_dir(&dir) {
         eprintln!("! {}: {e}", dir.display());
         return ExitCode::from(1);
     }
@@ -346,7 +342,7 @@ pub(crate) fn install_quietly(dir: &Path, mut args: Vec<String>) -> ExitCode {
     if saved >= 0 {
         unsafe { libc::dup2(2, 1) };
     }
-    let code = crate::carmel::main_native(args);
+    let code = crate::carmel::main_native(ctx, args);
     let _ = std::io::stdout().flush();
     if saved >= 0 {
         unsafe {

@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use crate::context::Ctx;
 
 const RELEASES: &str = "https://api.github.com/repos/skaji/relocatable-perl/releases?per_page=100";
 
@@ -159,22 +160,16 @@ pub fn pin_name(spec: &str) -> String {
 
 /// The pin in effect: $BEAD_PERL, else the nearest .perl-version (plenv's format: the
 /// first word), else none. "system" means the perl in PATH.
-/// bead's native commands: look for .perl-version from the project's root, not from cwd,
-/// so a subdirectory can't pick another perl than the one the project was installed with
-static PIN_BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-pub fn set_pin_base(root: &Path) {
-    let _ = PIN_BASE.set(root.to_path_buf());
-}
-
-pub fn pinned() -> Option<(String, Option<PathBuf>)> {
+/// bead's native commands (`ctx`): look for .perl-version from the project's root, not from
+/// cwd, so a subdirectory can't pick another perl than the one the project was installed with
+pub fn pinned(ctx: Option<&Ctx>) -> Option<(String, Option<PathBuf>)> {
     if let Ok(v) = std::env::var("BEAD_PERL")
         && !v.is_empty()
     {
         return Some((v, None));
     }
-    let cwd = match PIN_BASE.get() {
-        Some(b) => b.clone(),
+    let cwd = match ctx.and_then(Ctx::pin_base) {
+        Some(b) => b.to_path_buf(),
         None => std::env::current_dir().ok()?,
     };
     cwd.ancestors().find_map(|d| {
@@ -234,8 +229,8 @@ fn resolve_with(spec: &str, download: bool) -> Result<Option<PathBuf>> {
 /// installing one: "system", a path to a perl, or an installed perl. For exec and run, which
 /// would otherwise fall back to the perl on PATH (or plenv's shim, which fails on a version
 /// plenv lacks). A version that isn't installed is an error saying how to install it.
-pub fn check_pin() -> Result<()> {
-    let Some((v, file)) = pinned() else { return Ok(()) };
+pub fn check_pin(ctx: Option<&Ctx>) -> Result<()> {
+    let Some((v, file)) = pinned(ctx) else { return Ok(()) };
     if v == "system" || v == "latest" || !v.contains('/') && (find_installed(&v).is_some() || plenv_named(&v).is_some()) {
         return Ok(());
     }
@@ -289,9 +284,12 @@ fn unmet(want: &str, chooser: &Chooser, version: &str, path: Option<&Path>) -> a
 
 /// The cpanfile perl selection reads: the project's (the one the command was given,
 /// `--cpanfile FILE`), wherever in it bead runs; ./cpanfile outside a project
-fn selection_cpanfile() -> PathBuf {
+fn selection_cpanfile(ctx: Option<&Ctx>) -> PathBuf {
     // exec and run stay in the invocation directory: ./cpanfile in a subdirectory isn't there
-    if PIN_BASE.get().is_some() { crate::project_state::project().cpanfile } else { PathBuf::from("cpanfile") }
+    match ctx.filter(|c| c.root.is_some()) {
+        Some(c) => c.project().cpanfile,
+        None => PathBuf::from("cpanfile"),
+    }
 }
 
 /// A perl to evaluate a cpanfile with before the chosen perl is there: the one on PATH, unless
@@ -312,8 +310,8 @@ fn requires_perl_in(file: &Path, perl: &Path) -> Option<String> {
 
 /// A pinned (or --perl) perl must meet the cpanfile's `requires 'perl'`: `perl` is the perl
 /// chosen (its version `version`, a `$]`), which evaluates the cpanfile, as the install does
-pub fn check_chosen(perl: &Path, version: &str, chooser: &Chooser) -> Result<()> {
-    let Some(want) = requires_perl_in(&selection_cpanfile(), perl) else { return Ok(()) };
+pub fn check_chosen(ctx: Option<&Ctx>, perl: &Path, version: &str, chooser: &Chooser) -> Result<()> {
+    let Some(want) = requires_perl_in(&selection_cpanfile(ctx), perl) else { return Ok(()) };
     if crate::engine::satisfy_version(version, &want) {
         return Ok(());
     }
@@ -322,13 +320,13 @@ pub fn check_chosen(perl: &Path, version: &str, chooser: &Chooser) -> Result<()>
 
 /// `check_chosen` before a download: a full version (5.40.2) that isn't installed and that
 /// the cpanfile's `requires 'perl'` rules out fails here, not after downloading it
-pub fn check_chosen_spec(spec: &str, chooser: &Chooser) -> Result<()> {
+pub fn check_chosen_spec(ctx: Option<&Ctx>, spec: &str, chooser: &Chooser) -> Result<()> {
     let Some(v) = parse_version(spec).filter(|v| v.len() >= 3) else { return Ok(()) };
     if spec.contains('/') || find_installed(spec).is_some() || plenv_named(spec).is_some() {
         return Ok(());
     }
     let Some(perl) = evaluating_perl() else { return Ok(()) };
-    let Some(want) = requires_perl_in(&selection_cpanfile(), &perl) else { return Ok(()) };
+    let Some(want) = requires_perl_in(&selection_cpanfile(ctx), &perl) else { return Ok(()) };
     let version = decimal(&v);
     if crate::engine::satisfy_version(&version, &want) {
         return Ok(());
@@ -339,8 +337,8 @@ pub fn check_chosen_spec(spec: &str, chooser: &Chooser) -> Result<()> {
 /// For exec and run: the pinned perl must meet the cpanfile's `requires 'perl'`, as the
 /// install checks it. `recorded`: the requirement env.json recorded when it's current for
 /// the cpanfile (Some(None): it has none); None: the cpanfile is evaluated
-pub fn check_pin_requirement(recorded: Option<Option<&str>>) -> Result<()> {
-    let Some((v, file)) = pinned() else { return Ok(()) };
+pub fn check_pin_requirement(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) -> Result<()> {
+    let Some((v, file)) = pinned(ctx) else { return Ok(()) };
     let perl = match v.as_str() {
         "system" => match crate::perl::which("perl") {
             Some(p) => crate::perl::resolve_plenv_shim(&p).unwrap_or(p),
@@ -355,7 +353,7 @@ pub fn check_pin_requirement(recorded: Option<Option<&str>>) -> Result<()> {
     let Ok(found) = crate::perl::Perl::detect_cached(&perl) else { return Ok(()) };
     let want = match recorded {
         Some(w) => w.map(String::from),
-        None => requires_perl_in(&selection_cpanfile(), &perl),
+        None => requires_perl_in(&selection_cpanfile(ctx), &perl),
     };
     match want {
         Some(want) if !crate::engine::satisfy_version(&found.version, &want) => Err(unmet(&want, &Chooser::of_pin(file), &found.version, Some(&perl))),
@@ -365,15 +363,15 @@ pub fn check_pin_requirement(recorded: Option<Option<&str>>) -> Result<()> {
 
 /// The bin directory of the pinned perl, for `exec`/`run` to put first in PATH (so
 /// `perl` there is the pinned one, as with `uv run`). Installed perls only.
-pub fn pinned_bin() -> Option<PathBuf> {
-    pinned_bin_given(None)
+pub fn pinned_bin(ctx: Option<&Ctx>) -> Option<PathBuf> {
+    pinned_bin_given(ctx, None)
 }
 
 /// `pinned_bin`, with the cpanfile's `requires 'perl'` (Some(None): it has none) as env.json
 /// recorded it when env.json is current for the cpanfile, so exec and run don't evaluate the
 /// cpanfile; None: evaluated as the install does
-pub fn pinned_bin_given(recorded: Option<Option<&str>>) -> Option<PathBuf> {
-    let perl = match pinned() {
+pub fn pinned_bin_given(ctx: Option<&Ctx>, recorded: Option<Option<&str>>) -> Option<PathBuf> {
+    let perl = match pinned(ctx) {
         Some((v, _)) if v == "system" => return None,
         Some((v, _)) if v.contains('/') => PathBuf::from(&v),
         Some((v, _)) => find_installed(&v)?.perl,
@@ -385,7 +383,7 @@ pub fn pinned_bin_given(recorded: Option<Option<&str>>) -> Option<PathBuf> {
             let p = match recorded {
                 Some(Some(want)) => for_requirement(&current, &version, want),
                 Some(None) => Ok(None),
-                None => for_cpanfile(&current, &version),
+                None => for_cpanfile(ctx, &current, &version),
             };
             QUIET.store(false, Ordering::Relaxed);
             p.ok().flatten()?
@@ -410,8 +408,8 @@ fn decimal(v: &[u64]) -> String {
 /// anything is resolved or written. `perl` is the current perl, which evaluates the cpanfile
 /// (its plenv shim resolved: a version-manager shim can be slow).
 /// R compares as CPAN::Meta does, as a decimal number: 5.36 is 5.360, so write 5.036 or v5.36.0.
-pub fn for_cpanfile(perl: &Path, current: &str) -> Result<Option<PathBuf>> {
-    let Some(want) = requires_perl_in(&selection_cpanfile(), perl) else { return Ok(None) };
+pub fn for_cpanfile(ctx: Option<&Ctx>, perl: &Path, current: &str) -> Result<Option<PathBuf>> {
+    let Some(want) = requires_perl_in(&selection_cpanfile(ctx), perl) else { return Ok(None) };
     for_requirement(perl, current, &want)
 }
 
@@ -792,7 +790,7 @@ pub fn main(args: &[String]) -> Result<()> {
     let arg = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
     match cmd {
         "list" | "ls" => {
-            let pin = pinned();
+            let pin = pinned(None);
             let current = pin.as_ref().and_then(|(v, _)| find_installed(v)).map(|f| f.perl);
             for f in installed() {
                 let mark = if current.as_ref() == Some(&f.perl) { "*" } else { " " };
@@ -815,14 +813,14 @@ pub fn main(args: &[String]) -> Result<()> {
         "install" => {
             let spec = match arg {
                 Some(s) => s.to_string(),
-                None => pinned().map(|(v, _)| v).unwrap_or_else(|| "latest".into()),
+                None => pinned(None).map(|(v, _)| v).unwrap_or_else(|| "latest".into()),
             };
             install_with(&spec, rest.iter().any(|a| a == "--reinstall" || a == "-f"), !rest.iter().any(|a| a == "--no-verify")).map(|_| ())
         }
         "find" | "which" => {
             let (spec, from) = match arg {
                 Some(s) => (s.to_string(), None),
-                None => pinned().map(|(v, file)| (v, Some(file))).ok_or_else(|| anyhow!("no perl pinned here (no .perl-version)"))?,
+                None => pinned(None).map(|(v, file)| (v, Some(file))).ok_or_else(|| anyhow!("no perl pinned here (no .perl-version)"))?,
             };
             // never downloads, as `uv python find` doesn't
             let found = resolve_with(&spec, false).map_err(|e| match from {
