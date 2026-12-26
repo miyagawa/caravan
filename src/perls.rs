@@ -230,14 +230,21 @@ fn resolve_with(spec: &str, download: bool) -> Result<Option<PathBuf>> {
     Ok(Some(install(spec, false)?.perl))
 }
 
-/// Check the pin in effect ($BEAD_PERL or .perl-version) names a perl, without installing
-/// one: "system", a path to a perl, an installed perl, or a version (which installs fetch).
-/// For exec and run, which otherwise fall back to the perl on PATH.
+/// Check the pin in effect ($BEAD_PERL or .perl-version) names a perl that's there, without
+/// installing one: "system", a path to a perl, or an installed perl. For exec and run, which
+/// would otherwise fall back to the perl on PATH (or plenv's shim, which fails on a version
+/// plenv lacks). A version that isn't installed is an error saying how to install it.
 pub fn check_pin() -> Result<()> {
     let Some((v, file)) = pinned() else { return Ok(()) };
-    let named = v == "system" || v == "latest" || !v.contains('/') && (find_installed(&v).is_some() || plenv_named(&v).is_some() || parse_version(&v).is_some());
-    if named {
+    if v == "system" || v == "latest" || !v.contains('/') && (find_installed(&v).is_some() || plenv_named(&v).is_some()) {
         return Ok(());
+    }
+    let named = match &file {
+        Some(f) => format!("the perl pinned in {}", f.display()),
+        None => "the perl BEAD_PERL names".to_string(),
+    };
+    if !v.contains('/') && parse_version(&v).is_some() {
+        bail!("{named} ({v}) isn't installed: run `bead install` or `bead perl install {v}`");
     }
     // one line: exec and run print an error without its causes
     perl_at(&v).map(|_| ()).map_err(|e| match file {
@@ -650,7 +657,8 @@ plenv also reads .perl-version. If plenv lacks that version, plain perl through
 plenv fails here. Use bead run or bead exec, or install that version in plenv too.
 
 Project installs, bead cpm, bead carmel and bead carton use BEAD_PERL or
-.perl-version and can download a missing perl. bead cpanm normally uses perl
+.perl-version and can download a missing perl. bead exec and bead run don't
+download: a pinned perl that isn't installed is an error. bead cpanm normally uses perl
 on PATH. Its --perl option takes a path or an already installed version.
 
   bead cpanm --perl 5.44 -nL mylib Plack

@@ -1004,8 +1004,11 @@ upgrades go to site, which Bead::Isolate hides.
   - Anything else is refused, naming the value (PER-156): a pin is `system`, a version, an
     installed perl's name (plenv's too, which can be any name), or a path to a file that runs
     as perl (`Perl::detect_cached`, so the probe is cached). A name without a slash that is
-    none of those is looked up on PATH (`--perl perl5.36.0`). `exec`, `run` and `carton exec`
-    check the pin (`perls::check_pin`) before falling back to the PATH perl.
+    none of those is looked up on PATH (`--perl perl5.36.0`).
+  - `exec`, `run` and `carton exec` check the pin (`perls::check_pin`). A version that isn't
+    installed fails them, saying to run `bead install` or `bead perl install VERSION`: they
+    never download, and never fall back to the PATH perl or plenv's shim. `run` checks before
+    it installs the project.
   - `bead install`, carmel and carton use the pin and download it if it's missing. The cpanm
     interface ignores pins, and its plenv shim resolution is unchanged.
   - `--perl` takes a version as well as a path.

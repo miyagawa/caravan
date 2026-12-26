@@ -1609,6 +1609,11 @@ fn real_main() -> ExitCode {
                 Ok(root) => root,
                 Err(code) => return code,
             };
+            // a pinned perl that isn't installed fails before the install, as exec does
+            if let Err(e) = perls::check_pin() {
+                eprintln!("{e}");
+                return ExitCode::from(1);
+            }
             // the project installed first when it's out of date; exec never installs (PER-136)
             if let Err(code) = project_state::prepare_run(&root, r.frozen) {
                 return code;

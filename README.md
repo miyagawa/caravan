@@ -766,7 +766,9 @@ existing `.perl-version`.
 
 1. `BEAD_PERL` overrides the project's choice for this run.
 2. Otherwise bead looks for `.perl-version` starting at the project root and
-   working up. It downloads a missing version if needed.
+   working up. `bead install` downloads a missing version. `bead exec` and
+   `bead run` don't: they fail and say how to install it, rather than run
+   another perl.
 3. Without either setting, bead uses the perl on `PATH`. If that perl doesn't
    meet the cpanfile's `requires 'perl'` (the `--cpanfile` file's, when you name
    one), bead looks for an installed perl that

@@ -1,4 +1,5 @@
-# bead: `bead perl install` of an installed perl needs no network, and offline it uses the
+# bead: a pinned perl that isn't installed fails exec and run instead of running another
+# perl; `bead perl install` of an installed perl needs no network, and offline it uses the
 # last release list, however old; `bead perl find` never downloads.
 # Nothing here reaches GitHub: a proxy that isn't there stops any request.
 use strict;
@@ -32,6 +33,39 @@ sub bead_perl {
 
 my $ran = qr/^ran$/m;
 my @exec = ("exec", "perl", "-e", "print qq{ran\\n}");
+
+subtest "a pinned perl that isn't installed" => sub {
+    my $app = cli(clean => 1);
+    my $perl = bead_perl($app, "5.99.0.1");
+    $app->write_file(".perl-version", "5.99.0\n");
+    $app->write_cpanfile("mirror 'http://127.0.0.1:9/';\n");
+    $app->cmd_ok($bead, "install");
+    $perl->parent->parent->remove_tree;
+
+    # a plenv shim on PATH that fails as plenv's does for a version it lacks
+    my $shims = Path::Tiny->tempdir;
+    $shims->child("perl")->spew("#!/bin/sh\necho \"plenv: version \\`5.99.0' is not installed\" >&2\nexit 1\n");
+    chmod 0755, $shims->child("perl");
+    my $missing = qr/the perl pinned in \S+\.perl-version \(5\.99\.0\) isn't installed: run `bead install` or `bead perl install 5\.99\.0`/;
+    for my $path ($ENV{PATH}, "$shims:$ENV{PATH}") {
+        local $ENV{PATH} = $path;
+        for my $cmd ([@exec], ["run", "perl", "-e", "print qq{ran\\n}"]) {
+            $app->cmd($bead, @$cmd);
+            isnt $app->exit_code, 0, "bead $cmd->[0] fails";
+            like $app->stderr, $missing, "saying how to install it" or diag $app->stderr;
+            unlike $app->stderr, qr/plenv: version/, "not plenv's error";
+            unlike $app->stdout, $ran, "and runs no other perl";
+        }
+    }
+    {
+        local $ENV{BEAD_PERL} = "5.99.0";
+        $app->cmd($bead, @exec);
+        like $app->stderr, qr/the perl BEAD_PERL names \(5\.99\.0\) isn't installed/, "BEAD_PERL too" or diag $app->stderr;
+    }
+    local $ENV{BEAD_NO_PERL_DOWNLOAD} = 1;
+    $app->cmd($bead, "install");
+    like $app->stderr, qr/perl 5\.99\.0 isn't installed and BEAD_NO_PERL_DOWNLOAD is set/, "install still installs it" or diag $app->stderr;
+};
 
 subtest "bead perl install offline" => sub {
     my $app = cli(clean => 1);
