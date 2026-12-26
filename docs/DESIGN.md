@@ -1154,7 +1154,8 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   order (`atomic::publish`). A failed install, or one that can't write one of them, leaves
   all of them as they were; env.json, which records the snapshot's hash, is last, so a run
   or exec never sees a half-done install, and a crash between renames shows as a stale
-  env.json (or a .sha256 hashing an archive the snapshot doesn't list). Every other cache
+  env.json (or a .sha256 hashing an archive the snapshot doesn't list, which `--frozen`
+  refuses, saying to install without `--frozen` or restore both files). Every other cache
   and state file is written with `atomic::write_atomic` (a temp name unique per process,
   thread and call, then a rename). exec never installs and never goes online: with no env.json it says
   to run `bead install`; when the cpanfile, snapshot or a build changed, it warns. `bead

@@ -24,6 +24,14 @@ ok !-e $app->dir->child('.carmel/MySetup.pm'), "nothing written";
 $lock->spew($good);
 $app->run_ok("install");
 
+# an install cut short after the .sha256 rename, before the snapshot's: the .sha256 hashes
+# an archive the snapshot doesn't have
+$lock->spew($good . ("0" x 64) . "  E/EX/EXAMPLE/Not-In-Snapshot-1.0.tar.gz\n");
+$app->run_fails("install", "--frozen");
+like $app->stderr, qr{cpanfile\.snapshot\.sha256 lists E/EX/EXAMPLE/Not-In-Snapshot-1\.0\.tar\.gz, which \S*cpanfile\.snapshot doesn't have: the two don't belong together\. An install cut short between writing them leaves the \.sha256 new and the snapshot old\. Run `\w+ install` without --frozen}, "a half-published lock is named, with what to do" or diag $app->stderr;
+$app->run_ok("install");
+is $lock->slurp, $good, "an install without --frozen writes it again";
+
 {
     local $ENV{BEAD_NO_INTEGRITY} = 1;
     $lock->remove;

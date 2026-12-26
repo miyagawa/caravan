@@ -2237,6 +2237,21 @@ impl App {
         let Some(snapshot) = self.snapshot()? else { return Ok(()) };
         let lock = read_integrity(&self.integrity_path())?;
         let locked: HashMap<&str, String> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty()).map(|d| (d.name.as_str(), crate::dist::expand_pause_path(&d.pathname))).collect();
+        // an install publishes the .sha256 before the snapshot (Publication): cut short
+        // between the two renames, the .sha256 hashes archives the snapshot doesn't have
+        let in_snapshot: HashSet<String> = snapshot.dists.iter().map(|d| crate::dist::expand_pause_path(&d.pathname)).collect();
+        let mut extra: Vec<&str> = lock.keys().map(String::as_str).filter(|p| !in_snapshot.contains(&crate::dist::expand_pause_path(p))).collect();
+        if !extra.is_empty() {
+            extra.sort();
+            let more = if extra.len() > 1 { format!(" and {} more", extra.len() - 1) } else { String::new() };
+            bail!(
+                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `{} install` without --frozen to write both again, or restore both from version control.\n",
+                self.integrity_path().display(),
+                extra[0],
+                self.snapshot_path().display(),
+                if native() { "bead" } else { "carmel" }
+            );
+        }
         for a in artifacts {
             let Some(want) = locked.get(a.distname().as_str()) else { continue };
             if !same_pause_path(a.pathname(), want) && lock.contains_key(want) {
