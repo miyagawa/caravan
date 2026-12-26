@@ -73,6 +73,13 @@ subtest "a pin or BEAD_PERL that names no perl is refused" => sub {
     }
     ok !$app->dir->child(".perl-version")->exists, "nothing is pinned";
 
+    # said as bead init --perl says it
+    $app->cmd_ok($bead, "perl", "pin", "system");
+    like $app->stderr, qr/\APinned perl system in \.perl-version$/m;
+    $app->cmd_ok($bead, "perl", "pin", $^X);
+    like $app->stderr, qr/\APinned perl \Q$^X\E in \.perl-version$/m, "a path once";
+    $app->dir->child(".perl-version")->remove;
+
     $app->write_cpanfile("");
     $app->cmd_ok($bead, "install");
     for my $bad ("abc", "/bin/sh", "/nonexistent/perl") {

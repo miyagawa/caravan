@@ -679,17 +679,23 @@ pub fn main(args: &[String]) -> Result<()> {
         "pin" => {
             let spec = arg.ok_or_else(|| anyhow!("usage: bead perl pin VERSION"))?;
             let mut latest = None;
+            let mut path = None;
             if spec != "system" {
                 let p = resolve(spec)?.ok_or_else(|| anyhow!("perl {spec} not found"))?;
                 let perl = crate::perl::Perl::detect_cached(&p)?.check_minimum()?;
                 // "latest" pins the version it installed, not a moving target
                 latest = (spec == "latest").then(|| crate::perl::dotted(&perl.version));
+                path = Some(p);
             }
             let spec = &latest.unwrap_or_else(|| pin_name(spec));
             // in a project, the pin goes at its root (where bead looks for it)
             let file = crate::find_project().unwrap_or_default().join(".perl-version");
             std::fs::write(&file, format!("{spec}\n"))?;
-            eprintln!("Pinned perl {spec} in {}", if file.is_absolute() { file.display().to_string() } else { ".perl-version".into() });
+            // as bead init --perl says it: the perl's path, and the file from here
+            let here = std::env::current_dir().ok().is_some_and(|d| file.parent() == Some(d.as_path()));
+            let shown = if !file.is_absolute() || here { ".perl-version".to_string() } else { crate::event::tilde(&file.display().to_string()) };
+            let path = path.map(|p| p.display().to_string()).filter(|p| p != spec).map(|p| format!(" ({p})")).unwrap_or_default();
+            eprintln!("Pinned perl {spec}{path} in {shown}");
             // plenv reads .perl-version too, and only knows its own version names
             let plenv_has = installed().iter().any(|f| f.source == "plenv" && f.name == *spec);
             if spec != "system" && !plenv_has && crate::perl::which("plenv").is_some() {
