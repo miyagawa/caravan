@@ -48,6 +48,21 @@ pub fn older_than(version: &str, min: &str) -> bool {
     v(version) < v(min)
 }
 
+/// What the configuration probe printed to stderr, for the error when it fails: a perl's
+/// own message (`Can't locate Foo.pm in @INC` from PERL5OPT, say) helps; a program that
+/// isn't perl (a shell given `-e SCRIPT`) mostly echoes the script back, which doesn't help
+fn probe_stderr(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() || stderr.contains("use Config; print") {
+        return ": is it a perl?".into();
+    }
+    let mut shown: Vec<&str> = lines.iter().take(3).copied().collect();
+    if lines.len() > 3 {
+        shown.push("...");
+    }
+    format!(":\n  {}", shown.join("\n  "))
+}
+
 impl Perl {
     /// Refuse a perl older than MIN_PERL, for every command that chose it as its target
     pub fn check_minimum(self) -> Result<Perl> {
@@ -160,10 +175,7 @@ impl Perl {
             && let Some(dir) = f.parent()
             && std::fs::create_dir_all(dir).is_ok()
         {
-            let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
-            if std::fs::write(&tmp, p.to_json().to_string()).is_ok() {
-                let _ = std::fs::rename(&tmp, f);
-            }
+            let _ = crate::atomic::write_atomic(f, p.to_json().to_string(), false);
         }
         Ok(p)
     }
@@ -197,13 +209,19 @@ impl Perl {
         let out = Command::new(path)
             .arg("-e")
             .arg(&script)
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .output()
             .with_context(|| format!("running {}", path.display()))?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() {
-            bail!("{} failed to report its configuration", path.display());
+            bail!("{} failed to report its configuration{}", path.display(), probe_stderr(&stderr));
         }
+        // a perl's warnings (a locale it can't set, say) still reach the user
+        eprint!("{stderr}");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if !text.split('\0').any(|f| f.starts_with("$]=")) {
+            bail!("{} failed to report its configuration: is it a perl?", path.display());
+        }
         let mut config = HashMap::new();
         let mut version = String::new();
         let mut inc = vec![];
@@ -380,10 +398,7 @@ impl CoreList {
                 if let Some(dir) = file.parent()
                     && std::fs::create_dir_all(dir).is_ok()
                 {
-                    let tmp = file.with_extension(format!("tmp.{}", std::process::id()));
-                    if std::fs::write(&tmp, &t).is_ok() {
-                        let _ = std::fs::rename(&tmp, &file);
-                    }
+                    let _ = crate::atomic::write_atomic(&file, &t, false);
                 }
                 t
             }
@@ -645,6 +660,23 @@ pub fn resolve_plenv_shim(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detect_refuses_what_isnt_perl() {
+        // a shell given `-e SCRIPT` echoes the script in its error: not shown
+        let e = Perl::detect(Path::new("/bin/sh")).unwrap_err().to_string();
+        assert_eq!(e, "/bin/sh failed to report its configuration: is it a perl?");
+        // succeeds but prints no configuration
+        let e = Perl::detect(Path::new("/bin/echo")).unwrap_err().to_string();
+        assert_eq!(e, "/bin/echo failed to report its configuration: is it a perl?");
+    }
+
+    #[test]
+    fn probe_stderr_keeps_a_perls_message() {
+        assert_eq!(probe_stderr("Can't locate Nope.pm in @INC\nBEGIN failed--compilation aborted.\n"), ":\n  Can't locate Nope.pm in @INC\n  BEGIN failed--compilation aborted.");
+        assert_eq!(probe_stderr("a\nb\n\nc\nd\n"), ":\n  a\n  b\n  c\n  ...");
+        assert_eq!(probe_stderr(""), ": is it a perl?");
+    }
 
     #[test]
     fn minimum_perl() {

@@ -135,6 +135,8 @@ fn perl_at(spec: &str) -> Result<PathBuf> {
     }
     match crate::perl::Perl::detect_cached(&path) {
         Ok(p) if !p.version.is_empty() => Ok(path),
+        // a perl that fails to start says why (Perl::detect keeps only a perl's message)
+        Err(e) if let Some((_, why)) = e.to_string().split_once(":\n") => bail!("{spec} doesn't report a perl version:\n{why}"),
         _ => bail!("{spec} isn't a perl: it doesn't report a perl version"),
     }
 }
@@ -286,6 +288,21 @@ pub fn for_cpanfile(perl: &Path, current: &str) -> Result<Option<PathBuf>> {
     for_requirement(perl, current, &want)
 }
 
+/// How many installed perls the no-perl-satisfies error names, besides the current one
+const CONSIDERED_SHOWN: usize = 3;
+
+/// The perls the no-perl-satisfies error names: the current one, then the newest few
+/// installed (the nearest to a `>=` requirement), and how many older ones it leaves out
+fn considered(current: &str, candidates: &[Found]) -> String {
+    let mut newest: Vec<&Found> = candidates.iter().collect();
+    newest.sort_by(|a, b| prefer(b, a));
+    let mut shown: Vec<String> = std::iter::once(current.to_string()).chain(newest.iter().take(CONSIDERED_SHOWN).map(|f| format!("{} ({})", f.name, f.source))).collect();
+    if newest.len() > CONSIDERED_SHOWN {
+        shown.push(format!("and {} older", newest.len() - CONSIDERED_SHOWN));
+    }
+    shown.join(", ")
+}
+
 /// `for_cpanfile` for a cpanfile whose `requires 'perl'` is `want`
 fn for_requirement(perl: &Path, current: &str, want: &str) -> Result<Option<PathBuf>> {
     let ok = |v: &str| crate::engine::satisfy_version(v, want);
@@ -302,10 +319,7 @@ fn for_requirement(perl: &Path, current: &str, want: &str) -> Result<Option<Path
     if !AUTO_INSTALL.load(Ordering::Relaxed) || QUIET.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    let considered = std::iter::once(format!("{} ({})", crate::perl::dotted(current), perl.display()))
-        .chain(candidates.iter().map(|f| format!("{} ({})", f.name, f.source)))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let considered = considered(&format!("{} ({})", crate::perl::dotted(current), perl.display()), &candidates);
     let none = format!("cpanfile requires perl {want}, and no installed perl satisfies it (considered: {considered})");
     if downloads_disabled() {
         bail!("{none}; BEAD_NO_PERL_DOWNLOAD is set, so none is downloaded");
@@ -353,7 +367,7 @@ pub fn releases() -> Result<Vec<Release>> {
         if let Some(d) = cache.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let _ = std::fs::write(&cache, &b);
+        let _ = crate::atomic::write_atomic(&cache, &b, false);
         b
     };
     let json: serde_json::Value = serde_json::from_str(&body).context("parsing the relocatable-perl release list")?;
@@ -534,10 +548,7 @@ impl KnownHashes {
 
     fn set(&mut self, url: &str, sha: &str) {
         self.map.insert(url.to_string(), serde_json::Value::String(sha.to_string()));
-        let tmp = self.path.with_extension(format!("tmp.{}", std::process::id()));
-        if std::fs::write(&tmp, serde_json::to_string_pretty(&self.map).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
-        }
+        let _ = crate::atomic::write_atomic(&self.path, serde_json::to_string_pretty(&self.map).unwrap_or_default(), false);
     }
 }
 
@@ -695,6 +706,16 @@ pub fn main(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn considered_names_the_newest_few() {
+        let f = |v: &str, source: &'static str| Found { name: v.into(), version: parse_version(v).unwrap(), perl: PathBuf::from("/p"), source };
+        let cur = "5.34.1 (/usr/bin/perl)";
+        assert_eq!(considered(cur, &[]), cur);
+        assert_eq!(considered(cur, &[f("5.30.0", "plenv"), f("5.36.0", "plenv")]), "5.34.1 (/usr/bin/perl), 5.36.0 (plenv), 5.30.0 (plenv)");
+        let many = [f("5.8.9", "plenv"), f("5.40.0", "bead"), f("5.10.1", "plenv"), f("5.38.2", "plenv"), f("5.36.0", "perlbrew"), f("5.40.0", "plenv")];
+        assert_eq!(considered(cur, &many), "5.34.1 (/usr/bin/perl), 5.40.0 (bead), 5.40.0 (plenv), 5.38.2 (plenv), and 3 older");
+    }
 
     /// two installs of one perl at once: the second waits for the first and uses its tree,
     /// which is never removed while the first one's perl is in use

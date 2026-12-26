@@ -923,7 +923,8 @@ upgrades go to site, which Bead::Isolate hides.
   highest installed perl that does, or installs the newest prebuilt release that does.
   Release candidates and development perls (odd minor, 5.37.x) aren't candidates. If none can,
   the command fails in `Perl::find`, before resolving or writing anything, naming R and the
-  perls considered (PER-156). `BEAD_NO_PERL_DOWNLOAD` stops this before the release list is
+  perls considered: the current one and the three newest installed, with a count of the
+  older ones left out (PER-156). `BEAD_NO_PERL_DOWNLOAD` stops this before the release list is
   fetched. R compares as CPAN::Meta does, as decimal numbers: `5.36` is 5.360, so
   `>= 5.36, < 5.38` matches no 5.36.x; `>= 5.036, < 5.038` or `v5.36.0` does. env.json's
   `perl.requires` records R (null for none), so exec and run select the same perl from it
