@@ -385,7 +385,7 @@ if ($range) {
     $h = \%floor;
 }
 for my $m (keys %$h) {
-    my $d = eval { Module::CoreList::is_deprecated($m) } ? 1 : 0;
+    my $d = eval { Module::CoreList::is_deprecated($m, $v) } ? 1 : 0;
     print join("\t", $m, (defined $h->{$m} ? $h->{$m} : "\x02"), $d), "\n";
 }
 "#;
@@ -401,7 +401,7 @@ impl CoreList {
     pub fn load_for(perl: &Perl, target: Option<&str>) -> CoreList {
         let mut h = std::hash::DefaultHasher::new();
         std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname, target), &mut h);
-        let file = crate::cache_dir().join("perl").join(format!("corelist3-{:016x}.tsv", std::hash::Hasher::finish(&h)));
+        let file = crate::cache_dir().join("perl").join(format!("corelist4-{:016x}.tsv", std::hash::Hasher::finish(&h)));
         let text = match std::fs::read_to_string(&file) {
             Ok(t) if t.starts_with("KNOWN\t") => t,
             _ => {
@@ -715,6 +715,21 @@ mod tests {
         // and cached again
         assert_eq!(Perl::detect_cached_in(&wrapper, &cache).unwrap().version, "5.040000000");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corelist_deprecation_is_the_target_perls() {
+        // Switch is core and deprecated in 5.12, and gone from the perl running the script:
+        // is_deprecated asked about the running perl would say no
+        let out = Command::new("perl").arg("-e").arg(CORELIST).arg("5.012").env_remove("PERL5LIB").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        if !text.starts_with("KNOWN\t1") {
+            return;
+        }
+        let line = text.lines().find(|l| l.starts_with("Switch\t")).expect("Switch is core in 5.12");
+        assert!(line.ends_with("\t1"), "{line:?}");
+        let line = text.lines().find(|l| l.starts_with("strict\t")).unwrap();
+        assert!(line.ends_with("\t0"), "{line:?}");
     }
 
     #[test]
