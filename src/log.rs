@@ -178,8 +178,8 @@ impl LogStream {
 
 /// One dist's job: its events carry its id, and it knows which step is running, so the
 /// step's end or failure is reported against it.
-pub struct Job<'a> {
-    pub log: &'a Logger,
+pub struct Job {
+    pub log: std::sync::Arc<Logger>,
     id: u64,
     step: Option<Step>,
     /// artifacts this job's build sees (its dependencies' closures), without a staging lib
@@ -196,9 +196,9 @@ pub struct Job<'a> {
     pub build_lock: Option<crate::store::BuildLock>,
 }
 
-impl<'a> Job<'a> {
-    pub fn new(log: &'a Logger) -> Job<'a> {
-        Job { log, id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![], pref: None, build_lock: None }
+impl Job {
+    pub fn new(log: &std::sync::Arc<Logger>) -> Job {
+        Job { log: log.clone(), id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![], pref: None, build_lock: None }
     }
 
     pub fn emit(&self, ev: &Event) {

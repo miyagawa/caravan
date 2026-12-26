@@ -359,6 +359,12 @@ pub fn timeout_message(secs: u64) -> String {
     }
 }
 
+/// Put back a failure `take_last_failure` took on another thread: a dist's steps move
+/// between the engine's worker threads
+pub fn set_last_failure(tail: String) {
+    LAST_FAILURE.with(|l| *l.borrow_mut() = Some(tail));
+}
+
 /// The command and output tail of the last step that failed on this thread, if any.
 pub fn take_last_failure() -> Option<String> {
     LAST_FAILURE.with(|l| l.borrow_mut().take())

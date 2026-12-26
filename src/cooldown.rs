@@ -398,7 +398,7 @@ pub fn prefetch_dates(http: &Http, cache_dir: &Path, pathnames: &[String]) {
         return;
     }
     let groups: Vec<&[&String]> = want.chunks(want.len().div_ceil(8)).collect();
-    crate::threads::par_map(&groups, "MetaCPAN release dates", |_| false, || (), |group| {
+    crate::sync::par_for(&groups, |group| {
         for p in *group {
             fetch_release(http, cache_dir, p);
         }
@@ -431,7 +431,7 @@ pub fn prefetch(http: &Http, cache_dir: &Path, pathnames: &[String]) {
         .filter(|(_, name, _)| !name.is_empty())
         .collect();
     let chunks: Vec<&[(&str, String, &String)]> = want.chunks(50).collect();
-    crate::threads::par_map(&chunks, "MetaCPAN release prefetch", |_| false, || (), |chunk| {
+    crate::sync::par_for(&chunks, |chunk| {
         let names: Vec<&str> = chunk.iter().map(|(_, n, _)| n.as_str()).collect();
         let q = serde_json::json!({
             "size": chunk.len() * 2,

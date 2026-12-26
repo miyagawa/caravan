@@ -63,7 +63,9 @@ One crate, flat modules in `src/`:
 ```
 main.rs            the native CLI (clap) and the cpanm/cpm/carmel/carton front ends by argv[0]
 options.rs         cpanm's command line, parsed into Options
-engine.rs          the installer: resolve, fetch, unpack, configure, build, test, import; the scheduler
+engine.rs          the installer: resolve, fetch, unpack, configure, build, test, import
+engine/sched.rs    its scheduler: tasks on a fixed pool of worker threads
+resolve.rs         the project resolver, the requirement merge, the resolved graph and its closures
 index.rs           02packages, MetaCPAN, cpanmetadb, snapshot and darkpan lookups
 dist.rs            PAUSE paths (CPAN::DistnameInfo); every one is checked (check_pause_path)
 http.rs            HTTP(S) (ureq + rustls), conditional GET, file: urls
@@ -93,7 +95,7 @@ cooldown.rs        the release cooldown
 audit.rs           security advisories
 distroprefs.rs     CPAN.pm distroprefs
 event.rs, log.rs   events and their renderers, build.log
-threads.rs, sync.rs, atomic.rs, trace.rs   thread budget, concurrency helpers, atomic writes, BEAD_TRACE
+sync.rs, atomic.rs, trace.rs   concurrency helpers, atomic writes, BEAD_TRACE
 runtime/           Perl modules bead installs for exec and builds (Bead::Isolate, Carmel::Setup, ...)
 ```
 
@@ -313,10 +315,11 @@ resolve → fetch → unpack → [configure_requires ready] → configure → (r
         → [build + runtime requires ready] → build → [test requires ready] → test → stage → done
 ```
 
-- The target design: one scheduler thread owns the graph; N worker threads run steps (N = `-j`, default the
-  number of CPUs). Fetches have their own limit (16 at once) and unpacks theirs (2), so they
-  never wait behind builds. Today each dist is a thread that waits on its dependencies, and steps
-  share `-j` build slots by priority; see "Scheduler: measurements and plan" below.
+- A dist's install is a task, a chain of steps, and a fixed pool of worker threads runs
+  the steps that are ready (`engine/sched.rs`). Configure and build steps share the `-j`
+  build slots (default: the number of CPUs) by priority. Fetches have their own limit (16
+  at once) and unpacks theirs (2), so they never wait behind builds. A task that waits
+  for its dependencies holds no thread; see "Scheduler: measurements and plan" below.
 - Fetching starts as soon as a dist is known. Lookahead (`BEAD_DISABLE=lookahead`) also
   resolves the `requires` a dist's META declares as soon as it's unpacked, and downloads
   and unpacks them, and theirs, on 8 I/O threads of their own. Nothing is configured or
@@ -448,12 +451,23 @@ carries the whole run.
 
 ### Scheduler: measurements and plan (PER-36)
 
-**How the engine schedules today.** Each dist is a thread (budget `BEAD_MAX_THREADS`)
-that resolves, fetches, unpacks, installs its configure requirements, configures, installs
-the requirements MYMETA names, builds and saves its artifact, waiting on other dists' threads
-through a Condvar (`reaches()` turns a wait that would close a cycle into cpanm's "Already
-tried"). Configure, build and test steps take one of `-j` build slots; `make` adds the slots
-free at that moment as `-jN`. The slots go by level (`sync::Semaphore`): first what a dist
+**How the engine schedules.** Each requirement is a task (`engine/sched.rs`): it resolves,
+fetches, unpacks, installs its configure requirements, configures, installs the
+requirements MYMETA names, builds and saves its artifact. A task is a chain of steps, each
+a function that runs to the next point where the task has to wait and says how it goes on
+(`Next`): when the tasks it depends on are done (`Wait`), on a build slot (`Cpu`), at once
+(`Go`), or after a while (`Later`, while another process holds the dist's build lock).
+What a task carries from one step to the next is in its `Work`. A fixed pool of worker
+threads (two per build slot, and 16 more) runs the steps that are ready, so a task that
+waits holds no thread, and the thread count doesn't grow with the tree: cold Dist::Zilla
+ran on up to 224 threads, and now has 52 workers, of which at most 27 are busy at once.
+The run's main thread starts the targets and waits for them. A wait that would close a
+cycle isn't registered (`reaches()`): the requirement counts as cpanm's "Already tried".
+
+A task's first step (look the module up, download and unpack it) runs at most 16 at a
+time. A configure step, and a build step with its tests and install, hold one of `-j`
+build slots; `make` adds the slots free at that moment as `-jN`. A static install without
+tests runs no command and takes no slot. The slots go by level: first what a dist
 needs before it can configure (PER-84), then configure steps (`discover-first`), then builds
 of dists with C to compile (`xs-first`), then everything else. Within a level, the slot
 goes to the step with the longest estimated chain of unfinished tasks waiting on it
@@ -461,13 +475,8 @@ goes to the step with the longest estimated chain of unfinished tasks waiting on
 (`dynamic_config: 0`) starts its build and runtime requirements as soon as it is unpacked,
 while it configures (`static-early`), since MYMETA can't change them.
 
-Past the thread budget the work runs on the thread that asked for it: a dist's
-dependencies one after another, the runtime requirements of a `split-deps` dist after its
-build, and no `static-early` head start, so a long chain (IO-Socket-SSL and Net-SSLeay
-under LWP-Protocol-https) starts late. A requirement another thread has already started
-gets no thread of its own, since it would only wait (PER-135): cold Dist::Zilla wanted up
-to 589 threads, now 227, Dancer2 167, now 98, so the default 256 no longer refuses any.
-`BEAD_TRACE` marks each refusal (`thread budget full`) and ends with the peak.
+With `-j1` a dist's dependencies install one after another, in the order cpanm installs
+them. `BEAD_TRACE` ends with the most workers that were busy at once.
 
 **Measuring.** `BEAD_TRACE=1` prints, per dist: `fetched`, `unpacked`, `configurable`
 (configure requirements done), `buildable` (MYMETA's requirements done), `wait` (queued for
@@ -569,16 +578,18 @@ cycle is dropped for that phase only (cpanm's "Already tried"), never for the wh
    with neither, 4.54s chain-first only, 4.52s lookahead only, 4.36s with both (-15%);
    Dancer2 2.34s, 2.22s, 2.29s, 2.08s (-11%); Moose and Plack unchanged within noise
    (their critical path is serial step time).
-4. Replace the per-dist threads with phase tasks on a fixed worker pool and a scheduler loop
-   (removes the thread budget and the Condvar waits; `reaches()` becomes a per-phase cycle
-   check in the graph).
+4. (done, PER-133) Tasks on a fixed worker pool instead of a thread per dist (above). This
+   removed the thread budget (`BEAD_MAX_THREADS`, `threads.rs`) and the waits on a Condvar
+   between dists' threads. Cold Dist::Zilla, 5 interleaved runs against the thread-per-dist
+   engine, medians: `bead install` 4.06s before, 4.03s after; `bead cpm install` 4.44s
+   before, 4.34s after.
 5. Record step times in the artifact repository's install.json, so the estimate is real on
    the second machine or project (no new local files: the artifact already exists).
 
 **Risks**, and the tests that guard them: cycles (cpm `31_circular_dep.t`, bead
 `global_merge_inflight.t`), a failing dist failing exactly its dependents (cpm `36_fail.t`,
 cpanm `bailout.t`, bead `build_failure.t`), timeouts (cpm `28_timeout.t`, bead
-`configure_timeout.t`), the thread budget (bead `thread_budget.t`), parallel make
+`configure_timeout.t`), the thread count (bead `thread_budget.t`), parallel make
 (bead `parallel_make.t`), configure-requirement ordering (cpanm `config_deps.t`, cpm
 `22_toolchain.t`), MYMETA dropping a META requirement (cpanm `mymeta.t`, `features.t`), and a
 build that needs a runtime requirement it didn't declare (bead `build_needs_runtime.t`).

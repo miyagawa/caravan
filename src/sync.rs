@@ -13,6 +13,29 @@ pub struct Semaphore {
 
 pub const LEVELS: usize = 4;
 
+/// `f` on each of `items`, on up to 8 threads; a panic in one only loses that item
+pub fn par_for<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
+    let n = items.len().min(8);
+    if n <= 1 {
+        return items.iter().for_each(f);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        let hs: Vec<_> = (0..n)
+            .map(|_| {
+                s.spawn(|| {
+                    while let Some(item) = items.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        f(item);
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            let _ = h.join();
+        }
+    });
+}
+
 struct SemState {
     free: usize,
     /// (level, rank, arrival) per waiter
@@ -21,10 +44,6 @@ struct SemState {
 }
 
 impl SemState {
-    fn waiting_above(&self, level: usize) -> bool {
-        self.waiting.iter().any(|w| w.0 > level)
-    }
-
     /// The arrival number of the waiter a free permit goes to
     fn next(&self) -> Option<u64> {
         self.waiting.iter().max_by_key(|w| (w.0, w.1, std::cmp::Reverse(w.2))).map(|w| w.2)
@@ -62,15 +81,6 @@ impl Semaphore {
         SemGuard { sem: self }
     }
 
-    /// Take up to `max` permits that are free right now, without waiting (none while
-    /// anyone waits above the lowest level: a waiting step goes before extra -j for one
-    /// that runs).
-    pub fn try_acquire_up_to(&self, max: usize) -> Vec<SemGuard<'_>> {
-        let mut st = self.st.lock().unwrap();
-        let n = if st.waiting_above(0) { 0 } else { st.free.min(max) };
-        st.free -= n;
-        (0..n).map(|_| SemGuard { sem: self }).collect()
-    }
 }
 
 pub struct SemGuard<'a> {
@@ -117,7 +127,6 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        assert!(sem.try_acquire_up_to(1).is_empty());
         drop(held);
         for h in hs {
             h.join().unwrap();

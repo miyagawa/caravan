@@ -1144,7 +1144,6 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `PERL_CARMEL_CPANFILE` | The cpanfile project commands use, as `--cpanfile` names it. A relative path is from the current directory. |
 | `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out. |
 | `BEAD_TOOL_BIN_DIR` | Where `bead tool install` puts launchers. Defaults to `$BEAD_HOME/bin` when `BEAD_HOME` is set, else `$XDG_BIN_HOME`, else `~/.local/bin`. |
-| `BEAD_MAX_THREADS` | The most threads an install uses at once. Defaults to 256. |
 | `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. It also prints the cooldown, features and tests in effect and where each came from (the command line, the environment, bead.toml's line, or the default). |
 | `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
 

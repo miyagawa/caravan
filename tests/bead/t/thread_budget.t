@@ -1,6 +1,7 @@
-# bead: the engine's threads stay within BEAD_MAX_THREADS whatever the number of targets.
-# One OS thread per target and per dependency once made ~7,800 threads for 1,970 targets
-# and panicked macOS's kernel. tests/bin/thread-guard kills the run past the cap.
+# bead: the engine's thread count doesn't grow with the number of targets: installs are
+# tasks on a fixed pool of workers. One OS thread per target and per dependency once made
+# ~7,800 threads for 1,970 targets and panicked macOS's kernel. tests/bin/thread-guard
+# kills the run past the cap.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -20,9 +21,8 @@ my @mods = qw(
     WWW::Form::UrlEncoded HTTP::Tiny Class::Inspector POSIX::strftime::Compiler
 );
 
-local $ENV{BEAD_MAX_THREADS} = 16;
-# 16 engine threads, plus the helpers each running build has (its output's readers); without
-# the budget this run reaches ~125
+# the workers (two per build slot and 16 more), the lookahead's 8, and the helpers each
+# running build has (its output's readers); a thread per target and dependency reached ~125
 $app->cmd_ok($guard, 80, $bead, "cpm", "install", "-L", $app->dir->child('local')->stringify, @mods);
 like $app->stderr, qr/thread-guard: peak (\d+) threads/;
 my ($peak) = $app->stderr =~ /peak (\d+) threads/;

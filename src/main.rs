@@ -37,7 +37,6 @@ mod sources;
 mod static_install;
 mod store;
 mod sync;
-mod threads;
 mod tool;
 mod trace;
 mod unpack;

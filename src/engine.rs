@@ -30,6 +30,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod lookahead;
+mod sched;
+use sched::{Build, Cont, DepReq, DepWait, Next, ReqState, Work};
 
 const QUIET_CC_FLAG: &str = "-Wno-compound-token-split-by-macro";
 
@@ -397,7 +399,7 @@ pub struct Engine {
     /// the ceiling is the perl in use (`bead carmel`, `bead carton`), not `requires 'perl'`
     perl_ceiling_running: bool,
     http: Http,
-    pub log: Logger,
+    pub log: Arc<Logger>,
     pub base: PathBuf,
     cache_dir: PathBuf,
     mirrors: Vec<String>,
@@ -410,17 +412,15 @@ pub struct Engine {
     local_lib: Option<String>,
     make: String,
     state: Mutex<State>,
+    /// the run's main thread waits here for its targets
     cv: Condvar,
-    work_sem: Semaphore,
+    sched: sched::Sched,
     /// tasks some dist needs before it can configure, and so everything they need: their
     /// steps take build slots first (PER-84)
     urgent: Mutex<HashSet<TaskId>>,
     /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
     scan_nodes: Mutex<Vec<ScanNode>>,
     integrity: OnceLock<HashMap<String, String>>,
-    /// builds nothing waits for (configure deps pinned for the snapshot): run in the
-    /// background of execute(), which waits for them before returning
-    background: Mutex<Option<std::sync::mpsc::Sender<Dep>>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     fetch_sem: Semaphore,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
@@ -469,26 +469,10 @@ pub struct Paths {
     pub perl: Option<Perl>,
 }
 
-/// A build slot held for a step (`Engine::slot`)
-struct Slot<'a> {
-    engine: &'a Engine,
-    _guard: crate::sync::SemGuard<'a>,
-    task: Option<TaskId>,
-    step: StepKind,
-    started: Instant,
-}
-
-impl Drop for Slot<'_> {
-    fn drop(&mut self) {
-        self.engine.step_done(self.task, self.step, self.started.elapsed().as_millis() as u64);
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum StepKind {
     Configure,
     Build,
-    Test,
 }
 
 /// Whether a dist has C to compile: an .xs or .c file at its top or in xs/ or src/ (where
@@ -613,11 +597,10 @@ impl Engine {
         };
 
         let mut e = Engine {
-            work_sem: Semaphore::new(opts.jobs),
+            sched: sched::Sched::default(),
             urgent: Mutex::new(HashSet::new()),
             scan_nodes: Mutex::new(vec![]),
             integrity: OnceLock::new(),
-            background: Mutex::new(None),
             task_parents: Mutex::new(HashMap::new()),
             fetch_sem: Semaphore::new(16),
             // 1-3 measured the same; each unpack also writes with 4 threads (unpack::untar)
@@ -633,7 +616,7 @@ impl Engine {
             perl_ceiling: None,
             perl_ceiling_running: false,
             http: Http::new(),
-            log,
+            log: Arc::new(log),
             base,
             cache_dir: paths.cache_dir,
             mirrors,
@@ -820,33 +803,8 @@ impl Engine {
     /// before stands, and only what's new is worked on.
     pub fn build_targets(&self, targets: Vec<Target>) -> BuildReport {
         crate::trace::mark(|| "engine run".into());
-        let report = std::thread::scope(|s| {
-            let (tx, rx) = std::sync::mpsc::channel::<Dep>();
-            *self.background.lock().unwrap() = Some(tx);
-            s.spawn(move || {
-                for dep in rx {
-                    // past the thread budget, the queue's worker installs it itself
-                    let install = move || {
-                        self.install_dep(&dep.module, 1, Some(&dep.version), None, Some(&dep));
-                    };
-                    match crate::threads::slot("queued dependency") {
-                        Some(slot) => {
-                            s.spawn(move || {
-                                let _slot = slot;
-                                install()
-                            });
-                        }
-                        None => install(),
-                    }
-                }
-            });
-            let report = self.with_lookahead(s, || self.execute_roots(targets));
-            // closes the channel: the worker ends once the queue is drained, and the scope
-            // waits for the builds still running
-            *self.background.lock().unwrap() = None;
-            report
-        });
-        crate::threads::trace_summary();
+        // the scope ends when every task is done, the ones nothing waits for too
+        let report = std::thread::scope(|s| self.with_workers(s, || self.with_lookahead(s, || self.execute_roots(targets))));
         self.log.finish();
         report
     }
@@ -874,19 +832,10 @@ impl Engine {
         let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Uninstall && targets.len() > 1
             // a test hook: makes discovery order deterministic (tests/bead/t/global_merge.t)
             && std::env::var_os("BEAD_SERIAL_ROOTS").is_none();
-        let outcomes: Vec<DepOutcome> = if parallel {
-            crate::threads::par_map(&targets, "target", |(m, _)| self.started(m), || DepOutcome::Failed, |(m, v)| self.install_module(m, 0, v.as_deref(), None))
+        let outcomes: Vec<DepOutcome> = if self.opts.cmd == Cmd::Uninstall {
+            targets.iter().map(|(module, _)| if self.uninstall_module(module) { DepOutcome::Satisfied } else { DepOutcome::Failed }).collect()
         } else {
-            targets
-                .iter()
-                .map(|(module, version)| {
-                    if self.opts.cmd == Cmd::Uninstall {
-                        if self.uninstall_module(module) { DepOutcome::Satisfied } else { DepOutcome::Failed }
-                    } else {
-                        self.install_module(module, 0, version.as_deref(), None)
-                    }
-                })
-                .collect()
+            self.await_targets(&targets, parallel)
         };
         let roots: Vec<(String, DepOutcome)> = targets.into_iter().map(|(m, _)| m).zip(outcomes).collect();
         if self.opts.scandeps {
@@ -971,74 +920,78 @@ impl Engine {
 
     // ---- task bookkeeping -------------------------------------------------------
 
+    /// A task ended: record its outcome, and the tasks that waited for it go on
     fn finish(&self, id: TaskId, outcome: DepOutcome) {
         // poisoned by a task that panicked holding it: the others still have to finish
         let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         st.done.insert(id, outcome);
         st.waits.remove(&id);
+        // with the state locked: a task about to wait for this one sees it done, or is woken
+        self.sched.wake(id);
         drop(st);
+        // the run itself, waiting for its targets
         self.cv.notify_all();
     }
 
-    /// Wait for `other` on behalf of `me` and return its outcome. None (without waiting)
-    /// if that would be a cycle.
-    fn wait_for(&self, me: Option<TaskId>, other: TaskId) -> Option<DepOutcome> {
-        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(o) = st.done.get(&other) {
-            return Some(o.clone());
-        }
-        if let Some(me) = me {
-            if me == other || st.reaches(other, me) {
-                return None;
-            }
-            st.waits.entry(me).or_default().insert(other);
-        }
-        while !st.done.contains_key(&other) {
-            st = self.cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        if let Some(me) = me
-            && let Some(w) = st.waits.get_mut(&me) {
-                w.remove(&other);
-            }
-        st.done.get(&other).cloned()
-    }
-
-    // ---- install_module ---------------------------------------------------------
-
-    fn install_module(&self, module: &str, depth: usize, version: Option<&str>, parent: Option<TaskId>) -> DepOutcome {
-        self.install_dep(module, depth, version, parent, None)
-    }
-
-    fn install_dep(&self, module: &str, depth: usize, version: Option<&str>, parent: Option<TaskId>, dep: Option<&Dep>) -> DepOutcome {
-        let mut job = Job::new(&self.log);
-
-        // seen: wait for the job already working on it (cpanm: "Already tried")
-        let mut waited = false;
-        let id = loop {
+    /// Ask for a requirement on behalf of `parent` (cpanm's install_module, to where the
+    /// module is known): the task that installs it is started, or found ("Already tried").
+    /// Returns the task to wait for, or None when the requirement is ready (`DepReq::outcome`).
+    /// Asked again once that task is done.
+    fn req_poll(&self, req: &mut DepReq, parent: Option<TaskId>, depth: usize, urgent: bool) -> Option<TaskId> {
+        loop {
+            let waited = match req.state {
+                ReqState::Ready(_) => return None,
+                ReqState::Waiting { other, recheck } => {
+                    let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(outcome) = st.done.get(&other).cloned() else { return Some(other) };
+                    if let Some(me) = parent
+                        && let Some(w) = st.waits.get_mut(&me)
+                    {
+                        w.remove(&other);
+                    }
+                    if !recheck {
+                        req.state = ReqState::Ready(outcome);
+                        return None;
+                    }
+                    // this requirement narrowed what's wanted while `other` was still
+                    // resolving, so its pick may not fit: look again (PER-117)
+                    true
+                }
+                ReqState::New { waited } => waited,
+            };
+            let module = req.module.as_str();
             let mut st = self.state.lock().unwrap();
-            let narrowed = !waited && self.global_merge() && st.work.want(module, version);
+            let narrowed = !waited && self.global_merge() && st.work.want(module, req.version.as_deref());
             if let Some(&other) = st.modules.get(module) {
                 // a requirement that rules out what the module resolved to: resolve it again
                 // (the resolver picks the artifact that satisfies everything)
                 let stale = (narrowed || waited) && st.work.stale(module);
                 if !stale {
-                    drop(st);
-                    if waited {
-                        return self.wait_for(parent, other).unwrap_or(DepOutcome::Satisfied);
+                    if !waited {
+                        if urgent {
+                            self.urgent.lock().unwrap().insert(other);
+                        }
+                        Job::new(&self.log).chat(&format!("Already tried {module}. Skipping.\n"));
                     }
-                    if self.is_urgent() {
-                        self.urgent.lock().unwrap().insert(other);
+                    let recheck = !waited && self.global_merge() && narrowed;
+                    if let Some(outcome) = st.done.get(&other).cloned() {
+                        if recheck {
+                            req.state = ReqState::New { waited: true };
+                            continue;
+                        }
+                        req.state = ReqState::Ready(outcome);
+                        return None;
                     }
-                    job.chat(&format!("Already tried {module}. Skipping.\n"));
-                    // a cycle: proceed as cpanm does (the dependency check afterwards decides)
-                    let Some(outcome) = self.wait_for(parent, other) else { return DepOutcome::Satisfied };
-                    // this requirement narrowed what's wanted while `other` was still
-                    // resolving, so its pick may not fit: look again (PER-117)
-                    if self.global_merge() && narrowed {
-                        waited = true;
-                        continue;
+                    if let Some(me) = parent {
+                        // a cycle: proceed as cpanm does (the dependency check afterwards decides)
+                        if me == other || st.reaches(other, me) {
+                            req.state = ReqState::Ready(DepOutcome::Satisfied);
+                            return None;
+                        }
+                        st.waits.entry(me).or_default().insert(other);
                     }
-                    return outcome;
+                    req.state = ReqState::Waiting { other, recheck };
+                    return Some(other);
                 }
                 st.work.requeue(module);
             }
@@ -1047,47 +1000,130 @@ impl Engine {
             if let Some(p) = parent {
                 st.waits.entry(p).or_default().insert(id);
             }
-            break id;
-        };
-        let urgent = self.is_urgent();
+            drop(st);
+            self.start_task(id, parent, req, depth, urgent);
+            req.state = ReqState::Waiting { other: id, recheck: false };
+            return Some(id);
+        }
+    }
+
+    fn start_task(&self, id: TaskId, parent: Option<TaskId>, req: &DepReq, depth: usize, urgent: bool) {
         if urgent {
             self.urgent.lock().unwrap().insert(id);
         }
-        let _scope = TaskScope::enter(Some(id), urgent);
+        self.sched.spawn(Box::new(Work::new(Job::new(&self.log), id, parent, req, depth, urgent)), Engine::task_start);
+    }
+
+    /// Start installing `dep` when nothing has yet, with no one waiting for it: a head start
+    fn start_ahead(&self, dep: &Dep, depth: usize, parent: Option<TaskId>, urgent: bool) {
+        let mut st = self.state.lock().unwrap();
+        if st.modules.contains_key(&dep.module) {
+            return;
+        }
+        if self.global_merge() {
+            st.work.want(&dep.module, Some(&dep.version));
+        }
+        let id = st.new_task();
+        st.modules.insert(dep.module.clone(), id);
+        if let Some(p) = parent {
+            st.waits.entry(p).or_default().insert(id);
+        }
+        drop(st);
+        self.start_task(id, parent, &DepReq::new(&dep.module, Some(&dep.version), Some(dep)), depth, urgent);
+    }
+
+    /// Ask for each of `reqs` (one after another when `sequential`); the tasks still to
+    /// wait for, none when they're all ready
+    fn reqs_poll(&self, reqs: &mut [DepReq], parent: Option<TaskId>, depth: usize, urgent: bool, sequential: bool) -> Vec<TaskId> {
+        let mut pending = vec![];
+        for r in reqs.iter_mut() {
+            if let Some(id) = self.req_poll(r, parent, depth, urgent) {
+                pending.push(id);
+                if sequential {
+                    break;
+                }
+            }
+        }
+        pending
+    }
+
+    /// Install the run's targets, and wait for them: the one place a thread waits for tasks
+    fn await_targets(&self, targets: &[(String, Option<String>)], parallel: bool) -> Vec<DepOutcome> {
+        let mut reqs: Vec<DepReq> = targets.iter().map(|(m, v)| DepReq::new(m, v.as_deref(), None)).collect();
+        loop {
+            let pending = self.reqs_poll(&mut reqs, None, 0, false, !parallel);
+            if pending.is_empty() {
+                return reqs.iter().map(DepReq::outcome).collect();
+            }
+            let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while pending.iter().all(|i| !st.done.contains_key(i)) {
+                st = self.cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+    }
+
+    /// Wait for `other` on the task's behalf, and end with its outcome; as satisfied when
+    /// waiting would close a cycle
+    fn wait_one(&self, mut w: Box<Work>, other: TaskId) -> Next {
+        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(o) = st.done.get(&other).cloned() {
+            drop(st);
+            return Next::Done(w, o);
+        }
+        if w.id == other || st.reaches(other, w.id) {
+            drop(st);
+            return Next::Done(w, DepOutcome::Satisfied);
+        }
+        st.waits.entry(w.id).or_default().insert(other);
+        drop(st);
+        w.waiting_on = Some(other);
+        Next::Wait(w, vec![other], Engine::waited_one)
+    }
+
+    fn waited_one(&self, mut w: Box<Work>) -> Next {
+        let outcome = w.waiting_on.take().and_then(|other| self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done.get(&other).cloned());
+        Next::Done(w, outcome.unwrap_or(DepOutcome::Satisfied))
+    }
+
+    /// The task ends as the module it's installed as instead does
+    fn redirect_poll(&self, mut w: Box<Work>) -> Next {
+        let Some(mut r) = w.redirect.take() else { return Next::Done(w, DepOutcome::Failed) };
+        match self.req_poll(&mut r, Some(w.id), w.depth, self.is_urgent()) {
+            None => Next::Done(w, r.outcome()),
+            Some(other) => {
+                w.redirect = Some(r);
+                Next::Wait(w, vec![other], Engine::redirect_poll)
+            }
+        }
+    }
+
+    // ---- install_module ---------------------------------------------------------
+
+    /// A task's first step: the module is looked up, and what it resolves to fetched
+    fn task_start(&self, mut w: Box<Work>) -> Next {
         if self.opts.scandeps
-            && let Some(p) = parent
+            && let Some(p) = w.parent
         {
-            self.task_parents.lock().unwrap().insert(id, p);
+            self.task_parents.lock().unwrap().insert(w.id, p);
         }
         // look up what every requirement seen so far allows, not just this one's
-        let merged = self.global_merge().then(|| self.state.lock().unwrap().work.merged(module)).flatten();
-        let version = merged.as_deref().or(version);
+        if self.global_merge()
+            && let Some(merged) = self.state.lock().unwrap().work.merged(&w.module)
+        {
+            w.version = Some(merged);
+        }
         // a test hook: holds a module's lookup open, so another requirement on it arrives
         // while it resolves (tests/bead/t/global_merge_inflight.t)
         if let Some(hold) = std::env::var_os("BEAD_TEST_HOLD_RESOLVE")
-            && hold.to_str() == Some(module)
+            && hold.to_str() == Some(w.module.as_str())
         {
             std::thread::sleep(Duration::from_secs(3));
         }
-        // a bug that panics fails this module, not the run: its waiters must wake (PER-163)
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // a test hook: a bug in a task (tests/bead/t/task_panic.t)
-            if std::env::var_os("BEAD_TEST_PANIC_INSTALL").is_some_and(|m| m.to_str() == Some(module)) {
-                panic!("BEAD_TEST_PANIC_INSTALL {module}");
-            }
-            self.install_module_inner(&mut job, id, module, depth, version, dep)
-        }))
-        .unwrap_or_else(|p| {
-            job.fail(&format!("Installing {module} failed: bead panicked ({}). This is a bug in bead.", panic_message(&*p)), true);
-            DepOutcome::Failed
-        });
-        self.finish(id, outcome.clone());
-        outcome
-    }
-
-    /// Has a thread started on `module`? Then another asking for it only waits for it
-    fn started(&self, module: &str) -> bool {
-        self.state.lock().unwrap().modules.contains_key(module)
+        // a test hook: a bug in a task (tests/bead/t/task_panic.t)
+        if std::env::var_os("BEAD_TEST_PANIC_INSTALL").is_some_and(|m| m.to_str() == Some(w.module.as_str())) {
+            panic!("BEAD_TEST_PANIC_INSTALL {}", w.module);
+        }
+        self.module_start(w)
     }
 
     /// Installs into the artifact repository merge requirements across the whole tree, as Carmel and cpm do (a
@@ -1096,7 +1132,15 @@ impl Engine {
         self.opts.artifact_repo.is_some()
     }
 
-    fn install_module_inner(&self, job: &mut Job, id: TaskId, module: &str, depth: usize, version: Option<&str>, dep: Option<&Dep>) -> DepOutcome {
+    fn module_start(&self, mut w: Box<Work>) -> Next {
+        let module = w.module.clone();
+        let module = module.as_str();
+        let version = w.version.clone();
+        let version = version.as_deref();
+        let dep = w.dep.clone();
+        let dep = dep.as_ref();
+        let depth = w.depth;
+        let job = &mut w.job;
         let ranged = version.is_some_and(|v| !v.is_empty() && v != "0");
         let keep = match self.opts.keep_satisfying_targets {
             KeepSatisfying::No => false,
@@ -1116,12 +1160,12 @@ impl Engine {
                 } else {
                     job.diag(&msg, true);
                 }
-                return DepOutcome::Satisfied;
+                return Next::Done(w, DepOutcome::Satisfied);
             }
         }
 
         let _ = (take_lookup_errors(), take_fetch_error());
-        let Some(mut dist) = self.picked(module, version).or_else(|| self.resolve_name(job, module, version, dep)) else {
+        let Some(dist) = self.picked(module, version).or_else(|| self.resolve_name(job, module, version, dep)) else {
             let what = match version {
                 Some(v) => format!("{module} ({v})"),
                 None => module.to_string(),
@@ -1141,7 +1185,7 @@ impl Engine {
             }
             // bead's own commands explain a missing module themselves
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
-            return DepOutcome::Failed;
+            return Next::Done(w, DepOutcome::Failed);
         };
         // a module the cpanfile takes from a url or git has no CPAN name: cpm names it by that
         let is_package = !module.is_empty() && module.split("::").all(|w| w.chars().next().is_some_and(|c| !c.is_ascii_digit()) && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
@@ -1157,18 +1201,32 @@ impl Engine {
             })
         {
             job.chat(&format!("{module} is in {}, which the cpanfile takes from elsewhere for {pinned}\n", dist.dist));
-            return self.install_dep(&pinned, depth, None, Some(id), None);
+            w.redirect = Some(DepReq::new(&pinned, None, None));
+            return self.redirect_poll(w);
         }
         // a release that needs a newer perl than the cpanfile's requires 'perl' is passed over
         // (PER-35), by what's known before it's fetched (the artifact's META when it's built,
         // else MetaCPAN's answer if it's cached), then by the archive's META. Each pass of
-        // the loop is a release; a few, in case META lies
-        let ceiling = self.perl_ceiling.as_ref().filter(|_| self.perl_ceiling_applies(module, version, &dist, dep));
-        let mut tries = 0;
-        let mut working = false;
+        // `release_step` is a release; a few, in case META lies
+        w.use_ceiling = self.perl_ceiling.is_some() && self.perl_ceiling_applies(module, version, &dist, dep);
+        w.dist = Some(dist);
+        self.release_step(w)
+    }
+
+    /// The release picked for the task's module: its build in the artifact repository is
+    /// used, or it's fetched and built. Run again for an older release when this one needs
+    /// a newer perl, and after waiting for another process that's building it.
+    fn release_step(&self, mut w: Box<Work>) -> Next {
+        let module = w.module.clone();
+        let module = module.as_str();
+        let version = w.version.clone();
+        let version = version.as_deref();
+        let id = w.id;
+        let Some(mut dist) = w.dist.take() else { return Next::Done(w, DepOutcome::Failed) };
+        let ceiling = self.perl_ceiling.as_ref().filter(|_| w.use_ceiling);
         let dir = loop {
             // a pass for another release lets go of the last one's lock before it waits on anything
-            job.build_lock = None;
+            w.job.build_lock = None;
             if self.global_merge()
                 && let Some(v) = dist.module_version.clone().or_else(|| (!dist.version.is_empty()).then(|| dist.version.clone()))
             {
@@ -1183,8 +1241,8 @@ impl Engine {
                 match st.dists.get(&key) {
                     Some(&other) if other != id => {
                         drop(st);
-                        job.chat(&format!("Already tried {}. Skipping.\n", if dist.distvname.is_empty() { module } else { &dist.distvname }));
-                        return self.wait_for(Some(id), other).unwrap_or(DepOutcome::Satisfied);
+                        w.job.chat(&format!("Already tried {}. Skipping.\n", if dist.distvname.is_empty() { module } else { &dist.distvname }));
+                        return self.wait_one(w, other);
                     }
                     _ => {
                         st.dists.insert(key, id);
@@ -1194,14 +1252,14 @@ impl Engine {
 
             if self.opts.cmd == Cmd::Info {
                 println!("{}/{}", dist.cpanid, dist.filename);
-                return DepOutcome::Satisfied;
+                return Next::Done(w, DepOutcome::Satisfied);
             }
 
             if let Some(dmod) = dist.module.clone() {
                 let mv = dist.module_version.clone().unwrap_or_default();
                 if !satisfy_version(&mv, version.unwrap_or("0")) {
-                    job.diag(&format!("Found {} {} which doesn't satisfy {}.\n", dmod, mv, version.unwrap_or("")), !self.opts.no_summary);
-                    return DepOutcome::Failed;
+                    w.job.diag(&format!("Found {} {} which doesn't satisfy {}.\n", dmod, mv, version.unwrap_or("")), !self.opts.no_summary);
+                    return Next::Done(w, DepOutcome::Failed);
                 }
                 let requirement = match &dist.module_version {
                     Some(v) if !v.is_empty() => format!("{}{}", if version.is_some() { "==" } else { "" }, v),
@@ -1210,89 +1268,102 @@ impl Engine {
                 let (ok, local) = self.check_module(&dmod, &requirement);
                 if self.opts.skip_installed && ok {
                     let installed = local.unwrap_or_default();
-                    job.emit(&Event::Satisfied { module: &dmod, version: &installed, latest: true, quiet: self.opts.quiet_satisfied_targets });
+                    w.job.emit(&Event::Satisfied { module: &dmod, version: &installed, latest: true, quiet: self.opts.quiet_satisfied_targets });
                     let msg = format!("{dmod} is up to date. ({installed})\n");
                     if self.opts.quiet_satisfied_targets {
-                        job.chat(&msg);
+                        w.job.chat(&msg);
                     } else {
-                        job.diag(&msg, true);
+                        w.job.diag(&msg, true);
                     }
-                    return DepOutcome::Satisfied;
+                    return Next::Done(w, DepOutcome::Satisfied);
                 }
             }
 
             if dist.dist == "perl" {
-                job.diag(&format!("skipping {}\n", dist.pathname.clone().unwrap_or_default()), false);
-                return DepOutcome::Satisfied;
+                w.job.diag(&format!("skipping {}\n", dist.pathname.clone().unwrap_or_default()), false);
+                return Next::Done(w, DepOutcome::Satisfied);
             }
 
-            if let Some(c) = ceiling.filter(|_| tries < 4) {
+            if let Some(c) = ceiling.filter(|_| w.tries < 4) {
                 let want = match self.prebuilt(&dist) {
                     Some(p) => crate::store::load_meta(&p).and_then(|m| meta_perl(&m)),
                     None => dist.pathname.as_deref().and_then(|p| crate::cooldown::cached_release_perl(&self.cache_dir, &crate::dist::expand_pause_path(p))),
                 };
-                match self.older_for_perl(job, module, version, &dist, want, c) {
+                match self.older_for_perl(&mut w.job, module, version, &dist, want, c) {
                     PerlPick::Older(older) => {
-                        (dist, tries) = (*older, tries + 1);
+                        dist = *older;
+                        w.tries += 1;
                         continue;
                     }
-                    PerlPick::Refused => return DepOutcome::Failed,
+                    PerlPick::Refused => return Next::Done(w, DepOutcome::Failed),
                     PerlPick::Fits => {}
                 }
             }
 
             let pref = self.pref(&dist);
             if let Some(a) = pref.as_deref().filter(|a| a.disabled) {
-                job.fail(&format!("{} is disabled by distroprefs {}", dist.distvname, a.label), true);
-                return DepOutcome::Failed;
+                w.job.fail(&format!("{} is disabled by distroprefs {}", dist.distvname, a.label), true);
+                return Next::Done(w, DepOutcome::Failed);
             }
             // not built yet: another process sharing the artifact repository may be building
             // it, so wait for that one and look again
             if self.prebuilt(&dist).is_none() {
-                job.build_lock = self.lock_build(job, &dist);
+                match self.lock_build(&dist) {
+                    Ok(lock) => w.job.build_lock = lock,
+                    Err(name) => {
+                        if !std::mem::replace(&mut w.lock_announced, true) {
+                            w.job.emit(&Event::WaitingForBuild { dist: &name });
+                        }
+                        w.dist = Some(dist);
+                        return Next::Later(w, sched::LOCK_POLL, Engine::release_step);
+                    }
+                }
             }
             if let Some(prebuilt) = self.prebuilt(&dist) {
-                job.build_lock = None;
+                w.job.build_lock = None;
                 if let Some(a) = &pref {
-                    self.announce_pref(job, &dist, a);
+                    self.announce_pref(&mut w.job, &dist, a);
                 }
-                return self.install_prebuilt(job, id, &dist, &prebuilt, depth);
+                w.dist = Some(dist);
+                return self.prebuilt_start(w, prebuilt);
             }
 
-            if !std::mem::replace(&mut working, true) {
-                job.emit(&Event::Working { module });
+            if !std::mem::replace(&mut w.working, true) {
+                w.job.emit(&Event::Working { module });
             }
 
             let dir = match dist.dir.clone() {
                 Some(d) => Some(d),
-                None => self.fetch_module(job, &mut dist),
+                None => self.fetch_module(&mut w.job, &mut dist),
             };
             let Some(dir) = dir else {
                 let why = take_fetch_error().unwrap_or_default();
                 let name = if dist.distvname.is_empty() { dist.uris.first().map(|u| mask_uri_passwords(u)).unwrap_or_default() } else { dist.distvname.clone() };
-                job.fail(&format!("Failed to fetch distribution {name}{}", if why.is_empty() { String::new() } else { format!(": {why}") }), true);
+                w.job.fail(&format!("Failed to fetch distribution {name}{}", if why.is_empty() { String::new() } else { format!(": {why}") }), true);
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
-                return DepOutcome::Failed;
+                return Next::Done(w, DepOutcome::Failed);
             };
-            if let Some(c) = ceiling.filter(|_| tries < 4) {
-                match self.older_for_perl(job, module, version, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m)), c) {
+            if let Some(c) = ceiling.filter(|_| w.tries < 4) {
+                match self.older_for_perl(&mut w.job, module, version, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m)), c) {
                     PerlPick::Older(older) => {
-                        (dist, tries) = (*older, tries + 1);
+                        dist = *older;
+                        w.tries += 1;
                         continue;
                     }
-                    PerlPick::Refused => return DepOutcome::Failed,
+                    PerlPick::Refused => return Next::Done(w, DepOutcome::Failed),
                     PerlPick::Fits => {}
                 }
             }
             break dir;
         };
+        let job = &mut w.job;
         if let Some(a) = self.pref(&dist) {
             self.announce_pref(job, &dist, &a);
             if !a.patches.is_empty() {
                 job.chat(&format!("Applying {} patch(es) from distroprefs {}\n", a.patches.len(), a.label));
                 if let Err(e) = crate::distroprefs::apply_patches(&a, &dir, &|s| self.log.log(s)) {
                     job.fail(&format!("{e} to {} (distroprefs {}). See {} for details.", dist.distvname, a.label, self.log.path.display()), true);
-                    return DepOutcome::Failed;
+                    return Next::Done(w, DepOutcome::Failed);
                 }
             }
         }
@@ -1302,17 +1373,16 @@ impl Engine {
         if self.opts.cmd == Cmd::Look {
             let Ok(shell) = std::env::var("SHELL") else {
                 job.fail("Can't look: SHELL isn't set", true);
-                return DepOutcome::Failed;
+                return Next::Done(w, DepOutcome::Failed);
             };
             job.diag(&format!("Entering {} with {shell}\n", dir.display()), true);
             let ok = std::process::Command::new(&shell).current_dir(&dir).status().is_ok_and(|s| s.success());
-            return if ok { DepOutcome::Satisfied } else { DepOutcome::Failed };
+            return Next::Done(w, if ok { DepOutcome::Satisfied } else { DepOutcome::Failed });
         }
 
-        let outcome = self.build_stuff(job, id, module, &dist, &dir, depth);
-        job.build_lock = None;
-        crate::trace::mark(|| format!("done {}", trace_name(&dir)));
-        outcome
+        w.dist = Some(dist);
+        w.dir = Some(dir);
+        self.build_start(w)
     }
 
     // ---- artifact repository -----------------------------------------------------------
@@ -1369,33 +1439,31 @@ impl Engine {
     }
 
     /// The dist's build lock (PER-193), for a CPAN release built into the artifact
-    /// repository: taken at once, or after waiting for the process that holds it. Held
-    /// while this job fetches, configures, builds and imports the dist, and let go while it
-    /// waits for anything else (install_deps), so two processes never wait on each other.
-    fn lock_build(&self, job: &mut Job, dist: &Dist) -> Option<crate::store::BuildLock> {
-        let repo = self.opts.artifact_repo.as_ref()?;
+    /// repository. Held while this job fetches, configures, builds and imports the dist,
+    /// and let go while it waits for anything else (its dependencies), so two processes
+    /// never wait on each other. Err with the dist's name when another process holds it:
+    /// the task looks again in a while, holding no thread meanwhile.
+    fn lock_build(&self, dist: &Dist) -> Result<Option<crate::store::BuildLock>, String> {
+        let Some(repo) = self.opts.artifact_repo.as_ref() else { return Ok(None) };
         if dist.distvname.is_empty() || dist.source != Source::Cpan {
-            return None;
+            return Ok(None);
         }
-        let path = crate::store::BuildLock::path(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname)
-            .map_err(|e| self.log.log(&format!("-> no build lock: {e}\n")))
-            .ok()?;
-        self.take_build_lock(job, &path, &dist.distvname)
+        let Ok(path) = crate::store::BuildLock::path(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname).map_err(|e| self.log.log(&format!("-> no build lock: {e}\n"))) else {
+            return Ok(None);
+        };
+        self.take_build_lock(&path, &dist.distvname)
     }
 
-    fn take_build_lock(&self, job: &mut Job, path: &Path, name: &str) -> Option<crate::store::BuildLock> {
-        let lock = crate::store::BuildLock::take(path, name, false).and_then(|l| match l {
-            Some(l) => Ok(Some(l)),
-            None => {
-                job.emit(&Event::WaitingForBuild { dist: name });
-                crate::store::BuildLock::take(path, name, true)
+    fn take_build_lock(&self, path: &Path, name: &str) -> Result<Option<crate::store::BuildLock>, String> {
+        match crate::store::BuildLock::take(path, name, false) {
+            Ok(Some(l)) => Ok(Some(l)),
+            Ok(None) => Err(name.to_string()),
+            Err(e) => {
+                // building without it is what bead did before: the first import still wins
+                self.log.log(&format!("-> can't lock {}: {e}\n", path.display()));
+                Ok(None)
             }
-        });
-        lock.unwrap_or_else(|e| {
-            // building without it is what bead did before: the first import still wins
-            self.log.log(&format!("-> can't lock {}: {e}\n", path.display()));
-            None
-        })
+        }
     }
 
     fn prebuilt(&self, dist: &Dist) -> Option<PathBuf> {
@@ -1410,35 +1478,44 @@ impl Engine {
         dir.join("blib/meta/install.json").is_file().then_some(dir)
     }
 
-    /// Use a prebuilt artifact: satisfy its dependencies, then copy its blib into the lib.
-    fn install_prebuilt(&self, job: &mut Job, id: TaskId, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
-        job.emit(&Event::UsingArtifact { dir });
-        let meta = crate::store::load_meta(dir).unwrap_or_default();
+    /// The dist is built already (`dir`, in the artifact repository): install what it needs
+    /// at run time, then use it
+    fn prebuilt_start(&self, mut w: Box<Work>, dir: PathBuf) -> Next {
+        w.job.emit(&Event::UsingArtifact { dir: &dir });
+        let meta = crate::store::load_meta(&dir).unwrap_or_default();
+        let distvname = w.dist.as_ref().map(|d| d.distvname.clone()).unwrap_or_default();
         // it's built: what its users need is its runtime dependencies, not its build ones
         // (a target's with the features asked for, as when it's built here)
-        let deps = match meta.effective_prereqs(&self.features_for(&meta, depth)).and_then(|p| deps_from_prereqs(&p, &["runtime"], &self.opts.install_types)) {
+        let deps = match meta.effective_prereqs(&self.features_for(&meta, w.depth)).and_then(|p| deps_from_prereqs(&p, &["runtime"], &self.opts.install_types)) {
             Ok(d) => d,
             Err(e) => {
-                job.fail(&format!("{}: {e}", dist.distvname), true);
-                return DepOutcome::Failed;
+                w.job.fail(&format!("{distvname}: {e}"), true);
+                return Next::Done(w, DepOutcome::Failed);
             }
         };
-        if !self.install_deps_bailout(job, id, &dist.distvname, depth, &deps) {
-            return DepOutcome::Failed;
+        w.prebuilt = Some(dir);
+        self.deps_await(w, &distvname, deps, false, Engine::prebuilt_done)
+    }
+
+    fn prebuilt_done(&self, mut w: Box<Work>) -> Next {
+        let (Some(dir), Some(distvname)) = (w.prebuilt.take(), w.dist.as_ref().map(|d| d.distvname.clone())) else { return Next::Done(w, DepOutcome::Failed) };
+        if !w.deps_ok {
+            return Next::Done(w, DepOutcome::Failed);
         }
+        let job = &mut w.job;
         if let Some(base) = &self.local_lib
             && !self.opts.no_staging
         {
             let _g = self.install_lock.lock().unwrap();
-            if let Err(e) = crate::store::rollout(&self.perl.path, dir, Path::new(base), &self.perl.archname, None) {
-                job.fail(&format!("Installing the artifact {} failed: {}", dist.distvname, e), true);
-                return DepOutcome::Failed;
+            if let Err(e) = crate::store::rollout(&self.perl.path, &dir, Path::new(base), &self.perl.archname, None) {
+                job.fail(&format!("Installing the artifact {distvname} failed: {e}"), true);
+                return Next::Done(w, DepOutcome::Failed);
             }
         }
-        job.emit(&Event::Finished { dist: &dist.distvname, how: Done::Prebuilt { into_lib: !self.opts.store_install } });
-        self.artifacts.lock().unwrap().push(dir.to_path_buf());
-        self.record_closure(dir, job);
-        DepOutcome::Artifact(dir.to_path_buf())
+        job.emit(&Event::Finished { dist: &distvname, how: Done::Prebuilt { into_lib: !self.opts.store_install } });
+        self.artifacts.lock().unwrap().push(dir.clone());
+        self.record_closure(&dir, job);
+        Next::Done(w, DepOutcome::Artifact(dir))
     }
 
     fn record_closure(&self, artifact: &Path, job: &Job) {
@@ -2405,11 +2482,23 @@ impl Engine {
 
     // ---- dependencies -----------------------------------------------------------
 
-    fn install_deps(&self, job: &mut Job, id: TaskId, depth: usize, deps: &[Dep]) -> (bool, Vec<String>) {
-        let mut install: Vec<Dep> = vec![];
+    /// Install `deps` for the task, then go on with `then`, which finds in `deps_ok`
+    /// whether they all installed (when not, the bailout is already said)
+    fn deps_await(&self, mut w: Box<Work>, target: &str, deps: Vec<Dep>, urgent: bool, then: Cont) -> Next {
+        let dw = self.deps_begin(&mut w.job, w.id, w.depth, target, deps, urgent, then);
+        w.wait = Some(dw);
+        self.deps_poll(w)
+    }
+
+    /// The dependencies among `deps` that need installing (cpanm's install_deps), started:
+    /// all at once, or the first of them with `-j1`. `urgent`: the dist can't configure
+    /// without them, so they go first.
+    #[allow(clippy::too_many_arguments)]
+    fn deps_begin(&self, job: &mut Job, id: TaskId, depth: usize, target: &str, deps: Vec<Dep>, urgent: bool, then: Cont) -> DepWait {
+        let mut install: Vec<&Dep> = vec![];
         let mut seen = HashSet::new();
         let mut fail = vec![];
-        for dep in deps {
+        for dep in &deps {
             if seen.contains(&dep.module) {
                 continue;
             }
@@ -2419,7 +2508,7 @@ impl Engine {
                     fail.push("perl".to_string());
                 }
             } else if self.should_install(job, &dep.module, &dep.version) {
-                install.push(dep.clone());
+                install.push(dep);
                 seen.insert(dep.module.clone());
             }
         }
@@ -2433,28 +2522,73 @@ impl Engine {
         // this job's build lock isn't held while it waits for others (one of them may be
         // waiting for it, in another process)
         let held = if install.is_empty() { None } else { job.build_lock.take().map(|l| l.release()) };
-        let outcomes: Vec<DepOutcome> = if install.len() == 1 || self.opts.jobs == 1 {
-            install.iter().map(|dep| self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))).collect()
-        } else {
-            let urgent = self.is_urgent();
-            crate::threads::par_map(&install, "dependency", |dep| self.started(&dep.module), || DepOutcome::Failed, |dep| {
-                let _scope = TaskScope::enter(None, urgent);
-                self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep))
-            })
-        };
-        if let Some((path, name)) = held {
-            job.build_lock = self.take_build_lock(job, &path, &name);
-        }
+        let mut reqs: Vec<DepReq> = install.iter().map(|d| DepReq::new(&d.module, Some(&d.version), Some(d))).collect();
+        let sequential = reqs.len() == 1 || self.opts.jobs == 1;
+        let urgent = !crate::disabled("config-first") && (urgent || self.is_urgent());
+        self.reqs_poll(&mut reqs, Some(id), depth + 1, urgent, sequential);
+        DepWait { deps, reqs, fail, sequential, urgent, held, announced: false, unlock: false, job: None, target: target.to_string(), then }
+    }
 
+    /// The task's dependencies are done, or some are: wait for the rest, then take the
+    /// build lock again and go on
+    fn deps_poll(&self, mut w: Box<Work>) -> Next {
+        let Some(mut dw) = w.wait.take() else { return Next::Done(w, DepOutcome::Failed) };
+        let pending = self.reqs_poll(&mut dw.reqs, Some(w.id), w.depth + 1, dw.urgent, dw.sequential);
+        if !pending.is_empty() {
+            if dw.unlock {
+                w.job.build_lock = None;
+            }
+            w.wait = Some(dw);
+            return Next::Wait(w, pending, Engine::deps_poll);
+        }
+        if let Some((path, name)) = dw.held.take() {
+            match self.take_build_lock(&path, &name) {
+                Ok(lock) => w.job.build_lock = lock,
+                // another process took it meanwhile: it's building the dist
+                Err(_) => {
+                    if !std::mem::replace(&mut dw.announced, true) {
+                        w.job.emit(&Event::WaitingForBuild { dist: &name });
+                    }
+                    dw.held = Some((path, name));
+                    w.wait = Some(dw);
+                    return Next::Later(w, sched::LOCK_POLL, Engine::deps_poll);
+                }
+            }
+        }
+        let mut own = dw.job.take();
+        let job = own.as_mut().unwrap_or(&mut w.job);
+        let (ok, fail) = self.deps_finish(job, &dw);
+        if !ok {
+            job.fail(&format!("Installing the dependencies failed: {}", fail.join(", ")), true);
+            job.fail(&format!("Bailing out the installation for {}.", dw.target), true);
+            self.bailed.lock().unwrap().insert(dw.target.clone(), fail);
+        }
+        // what was installed for another job of the task (the requirements that install
+        // alongside its build) is the task's
+        if let Some(own) = own {
+            for p in own.closure {
+                if !w.job.closure.contains(&p) {
+                    w.job.closure.push(p);
+                }
+            }
+            w.job.providers.extend(own.providers);
+        }
+        w.deps_ok = ok;
+        (dw.then)(self, w)
+    }
+
+    /// Whether the dependencies installed, and what didn't
+    fn deps_finish(&self, job: &mut Job, dw: &DepWait) -> (bool, Vec<String>) {
+        let mut fail = dw.fail.clone();
         if self.opts.scandeps {
             return (true, vec![]);
         }
         if self.opts.no_staging {
             // nothing was installed anywhere: the outcomes are the answer
             let closures = self.closures.lock().unwrap();
-            for o in &outcomes {
-                if let DepOutcome::Artifact(p) = o {
-                    for a in closures.get(p).map(|c| c.as_slice()).unwrap_or(std::slice::from_ref(p)) {
+            for r in &dw.reqs {
+                if let DepOutcome::Artifact(p) = r.outcome() {
+                    for a in closures.get(&p).map(|c| c.as_slice()).unwrap_or(std::slice::from_ref(&p)) {
                         if !job.closure.contains(a) {
                             job.closure.push(a.clone());
                         }
@@ -2462,8 +2596,10 @@ impl Engine {
                 }
             }
             drop(closures);
-            for (dep, o) in install.iter().zip(&outcomes) {
-                let to = match o {
+            for r in &dw.reqs {
+                let Some(dep) = &r.dep else { continue };
+                let o = r.outcome();
+                let to = match &o {
                     DepOutcome::Artifact(p) => Some(Some(p.clone())),
                     DepOutcome::Satisfied => Some(None),
                     DepOutcome::Failed => None,
@@ -2477,25 +2613,12 @@ impl Engine {
             }
             return (fail.is_empty(), fail);
         }
-        let mut not_ok = self.unsatisfied_deps(deps);
+        let mut not_ok = self.unsatisfied_deps(&dw.deps);
         if !fail.is_empty() && not_ok.is_empty() {
             not_ok = fail;
         }
         (not_ok.is_empty(), not_ok)
     }
-
-    fn install_deps_bailout(&self, job: &mut Job, id: TaskId, target: &str, depth: usize, deps: &[Dep]) -> bool {
-        let (ok, fail) = self.install_deps(job, id, depth, deps);
-        if !ok {
-            job.fail(&format!("Installing the dependencies failed: {}", fail.join(", ")), true);
-            job.fail(&format!("Bailing out the installation for {target}."), true);
-            self.bailed.lock().unwrap().insert(target.to_string(), fail);
-            return false;
-        }
-        true
-    }
-
-    // ---- build ------------------------------------------------------------------
 
     fn features_for(&self, meta: &Meta, depth: usize) -> Vec<String> {
         self.features_from(&meta.features, depth)
@@ -2553,52 +2676,44 @@ impl Engine {
         (self.opts.installdeps && depth == 0) || self.opts.showdeps || self.opts.scandeps
     }
 
-    /// `build_stuff`, starting at once the requirements a static META declares
-    /// (`dynamic_config: 0`, so they're exactly what MYMETA will say): they configure and
-    /// build while this dist does, and a long build deep in the tree (Net-SSLeay under
-    /// LWP-Protocol-https) starts before the dists above it have configured (PER-36). The
-    /// dependency step then finds them done or in progress ("Already tried").
-    fn build_stuff(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
-        self.state.lock().unwrap().builds.insert(id, BuildNode { xs: compiles_c(dir), ..Default::default() });
-        self.queue_requirements(dir);
+    /// The dist is unpacked (cpanm's build_stuff). The requirements a static META declares
+    /// (`dynamic_config: 0`, so they're exactly what MYMETA will say) start at once: they
+    /// configure and build while this dist does, and a long build deep in the tree
+    /// (Net-SSLeay under LWP-Protocol-https) starts before the dists above it have
+    /// configured (PER-36). The dependency step then finds them done or in progress
+    /// ("Already tried").
+    fn build_start(&self, mut w: Box<Work>) -> Next {
+        let (Some(dir), id, depth) = (w.dir.clone(), w.id, w.depth) else { return Next::Done(w, DepOutcome::Failed) };
+        self.state.lock().unwrap().builds.insert(id, BuildNode { xs: compiles_c(&dir), ..Default::default() });
+        self.queue_requirements(&dir);
         let early = self.opts.no_staging
             && self.opts.notest
             && self.opts.jobs > 1
             && self.opts.cmd == Cmd::Install
             && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only || self.deps_only(depth))
             && !crate::disabled("static-early");
-        let meta = if early { Meta::load_first(dir, &["META.json", "META.yml"]).map(|(_, m)| m).filter(|m| m.dynamic_config == Some(false)) } else { None };
-        let Some(meta) = meta else {
-            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
-        };
+        let meta = if early { Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).filter(|m| m.dynamic_config == Some(false)) } else { None };
         // one its requirements can't be merged for goes the usual way, which fails it once
-        let Ok(mut deps) = meta.effective_prereqs(&self.features_for(&meta, depth)).and_then(|p| deps_from_prereqs(&p, &["build", "runtime"], &self.opts.install_types)) else {
-            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
-        };
-        self.merge_with_cpanfile(&mut deps, false);
-        let early: Vec<Dep> = deps.into_iter().filter(|d| d.is_requirement() && d.module != "perl" && self.should_install(job, &d.module, &d.version)).collect();
-        if early.is_empty() {
-            return self.build_stuff_inner(job, id, stuff, dist, dir, depth);
-        }
-        // a head start only: past the thread budget it's skipped, and the dependency is
-        // installed when the dist asks for it
-        let urgent = self.is_urgent();
-        std::thread::scope(|s| {
-            // one another thread has started needs no head start
-            for dep in early.iter().filter(|d| !self.started(&d.module)) {
-                crate::threads::spawn(s, "static-early dependency", move || {
-                    let _scope = TaskScope::enter(None, urgent);
-                    self.install_dep(&dep.module, depth + 1, Some(&dep.version), Some(id), Some(dep));
-                });
+        if let Some(meta) = meta
+            && let Ok(mut deps) = meta.effective_prereqs(&self.features_for(&meta, depth)).and_then(|p| deps_from_prereqs(&p, &["build", "runtime"], &self.opts.install_types))
+        {
+            self.merge_with_cpanfile(&mut deps, false);
+            let urgent = self.is_urgent();
+            for dep in deps.iter().filter(|d| d.is_requirement() && d.module != "perl") {
+                if self.should_install(&mut w.job, &dep.module, &dep.version) {
+                    self.start_ahead(dep, depth + 1, Some(id), urgent);
+                }
             }
-            let outcome = self.build_stuff_inner(job, id, stuff, dist, dir, depth);
-            // not held while the scope waits for the head-start threads
-            job.build_lock = None;
-            outcome
-        })
+        }
+        self.build_prepare(w)
     }
 
-    fn build_stuff_inner(&self, job: &mut Job, id: TaskId, stuff: &str, dist: &Dist, dir: &Path, depth: usize) -> DepOutcome {
+    /// What the dist needs before it can configure
+    fn build_prepare(&self, mut w: Box<Work>) -> Next {
+        let (Some(dir), Some(dist)) = (w.dir.clone(), w.dist.clone()) else { return Next::Done(w, DepOutcome::Failed) };
+        let (dir, dist) = (dir.as_path(), &dist);
+        let depth = w.depth;
+        let job = &mut w.job;
         let build_opts = self.build_options(dist);
         if let Some(o) = build_opts {
             job.configure_args = o.configure_args.clone();
@@ -2634,7 +2749,7 @@ impl Engine {
                 Ok(d) => d,
                 Err(e) => {
                     job.fail(&format!("{}: {e}", dist.distvname), true);
-                    return DepOutcome::Failed;
+                    return Next::Done(w, DepOutcome::Failed);
                 }
             }
         } else {
@@ -2658,58 +2773,89 @@ impl Engine {
         let skip_configure = self.opts.skip_configure || static_install || (no_dynamic && self.deps_only(depth));
         // a static install needs no configure deps, but a project's snapshot pins them (as
         // Carmel's does): build them into the artifact repository anyway, so the snapshot is the same
-        // whether or not this dist happened to install statically
-        let pin_config_deps = static_install && self.opts.pin_configure_deps;
-        if pin_config_deps {
-            // nothing here needs them: in the background, unless there's no background
-            let bg = self.background.lock().unwrap().clone();
-            match bg {
-                Some(tx) => {
-                    for d in config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl" && self.should_install(job, &d.module, &d.version)) {
-                        let _ = tx.send(d.clone());
-                    }
-                }
-                None => {
-                    if !self.install_deps_bailout(job, id, &target, depth, &config_deps) {
-                        return DepOutcome::Failed;
-                    }
+        // whether or not this dist happened to install statically. Nothing here needs
+        // them: no one waits for them, and the run ends when they're done
+        if static_install && self.opts.pin_configure_deps {
+            for d in config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl") {
+                if self.should_install(job, &d.module, &d.version) {
+                    self.start_ahead(d, 1, None, false);
                 }
             }
         }
-        if !skip_configure && !{
-            // a dist waits on these before it can configure: they go first
-            let _scope = TaskScope::enter(CUR_TASK.get(), true);
-            self.install_deps_bailout(job, id, &target, depth, &config_deps)
-        } {
-            return DepOutcome::Failed;
+        w.build = Some(Box::new(Build {
+            meta,
+            has_meta,
+            has_skeleton,
+            static_install,
+            skip_configure,
+            config_deps: config_deps.clone(),
+            target: target.clone(),
+            state: ConfigureState::default(),
+            provides: None,
+            meta_name: String::new(),
+            meta_version: String::new(),
+            distname: String::new(),
+            later_deps: vec![],
+            later: None,
+            built: None,
+        }));
+        if skip_configure {
+            w.deps_ok = true;
+            return self.build_configure(w);
         }
-        crate::trace::mark(|| format!("configurable {}", trace_name(dir)));
+        // a dist waits on these before it can configure: they go first
+        self.deps_await(w, &target, config_deps, true, Engine::build_configure)
+    }
 
-        let state = if static_install {
-            job.chat("Distribution opts in x_static_install: 1\n");
-            job.start(Step::Configure(target.clone()));
-            let ok = crate::static_install::write_mymeta(dir);
-            job.ok(if ok { "OK" } else { "N/A" });
-            ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None }
-        } else {
-            job.start(Step::Configure(target.clone()));
-            let st = self.configure_this(job, dist, dir, &meta, depth);
-            if !st.configured_ok {
-                job.record_failure(&format!("Configuring {target}"));
-            }
-            if st.configured_ok
-                && let Some(a) = &job.pref
-                && let Err(e) = crate::distroprefs::add_depends(a, dir)
-            {
-                job.fail(&format!("Adding the depends of distroprefs {} to MYMETA.json failed: {e}", a.label), false);
-            }
-            job.ok(if st.configured_ok { "OK" } else { "N/A" });
-            st
-        };
+    /// The configure requirements are there: configure
+    fn build_configure(&self, mut w: Box<Work>) -> Next {
+        if !w.deps_ok {
+            return Next::Done(w, DepOutcome::Failed);
+        }
+        let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_mut()) else { return Next::Done(w, DepOutcome::Failed) };
+        crate::trace::mark(|| format!("configurable {}", trace_name(&dir)));
+        if !b.static_install {
+            return Next::Cpu(w, StepKind::Configure, Engine::build_configure_run);
+        }
+        w.job.chat("Distribution opts in x_static_install: 1\n");
+        w.job.start(Step::Configure(b.target.clone()));
+        let ok = crate::static_install::write_mymeta(&dir);
+        w.job.ok(if ok { "OK" } else { "N/A" });
+        b.state = ConfigureState { configured: true, configured_ok: ok, use_module_build: false, cpanfile: None };
+        self.build_deps(w)
+    }
 
+    /// Makefile.PL or Build.PL, holding a build slot
+    fn build_configure_run(&self, mut w: Box<Work>) -> Next {
+        let (Some(dir), Some(dist), Some(b)) = (w.dir.clone(), w.dist.clone(), w.build.as_mut()) else { return Next::Done(w, DepOutcome::Failed) };
+        let job = &mut w.job;
+        job.start(Step::Configure(b.target.clone()));
+        let st = self.configure_this(job, &dist, &dir, &b.meta, w.depth);
+        if !st.configured_ok {
+            job.record_failure(&format!("Configuring {}", b.target));
+        }
+        if st.configured_ok
+            && let Some(a) = &job.pref
+            && let Err(e) = crate::distroprefs::add_depends(a, &dir)
+        {
+            job.fail(&format!("Adding the depends of distroprefs {} to MYMETA.json failed: {e}", a.label), false);
+        }
+        job.ok(if st.configured_ok { "OK" } else { "N/A" });
+        b.state = st;
+        Next::Go(w, Engine::build_deps)
+    }
+
+    /// Configured: what MYMETA says the dist needs to build, test and run
+    fn build_deps(&self, mut w: Box<Work>) -> Next {
+        let (Some(dir), Some(dist), Some(mut b)) = (w.dir.clone(), w.dist.clone(), w.build.take()) else { return Next::Done(w, DepOutcome::Failed) };
+        let (dir, dist) = (dir.as_path(), &dist);
+        let (id, depth) = (w.id, w.depth);
+        let stuff = w.module.clone();
+        let stuff = stuff.as_str();
+        let job = &mut w.job;
         // provides, as cpanm does it: after configure, before the build generates files
         // (a artifact needs them whatever its source: they're how it's found again)
-        let provides = if ((has_meta || has_skeleton) && dist.source == Source::Cpan) || self.opts.artifact_repo.is_some() { Some(self.provides_for(dir, &meta)) } else { None };
+        b.provides = if ((b.has_meta || b.has_skeleton) && dist.source == Source::Cpan) || self.opts.artifact_repo.is_some() { Some(self.provides_for(dir, &b.meta)) } else { None };
 
         let mut want_phases: Vec<&str> = if self.opts.notest && !self.deps_only(depth) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
         if self.opts.with_develop && depth == 0 {
@@ -2719,7 +2865,7 @@ impl Engine {
             want_phases.push("configure");
         }
 
-        let mut deps = match &state.cpanfile {
+        let mut deps = match &b.state.cpanfile {
             Some(cf) => {
                 let feats = self.features_from(&cf.features, depth);
                 // a conflict in the cpanfile, between a feature and the rest or between
@@ -2728,14 +2874,14 @@ impl Engine {
                     Ok(p) => p,
                     Err(e) => {
                         job.fail(&format!("{e:#}"), true);
-                        return DepOutcome::Failed;
+                        return Next::Done(w, DepOutcome::Failed);
                     }
                 };
                 let reqs = match prereqs.merged_requirements(&want_phases, "requires", Some("the cpanfile")) {
                     Ok(r) => r,
                     Err(e) => {
                         job.fail(&e, true);
-                        return DepOutcome::Failed;
+                        return Next::Done(w, DepOutcome::Failed);
                     }
                 };
                 *self.cpanfile_requirements.lock().unwrap() = Some(reqs);
@@ -2744,46 +2890,47 @@ impl Engine {
                     Ok(d) => d,
                     Err(e) => {
                         job.fail(&format!("the cpanfile: {e}"), true);
-                        return DepOutcome::Failed;
+                        return Next::Done(w, DepOutcome::Failed);
                     }
                 }
             }
-            None => match self.find_prereqs(job, dir, &meta, depth, &want_phases) {
+            None => match self.find_prereqs(job, dir, &b.meta, depth, &want_phases) {
                 Ok(d) => d,
                 Err(e) => {
                     job.fail(&format!("{}: {e}", dist.distvname), true);
-                    return DepOutcome::Failed;
+                    return Next::Done(w, DepOutcome::Failed);
                 }
             },
         };
         if stuff.len() > 8 && stuff.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("Bundle::")) {
             deps.extend(bundle_deps(dir, stuff));
         }
-        self.merge_with_cpanfile(&mut deps, state.cpanfile.is_some());
-        if static_install && !self.opts.notest {
+        self.merge_with_cpanfile(&mut deps, b.state.cpanfile.is_some());
+        if b.static_install && !self.opts.notest {
             // the static test runner uses TAP::Harness (cpanm adds this dependency too)
             deps.push(Dep::new("TAP::Harness::Env", "0", "requires").on(crate::store::phase::TEST));
         }
-        let mut meta_name = meta.name.clone();
-        let mut meta_version = meta.version.clone();
+        b.meta_name = b.meta.name.clone();
+        b.meta_version = b.meta.version.clone();
         if let Some((_, m)) = Meta::load_first(dir, &["MYMETA.json", "MYMETA.yml"])
-            && !m.name.is_empty() {
-                meta_name = m.name;
-                meta_version = m.version;
-            }
+            && !m.name.is_empty()
+        {
+            b.meta_name = m.name;
+            b.meta_version = m.version;
+        }
 
         if self.opts.showdeps {
-            for dep in config_deps.iter().chain(deps.iter()) {
+            for dep in b.config_deps.iter().chain(deps.iter()) {
                 let v = if dep.version.is_empty() || dep.version == "0" { String::new() } else { format!("~{}", dep.version) };
                 println!("{}{}", dep.module, v);
             }
-            return DepOutcome::Satisfied;
+            return Next::Done(w, DepOutcome::Satisfied);
         }
 
-        let distname = if !meta_name.is_empty() { format!("{meta_name}-{meta_version}") } else { stuff.to_string() };
+        b.distname = if !b.meta_name.is_empty() { format!("{}-{}", b.meta_name, b.meta_version) } else { stuff.to_string() };
 
         if self.opts.scandeps {
-            let name = if dist.distvname.is_empty() { distname.clone() } else { dist.distvname.clone() };
+            let name = if dist.distvname.is_empty() { b.distname.clone() } else { dist.distvname.clone() };
             let parent = self.task_parents.lock().unwrap().get(&id).copied();
             self.scan_nodes.lock().unwrap().push((id, parent, name, dist.pathname.clone()));
         }
@@ -2794,69 +2941,159 @@ impl Engine {
         let split = self.opts.no_staging
             && self.opts.notest
             && self.opts.jobs > 1
-            && state.cpanfile.is_none()
+            && b.state.cpanfile.is_none()
             && !(self.opts.showdeps || self.opts.scandeps || self.opts.installdeps || self.opts.test_only)
             && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none()
             && !crate::disabled("split-deps");
-        let (deps, later): (Vec<Dep>, Vec<Dep>) = if split {
+        let deps = if split {
             // its phases merged above; the build phase's alone can't fail
-            let mut build = self.find_prereqs(job, dir, &meta, depth, &["build"]).unwrap_or_default();
+            let mut build = self.find_prereqs(job, dir, &b.meta, depth, &["build"]).unwrap_or_default();
             self.merge_with_cpanfile(&mut build, false);
             let names: HashSet<String> = build.iter().map(|d| d.module.clone()).collect();
             let (now, later): (Vec<Dep>, Vec<Dep>) = deps.into_iter().partition(|d| names.contains(&d.module) || d.module == "perl");
-            (now, later)
+            b.later_deps = later;
+            now
         } else {
-            (deps, vec![])
+            deps
         };
-        if !self.install_deps_bailout(job, id, &distname, depth, &deps) {
-            return DepOutcome::Failed;
+        let distname = b.distname.clone();
+        w.build = Some(b);
+        self.deps_await(w, &distname, deps, false, Engine::build_ready)
+    }
+
+    /// What the build needs is there: build, with the requirements it only needs at run
+    /// time installing alongside
+    fn build_ready(&self, mut w: Box<Work>) -> Next {
+        if !w.deps_ok {
+            return Next::Done(w, DepOutcome::Failed);
         }
-        crate::trace::mark(|| format!("buildable {}", trace_name(dir)));
+        let (Some(dir), Some(dist), Some(b)) = (w.dir.clone(), w.dist.clone(), w.build.as_mut()) else { return Next::Done(w, DepOutcome::Failed) };
+        let (id, depth) = (w.id, w.depth);
+        let job = &mut w.job;
+        crate::trace::mark(|| format!("buildable {}", trace_name(&dir)));
 
         if self.opts.scandeps {
-            if !state.configured_ok && !skip_configure {
-                job.diag(&format!("!\n! Configuring {distname} failed. See {} for details.\n! You might have to install the following modules first to get --scandeps working correctly.\n!\n", self.log.path.display()), true);
+            if !b.state.configured_ok && !b.skip_configure {
+                job.diag(&format!("!\n! Configuring {} failed. See {} for details.\n! You might have to install the following modules first to get --scandeps working correctly.\n!\n", b.distname, self.log.path.display()), true);
             }
-            return DepOutcome::Satisfied;
+            return Next::Done(w, DepOutcome::Satisfied);
         }
 
         if self.opts.installdeps && depth == 0 {
-            if state.configured_ok {
-                job.diag(&format!("<== Installed dependencies for {stuff}. Finishing.\n"), false);
-                return DepOutcome::Satisfied;
+            if b.state.configured_ok {
+                job.diag(&format!("<== Installed dependencies for {}. Finishing.\n", w.module), false);
+                return Next::Done(w, DepOutcome::Satisfied);
             } else {
-                job.diag(&format!("! Configuring {} failed. See {} for details.\n", distname, self.log.path.display()), true);
-                return DepOutcome::Failed;
+                job.diag(&format!("! Configuring {} failed. See {} for details.\n", b.distname, self.log.path.display()), true);
+                return Next::Done(w, DepOutcome::Failed);
             }
         }
 
         // another process built it while this one let go of the lock for the dependencies
         if !self.opts.test_only
             && job.build_lock.is_some()
-            && let Some(prebuilt) = self.prebuilt(dist)
+            && let Some(prebuilt) = self.prebuilt(&dist)
         {
             job.build_lock = None;
-            return self.install_prebuilt(job, id, dist, &prebuilt, depth);
+            return self.prebuilt_start(w, prebuilt);
         }
 
+        let later = std::mem::take(&mut b.later_deps);
+        if !later.is_empty() {
+            let mut rj = Job::new(&self.log);
+            let mut dw = self.deps_begin(&mut rj, id, depth, &b.distname, later, false, Engine::build_later_done);
+            dw.job = Some(rj);
+            dw.unlock = true;
+            b.later = Some(dw);
+        }
+        self.build_queue(w)
+    }
+
+    /// The build step: on a build slot, unless it runs no command (a static install
+    /// without tests copies files)
+    fn build_queue(&self, w: Box<Work>) -> Next {
+        if w.build.as_ref().is_some_and(|b| b.static_install) && self.opts.notest {
+            return self.build_run(w);
+        }
+        // the compiler probe, before the step waits for its slot
+        if let Some(dir) = &w.dir {
+            self.quiet_cc_for(dir);
+        }
+        Next::Cpu(w, StepKind::Build, Engine::build_run)
+    }
+
+    fn build_run(&self, mut w: Box<Work>) -> Next {
+        let built = self.run_build(&mut w);
+        match w.build.as_mut() {
+            Some(b) => b.built = built,
+            None => return Next::Done(w, DepOutcome::Failed),
+        }
+        Next::Go(w, Engine::build_after)
+    }
+
+    /// Built: wait for the requirements that were installing alongside
+    fn build_after(&self, mut w: Box<Work>) -> Next {
+        match w.build.as_mut().and_then(|b| b.later.take()) {
+            Some(dw) => {
+                w.wait = Some(dw);
+                self.deps_poll(w)
+            }
+            None => self.build_done(w),
+        }
+    }
+
+    fn build_later_done(&self, w: Box<Work>) -> Next {
+        if !w.deps_ok {
+            return Next::Done(w, DepOutcome::Failed);
+        }
+        // it may have needed a runtime requirement it didn't declare for the build: once
+        // more, with all of them there
+        if w.build.as_ref().is_some_and(|b| b.built == Some(false)) {
+            self.log.log("-> building again with the runtime requirements on @INC\n");
+            return self.build_queue_again(w);
+        }
+        self.build_done(w)
+    }
+
+    fn build_queue_again(&self, w: Box<Work>) -> Next {
+        if w.build.as_ref().is_some_and(|b| b.static_install) && self.opts.notest {
+            return self.build_again(w);
+        }
+        Next::Cpu(w, StepKind::Build, Engine::build_again)
+    }
+
+    fn build_again(&self, mut w: Box<Work>) -> Next {
+        let built = self.run_build(&mut w);
+        match w.build.as_mut() {
+            Some(b) => b.built = built,
+            None => return Next::Done(w, DepOutcome::Failed),
+        }
+        Next::Go(w, Engine::build_done)
+    }
+
+    /// make (or ./Build, or the static build), test and install; None when the dist has
+    /// nothing to build it with
+    fn run_build(&self, w: &mut Work) -> Option<bool> {
+        let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_ref()) else { return None };
+        let dir = dir.as_path();
+        let (job, depth, meta, distname) = (&mut w.job, w.depth, &b.meta, b.distname.as_str());
         let perl = self.perl.path.to_string_lossy().into_owned();
-        let building = Step::Build { dist: distname.clone(), test: !self.opts.notest };
-        let run_build = |job: &mut Job| -> Option<bool> {
-        Some(if static_install {
-            job.start(building.clone());
-            self.static_build(job, dir, &meta, &distname, depth)
-        } else if state.use_module_build && dir.join("Build").is_file() {
-            job.start(building.clone());
-            self.build(job, dir, &meta, vec![perl.clone(), "./Build".into()], depth)
-                && self.test(job, dir, &meta, vec![perl.clone(), "./Build".into(), "test".into()], &distname, depth)
-                && self.install(job, dir, &meta, vec![perl.clone(), "./Build".into(), "install".into()], &["--uninst", "1"], depth)
+        let building = Step::Build { dist: distname.to_string(), test: !self.opts.notest };
+        Some(if b.static_install {
+            job.start(building);
+            self.static_build(job, dir, meta, distname, depth)
+        } else if b.state.use_module_build && dir.join("Build").is_file() {
+            job.start(building);
+            self.build(job, dir, meta, vec![perl.clone(), "./Build".into()], depth)
+                && self.test(job, dir, meta, vec![perl.clone(), "./Build".into(), "test".into()], distname, depth)
+                && self.install(job, dir, meta, vec![perl.clone(), "./Build".into(), "install".into()], &["--uninst", "1"], depth)
         } else if dir.join("Makefile").exists() {
-            job.start(building.clone());
-            self.make_build(job, dir, &meta, depth)
-                && self.test(job, dir, &meta, vec![self.make.clone(), "test".into()], &distname, depth)
-                && self.install(job, dir, &meta, vec![self.make.clone(), "install".into()], &["UNINST=1"], depth)
+            job.start(building);
+            self.make_build(job, dir, meta, depth)
+                && self.test(job, dir, meta, vec![self.make.clone(), "test".into()], distname, depth)
+                && self.install(job, dir, meta, vec![self.make.clone(), "install".into()], &["UNINST=1"], depth)
         } else {
-            let why = if state.configured && !state.configured_ok {
+            let why = if b.state.configured && !b.state.configured_ok {
                 format!("Configure failed for {distname}.")
             } else {
                 if dir.join(".git").exists() {
@@ -2871,62 +3108,21 @@ impl Engine {
             job.fail(&format!("{} See {} for details.", why, self.log.path.display()), true);
             return None;
         })
-        };
-        let installed = if later.is_empty() {
-            match run_build(job) {
-                Some(ok) => ok,
-                None => return DepOutcome::Failed,
-            }
-        } else {
-            let later_deps = || {
-                let mut rj = Job::new(&self.log);
-                let ok = self.install_deps_bailout(&mut rj, id, &distname, depth, &later);
-                (ok, rj.closure, rj.providers)
-            };
-            // when other threads have started them all, there's nothing to do alongside the
-            // build but wait
-            let only_waits = later.iter().all(|d| self.started(&d.module));
-            let (built, (later_ok, rj_closure, rj_providers)) = std::thread::scope(|s| match (!only_waits).then(|| crate::threads::spawn(s, "split-deps runtime dependencies", later_deps)).flatten() {
-                Some(h) => {
-                    let built = run_build(job);
-                    // not held while it waits for the dependencies (the first import wins)
-                    if !h.is_finished() {
-                        job.build_lock = None;
-                    }
-                    (built, h.join().unwrap_or((false, vec![], vec![])))
-                }
-                // no thread to spare (or no need for one): the build, then its later dependencies
-                None => {
-                    let built = run_build(job);
-                    job.build_lock = None;
-                    (built, later_deps())
-                }
-            });
-            for p in rj_closure {
-                if !job.closure.contains(&p) {
-                    job.closure.push(p);
-                }
-            }
-            job.providers.extend(rj_providers);
-            if !later_ok {
-                return DepOutcome::Failed;
-            }
-            match built {
-                None => return DepOutcome::Failed,
-                Some(true) => true,
-                // it may have needed a runtime requirement it didn't declare for the build:
-                // once more, with all of them there
-                Some(false) => {
-                    self.log.log("-> building again with the runtime requirements on @INC\n");
-                    match run_build(job) {
-                        Some(ok) => ok,
-                        None => return DepOutcome::Failed,
-                    }
-                }
-            }
-        };
+    }
 
-        if installed && self.opts.test_only {
+    /// The build is over: save its artifact
+    fn build_done(&self, mut w: Box<Work>) -> Next {
+        let (Some(dir), Some(dist), Some(b)) = (w.dir.clone(), w.dist.clone(), w.build.take()) else { return Next::Done(w, DepOutcome::Failed) };
+        let (dir, dist) = (dir.as_path(), &dist);
+        let stuff = w.module.clone();
+        let stuff = stuff.as_str();
+        let job = &mut w.job;
+        let Build { config_deps, provides, meta_name, meta_version, distname, built, .. } = *b;
+        let Some(installed) = built else {
+            crate::trace::mark(|| format!("done {}", trace_name(dir)));
+            return Next::Done(w, DepOutcome::Failed);
+        };
+        let outcome = if installed && self.opts.test_only {
             job.ok("");
             job.emit(&Event::Finished { dist: &distname, how: Done::Tested });
             DepOutcome::Satisfied
@@ -2964,7 +3160,10 @@ impl Engine {
             let what = if self.opts.test_only { "Testing" } else { "Installing" };
             job.fail(&format!("{} {} failed. See {} for details. Retry with --force to force install it.", what, stuff, self.log.path.display()), true);
             DepOutcome::Failed
-        }
+        };
+        job.build_lock = None;
+        crate::trace::mark(|| format!("done {}", trace_name(dir)));
+        Next::Done(w, outcome)
     }
 
     /// Build blib for a dist that opts in to static install (x_static_install: 1)
@@ -3240,31 +3439,30 @@ impl Engine {
         !crate::disabled("config-first") && (URGENT.get() || CUR_TASK.get().is_some_and(|t| self.urgent.lock().unwrap().contains(&t)))
     }
 
-    /// A build slot for a `step` in `dir` (BEAD_TRACE marks when it starts waiting, with the
-    /// slot's rank: the gap to the step's `start` is time spent queued for a slot). Dropping
-    /// it records the step as done and its time for the ranks of later steps.
-    fn slot(&self, dir: &Path, step: StepKind) -> Slot<'_> {
-        let task = CUR_TASK.get();
-        let rank = task.filter(|_| !crate::disabled("chain-first")).map_or(0, |t| {
+    /// A build slot's priority for the next `step` of task `id` in `dir`: its level, and
+    /// its rank within the level (the estimated chain of work waiting on the step)
+    fn cpu_priority(&self, id: TaskId, urgent: bool, dir: &Path, step: StepKind) -> (usize, u64) {
+        let rank = if crate::disabled("chain-first") {
+            0
+        } else {
             let st = self.state.lock().unwrap();
-            let own = match (step, st.builds.get(&t)) {
-                (StepKind::Test, _) | (_, None) => 0,
-                (StepKind::Configure, _) => st.remaining_ms(t),
+            let own = match (step, st.builds.get(&id)) {
+                (_, None) => 0,
+                (StepKind::Configure, _) => st.remaining_ms(id),
                 (StepKind::Build, Some(b)) => st.step_ms(if b.xs { 2 } else { 1 }),
             };
-            st.chain_ms(t, own)
-        });
-        crate::trace::mark(|| format!("wait {} chain={rank}ms", trace_name(dir)));
-        let guard = self.work_sem.acquire_ranked(self.slot_level(dir, step), rank);
-        Slot { engine: self, _guard: guard, task, step, started: Instant::now() }
+            st.chain_ms(id, own)
+        };
+        let urgent = !crate::disabled("config-first") && (urgent || self.urgent.lock().unwrap().contains(&id));
+        (self.slot_level(urgent, dir, step), rank)
     }
 
     /// Who gets a free build slot first (PER-36): what some dist needs before it can
     /// configure (PER-84); then configure steps, which find the rest of the tree, so a long
     /// build deep in it starts sooner; then builds that compile C, the longest steps; then
     /// the rest.
-    fn slot_level(&self, dir: &Path, step: StepKind) -> usize {
-        if self.is_urgent() {
+    fn slot_level(&self, urgent: bool, dir: &Path, step: StepKind) -> usize {
+        if urgent {
             return crate::sync::LEVELS - 1;
         }
         match step {
@@ -3274,7 +3472,7 @@ impl Engine {
         }
     }
 
-    /// A step finished (`slot`'s guard dropped): record how far its dist got and how long it took
+    /// A step that held a build slot finished: record how far its dist got and how long it took
     fn step_done(&self, task: Option<TaskId>, step: StepKind, ms: u64) {
         let Some(task) = task else { return };
         let mut st = self.state.lock().unwrap();
@@ -3288,15 +3486,14 @@ impl Engine {
                 b.built = true;
                 if b.xs { 2 } else { 1 }
             }
-            StepKind::Test => return,
         };
         let t = &mut st.step_ms[kind];
         t.0 += ms;
         t.1 += 1;
     }
 
-    fn run_step(&self, spec: &Spec, timeout: u64, step: StepKind) -> Outcome {
-        let _g = self.slot(&spec.cwd, step);
+    /// Run a configure or test command (the step that runs it holds a build slot)
+    fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
         let t = if timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(timeout)) } else { None };
         runner::run(&self.log, spec, t, &self.base)
     }
@@ -3365,7 +3562,7 @@ impl Engine {
         if dir.join("Build.PL").exists() {
             job.chat("Running Build.PL\n");
             let spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
-            match self.run_step(&spec, self.opts.configure_timeout, StepKind::Configure) {
+            match self.run_step(&spec, self.opts.configure_timeout) {
                 Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
                 Outcome::TimedOut => job.fail(&runner::timeout_message(self.opts.configure_timeout), false),
                 Outcome::Failed => {}
@@ -3376,7 +3573,7 @@ impl Engine {
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
             job.chat("Running Makefile.PL\n");
             let spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
-            match self.run_step(&spec, self.opts.configure_timeout, StepKind::Configure) {
+            match self.run_step(&spec, self.opts.configure_timeout) {
                 Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
                 Outcome::TimedOut => job.fail(&runner::timeout_message(self.opts.configure_timeout), false),
                 Outcome::Failed => {}
@@ -3427,26 +3624,21 @@ impl Engine {
     fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize) -> bool {
         if self.opts.jobs > 1 && !crate::disabled("make-j") {
             let quiet = self.quiet_cc_for(dir);
-            // the step's own slot first, then the free ones on top; the step doesn't take a
-            // slot again (taking the extras first could leave none for it: a hang)
-            let own = self.slot(dir, StepKind::Build);
-            let extra = self.work_sem.try_acquire_up_to(7);
+            // the step holds its own slot; the free ones go on top
+            let extra = self.sched.try_extra(7);
             // at least -j4 even when every slot is taken: the -j is fixed when make starts,
             // and a long XS build (Moose's make: 0.66s at -j8, 1.7s plain) that happens to
             // start in a busy moment shouldn't run serially after the others finish
-            let j = (extra.len() + 1).max(4.min(self.opts.jobs));
+            let j = (extra.1 + 1).max(4.min(self.opts.jobs));
             if j > 1 {
                 let ok = self.build_held(job, dir, meta, self.make_cmd(dir, Some(j)), depth, quiet);
                 drop(extra);
-                drop(own);
                 if ok {
                     return true;
                 }
                 let _ = crate::runner::take_last_failure();
                 job.chat("Parallel make failed; retrying with plain make\n");
                 self.log.log("-> parallel make failed; retrying with plain make\n");
-            } else {
-                drop(own);
             }
         }
         self.build(job, dir, meta, self.make_cmd(dir, None), depth)
@@ -3493,20 +3685,20 @@ impl Engine {
         })
     }
 
-    /// Whether this build step mutes clang's token-split warnings: asked before the step
-    /// takes its slot, so the compiler probe isn't timed as a build, and only of a build that
-    /// may compile C
+    /// Whether this build step mutes clang's token-split warnings: only a build that may
+    /// compile C asks (the answer is a compiler probe, run once, which `build_queue` gets
+    /// out of the way before the step takes its slot, so it isn't timed as a build)
     fn quiet_cc_for(&self, dir: &Path) -> bool {
         build_may_compile(dir) && self.mute_token_split()
     }
 
+    /// The build command (`make`, `./Build`); the step that runs it holds a build slot
     fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
         let quiet = self.quiet_cc_for(dir);
-        let _g = self.slot(dir, StepKind::Build);
         self.build_held(job, dir, meta, cmd, depth, quiet)
     }
 
-    /// `build` with the caller holding the step's slot(s); `quiet` is `quiet_cc_for`'s answer
+    /// `quiet` is `quiet_cc_for`'s answer
     fn build_held(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize, quiet: bool) -> bool {
         let mut env = self.base_env(job, meta, false);
         if quiet {
@@ -3551,7 +3743,7 @@ impl Engine {
             env.extend(a.env_for("test"));
         }
         let spec = self.spec(job, dir, cmd, env, args.as_ref());
-        match self.run_step(&spec, self.opts.test_timeout, StepKind::Test) {
+        match self.run_step(&spec, self.opts.test_timeout) {
             Outcome::Ok => true,
             other => {
                 if matches!(other, Outcome::TimedOut) {
@@ -3756,7 +3948,7 @@ fn find_packlist(inc: &[String], module_file: &str) -> Option<PathBuf> {
 }
 
 #[derive(Default)]
-struct ConfigureState {
+pub(super) struct ConfigureState {
     configured: bool,
     configured_ok: bool,
     use_module_build: bool,
