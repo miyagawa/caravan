@@ -574,6 +574,10 @@ fn cpanm_main(args: &[String]) -> ExitCode {
         print!("{CPANM_USAGE}");
         return ExitCode::from(1);
     }
+    // dev releases are found on MetaCPAN, which a mirror-only run doesn't ask (cpanminus #340)
+    if opts.dev_release && opts.mirror_only && opts.cmd != options::Cmd::Uninstall {
+        eprintln!("! --dev has no effect with --mirror-only or --from: development releases are looked up on MetaCPAN, which they leave out");
+    }
     let home = std::env::var_os("PERL_CPANM_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".cpanm"));
     run_engine(opts, home)
 }
