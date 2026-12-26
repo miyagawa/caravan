@@ -1040,7 +1040,13 @@ impl App {
     fn snapshot(&self) -> Result<Option<Snapshot>> {
         let p = self.snapshot_path();
         if p.exists() {
-            Ok(Some(Snapshot::load(&p).map_err(|e| anyhow!("{}: {}", p.display(), e))?))
+            Ok(Some(Snapshot::load(&p).map_err(|e| {
+                if !native() {
+                    return anyhow!("{}: {}", p.display(), e);
+                }
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                anyhow!("{}: {e}\nResolve any merge conflict in it, or restore it from Git (git checkout -- {name}). Without it, bead install picks every version again.\n", p.display())
+            })?))
         } else {
             Ok(None)
         }

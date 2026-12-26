@@ -26,6 +26,17 @@ subtest '!= on a dist that two cpanfile requirements come from' => sub {
     like $app->stderr, qr/^ ~ URI \Q$v\E -> [\d.]+$/m, "an older release, for both" or diag $app->stderr;
 };
 
+subtest 'a snapshot that does not parse' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    for my $text ("garbage line here\n", "", "<<<<<<< HEAD\n") {
+        $app->write_file("cpanfile.snapshot", $text);
+        $app->cmd($bead, "install");
+        isnt $app->exit_code, 0;
+        like $app->stderr, qr{cpanfile\.snapshot: Could not parse snapshot file: .*\nResolve any merge conflict in it, or restore it from Git \(git checkout -- cpanfile\.snapshot\)\. Without it, bead install picks every version again\.\n}, "how to get out of it" or diag $app->stderr;
+    }
+};
+
 subtest 'no release in range' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny', '> 99';\n");
