@@ -17,6 +17,7 @@ use crate::options::KeepSatisfying;
 use crate::{InstallArgs, InstallExtra};
 
 const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-compatible install)
+       cpm install [options] -               the modules from stdin, one or more a line
 
   -L, --local-lib-contained DIR   install into DIR (default: local)
   -g, --global                    install into the perl's site library
@@ -28,7 +29,7 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-comp
       --final-install runtime|all  install the targets' runtime closure (default) or all built
       --metafile FILE             or a META.json (default: a static META.json, Build.PL, Makefile.PL)
       --snapshot FILE             versions to prefer (default: cpanfile.snapshot)
-  -r, --resolver SPEC             02packages[,URL], metadb, metacpan
+  -r, --resolver SPEC             02packages[,URL], metadb, metacpan, snapshot
       --mirror URL, --mirror-only, --dev, --reinstall, --pp, --man-pages
       --top-level-phase P,...      configure,build,test,runtime,develop (default: all)
       --top-level-relationship R,...  requires,recommends,suggests (default: requires)
@@ -78,10 +79,11 @@ fn install(args: &[String]) -> ExitCode {
     let mut it = args.iter().peekable();
     // after `--`, every argument is a module (Getopt::Long's end of options, as cpm's)
     let mut options_done = false;
+    let mut positional: Vec<String> = vec![];
     while let Some(arg) = it.next() {
         if options_done || arg == "--" {
             if std::mem::replace(&mut options_done, true) {
-                push_target(arg, &mut a, &mut x);
+                positional.push(arg.clone());
             }
             continue;
         }
@@ -194,8 +196,24 @@ fn install(args: &[String]) -> ExitCode {
                 }
             }
             k if k.starts_with('-') && k != "-" => return usage(&format!("Unknown option: {}", k.trim_start_matches('-'))),
-            _ => push_target(arg, &mut a, &mut x),
+            _ => positional.push(arg.clone()),
         }
+    }
+    // `-` first: the modules are read from stdin, the rest of the arguments ignored, as cpm
+    // reads them (blank lines and # comments skipped, whitespace between them); none: done
+    if positional.first().is_some_and(|p| p == "-") {
+        let mut text = String::new();
+        if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+            eprintln!("reading the modules from stdin: {e}");
+            return ExitCode::from(1);
+        }
+        positional = modules_from(&text);
+        if positional.is_empty() {
+            return ExitCode::SUCCESS;
+        }
+    }
+    for p in &positional {
+        push_target(p, &mut a, &mut x);
     }
     let tty = match progress.as_str() {
         "tty" => true,
@@ -286,6 +304,12 @@ fn install(args: &[String]) -> ExitCode {
         a.mirror.push("https://cpan.metacpan.org/".into());
     }
     crate::install_with(a, x)
+}
+
+/// The modules `cpm install -` reads from stdin: every word of each line, but for blank lines
+/// and `#` comment lines (App::cpm::CLI's read_argv_from_stdin)
+fn modules_from(text: &str) -> Vec<String> {
+    text.lines().filter(|l| !l.trim_start().starts_with('#')).flat_map(str::split_whitespace).map(String::from).collect()
 }
 
 /// A module argument; `Module@dev`: that module's dev releases count

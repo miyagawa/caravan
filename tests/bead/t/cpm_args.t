@@ -4,7 +4,7 @@
 # .meta/<dist> gets cpanm's two files, read-only, as ExtUtils::Install leaves them. As in
 # cpm: a path target is named by its absolute file:// URL (not file://./x); --reinstall
 # installs a target again from its build, not building it and what it needs to build again
-# (cpm #309).
+# (cpm #309); `-` reads the modules from stdin (cpm #245).
 use strict;
 use Test::More;
 use File::Temp ();
@@ -105,6 +105,22 @@ my $pan = File::Temp::tempdir(CLEANUP => 1);
 }
 my @pan = ("--resolver", "02packages,file://$pan");
 
+subtest '- reads the modules from stdin' => sub {
+    my $app = cli(clean => 1);
+    my $lib = File::Temp::tempdir(CLEANUP => 1);
+    my $in = Path::Tiny->tempfile;
+    $in->spew("# the modules\n\n  Bead::CpmArgsOne~0.01   $two\n");
+    $app->cmd("sh", "-c", qq{env -u CI "\$0" cpm install -L "\$1" --resolver "\$2" - ignored < "\$3"}, $bead, $lib, "02packages,file://$pan", "$in");
+    is $app->exit_code, 0, "installed" or diag $app->stderr;
+    ok -f "$lib/lib/perl5/Bead/CpmArgsOne.pm", "a module from stdin";
+    ok -f "$lib/lib/perl5/Bead/CpmArgsTwo.pm", "and a tarball on the same line";
+    unlike $app->stderr, qr/FAIL/, "nothing failed";
+
+    $in->spew("# nothing\n");
+    $app->cmd("sh", "-c", qq{env -u CI "\$0" cpm install -L "\$1" - < "\$2"}, $bead, $lib, "$in");
+    is $app->exit_code, 0, "no modules: nothing to do";
+};
+
 subtest '--reinstall installs the target again from its build' => sub {
     my $app = cli(clean => 1);
     my $lib = File::Temp::tempdir(CLEANUP => 1);
@@ -124,6 +140,12 @@ subtest 'a path target is named by its absolute file:// URL' => sub {
     is $app->exit_code, 0 or diag $app->stderr;
     my $abs = $app->dir->realpath;
     like $app->stderr, qr{^DONE build file://\Q$abs\E/One\.tar\.gz$}m, "file://$abs/One.tar.gz" or diag $app->stderr;
+};
+
+subtest '--help lists snapshot for -r' => sub {
+    my $app = cli(clean => 1);
+    $app->cmd($bead, "cpm", "install", "--help");
+    like $app->stdout, qr/^\s+-r, --resolver SPEC .*\bsnapshot\b/m;
 };
 
 done_testing;
