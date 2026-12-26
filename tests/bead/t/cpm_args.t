@@ -1,0 +1,94 @@
+# bead: `bead cpm install` takes --perl (bead's own, as README documents) and `--`, after
+# which every argument is a module (Getopt::Long's end of options, as in cpm). The cpanfile
+# is read with the perl a plenv shim on PATH names, not through the shim. Each dist's
+# .meta/<dist> gets cpanm's two files, read-only, as ExtUtils::Install leaves them.
+use strict;
+use Test::More;
+use File::Temp ();
+use Config;
+use Cwd ();
+use Path::Tiny ();
+use Bead::Test;
+use Bead::Test::CLI 'carmel';
+
+my $bead = Bead::Test::bead_bin();
+delete @ENV{qw(BEAD_PERL PLENV_VERSION PLENV_DIR)};
+
+my $src = File::Temp::tempdir(CLEANUP => 1);
+sub dist {
+    my ($name, $version) = @_;
+    (my $module = $name) =~ s/-/::/g;
+    (my $path = $module) =~ s{::}{/}g;
+    my $dir = "$src/$name-$version";
+    system("mkdir", "-p", "$dir/lib/" . ($path =~ m{(.*)/} ? $1 : "")) == 0 or die;
+    my %all = (
+        "lib/$path.pm" => "package $module; our \$VERSION = '$version'; 1;\n",
+        "Makefile.PL" => "use ExtUtils::MakeMaker; WriteMakefile(NAME => '$module', VERSION => '$version');\n",
+    );
+    for my $f (keys %all) {
+        open my $fh, ">", "$dir/$f" or die "$dir/$f: $!";
+        print $fh $all{$f};
+    }
+    system("tar", "czf", "$src/$name-$version.tar.gz", "-C", $src, "$name-$version") == 0 or die;
+    "$src/$name-$version.tar.gz";
+}
+my $one = dist("Bead-CpmArgsOne", "0.01");
+my $two = dist("Bead-CpmArgsTwo", "0.02");
+
+subtest '--perl and --' => sub {
+    my $app = cli(clean => 1);
+    my $lib = File::Temp::tempdir(CLEANUP => 1);
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, "--perl", Cwd::abs_path($^X), "--", $one, $two);
+    is $app->exit_code, 0, "accepted" or diag $app->stderr;
+    unlike $app->stderr, qr/Unknown option/, "no unknown option";
+    ok -f "$lib/lib/perl5/Bead/CpmArgsOne.pm", "the module before";
+    ok -f "$lib/lib/perl5/Bead/CpmArgsTwo.pm", "and the one after";
+
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, "--perl");
+    isnt $app->exit_code, 0, "--perl needs a value";
+    like $app->stderr, qr/--perl needs a value/;
+};
+
+subtest '.meta: two read-only files' => sub {
+    my $app = cli(clean => 1);
+    my $lib = File::Temp::tempdir(CLEANUP => 1);
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, $one);
+    is $app->exit_code, 0 or diag $app->stderr;
+    my $meta = "$lib/lib/perl5/$Config{archname}/.meta/Bead-CpmArgsOne-0.01";
+    is_deeply [ sort map Path::Tiny::path($_)->basename, glob("$meta/*") ], [ "MYMETA.json", "install.json" ], "install.json and MYMETA.json";
+    for my $f ("install.json", "MYMETA.json") {
+        is sprintf("%o", (stat "$meta/$f")[2] & 07777), "444", "$f is read-only";
+    }
+    like Path::Tiny::path("$meta/install.json")->slurp, qr/"Bead::CpmArgsOne"/, "install.json's provides";
+
+    # again over it: the read-only files are replaced
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, "--reinstall", $one);
+    is $app->exit_code, 0, "a reinstall over them" or diag $app->stderr;
+    ok -f "$meta/install.json";
+};
+
+subtest 'the cpanfile is read with the perl a plenv shim names' => sub {
+    my $app = cli(clean => 1);
+    my $root = Path::Tiny->tempdir;
+    $root->child("versions")->mkpath;
+    symlink Path::Tiny::path(Cwd::abs_path($^X))->parent->parent, $root->child("versions/main") or die $!;
+    $root->child("version")->spew("main\n");
+    $root->child("shims")->mkpath;
+    my $log = $root->child("shim.log");
+    $root->child("shims/perl")->spew(<<"SH");
+#!/bin/sh
+echo "\$*" >> "$log"
+exec "\$PLENV_ROOT/versions/main/bin/perl" "\$@"
+SH
+    chmod 0755, $root->child("shims/perl");
+    $app->write_file("cpanfile", "requires 'Bead::CpmArgsOne';\n");
+    my $lib = File::Temp::tempdir(CLEANUP => 1);
+    local $ENV{PLENV_ROOT} = "$root";
+    local $ENV{PATH} = "$root/shims:$ENV{PATH}";
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, "--resolver", "02packages,file://$src", "--mirror", "file://$src");
+    like $app->stderr, qr/^Loading requirements from cpanfile/m, "the cpanfile is read" or diag $app->stderr;
+    my $ran = -e $log ? $log->slurp : "";
+    unlike $ran, qr/cpanfile/i, "not through the shim" or diag $ran;
+};
+
+done_testing;

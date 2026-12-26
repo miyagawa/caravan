@@ -793,7 +793,7 @@ const ROLLOUT_PL: &str = r#"
 use strict;
 use ExtUtils::Install ();
 use File::Copy ();
-use File::Temp ();
+use File::Path ();
 use JSON::PP ();
 my $req = JSON::PP::decode_json(do { local $/; <STDIN> });
 my $json = JSON::PP->new->canonical;
@@ -816,15 +816,17 @@ for my $job (@{ $req->{jobs} }) {
             eval {
                 ExtUtils::Install::install(\%from_to, 0, 0, 0, undef, 1, \%result) unless $job->{meta_only};
                 if (defined $job->{meta}) {
-                    # cpanm's two files, not the rest of blib/meta (bead's manifest of the build)
-                    # (a source dir relative to the cwd: ExtUtils::Install chdirs into it)
-                    my $tmp = File::Temp::tempdir(CLEANUP => 1);
-                    mkdir "$tmp/meta" or die "mkdir $tmp/meta: $!";
+                    # cpanm's two files, not the rest of blib/meta (bead's manifest of the build),
+                    # copied as ExtUtils::Install would: the source's mtime, read-only
+                    File::Path::mkpath($job->{meta});
                     for my $f (qw(install.json MYMETA.json)) {
-                        File::Copy::copy("blib/meta/$f", "$tmp/meta/$f") or die "copying blib/meta/$f: $!" if -e "blib/meta/$f";
+                        my @st = stat "blib/meta/$f" or next;
+                        my $to = "$job->{meta}/$f";
+                        unlink $to;
+                        File::Copy::copy("blib/meta/$f", $to) or die "copying blib/meta/$f: $!";
+                        utime $st[8], $st[9], $to;
+                        chmod 0444 | ($st[2] & 0111 ? 0111 : 0), $to;
                     }
-                    chdir $tmp or die "chdir $tmp: $!";
-                    ExtUtils::Install::install({ meta => $job->{meta} }, 0, 0, 0);
                 }
                 1;
             } or $err = "$@" || "failed";

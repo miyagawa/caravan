@@ -20,6 +20,7 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-comp
 
   -L, --local-lib-contained DIR   install into DIR (default: local)
   -g, --global                    install into the perl's site library
+      --perl PERL                 the perl to install for: a path or a version (bead's own)
   -w, --workers N                 parallel jobs (default: CPU count)
       --test / --no-test          run tests (default: no)
       --cpmfile FILE              the cpm.yml to install from (default: cpm.yml)
@@ -75,7 +76,15 @@ fn install(args: &[String]) -> ExitCode {
     // cpm's own output: -v is its lines' detail, not the build commands' output
     let (mut verbose, mut progress, mut color) = (false, "auto".to_string(), None);
     let mut it = args.iter().peekable();
+    // after `--`, every argument is a module (Getopt::Long's end of options, as cpm's)
+    let mut options_done = false;
     while let Some(arg) = it.next() {
+        if options_done || arg == "--" {
+            if std::mem::replace(&mut options_done, true) {
+                push_target(arg, &mut a, &mut x);
+            }
+            continue;
+        }
         let (k, inline) = match arg.split_once('=') {
             Some((k, v)) if k.starts_with("--") => (k, Some(v.to_string())),
             _ => (arg.as_str(), None),
@@ -92,6 +101,8 @@ fn install(args: &[String]) -> ExitCode {
         match k {
             "-L" | "--local-lib-contained" => local = need!(),
             "-g" | "--global" => a.global = true,
+            // bead's own: the perl to install for (a path or a version), as bead install's
+            "--perl" => a.perl = Some(need!()),
             "-w" | "--workers" => a.jobs = need!().parse().ok(),
             "--test" => a.test = true,
             "--no-test" => a.test = false,
@@ -178,14 +189,7 @@ fn install(args: &[String]) -> ExitCode {
                 }
             }
             k if k.starts_with('-') && k != "-" => return usage(&format!("Unknown option: {}", k.trim_start_matches('-'))),
-            // `Module@dev`: that module's dev releases count
-            _ => match arg.strip_suffix("@dev") {
-                Some(m) if !m.contains('/') => {
-                    x.dev_modules.push(m.to_string());
-                    a.targets.push(m.to_string());
-                }
-                _ => a.targets.push(arg.clone()),
-            },
+            _ => push_target(arg, &mut a, &mut x),
         }
     }
     let tty = match progress.as_str() {
@@ -279,6 +283,17 @@ fn install(args: &[String]) -> ExitCode {
     crate::install_with(a, x)
 }
 
+/// A module argument; `Module@dev`: that module's dev releases count
+fn push_target(arg: &str, a: &mut InstallArgs, x: &mut InstallExtra) {
+    match arg.strip_suffix("@dev") {
+        Some(m) if !m.contains('/') => {
+            x.dev_modules.push(m.to_string());
+            a.targets.push(m.to_string());
+        }
+        _ => a.targets.push(arg.to_string()),
+    }
+}
+
 /// A requirements file named on the command line
 enum DepFile {
     Cpmfile(String),
@@ -290,7 +305,13 @@ enum DepFile {
 /// locate_dependency_file): --cpmfile / --cpanfile / --metafile, else ./cpm.yml,
 /// ./cpanfile, a static ./META.json, or Build.PL / Makefile.PL run in place (MYMETA.json).
 fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(String, Prereqs, Option<CpanFile>)> {
-    let perl = a.perl.as_ref().map(std::path::PathBuf::from).or_else(|| crate::perl::which("perl"));
+    // the real perl, once: a plenv shim on PATH costs a shell and plenv per run (~40ms)
+    let perl = match a.perl.as_deref() {
+        Some(p) => crate::perls::resolve(p)?,
+        None => None,
+    }
+    .or_else(|| crate::perl::which("perl"))
+    .map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p));
     let loading = |path: &str| eprintln!("Loading requirements from {path}...");
     let from_cpanfile = |path: String| -> anyhow::Result<_> {
         loading(&path);
