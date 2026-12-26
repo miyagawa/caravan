@@ -18,6 +18,7 @@ EOF
 
     ok $app->path("local/lib/perl5/Module/CPANfile.pm")->exists;
     ok $app->path("local/bin/cpanfile-dump")->exists;
+    ok !glob($app->dir . "/local/lib/perl5/*/.meta"), "no install records, as Carmel's rollout";
 
     $app->run_ok("env");
     my $dir = $app->dir->absolute;

@@ -1108,8 +1108,10 @@ Running it under that name selects the corresponding commands and options.
   `file:` urls are relative to the working directory. A project command can't
   take one, since the snapshot goes next to the cpanfile.
 * `bead carton install` and `bead install --local` copy builds into `local/`.
-  They skip `.packlist` files (the lists of installed files used by uninstallers)
-  and custom `make install` steps. For example, XML::SAX writes its parser list,
+  They write cpanm's install records (`.meta/<dist>/install.json`), which
+  Carton builds its snapshot from, so `carton install` can take over that
+  `local/`. They skip `.packlist` files (the lists of installed files used by
+  uninstallers) and custom `make install` steps. For example, XML::SAX writes its parser list,
   `ParserDetails.ini`, during installation. Use `bead cpanm` to run that step.
 * `bead cpm` also copies builds and writes `.packlist` files. When two modules
   need each other only at run time, cpm refuses to install them because of

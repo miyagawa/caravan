@@ -1142,6 +1142,12 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   DIR`, and `bead carmel rollout` takes no `--path` (Carmel's has none; `bead carton
   install --path` is Carton's own and stays). That leaves one lib per project to keep in
   sync, to mark and to pick for exec, and a second cpanfile no lib of its own.
+  The rollout writes cpanm's install records (`<arch>/.meta/<dist>/install.json` and
+  MYMETA.json, from the artifact's blib/meta) for `bead carton install` and `bead install
+  --local`: Carton builds cpanfile.snapshot from them and drops every dist without one, so
+  a later `carton install` over this `local/` would otherwise lose the dists it didn't
+  install itself. `bead carmel rollout` writes none, as Carmel's rollout. The rollout
+  mark says whether the lib has them, so a lib rolled out without them is rolled out again.
   The rollout's part of `local/` (`lib/perl5/`, `bin/`, `man/` and its marks) is replaced
   as a whole; nothing else in it is the rollout's, and it's never touched (Carton #248: a
   `notes.txt`, a `lib/App.pm`, the `vendor/cache` beside `bead carton install --path

@@ -275,11 +275,12 @@ static MAIN_CLI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// lib as made by a rollout.
 const ROLLOUT_MARK: &str = ".bead-rollout";
 
-/// What a rollout of `arts` for this perl writes as its mark
-fn rollout_mark(archname: &str, arts: &[PathBuf]) -> String {
+/// What a rollout of `arts` for this perl writes as its mark; `meta`: with the install
+/// records (a lib rolled out without them is rolled out again)
+fn rollout_mark(archname: &str, arts: &[PathBuf], meta: bool) -> String {
     let mut list: Vec<String> = arts.iter().map(|p| format!("{}\t{}", p.display(), crate::store::artifact_stamp(p))).collect();
     list.sort();
-    format!("{archname}\n{}\n", list.join("\n"))
+    format!("{archname}{}\n{}\n", if meta { "\tmeta" } else { "" }, list.join("\n"))
 }
 
 /// Written into the local/ the main CLI rolls out: the name of the cpanfile it's
@@ -2810,7 +2811,11 @@ impl App {
     /// Copy the artifacts' files into `base` (a local::lib layout), replacing what's there,
     /// unless it already holds exactly these artifacts (`force`: `carmel rollout` asked for it).
     fn rollout_into(&self, base: PathBuf, arts: &[PathBuf], force: bool) -> Result<()> {
-        let mark = rollout_mark(&self.perl().archname, arts);
+        // cpanm's install records (`<arch>/.meta/<dist>/install.json` and MYMETA.json): Carton
+        // builds cpanfile.snapshot from them, and drops every dist without one, so a project
+        // can go back to `carton install` over this local/. Carmel's rollout writes none.
+        let meta = !self.is_carmel();
+        let mark = rollout_mark(&self.perl().archname, arts, meta);
         let owner = self.check_rollout_owner(&base)?;
         if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
             return Ok(());
@@ -2832,8 +2837,12 @@ impl App {
             RolloutLines::Nothing
         };
         // as Carmel's rollout: ExtUtils::Install from each artifact, no packlists
-        let jobs: Vec<crate::store::Rollout> = arts.iter().map(|p| crate::store::Rollout { dir: p.clone(), packlist: None, meta: None, meta_only: false }).collect();
-        let results = crate::store::rollout_all(&self.perl().path, &jobs, &crate::store::Layout::base(&tmp, &archname), &self.ctx.settings);
+        let layout = crate::store::Layout::base(&tmp, &archname);
+        let jobs: Vec<crate::store::Rollout> = arts
+            .iter()
+            .map(|p| crate::store::Rollout { dir: p.clone(), packlist: None, meta: meta.then(|| layout.arch.join(".meta").join(p.file_name().unwrap_or_default())), meta_only: false })
+            .collect();
+        let results = crate::store::rollout_all(&self.perl().path, &jobs, &layout, &self.ctx.settings);
         let mut done = vec![];
         for (p, r) in arts.iter().zip(results) {
             match r {

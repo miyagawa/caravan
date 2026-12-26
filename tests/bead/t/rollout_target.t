@@ -102,7 +102,9 @@ is $app->exit_code, 0, "install --local takes over a cpanm-made local/" or diag 
 ok $local->child('.bead-rollout')->exists, "... marks it";
 ok $local->child('lib/perl5/Class/Tiny.pm')->exists, "... with the project's modules";
 ok !$local->child('lib/perl5/Role/Tiny.pm')->exists, "... and nothing else: it's replaced as a whole";
-ok !$local->child("lib/perl5/$_")->exists, "... no $_ of cpanm's" for grep { m{\.packlist$|\.meta/} } map { s{^lib/perl5/}{}r } grep { !m{/$} } @$cpanm_lib;
+# the rollout writes install records of its own for the project's dists, not cpanm's others
+ok !$local->child("lib/perl5/$_")->exists, "... no $_ of cpanm's" for grep { m{\.packlist$|\.meta/(?!(?:Class|Try)-Tiny-)} } map { s{^lib/perl5/}{}r } grep { !m{/$} } @$cpanm_lib;
+ok glob("$local/lib/perl5/*/.meta/Class-Tiny-*/install.json"), "... and the rollout's install records";
 
 # and with --frozen
 $reset->();
