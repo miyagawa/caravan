@@ -1296,7 +1296,12 @@ impl Engine {
     fn build_options(&self, dist: &Dist) -> Option<&crate::cpanfile::ModuleOptions> {
         let cf = self.picker.cpanfile.get()?;
         let pinned = |o: &crate::cpanfile::ModuleOptions| dist.pathname.is_some() && o.dist.as_deref().and_then(|d| crate::dist::check_pause_path(d).ok()) == dist.pathname;
-        cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || m.replace("::", "-") == dist.dist || pinned(o))).map(|(_, o)| o)
+        // a `url` or `git` dist: a directory or a checkout has no module or dist name to go by
+        // before its META is read, so the source the cpanfile gives it names it
+        let from = |o: &crate::cpanfile::ModuleOptions| {
+            dist.asked.is_some() && o.url.as_deref().map(local_url) == dist.asked || dist.git.is_some() && o.git.is_some() && o.git == dist.git && o.git_ref == dist.git_ref
+        };
+        cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || m.replace("::", "-") == dist.dist || pinned(o) || from(o))).map(|(_, o)| o)
     }
 
     /// The artifact repository's owner directory for a build: the PAUSE id, or for a build

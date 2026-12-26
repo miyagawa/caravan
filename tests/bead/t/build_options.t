@@ -61,4 +61,16 @@ unlike $app->stdout, qr/built/, "back to the first options: their build is reuse
 is $seen->(), "SEEN=one|from-env";
 like $dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Opts-1$/m, "the snapshot names the dist as usual";
 
+# a directory with no META, under a name that isn't the dist's: the cpanfile's url names it
+my $checkout = $dir->child('vendor/opts-checkout');
+$checkout->child('lib/Bead/Test')->mkpath;
+$checkout->child($_)->spew($root->child($_)->slurp) for 'Makefile.PL', 'lib/Bead/Test/Opts.pm';
+$app->write_cpanfile(<<'CF');
+requires 'Bead::Test::Opts', url => 'vendor/opts-checkout',
+  configure_args => 'SEEN=dir',
+  env => { BEAD_TEST_OPT => 'dir-env' };
+CF
+$app->cmd_ok($bead, "install");
+is $seen->(), "SEEN=dir|dir-env", "a directory's build gets the options too";
+
 done_testing;
