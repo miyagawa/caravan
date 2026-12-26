@@ -2808,8 +2808,11 @@ impl App {
             return Ok(());
         }
         check_rollout_target(&base)?;
-        // build next to it and swap in with renames, so local/ is never half-written (Carmel #67)
-        let tmp = base.with_file_name(format!(".local.tmp-{}", std::process::id()));
+        // build next to it and swap its entries in with renames, so local/ never has a
+        // half-written lib/perl5 (Carmel #67); next to the directory itself when local/ is a
+        // link, so the renames stay on its file system
+        let real = std::fs::canonicalize(&base).unwrap_or_else(|_| base.clone());
+        let tmp = real.with_file_name(format!(".local.tmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let archname = self.perl().archname.clone();
         use crate::event::RolloutLines;
@@ -3166,7 +3169,7 @@ const ROLLOUT_ENTRIES: [&str; 6] = ["lib/perl5", "bin", "man", ".carmel", ROLLOU
 /// Swap the rollout's entries of `base` for the new lib's in `tmp`: the old ones are moved
 /// aside and put back if a rename fails, so a failed swap leaves `base` as it was.
 fn swap_rollout(base: &Path, tmp: &Path) -> Result<()> {
-    let old = base.with_file_name(format!(".local.old-{}", std::process::id()));
+    let old = tmp.with_file_name(format!(".local.old-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&old);
     std::fs::create_dir_all(old.join("lib"))?;
     let mut moved: Vec<&str> = vec![];

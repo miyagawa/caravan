@@ -142,6 +142,19 @@ ok !$local->child('lib/perl5/Module/CPANfile.pm')->exists, "... and its modules"
 is $local->child($_)->slurp, $mine{$_}, "... keeps local/$_" for sort keys %mine;
 is_deeply [grep { /^\.local\./ } map { $_->basename } $app->dir->children], [], "... and leaves nothing next to it";
 
+# a local/ that's a link stays one: the lib it points to is swapped
+$reset->();
+my $real = $app->dir->child('real-local');
+$real->mkpath;
+symlink "real-local", "$local" or die $!;
+$app->cmd($bead, "install", "--frozen", "--local");
+is $app->exit_code, 0, "a linked local/" or diag $app->stderr;
+ok -l "$local", "... is still a link";
+ok $real->child('lib/perl5/Try/Tiny.pm')->exists, "... to the lib with the modules";
+is_deeply [grep { /^\.local\./ } map { $_->basename } $app->dir->children], [], "... and nothing is left next to it";
+unlink "$local" or die $!;
+$real->remove_tree({ safe => 0 });
+
 # an empty one, too
 $reset->();
 $local->child('lib')->mkpath;
