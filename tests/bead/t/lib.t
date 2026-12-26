@@ -52,6 +52,22 @@ $app->cmd($bead, "lib", "uninstall", "No::Such::Module");
 isnt $app->exit_code, 0, "uninstalling what isn't there fails";
 like $app->stderr, qr/No::Such::Module isn't installed in /;
 
+# a lib that isn't there: list and uninstall fail, naming it, rather than finding it empty
+my $missing = $dir->child('no-such-lib');
+for my $opt ("-l", "-L") {
+    $app->cmd($bead, "lib", "list", $opt, "$missing");
+    is $app->exit_code, 1, "lib list $opt with a missing directory fails";
+    like $app->stderr, qr/\Q$missing\E doesn't exist$/m, "... naming it";
+    unlike $app->stderr, qr/No distributions installed/, "... rather than listing nothing";
+}
+$app->cmd($bead, "lib", "uninstall", "-l", "$missing", "Try::Tiny");
+is $app->exit_code, 1, "lib uninstall with a missing directory fails";
+like $app->stderr, qr/\Q$missing\E doesn't exist$/m, "... naming it";
+$app->write_file("not-a-dir", "");
+$app->cmd($bead, "lib", "list", "-l", "not-a-dir");
+is $app->exit_code, 1, "lib list -l with a file fails";
+like $app->stderr, qr/not-a-dir isn't a directory$/m, "... saying so";
+
 # an unwritable site library: refused before building, and no ~/perl5 fallback
 my $ro = $dir->child('ro');
 $ro->mkpath;

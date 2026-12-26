@@ -235,7 +235,18 @@ fn fail(e: anyhow::Error) -> ExitCode {
 fn where_(w: &LibWhere) -> anyhow::Result<(Dest, Perl)> {
     let perl = Perl::find_unpinned(w.perl.as_deref())?;
     let dest = match &w.local_lib {
-        Some(d) => Dest::Local(absolute(d)),
+        // list and uninstall read the lib: one that isn't there is a mistyped path, not an
+        // empty lib
+        Some(d) => {
+            let dir = absolute(d);
+            if !dir.exists() {
+                anyhow::bail!("{} doesn't exist", dir.display());
+            }
+            if !dir.is_dir() {
+                anyhow::bail!("{} isn't a directory", dir.display());
+            }
+            Dest::Local(dir)
+        }
         None => Dest::Site,
     };
     Ok((dest, perl))
