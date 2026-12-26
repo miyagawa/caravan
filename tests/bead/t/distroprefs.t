@@ -211,4 +211,21 @@ CF
     like $out->(), qr/bead reads only YAML distroprefs; skipping .*old\.dd/, "a Data::Dumper file is reported, not read";
 }
 
+# the project's recipes are for its own builds: bead lib, cpanm and cpm in the project's
+# directory build the disabled dist as they would anywhere else
+{
+    local $ENV{BEAD_DISTROPREFS} = "";
+    $dir->child('vendor/prefs/old.dd')->remove;
+    my $lib = $dir->child('elsewhere');
+    for my $cmd ([ "lib", "install", "-L", "$lib/lib", "--mirror", "file://$mirror" ],
+                 [ "cpanm", "-L", "$lib/cpanm", "--mirror", "file://$mirror", "--mirror-only" ],
+                 [ "cpm", "install", "-L", "$lib/cpm", "--resolver", "02packages,file://$mirror" ]) {
+        $app->cmd($bead, @$cmd, "Bead::Test::PrefOff");
+        is $app->exit_code, 0, "bead $cmd->[0]: installed" or diag $out->();
+        unlike $out->(), qr/distroprefs/, "bead $cmd->[0]: no recipe applies";
+    }
+    $app->cmd($bead, "install");
+    like $out->(), qr/Bead-Test-PrefOff-1 is disabled by distroprefs patch\.yml\[1\]/, "the project's install still follows them";
+}
+
 done_testing;

@@ -134,25 +134,27 @@ pub struct Prefs {
     warned: Mutex<HashSet<String>>,
 }
 
-/// The prefs directories: the project's committed `vendor/prefs` first (so its recipes win),
+/// The prefs directories: `project`'s committed `vendor/prefs` first (so its recipes win),
 /// then the directories BEAD_DISTROPREFS lists (a colon list; per-user recipes such as
 /// `~/.cpan/prefs` are read only when named there). None with BEAD_DISABLE=distroprefs (or
-/// all: cpanm doesn't read them).
-pub fn dirs() -> Vec<PathBuf> {
+/// all: cpanm doesn't read them). Only project commands name a project: `bead lib`, cpanm,
+/// cpm, scripts' and tools' environments read BEAD_DISTROPREFS alone.
+pub fn dirs(project: Option<&Path>) -> Vec<PathBuf> {
     if crate::disabled("distroprefs") {
         return vec![];
     }
-    let mut v: Vec<PathBuf> = crate::find_project().map(|p| p.join("vendor/prefs")).into_iter().collect();
+    let mut v: Vec<PathBuf> = project.map(|p| p.join("vendor/prefs")).into_iter().collect();
     if let Some(e) = std::env::var_os("BEAD_DISTROPREFS") {
         v.extend(std::env::split_paths(&e).filter(|p| !p.as_os_str().is_empty()));
     }
     v.into_iter().filter(|d| d.is_dir()).collect()
 }
 
-/// The prefs this process reads, loaded on first use
-pub fn global() -> &'static Prefs {
-    static P: OnceLock<Prefs> = OnceLock::new();
-    P.get_or_init(|| Prefs::load(&dirs()))
+/// The prefs for builds of `project` (None: not a project's), loaded on first use
+pub fn for_project(project: Option<&Path>) -> &'static Prefs {
+    static P: OnceLock<Mutex<HashMap<Option<PathBuf>, &'static Prefs>>> = OnceLock::new();
+    let mut m = P.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(project.map(Path::to_path_buf)).or_insert_with(|| Box::leak(Box::new(Prefs::load(&dirs(project)))))
 }
 
 fn pref_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {

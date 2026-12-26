@@ -692,7 +692,10 @@ the command line stays relative to the working directory, as in cpanm and cpm.
 CPAN.pm's build recipes (`distroprefs.rs`). bead reads every `*.yml` under the project's
 committed `vendor/prefs`, then under the directories BEAD_DISTROPREFS lists (per-user
 recipes such as `~/.cpan/prefs` only when named there, so a project builds the same on
-every machine), sorted by path, each YAML document a recipe; the first whose `match` fits a CPAN release
+every machine), sorted by path, each YAML document a recipe. Only the project's own
+engine reads its `vendor/prefs` (`Options::prefs_project`, set by carmel.rs for project
+commands; a script's or tool's environment has none): `bead lib`, cpanm and cpm in a
+project's directory don't, and `distroprefs::for_project` keeps one loaded set per project; the first whose `match` fits a CPAN release
 (`AUTHOR/Dist-1.0.tar.gz`, its main module, this perl's path and %Config, %ENV, and the
 `not_` forms) applies, as in CPAN.pm. It's looked up from the release's PAUSE path, so
 the engine knows before fetching whether a release is `disabled` or which artifact it

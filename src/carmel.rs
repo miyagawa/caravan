@@ -1444,6 +1444,9 @@ impl App {
             // commands say so (Carmel and Carton print cpanm's "Successfully installed")
             store_install: native(),
             mirror_first: mirror.is_some() && !mirror_only,
+            // the project's own recipes (vendor/prefs); a script's or a tool's environment
+            // has none
+            prefs_project: Some(project_root()),
             ..defaults
         };
         let mut engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: Some(self.perl().clone()) })?;
@@ -4671,7 +4674,8 @@ impl<'a> Resolver<'a> {
     /// applies to its release, or with none when none does: the key the engine gives it
     fn build_ok(&self, a: &Artifact) -> bool {
         let opts = self.build_opts.iter().find(|(m, _)| a.provides().contains_key(m) || m.replace("::", "-") == a.package().replace("::", "-")).map(|(_, o)| o);
-        let pref = crate::distroprefs::global().for_pathname(Some(a.pathname()), self.perl);
+        // the project's prefs, as its builds were made with (Engine::pref)
+        let pref = crate::distroprefs::for_project(Some(&project_root())).for_pathname(Some(a.pathname()), self.perl);
         a.build_key() == crate::distroprefs::build_key(opts, pref.as_deref()).as_deref()
     }
 

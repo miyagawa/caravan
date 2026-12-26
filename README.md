@@ -893,7 +893,10 @@ patches:
 bead reads every `.yml` file in the project's `vendor/prefs`, in sorted order, so
 commit them with the project and everyone gets the same builds. To also use your own
 recipes, such as CPAN.pm's `~/.cpan/prefs`, set `BEAD_DISTROPREFS` to a directory or
-a colon-separated list; the project's recipes come first. The first document whose
+a colon-separated list; the project's recipes come first. Only the project's own
+commands (`bead install`, `update`, `bead carmel`, `bead carton` and the like) read
+`vendor/prefs`: `bead lib`, `bead cpanm`, `bead cpm`, scripts and tools read only
+`BEAD_DISTROPREFS`, even when run inside the project. The first document whose
 `match` fits a release applies. bead looks for a patch at an absolute path, or by
 its name in the recipe file's directory, the prefs directory, and the `patches`
 directory next to it (`vendor/patches`, `~/.cpan/patches`). A patch that doesn't
