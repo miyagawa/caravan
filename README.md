@@ -694,8 +694,10 @@ run `plenv rehash` afterwards. For a local::lib, bead prints the `PERL5LIB` and
 
 The perl is `--perl`, then `BEAD_PERL`, then the perl on `PATH`, never the
 project's `.perl-version`. A plenv shim on `PATH` still follows plenv's rules,
-which read `.perl-version` too, so bead prints the perl and the destination
-before building. bead ignores the shell's `PERL5LIB`, `PERL_MM_OPT`,
+which read `.perl-version` too, so the summary names the destination and the
+perl's version, as in `Installed 3 dists into ~/perl5 (perl 5.40.0)`. With
+nothing to install, bead prints only that the module is up to date. `-v` prints
+the destination and the perl's path before building. bead ignores the shell's `PERL5LIB`, `PERL_MM_OPT`,
 `PERL_MB_OPT` and `PERL_LOCAL_LIB_ROOT`: an active local::lib is used only when
 you name it with `-l`.
 

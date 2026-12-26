@@ -270,8 +270,9 @@ pub enum Event<'a> {
     Message { level: Level, text: &'a str },
     /// The events below come from a front end after the engine's run ([`report`]).
     /// cpm's and bead install -L's: `n` dists installed into the lib `into`; `kept`
-    /// build-only dependencies stay in the artifact repository
-    Installed { n: usize, into: &'a str, kept: usize },
+    /// build-only dependencies stay in the artifact repository; `perl`: the version of the
+    /// perl they're for, named in the summary (bead lib install)
+    Installed { n: usize, into: &'a str, kept: usize, perl: Option<&'a str> },
     /// a project's install: `dists` in the snapshot, `runtime` of them on @INC, `built` in this
     /// run, `secs` since bead started; `changes`: the snapshot's dists added, removed or changed
     Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [Change] },
@@ -510,13 +511,14 @@ fn change_lines(changes: &[Change], all: bool) -> String {
 /// error (shown with -q too)
 fn native_report_text(ev: &Event) -> Option<(String, bool)> {
     Some(match ev {
-        Event::Installed { n, into, kept } => {
+        Event::Installed { n, into, kept, perl } => {
+            let perl = perl.map(|v| format!(" (perl {v})")).unwrap_or_default();
             let extra = match kept {
                 0 => String::new(),
                 1 => " (1 build-only dependency stays in the artifact repository)".into(),
                 k => format!(" ({k} build-only dependencies stay in the artifact repository)"),
             };
-            (format!("Installed {} into {}{extra}\n", dists(*n, "dist"), tilde(into)), false)
+            (format!("Installed {} into {}{perl}{extra}\n", dists(*n, "dist"), tilde(into)), false)
         }
         Event::Summary { dists: n, built, secs, changes, .. } => {
             let took = if *secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
@@ -719,7 +721,7 @@ impl Json {
                 };
                 json!({"event": "message", "level": level, "text": text})
             }
-            Event::Installed { n, into, kept } => json!({"event": "installed", "count": n, "lib": into, "kept": kept}),
+            Event::Installed { n, into, kept, .. } => json!({"event": "installed", "count": n, "lib": into, "kept": kept}),
             Event::Summary { dists, runtime, built, secs, changes } => {
                 // an upgrade is the old version removed and the new one added
                 let added: Vec<String> = changes.iter().filter_map(|c| Some(format!("{} {}", c.name, c.new.as_ref()?).trim_end().to_string())).collect();
@@ -1144,8 +1146,9 @@ mod tests {
         assert_eq!(change_lines(&many, false), " + D03 1\n + D07 1\n … and 10 more\n");
         assert_eq!(change_lines(&many, true).lines().count(), 12);
         assert_eq!(change_lines(&many[..10], false).lines().count(), 10);
-        assert_eq!(report_text(&Event::Installed { n: 1, into: "/x/local", kept: 2 }, false), None);
-        assert_eq!(native_report_text(&Event::Installed { n: 2, into: "/x/local", kept: 0 }), Some(("Installed 2 dists into /x/local\n".to_string(), false)));
+        assert_eq!(report_text(&Event::Installed { n: 1, into: "/x/local", kept: 2, perl: None }, false), None);
+        assert_eq!(native_report_text(&Event::Installed { n: 2, into: "/x/local", kept: 0, perl: None }), Some(("Installed 2 dists into /x/local\n".to_string(), false)));
+        assert_eq!(native_report_text(&Event::Installed { n: 1, into: "/x/l", kept: 0, perl: Some("5.40.0") }).unwrap().0, "Installed 1 dist into /x/l (perl 5.40.0)\n");
         let dists = [("Foo-1.0".to_string(), vec![std::path::PathBuf::from("lib/perl5/Foo.pm")])];
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Each };
         assert_eq!(report_text(&ev, true).unwrap().0, "Installing Foo-1.0 to /x/local\nInstalling /x/local/lib/perl5/Foo.pm\n");

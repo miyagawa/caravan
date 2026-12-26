@@ -16,7 +16,8 @@ pub(crate) enum LibCommand {
     /// Install modules and their dependencies into a perl's site library or a local::lib
     #[command(help_template = crate::COMMAND_HELP, after_help = "Without -l or -L, modules go into the site library of the perl: --perl, else $BEAD_PERL,
 else the perl on your PATH (not the project's .perl-version; a plenv shim on PATH still
-follows plenv's own .perl-version rules). bead prints the perl and the destination first.
+follows plenv's own .perl-version rules). The summary names the destination and the perl;
+-v prints them first.
 
   bead lib install Perl::Tidy               Use Perl::Tidy (and perltidy) from this perl
   bead lib install -l ~/perl5 Plack         Install into the local::lib ~/perl5
@@ -300,11 +301,12 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
         eprintln!("!   bead perl install 5.44 && bead lib install --perl 5.44 MODULE");
         return Err(ExitCode::from(2));
     }
-    // the perl's path with -v; the version says enough to tell perls apart
-    let path = if crate::event::verbose_steps() { format!(" ({})", perl.path.display()) } else { String::new() };
-    crate::event::say(&format!("Installing into {} for perl {}{path}", crate::event::tilde(&where_), perl.cfg("version")));
-    if !explicit_perl && let Some(note) = plenv_note() {
-        crate::event::say(&format!("  {note}; use --perl to choose another"));
+    // with -v, where and for which perl up front; else the summary names them
+    if crate::event::verbose_steps() {
+        crate::event::say(&format!("Installing into {} for perl {} ({})", crate::event::tilde(&where_), perl.cfg("version"), perl.path.display()));
+        if !explicit_perl && let Some(note) = plenv_note() {
+            crate::event::say(&format!("  {note}; use --perl to choose another"));
+        }
     }
     if let Some(root) = shell().local_lib_root.as_deref().and_then(|r| r.split(':').find(|s| !s.is_empty()))
         && dest.dir() != Some(Path::new(root))

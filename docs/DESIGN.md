@@ -466,7 +466,7 @@ commands and as `Cpanm` for the front ends (`Cpm` for cpm), and doesn't write bu
 
 | event | text |
 |---|---|
-| `Installed { n, into, kept }` | cpm's `3 distributions installed.` (`Cpm`); `bead lib install`'s `Installed 3 dists into ~/perl5` |
+| `Installed { n, into, kept, perl }` | cpm's `3 distributions installed.` (`Cpm`); `bead lib install`'s `Installed 3 dists into ~/perl5 (perl 5.40.0)` |
 | `Summary { dists, runtime, built, secs, changes }` | a project install's summary, then the snapshot's changes (` + Plack 1.0057`, ` - Foo 1.0`, ` ~ URI 5.30 -> 5.40`) |
 | `RolledOut { into, dists, lines }` | a rollout: Carmel's `Installing Foo-1.0 to local` (and each file with -v), the native `Copied N dists into DIR`, or nothing (Carton) |
 | `Failures { failures, tails, hint }` | the end-of-run failure summary (`log::print_failures`): each failed step's log tail, then how to narrow it down (the native commands: with -v only) |

@@ -35,7 +35,7 @@ like $app->stderr, qr/^! 1 of 1 dist failed to install into .*only-bad$/m, "the 
 
 $app->cmd($bead, "lib", "install", "--use-install-command", "-L", "both", $bad, $good);
 isnt $app->exit_code, 0, "one of two fails";
-like $app->stderr, qr/^Installed 1 dist into .*both$/m, "only the one installed counted" or diag $app->stderr;
+like $app->stderr, qr/^Installed 1 dist into .*both \(perl 5\.\d+\.\d+\)$/m, "only the one installed counted" or diag $app->stderr;
 like $app->stderr, qr/^! 1 of 2 dists failed to install into .*both$/m, "and the failure";
 ok $dir->child('both/lib/perl5/Bead/Test/Installs.pm')->exists, "the good one is there";
 

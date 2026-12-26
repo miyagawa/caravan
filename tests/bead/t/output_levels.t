@@ -94,12 +94,12 @@ subtest 'a failure: the cause, the tail and the log, the hint with -v' => sub {
     like $app->stderr, qr/^error: Bead::OutBroken/m, "-q: still the error";
 };
 
-subtest 'bead lib install: a short header, the perl with -v' => sub {
+subtest 'bead lib install: the summary names the place and perl, -v says it first' => sub {
     my $app = cli(clean => 1);
     my $lib = File::Temp::tempdir(CLEANUP => 1);
     $app->cmd_ok($bead, "lib", "install", "-l", $lib, $good);
-    like $app->stderr, qr/^Installing into \Q$lib\E for perl 5\.\d+\.\d+$/m, "where, and the perl's version";
-    like $app->stderr, qr/^Installed 1 dist into \Q$lib\E$/m;
+    unlike $app->stderr, qr/Installing into/, "nothing up front";
+    like $app->stderr, qr/^Installed 1 dist into \Q$lib\E \(perl 5\.\d+\.\d+\)$/m, "the summary: where, and the perl's version";
     unlike $app->stderr, qr/Successfully|Configuring/;
     $app->cmd_ok($bead, "lib", "install", "-q", "--reinstall", "-l", $lib, $good);
     is $app->stdout . $app->stderr, "", "-q: no header, summary or shell hints";

@@ -1411,14 +1411,15 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             let dists: Vec<(String, Vec<std::path::PathBuf>)> = installed.iter().map(|(a, files)| (a.distname(), files.clone())).collect();
             event::report(false, false, &event::Event::RolledOut { into: std::path::Path::new(&where_), dists: &dists, lines: event::RolloutLines::Nothing });
         }
-        event::report(false, false, &event::Event::Installed { n: installed.len(), into: &where_, kept });
+        event::report(false, false, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: None });
         if !ok || failed_any || event::cpm::any_failed() {
             event::cpm::after_failure(&bead_home().join("build.log"), a.show_build_log_on_failure);
         }
     } else {
         // the dists that went in, not those that were to (PER-205)
         if !installed.is_empty() {
-            event::report(a.verbose, lib_dest.is_some(), &event::Event::Installed { n: installed.len(), into: &where_, kept });
+            let version = lib_perl.as_ref().map(|p| p.cfg("version"));
+            event::report(a.verbose, lib_dest.is_some(), &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: version });
         }
         if failed_any {
             eprintln!("! {} of {} failed to install into {}", failed, if closure.len() == 1 { "1 dist".to_string() } else { format!("{} dists", closure.len()) }, where_);

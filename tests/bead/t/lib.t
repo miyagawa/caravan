@@ -17,7 +17,8 @@ local $ENV{BEAD_TEST_SITE_DIR} = "$site";
 # into the site library
 $app->cmd($bead, "lib", "install", "Try::Tiny");
 is $app->exit_code, 0 or diag $app->stderr;
-like $app->stderr, qr/^Installing into \Q$site\E\S* for perl 5\.\d+\.\d+$/m, "says where and for which perl first";
+like $app->stderr, qr/^Installed \d+ dists? into \Q$site\E\S* \(perl 5\.\d+\.\d+\)$/m, "the summary says where and for which perl";
+unlike $app->stderr, qr/Installing into/, "... and nothing says it up front";
 ok $site->child('lib/perl5/Try/Tiny.pm')->exists, "installed into the site library";
 my @packlist = glob("$site/lib/perl5/*/auto/Try/Tiny/.packlist");
 ok @packlist, "... with a .packlist";
@@ -28,6 +29,7 @@ like $app->stdout, qr/^Try::Tiny \(\d[\d.]*\)$/m, "lib list shows it";
 $app->cmd($bead, "lib", "install", "Try::Tiny");
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->stdout . $app->stderr, qr/Try::Tiny is up to date/, "installing it again keeps the newest release";
+unlike $app->stderr, qr/Installing into|Installed /, "... and with nothing to do says only that";
 
 $app->cmd_ok($bead, "lib", "uninstall", "--dry-run", "Try::Tiny");
 like $app->stdout, qr/^Would remove Try-Tiny-[\d.]+ from /m, "--dry-run says what it would remove";
