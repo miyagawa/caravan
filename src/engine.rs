@@ -2759,13 +2759,22 @@ impl Engine {
     }
 
     /// Where install records go (cpanm's save_meta): `<base>/$archname/.meta`, the base
-    /// PERL_MM_OPT's INSTALL_BASE's lib/perl5, else the site library
+    /// PERL_MM_OPT's INSTALL_BASE's lib/perl5, else the site library. With INSTALLDIRS=perl
+    /// or vendor (PERL_MB_OPT's --installdirs) the dist goes into perl's or the vendor's
+    /// arch directory, and its record with it (cpanm writes it into the site's, cpanminus #160).
     pub(super) fn meta_root(&self) -> PathBuf {
-        let base = match self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
-            Some(ib) => format!("{ib}/lib/perl5"),
-            None => self.perl.cfg("sitelibexp").to_string(),
+        if let Some(ib) = self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
+            return Path::new(&format!("{ib}/lib/perl5")).join(&self.perl.archname).join(".meta");
+        }
+        let arch = match installdirs(self.env_get("PERL_MM_OPT").as_deref(), self.env_get("PERL_MB_OPT").as_deref()) {
+            Some("perl" | "core") => self.perl.cfg("archlibexp"),
+            Some("vendor") => self.perl.cfg("vendorarchexp"),
+            _ => "",
         };
-        Path::new(&base).join(&self.perl.archname).join(".meta")
+        if !arch.is_empty() {
+            return Path::new(arch).join(".meta");
+        }
+        Path::new(self.perl.cfg("sitelibexp")).join(&self.perl.archname).join(".meta")
     }
 
     fn provides_for(&self, dir: &Path, meta: &Meta) -> std::collections::BTreeMap<String, crate::pmfile::Provided> {
@@ -3629,6 +3638,20 @@ pub fn perl_too_new(want: &str, ceiling: &Version) -> bool {
     Requirement::parse(&crate::store::decimal_perl_version(want)).ok().and_then(|r| r.minimum).is_some_and(|v| &v > ceiling)
 }
 
+/// INSTALLDIRS from PERL_MM_OPT (`INSTALLDIRS=perl`), else PERL_MB_OPT's `--installdirs perl`
+/// (or `--installdirs=perl`)
+fn installdirs<'a>(mm_opt: Option<&'a str>, mb_opt: Option<&'a str>) -> Option<&'a str> {
+    if let Some(v) = mm_opt.and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALLDIRS="))) {
+        return Some(v);
+    }
+    let words: Vec<&str> = mb_opt?.split_whitespace().collect();
+    words.iter().enumerate().find_map(|(i, w)| match w.strip_prefix("--installdirs") {
+        Some("") => words.get(i + 1).copied(),
+        Some(rest) => rest.strip_prefix('='),
+        None => None,
+    })
+}
+
 pub fn satisfy_version(version: &str, want: &str) -> bool {
     let want = if want.is_empty() { "0" } else { want };
     match Requirement::parse(want) {
@@ -3865,6 +3888,15 @@ mod tests {
         save_mymeta(&d, &blib_meta).unwrap();
         assert_eq!(std::fs::read(blib_meta.join("MYMETA.json")).unwrap(), std::fs::read(d.join("MYMETA.json")).unwrap());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn installdirs_from_options() {
+        assert_eq!(installdirs(Some("INSTALLDIRS=vendor"), None), Some("vendor"));
+        assert_eq!(installdirs(Some("PUREPERL_ONLY=1"), Some("--installdirs perl")), Some("perl"));
+        assert_eq!(installdirs(None, Some("--installdirs=core")), Some("core"));
+        assert_eq!(installdirs(Some("INSTALL_BASE=/x"), Some("--install_base /x")), None);
+        assert_eq!(installdirs(None, None), None);
     }
 
     #[test]
