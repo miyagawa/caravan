@@ -1504,6 +1504,9 @@ impl App {
             let name = [".tar.gz", ".tgz", ".tar.bz2", ".zip", ".git"].iter().find_map(|x| base.strip_suffix(x)).unwrap_or(&base).to_string();
             if let Some(deps) = self.bailed.borrow().get(&name) {
                 let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
+                if let Some(e) = self.explain_frozen_unpinned(&name, &deps) {
+                    return e;
+                }
                 return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
             }
             let src = crate::log::mask_uri_passwords(&src);
@@ -1552,6 +1555,9 @@ impl App {
                     // it wasn't built because what it needs failed: that's above, not its own build
                     if let Some(deps) = self.bailed.borrow().get(&name) {
                         let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
+                        if let Some(e) = self.explain_frozen_unpinned(&name, &deps) {
+                            return e;
+                        }
                         return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
                     }
                     match self.build_failure.borrow().as_ref() {
@@ -1569,6 +1575,28 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The modules of `deps` that --frozen couldn't install because cpanfile.snapshot doesn't
+    /// pin them (Carton #252): a dist asked for them only when it was configured (a dynamic
+    /// prerequisite), so the snapshot made without that never got them
+    fn frozen_unpinned(&self, deps: &[&str]) -> Vec<String> {
+        if !self.frozen.get() {
+            return vec![];
+        }
+        let Ok(Some(snapshot)) = self.snapshot() else { return vec![] };
+        deps.iter().filter(|d| snapshot.find_module(d).is_none() && !self.core().contains_key(**d)).map(|d| d.to_string()).collect()
+    }
+
+    /// The main CLI's error for `dist`, which stopped because --frozen couldn't install
+    /// what it asked for when it was configured
+    fn explain_frozen_unpinned(&self, dist: &str, deps: &[&str]) -> Option<String> {
+        let unpinned = self.frozen_unpinned(deps);
+        let (is, they, it) = if unpinned.len() > 1 { ("aren't", "they", "them") } else if unpinned.is_empty() { return None } else { ("isn't", "it", "it") };
+        Some(format!(
+            "error: {} (required by {dist}) {is} in cpanfile.snapshot, so {they} can't be installed with --frozen: {dist} asks for {it} when it's configured here, and didn't where the snapshot was made. Run `bead install` without --frozen to add {it}, and commit the snapshot.\n",
+            unpinned.join(", ")
+        ))
     }
 
     /// The main CLI: `module` wasn't built because no release in the range asked
@@ -2231,7 +2259,22 @@ impl App {
             }
             if !test_deps && stalled {
                 let list = missing.map.iter().map(|(m, v)| format!("{} => {}", m, if v.is_empty() { "0" } else { v })).collect::<Vec<_>>().join(", ");
-                let hints: String = missing.map.keys().filter_map(|m| crate::module_name::source_as_name_hint(m)).collect();
+                let mut hints: String = missing.map.keys().filter_map(|m| crate::module_name::source_as_name_hint(m)).collect();
+                // --deployment (--frozen) and a dist that asks, when it's configured, for a
+                // module the snapshot doesn't pin (Carton #252)
+                for (dist, deps) in self.bailed.borrow().iter() {
+                    let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
+                    let unpinned = self.frozen_unpinned(&deps);
+                    if !unpinned.is_empty() {
+                        let flag = if self.carton.is_some() { "--deployment" } else { "--frozen" };
+                        let (is, it) = if unpinned.len() > 1 { ("aren't", "them") } else { ("isn't", "it") };
+                        hints.push_str(&format!(
+                            "{} (required by {dist}) {is} in cpanfile.snapshot, and {flag} doesn't add {it}: {dist} asks for {it} when it's configured here, and didn't where the snapshot was made. Run `{} install` to update the snapshot.\n",
+                            unpinned.join(", "),
+                            self.prog()
+                        ));
+                    }
+                }
                 let log = self.build_failure.borrow().clone();
                 // Carton has no artifacts: what Carmel says about them isn't Carton's
                 if self.carton.is_some() {
