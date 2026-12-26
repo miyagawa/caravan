@@ -1180,7 +1180,8 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   cpanfile `feature 'test'` is neither the test phase for `--with-test` nor left out with
   it; `bead carton install --without` names both in one list, as Carton does. The names are cpanm's and cpm's `--with-develop` and cpm's `--with-test`; bead
   install's own `--test` runs tests. `bead carton install` keeps Carton's rule (everything
-  but `--without` phases) and `bead carmel rollout` Carmel's (the runtime, test and develop
+  but `--without` phases, and, as `cpanm --installdeps` does, the `on build` requirements
+  too, which the snapshot then pins; Carmel and the main CLI leave build out) and `bead carmel rollout` Carmel's (the runtime, test and develop
   requirements and their runtime closure, as Carmel's rollout copies). There's no `bead rollout`: it was
   this command under a name that suggests Carmel's `rollout`, which builds nothing and dies
   when an artifact is missing. `bead rollout` now fails (exit 2) with a pointer to the

@@ -987,7 +987,8 @@ impl App {
     }
 
     /// cpanfile requires for runtime, test and develop, merged (as `carton`, with every
-    /// feature's too: the snapshot pins all of them; Carmel has no features).
+    /// feature's and the build phase's too: the snapshot pins all of them; Carmel has no
+    /// features).
     fn requirements(&self) -> Result<Requirements> {
         self.requirements_without(&[], &[])
     }
@@ -1042,7 +1043,10 @@ impl App {
         } else {
             cf.prereqs.clone()
         };
-        let phases: Vec<&str> = ["runtime", "test", "develop"].into_iter().filter(|p| !phases.contains(p)).collect();
+        // Carton runs cpanm --installdeps, which installs (and pins) the build phase too;
+        // Carmel and the main CLI leave it to the dists' own builds
+        let build = if self.carton.is_some() { Some("build") } else { None };
+        let phases: Vec<&str> = ["runtime", "test", "develop"].into_iter().chain(build).filter(|p| !phases.contains(p)).collect();
         prereqs.merged_requirements(&phases, "requires", Some("the cpanfile")).map_err(|e| anyhow!("{e}\n"))
     }
 
