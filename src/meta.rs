@@ -420,7 +420,8 @@ impl Meta {
         if let Some(prov) = v.get("provides").and_then(|p| p.as_object()) {
             for (pkg, info) in prov {
                 let file = info.get("file").map(value_str).unwrap_or_default();
-                let ver = info.get("version").map(value_str);
+                // `"version": null` is no version, as CPAN::Meta reads it (undef), not 0
+                let ver = info.get("version").filter(|v| !v.is_null()).map(value_str);
                 m.provides.insert(pkg.clone(), (file, ver));
             }
         }
@@ -578,6 +579,19 @@ mod tests {
         let m = Meta::from_value(&yaml_to_json("---\nname: IPC-ShareLite\nversion: 0.17\nno_index:\n  directory: [t]\nno_index:\n  directory: [inc]\nconfigure_requires:\n  ExtUtils::MakeMaker: 0\n").unwrap());
         assert_eq!(m.no_index_dirs, ["inc"]);
         assert!(m.prereqs.map.contains_key(&("configure".to_string(), "requires".to_string())));
+    }
+
+    #[test]
+    fn provides_null_version_is_none() {
+        let m = Meta::from_value(&serde_json::json!({"meta-spec": {"version": 2}, "provides": {
+            "A": {"file": "lib/A.pm", "version": null}, "B": {"file": "lib/B.pm"}, "C": {"file": "lib/C.pm", "version": "1.2"}, "D": {"file": "lib/D.pm", "version": 0}}}));
+        assert_eq!(m.provides["A"], ("lib/A.pm".to_string(), None));
+        assert_eq!(m.provides["B"], ("lib/B.pm".to_string(), None));
+        assert_eq!(m.provides["C"].1.as_deref(), Some("1.2"));
+        assert_eq!(m.provides["D"].1.as_deref(), Some("0"));
+        // a YAML `~` is null too
+        let m = Meta::from_value(&yaml_to_json("---\nname: X\nprovides:\n  X:\n    file: lib/X.pm\n    version: ~\n").unwrap());
+        assert_eq!(m.provides["X"].1, None);
     }
 
     #[test]
