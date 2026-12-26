@@ -1,11 +1,13 @@
 # One resolver (PER-35): plan
 
-**Where it stands (PER-133):** steps 0 to 4 and 6 are done, and step 5 in part (what's
-left of it, the engine's staging-@INC scan, is noted there; other-platform pins as graph
-nodes were decided against). A project install is one run of `resolve::Resolver` with one
-engine, and both ask one `Picker`, as the front end does for what's latest (see step 4's
-notes). What follows
-describes where the plan started, then the steps with what each left.
+**Where it stands (PER-133):** every step is done. A project install is one run of
+`resolve::Resolver` with one engine, and both ask one `Picker`, as the front end does for
+what's latest (see step 4's notes). The Picker also holds the one list core is counted
+by, and an engine that builds into the artifact repository no longer looks in its staging
+lib for what's there already (step 5). Two things were decided against, with the reasons
+in step 5: other-platform pins as graph nodes, and answering "is it installed" without
+the disk for the lib a run installs into and for perl's own lib. What follows describes
+where the plan started, then the steps with what each left.
 
 bead had two resolvers that decide versions, and a loop between them:
 
@@ -126,8 +128,9 @@ Each step keeps the four suites green on its own.
    module in perl's own lib counts at a core list's version (`--target-perl`, the
    requires-'perl' floor), else self-contained at this perl's Module::CoreList version, else
    at the installed version (cpanm); a deprecated core module never counts. The engine's
-   `check_module` and `unsatisfied_deps` both call it (`Engine::perl_lib_count`: the latter
-   applied only `--target-perl` before, not the floor, self-contained or deprecated), and the
+   `check_module` and `unsatisfied_deps` both go by it (through `Engine::have` since step
+   5: the latter applied only `--target-perl` before, not the floor, self-contained or
+   deprecated), and the
    project resolver's core map (`App::core`) is the same list through `CoreList::satisfying`,
    the list the engine gets as its floor. Decisions: a deprecated core module (Module::CoreList's
    `is_deprecated`) counts as missing in both, so it's installed from CPAN and pinned in the
@@ -296,17 +299,58 @@ Each step keeps the four suites green on its own.
    once for the engine. The "Can't fetch the mirror's index ... Looking modules up on CPAN
    instead" line is said where the front end asks (`Picker::mirror_index`), once, as before.
 
-5. **Projections.** With one graph carrying phases, the snapshot writer, env.json / MySetup,
+5. **Projections. Done, but for what was decided against.** With one graph carrying phases, the snapshot writer, env.json / MySetup,
    rollout, the test-deps overlay and a dist's build PERL5LIB are all closures of it. Removes:
    `keep_other_platform_pins`' second graph walk over the old snapshot, the engine's own
    staging-@INC "is it satisfied" scan for artifact-repository builds.
 
-   **In part:** an engine run is a `GraphRec` too (`Engine::graph`: its builds, what each
+   An engine run is a `GraphRec` too (`Engine::graph`: its builds, what each
    dependency resolved to with the phases asking for it, the targets as roots), and
    `bead cpm install` / `install -L DIR Foo` take what they copy from
    `GraphRec::runtime_closure` and `runtime_order`, as the project's rollout does;
-   `store::runtime_closure_with` and `dependency_order` are gone. Not done:
-   the engine still scans its staging @INC. `keep_other_platform_pins` and `keep_test_pins`
+   `store::runtime_closure_with` and `dependency_order` are gone.
+
+   **The engine's "is it there already": done.** `check_module` and `unsatisfied_deps`
+   each looked the module up in the engine's @INC (`search_inc`: the staging lib, the
+   final lib, perl's lib) and counted core from three inputs (`target_core`, `core_floor`,
+   `self_contained`). Now:
+
+   - A build into the artifact repository (a project's, `bead cpm install`,
+     `bead install -L DIR` and `-g`) doesn't look in its staging lib. Nothing is installed
+     there (a build sees its dependencies' blibs), so there was never anything to find.
+     What the run built is answered by the run: a module that has a task is that task's
+     (`install_dep`: `State.modules`, the Worklist's pick), and a dist's dependencies are
+     their outcomes (`deps_finish`), which are the edges of `Engine::graph`.
+   - Core is counted by one list, which the Picker holds (`Picker::core`):
+     `--target-perl`'s, a project's `requires 'perl'` floor (`Engine::set_core_floor`, the
+     list `App::core` gives the walk), or for any other self-contained lib this perl's own.
+     Where no list decides (cpanm into this perl's @INC), a module in perl's lib counts
+     at the version installed, as before. `perl::core_count` takes the list;
+     `Engine.target_core`, `core_floor`, `perl_lib_count` and `Installed.core_version` are
+     gone, and a core module's file is no longer read for its version.
+   - One function answers, `Engine::have`, for both callers.
+
+   Two things are still read from disk, and stay:
+
+   - **The lib the run installs into**: `-L DIR`'s lib, the site lib or ~/perl5 with `-g`
+     (then perl's whole @INC: the lib isn't self-contained), cpanm's local::lib. Other
+     installs put modules there (an earlier run, cpanm, cpm, a vendor's packages), and no
+     build in the artifact repository or node of the graph stands for them. A module
+     counts at the version its file has. Guards: cpm `39_final_install.t`, `32_feature.t`,
+     `42_install_skip.t`; bead `install_modules.t`, `lib.t`.
+   - **Whether perl's own lib has a core module's file.** The list gives the version, but
+     a perl can ship without modules its Module::CoreList names (a distribution's minimal
+     perl package, with the rest in other packages). Counting those as there would fail
+     the build that needs one; the engine installs them from CPAN instead, as cpanm and
+     cpm do. It's a stat, in @INC's order with the lib above, so a copy the run's lib
+     has ahead of perl's still wins.
+
+   A cpanm install (no artifact repository) keeps `unsatisfied_deps`: it installs into
+   the lib as it goes and has no graph, cpanm checks the lib again after a dist's
+   dependencies are installed, and its messages ("Installed version (1.0) of Foo is not
+   in range '2'") name what's on disk.
+
+   `keep_other_platform_pins` and `keep_test_pins`
    still walk the old snapshot's recorded requirements (one walk now, `keep_reached`): the
    entries they keep are ones this run resolved nothing to, so the run's graph has no node
    or edge for them. Reading them from the graph needs nodes that are snapshot entries

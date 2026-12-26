@@ -274,12 +274,15 @@ and exits with a failure status if any suite fails.
   Core modules come from the target perl itself (`Module::CoreList` is not assumed; bead
   asks the perl what is installed in its core/site libs and at what version, then caches it).
 - **One core rule (PER-35).** Whether core satisfies a requirement is decided in one place,
-  `perl::core_count`, which the engine's "is it installed" checks (`check_module`, and
-  `unsatisfied_deps` after the dependencies are built) and the project resolver (`App::core`)
-  both go by. A module found in perl's own lib counts at the version a core list gives
-  (`--target-perl`'s perl, or the `requires 'perl'` floor below), else, self-contained (every
-  project install), at this perl's Module::CoreList version, else (cpanm) at the version
-  installed there. A module Module::CoreList marks deprecated never counts: it leaves core in
+  `perl::core_count`, which the engine's "is it there already" check (`Engine::have`,
+  behind `check_module` and cpanm's `unsatisfied_deps`) and the project resolver
+  (`App::core`) both go by. A module perl's own lib has counts at the version of one core
+  list, which the Picker holds (`Picker::core`): `--target-perl`'s perl, the
+  `requires 'perl'` floor below, or for any other self-contained lib (every project
+  install) this perl's Module::CoreList. With no list (cpanm into this perl) it counts at
+  the version installed there. The list gives the version and the file isn't read, but the
+  file has to be in perl's lib: a perl packaged without some of its core modules gets them
+  from CPAN. A module Module::CoreList marks deprecated never counts: it leaves core in
   a later perl, so it is installed from CPAN and a project's snapshot pins it. A runtime
   requirement core meets, where another dist in the project needed a newer release of that
   module, loads the newer build: the project's runtime closure follows the graph's build, so
@@ -944,15 +947,16 @@ installed. Only the runtime closure of the targets goes into the lib:
 
 - `bead install -L dir`: builds into the artifact repository through a staging lib, then installs the
   targets' runtime closure into `dir` (the files only: no .packlist or .meta). What's already in `dir`
-  satisfies dependencies. Prebuilt artifacts are reused, so a second project gets Plack in 0.3s.
+  satisfies dependencies: `dir` is read for it, since other tools install there too, and the
+  staging lib isn't (nothing is installed into it). Prebuilt artifacts are reused, so a second project gets Plack in 0.3s.
 - `bead carmel`: the snapshot keeps everything (build deps stay pinned for reproducible
   builds); MySetup's @INC (`exec`) and `rollout` get the runtime closure of the cpanfile's
   requirements.
 - For the project front ends (`bead install`, `bead carmel`, `bead carton`) that closure is
   read off the resolver's graph: each edge carries the phases that ask for it, and the
-  closure follows the runtime ones (`ResolvedGraph::runtime_closure`). cpm and `-L` follow
-  the engine's edges (`store::runtime_closure_with`) until the engine uses the same graph
-  ([RESOLVER.md](RESOLVER.md), step 4).
+  closure follows the runtime ones (`ResolvedGraph::runtime_closure`). cpm and `-L` read
+  theirs off the engine's run, which is the same kind of graph (`Engine::graph`;
+  [RESOLVER.md](RESOLVER.md), step 5).
 
 This also drops test modules that dists misdeclare as build requires (HTTP-MultiPartParser
 lists Test::Deep there). cpm has no heuristic for that; it falls out of the same rule.

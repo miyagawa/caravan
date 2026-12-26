@@ -315,10 +315,17 @@ pub struct Installed {
     pub version: Option<String>, // None = undef
     pub file: String,
     pub from_perl_lib: bool,
-    /// Module::CoreList version for this perl: Some(Some(v)) core with version,
-    /// Some(None) core with undef version, None not core.
-    pub core_version: Option<Option<String>>,
+    /// this perl's Module::CoreList marks it deprecated
     pub deprecated: bool,
+}
+
+impl Installed {
+    /// What an installed module counts as where no core list decides (cpanm into this
+    /// perl's @INC): the version that's there, and a deprecated core module in perl's own
+    /// lib as missing
+    pub fn count(self) -> CoreCount {
+        if self.deprecated && self.from_perl_lib { CoreCount::Deprecated(self.version) } else { CoreCount::Version(self.version) }
+    }
 }
 
 const HELPER: &str = r#"
@@ -337,15 +344,11 @@ while (my $line = <STDIN>) {
     $v = defined $v ? "$v" : "\x02";
     my $file = $meta->filename;
     my $from_perl = (grep { length $_ && index($file, $_) == 0 } @perl_lib) ? 1 : 0;
-    my($core, $dep) = ("\x03", 0);
+    my $dep = 0;
     if ($has_corelist && exists $Module::CoreList::version{$]+0}) {
-        if (exists $Module::CoreList::version{$]+0}{$mod}) {
-            my $c = $Module::CoreList::version{$]+0}{$mod};
-            $core = defined $c ? $c : "\x02";
-        }
         $dep = eval { Module::CoreList::is_deprecated($mod) } ? 1 : 0;
     }
-    print join("\t", "FOUND", $v, $file, $from_perl, $core, $dep), "\n";
+    print join("\t", "FOUND", $v, $file, $from_perl, $dep), "\n";
 }
 "#;
 
@@ -356,7 +359,7 @@ struct HelperProc {
 }
 
 /// Module::CoreList's facts about one perl, cached per perl (they never change).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct CoreList {
     /// false when this perl's Module::CoreList doesn't know it
     pub known: bool,
@@ -460,8 +463,8 @@ impl CoreList {
 }
 
 /// What core gives for a module: the one core rule (PER-35), which the engine's "is it
-/// installed" checks (`Engine::check_module`, `unsatisfied_deps`) and the project resolver
-/// (`App::core`, `Resolver::should_handle`) both go by.
+/// there already" check (`Engine::have`) and the project resolver (`App::core`,
+/// `Resolver::should_handle`) both go by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreCount {
     /// core has it, at this version (None = undef)
@@ -501,27 +504,17 @@ impl CoreList {
     }
 }
 
-/// The one core rule for a module found in perl's own lib (`found.from_perl_lib`): what it
-/// counts as. `list`, when given, decides the version (--target-perl's perl, or a project's
-/// `requires 'perl'` floor, PER-47); else, `self_contained`, this perl's Module::CoreList
-/// version (a fresh perl of this version has it: what the project resolver counts); else the
-/// version installed there (cpanm). Deprecated is Module::CoreList's word for this perl.
-pub fn core_count(module: &str, found: &Installed, list: Option<&CoreList>, self_contained: bool) -> CoreCount {
-    let version = match list {
-        Some(l) => match l.count(module) {
-            CoreCount::Absent => return CoreCount::Absent,
-            CoreCount::Version(v) | CoreCount::Deprecated(v) => v,
-        },
-        None if self_contained => match &found.core_version {
-            None => return CoreCount::Absent,
-            Some(v) => v.clone(),
-        },
-        None => found.version.clone(),
-    };
-    if found.deprecated || list.is_some_and(|l| l.deprecated.contains(module)) {
-        CoreCount::Deprecated(version)
-    } else {
-        CoreCount::Version(version)
+/// The one core rule for a module perl's own lib has, where a core list decides: `list` is
+/// `--target-perl`'s perl, a project's `requires 'perl'` floor (PER-47), or for any other
+/// self-contained lib this perl's own (a fresh perl of this version has it: what the
+/// project resolver counts). The module counts at the list's version whatever is installed
+/// there, and not at all when the list hasn't it. `deprecated_here`: this perl's
+/// Module::CoreList marks it deprecated, which counts as the list's own mark does. Where no
+/// list decides (cpanm into this perl), see `Installed::count`.
+pub fn core_count(module: &str, list: &CoreList, deprecated_here: bool) -> CoreCount {
+    match list.count(module) {
+        CoreCount::Version(v) if deprecated_here => CoreCount::Deprecated(v),
+        c => c,
     }
 }
 
@@ -545,7 +538,8 @@ impl ModuleChecker {
         self.core().versions.contains_key(module)
     }
 
-    fn core(&self) -> &CoreList {
+    /// This perl's Module::CoreList
+    pub fn core(&self) -> &CoreList {
         self.core.get_or_init(|| CoreList::load(&self.perl))
     }
 
@@ -556,7 +550,7 @@ impl ModuleChecker {
             Some(r) if !self.verify => Ok(r),
             Some(r) => {
                 let slow = self.find_perl(module, inc, perl_lib)?;
-                let key = |x: &Option<Installed>| x.as_ref().map(|i| (i.version.clone(), i.file.clone(), i.from_perl_lib, i.core_version.clone(), i.deprecated));
+                let key = |x: &Option<Installed>| x.as_ref().map(|i| (i.version.clone(), i.file.clone(), i.from_perl_lib, i.deprecated));
                 if key(&r) != key(&slow)
                     && let Some(f) = std::env::var_os("BEAD_CHECKER_VERIFY")
                     && let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(f)
@@ -583,7 +577,6 @@ impl ModuleChecker {
         Some(Some(Installed {
             version,
             from_perl_lib: perl_lib.iter().any(|d| !d.is_empty() && file.starts_with(d.as_str())),
-            core_version: if core.known { core.versions.get(module).cloned() } else { None },
             deprecated: core.deprecated.contains(module),
             file,
         }))
@@ -624,7 +617,7 @@ impl ModuleChecker {
             return Ok(None);
         }
         let f: Vec<&str> = resp.split('\t').collect();
-        if f.len() < 6 {
+        if f.len() < 5 {
             return Ok(None);
         }
         let ver = |s: &str| if s == "\x02" { None } else { Some(s.to_string()) };
@@ -632,8 +625,7 @@ impl ModuleChecker {
             version: ver(f[1]),
             file: f[2].to_string(),
             from_perl_lib: f[3] == "1",
-            core_version: if f[4] == "\x03" { None } else { Some(ver(f[4])) },
-            deprecated: f[5] == "1",
+            deprecated: f[4] == "1",
         }))
     }
 }
@@ -821,8 +813,8 @@ mod tests {
         assert!(p("5.012005").check_minimum().is_ok());
     }
 
-    fn found(version: Option<&str>, core_version: Option<Option<&str>>, deprecated: bool) -> Installed {
-        Installed { version: version.map(String::from), file: "/perl/lib/Tiny.pm".into(), from_perl_lib: true, core_version: core_version.map(|v| v.map(String::from)), deprecated }
+    fn found(version: Option<&str>, from_perl_lib: bool, deprecated: bool) -> Installed {
+        Installed { version: version.map(String::from), file: "/perl/lib/Tiny.pm".into(), from_perl_lib, deprecated }
     }
 
     fn list(entries: &[(&str, Option<&str>)], deprecated: &[&str]) -> CoreList {
@@ -840,21 +832,21 @@ mod tests {
     fn core_count_modes() {
         let v = |s: &str| CoreCount::Version(Some(s.into()));
         // cpanm: the version installed in perl's lib
-        assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), false), None, false), v("0.080"));
-        // self-contained: this perl's Module::CoreList version; not core at all: absent
-        assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), false), None, true), v("0.076"));
-        assert_eq!(core_count("Tiny", &found(Some("0.080"), None, false), None, true), CoreCount::Absent);
-        // a list (--target-perl, or the requires 'perl' floor): its version, else absent
+        assert_eq!(found(Some("0.080"), true, false).count(), v("0.080"));
+        // a list (--target-perl, the requires 'perl' floor, or self-contained this perl's
+        // own): its version, whatever is installed; not in it: absent
         let floor = list(&[("Tiny", Some("0.012")), ("Undef", None)], &[]);
-        assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), false), Some(&floor), true), v("0.012"));
-        assert_eq!(core_count("Undef", &found(None, Some(None), false), Some(&floor), false), CoreCount::Version(None));
-        assert_eq!(core_count("Other", &found(Some("1.0"), Some(Some("1.0")), false), Some(&floor), true), CoreCount::Absent);
+        assert_eq!(core_count("Tiny", &floor, false), v("0.012"));
+        assert_eq!(core_count("Undef", &floor, false), CoreCount::Version(None));
+        assert_eq!(core_count("Other", &floor, false), CoreCount::Absent);
+        assert_eq!(core_count("Other", &floor, true), CoreCount::Absent);
         // deprecated, by this perl's Module::CoreList or the list's: in every mode
-        for (list, sc) in [(None, false), (None, true), (Some(&floor), true)] {
-            assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), true), list, sc).satisfying(), None);
-        }
+        assert_eq!(found(Some("0.080"), true, true).count().satisfying(), None);
+        assert_eq!(core_count("Tiny", &floor, true), CoreCount::Deprecated(Some("0.012".into())));
         let dep = list(&[("Tiny", Some("0.012"))], &["Tiny"]);
-        assert_eq!(core_count("Tiny", &found(Some("0.080"), Some(Some("0.076")), false), Some(&dep), true), CoreCount::Deprecated(Some("0.012".into())));
+        assert_eq!(core_count("Tiny", &dep, false), CoreCount::Deprecated(Some("0.012".into())));
+        // but one installed outside perl's own lib (a local::lib, site) is just installed
+        assert_eq!(found(Some("0.080"), false, true).count(), v("0.080"));
         // the project resolver's view of the same list
         assert_eq!(dep.satisfying(), HashMap::new());
         assert_eq!(floor.satisfying(), [("Tiny".to_string(), "0.012".to_string()), ("Undef".to_string(), String::new())].into());

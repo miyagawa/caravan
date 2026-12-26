@@ -251,6 +251,11 @@ pub(crate) struct Picker {
     /// modules no release of which, within what's asked of them, runs on the perl ceiling
     /// (PER-35): module => (the range, the lowest perl a release in it needs)
     perl_refused: Mutex<BTreeMap<String, (String, String)>>,
+    /// the list core is counted by (`perl::core_count`): `--target-perl`'s perl, a
+    /// project's `requires 'perl'` floor (the list `App::core` gives the walk), or for any
+    /// other self-contained lib this perl's own. Unset where what's installed in perl's
+    /// lib counts as it is (cpanm into this perl's @INC).
+    core: OnceLock<crate::perl::CoreList>,
 }
 
 impl Picker {
@@ -293,6 +298,7 @@ impl Picker {
             snapshot_pins: Mutex::new(HashMap::new()),
             picks: Mutex::new(HashMap::new()),
             perl_refused: Mutex::new(BTreeMap::new()),
+            core: OnceLock::new(),
         }
     }
 
@@ -332,6 +338,23 @@ impl Picker {
     /// or with `running`, the perl in use) for the newest older release that fits (PER-35)
     pub(crate) fn set_perl_ceiling(&self, v: Version, running: bool) {
         let _ = self.ceiling.set((v, running));
+    }
+
+    /// Count core by `list` (see `core`). The first list set stays: `--target-perl`'s
+    /// before a project's floor.
+    pub(crate) fn set_core(&self, list: crate::perl::CoreList) {
+        let _ = self.core.set(list);
+    }
+
+    /// The list core is counted by, where one was set
+    pub(crate) fn core(&self) -> Option<&crate::perl::CoreList> {
+        self.core.get()
+    }
+
+    /// The list core is counted by: the one set, else `own`, this perl's (a self-contained
+    /// lib's)
+    pub(crate) fn core_or(&self, own: impl FnOnce() -> crate::perl::CoreList) -> &crate::perl::CoreList {
+        self.core.get_or_init(own)
     }
 
     pub(crate) fn ceiling(&self) -> Option<&Version> {

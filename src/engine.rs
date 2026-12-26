@@ -294,19 +294,20 @@ pub struct Engine {
     pub opts: Options,
     pub perl: Perl,
     checker: ModuleChecker,
-    /// --target-perl's core list (PER-41)
-    target_core: Option<crate::perl::CoreList>,
-    /// a project's core floor (`requires 'perl'`, PER-47): what counts as core when deciding
-    /// whether a module from perl's own lib satisfies a requirement, as the project's resolver
-    /// decides it
-    core_floor: Option<crate::perl::CoreList>,
+    /// --target-perl's perl (PER-41), as `$]`: requirements on perl are checked against it,
+    /// and its core list is the one the Picker counts core by
+    target_perl: Option<String>,
     /// which release each requirement is served by: the sources, in order, the cooldown
-    /// and the perl ceiling (docs/RESOLVER.md). Asked from the tasks' threads.
+    /// and the perl ceiling; and the list core is counted by (docs/RESOLVER.md). Asked from
+    /// the tasks' threads.
     picker: Arc<Picker>,
     http: Http,
     pub log: Arc<Logger>,
     pub base: PathBuf,
     cache_dir: PathBuf,
+    /// where a module that's installed counts as there already (`have`): the lib the run
+    /// installs into, then perl's own lib, or with a lib that isn't self-contained, perl's
+    /// whole @INC
     search_inc: Vec<String>,
     perl_lib_dirs: Vec<String>,
     /// env for all build subprocesses (local::lib etc.)
@@ -488,6 +489,11 @@ impl Engine {
         let _ = std::os::unix::fs::symlink(&log_path, &final_log);
 
         let picker = picker.unwrap_or_else(|| Arc::new(Picker::from_options(&opts, paths.cache_dir.clone())));
+        let target_perl = target_core.map(|c| {
+            let v = c.perl_version.clone();
+            picker.set_core(c);
+            v
+        });
         let log = Arc::new(log);
         picker.set_logger(log.clone());
         let checker = ModuleChecker::spawn(&perl)?;
@@ -512,8 +518,7 @@ impl Engine {
             opts,
             perl,
             checker,
-            target_core,
-            core_floor: None,
+            target_perl,
             http: Http::new(),
             log,
             base,
@@ -645,8 +650,13 @@ impl Engine {
         let base = std::path::absolute(&base).map(|p| p.to_string_lossy().into_owned()).unwrap_or(base);
         let lib = format!("{base}/lib/perl5");
         let arch = format!("{}/{}", lib, self.perl.archname);
-        let mut inc = vec![arch, lib.clone()];
-        // what's already in the final lib satisfies dependencies too
+        // builds into the artifact repository install nothing into this lib (a build sees
+        // its dependencies' blibs), so there's nothing of theirs to find in it: what the
+        // run built is its tasks' to answer, and its graph's (`Engine::graph`)
+        let mut inc = if self.opts.no_staging { vec![] } else { vec![arch, lib.clone()] };
+        // what's already in the final lib satisfies dependencies too: it's where the run
+        // installs, and other installs (an earlier run, cpanm, cpm) put modules there that
+        // no build in the artifact repository stands for, so it's read from disk
         let mut lib = lib;
         if let Some(f) = &self.opts.final_lib {
             let flib = format!("{f}/lib/perl5");
@@ -1440,9 +1450,10 @@ impl Engine {
         self.picker.set_pins_index(index);
     }
 
-    /// Count a module in perl's own lib as core only at `core`'s version (see `core_floor`)
+    /// Count a module in perl's own lib as core only at `core`'s version: a project's core
+    /// floor (`requires 'perl'`, PER-47), the list its resolver goes by (`App::core`)
     pub fn set_core_floor(&mut self, core: crate::perl::CoreList) {
-        self.core_floor = Some(core);
+        self.picker.set_core(core);
     }
 
     /// What the project's resolver knows before a `build`: every requirement its walk
@@ -1795,27 +1806,53 @@ impl Engine {
 
     // ---- module checks ----------------------------------------------------------
 
-    /// What a module found in perl's own lib counts as, by the one core rule
-    /// (`perl::core_count`); None for one found elsewhere (local::lib, site), which counts at
-    /// its installed version
-    fn perl_lib_count(&self, module: &str, found: &crate::perl::Installed) -> Option<CoreCount> {
-        found.from_perl_lib.then(|| crate::perl::core_count(module, found, self.target_core.as_ref().or(self.core_floor.as_ref()), self.opts.self_contained))
+    /// What the run has of a module without building it, and the version it counts at:
+    /// the answer to "is it there already". What the run built isn't asked here: a build
+    /// goes to the artifact repository or into the lib, and a module with a task is that
+    /// task's to answer (`install_dep`). Two things are read from disk, in @INC's order:
+    ///
+    /// - the lib the run installs into (cpanm's local::lib or site lib, `-L DIR`'s lib,
+    ///   perl's whole @INC for an install that isn't self-contained). Other tools install
+    ///   there too, so no record of bead's stands for it; a module counts at the version
+    ///   its file has.
+    /// - whether perl's own lib has the module's file. Where a core list decides
+    ///   (`Picker::core`), the version is the list's and the file isn't read; but a perl
+    ///   can ship without modules its Module::CoreList names (a distribution's minimal
+    ///   perl package), and those are installed like any other.
+    fn have(&self, module: &str) -> CoreCount {
+        let rel = format!("{}.pm", module.replace("::", "/"));
+        let hit = self.search_inc.iter().filter(|d| !d.is_empty()).find_map(|d| {
+            let file = format!("{}/{rel}", d.trim_end_matches('/'));
+            Path::new(&file).is_file().then_some((d, file))
+        });
+        let Some((dir, file)) = hit else {
+            self.warn_removed_core(module);
+            return CoreCount::Absent;
+        };
+        if self.perl_lib_dirs.iter().any(|d| !d.is_empty() && file.starts_with(d.as_str()))
+            && let Some(list) = self.core_list()
+        {
+            return crate::perl::core_count(module, list, self.checker.core().deprecated.contains(module));
+        }
+        match self.checker.find(module, std::slice::from_ref(dir), &self.perl_lib_dirs) {
+            Ok(Some(found)) => found.count(),
+            _ => CoreCount::Absent,
+        }
+    }
+
+    /// The list core is counted by (`Picker::core`): the one the run was given, else for a
+    /// self-contained lib this perl's own. None: what's installed in perl's lib counts as
+    /// it is (cpanm into this perl's @INC).
+    fn core_list(&self) -> Option<&crate::perl::CoreList> {
+        if self.opts.self_contained { Some(self.picker.core_or(|| self.checker.core().clone())) } else { self.picker.core() }
     }
 
     /// cpanm's check_module: (satisfied?, installed version)
     fn check_module(&self, module: &str, want: &str) -> (bool, Option<String>) {
-        let found = match self.checker.find(module, &self.search_inc, &self.perl_lib_dirs) {
-            Ok(Some(f)) => f,
-            _ => {
-                self.warn_removed_core(module);
-                return (false, None);
-            }
-        };
-        let (version, deprecated) = match self.perl_lib_count(module, &found) {
-            None => (found.version.clone(), false),
-            Some(CoreCount::Absent) => return (false, None),
-            Some(CoreCount::Version(v)) => (v, false),
-            Some(CoreCount::Deprecated(v)) => (v, true),
+        let (version, deprecated) = match self.have(module) {
+            CoreCount::Absent => return (false, None),
+            CoreCount::Version(v) => (v, false),
+            CoreCount::Deprecated(v) => (v, true),
         };
         self.local_versions.lock().unwrap().insert(module.to_string(), version.clone());
         if deprecated {
@@ -1845,7 +1882,7 @@ impl Engine {
     /// cpm's warning for a module that's core in --target-perl's perl but not in this one
     fn warn_removed_core(&self, module: &str) {
         static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-        let Some(core) = &self.target_core else { return };
+        let Some(core) = self.target_perl.as_ref().and_then(|_| self.picker.core()) else { return };
         if !core.versions.contains_key(module) || self.checker.is_core(module) {
             return;
         }
@@ -1864,10 +1901,12 @@ impl Engine {
     }
 
     fn perl_version(&self) -> &str {
-        self.target_core.as_ref().map_or(&self.perl.version, |c| &c.perl_version)
+        self.target_perl.as_ref().unwrap_or(&self.perl.version)
     }
 
-    /// CPAN::Meta::Check::check_requirements over the requires-type deps.
+    /// CPAN::Meta::Check::check_requirements over the requires-type deps, once they're
+    /// installed into the lib (cpanm; a build into the artifact repository installs
+    /// nothing, and goes by its dependencies' outcomes: `deps_finish`)
     fn unsatisfied_deps(&self, deps: &[Dep]) -> Vec<String> {
         let mut reqs = Requirements::default();
         for d in deps.iter().filter(|d| d.is_requirement()) {
@@ -1881,22 +1920,13 @@ impl Engine {
                 }
                 continue;
             }
-            match self.checker.find(module, &self.search_inc, &self.perl_lib_dirs) {
-                Ok(Some(mut f)) => {
-                    match self.perl_lib_count(module, &f) {
-                        None => {}
-                        Some(CoreCount::Version(v)) => f.version = v,
-                        Some(CoreCount::Absent | CoreCount::Deprecated(_)) => {
-                            fail.push(format!("Module '{module}' is not installed"));
-                            continue;
-                        }
-                    }
-                    let v = f.version.clone().unwrap_or_else(|| "0".into());
-                    if !satisfy_version(&v, want) {
-                        fail.push(format!("Installed version ({}) of {} is not in range '{}'", f.version.unwrap_or_else(|| "undef".into()), module, want));
+            match self.have(module) {
+                CoreCount::Version(v) => {
+                    if !satisfy_version(v.as_deref().unwrap_or("0"), want) {
+                        fail.push(format!("Installed version ({}) of {} is not in range '{}'", v.unwrap_or_else(|| "undef".into()), module, want));
                     }
                 }
-                _ => fail.push(format!("Module '{module}' is not installed")),
+                CoreCount::Absent | CoreCount::Deprecated(_) => fail.push(format!("Module '{module}' is not installed")),
             }
         }
         fail
