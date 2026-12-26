@@ -330,6 +330,26 @@ bead says so instead of reporting that the module isn't on CPAN:
 Can't find Foo::Bar (== 2.0) on the mirror https://darkpan.example.com/, and mirror-only is set: CPAN wasn't asked
 ```
 
+A mirror that wants a login can have it in its url
+(`https://user:password@darkpan.example.com/`), or in `~/.netrc` (or the file
+`NETRC` names), as curl reads it, so the password stays out of the cpanfile:
+
+```
+machine darkpan.example.com
+  login alice
+  password s3cret
+```
+
+bead sends the first `machine` entry for the mirror's host as Basic auth, when
+the url has no password of its own (with a user in the url, that user's
+entry). Unlike curl, it never uses a `default` entry, which would send that
+password to CPAN, cpanmetadb, MetaCPAN and GitHub too. A `.netrc` that others
+can read (any group or other permission bit) isn't used, as ftp and Python's
+netrc skip one, and bead says so. Over plain http the password is sent too
+(a DarkPAN on a private network), and bead says so once per host. A redirect
+keeps the login only to the same host over https. The password isn't written
+to build.log or shown in any message.
+
 `BEAD_MIRROR_ONLY` without a `mirror` line in the cpanfile changes nothing.
 `BEAD_MIRROR` replaces public CPAN's index and archives with another mirror's,
 such as a company's CPAN mirror, for every command (see
@@ -1324,6 +1344,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. `0` overrides bead.toml. bead.toml: `perl.download = false`. |
 | `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`, or a SOCKS proxy: `socks5://[user:password@]host:port` (`socks5h://` and `socks://` are the same; the proxy looks the host name up), `socks4://` (bead looks the host up) or `socks4a://`. The SOCKS port defaults to 1080. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |
 | `no_proxy` | Comma-separated hosts reached without the proxy: a name also covers its subdomains (`example.com`, `.example.com`), an IP or CIDR block (`10.0.0.0/8`) the addresses in it, `host:port` that port only, and `*` every host. |
+| `NETRC` | The `.netrc` file to read mirror logins from, in place of `~/.netrc`. See [What bead contacts](#what-bead-contacts). |
 | `SSL_CERT_FILE` | A PEM file of CA certificates (a company's, a TLS-inspecting proxy's) to trust besides bead's built-in roots. With it (or `SSL_CERT_DIR`) set, bead doesn't read the system's certificate store. A file bead can't read is reported and ignored. |
 | `SSL_CERT_DIR` | Directories of PEM files of CA certificates, colon-separated (an OpenSSL `-CApath` directory works), trusted as `SSL_CERT_FILE`'s are. |
 | `BEAD_GITHUB_TOKEN` | A GitHub token for GitHub's API, which bead queries for the list of prebuilt perls. Useful when CI hits GitHub's rate limit for unauthenticated requests (in GitHub Actions: `BEAD_GITHUB_TOKEN: ${{ github.token }}`). bead sends it only to api.github.com, and never sends `GITHUB_TOKEN` or `GH_TOKEN` from the environment. Environment only. |

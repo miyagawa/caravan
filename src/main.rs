@@ -25,6 +25,7 @@ mod libs;
 mod log;
 mod meta;
 mod module_name;
+mod netrc;
 mod options;
 mod perl;
 mod perls;

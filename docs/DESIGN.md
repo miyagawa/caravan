@@ -426,6 +426,9 @@ environment variables that change a run (`log::env_for_log`). It never holds a
 credential: URLs lose their userinfo whole (not masked, as the event text is), and a
 variable named like a secret (`TOKEN`, `KEY`, `PASSWORD`, ...) or whose value is one long
 letters-and-digits word is listed by name only.
+A mirror login from `.netrc` (`netrc.rs`, cpanminus #302) is only ever an
+Authorization header on the request (`Http::netrc_auth`), never part of a url, so no log or
+event line can carry it; ureq drops the header on a redirect to another host.
 The renderers (`event.rs`):
 
 - `Cpanm`: cpanm's lines, honoring each front end's -q/-v. The cpanm, Carmel and

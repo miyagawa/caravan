@@ -16,6 +16,8 @@ pub struct Http {
     /// how many more times a fetch that failed in a way that can pass is tried
     /// (`Settings::retries`)
     retries: u32,
+    /// the logins ~/.netrc (or $NETRC) has for mirror hosts
+    netrc: std::sync::Arc<crate::netrc::Netrc>,
 }
 
 /// A proxy from the environment: the variable and its value (password masked), and an agent
@@ -368,16 +370,21 @@ impl Http {
     /// A client (as `new`) that tries a fetch that failed in a way that can pass `retries`
     /// more times
     pub fn with_retries(retries: u32) -> Http {
-        Http::with_env(|k| std::env::var(k).ok(), retries)
+        static NETRC: std::sync::OnceLock<std::sync::Arc<crate::netrc::Netrc>> = std::sync::OnceLock::new();
+        let netrc = NETRC.get_or_init(|| std::sync::Arc::new(crate::netrc::Netrc::load(&|k| std::env::var(k).ok()))).clone();
+        Http::with_env(|k| std::env::var(k).ok(), netrc, retries)
     }
 
-    fn with_env(env: impl Fn(&str) -> Option<String>, retries: u32) -> Http {
+    fn with_env(env: impl Fn(&str) -> Option<String>, netrc: std::sync::Arc<crate::netrc::Netrc>, retries: u32) -> Http {
         let builder = || {
             ureq::AgentBuilder::new()
                 .user_agent(concat!("bead/", env!("CARGO_PKG_VERSION")))
                 .timeout_connect(Duration::from_secs(30))
                 .timeout_read(Duration::from_secs(120))
                 .try_proxy_from_env(false)
+                // a redirect keeps the Authorization header (a .netrc login, the url's) only
+                // to the same host, over https; to another host, it goes
+                .redirect_auth_headers(ureq::RedirectAuthHeaders::SameHost)
                 .tls_config(tls_config())
         };
         let first = |names: &[&'static str]| names.iter().find_map(|&k| env(k).filter(|v| !v.trim().is_empty()).map(|v| (k, v.trim().to_string())));
@@ -406,6 +413,7 @@ impl Http {
             https_proxy: via(&["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]),
             no_proxy,
             retries,
+            netrc,
         }
     }
 
@@ -473,12 +481,48 @@ impl Http {
         if !compressed_file(url) {
             req = req.set("Accept-Encoding", "gzip");
         }
+        if let Some(auth) = self.netrc_auth(url) {
+            req = req.set("Authorization", &auth);
+        }
         if url.starts_with("https://api.github.com/")
             && let Some(token) = std::env::var("BEAD_GITHUB_TOKEN").ok().filter(|t| !t.is_empty())
         {
             req = req.set("Authorization", &format!("Bearer {token}"));
         }
         Ok((req, proxy))
+    }
+
+    /// `Authorization: Basic` for an http(s) url whose host has a login in .netrc, when the
+    /// url has no password of its own (with a user, the entry for that user). Over plain
+    /// http it's sent too, as curl sends it (a DarkPAN on a private network), and said once
+    /// per host. A redirect to another host doesn't carry it (`redirect_auth_headers`).
+    fn netrc_auth(&self, url: &str) -> Option<String> {
+        let (scheme, rest) = url.split_once("://")?;
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme != "http" && scheme != "https" {
+            return None;
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let (userinfo, hostport) = authority.rsplit_once('@').map_or((None, authority), |(u, h)| (Some(u), h));
+        if userinfo.is_some_and(|u| u.contains(':')) {
+            return None;
+        }
+        let host = match hostport.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or_default(),
+            None => hostport.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(hostport, |(h, _)| h),
+        };
+        match self.netrc.lookup(host, userinfo)? {
+            crate::netrc::Found::Login { login, password } => {
+                if scheme == "http" {
+                    say_once(format!("http {host}"), || format!("! sending the .netrc password for {host} over plain http"));
+                }
+                Some(format!("Basic {}", crate::netrc::basic(login, password)))
+            }
+            crate::netrc::Found::Refused { path, why } => {
+                say_once(format!("refused {}", path.display()), || format!("! {}: {why}; its login for {host} isn't used", path.display()));
+                None
+            }
+        }
     }
 
     pub fn get_string(&self, url: &str) -> Result<Option<String>> {
@@ -599,6 +643,15 @@ impl Http {
                 Err(e) => Err(Http::failed(e, proxy)),
             }
         })
+    }
+}
+
+/// A note on stderr, once a run for each `key`
+fn say_once(key: String, text: impl FnOnce() -> String) {
+    static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    if SAID.lock().unwrap().get_or_insert_default().insert(key) && !crate::event::errors_only() {
+        let text = text();
+        crate::event::above_line(|| eprintln!("{text}"));
     }
 }
 
@@ -941,7 +994,9 @@ mod tests {
     /// a client seeing only these environment variables
     fn http_with(vars: &[(&str, &str)]) -> super::Http {
         let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        super::Http::with_env(move |k| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()), crate::settings::RETRIES)
+        let env = move |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let netrc = std::sync::Arc::new(crate::netrc::Netrc::load(&env));
+        super::Http::with_env(env, netrc, crate::settings::RETRIES)
     }
 
     #[test]
@@ -1091,6 +1146,81 @@ mod tests {
         assert_eq!(got.as_deref(), Some(&b"proxied"[..]));
         let reqs = server.join().unwrap();
         assert!(reqs[0].starts_with("get http://mirror.invalid/modules/x.json?q=1 http/1.1"), "{reqs:?}");
+    }
+
+    /// A server answering each request with the next of `answers`; the requests, lowercased
+    fn answering(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut reqs = vec![];
+            for a in answers {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                reqs.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                s.write_all(a.as_bytes()).unwrap();
+            }
+            reqs
+        });
+        (port, server)
+    }
+
+    fn ok(body: &str) -> String {
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    /// a request's Authorization header, lowercased
+    fn auth(req: &str) -> Option<&str> {
+        req.lines().find_map(|l| l.strip_prefix("authorization: "))
+    }
+
+    /// a netrc file with `mode`, and the client that reads it
+    #[cfg(unix)]
+    fn netrc_http(name: &str, text: &str, mode: u32) -> (super::Http, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let f = std::env::temp_dir().join(format!("bead-netrc-{name}-{}", std::process::id()));
+        std::fs::write(&f, text).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode)).unwrap();
+        (http_with(&[("NETRC", f.to_str().unwrap()), ("HOME", "/nonexistent")]), f)
+    }
+
+    /// a .netrc login is sent as Basic auth to its host only (and the url's user), not when
+    /// the url has a password, and not to another host a redirect names
+    #[cfg(unix)]
+    #[test]
+    fn netrc_login() {
+        let (other, elsewhere) = answering(vec![ok("e")]);
+        let moved = format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{other}/e\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let (port, server) = answering(vec![ok("a"), ok("b"), ok("c"), ok("d"), moved]);
+        let (http, f) = netrc_http("login", "machine 127.0.0.1 login alice password s3cret\nmachine 127.0.0.1 login carol password c\nmachine localhost login lo password nope\n", 0o600);
+        let got = |url: String| http.get(&url).unwrap().map(|b| String::from_utf8(b).unwrap());
+        assert_eq!(got(format!("http://127.0.0.1:{port}/a")).as_deref(), Some("a"));
+        assert_eq!(got(format!("http://carol@127.0.0.1:{port}/b")).as_deref(), Some("b"));
+        assert_eq!(got(format!("http://bob:pw@127.0.0.1:{port}/c")).as_deref(), Some("c"));
+        assert_eq!(got(format!("http://dave@127.0.0.1:{port}/d")).as_deref(), Some("d"));
+        assert_eq!(got(format!("http://127.0.0.1:{port}/moved")).as_deref(), Some("e"));
+        let _ = std::fs::remove_file(&f);
+        let reqs = server.join().unwrap();
+        let b = |l: &str, p: &str| format!("basic {}", crate::netrc::basic(l, p).to_lowercase());
+        assert_eq!(auth(&reqs[0]), Some(b("alice", "s3cret").as_str()), "the host's first login");
+        assert_eq!(auth(&reqs[1]), Some(b("carol", "c").as_str()), "the url's user's");
+        assert_eq!(auth(&reqs[2]), Some(b("bob", "pw").as_str()), "the url's own password");
+        assert_eq!(auth(&reqs[3]), Some(b("dave", "").as_str()), "a user with no login there: the url's, as ureq sends it");
+        assert_eq!(auth(&reqs[4]), Some(b("alice", "s3cret").as_str()));
+        assert_eq!(auth(&elsewhere.join().unwrap()[0]), None, "not to the redirect's host, though .netrc has one for it");
+    }
+
+    /// a .netrc others can read isn't used
+    #[cfg(unix)]
+    #[test]
+    fn netrc_others_can_read() {
+        let (port, server) = answering(vec![ok("a")]);
+        let (http, f) = netrc_http("open", "machine 127.0.0.1 login alice password s3cret\n", 0o644);
+        assert!(http.get(&format!("http://127.0.0.1:{port}/a")).unwrap().is_some());
+        let _ = std::fs::remove_file(&f);
+        assert_eq!(auth(&server.join().unwrap()[0]), None);
     }
 
     /// A SOCKS5 server (no auth) for one connection: it connects to 127.0.0.1 at the port
