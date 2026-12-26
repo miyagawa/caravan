@@ -1603,7 +1603,7 @@ impl Engine {
     // ---- resolution -------------------------------------------------------------
 
     /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work
-    /// directory, then built like a local directory.
+    /// directory, with its submodules, then built like a local directory.
     fn git_clone(&self, job: &mut Job, url: &str, rev: Option<&str>) -> Option<Dist> {
         // the URL may have credentials: they're masked wherever it's shown, and not in the
         // directory's name, which the build's output shows
@@ -1653,6 +1653,18 @@ impl Engine {
             if let Err(e) = git(&["checkout", "--quiet", rev], &dir) {
                 job.fail(&format!("Failed to checkout '{rev}': {e}"), true);
                 fetch_failed(format!("checking out '{rev}' of {shown} failed: {e}"));
+                return None;
+            }
+            job.ok("");
+        }
+        // submodules at the commits the checked-out tree pins, theirs too (cpanminus PR
+        // #475): a dist that keeps code or its build tooling in one can't build without it.
+        // git's own settings still apply (protocol.file.allow keeps local-path submodules out).
+        if dir.join(".gitmodules").is_file() {
+            job.start(Step::Checkout("submodules".into()));
+            if let Err(e) = git(&["submodule", "update", "--init", "--recursive", "--quiet"], &dir) {
+                job.fail(&format!("Failed to check out the submodules of {shown}: {e}"), true);
+                fetch_failed(format!("checking out the submodules of {shown} failed: {e}"));
                 return None;
             }
             job.ok("");

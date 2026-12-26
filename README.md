@@ -979,7 +979,9 @@ requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x
   `--frozen`, the directory has to build the version the snapshot pins.
 * **Git fork.** Use `@ref` or `--ref REF` to choose a branch, tag or commit.
   The checkout needs to be buildable with `Makefile.PL` or `Build.PL`.
-  A Dist::Zilla repository with only `dist.ini` needs a release build first.
+  Its submodules are checked out too, recursively, at the commits the ref
+  pins; Git's own settings apply to them (a submodule at a local path needs
+  `protocol.file.allow`). A Dist::Zilla repository with only `dist.ini` needs a release build first.
   bead builds a Git source once for each repository URL and ref, and doesn't
   fetch it again: after new commits on a branch, `bead install` and
   `bead update` keep the old build. To take them, set `ref` to the new commit
