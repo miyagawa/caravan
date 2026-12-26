@@ -48,9 +48,12 @@ same rules apply to every command, including `bead cpanm`, `bead cpm`,
   CI. Bugs on them are fixed when the fix is simple. `bead perl install` accepts
   these versions with a note. The prebuilt perls it downloads start at 5.36, so
   get older versions from plenv or perlbrew.
-- **No HTTP proxy or private CA.** bead connects to mirrors directly. It
-  doesn't read `http_proxy` or `https_proxy`, and it trusts only the root
-  certificates built into it, not ones added to the system.
+- **HTTP proxies and extra CAs come from the environment.** bead goes through
+  the proxy `https_proxy`, `http_proxy` or `all_proxy` names (in either case),
+  except to the hosts `no_proxy` lists, as curl, cpanm and cpm do. The proxy is
+  reached over plain http; SOCKS and `https://` proxies aren't supported. bead
+  trusts the root certificates built into it, plus the ones in the PEM file
+  `SSL_CERT_FILE` names, not ones added to the system.
 - **Perl older than 5.12 is refused.** Every command stops and names the perl it
   found and the minimum version. On those perls, upgraded core modules are
   installed into perl's own library directory. bead can't keep them out of a
@@ -1074,6 +1077,9 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_MIRROR_ONLY` | Set to `1` to install from the project's configured mirror without falling back to the public CPAN mirror. |
 | `BEAD_PERL` | Choose a perl by version or path. |
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. |
+| `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |
+| `no_proxy` | Comma-separated hosts reached without the proxy: a name also covers its subdomains (`example.com`, `.example.com`), an IP or CIDR block (`10.0.0.0/8`) the addresses in it, `host:port` that port only, and `*` every host. |
+| `SSL_CERT_FILE` | A PEM file of CA certificates (a company's, a TLS-inspecting proxy's) to trust besides bead's built-in roots. A file bead can't read is reported and ignored. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | bead sends the token only to GitHub's API, which it queries for perl releases. Useful when CI hits the rate limit. `GITHUB_TOKEN` takes precedence. |
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. `0` turns bead.toml's cooldown off; set but empty is the same as unset. |
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. |

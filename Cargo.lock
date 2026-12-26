@@ -104,11 +104,13 @@ dependencies = [
  "flate2",
  "libc",
  "regex",
+ "rustls",
  "serde_json",
  "sha2",
  "tar",
  "toml",
  "ureq",
+ "webpki-roots 0.26.11",
  "yaml-rust2",
  "zip",
 ]

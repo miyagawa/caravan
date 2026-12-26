@@ -6,7 +6,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub struct Http {
+    /// for a host reached directly
     agent: ureq::Agent,
+    /// for http:// and https:// urls when the environment names a proxy for them
+    http_proxy: Option<Via>,
+    https_proxy: Option<Via>,
+    /// NO_PROXY's entries: hosts (and their subdomains), IPs, CIDR blocks, `*`
+    no_proxy: Vec<String>,
+}
+
+/// A proxy from the environment: the variable and its value (password masked), and an agent
+/// that goes through it, or why there is none (a value bead can't use)
+struct Via {
+    shown: String,
+    agent: std::result::Result<ureq::Agent, String>,
 }
 
 /// The file a `file:` url names, as URI::file (5.34) reads it: `file:///abs`, `file:/abs`,
@@ -78,6 +91,102 @@ pub fn file_url(path: &Path) -> String {
     format!("file://{}", encode_path(path))
 }
 
+/// Whether NO_PROXY's entries take in a url's host (`rest`: what follows `scheme://`): `*`
+/// takes in all; `example.com` or `.example.com` that host and its subdomains; an IP that
+/// address, a CIDR block (`10.0.0.0/8`) those in it; `host:port` only that port
+fn no_proxy_matches(entries: &[String], rest: &str, scheme: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h).to_ascii_lowercase();
+    let (host, port) = match hostport.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((h, p)) => (h.to_string(), p.strip_prefix(':').and_then(|p| p.parse().ok())),
+            None => return false,
+        },
+        None => match hostport.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), p.parse().ok()),
+            None => (hostport.clone(), None),
+        },
+    };
+    let host = host.trim_end_matches('.');
+    let port: u16 = port.unwrap_or(if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 });
+    let ip = host.parse::<std::net::IpAddr>().ok();
+    entries.iter().any(|e| {
+        if e == "*" {
+            return true;
+        }
+        // an entry's port: `host:port`, `[v6]:port`; a bare IPv6 address has none
+        let (name, want) = match e.strip_prefix('[') {
+            Some(v6) => match v6.split_once(']') {
+                Some((h, p)) => (h, p.strip_prefix(':').and_then(|p| p.parse::<u16>().ok())),
+                None => (e.as_str(), None),
+            },
+            None if e.matches(':').count() == 1 => match e.split_once(':') {
+                Some((h, p)) => (h, p.parse::<u16>().ok()),
+                None => (e.as_str(), None),
+            },
+            None => (e.as_str(), None),
+        };
+        if want.is_some_and(|w| w != port) {
+            return false;
+        }
+        if let (Some(ip), Some((net, bits))) = (ip, name.split_once('/')) {
+            return match (net.parse::<std::net::IpAddr>(), bits.parse::<u32>()) {
+                (Ok(std::net::IpAddr::V4(n)), Ok(b)) if b <= 32 => match ip {
+                    std::net::IpAddr::V4(a) => b == 0 || (u32::from(a) ^ u32::from(n)) >> (32 - b) == 0,
+                    _ => false,
+                },
+                (Ok(std::net::IpAddr::V6(n)), Ok(b)) if b <= 128 => match ip {
+                    std::net::IpAddr::V6(a) => b == 0 || (u128::from(a) ^ u128::from(n)) >> (128 - b) == 0,
+                    _ => false,
+                },
+                _ => false,
+            };
+        }
+        let name = name.trim_start_matches("*.").trim_start_matches('.').trim_end_matches('.');
+        if let (Some(ip), Ok(n)) = (ip, name.parse::<std::net::IpAddr>()) {
+            return ip == n;
+        }
+        !name.is_empty() && (host == name || host.strip_suffix(name).is_some_and(|h| h.ends_with('.')))
+    })
+}
+
+/// rustls with the root certificates built into bead, and those in the PEM file
+/// `$SSL_CERT_FILE` names as well (a company's CA, a TLS-inspecting proxy's). A file that
+/// can't be read, or holds no certificate, is said once and left out.
+fn tls_config() -> std::sync::Arc<rustls::ClientConfig> {
+    static CONFIG: std::sync::OnceLock<std::sync::Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+            if let Some(file) = std::env::var_os("SSL_CERT_FILE").filter(|f| !f.is_empty())
+                && let Err(e) = add_cert_file(&mut roots, Path::new(&file))
+            {
+                eprintln!("! SSL_CERT_FILE={}: {e:#}; using bead's own root certificates only", Path::new(&file).display());
+            }
+            // ring, as ureq's own config has it (aws-lc-rs, the post-quantum one, builds C)
+            #[allow(deprecated)]
+            let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
+                .expect("ring supports TLS 1.2 and 1.3")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            std::sync::Arc::new(config)
+        })
+        .clone()
+}
+
+/// The certificates of a PEM file into `roots`
+fn add_cert_file(roots: &mut rustls::RootCertStore, file: &Path) -> Result<()> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    let certs = CertificateDer::pem_file_iter(file).map_err(|e| anyhow!("{e}"))?.collect::<std::result::Result<Vec<_>, _>>().map_err(|e| anyhow!("{e}"))?;
+    let (added, _) = roots.add_parsable_certificates(certs);
+    if added == 0 {
+        bail!("no certificate in it");
+    }
+    Ok(())
+}
+
 enum Fail {
     /// worth another try: the connection, a 5xx or 429, a body cut short
     Retry(std::io::Error),
@@ -112,13 +221,70 @@ fn retrying<T>(url: &str, mut f: impl FnMut() -> Result<T, Fail>) -> Result<T> {
 }
 
 impl Http {
+    /// A client that goes through the proxy the environment names, as curl, cpanm and cpm do:
+    /// `https_proxy`/`HTTPS_PROXY` for https:// urls, `http_proxy`/`HTTP_PROXY` for http://,
+    /// `all_proxy`/`ALL_PROXY` for either, except for the hosts in `no_proxy`/`NO_PROXY`
     pub fn new() -> Http {
-        let agent = ureq::AgentBuilder::new()
-            .user_agent(concat!("bead/", env!("CARGO_PKG_VERSION")))
-            .timeout_connect(Duration::from_secs(30))
-            .timeout_read(Duration::from_secs(120))
-            .build();
-        Http { agent }
+        Http::with_env(|k| std::env::var(k).ok())
+    }
+
+    fn with_env(env: impl Fn(&str) -> Option<String>) -> Http {
+        let builder = || {
+            ureq::AgentBuilder::new()
+                .user_agent(concat!("bead/", env!("CARGO_PKG_VERSION")))
+                .timeout_connect(Duration::from_secs(30))
+                .timeout_read(Duration::from_secs(120))
+                .try_proxy_from_env(false)
+                .tls_config(tls_config())
+        };
+        let first = |names: &[&'static str]| names.iter().find_map(|&k| env(k).filter(|v| !v.trim().is_empty()).map(|v| (k, v.trim().to_string())));
+        let via = |names: &[&'static str]| {
+            first(names).map(|(k, v)| {
+                let shown = format!("{k}={}", crate::log::mask_uri_passwords(&v));
+                let scheme = v.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+                let agent = match scheme.as_deref() {
+                    None | Some("http") => ureq::Proxy::new(&v).map(|p| builder().proxy(p).build()).map_err(|e| format!("{shown}: {e}")),
+                    Some(s) => Err(format!("{shown}: bead talks to a proxy over http only, not {s}")),
+                };
+                Via { shown, agent }
+            })
+        };
+        let no_proxy = first(&["no_proxy", "NO_PROXY"])
+            .map(|(_, v)| v.split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).collect())
+            .unwrap_or_default();
+        Http {
+            agent: builder().build(),
+            http_proxy: via(&["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]),
+            https_proxy: via(&["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]),
+            no_proxy,
+        }
+    }
+
+    /// The agent for a url, and the proxy it goes through (None: directly)
+    fn agent_for(&self, url: &str) -> Result<(&ureq::Agent, Option<&str>), Fail> {
+        let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+        let via = match scheme.to_ascii_lowercase().as_str() {
+            "https" => self.https_proxy.as_ref(),
+            "http" => self.http_proxy.as_ref(),
+            _ => None,
+        };
+        let Some(via) = via.filter(|_| !no_proxy_matches(&self.no_proxy, rest, scheme)) else {
+            return Ok((&self.agent, None));
+        };
+        match &via.agent {
+            Ok(a) => Ok((a, Some(&via.shown))),
+            Err(e) => Err(Fail::Fatal(anyhow!("{e}"))),
+        }
+    }
+
+    /// A failed call's error, saying which proxy it went through: a refused connection is
+    /// the proxy's
+    fn failed(e: ureq::Error, proxy: Option<&str>) -> Fail {
+        match (Fail::from(e), proxy) {
+            (Fail::Retry(e), Some(p)) => Fail::Retry(std::io::Error::other(format!("{e} (through the proxy {p})"))),
+            (Fail::Fatal(e), Some(p)) => Fail::Fatal(e.context(format!("through the proxy {p}"))),
+            (f, None) => f,
+        }
     }
 
     /// GET a URL into memory. Ok(None) for 404 / missing file.
@@ -130,22 +296,26 @@ impl Http {
                 Err(e) => Err(e.into()),
             };
         }
-        retrying(url, || match self.request(url).call() {
-            Ok(resp) => {
-                let mut buf = vec![];
-                body(url, resp).read_to_end(&mut buf).map_err(Fail::Retry)?;
-                Ok(Some(buf))
+        retrying(url, || {
+            let (req, proxy) = self.request(url)?;
+            match req.call() {
+                Ok(resp) => {
+                    let mut buf = vec![];
+                    body(url, resp).read_to_end(&mut buf).map_err(Fail::Retry)?;
+                    Ok(Some(buf))
+                }
+                Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(None),
+                Err(e) => Err(Http::failed(e, proxy)),
             }
-            Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(None),
-            Err(e) => Err(Fail::from(e)),
         })
     }
 
     /// A GET; api.github.com gets $GITHUB_TOKEN / $GH_TOKEN when set (its unauthenticated
     /// rate limit is 60 an hour per IP, which shared CI runners run out of). It asks for
     /// gzip, except for a file that's compressed already (see `body`).
-    fn request(&self, url: &str) -> ureq::Request {
-        let mut req = self.agent.get(url);
+    fn request(&self, url: &str) -> Result<(ureq::Request, Option<&str>), Fail> {
+        let (agent, proxy) = self.agent_for(url)?;
+        let mut req = agent.get(url);
         if !compressed_file(url) {
             req = req.set("Accept-Encoding", "gzip");
         }
@@ -154,7 +324,7 @@ impl Http {
         {
             req = req.set("Authorization", &format!("Bearer {token}"));
         }
-        req
+        Ok((req, proxy))
     }
 
     pub fn get_string(&self, url: &str) -> Result<Option<String>> {
@@ -191,14 +361,17 @@ impl Http {
             std::fs::copy(&p, tmp).with_context(|| format!("copying {}", p.display()))?;
             return Ok(true);
         }
-        retrying(url, || match self.request(url).call() {
-            Ok(resp) => {
-                let mut f = std::fs::File::create(tmp).map_err(|e| Fail::Fatal(e.into()))?;
-                std::io::copy(&mut body(url, resp), &mut f).map_err(Fail::Retry)?;
-                Ok(true)
+        retrying(url, || {
+            let (req, proxy) = self.request(url)?;
+            match req.call() {
+                Ok(resp) => {
+                    let mut f = std::fs::File::create(tmp).map_err(|e| Fail::Fatal(e.into()))?;
+                    std::io::copy(&mut body(url, resp), &mut f).map_err(Fail::Retry)?;
+                    Ok(true)
+                }
+                Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
+                Err(e) => Err(Http::failed(e, proxy)),
             }
-            Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
-            Err(e) => Err(Fail::from(e)),
         })
     }
 
@@ -247,7 +420,7 @@ impl Http {
         crate::trace::mark(|| format!("mirror {url}"));
         // retried as get/download are (PER-116: a refresh failed on the first 503 or reset)
         retrying(url, || {
-            let mut req = self.request(url);
+            let (mut req, proxy) = self.request(url)?;
             for (k, v) in &headers {
                 req = req.set(k, v);
             }
@@ -280,7 +453,7 @@ impl Http {
                     Ok(true)
                 }
                 Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(410, _)) => Ok(false),
-                Err(e) => Err(Fail::from(e)),
+                Err(e) => Err(Http::failed(e, proxy)),
             }
         })
     }
@@ -549,5 +722,81 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(left.is_empty(), "left behind: {left:?}");
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// a client seeing only these environment variables
+    fn http_with(vars: &[(&str, &str)]) -> super::Http {
+        let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        super::Http::with_env(move |k| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+    }
+
+    #[test]
+    fn no_proxy_entries() {
+        let e = |s: &str| s.split(',').map(|e| e.trim().to_ascii_lowercase()).collect::<Vec<_>>();
+        let m = |list: &str, url: &str| {
+            let (scheme, rest) = url.split_once("://").unwrap();
+            super::no_proxy_matches(&e(list), rest, scheme)
+        };
+        assert!(m("*", "https://cpan.metacpan.org/x"));
+        assert!(m("example.com", "https://example.com/x"));
+        assert!(m("example.com", "https://Mirror.Example.COM./x"), "a subdomain, any case, a trailing dot");
+        assert!(m(".example.com", "https://example.com/x"));
+        assert!(!m("example.com", "https://notexample.com/x"), "a suffix only at a dot");
+        assert!(!m("mirror.example.com", "https://example.com/x"));
+        assert!(m("localhost, 127.0.0.1", "http://127.0.0.1:5000/x"));
+        assert!(m("127.0.0.1:5000", "http://127.0.0.1:5000/x"));
+        assert!(!m("127.0.0.1:5000", "http://127.0.0.1:5001/x"), "another port");
+        assert!(m("example.com:443", "https://example.com/x"), "the scheme's port");
+        assert!(m("10.0.0.0/8", "http://10.1.2.3/x"));
+        assert!(!m("10.0.0.0/8", "http://11.1.2.3/x"));
+        assert!(m("::1", "http://[::1]:8080/x"));
+        assert!(m("[::1]:8080", "http://[::1]:8080/x"));
+        assert!(m("fd00::/8", "http://[fd12::1]/x"));
+        assert!(m("example.com", "https://user:pw@example.com/x"), "past the userinfo");
+        assert!(!m("", "https://example.com/x"));
+    }
+
+    /// a dead proxy: the fetch fails, naming it; NO_PROXY's host is reached directly
+    #[test]
+    fn proxy_from_env() {
+        let http = http_with(&[("HTTP_PROXY", "http://127.0.0.1:1"), ("https_proxy", "http://u:secret@127.0.0.1:1/")]);
+        let e = http.get("http://example.invalid/x").unwrap_err().to_string();
+        assert!(e.contains("through the proxy HTTP_PROXY=http://127.0.0.1:1"), "{e}");
+
+        let (port, server) = gzip_server(1, b"direct");
+        let got = http_with(&[("ALL_PROXY", "http://127.0.0.1:1"), ("NO_PROXY", "example.com, 127.0.0.1")]).get(&format!("http://127.0.0.1:{port}/x")).unwrap();
+        assert_eq!(got.as_deref(), Some(&b"direct"[..]));
+        server.join().unwrap();
+
+        let e = http_with(&[("https_proxy", "socks5://127.0.0.1:1080")]).get("https://example.invalid/x").unwrap_err().to_string();
+        assert!(e.contains("https_proxy=socks5://127.0.0.1:1080: bead talks to a proxy over http only"), "{e}");
+    }
+
+    #[test]
+    fn proxy_named_masked() {
+        let http = http_with(&[("https_proxy", "http://u:secret@127.0.0.1:1/")]);
+        let e = http.get("https://example.invalid/x").unwrap_err().to_string();
+        assert!(e.contains("through the proxy https_proxy=http://u:*****@127.0.0.1:1/"), "the password masked: {e}");
+    }
+
+    #[test]
+    fn cert_file_errors() {
+        let mut roots = rustls::RootCertStore::empty();
+        assert!(super::add_cert_file(&mut roots, std::path::Path::new("/nonexistent/ca.pem")).is_err());
+        let f = std::env::temp_dir().join(format!("bead-http-ca-{}.pem", std::process::id()));
+        std::fs::write(&f, "not a certificate\n").unwrap();
+        let e = super::add_cert_file(&mut roots, &f).unwrap_err().to_string();
+        let _ = std::fs::remove_file(&f);
+        assert_eq!(e, "no certificate in it");
+    }
+
+    /// a request through a proxy asks it for the whole url
+    #[test]
+    fn proxy_is_asked() {
+        let (port, server) = gzip_server(1, b"proxied");
+        let got = http_with(&[("http_proxy", &format!("127.0.0.1:{port}"))]).get("http://mirror.invalid/modules/x.json?q=1").unwrap();
+        assert_eq!(got.as_deref(), Some(&b"proxied"[..]));
+        let reqs = server.join().unwrap();
+        assert!(reqs[0].starts_with("get http://mirror.invalid/modules/x.json?q=1 http/1.1"), "{reqs:?}");
     }
 }

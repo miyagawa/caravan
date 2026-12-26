@@ -99,7 +99,8 @@ runtime/           Perl modules bead installs for exec and builds (Bead::Isolate
 
 ### Crates
 
-clap (CLI), ureq with rustls and webpki roots (HTTP, no OpenSSL), flate2 with its Rust
+clap (CLI), ureq with rustls (ring) and webpki roots (HTTP, no OpenSSL; proxies and an
+SSL_CERT_FILE from the environment), flate2 with its Rust
 backend, bzip2-rs, tar, zip, serde_json, yaml-rust2 (META.yml, distroprefs), toml (bead.toml),
 regex (distroprefs patterns), sha2, libc and anyhow. No tokio: the work
 is mostly subprocesses and a bounded number of downloads, so plain threads are simpler and fast
