@@ -152,21 +152,27 @@ impl Perl {
     }
 
     /// `detect`, cached in <cache>/perl/ by the binary's path, size and mtime and the
-    /// environment that changes @INC.
+    /// environment that changes @INC. The perl it ran ($^X) is checked too: a wrapper script
+    /// or a symlink keeps its own stat when the perl it runs is replaced or retargeted.
     pub fn detect_cached(path: &Path) -> Result<Perl> {
+        Perl::detect_cached_in(path, &crate::cache_dir())
+    }
+
+    fn detect_cached_in(path: &Path, cache: &Path) -> Result<Perl> {
         let key = (|| {
-            let m = std::fs::metadata(path).ok()?;
-            let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+            let stat = file_stat(path)?;
+            let target = std::fs::canonicalize(path).ok();
             let env = ["PERL5LIB", "PERLLIB", "PERL5OPT", "PERL_USE_UNSAFE_INC"].map(|v| std::env::var(v).unwrap_or_default()).join("\x01");
             let mut h = std::hash::DefaultHasher::new();
-            std::hash::Hash::hash(&(path, m.len(), mtime, env, CONFIG_KEYS), &mut h);
+            std::hash::Hash::hash(&(path, target, stat, env, CONFIG_KEYS), &mut h);
             Some(format!("{:016x}", std::hash::Hasher::finish(&h)))
         })();
-        let file = key.map(|k| crate::cache_dir().join("perl").join(format!("{k}.json")));
+        let file = key.map(|k| cache.join("perl").join(format!("{k}.json")));
         if let Some(f) = &file
             && let Ok(text) = std::fs::read_to_string(f)
             && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
             && let Some(p) = Perl::from_json(&v)
+            && v["stat"].as_str().is_some_and(|s| file_stat(&p.path).is_some_and(|now| now == s))
         {
             return Ok(p);
         }
@@ -175,7 +181,11 @@ impl Perl {
             && let Some(dir) = f.parent()
             && std::fs::create_dir_all(dir).is_ok()
         {
-            let _ = crate::atomic::write_atomic(f, p.to_json().to_string(), false);
+            let mut v = p.to_json();
+            if let Some(s) = file_stat(&p.path) {
+                v["stat"] = s.into();
+            }
+            let _ = crate::atomic::write_atomic(f, v.to_string(), false);
         }
         Ok(p)
     }
@@ -252,6 +262,13 @@ impl Perl {
         let m = self.cfg("make");
         if m.is_empty() { "make".into() } else { m.into() }
     }
+}
+
+/// A file's size and mtime (following symlinks), as a cache key
+fn file_stat(path: &Path) -> Option<String> {
+    let m = std::fs::metadata(path).ok()?;
+    let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(format!("{}:{mtime}", m.len()))
 }
 
 pub fn which(name: &str) -> Option<PathBuf> {
@@ -669,6 +686,35 @@ mod tests {
         // succeeds but prints no configuration
         let e = Perl::detect(Path::new("/bin/echo")).unwrap_err().to_string();
         assert_eq!(e, "/bin/echo failed to report its configuration: is it a perl?");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn detect_cached_sees_a_wrappers_target_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bead-perl-wrapper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real-perl");
+        let wrapper = dir.join("perl");
+        let fake = |v: &str| {
+            // a "perl" that reports its configuration as `detect` reads it, and itself as $^X
+            let script = format!("#!/bin/sh\nprintf '$]={v}\\0archname=x\\0INC=\\0X=%s\\0' \"$0\"\n");
+            std::fs::write(&target, script).unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fake("5.036000");
+        std::fs::write(&wrapper, format!("#!/bin/sh\nexec {} \"$@\"\n", target.display())).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = dir.join("cache");
+        let p = Perl::detect_cached_in(&wrapper, &cache).unwrap();
+        assert_eq!((p.version.as_str(), p.path.as_path()), ("5.036000", target.as_path()));
+        // replaced behind the wrapper, which keeps its own stat
+        fake("5.040000000");
+        assert_eq!(Perl::detect_cached_in(&wrapper, &cache).unwrap().version, "5.040000000");
+        // and cached again
+        assert_eq!(Perl::detect_cached_in(&wrapper, &cache).unwrap().version, "5.040000000");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
