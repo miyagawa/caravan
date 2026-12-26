@@ -857,6 +857,8 @@ requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x
   When the file's contents change, the next `bead install` builds it again,
   even at the same version. An HTTPS archive that's already built isn't
   downloaded again, so give a changed one a new URL.
+  A URL under a mirror's `authors/id/` names a CPAN release: bead uses the
+  release's build whichever mirror it came from, and locks its checksum.
 * **Local directory.** `url => 'file:my-fork'` builds the distribution in that
   directory, where it leaves `blib/` and a `Makefile` as `perl Makefile.PL &&
   make` does. `bead install` builds it again when a file in the directory has

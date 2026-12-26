@@ -190,7 +190,9 @@ impl Pin {
         match self {
             Pin::Dist(d, path) => &a.distname() == d && path.as_ref().is_none_or(|p| same_pause_path(a.pathname(), p)),
             // a directory's build only while the directory is as it was built (PER-150)
-            Pin::Url(u) => a.built_from(u) && a.source_unchanged(),
+            // a url under a mirror's authors/id/ names a PAUSE release: its build from any
+            // mirror is the same archive (the snapshot's sha256 lock still checks the bytes)
+            Pin::Url(u) => (a.built_from(u) || u.split_once("authors/id/").is_some_and(|(_, path)| !a.pathname().is_empty() && same_pause_path(a.pathname(), path))) && a.source_unchanged(),
             Pin::Git(g, r) => a.git() == Some((g.as_str(), r.as_deref())),
         }
     }
