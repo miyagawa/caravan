@@ -790,8 +790,14 @@ impl<'a> Resolver<'a> {
                 (crate::cooldown::applies(module, None) && crate::cooldown::applies(module, dist().as_deref())).then_some(None)
             }
             ArtifactSource::Artifacts => {
-                // CPAN's latest
-                let latest = self.latest().and_then(|i| i.lookup(module)).and_then(|f| f.version).filter(|v| v != "undef" && root.accepts_module(module, v));
+                // CPAN's latest, unless a requirement rules its release out: on the module, or
+                // on another package of the dist (URI != 5.40 rules out URI::Escape's 5.40 too,
+                // and the newest build that fits is URI-5.39 for both)
+                let latest = self.latest().and_then(|i| {
+                    let f = i.lookup(module)?;
+                    let fits = |m: &str| i.lookup(m).filter(|g| g.distfile == f.distfile).and_then(|g| g.version).filter(|v| v != "undef").is_none_or(|v| root.accepts_module(m, &v));
+                    f.version.clone().filter(|v| v != "undef" && root.accepts_module(module, v) && root.map.keys().all(|m| m == module || fits(m)))
+                });
                 let floor = latest.as_deref().and_then(Version::parse);
                 let pick = |floor: Option<&Version>, fits: &dyn Fn(&Artifact) -> bool| {
                     repo.find_match(module, |a| ok(a) && accepts_all(root, a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
@@ -993,6 +999,23 @@ mod resolver_tests {
             text.push_str("    requirements:\n      perl 5.008\n");
         }
         crate::snapshot::parse(&text).unwrap()
+    }
+
+    /// `URI != 5.40` with URI::Escape also required: the latest release, 5.40, is ruled out for
+    /// both, so the newest build that fits serves both, not a missing URI::Escape that the
+    /// engine then takes the snapshot's 5.40 for ("didn't install")
+    #[test]
+    fn latest_ruled_out_by_another_package_of_its_dist() {
+        let f = Fixture::new("sibling");
+        f.artifact("URI-5.39", &[("URI", "5.39"), ("URI::Escape", "5.39")], &[], &[]);
+        f.artifact("URI-5.40", &[("URI", "5.40"), ("URI::Escape", "5.40")], &[], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let snap = snapshot(&[("URI-5.40", &[("URI", "5.40"), ("URI::Escape", "5.40")])]);
+        let index = std::sync::Arc::new(crate::index::PackagesIndex::from_entries(["URI", "URI::Escape"].map(|p| (p.to_string(), "5.40".to_string(), "A/AU/AUTHOR/URI-5.40.tar.gz".to_string()))));
+        let mut r = resolver(&f, &repo, Some(&snap), &core);
+        r.latest = Some(Box::new(move || Some(index.clone())));
+        assert_eq!(run(&r, &[("URI", "!= 5.40"), ("URI::Escape", "0")]).unwrap(), (vec!["URI-5.39".to_string()], vec![]));
     }
 
     #[test]

@@ -25,7 +25,9 @@ bead had two resolvers that decide versions, and a loop between them:
   walk took from that pick, not a stale copy bundled in a dist picked for something else); a pick that still fails (a
   cpanfile pin) is an error with the requirers. `stage_snapshot` refuses two releases of a dist
   or a release that fails another's requirement (`check_one_release_each`, PER-199). CPAN's
-  latest is no floor on a module the cpanfile pins with `dist`, `url` or `git`. The
+  latest is no floor on a module the cpanfile pins with `dist`, `url` or `git`, nor when a
+  requirement rules out the latest release through another of its packages (`URI != 5.40`
+  for URI::Escape, which then takes the newest build of URI that fits, as URI does). The
   worklist (step 4) re-queues such a module instead.
 - **`App::resolve_and_build`** runs the resolver; if something is missing it hands the whole
   project to the engine (`build`, targets encoded as `Module~req` strings), then runs the

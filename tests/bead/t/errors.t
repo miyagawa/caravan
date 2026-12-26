@@ -15,6 +15,17 @@ subtest 'conflict between the cpanfile and a dependency' => sub {
     like $app->stderr, qr/^error: no version of Try::Tiny satisfies every requirement on it:\n  < 0\.07 +the cpanfile\n  >= 0\.07 +required by Test-Fatal-[\d.]+\n/m;
 };
 
+subtest '!= on a dist that two cpanfile requirements come from' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'URI';\nrequires 'URI::Escape';\n");
+    $app->cmd_ok($bead, "install");
+    $app->cmd_ok($bead, "list");
+    my ($v) = $app->stdout =~ /^URI \(([\d.]+)\)$/m or die $app->stdout;
+    $app->cmd($bead, "add", "URI!=$v");
+    is $app->exit_code, 0 or diag $app->stderr;
+    like $app->stderr, qr/^ ~ URI \Q$v\E -> [\d.]+$/m, "an older release, for both" or diag $app->stderr;
+};
+
 subtest 'no release in range' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny', '> 99';\n");
