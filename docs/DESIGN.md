@@ -1040,7 +1040,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   aliases, as in Carton). It never resolves or writes the snapshot, fails when there's none or
   the cpanfile needs something it doesn't pin, and builds whatever is missing from the
   artifact repository. DIR gets the runtime requirements of the selected features and their
-  runtime closure, as with `install -L` and as `carmel rollout` copies (`deploy_set`);
+  runtime closure, as with `install -L` (`deploy_set`);
   `--with-test` and `--with-develop` add those phases' requirements. The install still
   builds and pins every phase, and `.bead/env.json`'s @INC keeps them, so `bead exec`
   (which puts a rolled-out `local/` first, then the artifacts) still finds test and develop
@@ -1051,7 +1051,8 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   cpanfile `feature 'test'` is neither the test phase for `--with-test` nor left out with
   it; `bead carton install --without` names both in one list, as Carton does. The names are cpanm's and cpm's `--with-develop` and cpm's `--with-test`; bead
   install's own `--test` runs tests. `bead carton install` keeps Carton's rule (everything
-  but `--without` phases) and `bead carmel rollout` Carmel's (runtime only). There's no `bead rollout`: it was
+  but `--without` phases) and `bead carmel rollout` Carmel's (the runtime, test and develop
+  requirements and their runtime closure, as Carmel's rollout copies). There's no `bead rollout`: it was
   this command under a name that suggests Carmel's `rollout`, which builds nothing and dies
   when an artifact is missing. `bead rollout` now fails (exit 2) with a pointer to the
   install form; `bead carmel rollout` keeps Carmel's behaviour.

@@ -1300,8 +1300,8 @@ impl App {
     }
 
     /// bead install -L DIR: what goes into DIR. The runtime requirements of the selected
-    /// features and their runtime closure, as `carmel rollout` copies; the test and develop
-    /// requirements only with --with-test and --with-develop. The install still builds every
+    /// features and their runtime closure; the test and develop requirements only with
+    /// --with-test and --with-develop (`carmel rollout` copies all three: `runtime_set`). The install still builds every
     /// phase, and @INC (`runtime_set`) still has them for bead exec.
     fn deploy_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
         let chosen = self.selected_features()?;
