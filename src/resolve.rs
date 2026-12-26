@@ -40,11 +40,43 @@ pub(crate) struct Worklist {
     wanted: Requirements,
     /// module -> the version its pick provides (the engine's; the walk's picks are its graph)
     chosen: HashMap<String, String>,
-    /// module -> each requirement merged into it and who asked (a dist, or the cpanfile),
-    /// to explain a conflict
-    why: HashMap<String, Vec<(String, String)>>,
+    /// module -> each requirement merged into it and who asked, to explain a conflict
+    why: HashMap<String, Vec<Asked>>,
     /// the walk's requirements still to resolve, next first
     queue: VecDeque<Item>,
+}
+
+/// A requirement on a module and who asked: a dist (`Foo-1.0`), the cpanfile (`cpanfile`),
+/// or a constraint in its own words (`Constraint::why`); and for a dist, which of its
+/// phases ask (`store::phase` bits; 0 when that isn't known or doesn't apply)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub(crate) req: String,
+    pub(crate) who: String,
+    pub(crate) phases: u8,
+}
+
+impl Asked {
+    pub(crate) fn new(req: &str, who: &str) -> Asked {
+        Asked { req: req.to_string(), who: who.to_string(), phases: 0 }
+    }
+
+    /// Who asked, as a message names them: `the cpanfile`, a constraint's own words, a dist
+    pub(crate) fn by(&self) -> String {
+        if self.who == "cpanfile" { "the cpanfile".to_string() } else { self.who.clone() }
+    }
+
+    /// What the dist needs the module for, when it isn't to run: ` to build`,
+    /// ` to configure and build`. A requirement another phase shares with runtime is
+    /// runtime's, as in `bead tree`'s marks.
+    fn purpose(&self) -> String {
+        use crate::store::phase;
+        if self.phases == 0 || self.phases & phase::RUNTIME != 0 {
+            return String::new();
+        }
+        let names: Vec<&str> = [(phase::CONFIGURE, "configure"), (phase::BUILD, "build"), (phase::TEST, "test"), (phase::DEVELOP, "develop")].into_iter().filter(|(b, _)| self.phases & b != 0).map(|(_, n)| n).collect();
+        format!(" to {}", names.join(" and "))
+    }
 }
 
 impl Worklist {
@@ -62,16 +94,16 @@ impl Worklist {
         self.wanted.get(module) != Some(before.as_str())
     }
 
-    /// Merge `req`, which `who` asks of `module`, and note who asked; Err on a conflict
-    /// (CPAN::Meta::Requirements' message), with nothing merged
-    fn ask(&mut self, module: &str, req: &str, who: &str) -> Result<(), String> {
+    /// Merge `req`, which `who` asks of `module` in `phases`, and note who asked; Err on a
+    /// conflict (CPAN::Meta::Requirements' message), with nothing merged
+    fn ask(&mut self, module: &str, req: &str, who: &str, phases: u8) -> Result<(), String> {
         self.wanted.try_add(module, req)?;
-        self.why.entry(module.to_string()).or_default().push((req.to_string(), who.to_string()));
+        self.why.entry(module.to_string()).or_default().push(Asked { req: req.to_string(), who: who.to_string(), phases });
         Ok(())
     }
 
     /// Who asked what of `module`
-    fn why(&self, module: &str) -> Vec<(String, String)> {
+    fn why(&self, module: &str) -> Vec<Asked> {
         self.why.get(module).cloned().unwrap_or_default()
     }
 
@@ -105,19 +137,20 @@ pub(crate) fn show_req(r: &str) -> String {
     }
 }
 
-/// bead's own commands: which requirements on `module` can't all hold, and who asked
-pub(crate) fn conflict_message(module: &str, lines: &[(String, String)]) -> String {
-    let lines: Vec<&(String, String)> = lines.iter().filter(|(r, _)| !matches!(r.trim(), "" | "0")).collect();
-    let w = lines.iter().map(|(r, _)| show_req(r).len()).max().unwrap_or(0);
+/// bead's own commands: which requirements on `module` can't all hold, and who asked,
+/// with what a dist needs it for when that isn't to run (`required by Foo-1.0 to build`)
+pub(crate) fn conflict_message(module: &str, lines: &[Asked]) -> String {
+    let lines: Vec<&Asked> = lines.iter().filter(|l| !matches!(l.req.trim(), "" | "0")).collect();
+    let w = lines.iter().map(|l| show_req(&l.req).len()).max().unwrap_or(0);
     let mut out = format!("error: no version of {module} satisfies every requirement on it:\n");
-    for (r, who) in lines {
-        let who = match who.as_str() {
+    for l in lines {
+        let who = match l.who.as_str() {
             "cpanfile" => "the cpanfile".to_string(),
             // a constraint says why itself (Constraint::why)
             w if w.starts_with("the ") || w.starts_with("--") => w.to_string(),
-            w => format!("required by {w}"),
+            w => format!("required by {w}{}", l.purpose()),
         };
-        out.push_str(&format!("  {:<w$}  {who}\n", show_req(r)));
+        out.push_str(&format!("  {:<w$}  {who}\n", show_req(&l.req)));
     }
     out
 }
@@ -125,8 +158,8 @@ pub(crate) fn conflict_message(module: &str, lines: &[(String, String)]) -> Stri
 /// The pick for `module` (`dist`, at `version`) doesn't satisfy every requirement on it, and
 /// walking again picks it again (`pinned`: the cpanfile's `dist`, `url` or `git` for it). One
 /// release of a dist goes on @INC, so the requirers can't each have their own.
-pub(crate) fn not_satisfied_message(module: &str, dist: &str, version: &str, lines: &[(String, String)], pinned: bool) -> String {
-    let mut uniq: Vec<(String, String)> = vec![];
+pub(crate) fn not_satisfied_message(module: &str, dist: &str, version: &str, lines: &[Asked], pinned: bool) -> String {
+    let mut uniq: Vec<Asked> = vec![];
     for l in lines {
         if !uniq.contains(l) {
             uniq.push(l.clone());
@@ -161,11 +194,12 @@ pub(crate) fn check_one_release_each(artifacts: &[&Artifact], core: &HashMap<Str
         }
     }
     let mut merged = Requirements::default();
-    let mut why: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut why: HashMap<String, Vec<Asked>> = HashMap::new();
     for a in artifacts {
-        for (m, r) in &a.requirements().map {
+        let (reqs, phases) = a.phased_requirements();
+        for (m, r) in &reqs.map {
             let lines = why.entry(m.clone()).or_default();
-            lines.push((r.clone(), a.distname()));
+            lines.push(Asked { req: r.clone(), who: a.distname(), phases: phases.get(m).copied().unwrap_or(0) });
             if merged.try_add(m, r).is_err() {
                 bail!("{}", conflict_message(m, lines));
             }
@@ -512,7 +546,7 @@ pub(crate) struct Query<'q, 'a> {
 pub(crate) type FoundCb<'b> = dyn FnMut(&Artifact, usize) + 'b;
 pub(crate) type MissingCb<'b> = dyn FnMut(&str, &str, usize) + 'b;
 /// module -> the merged requirement an earlier pass ended with, and who asked for it
-type Carried = BTreeMap<String, (String, Vec<(String, String)>)>;
+type Carried = BTreeMap<String, (String, Vec<Asked>)>;
 
 impl<'a> Resolver<'a> {
     /// Resolve the cpanfile's requirements to a fixpoint. The walk is greedy: a module is
@@ -607,12 +641,12 @@ impl<'a> Resolver<'a> {
     fn walk(&self, work: &mut Worklist, root: &Requirements, carried: &Carried, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
         work.wanted = root.clone();
         for (m, v) in &root.map {
-            work.why.entry(m.clone()).or_default().push((v.clone(), self.root_why.get(m).cloned().unwrap_or_else(|| "cpanfile".into())));
+            work.why.entry(m.clone()).or_default().push(Asked::new(v, self.root_why.get(m).map_or("cpanfile", String::as_str)));
         }
         // they narrow what's asked for, and aren't resolved themselves
         for c in &self.constraints {
             let lines = work.why.entry(c.module.clone()).or_default();
-            lines.push((c.req.clone(), c.why.clone()));
+            lines.push(Asked::new(&c.req, &c.why));
             if work.wanted.try_add(&c.module, &c.req).is_err() {
                 bail!("{}", conflict_message(&c.module, lines));
             }
@@ -644,8 +678,7 @@ impl<'a> Resolver<'a> {
             }
             let pin = self.pin_for(module);
             if self.frozen && dist.is_none() && self.snapshot.is_some() {
-                let src = work.why.get(module).and_then(|w| w.last().map(|(_, who)| who.clone())).unwrap_or_else(|| "cpanfile".into());
-                let by = if src == "cpanfile" { "the cpanfile".to_string() } else { src };
+                let by = work.why.get(module).and_then(|w| w.last()).map_or_else(|| "the cpanfile".to_string(), Asked::by);
                 // a core module the snapshot's perl had new enough, and this perl doesn't
                 // (Carton #125): the snapshot records no core modules
                 if let Some(core_v) = self.core.get(module) {
@@ -660,14 +693,9 @@ impl<'a> Resolver<'a> {
                     && let Some(d) = self.snapshot.and_then(|s| s.find_module(module))
                 {
                     let pinned = d.provides.get(module).cloned().flatten().filter(|v| !v.is_empty()).unwrap_or_else(|| "0".into());
-                    let fails = work.why(module).iter().find(|(r, _)| !crate::engine::satisfy_version(&pinned, r)).cloned();
+                    let fails = work.why(module).into_iter().find(|l| !crate::engine::satisfy_version(&pinned, &l.req));
                     let msg = match fails {
-                        Some((r, who)) => format!(
-                            "cpanfile.snapshot pins {}, and {} needs {module} {}",
-                            d.name,
-                            if who == "cpanfile" { "the cpanfile".to_string() } else { who },
-                            show_req(&r)
-                        ),
+                        Some(l) => format!("cpanfile.snapshot pins {}, and {} needs {module} {}", d.name, l.by(), show_req(&l.req)),
                         None => format!("cpanfile.snapshot pins {}, which isn't the build the cpanfile asks for", d.name),
                     };
                     bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it.\n");
@@ -709,10 +737,11 @@ impl<'a> Resolver<'a> {
             let who = a.distname();
             for (m, new) in &areqs.map {
                 let old = work.wanted.get(m).unwrap_or("0").to_string();
-                work.ask(m, new, &who).map_err(|e| {
+                let phases = aphases.get(m).copied().unwrap_or(0);
+                work.ask(m, new, &who, phases).map_err(|e| {
                     if native() {
                         let mut lines = work.why(m);
-                        lines.push((new.clone(), who.clone()));
+                        lines.push(Asked { req: new.clone(), who: who.clone(), phases });
                         return anyhow!("{}", conflict_message(m, &lines));
                     }
                     anyhow!("Found conflicting requirement for {}: '{}' <=> '{}' ({}): {}\n", m, old, new, who, strip_illegal(&e))
@@ -942,9 +971,9 @@ mod resolver_tests {
         assert!(w.stale("Foo"));
         w.requeue("Foo");
         assert!(!w.stale("Foo"));
-        assert!(w.ask("Foo", "== 9", "Bar-1.0").is_err());
-        assert!(w.ask("Foo", "1.5", "Bar-1.0").is_ok());
-        assert_eq!(w.why("Foo"), vec![("1.5".to_string(), "Bar-1.0".to_string())]);
+        assert!(w.ask("Foo", "== 9", "Bar-1.0", 0).is_err());
+        assert!(w.ask("Foo", "1.5", "Bar-1.0", 0).is_ok());
+        assert_eq!(w.why("Foo"), vec![Asked::new("1.5", "Bar-1.0")]);
     }
 
     /// A build's requirements are resolved before what was queued before them, and theirs

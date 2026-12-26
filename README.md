@@ -875,7 +875,8 @@ bead add 'Try::Tiny==0.30'
 You can choose a version even when only another module requires it. For
 example, if you use Test::Fatal, this also makes Test::Fatal use Try::Tiny
 0.30. The version has to meet every requirement. If there's a conflict,
-bead lists who asked for each version.
+bead lists who asked for each version, and says when a module needs it only
+to configure or build (`required by Foo-1.0 to build`).
 
 To choose the source, use **one** of these alternatives. The first names a
 specific CPAN release by the author's PAUSE ID (`ETHER`) and the archive name.

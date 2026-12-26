@@ -99,7 +99,7 @@ Each step keeps the four suites green on its own.
    a range only too-new releases fit fails in the engine, before a build (step 6). Guarded by
    `tests/bead/t/core_modules.t` ("an older release when the newest needs a newer perl").
 
-2. **Phase and relationship on edges. Done for the project front end.** The project
+2. **Phase and relationship on edges. Done.** The project
    resolver's edges carry the phases that ask for them (`Artifact::phased_requirements`,
    `Edge.phases`, `store::phase`), and a requirement the walk leaves to core is an edge too
    (`Edge.to` None). `App::runtime_set` (env.json / MySetup, carton's and rollout's `local/`)
@@ -108,10 +108,14 @@ Each step keeps the four suites green on its own.
    last pass. Decision: a runtime requirement left to core still reaches the project's build
    of that module when there is one (another dist needed a newer release than core's), as the
    META walk did; step 3 kept it (the build is meant). Guarded by
-   `resolver_tests::runtime_closure_from_the_graph` and the suites. Left: the phase on
-   `Resolver.why` (a conflict saying "build requires"), and the cpm / `bead install -L`
-   path, which still takes its closure from `Engine::edges` / `record_closure` through
-   `store::runtime_closure_with`: that moves with the engine onto the worklist (step 4).
+   `resolver_tests::runtime_closure_from_the_graph` and the suites. The cpm /
+   `bead install -L` path takes its closure from the engine's graph too (step 5). Who
+   asked for a module carries the phases as well (`resolve::Asked`, what `Worklist.why`
+   holds), and a conflict says what a dist needs the module for when that isn't to run:
+   `>= 2  required by Foo-1.0 to build` (`to configure`, `to configure and build`). A
+   requirement a phase shares with runtime is runtime's and says nothing more, as
+   `bead tree` marks `[build]` only on what isn't needed to run; the cpanfile's own
+   lines have no phase. Guarded by bead `conflict_phase.t`.
    Guards: bead `list_tree.t`, `build_needs_runtime.t`,
    `test_deps_run.t`, `test_deps_snapshot.t`; carton `without.t`, `deps_phase.t`, `tree.t`; cpm
    `39_final_install.t`, `32_feature.t`.
