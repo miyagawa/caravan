@@ -317,19 +317,27 @@ pub fn next_job_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Whose output a renderer gives: the main CLI's (bead install, add, ...) or a compatibility
+/// front end's (bead cpanm, cpm, carmel, carton)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ui {
+    MainCli,
+    Compat,
+}
+
 /// The renderer for a logger: BEAD_EVENTS picks JSON; else for a front end, cpanm's lines
-/// with its tool's -q and -v (`quiet`, `verbose`), or cpm's for the cpm front end; for bead's
-/// own commands (`main_cli`), by [`verbosity`]: the step lines with -v, the status line on a
-/// terminal, else [`Plain`]
-pub fn sink(quiet: bool, verbose: bool, main_cli: bool) -> Box<dyn Sink> {
-    let term: Box<dyn Sink> = if !main_cli && cpm::mode().is_some() {
+/// with its tool's -q and -v (`quiet`, `verbose`), or cpm's for the cpm front end; for the
+/// main CLI, by [`verbosity`]: the step lines with -v, the status line on a terminal, else
+/// [`Plain`]
+pub fn sink(quiet: bool, verbose: bool, ui: Ui) -> Box<dyn Sink> {
+    let term: Box<dyn Sink> = if ui == Ui::Compat && cpm::mode().is_some() {
         Box::new(cpm::Cpm::new(true))
-    } else if !main_cli {
-        Box::new(Cpanm::new(quiet, verbose, false))
+    } else if ui == Ui::Compat {
+        Box::new(Cpanm::new(quiet, verbose, Ui::Compat))
     } else {
         match verbosity().unwrap_or(Verbosity::Normal) {
-            Verbosity::Raw => Box::new(Cpanm::new(false, true, true)),
-            Verbosity::Steps => Box::new(Cpanm::new(false, false, true)),
+            Verbosity::Raw => Box::new(Cpanm::new(false, true, Ui::MainCli)),
+            Verbosity::Steps => Box::new(Cpanm::new(false, false, Ui::MainCli)),
             _ if live_wanted() => Box::new(Live::start()),
             _ => Box::new(Plain),
         }
@@ -338,14 +346,14 @@ pub fn sink(quiet: bool, verbose: bool, main_cli: bool) -> Box<dyn Sink> {
 }
 
 /// An event from a front end outside the engine's run (a summary, a rollout), rendered as the
-/// run's are: `main_cli` for bead's own commands
-pub fn report(verbose: bool, main_cli: bool, ev: &Event) {
-    let term: Box<dyn Sink> = if main_cli {
+/// run's are
+pub fn report(verbose: bool, ui: Ui, ev: &Event) {
+    let term: Box<dyn Sink> = if ui == Ui::MainCli {
         Box::new(Plain)
     } else if cpm::mode().is_some() {
         Box::new(cpm::Cpm::new(false))
     } else {
-        Box::new(Cpanm::new(false, verbose, false))
+        Box::new(Cpanm::new(false, verbose, Ui::Compat))
     };
     with_json(term, |s| s.emit(0, ev));
 }
@@ -571,20 +579,21 @@ fn finished_text(dist: &str, how: Done) -> String {
 pub struct Cpanm {
     pub quiet: bool,
     pub verbose: bool,
-    /// bead's own -v and -vv: everything on stderr, with the step details and the reused builds
-    main_cli: bool,
+    /// the main CLI's -v and -vv: everything on stderr, with the step details and the reused
+    /// builds
+    ui: Ui,
     term: Mutex<()>,
 }
 
 impl Cpanm {
-    fn new(quiet: bool, verbose: bool, main_cli: bool) -> Cpanm {
-        Cpanm { quiet, verbose, main_cli, term: Mutex::new(()) }
+    fn new(quiet: bool, verbose: bool, ui: Ui) -> Cpanm {
+        Cpanm { quiet, verbose, ui, term: Mutex::new(()) }
     }
 
     fn out(&self, msg: &str, always: bool, error: bool) {
         if always || self.verbose || !self.quiet {
             let _g = self.term.lock().unwrap();
-            print_to(msg, error || self.main_cli);
+            print_to(msg, error || self.ui == Ui::MainCli);
         }
     }
 
@@ -596,8 +605,8 @@ impl Cpanm {
                     self.out(text, true, true)
                 }
             }
-            // the front ends print it as cpanm's diag does (unless -q); bead's own -v shows it
-            Level::Detail if !self.main_cli => self.out(text, false, false),
+            // the front ends print it as cpanm's diag does (unless -q); the main CLI's -v shows it
+            Level::Detail if self.ui == Ui::Compat => self.out(text, false, false),
             Level::Detail => self.out(text, true, true),
         }
     }
@@ -640,7 +649,7 @@ impl Sink for Cpanm {
             Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
             Event::Message { level, text } => self.message(*level, text),
             Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => {
-                let text = if self.main_cli { main_cli_report_text(ev).map(|(t, _)| (t, true)) } else { report_text(ev, self.verbose) };
+                let text = if self.ui == Ui::MainCli { main_cli_report_text(ev).map(|(t, _)| (t, true)) } else { report_text(ev, self.verbose) };
                 if let Some((text, err)) = text {
                     self.out(&text, true, err);
                 }

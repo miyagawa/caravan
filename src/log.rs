@@ -43,8 +43,9 @@ pub fn print_failures(force: Option<bool>) {
     }
     if !failures.is_empty() {
         let hint = std::env::var("BEAD_DISABLE").unwrap_or_default().is_empty();
-        // the same on every terminal renderer; bead's own commands give the hint with -v only
-        crate::event::report(false, crate::event::verbosity().is_some(), &Event::Failures { failures: &failures, tails, hint });
+        // the same on every terminal renderer; the main CLI gives the hint with -v only
+        let ui = if crate::event::verbosity().is_some() { crate::event::Ui::MainCli } else { crate::event::Ui::Compat };
+        crate::event::report(false, ui, &Event::Failures { failures: &failures, tails, hint });
     }
 }
 
@@ -59,7 +60,7 @@ impl Logger {
     /// `live`: bead's own commands, which show a status line on a terminal (event::Live)
     pub fn new(path: &Path, quiet: bool, verbose: bool, live: bool) -> std::io::Result<Logger> {
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
-        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink: crate::event::sink(quiet, verbose, live) })
+        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink: crate::event::sink(quiet, verbose, if live { crate::event::Ui::MainCli } else { crate::event::Ui::Compat }) })
     }
 
     /// The run is over: a status line is cleared, so what's printed next starts on a clean line

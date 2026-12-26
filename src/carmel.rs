@@ -392,6 +392,11 @@ pub(crate) fn is_main_cli() -> bool {
     MAIN_CLI.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// [`is_main_cli`] as the renderers take it
+pub(crate) fn ui() -> crate::event::Ui {
+    if is_main_cli() { crate::event::Ui::MainCli } else { crate::event::Ui::Compat }
+}
+
 /// A line of progress: bead's own commands' on stderr ([`crate::event::say`]), the front
 /// ends' on stdout, as Carmel prints it
 fn say_or_print(line: &str) {
@@ -2671,7 +2676,7 @@ impl App {
     /// An event after the engine's run, rendered as the run's are (bead's own commands: the
     /// status line's summary)
     fn report(&self, ev: &crate::event::Event) {
-        crate::event::report(self.verbose, is_main_cli(), ev);
+        crate::event::report(self.verbose, ui(), ev);
     }
 
     /// local/ is one cpanfile's: another of the project's cpanfiles doesn't replace it
