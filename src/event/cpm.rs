@@ -278,13 +278,18 @@ impl Cpm {
         let m = &self.m;
         match ev {
             // a path, URL or git target (no dist name yet): cpm names it by its URI, a path
-            // as a file: URL; a CPAN URL by its dist; a cpanfile url or git by that, as written
+            // as an absolute file: URL; a CPAN URL by its dist; a cpanfile url or git by that, as written
             Event::Resolved { dist: "", uri: Some(uri), .. } => {
                 st.jobs.entry(job).or_default().uri = Some(uri.to_string());
             }
             Event::Resolved { module, dist: "", .. } => {
                 if !module.contains("/authors/id/") || module.contains(".git") {
-                    let uri = if module.contains("://") || module.starts_with("git@") { module.to_string() } else { format!("file://{module}") };
+                    // a path as cpm names it: absolute (maybe_abs), not file://./x
+                    let uri = if module.contains("://") || module.starts_with("git@") {
+                        module.to_string()
+                    } else {
+                        format!("file://{}", std::path::absolute(module).map(|p| p.display().to_string()).unwrap_or_else(|_| module.to_string()))
+                    };
                     st.jobs.entry(job).or_default().uri = Some(uri);
                 }
             }

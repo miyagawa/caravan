@@ -1,7 +1,8 @@
 # bead: `bead cpm install` takes --perl (bead's own, as README documents) and `--`, after
 # which every argument is a module (Getopt::Long's end of options, as in cpm). The cpanfile
 # is read with the perl a plenv shim on PATH names, not through the shim. Each dist's
-# .meta/<dist> gets cpanm's two files, read-only, as ExtUtils::Install leaves them.
+# .meta/<dist> gets cpanm's two files, read-only, as ExtUtils::Install leaves them. As in
+# cpm: a path target is named by its absolute file:// URL (not file://./x).
 use strict;
 use Test::More;
 use File::Temp ();
@@ -89,6 +90,16 @@ SH
     like $app->stderr, qr/^Loading requirements from cpanfile/m, "the cpanfile is read" or diag $app->stderr;
     my $ran = -e $log ? $log->slurp : "";
     unlike $ran, qr/cpanfile/i, "not through the shim" or diag $ran;
+};
+
+subtest 'a path target is named by its absolute file:// URL' => sub {
+    my $app = cli(clean => 1);
+    my $lib = File::Temp::tempdir(CLEANUP => 1);
+    Path::Tiny::path($one)->copy($app->dir->child("One.tar.gz"));
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, "./One.tar.gz");
+    is $app->exit_code, 0 or diag $app->stderr;
+    my $abs = $app->dir->realpath;
+    like $app->stderr, qr{^DONE build file://\Q$abs\E/One\.tar\.gz$}m, "file://$abs/One.tar.gz" or diag $app->stderr;
 };
 
 done_testing;
