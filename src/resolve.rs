@@ -10,7 +10,6 @@ use crate::version::Version;
 use anyhow::{anyhow, bail, Result};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::OnceLock;
 
 pub(crate) mod picker;
 pub(crate) use picker::Picker;
@@ -233,10 +232,9 @@ pub(crate) struct Resolver<'a> {
     pub(crate) snapshot: Option<&'a Snapshot>,
     pub(crate) core: &'a HashMap<String, String>,
     /// when set, a requirement not in the snapshot is satisfied only by an artifact at the
-    /// index's version (CPAN's, or the project mirror's), unless the requirement rules it out
-    /// loads that index, only when an unpinned requirement needs it
-    pub(crate) latest: Option<Box<dyn Fn() -> Option<std::sync::Arc<crate::index::PackagesIndex>> + 'a>>,
-    pub(crate) latest_index: OnceLock<Option<std::sync::Arc<crate::index::PackagesIndex>>>,
+    /// index's version (CPAN's, or the project mirror's: `Picker::latest_index`, loaded only
+    /// when an unpinned requirement needs it), unless the requirement rules it out
+    pub(crate) latest: bool,
     /// module -> where the cpanfile says it comes from (`dist`, `url`, `git`)
     pub(crate) pins: HashMap<String, Pin>,
     /// module -> the cpanfile's build options for it (configure_args, env): a dist
@@ -750,11 +748,6 @@ impl<'a> Resolver<'a> {
             }
     }
 
-    pub(crate) fn latest(&self) -> Option<&crate::index::PackagesIndex> {
-        let load = self.latest.as_ref()?;
-        self.latest_index.get_or_init(load).as_deref()
-    }
-
     /// Is it the project's to provide, not core's: `core` is `App::core` (the one core rule,
     /// deprecated modules left out), and core's version doesn't meet the requirement, or the
     /// snapshot pins a newer release than core has
@@ -884,8 +877,7 @@ mod resolver_tests {
             core,
             perl: &f.perl,
             prefs: crate::distroprefs::for_project(None),
-            latest: None,
-            latest_index: OnceLock::new(),
+            latest: false,
             pins: HashMap::new(),
             build_opts: vec![],
             frozen: false,
@@ -991,9 +983,11 @@ mod resolver_tests {
         let repo = f.repo();
         let core = HashMap::new();
         let snap = snapshot(&[("URI-5.40", &[("URI", "5.40"), ("URI::Escape", "5.40")])]);
-        let index = std::sync::Arc::new(crate::index::PackagesIndex::from_entries(["URI", "URI::Escape"].map(|p| (p.to_string(), "5.40".to_string(), "A/AU/AUTHOR/URI-5.40.tar.gz".to_string()))));
+        let picker = Picker::from_options(&crate::options::Options { mirrors: vec!["https://mirror.example".into()], ..Default::default() }, PathBuf::new());
+        picker.set_index("https://mirror.example", crate::index::PackagesIndex::from_entries(["URI", "URI::Escape"].map(|p| (p.to_string(), "5.40".to_string(), "A/AU/AUTHOR/URI-5.40.tar.gz".to_string()))));
         let mut r = resolver(&f, &repo, Some(&snap), &core);
-        r.latest = Some(Box::new(move || Some(index.clone())));
+        r.picker = &picker;
+        r.latest = true;
         assert_eq!(run(&r, &[("URI", "!= 5.40"), ("URI::Escape", "0")]).unwrap(), (vec!["URI-5.39".to_string()], vec![]));
     }
 

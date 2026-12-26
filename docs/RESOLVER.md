@@ -1,8 +1,8 @@
 # One resolver (PER-35): plan
 
 **Where it stands (PER-133):** steps 0 to 4 and 6 are done, and step 5 in part. A project
-install is one run of `resolve::Resolver` with one engine, and both ask one `Picker` (see
-step 4's notes). What follows
+install is one run of `resolve::Resolver` with one engine, and both ask one `Picker`, as
+the front end does for what's latest (see step 4's notes). What follows
 describes where the plan started, then the steps with what each left.
 
 bead had two resolvers that decide versions, and a loop between them:
@@ -259,13 +259,36 @@ Each step keeps the four suites green on its own.
    module (`Worklist::requeue`) because its tasks merge without order and its picks aren't
    printed.
 
-   **Left, and why:**
-   - `App::search_module` (the floor `bead update` raises a module to, and what
-     `explain_missing` says is latest) still looks releases up itself, with its own cooldown
-     and perl-ceiling messages, and `Resolver.latest` reads the App's own copy of the index.
-     They ask "what is the newest release that fits" without a requirer, print through the
-     front end rather than a `Job`, and their index is the project mirror's or CPAN's, not
-     the Picker's source order; moving them changes what `bead update` prints.
+   **4e done: the front end's questions.** "What's latest" and "what's the newest release
+   that fits" are asked of the Picker's index sources too. `App::search_module` and the
+   `Resolver.latest` closure over the App's own copy of the index are gone, with
+   `App::mirror_index`, `cpan_index` and `latest_index`:
+
+   | question | asked by | answered by |
+   |---|---|---|
+   | the index that is the "latest" floor (Carmel #65) | the walk's Artifacts source (`Resolver.latest`, now a flag), `bead list --outdated` | `Picker::latest_index`: the first mirror's 02packages |
+   | a module's latest release, and whether it's public CPAN's | `explain_missing`, `newest` | `Picker::latest`: the first `Lookup::Index` source that has it |
+   | the newest release that fits a requirement | `bead update`'s floor, an install without a snapshot | `Picker::newest` |
+
+   `Picker::newest` takes the mirrors' latest when it fits (which is what the history
+   would give, PER-64), else asks the lookup services in the list (cpanmetadb, then
+   MetaCPAN), which know the older releases. Mirror-only and `--cached` list the project's
+   mirror alone, so nothing else is asked (PER-155). Then the two policies: the cooldown,
+   whose decision (`Picker::cooled`: exempt, an exact `==`, the date, an unknown date on
+   public CPAN counting as too new) is the one a task's lookup goes by, and the perl
+   ceiling, by MetaCPAN's word on each release, since nothing is fetched to read META
+   from. It differs from `Picker::release` in what it leaves out, not in what it asks: no
+   picks, pins or artifacts (it's the floor those are measured against), and the mirrors'
+   indexes before the services, as a plain lookup's fast path has it. What it passes over
+   is said through the caller (`say`), in the front end's words; a task says it to its
+   `Job`. `Unfit` says why there's none (not found, cooldown, perl), which replaces the
+   App's `perl_unfit` flag.
+
+   The App keeps one Picker for these questions (`App::lookups`), and every Picker it
+   makes shares one map of loaded indexes (`Picker::share_indexes`): the walk, the update
+   floor and the engine's tasks used to parse a mirror's 02packages once for the App and
+   once for the engine. The "Can't fetch the mirror's index ... Looking modules up on CPAN
+   instead" line is said where the front end asks (`Picker::mirror_index`), once, as before.
 
 5. **Projections.** With one graph carrying phases, the snapshot writer, env.json / MySetup,
    rollout, the test-deps overlay and a dist's build PERL5LIB are all closures of it. Removes:

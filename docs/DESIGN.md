@@ -346,7 +346,12 @@ and exits with a failure status if any suite fails.
   project install makes one Picker and gives it to both. The cooldown and the perl ceiling
   are the Picker's too, and cpanm's `--cascade-search` is a mode of it (`Picker::cascade`:
   an index's answer that doesn't satisfy the requirement is passed over for the next
-  source's, and the pins' index isn't the last word). How it got here, step by step, is in
+  source's, and the pins' index isn't the last word). The front end's own questions go to
+  the same index sources: which index is the "latest" floor (`Picker::latest_index`), a
+  module's latest release (`Picker::latest`, for why one is missing), and the newest
+  release that fits (`Picker::newest`: the floor `bead update` raises a module to, under
+  the same cooldown decision and the perl ceiling). The App's Pickers share the indexes
+  they load, so a mirror's 02packages is parsed once a run. How it got here, step by step, is in
   [RESOLVER.md](RESOLVER.md).
 - **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or
   META is missing), the configure step runs and MYMETA is the truth, the same as cpanm. The
@@ -904,9 +909,9 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
 
   Mirror-only with no project mirror is normal. The engine's lookups (`Picker::sources`, and
   the dev-release MetaCPAN lookup) ask `Service::MetaDB`/`MetaCPAN`, so `--mirror-only`
-  means what it means in cpanm. The App's lookups go through the same policy:
-  `search_module`'s CPAN-index fallback and its cpanmetadb/MetaCPAN history,
-  `explain_missing`, the perl ceiling's and the cooldown's prefetches, `list --outdated` and `bead diff`'s
+  means what it means in cpanm. The App's lookups are the Picker's, so the same policy:
+  `Picker::newest`'s CPAN-index fallback and its cpanmetadb/MetaCPAN history (sources a
+  mirror-only Picker doesn't list), `explain_missing`, the perl ceiling's and the cooldown's prefetches, `list --outdated` and `bead diff`'s
   archive fetch, which tries the project mirror and then CPAN as installs do. The
   cooldown's and the perl ceiling's MetaCPAN and cpanmetadb requests (`cooldown.rs`) are
   deep in both, so the mode is process-wide (`sources::restrict`, which only ever makes it

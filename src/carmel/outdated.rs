@@ -9,7 +9,7 @@ impl App {
     pub(super) fn outdated_rows(&self, snapshot: &Snapshot) -> Result<Vec<Outdated>> {
         // mirror-only: the cooldown's dates only for a public CPAN mirror's releases (PER-155)
         let _ = self.sources();
-        let index = self.latest_index(self.mirror().as_deref()).ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
+        let index = self.lookups().latest_index().ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
         let public = self.mirror().is_none_or(|m| crate::cooldown::public_cpan(&m));
         let cpanfile = self.requirements()?;
         // the snapshot's dists with a newer release: (dist, its main package, the latest's index entry)

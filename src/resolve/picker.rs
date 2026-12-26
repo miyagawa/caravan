@@ -16,11 +16,12 @@ use crate::http::Http;
 use crate::index::{self, Found, PackagesIndex};
 use crate::log::{mask_uri_passwords, Job, Logger};
 use crate::options::Options;
+use crate::requirements::Requirement;
 use crate::sources::Service;
 use crate::store::Artifact;
 use crate::sync::Semaphore;
 use crate::version::Version;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -180,6 +181,31 @@ pub(crate) enum PerlPick {
 /// A mirror's 02packages, loaded at most once and shared between jobs (or why it couldn't be).
 type IndexCell = Arc<OnceLock<Result<Arc<PackagesIndex>, String>>>;
 
+/// The indexes loaded so far, by mirror: the Pickers of one front end share them
+/// (`Picker::share_indexes`), so a mirror's index is fetched and parsed once a process
+pub(crate) type Indexes = Arc<Mutex<HashMap<String, IndexCell>>>;
+
+/// Why `Picker::newest` has no release for a module
+#[derive(Debug, PartialEq)]
+pub(crate) enum Unfit {
+    /// no index or service has one within what's asked
+    NotFound,
+    /// every one that fits is within the cooldown (said to the caller)
+    Cooldown,
+    /// none that fits is known to run on the perl ceiling
+    Perl,
+}
+
+/// What the cooldown makes of a release (`Picker::cooled`)
+enum Cooled {
+    /// take it: old enough, exempt, or asked for exactly
+    Keep,
+    /// take it: no date is known, and it isn't public CPAN's
+    Undated,
+    /// passed over: its date if known, and the newest older release that fits, if any
+    Passed(Option<u64>, Option<Found>),
+}
+
 pub(crate) struct Picker {
     /// cpanm's `--cascade-search`: an index's answer that doesn't satisfy the requirement is
     /// passed over for the next source's, and the pins' index (`--mirror-index`, a snapshot)
@@ -208,7 +234,9 @@ pub(crate) struct Picker {
     /// build.log, for what's no one job's to say (an index that didn't load)
     logger: OnceLock<Arc<Logger>>,
     sources: OnceLock<Vec<Source>>,
-    indexes: Mutex<HashMap<String, IndexCell>>,
+    indexes: Indexes,
+    /// the mirrors whose index didn't load, as noted in build.log
+    noted: Mutex<HashSet<String>>,
     pins_index: OnceLock<Option<PackagesIndex>>,
     /// the project cpanfile's per-module options (dist, url, git, mirror, dev)
     pub(crate) cpanfile: OnceLock<CpanFile>,
@@ -257,7 +285,8 @@ impl Picker {
             gate: Arc::new(Semaphore::new(16)),
             logger: OnceLock::new(),
             sources: OnceLock::new(),
-            indexes: Mutex::new(HashMap::new()),
+            indexes: Indexes::default(),
+            noted: Mutex::new(HashSet::new()),
             pins_index: OnceLock::new(),
             cpanfile: OnceLock::new(),
             ceiling: OnceLock::new(),
@@ -275,6 +304,11 @@ impl Picker {
     }
 
     // ---- what a run sets before it asks ---------------------------------------------
+
+    /// Use the indexes `shared` has loaded, and load into it
+    pub(crate) fn share_indexes(&mut self, shared: &Indexes) {
+        self.indexes = shared.clone();
+    }
 
     /// build.log: where an index that didn't load is noted
     pub(crate) fn set_logger(&self, log: Arc<Logger>) {
@@ -440,7 +474,7 @@ impl Picker {
                 // CPAN's latest, unless a requirement rules its release out: on the module, or
                 // on another package of the dist (URI != 5.40 rules out URI::Escape's 5.40 too,
                 // and the newest build that fits is URI-5.39 for both)
-                let latest = r.latest().and_then(|i| {
+                let latest = r.latest.then(|| self.latest_index()).flatten().and_then(|i| {
                     let f = i.lookup(module)?;
                     let fits = |m: &str| i.lookup(m).filter(|g| g.distfile == f.distfile).and_then(|g| g.version).filter(|v| v != "undef").is_none_or(|v| root.accepts_module(m, &v));
                     f.version.clone().filter(|v| v != "undef" && root.accepts_module(module, v) && root.map.keys().all(|m| m == module || fits(m)))
@@ -788,6 +822,12 @@ impl Picker {
         .ok()
     }
 
+    /// `mirror`'s index, as loaded
+    #[cfg(test)]
+    pub(crate) fn set_index(&self, mirror: &str, index: PackagesIndex) {
+        self.indexes.lock().unwrap().insert(mirror.to_string(), Arc::new(OnceLock::from(Ok(Arc::new(index)))));
+    }
+
     /// `index` for a lookup: the mirror answered it, or couldn't be reached
     fn index_asked(&self, tally: &mut Tally, mirror: &str) -> Option<Arc<PackagesIndex>> {
         match self.index(mirror) {
@@ -809,18 +849,20 @@ impl Picker {
             let mut m = self.indexes.lock().unwrap();
             m.entry(mirror.to_string()).or_insert_with(|| Arc::new(OnceLock::new())).clone()
         };
-        cell.get_or_init(|| {
-            let _g = self.gate.acquire();
-            match index::mirror_index(self.http(), &self.cache_dir, mirror, Duration::from_secs(3600)) {
-                Ok(i) => Ok(Arc::new(i)),
-                Err(e) => {
-                    let e = mask_uri_passwords(&e.to_string());
-                    self.note(&format!("! {e}\n"));
-                    Err(e)
-                }
-            }
-        })
-        .clone()
+        let r = cell
+            .get_or_init(|| {
+                let _g = self.gate.acquire();
+                index::mirror_index(self.http(), &self.cache_dir, mirror, Duration::from_secs(3600)).map(Arc::new).map_err(|e| mask_uri_passwords(&e.to_string()))
+            })
+            .clone();
+        // in this run's build.log, whichever Picker sharing the indexes asked first
+        if let Err(e) = &r
+            && self.logger.get().is_some()
+            && self.noted.lock().unwrap().insert(mirror.to_string())
+        {
+            self.note(&format!("! {e}\n"));
+        }
+        r
     }
 
     /// A lookup service's answer: what it found, if anything; a network error is logged and
@@ -892,6 +934,103 @@ impl Picker {
         None
     }
 
+    // ---- the newest release, for the front end -------------------------------------
+
+    /// A mirror's index, for a question of the front end's (what's latest). When it's the
+    /// project's mirror that can't be reached and lookups go on to CPAN, that's said, once:
+    /// the install is slower for it (mirror-only's error names the mirror).
+    pub(crate) fn mirror_index(&self, mirror: &str) -> Result<Arc<PackagesIndex>, String> {
+        static SAID: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+        let mirror = mirror.trim_end_matches('/');
+        let r = self.index(mirror);
+        if let Err(e) = &r
+            && self.mirrors.len() > 1
+            && self.mirrors.last().is_some_and(|last| last != mirror)
+            && !crate::event::errors_only()
+            && SAID.lock().unwrap().get_or_insert_default().insert(mirror.to_string())
+        {
+            // e names the index's url
+            crate::event::above_line(|| eprintln!("! Can't fetch the mirror's index: {e}\n! Looking modules up on CPAN instead; downloads still try the mirror first"));
+        }
+        r
+    }
+
+    /// The index that says what "latest" is (the Artifacts source's floor, `bead outdated`):
+    /// the first mirror's, which is the project's when it has one, else CPAN's
+    pub(crate) fn latest_index(&self) -> Option<Arc<PackagesIndex>> {
+        self.mirror_index(self.mirrors.first()?).ok()
+    }
+
+    /// The latest release with `module`, from the first of the mirrors' indexes (the
+    /// `Lookup::Index` sources) that has it, and whether that's public CPAN, whose releases
+    /// MetaCPAN dates (PER-202). Mirror-only lists the project's mirror alone (PER-155).
+    pub(crate) fn latest(&self, module: &str) -> Option<(Found, bool)> {
+        self.sources().iter().find_map(|src| {
+            let Source::Index(Lookup::Index(mirror)) = src else { return None };
+            Some((self.mirror_index(mirror).ok()?.lookup(module)?, crate::cooldown::public_cpan(mirror)))
+        })
+    }
+
+    /// The newest release with `module` that fits `version`, asked of the index sources with
+    /// no requirer and nothing built: the floor `bead update` raises a module to. The
+    /// mirrors' latest when it fits, which is what the history would give (PER-64); else the
+    /// lookup services in the list (cpanmetadb, MetaCPAN: none under mirror-only, PER-155),
+    /// which know the older releases. Then the policies a task's lookup goes by: the
+    /// cooldown (`cooled`) and the perl ceiling, here by MetaCPAN's word on each release,
+    /// as nothing is fetched. What's passed over is said through `say`.
+    pub(crate) fn newest(&self, module: &str, version: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Found, Unfit> {
+        let exact = version.is_some_and(|v| v.trim_start().starts_with("=="));
+        let fits = |f: &Found, v: &str| Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")));
+        let (found, public) = match (self.latest(module), version) {
+            (Some((f, public)), Some(v)) if fits(&f, v) => (f, public),
+            (_, Some(v)) => (self.sources().iter().find_map(|src| self.history(src, module, v)).ok_or(Unfit::NotFound)?, true),
+            (latest, None) => latest.ok_or(Unfit::NotFound)?,
+        };
+        let path = crate::dist::expand_pause_path(&found.distfile);
+        let dist = crate::cooldown::dist_name(&found.distfile);
+        let below = found.version.clone().unwrap_or_default();
+        let found = match self.cooled(module, version, &dist, &path, &below, public) {
+            Cooled::Keep | Cooled::Undated => found,
+            Cooled::Passed(date, older) => {
+                let cool = crate::cooldown::human(crate::cooldown::secs());
+                match date {
+                    // what's used shows in the changes; a newer pin stays (no downgrade)
+                    Some(date) => {
+                        let tail = if older.is_some() { "" } else { ": no older release fits" };
+                        say(&format!("Skipping {module} {below}, released {} ago (cooldown {cool}){tail}", crate::cooldown::age(date)));
+                    }
+                    None if crate::cooldown::first_mention(module) => {
+                        let tail = if older.is_some() { "" } else { ": no older release with a known date fits" };
+                        say(&format!("Skipping {module} {below}: {} (cooldown {cool}){tail}", crate::cooldown::unknown_date()));
+                    }
+                    None => {}
+                }
+                older.ok_or(Unfit::Cooldown)?
+            }
+        };
+        // PER-35: the newest release that runs on the perl ceiling (a task passes the newer
+        // ones over too, but only within what it's asked for)
+        let Some(ceiling) = self.ceiling().filter(|_| !exact) else { return Ok(found) };
+        let path = crate::dist::expand_pause_path(&found.distfile);
+        if !crate::cooldown::release_perl(self.http(), &self.cache_dir, &path).is_some_and(|p| !p.is_empty() && perl_too_new(&p, ceiling)) {
+            return Ok(found);
+        }
+        let below = found.version.clone().unwrap_or_default();
+        crate::trace::mark(|| format!("{} needs a newer perl than {}: looking for an older {module}", found.distfile, ceiling.canonical()));
+        crate::cooldown::older_release_for_perl(self.http(), &self.cache_dir, module, Some(&crate::cooldown::dist_name(&found.distfile)), version, &below, ceiling).ok_or(Unfit::Perl)
+    }
+
+    /// A lookup service's release of `module` within the range `version`, for `newest`;
+    /// None from a source that isn't one, or hasn't any (or can't be reached)
+    fn history(&self, src: &Source, module: &str, version: &str) -> Option<Found> {
+        let _g = self.gate.acquire();
+        match src {
+            Source::Index(Lookup::MetaDB) => index::search_cpanmetadb(self.http(), &self.cpanmetadb, module, Some(version), self.metadb_newest_first).ok().flatten(),
+            Source::Index(Lookup::MetaCPAN) => index::search_metacpan(self.http(), module, Some(version), false).ok().flatten(),
+            _ => None,
+        }
+    }
+
     // ---- policies: a release passed over for an older one ---------------------------
 
     /// --cooldown / BEAD_COOLDOWN (PER-91): a release uploaded less than that ago is skipped
@@ -901,24 +1040,22 @@ impl Picker {
     fn cooldown(&self, job: &mut Job, module: &str, version: Option<&str>, dist: Dist, public: bool) -> Option<Dist> {
         // a snapshot pin is the lock's choice: an empty artifact repository installs it as a full one does
         // (PER-116: it failed, "within the cooldown, and no older release fits")
-        if dist.pinned || !crate::cooldown::applies(module, Some(&dist.dist)) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
+        if dist.pinned {
             return Some(dist);
         }
         let Some(pathname) = dist.pathname.clone() else { return Some(dist) };
-        let date = crate::cooldown::release_date(self.http(), &self.cache_dir, &pathname);
-        match date {
-            Some(date) if !crate::cooldown::too_new(date) => return Some(dist),
-            None if !public => {
+        let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
+        let (date, older) = match self.cooled(module, version, &dist.dist, &pathname, &below, public) {
+            Cooled::Keep => return Some(dist),
+            Cooled::Undated => {
                 job.chat(&format!("Couldn't find when {pathname} was released (not from public CPAN); using it\n"));
                 return Some(dist);
             }
-            _ => {}
-        }
+            Cooled::Passed(date, older) => (date, older.map(|f| self.cpan_module_from(&f, None))),
+        };
         let cool = crate::cooldown::human(crate::cooldown::secs());
         let newest = if dist.version.is_empty() { dist.distvname.clone() } else { format!("{} {}", dist.dist, dist.version) };
-        let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
         let range = version.filter(|v| !v.is_empty()).unwrap_or("0");
-        let older = crate::cooldown::older_release(self.http(), &self.cache_dir, module, version, &below).map(|f| self.cpan_module_from(&f, None));
         match (date, older) {
             (Some(date), Some(older)) => {
                 job.diag(&format!("Skipping {newest} for {module}, released {} ago (cooldown {cool}): using {}\n", crate::cooldown::age(date), older.distvname), true);
@@ -938,6 +1075,22 @@ impl Picker {
                 job.fail(&format!("{} for {module}: {}, so the cooldown ({cool}) holds it back, and no older release with a known date fits {range}", dist.distvname, crate::cooldown::unknown_date()), true);
                 None
             }
+        }
+    }
+
+    /// The cooldown's decision on the release at `pathname` (of the dist `dist`) found for
+    /// `module`: both callers' (`cooldown` for a task, `newest` for the front end), each
+    /// with its own words. `below`: the module's version there, which an older release is
+    /// below.
+    fn cooled(&self, module: &str, version: Option<&str>, dist: &str, pathname: &str, below: &str, public: bool) -> Cooled {
+        if !crate::cooldown::applies(module, Some(dist)) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
+            return Cooled::Keep;
+        }
+        let date = crate::cooldown::release_date(self.http(), &self.cache_dir, pathname);
+        match date {
+            Some(date) if !crate::cooldown::too_new(date) => Cooled::Keep,
+            None if !public => Cooled::Undated,
+            _ => Cooled::Passed(date, crate::cooldown::older_release(self.http(), &self.cache_dir, module, version, below)),
         }
     }
 
@@ -1153,6 +1306,34 @@ mod tests {
         let got = p.release(&mut job, &Ask { module: "Foo", version: Some("0.5"), origin: None });
         assert!(matches!(got, Ok(Pick::Dist(d)) if d.distvname == "Foo-1.0" && d.pinned));
         let _ = std::fs::remove_file(&log.path);
+    }
+
+    /// The front end's question, what's the newest release that fits, goes to the same
+    /// sources: the mirrors' indexes in order, and under mirror-only nothing else
+    #[test]
+    fn newest_from_the_index_sources() {
+        let entry = |v: &str| PackagesIndex::from_entries([("Foo".to_string(), v.to_string(), format!("A/AU/AUTHOR/Foo-{v}.tar.gz"))]);
+        let (dark, cpan) = ("https://darkpan.example", "https://cpan.example");
+        let p = picker(|o| o.mirrors = vec![dark.into(), cpan.into()]);
+        p.set_index(dark, PackagesIndex::from_entries([("Bar".to_string(), "0.1".to_string(), "A/AU/AUTHOR/Bar-0.1.tar.gz".to_string())]));
+        p.set_index(cpan, entry("2.0"));
+        let mut said = vec![];
+        let mut say = |m: &str| said.push(m.to_string());
+        // the first mirror that has it; the latest when it fits the range (PER-64)
+        assert_eq!(p.latest("Bar").map(|(f, _)| f.distfile).as_deref(), Some("A/AU/AUTHOR/Bar-0.1.tar.gz"));
+        assert_eq!(p.newest("Foo", None, &mut say).unwrap().version.as_deref(), Some("2.0"));
+        assert_eq!(p.newest("Foo", Some(">= 1.0, < 3"), &mut say).unwrap().version.as_deref(), Some("2.0"));
+        assert!(p.latest_index().unwrap().lookup("Foo").is_none(), "the floor is the project mirror's index");
+        // mirror-only: the mirror's index, and no service is asked for a range it misses
+        let p = picker(|o| {
+            o.mirror_only = true;
+            o.mirrors = vec![dark.into()];
+        });
+        p.set_index(dark, entry("1.0"));
+        assert_eq!(p.newest("Foo", Some("< 2"), &mut say).unwrap().version.as_deref(), Some("1.0"));
+        assert_eq!(p.newest("Foo", Some("< 1"), &mut say).err(), Some(Unfit::NotFound));
+        assert_eq!(p.newest("Baz", None, &mut say).err(), Some(Unfit::NotFound));
+        assert!(said.is_empty());
     }
 
     #[test]

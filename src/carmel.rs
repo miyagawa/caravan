@@ -848,9 +848,10 @@ struct App {
     /// the last build's modules no release of which, in the range asked, runs on the
     /// cpanfile's requires 'perl': module => (range, the lowest perl one needs) (PER-35)
     perl_refused: std::cell::RefCell<BTreeMap<String, (String, String)>>,
-    /// the last `search_module` found the module, but no release it allows runs on the perl
-    /// ceiling: not "Can't find it on CPAN" (the engine says why)
-    perl_unfit: std::cell::Cell<bool>,
+    /// the Picker asked what's latest (`App::lookups`), and the mirrors' indexes it shares
+    /// with each resolve's Picker
+    lookups: OnceLock<std::sync::Arc<crate::resolve::Picker>>,
+    indexes: crate::resolve::picker::Indexes,
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh (PER-75)
     full_update: std::cell::Cell<bool>,
@@ -876,7 +877,7 @@ impl App {
     }
 
     fn new(verbose: bool, ctx: Ctx) -> App {
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_unfit: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http: Http::new(), carton: None }
     }
 
     fn perl(&self) -> &Perl {
@@ -1093,39 +1094,15 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref());
-        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: None, latest_index: OnceLock::new(), pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
     }
 
-    /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
-    /// latest rather than whatever the local artifact repository happens to have (Carmel #65).
-    /// A mirror's 02packages, fetched (or read from the hour-old cache) and parsed once per
-    /// run per mirror; None if it can't be had.
-    fn mirror_index(&self, mirror: &str) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
-        self.mirror_index_result(mirror).ok()
-    }
-
-    /// A mirror's index, or why it couldn't be fetched
-    fn mirror_index_result(&self, mirror: &str) -> Result<std::sync::Arc<crate::index::PackagesIndex>, String> {
-        type Indexes = std::sync::Mutex<HashMap<String, Result<std::sync::Arc<crate::index::PackagesIndex>, String>>>;
-        static INDEXES: OnceLock<Indexes> = OnceLock::new();
-        let key = mirror.trim_end_matches('/').to_string();
-        let mut map = INDEXES.get_or_init(Default::default).lock().unwrap();
-        map.entry(key.clone())
-            .or_insert_with(|| {
-                let r = crate::index::mirror_index(&self.http, &cache_dir(), &key, std::time::Duration::from_secs(3600)).map(std::sync::Arc::new).map_err(|e| crate::log::mask_uri_passwords(&e.to_string()));
-                // the project's mirror can't be reached and lookups go on to CPAN: said once,
-                // as the install is slower for it (mirror-only's error names the mirror)
-                if let Err(e) = &r
-                    && key != DEFAULT_MIRROR.trim_end_matches('/')
-                    && !crate::event::errors_only()
-                    && self.sources().allows(crate::sources::Service::CpanIndex)
-                {
-                    // e names the index's url
-                    crate::event::above_line(|| eprintln!("! Can't fetch the mirror's index: {e}\n! Looking modules up on CPAN instead; downloads still try the mirror first"));
-                }
-                r
-            })
-            .clone()
+    /// The Picker the front end asks what's latest, and what the newest release that fits
+    /// is (`bead update`'s floor, `bead outdated`, why a module is missing): the project's
+    /// mirrors and the perl ceiling, no snapshot. A resolve's own Picker (`picker`) shares
+    /// its indexes.
+    fn lookups(&self) -> &crate::resolve::Picker {
+        self.lookups.get_or_init(|| self.picker(None, self.mirror().as_deref(), false, true))
     }
 
     /// The command the user ran, for the commands an error suggests: `bead` for bead's own
@@ -1152,31 +1129,13 @@ impl App {
     /// Why `module` couldn't be looked up, when it's the network: the engine reached no
     /// source for it, or an index to say what's latest didn't download. Not a source the
     /// run may not ask (mirror-only, --cached): that's not asked at all.
-    fn lookup_failure(&self, module: &str, mirror: Option<&str>) -> Option<Vec<String>> {
+    fn lookup_failure(&self, module: &str) -> Option<Vec<String>> {
         if let Some(e) = self.unreachable.borrow().get(module) {
             return Some(e.clone());
         }
-        let mut errors = vec![];
-        if let Some(m) = mirror
-            && let Err(e) = self.mirror_index_result(m)
-        {
-            errors.push(e);
-        }
-        if self.sources().allows(crate::sources::Service::CpanIndex)
-            && let Err(e) = self.mirror_index_result(DEFAULT_MIRROR)
-        {
-            errors.push(e);
-        }
+        let lookups = self.lookups();
+        let errors: Vec<String> = lookups.mirrors.iter().filter_map(|m| lookups.mirror_index(m).err()).collect();
         (!errors.is_empty()).then_some(errors)
-    }
-
-    /// Public CPAN's index, as a fallback past the project mirror: None when the run may
-    /// not ask it (mirror-only, --cached; `crate::sources`)
-    fn cpan_index(&self) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
-        if !self.sources().allows(crate::sources::Service::CpanIndex) {
-            return None;
-        }
-        self.mirror_index(DEFAULT_MIRROR)
     }
 
     /// What the run may contact (PER-155): `bead install --cached` is offline;
@@ -1196,14 +1155,6 @@ impl App {
         let s = Sources::new(mode, if mode == Mode::MirrorOnly { self.mirror() } else { None }.as_deref());
         crate::sources::restrict(&s);
         s
-    }
-
-    /// The index that says what "latest" is: the project's mirror if it has one, else CPAN.
-    fn latest_index(&self, mirror: Option<&str>) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
-        match mirror {
-            Some(m) => self.mirror_index(m),
-            None => self.cpan_index(),
-        }
     }
 
     /// Resolve the cpanfile against the artifact repository. A missing artifact is an error (you need to
@@ -1425,7 +1376,8 @@ impl App {
     /// the check after the build still stands
     fn picker(&self, snapshot: Option<&Snapshot>, mirror: Option<&str>, rebuild: bool, perl_ceiling: bool) -> std::sync::Arc<crate::resolve::Picker> {
         let (opts, _, _) = self.engine_options(snapshot.is_some(), mirror, rebuild);
-        let picker = crate::resolve::Picker::from_options(&opts, cache_dir());
+        let mut picker = crate::resolve::Picker::from_options(&opts, cache_dir());
+        picker.share_indexes(&self.indexes);
         if perl_ceiling && let Some(v) = self.perl_ceiling() {
             picker.set_perl_ceiling(v, !native());
         }
@@ -1501,93 +1453,6 @@ impl App {
         Ok(self.run_builder(&mut b, self.targets(reqs)))
     }
 
-    /// The distribution on CPAN for a module (latest, or matching `version`). None when
-    /// there's none, or none the cooldown or the cpanfile's requires 'perl' is known to allow.
-    fn search_module(&self, module: &str, version: Option<&str>) -> Option<(String, String)> {
-        use crate::sources::Service;
-        // mirror-only and --cached: the mirror only, no CPAN index, cpanmetadb or MetaCPAN
-        // (PER-155: a DarkPAN's package names stay off them)
-        let sources = self.sources();
-        // and whether it's from public CPAN, whose releases MetaCPAN dates (PER-202)
-        let latest = || {
-            let mirror = self.mirror();
-            let from_mirror = mirror.as_ref().and_then(|m| Some((self.mirror_index(m)?.lookup(module)?, crate::cooldown::public_cpan(m))));
-            from_mirror.or_else(|| Some((self.cpan_index()?.lookup(module)?, true)))
-        };
-        let (found, public) = match version {
-            // the latest, when it satisfies `v`, is what the history would give (PER-64)
-            Some(v) if let Some(f) = latest().filter(|(f, _)| Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")))) => Some(f),
-            Some(v) => sources
-                .allows(Service::MetaDB)
-                .then(|| crate::index::search_cpanmetadb(&self.http, "https://cpanmetadb.plackperl.org/v1.0/", module, Some(v), false).ok().flatten())
-                .flatten()
-                .or_else(|| sources.allows(Service::MetaCPAN).then(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()).flatten())
-                .map(|f| (f, true)),
-            None => latest(),
-        }?;
-        // a cooldown (PER-91): the newest release old enough, unless an exact version was asked
-        let found = match version {
-            _ if !crate::cooldown::applies(module, Some(&crate::cooldown::dist_name(&found.distfile))) => found,
-            Some(v) if v.trim_start().starts_with("==") => found,
-            _ => {
-                let path = crate::dist::expand_pause_path(&found.distfile);
-                let cool = || crate::cooldown::human(crate::cooldown::secs());
-                match crate::cooldown::release_date(&self.http, &cache_dir(), &path) {
-                    // not known: too new, when it's public CPAN's
-                    None if public => {
-                        let below = found.version.clone().unwrap_or_default();
-                        let older = crate::cooldown::older_release(&self.http, &cache_dir(), module, version, &below);
-                        if crate::cooldown::first_mention(module) {
-                            let tail = if older.is_some() { "" } else { ": no older release with a known date fits" };
-                            say_or_print(&format!("Skipping {module} {below}: {} (cooldown {}){tail}", crate::cooldown::unknown_date(), cool()));
-                        }
-                        older?
-                    }
-                    Some(date) if crate::cooldown::too_new(date) => {
-                        let below = found.version.clone().unwrap_or_default();
-                        let older = crate::cooldown::older_release(&self.http, &cache_dir(), module, version, &below);
-                        let cool = crate::cooldown::human(crate::cooldown::secs());
-                        match older {
-                            Some(o) => {
-                                // what's used shows in the changes; a newer pin stays (no downgrade)
-                                say_or_print(&format!("Skipping {} {below}, released {} ago (cooldown {cool})", module, crate::cooldown::age(date)));
-                                o
-                            }
-                            None => {
-                                say_or_print(&format!("Skipping {} {below}, released {} ago (cooldown {cool}): no older release fits", module, crate::cooldown::age(date)));
-                                return None;
-                            }
-                        }
-                    }
-                    _ => found,
-                }
-            }
-        };
-        // PER-35: the newest release that runs on the cpanfile's requires 'perl' (the engine
-        // passes the newer ones over too, but only within what this asks for)
-        let found = match self.perl_ceiling() {
-            Some(min) if !version.is_some_and(|v| v.trim_start().starts_with("==")) => {
-                let (http, cache) = (&self.http, cache_dir());
-                let path = crate::dist::expand_pause_path(&found.distfile);
-                if crate::cooldown::release_perl(http, &cache, &path).is_some_and(|p| !p.is_empty() && crate::engine::perl_too_new(&p, &min)) {
-                    let below = found.version.clone().unwrap_or_default();
-                    crate::trace::mark(|| format!("{} needs a newer perl than {}: looking for an older {module}", found.distfile, min.canonical()));
-                    // none known to fit: no floor, so the requirement stays as asked, and the
-                    // engine (no release in it runs on the perl) or the check after the build says why
-                    let older = crate::cooldown::older_release_for_perl(http, &cache, module, Some(&crate::cooldown::dist_name(&found.distfile)), version, &below, &min);
-                    self.perl_unfit.set(older.is_none());
-                    older?
-                } else {
-                    found
-                }
-            }
-            _ => found,
-        };
-        let path = crate::dist::expand_pause_path(&found.distfile);
-        let info = crate::dist::DistnameInfo::new(&path);
-        Some((info.distvname, found.version.unwrap_or_else(|| "0".into())))
-    }
-
     /// The perl releases that need a newer one are passed over for, as they're picked
     /// (PER-35): bead's own commands, the cpanfile's `requires 'perl'`; `bead carmel` and
     /// `bead carton`, the perl in use (PER-134), where Carmel and Carton would build the
@@ -1629,16 +1494,14 @@ impl App {
             return e;
         }
         let req = Requirement::parse(req).unwrap_or_default();
-        let latest = mirror
-            .and_then(|m| self.mirror_index(m)?.lookup(module))
-            // --cached and mirror-only: the mirror is the only source; explaining must not go
-            // elsewhere (cpan_index is None then)
-            .or_else(|| self.cpan_index()?.lookup(module));
+        // --cached and mirror-only: the mirror is the only source the Picker lists;
+        // explaining must not go elsewhere
+        let latest = self.lookups().latest(module).map(|(f, _)| f);
         let sources = self.sources();
         match latest {
             None if self.ctx.cached => format!("error: {module} isn't in vendor/cache (bead install --cached)\n"),
             // a mirror that couldn't be reached isn't "not on CPAN"
-            None if let Some(errors) = self.lookup_failure(module, mirror) => {
+            None if let Some(errors) = self.lookup_failure(module) => {
                 let list: String = errors.iter().map(|e| format!("  {e}\n")).collect();
                 format!("error: {module} couldn't be looked up: no source could be reached\n{list}")
             }
@@ -1943,8 +1806,13 @@ impl App {
                 None if self.carton.is_some() || native() => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
                 _ => None,
             };
-            let Some((distvname, dist_version)) = self.search_module(module, version.as_deref().or(range.as_deref())) else {
-                let unfit = self.perl_unfit.take();
+            // the newest release on CPAN (or the project's mirror) that fits, and that the
+            // cooldown and the perl ceiling allow
+            let found = self.lookups().newest(module, version.as_deref().or(range.as_deref()), &mut |line| say_or_print(line));
+            let Ok(found) = found else {
+                // no release it allows is known to run on the perl ceiling: the requirement
+                // stays as asked, and the engine or the check after the build says why
+                let unfit = found.is_err_and(|e| e == crate::resolve::picker::Unfit::Perl);
                 // mirror-only or --cached: CPAN wasn't asked, so it's not "on CPAN" (PER-155)
                 let sources = self.sources();
                 let place = match self.mirror().filter(|_| sources.mode != crate::sources::Mode::Normal) {
@@ -1959,9 +1827,10 @@ impl App {
                 }
                 return Ok(());
             };
-            if is_perl_dist(&distvname) {
+            if is_perl_dist(&crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&found.distfile)).distvname) {
                 return Ok(());
             }
+            let dist_version = found.version.unwrap_or_else(|| "0".into());
             let old = requirements.get(module).unwrap_or("0").to_string();
             match version {
                 Some(v) => requirements.try_add(module, &v).map_err(|e| {
@@ -2045,7 +1914,8 @@ impl App {
             // each; or, under a cooldown, when each was released, asked all at once (PER-171)
             let ceiling = self.perl_ceiling().is_some();
             if ceiling || crate::cooldown::active() {
-                let index = self.mirror().and_then(|m| self.mirror_index(&m)).or_else(|| self.cpan_index());
+                let lookups = self.lookups();
+                let index = lookups.mirrors.iter().find_map(|m| lookups.mirror_index(m).ok());
                 let paths: std::collections::BTreeSet<String> = checks
                     .iter()
                     .filter_map(|m| index.as_ref()?.lookup(m).filter(|f| ceiling || crate::cooldown::applies(m, Some(&crate::cooldown::dist_name(&f.distfile)))))
@@ -2223,10 +2093,7 @@ impl App {
                 resolver.deferred = deferred.clone();
                 resolver.constraints = constraints.clone();
                 resolver.picker = &picker;
-                if self.prefer_latest.get() && !self.frozen.get() && !test_deps {
-                    let mirror = mirror.clone();
-                    resolver.latest = Some(Box::new(move || self.latest_index(mirror.as_deref())));
-                }
+                resolver.latest = self.prefer_latest.get() && !self.frozen.get() && !test_deps;
                 resolver.resolve(
                     &mut merged,
                     &mut |a, _| {
