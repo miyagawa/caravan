@@ -2409,6 +2409,13 @@ impl Engine {
                 let v = if dep.version.is_empty() || dep.version == "0" { String::new() } else { format!("~{}", dep.version) };
                 println!("{}{}", dep.module, v);
             }
+            // what's shown is only what META says: the run fails, so a script that reads
+            // the list knows it's not the whole (cpanminus #433)
+            if !b.state.configured_ok && !b.skip_configure {
+                let name = if b.meta_name.is_empty() { stuff.to_string() } else { format!("{}-{}", b.meta_name, b.meta_version) };
+                job.fail(&format!("Configuring {name} failed. See {} for details.", self.log.path.display()), true);
+                return Next::Done(w, DepOutcome::Failed);
+            }
             return Next::Done(w, DepOutcome::Satisfied);
         }
 
