@@ -264,7 +264,7 @@ impl Picker {
     /// The Picker of a run with these options: its mirrors, lookup services and modes.
     /// `opts.mirrors` empty means CPAN.
     pub(crate) fn from_options(opts: &Options, cache_dir: PathBuf) -> Picker {
-        let mut mirrors: Vec<String> = opts.mirrors.iter().map(|m| m.trim_end_matches('/').to_string()).collect();
+        let mut mirrors: Vec<String> = opts.mirrors.iter().map(|m| crate::options::mirror_url(m)).collect();
         if mirrors.is_empty() {
             mirrors.push("https://www.cpan.org".into());
         }

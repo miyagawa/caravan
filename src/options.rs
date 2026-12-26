@@ -208,6 +208,13 @@ fn maybe_abs(p: &str) -> String {
     std::env::current_dir().map(|d| d.join(p).to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string())
 }
 
+/// A mirror as cpanm's configure_mirrors takes it: a path from `/` is a file: URL, and a
+/// trailing `/` goes
+pub fn mirror_url(m: &str) -> String {
+    let m = m.trim_end_matches('/');
+    if m.starts_with('/') { format!("file://{m}") } else { m.to_string() }
+}
+
 pub fn expand_tilde(p: &str) -> String {
     if let Some(rest) = p.strip_prefix("~/") {
         if let Ok(h) = std::env::var("HOME") {
@@ -483,5 +490,12 @@ mod tests {
         assert!(Options::parse_with_env(&["--unknown-option".to_string()], None).is_err());
         let o = Options::parse_with_env(&["--no-notest".to_string()], Some("-q --notest")).unwrap();
         assert!(!o.notest && o.quiet);
+    }
+
+    #[test]
+    fn mirrors() {
+        assert_eq!(mirror_url("/srv/darkpan/"), "file:///srv/darkpan");
+        assert_eq!(mirror_url("file:///srv/darkpan"), "file:///srv/darkpan");
+        assert_eq!(mirror_url("https://www.cpan.org/"), "https://www.cpan.org");
     }
 }

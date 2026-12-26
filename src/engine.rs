@@ -489,7 +489,7 @@ impl Engine {
         if opts.mirrors.is_empty() {
             opts.mirrors.push("https://www.cpan.org/".into());
         }
-        let mirrors: Vec<String> = opts.mirrors.iter().map(|m| m.trim_end_matches('/').to_string()).collect();
+        let mirrors: Vec<String> = opts.mirrors.iter().map(|m| crate::options::mirror_url(m)).collect();
         // what the run may contact (PER-155): the cooldown's and the perl ceiling's MetaCPAN
         // requests go by the process-wide mode, which this makes at least as strict
         let sources = crate::sources::Sources::for_mirrors(
