@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Quick cold/hot benchmark after each push: bench/quick [target]   (default: Dist::Zilla)
-# Columns: cpm, bead cpm, carmel, bead carmel, bead install (native).
+# Columns: cpm, bead cpm, carmel, bead carmel, bead install (main CLI).
 #   cold  empty home, build store and download cache: everything fetched and built
 #   hot   same home, store and cache, a fresh lib / project (cpanfile.snapshot kept):
 #         what a second checkout or a CI cache hit costs

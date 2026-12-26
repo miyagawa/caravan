@@ -1,10 +1,10 @@
-//! The project a native command works on, and how it installs: one value per install,
-//! handed to `carmel::main_native` and down from there, instead of process-wide settings.
+//! The project a main CLI command works on, and how it installs: one value per install,
+//! handed to `carmel::run_from_main_cli` and down from there, instead of process-wide settings.
 //! A process can run more than one install (`bead run` installs the project, then the
 //! environment `--with` adds on top of it; a script's environment; a tool's), each with
 //! its own.
 
-use crate::carmel::{ProjectOpts, NATIVE_DIR};
+use crate::carmel::{ProjectOpts, PROJECT_STATE_DIR};
 use crate::project_state::Project;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -109,12 +109,12 @@ impl Ctx {
             Ok(rel) => rel.to_string_lossy().into_owned(),
             Err(_) => cpanfile.to_string_lossy().into_owned(),
         };
-        let state = if default { root.join(NATIVE_DIR) } else { root.join(NATIVE_DIR).join("projects").join(crate::project_state::state_id(&name)) };
+        let state = if default { root.join(PROJECT_STATE_DIR) } else { root.join(PROJECT_STATE_DIR).join("projects").join(crate::project_state::state_id(&name)) };
         let snapshot = PathBuf::from(format!("{}.snapshot", cpanfile.display()));
         Project { cpanfile, snapshot, state, name, default }
     }
 
-    /// Whether a native install runs the tests of what it builds: --test / --no-test, else
+    /// Whether the main CLI's install runs the tests of what it builds: --test / --no-test, else
     /// bead.toml's `test`, else not
     pub(crate) fn tests_on(&self) -> bool {
         *self.tests_on.get_or_init(|| {

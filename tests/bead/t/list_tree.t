@@ -1,4 +1,4 @@
-# bead: native list, tree, tree --invert and show (PER-78)
+# bead: bead list, tree, tree --invert and show (PER-78)
 use strict;
 use Test::More;
 use Bead::Test;

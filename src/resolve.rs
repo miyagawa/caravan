@@ -1,7 +1,7 @@
 //! The resolver: which build satisfies each requirement of a project, and the graph that
 //! comes out of it (docs/RESOLVER.md).
 
-use crate::carmel::{native, strip_illegal};
+use crate::carmel::{is_main_cli, strip_illegal};
 use crate::perl::Perl;
 use crate::requirements::{Requirement, Requirements};
 use crate::snapshot::{Snapshot, SnapshotDist};
@@ -689,7 +689,7 @@ impl<'a> Resolver<'a> {
                     );
                 }
                 // the snapshot has it, at a version a requirement rules out: say which one
-                if native()
+                if is_main_cli()
                     && let Some(d) = self.snapshot.and_then(|s| s.find_module(module))
                 {
                     let pinned = d.provides.get(module).cloned().flatten().filter(|v| !v.is_empty()).unwrap_or_else(|| "0".into());
@@ -700,7 +700,7 @@ impl<'a> Resolver<'a> {
                     };
                     bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it.\n");
                 }
-                if native() {
+                if is_main_cli() {
                     // a dist's prereqs can depend on the OS or perl (dynamic_config) (PER-47)
                     let hint = if by == "the cpanfile" { "" } else { " If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds." };
                     bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot.{hint}\n");
@@ -739,7 +739,7 @@ impl<'a> Resolver<'a> {
                 let old = work.wanted.get(m).unwrap_or("0").to_string();
                 let phases = aphases.get(m).copied().unwrap_or(0);
                 work.ask(m, new, &who, phases).map_err(|e| {
-                    if native() {
+                    if is_main_cli() {
                         let mut lines = work.why(m);
                         lines.push(Asked { req: new.clone(), who: who.clone(), phases });
                         return anyhow!("{}", conflict_message(m, &lines));

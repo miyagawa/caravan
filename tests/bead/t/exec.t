@@ -1,4 +1,4 @@
-# bead: native exec uses .bead/env.json and Bead::Isolate (site_perl off @INC), not
+# bead: bead exec uses .bead/env.json and Bead::Isolate (site_perl off @INC), not
 # Carmel's .carmel/MySetup.pm; bead carmel keeps Carmel's runtime.
 use strict;
 use Test::More;

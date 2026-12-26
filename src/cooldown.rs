@@ -85,7 +85,7 @@ pub fn add_exempt(list: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// bead.toml's cooldown and exemptions, for a native command in a project (before anything
+/// bead.toml's cooldown and exemptions, for a main CLI command in a project (before anything
 /// resolves)
 pub fn set_file(p: FilePolicy) {
     let _ = FILE.set(p);

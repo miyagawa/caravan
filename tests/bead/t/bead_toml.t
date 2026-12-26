@@ -106,7 +106,7 @@ subtest 'unknown and refused keys' => sub {
     $fails->("[install\n", qr{\S+/bead\.toml:1: }, "a TOML error");
 
     $app->cmd($bead, "exec", "perl", "-e1");
-    like $app->stderr, qr{bead\.toml:1: }, "every native project command reads it";
+    like $app->stderr, qr{bead\.toml:1: }, "every project command of the main CLI reads it";
 
     # the front ends ignore it: a bad bead.toml changes nothing for them
     $app->write_file('bead.toml', "[install]\njobs = 4\nfeatures = [\"nope\"]\n");

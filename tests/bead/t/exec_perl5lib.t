@@ -1,4 +1,4 @@
-# bead: native exec/run leave the shell's PERL5LIB (a ~/perl5 local::lib) out, so a module the
+# bead: bead exec/run leave the shell's PERL5LIB (a ~/perl5 local::lib) out, so a module the
 # cpanfile doesn't declare can't load; BEAD_KEEP_PERL5LIB=1 keeps it. bead carmel exec appends
 # it, as Carmel does.
 use strict;

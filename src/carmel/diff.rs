@@ -3,7 +3,7 @@
 use super::*;
 
 impl App {
-    pub(super) fn cmd_diff(&self) -> Result<()> {
+    pub(super) fn cmd_diff_carmel(&self) -> Result<()> {
         let p = self.snapshot_path();
         let rel = relative_to(&p, &cwd());
         let out = std::process::Command::new("git").arg("show").arg(format!("HEAD:{rel}")).stderr(std::process::Stdio::null()).output()?;
@@ -34,7 +34,7 @@ impl App {
     /// `bead diff [REF | OLD NEW] [--no-changes]`: what changed in cpanfile.snapshot since
     /// git's HEAD (or REF, or between two snapshot files), and for each upgraded or
     /// downgraded dist, what its changelog adds (PER-76).
-    pub(super) fn cmd_diff_native(&self, args: &[String]) -> Result<()> {
+    pub(super) fn cmd_diff(&self, args: &[String]) -> Result<()> {
         let mut no_changes = false;
         // --code: the code diff of the upgraded dists (Some(empty): all of them), Carmel #86
         let mut code: Option<Vec<String>> = None;

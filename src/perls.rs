@@ -160,7 +160,7 @@ pub fn pin_name(spec: &str) -> String {
 
 /// The pin in effect: $BEAD_PERL, else the nearest .perl-version (plenv's format: the
 /// first word), else none. "system" means the perl in PATH.
-/// bead's native commands (`ctx`): look for .perl-version from the project's root, not from
+/// the main CLI (`ctx`): look for .perl-version from the project's root, not from
 /// cwd, so a subdirectory can't pick another perl than the one the project was installed with
 pub fn pinned(ctx: Option<&Ctx>) -> Option<(String, Option<PathBuf>)> {
     if let Ok(v) = std::env::var("BEAD_PERL")

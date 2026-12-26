@@ -1,4 +1,4 @@
-# bead: every native command has help, outside a project too (PER-18)
+# bead: every main CLI command has help, outside a project too (PER-18)
 use strict;
 use Test::More;
 use Bead::Test;

@@ -36,7 +36,7 @@ Status: phases 1 to 4 done; the five suites pass (cpanm, carmel, carton and cpm,
 
 ## Commands
 
-Native commands (`bead --help` has the full list and options):
+The main CLI's commands (`bead --help` has the full list and options):
 
 | bead | Perl original | notes |
 |---|---|---|
@@ -58,7 +58,7 @@ Carmel's `list`, `tree`, `show`, `diff`, `look`, `index` and `test-deps` are und
 showing each dist once under the first that requires it (a top-level one isn't repeated),
 and marks an edge with no runtime phase `[configure]`, `[build]` or `[test]`. `carmel tree`
 prints the resolver's walk, where a cpanfile requirement another dist reached first is
-only nested. Ranges in the native commands go right after the module name
+only nested. Ranges in the main CLI go right after the module name
 (`'Foo>=1.0,<2'`); cpanm's `Foo~RANGE` works in `bead cpanm` and `bead cpm`.
 
 ## Architecture
@@ -66,7 +66,7 @@ only nested. Ranges in the native commands go right after the module name
 One crate, flat modules in `src/`:
 
 ```
-main.rs            the native CLI (clap) and the cpanm/cpm/carmel/carton front ends by argv[0]
+main.rs            the main CLI (clap) and the cpanm/cpm/carmel/carton front ends by argv[0]
 options.rs         cpanm's command line, parsed into Options
 engine.rs          the installer: resolve, fetch, unpack, configure, build, test, import
 engine/sched.rs    its scheduler: tasks on a fixed pool of worker threads
@@ -123,7 +123,7 @@ and Carmel logic bead ports (that's the product), only the Perl libraries under 
 **Keep this list current**: add a row when bead takes over something a Perl module did,
 remove it when the work goes back to perl.
 
-| bead | reimplements | why native | checked by | notes |
+| bead | reimplements | why in Rust | checked by | notes |
 |---|---|---|---|---|
 | `static_install.rs` | Module::Build::Tiny 0.053's build (as App::cpm::Builder::Static) for `x_static_install: 1`: pm_to_blib's copying, ExtUtils::Helpers' make_executable (`#!perl` lines) | it's the static install spec; cpm does the same | tests/cpm `25_static_install.t`, tests/diff; `tests/static-build-diff/run` matches MBT's blib (files, +x, contents, man page titles) on all 271 PER-69 static dists | as decided: plain copies in Rust, perl where Rust stops. A dist whose modules use AutoLoader has its lib copied by pm_to_blib in perl (autosplit); man pages go through perl's pod2man. MBT's lib/*.PL and XS steps are left out, as cpm leaves them (PER-110) |
 | `audit.rs` | CPAN::Audit's matching (Query::advisories_for, Version::in_range): ANDed ranges, any of the list, fixed_versions excluded, versions as version->parse reads them | `bead audit` reads the advisory feeds itself, with no perl or CPAN::Audit to install | unit tests; `tests/audit-diff/run` matches CPAN::Audit on all 24,970 release versions in the advisory release file (PER-95) | the live feed's `=V` reads as `==V`, as MetaCPAN reads it (CPAN::Audit matches nothing); the snapshot's own version is checked, where CPAN::Audit checks the release versions its data lists, so a release newer than the data is caught by an open range |
@@ -414,7 +414,7 @@ The renderers (`event.rs`):
   bead's own commands use it with -v (the step lines without the commands' output, plus
   the `Level::Detail` messages, `==> Found dependencies`, and `Using prebuilt Foo-1.0`) and
   -vv (cpanm's -v: the commands' output as well), everything on stderr.
-- `Live`: the native commands (`bead install`, `add`, `remove`, `update`, `test-deps`,
+- `Live`: the main CLI (`bead install`, `add`, `remove`, `update`, `test-deps`,
   `bead lib install`, and `bead run`'s script environments) on a terminal, uv-style: one
   status line on stderr, `Building 12/131 · Moose, DBI +3`, redrawn in place (`\r` and
   `\x1b[2K`, no colour). The width is read at each redraw (else `$COLUMNS`, else 80) and
@@ -449,13 +449,13 @@ The renderers (`event.rs`):
   `0 distribution`); then `main.rs` prints where build.log is, or the log itself with
   --show-build-log-on-failure, and no log tails. Colour as cpm: --color, else stdout a
   terminal.
-- `Plain`: the native commands when `event::live_wanted` doesn't hold (stderr not a
+- `Plain`: the main CLI when `event::live_wanted` doesn't hold (stderr not a
   terminal, `TERM=dumb`, -q): what `Live` prints above its line, and nothing per dist;
   with -q, errors only.
 
 bead's own commands set `event::Verbosity` once (Quiet, Normal, Steps, Raw from -q, none,
 -v, -vv); the front ends leave it unset, which is how `report` and `print_failures` tell
-them apart. The engine picks the native renderers when `Options::live` is set (carmel.rs
+them apart. The engine picks the main CLI's renderers when `Options::live` is set (carmel.rs
 and `bead lib install` set it); `Options::verbose` (-vv, or a front end's -v) makes the
 runner stream each command's output, stdout to stdout and stderr to stderr, while it
 still goes into build.log, as cpanm tees it there. build.log keeps the first 1 MiB and
@@ -464,9 +464,9 @@ The configure, build and test timeouts (cpanm's `--configure-timeout` and the ot
 count time without output, so a step that keeps making progress on a busy machine isn't
 stopped (PER-69); one that keeps printing is still stopped after three times its timeout
 in all. A timeout sends SIGTERM to the command's process group, then SIGKILL. carmel.rs sets `Options::store_install`
-for the native commands, so a build into the artifact repository is `Done::Built` and a
+for the main CLI, so a build into the artifact repository is `Done::Built` and a
 reused one `Done::Prebuilt { into_lib: false }`; the Carmel and Carton front ends keep
-cpanm's `Successfully installed` for them, as the tools printed. Native progress and
+cpanm's `Successfully installed` for them, as the tools printed. The main CLI's progress and
 summaries go to stderr (`event::say`); stdout is for what a command was asked for.
 - `Json`: one object per line, `{"event": "finished", "dist": "Foo-1.0", "how": "built",
   "job": 7, "ms": 1234.5}` (`job` ties a dist's events together, `ms` is since bead
@@ -482,15 +482,15 @@ The renderer is picked once per logger, so an event costs one virtual call and a
 object is built only when JSON is on.
 
 A front end's lines after the engine are events too, reported outside any job (job 0)
-through `event::report(verbose, native, ev)`, which renders them as `Plain` for bead's own
+through `event::report(verbose, main_cli, ev)`, which renders them as `Plain` for bead's own
 commands and as `Cpanm` for the front ends (`Cpm` for cpm), and doesn't write build.log:
 
 | event | text |
 |---|---|
 | `Installed { n, into, kept, perl }` | cpm's `3 distributions installed.` (`Cpm`); `bead lib install`'s `Installed 3 dists into ~/perl5 (perl 5.40.0)` |
 | `Summary { dists, runtime, built, secs, changes }` | a project install's summary, then the snapshot's changes (` + Plack 1.0057`, ` - Foo 1.0`, ` ~ URI 5.30 -> 5.40`) |
-| `RolledOut { into, dists, lines }` | a rollout: Carmel's `Installing Foo-1.0 to local` (and each file with -v), the native `Copied N dists into DIR`, or nothing (Carton) |
-| `Failures { failures, tails, hint }` | the end-of-run failure summary (`log::print_failures`): each failed step's log tail, then how to narrow it down (the native commands: with -v only) |
+| `RolledOut { into, dists, lines }` | a rollout: Carmel's `Installing Foo-1.0 to local` (and each file with -v), the main CLI's `Copied N dists into DIR`, or nothing (Carton) |
+| `Failures { failures, tails, hint }` | the end-of-run failure summary (`log::print_failures`): each failed step's log tail, then how to narrow it down (the main CLI: with -v only) |
 
 The summary says `Installed 36 dists in 1.66s (built 7, reused 29)`, piped or not, where
 reused is every resolved dist not built in this run (already in the artifact repository,
@@ -509,7 +509,7 @@ other lines carry no prefix). Warnings and a step's failure inside a run (`! Con
 failed for Foo-1.0`) keep `! `; a usage line (`Usage: bead remove MODULE...`) and help
 text have none. `bead lib install` ends a failed run with `error: couldn't install Foo`
 after the steps' lines. The front ends (`bead cpanm`, `carton`, `carmel`, `cpm` and their
-shims) keep their tools' wording: `carmel::die` prefixes only when `native()` holds, and
+shims) keep their tools' wording: `carmel::die` prefixes only when `is_main_cli()` holds, and
 `install_with`'s errors say `! ` for cpm's -g and -L.
 
 ### Scheduler: measurements and plan (PER-36)
@@ -878,7 +878,7 @@ the same. Output and logs are not part of parity. Intentional differences are li
 ## Open questions
 
 - cpanfile evaluation: decided (PER-101). Perl always evaluates the cpanfile, through a
-  core-only shim implementing the DSL; the native Rust parser is gone. The cpanfile is read
+  core-only shim implementing the DSL; the Rust parser is gone. The cpanfile is read
   once per command, so one perl start (~14 ms) buys exact semantics. `tests/cpanfile-diff`
   checks the shim against Module::CPANfile (878 of 895 cpanfiles in ~/dev compared; all match).
 
@@ -1075,12 +1075,12 @@ upgrades go to site, which Bead::Isolate hides.
 - The artifact repository is keyed by `<perl version>-<archname>`, so several perls share one
   `$BEAD_HOME`.
 
-## The native front end: Carmel-style projects
+## The main CLI: Carmel-style projects
 
 `bead` works the way Carmel does: modules are built into the artifact repository, a project is a
 cpanfile plus `cpanfile.snapshot`, and nothing is copied into the project unless you ask for it.
 
-The native commands (install, add, remove, update, package, exec, run) work only in a
+The main CLI's commands (install, add, remove, update, package, exec, run) work only in a
 project (PER-71): the nearest directory with a cpanfile, from the current one up, stopping
 at a git root (a `.git` dir or file); a `$HOME/cpanfile` counts only when run in `$HOME`.
 install/add/remove/update/package run from the project's root, so the snapshot, `.bead/`,
@@ -1089,7 +1089,7 @@ invocation directory but read the root's `.bead/env.json` and `.perl-version`. O
 project they say so and point to `bead init` and `bead cpanm`. `bead init` and `bead perl`
 work anywhere; `bead perl pin` writes the root's `.perl-version`.
 
-Several cpanfiles (PER-143): `--cpanfile FILE` on every native project command (add,
+Several cpanfiles (PER-143): `--cpanfile FILE` on every project command of the main CLI (add,
 remove, update, install, exec, run, list, show, tree, diff, audit, package,
 test-deps), or `PERL_CARMEL_CPANFILE`, names the cpanfile; a relative path is from the
 invocation directory, and the file's directory is the project root, as before. Each
@@ -1100,7 +1100,7 @@ installed state: `.bead/` (env.json, Bead/Setup.pm) for the root's `cpanfile`,
 up-to-date check are per file, switching reinstalls nothing (the artifact repository is
 shared), and exec reads only its own file's env.json: with none it fails, never falling back
 to another's. `.bead/lock` stays one per root, so the project's installs (of any cpanfile)
-run one at a time. A project has one `local/`: a native rollout writes `.bead-cpanfile`
+run one at a time. A project has one `local/`: the main CLI's rollout writes `.bead-cpanfile`
 (the cpanfile's path from the root) next to `.bead-rollout`; `--local` for another cpanfile
 refuses it until it's removed (a lib from an older bead, with no `.bead-cpanfile`, counts
 as the root `cpanfile`'s), install keeps only its own file's `local/` in sync, and exec
@@ -1210,7 +1210,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
 - `bead exec CMD` runs against the artifact repository, with the project's perl. `bead run X` is uv's
   `run`: a script (`.pl`, `.t`, or a perl `#!`, whatever perl it names) or a perl switch
   (`-e`, `-MFoo`) goes to the project's perl, anything else runs as with exec. (Carmel's
-  `run`, exec without replacing the process, isn't native; `bead carmel run` keeps it.)
+  `run`, exec without replacing the process, isn't in the main CLI; `bead carmel run` keeps it.)
 - Security advisories (`audit.rs`): the CPAN Security Group's release file and live feed,
   both cached in `$BEAD_CACHE_DIR/audit`. The live feed's entry wins over the release file's
   for the same advisory, and takes the release file's `fixed_versions` (the feed has none)
@@ -1236,7 +1236,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   to the project instead (below). It is a hidden project
   in `$BEAD_HOME/scripts/<hash>`, the hash of its cpanfile and the perl that would run it
   (`BEAD_PERL` as set, else the PATH perl through a plenv shim: its path, version and archname, so
-  another perl gets another environment), installed with the native install (its output on
+  another perl gets another environment), installed with `bead install` (its output on
   stderr), then run as exec runs. The install runs in the environment's directory, where a
   plenv shim would read no `.plenv-version` and pick plenv's global perl, so it gets the
   caller's perl as `BEAD_PERL` (an absolute path, resolved in the caller's directory), unless
@@ -1344,7 +1344,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   (neither installs).
 - bead.toml (PER-144, `src/bead_toml.rs`): committed defaults for bead's own options, read
   from the project root (the directory of the cpanfile `find_project` found, or of
-  `--cpanfile FILE`) by `enter_project`, so only native project commands see it; the front
+  `--cpanfile FILE`) by `enter_project`, so only the main CLI's project commands see it; the front
   ends, script environments, `bead lib` and `bead tool` never do, a bead.toml alone doesn't
   make a project, and no parent directory's is merged. TOML (the `toml` crate, parser only),
   not YAML: YAML's implicit typing turns `5.40` into a number and `no` into false. A strict
@@ -1357,7 +1357,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `npm_config_*` > a project's `.npmrc`). Only the cooldown keys have an environment
   layer (`BEAD_COOLDOWN`, `BEAD_COOLDOWN_EXEMPT`); `features` and `test` have none, by
   choice, and only the command line overrides them. `--test`/`--no-test` are taken on
-  every native command that installs: install (clap), update and remove (`take_test`, out
+  every main CLI command that installs: install (clap), update and remove (`take_test`, out
   of the arguments before they're read as modules), run (its own options, for the install
   it makes first), and add, which takes only `--no-test` since its `--test` is the test
   phase. Each key resolves on its own

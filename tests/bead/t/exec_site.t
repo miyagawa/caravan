@@ -1,4 +1,4 @@
-# bead: native exec/run put Bead::Isolate ahead of the command line's own switches when they
+# bead: bead exec/run put Bead::Isolate ahead of the command line's own switches when they
 # start a perl (PER-145): perl runs PERL5OPT's -M after the command line's, so `perl -MFoo`
 # would load Foo from site_perl before site_perl came off @INC. Under taint perl ignores
 # PERL5OPT and PERL5LIB, so -T scripts get the isolation and the project's libs as -I.

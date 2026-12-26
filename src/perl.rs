@@ -98,7 +98,7 @@ impl Perl {
         if let Some((spec, chooser)) = &chosen {
             crate::perls::check_chosen_spec(ctx, spec, chooser)?;
         }
-        // --perl takes a path or a version; native front ends honor the .perl-version pin
+        // --perl takes a path or a version; the main CLI and every front end but cpanm honor the .perl-version pin
         let path = match explicit {
             Some(p) => match crate::perls::resolve(p)? {
                 Some(p) => p,
@@ -545,7 +545,7 @@ impl ModuleChecker {
 
     pub fn find(&self, module: &str, inc: &[String], perl_lib: &[String]) -> Result<Option<Installed>> {
         crate::trace::HELPER_QUERIES.add(1);
-        let fast = self.find_native(module, inc, perl_lib);
+        let fast = self.find_static(module, inc, perl_lib);
         match fast {
             Some(r) if !self.verify => Ok(r),
             Some(r) => {
@@ -564,7 +564,7 @@ impl ModuleChecker {
     }
 
     /// None when only perl can answer (a dynamic $VERSION).
-    fn find_native(&self, module: &str, inc: &[String], perl_lib: &[String]) -> Option<Option<Installed>> {
+    fn find_static(&self, module: &str, inc: &[String], perl_lib: &[String]) -> Option<Option<Installed>> {
         let rel = format!("{}.pm", module.replace("::", "/"));
         let Some(file) = inc.iter().filter(|d| !d.is_empty()).map(|d| format!("{}/{}", d.trim_end_matches('/'), rel)).find(|f| Path::new(f).is_file()) else {
             return Some(None);

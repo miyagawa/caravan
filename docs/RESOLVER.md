@@ -58,7 +58,7 @@ src/resolve/
                  (today's engine::Lookup becomes the tail of this list)
   edge.rs      Edge { from: Node | Cpanfile, module, req, phase, relationship, to: Provider }
                  Provider = Artifact(path) | Dist(pathname, to build) | Core | Installed
-  policy.rs    merge: Global (Carmel, cpm, native) | PerDist (cpanm)
+  policy.rs    merge: Global (Carmel, cpm, main CLI) | PerDist (cpanm)
                mode: Install | Update(modules) | Frozen; prefer latest (#65); cooldown;
                perl ceiling (requires 'perl'); dev modules
   worklist.rs  per module: the merged requirement, its constraints, its pick, who asked;
@@ -415,7 +415,7 @@ Each step keeps the four suites green on its own.
    (`cooldown::older_release_for_perl`), so a too-new build already in the artifact repository
    costs no engine round. A range no release of which fits (`cooldown::lowest_perl_in_range`,
    every release in it by MetaCPAN) fails in the engine before a build (`PerlPick::Refused`,
-   `Engine::perl_refused`), and the lock says so in the native error style ("no release of
+   `Engine::perl_refused`), and the lock says so in the main CLI's error style ("no release of
    HTML::Tagset satisfies >= 3.22 and runs on perl 5.008001 ...; the oldest needs perl
    5.010001"); `App::search_module` leaves that requirement as the cpanfile has it rather than
    raising it to the too-new latest. When step 4 has the Sources in one

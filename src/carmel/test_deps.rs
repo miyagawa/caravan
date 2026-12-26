@@ -44,7 +44,7 @@ impl App {
         let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), true)?.paths();
         // pin them: the snapshot gains the test requirements' dists, which installs then keep
         // (PER-75), so the next run tests against the same set
-        if native() && !self.frozen.get() {
+        if is_main_cli() && !self.frozen.get() {
             let repo = self.repo();
             let mut all: Vec<&Artifact> = main.iter().filter_map(|p| repo.by_path(p)).collect();
             for p in &test_arts {
@@ -90,7 +90,7 @@ impl App {
             .filter_map(find)
             .filter(|a| selected(a))
             .collect();
-        if native() {
+        if is_main_cli() {
             let missing: Vec<&str> = only.iter().filter(|o| !targets.iter().any(|a| a.provides_pkg(o) || &a.distname() == *o)).map(|s| s.as_str()).collect();
             if !missing.is_empty() {
                 bail!("No test suite for {} in the project's dependencies\n", missing.join(", "));
@@ -105,7 +105,7 @@ impl App {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let logdir = bead_home().join("work").join(format!("test-deps-{}.{}", now, std::process::id()));
         std::fs::create_dir_all(&logdir)?;
-        if native() {
+        if is_main_cli() {
             println!("Testing {} {} ({} at a time); logs in {}", targets.len(), if targets.len() == 1 { "dist" } else { "dists" }, jobs, logdir.display());
         } else {
             println!("---> Testing {} distributions ({} jobs), logs in {}", targets.len(), jobs, logdir.display());
@@ -116,7 +116,7 @@ impl App {
         // bead's own: site_perl off @INC, as `bead exec` has it, so a suite only loads what
         // the project resolved (and perl's core library)
         let mut isolate = vec![];
-        if native() {
+        if is_main_cli() {
             let rt = exec_runtime("bead", BEAD_RUNTIME)?;
             let rt = rt.display().to_string();
             let perl = self.perl();
@@ -166,13 +166,13 @@ impl App {
         });
         let failed = failed.into_inner().unwrap();
         if failed.is_empty() {
-            if native() {
+            if is_main_cli() {
                 println!("All {} passed", targets.len());
             } else {
                 println!("---> All {} distributions passed.", targets.len());
             }
             Ok(())
-        } else if native() {
+        } else if is_main_cli() {
             bail!("{} of {} failed: {}\n", failed.len(), targets.len(), failed.join(", "));
         } else {
             bail!("---> {} of {} distributions failed: {}\n", failed.len(), targets.len(), failed.join(", "));

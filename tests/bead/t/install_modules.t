@@ -1,4 +1,4 @@
-# bead: native commands work on a project (a cpanfile here or above, up to a git root).
+# bead: the main CLI's commands work on a project (a cpanfile here or above, up to a git root).
 # `bead install` installs the project and takes no modules: `bead add Foo` adds one, and
 # `bead lib install` (or `bead cpanm` / `bead cpm install`) installs modules without a project. --local copies the
 # project into its local/, and -L DIR isn't taken (PER-207). Run from a subdirectory, the

@@ -256,7 +256,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     let mut args = vec!["exec".to_string()];
     args.extend(perl_for(target, r.script || block.is_some()));
     args.extend(r.rest);
-    crate::carmel::main_native(ctx, args)
+    crate::carmel::run_from_main_cli(ctx, args)
 }
 
 /// `bead run --with` in a project (PER-139): one environment of the project's modules and the
@@ -355,7 +355,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     args.extend(perl_for(target, false));
     args.extend(r.rest);
     ctx.prepared = true;
-    crate::carmel::main_native(ctx, args)
+    crate::carmel::run_from_main_cli(ctx, args)
 }
 
 /// The environment `--with` adds to a project: named by its cpanfile (the project's and the
@@ -477,7 +477,7 @@ pub fn set_run_verbosity(r: &RunArgs) {
         flags.push("-q".to_string());
     }
     flags.extend(std::iter::repeat_n("-v".to_string(), r.verbose as usize));
-    crate::carmel::set_native_verbosity(&flags);
+    crate::carmel::set_main_cli_verbosity(&flags);
     let _ = RUN_VERBOSITY.set(flags);
 }
 
@@ -499,7 +499,7 @@ pub(crate) fn install_quietly(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     if saved >= 0 {
         unsafe { libc::dup2(2, 1) };
     }
-    let code = crate::carmel::main_native(ctx, args);
+    let code = crate::carmel::run_from_main_cli(ctx, args);
     let _ = std::io::stdout().flush();
     if saved >= 0 {
         unsafe {

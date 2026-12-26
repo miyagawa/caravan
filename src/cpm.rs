@@ -1,4 +1,4 @@
-//! `bead cpm` (or bead invoked as `cpm`): cpm's `install` command on bead's native install.
+//! `bead cpm` (or bead invoked as `cpm`): cpm's `install` command on `bead install`.
 //!
 //! A thin shim: cpm's options are mapped onto `bead install -L DIR` / `-g`. With no
 //! modules it installs the project's requirements (cpm.yml, cpanfile or META; all phases'

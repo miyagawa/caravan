@@ -47,7 +47,7 @@ impl App {
     pub(super) fn check_integrity_only(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
         if integrity_enabled() {
             // nothing to check the archives against: say so, a CI run counts on it
-            if native() && !self.integrity_path().exists() {
+            if is_main_cli() && !self.integrity_path().exists() {
                 eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `bead install` without --frozen to write it, and commit it.");
             }
             self.check_locked_paths(artifacts, snapshot)?;

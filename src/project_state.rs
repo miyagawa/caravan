@@ -9,7 +9,7 @@
 //! between them reinstalls nothing; the artifact repository is shared. `project()` is the one
 //! place those paths come from.
 
-use crate::carmel::NATIVE_DIR;
+use crate::carmel::PROJECT_STATE_DIR;
 use crate::context::Ctx;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -72,7 +72,7 @@ pub(crate) fn ignore_named() {
     IGNORE_NAMED.store(true, Ordering::Relaxed);
 }
 
-/// The project a native command acts on: its cpanfile, snapshot and installed state
+/// The project a main CLI command acts on: its cpanfile, snapshot and installed state
 pub(crate) struct Project {
     pub cpanfile: PathBuf,
     pub snapshot: PathBuf,
@@ -256,7 +256,7 @@ pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
         return Ok(());
     }
     let _lock = lock(ctx).map_err(|e| {
-        crate::print_error(format!("{}: {e}", ctx.in_root(NATIVE_DIR).join("lock").display()));
+        crate::print_error(format!("{}: {e}", ctx.in_root(PROJECT_STATE_DIR).join("lock").display()));
         ExitCode::from(1)
     })?;
     // another run may have installed it while this one waited
@@ -303,7 +303,7 @@ pub(crate) struct Guard(PathBuf);
 
 /// Take the project's `.bead/lock` (made if needed), waiting for another bead's install to finish.
 pub(crate) fn lock(ctx: &Ctx) -> std::io::Result<Guard> {
-    let dir = ctx.in_root(NATIVE_DIR);
+    let dir = ctx.in_root(PROJECT_STATE_DIR);
     let path = std::path::absolute(dir.join("lock")).unwrap_or_else(|_| dir.join("lock"));
     let mut held = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, _, n)) = held.iter_mut().find(|(p, _, _)| *p == path) {

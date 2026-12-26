@@ -16,7 +16,7 @@
 //! ones it sets (`test` and `features` have none: --test, --no-test, --feature and
 //! --no-features on the command line override them); a higher layer's list replaces the
 //! file's. A `cooldown-exempt` entry is one module or dist name: one with a comma or
-//! whitespace is an error. Only the native commands of
+//! whitespace is an error. Only the main CLI's commands in
 //! the project read it, and only the bead.toml next to its cpanfile (no parent directories);
 //! a bead.toml alone doesn't make a project. Paths in it, when a key takes one, are relative
 //! to its directory. The compatibility front ends (cpanm, cpm, carton, carmel) ignore it.
@@ -193,7 +193,7 @@ pub fn load(dir: &Path) -> Result<Option<Config>, String> {
     }
 }
 
-/// The project's bead.toml, read for a native command (`enter_project`): traced, and its
+/// The project's bead.toml, read for a main CLI command (`enter_project`): traced, and its
 /// cooldown handed to cooldown.rs at once, before anything resolves. The rest of it goes
 /// with the project (`Ctx::toml`).
 pub fn apply(c: Option<&Config>) {

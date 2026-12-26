@@ -45,7 +45,7 @@ pub(super) struct Runner {
     pub(super) inc: Vec<String>,
     pub(super) local: Option<String>,
     pub(super) runtime: PathBuf,
-    /// native: the site dirs Bead::Isolate takes off @INC; None: Carmel::Setup
+    /// the main CLI's: the site dirs Bead::Isolate takes off /Users/miyagawa/.plenv/versions/5.34.1/lib/perl5/site_perl/5.34.1/darwin-2level /Users/miyagawa/.plenv/versions/5.34.1/lib/perl5/site_perl/5.34.1 /Users/miyagawa/.plenv/versions/5.34.1/lib/perl5/5.34.1/darwin-2level /Users/miyagawa/.plenv/versions/5.34.1/lib/perl5/5.34.1; None: Carmel::Setup
     pub(super) hide_inc: Option<Vec<String>>,
     /// the cpanfile's `requires 'perl'` env.json recorded, when env.json is current for the
     /// cpanfile (Some(None): it has none); None: the cpanfile is evaluated to pick the perl
@@ -58,8 +58,8 @@ impl Runner {
     pub(super) fn new(ctx: &Ctx) -> Result<Runner> {
         // a bad BEAD_PERL or .perl-version fails here, not by running the perl on PATH
         crate::perls::check_pin(Some(ctx))?;
-        if native() {
-            return Self::new_native(ctx);
+        if is_main_cli() {
+            return Self::from_env_json(ctx);
         }
         let path = std::env::var("PERL_CARMEL_PATH").unwrap_or_else(|_| ".".into());
         let pm = Path::new(&path).join(".carmel/MySetup.pm");
@@ -99,7 +99,7 @@ impl Runner {
         Ok(Runner { base, path: paths, inc, local, runtime: exec_runtime("carmel", CARMEL_RUNTIME)?, hide_inc: None, requires_perl: None, ctx: ctx.clone() })
     }
 
-    pub(super) fn new_native(ctx: &Ctx) -> Result<Runner> {
+    pub(super) fn from_env_json(ctx: &Ctx) -> Result<Runner> {
         // this cpanfile's install, never another's
         let project = ctx.project();
         let env = project.env_json();
@@ -129,10 +129,10 @@ impl Runner {
             list.join(sep)
         };
         // bead's own commands: a rolled-out local/ comes first, then the artifacts, which also
-        // have the test and develop requirements a native rollout leaves out
-        let native = self.hide_inc.is_some();
+        // have the test and develop requirements the main CLI's rollout leaves out
+        let isolated = self.hide_inc.is_some();
         let mut path = match &self.local {
-            Some(l) if native => std::iter::once(format!("{l}/bin")).chain(self.path.iter().cloned()).collect(),
+            Some(l) if isolated => std::iter::once(format!("{l}/bin")).chain(self.path.iter().cloned()).collect(),
             Some(l) => vec![format!("{}/bin", l)],
             None => self.path.clone(),
         };
@@ -149,7 +149,7 @@ impl Runner {
         match &self.local {
             Some(l) => {
                 lib.push(format!("{l}/lib/perl5"));
-                if native {
+                if isolated {
                     lib.extend(self.inc.iter().cloned());
                 }
             }
@@ -258,7 +258,7 @@ impl Runner {
         let Some(mut c) = self.command(cmd) else { return Ok(127) };
         let err = c.exec();
         let msg = format!("Can't exec \"{}\": {}", cmd.iter().find(|s| s.as_str() != "--").cloned().unwrap_or_default(), err);
-        if super::native() {
+        if super::is_main_cli() {
             crate::print_error(msg);
         } else {
             eprintln!("{msg}");
@@ -387,7 +387,7 @@ pub(super) const CARMEL_RUNTIME: &[(&str, &str)] = &[
     ("Carmel/Preload.pm", include_str!("../runtime/Carmel/Preload.pm")),
 ];
 
-/// bead's own, for native `bead exec`: in a directory of its own, so only it is on @INC
+/// bead's own, for `bead exec`: in a directory of its own, so only it is on @INC
 pub(super) const BEAD_RUNTIME: &[(&str, &str)] = &[("Bead/Isolate.pm", include_str!("../runtime/Bead/Isolate.pm"))];
 
 /// Write a runtime's perl files once (per bead version and contents) and return the dir.

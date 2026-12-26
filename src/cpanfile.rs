@@ -1,7 +1,7 @@
 //! cpanfile (Module::CPANfile) loading.
 //!
 //! cpanfile is Perl code, so perl evaluates it, through a small shim that implements the
-//! DSL with core modules only (PER-101: there was a native parser for the declarative form;
+//! DSL with core modules only (PER-101: there was a Rust parser for the declarative form;
 //! the cpanfile is read once per command, so perl's ~14ms isn't worth a second parser).
 
 use crate::meta::{Feature, Prereqs};

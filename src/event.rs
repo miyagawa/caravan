@@ -319,12 +319,12 @@ pub fn next_job_id() -> u64 {
 
 /// The renderer for a logger: BEAD_EVENTS picks JSON; else for a front end, cpanm's lines
 /// with its tool's -q and -v (`quiet`, `verbose`), or cpm's for the cpm front end; for bead's
-/// own commands (`native`), by [`verbosity`]: the step lines with -v, the status line on a
+/// own commands (`main_cli`), by [`verbosity`]: the step lines with -v, the status line on a
 /// terminal, else [`Plain`]
-pub fn sink(quiet: bool, verbose: bool, native: bool) -> Box<dyn Sink> {
-    let term: Box<dyn Sink> = if !native && cpm::mode().is_some() {
+pub fn sink(quiet: bool, verbose: bool, main_cli: bool) -> Box<dyn Sink> {
+    let term: Box<dyn Sink> = if !main_cli && cpm::mode().is_some() {
         Box::new(cpm::Cpm::new(true))
-    } else if !native {
+    } else if !main_cli {
         Box::new(Cpanm::new(quiet, verbose, false))
     } else {
         match verbosity().unwrap_or(Verbosity::Normal) {
@@ -338,9 +338,9 @@ pub fn sink(quiet: bool, verbose: bool, native: bool) -> Box<dyn Sink> {
 }
 
 /// An event from a front end outside the engine's run (a summary, a rollout), rendered as the
-/// run's are: `native` for bead's own commands
-pub fn report(verbose: bool, native: bool, ev: &Event) {
-    let term: Box<dyn Sink> = if native {
+/// run's are: `main_cli` for bead's own commands
+pub fn report(verbose: bool, main_cli: bool, ev: &Event) {
+    let term: Box<dyn Sink> = if main_cli {
         Box::new(Plain)
     } else if cpm::mode().is_some() {
         Box::new(cpm::Cpm::new(false))
@@ -434,7 +434,7 @@ fn dists(n: usize, word: &str) -> String {
 /// A front end's event ([`report`]) on the terminal: the text, and whether it goes to stderr
 fn report_text(ev: &Event, verbose: bool) -> Option<(String, bool)> {
     Some(match ev {
-        Event::Summary { .. } => (native_report_text(ev)?.0, false),
+        Event::Summary { .. } => (main_cli_report_text(ev)?.0, false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbose), false),
         Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint), true),
         _ => return None,
@@ -509,7 +509,7 @@ fn change_lines(changes: &[Change], all: bool) -> String {
 
 /// bead's own commands' summaries ([`report`]) on stderr: the text, and whether it's an
 /// error (shown with -q too)
-fn native_report_text(ev: &Event) -> Option<(String, bool)> {
+fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
     Some(match ev {
         Event::Installed { n, into, kept, perl } => {
             let perl = perl.map(|v| format!(" (perl {v})")).unwrap_or_default();
@@ -542,11 +542,11 @@ fn native_report_text(ev: &Event) -> Option<(String, bool)> {
 
 /// What bead's own commands print for an event without -v: warnings and errors, and the
 /// summaries. The text (for stderr), and whether it's an error (shown with -q too).
-fn native_line(ev: &Event) -> Option<(String, bool)> {
+fn main_cli_line(ev: &Event) -> Option<(String, bool)> {
     match ev {
         Event::Failed { msg, always: true, .. } if !msg.is_empty() => Some((format!("! {msg}\n"), true)),
         Event::Message { level: Level::Diag { always: true }, text } => Some((text.to_string(), false)),
-        Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => native_report_text(ev),
+        Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => main_cli_report_text(ev),
         _ => None,
     }
 }
@@ -572,19 +572,19 @@ pub struct Cpanm {
     pub quiet: bool,
     pub verbose: bool,
     /// bead's own -v and -vv: everything on stderr, with the step details and the reused builds
-    native: bool,
+    main_cli: bool,
     term: Mutex<()>,
 }
 
 impl Cpanm {
-    fn new(quiet: bool, verbose: bool, native: bool) -> Cpanm {
-        Cpanm { quiet, verbose, native, term: Mutex::new(()) }
+    fn new(quiet: bool, verbose: bool, main_cli: bool) -> Cpanm {
+        Cpanm { quiet, verbose, main_cli, term: Mutex::new(()) }
     }
 
     fn out(&self, msg: &str, always: bool, error: bool) {
         if always || self.verbose || !self.quiet {
             let _g = self.term.lock().unwrap();
-            print_to(msg, error || self.native);
+            print_to(msg, error || self.main_cli);
         }
     }
 
@@ -597,7 +597,7 @@ impl Cpanm {
                 }
             }
             // the front ends print it as cpanm's diag does (unless -q); bead's own -v shows it
-            Level::Detail if !self.native => self.out(text, false, false),
+            Level::Detail if !self.main_cli => self.out(text, false, false),
             Level::Detail => self.out(text, true, true),
         }
     }
@@ -640,7 +640,7 @@ impl Sink for Cpanm {
             Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
             Event::Message { level, text } => self.message(*level, text),
             Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => {
-                let text = if self.native { native_report_text(ev).map(|(t, _)| (t, true)) } else { report_text(ev, self.verbose) };
+                let text = if self.main_cli { main_cli_report_text(ev).map(|(t, _)| (t, true)) } else { report_text(ev, self.verbose) };
                 if let Some((text, err)) = text {
                     self.out(&text, true, err);
                 }
@@ -655,7 +655,7 @@ pub struct Plain;
 
 impl Sink for Plain {
     fn emit(&self, _job: u64, ev: &Event) {
-        if let Some((text, error)) = native_line(ev)
+        if let Some((text, error)) = main_cli_line(ev)
             && !text.is_empty()
             && (error || !errors_only())
         {
@@ -996,7 +996,7 @@ impl Live {
 impl Sink for Live {
     fn emit(&self, job: u64, ev: &Event) {
         if matches!(ev, Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. }) {
-            if let Some((text, _)) = native_report_text(ev)
+            if let Some((text, _)) = main_cli_report_text(ev)
                 && !text.is_empty()
             {
                 above_line(|| print_to(&text, true));
@@ -1006,7 +1006,7 @@ impl Sink for Live {
         let mut g = LIVE.lock().unwrap();
         let Some(st) = g.as_mut().filter(|st| st.generation == self.generation) else { return };
         st.update(job, ev);
-        let Some((text, _)) = native_line(ev) else { return };
+        let Some((text, _)) = main_cli_line(ev) else { return };
         if st.shown {
             clear_line();
             st.shown = false;
@@ -1080,11 +1080,11 @@ mod tests {
         assert_eq!(st.status(80), "Resolving");
         assert_eq!((st.done, st.built, st.reused, st.failed), (3, 1, 1, 1));
         // what prints above the line: warnings and errors, on stderr
-        assert_eq!(native_line(&failed), Some(("! Configure failed for DBI-1.643.\n".to_string(), true)));
-        assert_eq!(native_line(&Event::Message { level: Level::Chat, text: "chat\n" }), None);
-        assert_eq!(native_line(&Event::Message { level: Level::Detail, text: "==> Found dependencies: Foo\n" }), None);
-        assert_eq!(native_line(&Event::Message { level: Level::Diag { always: true }, text: "You have Foo\n" }), Some(("You have Foo\n".to_string(), false)));
-        assert_eq!(native_line(&Event::Finished { dist: "Moose-2.2207", how: Done::Built }), None);
+        assert_eq!(main_cli_line(&failed), Some(("! Configure failed for DBI-1.643.\n".to_string(), true)));
+        assert_eq!(main_cli_line(&Event::Message { level: Level::Chat, text: "chat\n" }), None);
+        assert_eq!(main_cli_line(&Event::Message { level: Level::Detail, text: "==> Found dependencies: Foo\n" }), None);
+        assert_eq!(main_cli_line(&Event::Message { level: Level::Diag { always: true }, text: "You have Foo\n" }), Some(("You have Foo\n".to_string(), false)));
+        assert_eq!(main_cli_line(&Event::Finished { dist: "Moose-2.2207", how: Done::Built }), None);
     }
 
     #[test]
@@ -1128,7 +1128,7 @@ mod tests {
     fn summaries() {
         let summary = |dists, built, secs| {
             let ev = Event::Summary { dists, runtime: 3, built, secs, changes: &[] };
-            native_report_text(&ev).unwrap().0
+            main_cli_report_text(&ev).unwrap().0
         };
         assert_eq!(summary(131, 131, 4.02), "Installed 131 dists in 4.02s (built 131)\n");
         assert_eq!(summary(36, 7, 1.1), "Installed 36 dists in 1.10s (built 7, reused 29)\n");
@@ -1137,7 +1137,7 @@ mod tests {
         assert_eq!(summary(2, 3, 1.0), "Installed 2 dists in 1.00s (built 2)\n");
         let changes = [change("Plack", None, Some("1.0057"), true), change("URI", Some("5.30"), Some("5.40"), false), change("Foo", Some("1.0"), None, false)];
         let ev = Event::Summary { dists: 1, runtime: 1, built: 0, secs: 0.5, changes: &changes };
-        assert_eq!(native_report_text(&ev).unwrap().0, "Installed 1 dist in 500ms (all reused)\n + Plack 1.0057\n ~ URI 5.30 -> 5.40\n - Foo 1.0\n");
+        assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installed 1 dist in 500ms (all reused)\n + Plack 1.0057\n ~ URI 5.30 -> 5.40\n - Foo 1.0\n");
         let v = Json::value(0, &ev);
         assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
         assert_eq!(v["removed"], serde_json::json!(["URI 5.30", "Foo 1.0"]));
@@ -1147,13 +1147,13 @@ mod tests {
         assert_eq!(change_lines(&many, true).lines().count(), 12);
         assert_eq!(change_lines(&many[..10], false).lines().count(), 10);
         assert_eq!(report_text(&Event::Installed { n: 1, into: "/x/local", kept: 2, perl: None }, false), None);
-        assert_eq!(native_report_text(&Event::Installed { n: 2, into: "/x/local", kept: 0, perl: None }), Some(("Installed 2 dists into /x/local\n".to_string(), false)));
-        assert_eq!(native_report_text(&Event::Installed { n: 1, into: "/x/l", kept: 0, perl: Some("5.40.0") }).unwrap().0, "Installed 1 dist into /x/l (perl 5.40.0)\n");
+        assert_eq!(main_cli_report_text(&Event::Installed { n: 2, into: "/x/local", kept: 0, perl: None }), Some(("Installed 2 dists into /x/local\n".to_string(), false)));
+        assert_eq!(main_cli_report_text(&Event::Installed { n: 1, into: "/x/l", kept: 0, perl: Some("5.40.0") }).unwrap().0, "Installed 1 dist into /x/l (perl 5.40.0)\n");
         let dists = [("Foo-1.0".to_string(), vec![std::path::PathBuf::from("lib/perl5/Foo.pm")])];
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Each };
         assert_eq!(report_text(&ev, true).unwrap().0, "Installing Foo-1.0 to /x/local\nInstalling /x/local/lib/perl5/Foo.pm\n");
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Count };
-        assert_eq!(native_report_text(&ev).unwrap().0, "Copied 1 dist into /x/local\n");
+        assert_eq!(main_cli_report_text(&ev).unwrap().0, "Copied 1 dist into /x/local\n");
         let failures = [("Building Foo-1.0".to_string(), "make\nError 1\n".to_string())];
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
         assert_eq!(report_text(&ev, false).unwrap().0, "---> Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n");
@@ -1161,7 +1161,7 @@ mod tests {
         // the hint: the front ends', and bead's own with -v only
         let ev = Event::Failures { failures: &failures, tails: false, hint: true };
         assert!(report_text(&ev, false).unwrap().0.contains("BEAD_DISABLE=all"));
-        assert_eq!(native_report_text(&ev).unwrap().0, "");
+        assert_eq!(main_cli_report_text(&ev).unwrap().0, "");
     }
 
     #[test]
