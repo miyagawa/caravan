@@ -422,7 +422,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     // capture stdout and stderr through one pipe (order preserved), read by a thread. A
     // temp file was used before: builds writing their output to a file ran ~3x slower here
     // (Moose's XS make: 1.5s vs 0.65s through a pipe).
-    // with -v (cpanm's) or -vv (bead's own), the output goes to the terminal as it comes, the
+    // with -v (cpanm's) or -vv (the main CLI's), the output goes to the terminal as it comes, the
     // command's stdout to stdout and its stderr to stderr, and into build.log too, as cpanm
     // tees it there
     let verbose = log.verbose;

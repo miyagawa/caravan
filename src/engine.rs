@@ -1074,8 +1074,8 @@ impl Engine {
                 None => module.to_string(),
             };
             job.emit(&Event::ResolveFailed { module });
-            // no source could be asked: the network, not CPAN, is why (bead's own commands
-            // say it in their error)
+            // no source could be asked: the network, not CPAN, is why (the main CLI
+            // says it in its error)
             if !errors.is_empty() {
                 let list: String = errors.iter().map(|e| format!("\n!   {e}")).collect();
                 job.diag(&format!("! Couldn't reach any source to look {module} up:{list}\n"), !self.opts.no_summary);
@@ -1085,7 +1085,7 @@ impl Engine {
             if let Some(e) = take_fetch_error() {
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), e);
             }
-            // bead's own commands explain a missing module themselves
+            // the main CLI explains a missing module itself
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
             return Next::Done(w, DepOutcome::Failed);
         };
@@ -1966,7 +1966,7 @@ impl Engine {
         }
 
         if !install.is_empty() {
-            // cpanm prints this unless --quiet; bead shows it with --verbose (bead's own -v), since
+            // cpanm prints this unless --quiet; bead shows it with --verbose (the main CLI's -v), since
             // most dependencies come from the artifact repository and the line is mostly noise
             job.detail(&format!("==> Found dependencies: {}\n", install.iter().map(|d| d.module.as_str()).collect::<Vec<_>>().join(", ")));
         }

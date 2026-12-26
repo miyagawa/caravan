@@ -137,7 +137,7 @@ pub(crate) fn show_req(r: &str) -> String {
     }
 }
 
-/// bead's own commands: which requirements on `module` can't all hold, and who asked,
+/// The main CLI: which requirements on `module` can't all hold, and who asked,
 /// with what a dist needs it for when that isn't to run (`required by Foo-1.0 to build`)
 pub(crate) fn conflict_message(module: &str, lines: &[Asked]) -> String {
     let lines: Vec<&Asked> = lines.iter().filter(|l| !matches!(l.req.trim(), "" | "0")).collect();

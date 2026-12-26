@@ -815,7 +815,7 @@ fn absolute_diff_files(args: Vec<String>) -> Vec<String> {
     args.into_iter().map(|a| if files && !a.starts_with('-') && std::path::Path::new(&a).is_relative() { cwd.join(&a).display().to_string() } else { a }).collect()
 }
 
-/// What a front end other than bead's own CLI (cpm) adds to an install of modules
+/// What `bead lib install` and the cpm front end add to an install of modules
 #[derive(Default)]
 pub(crate) struct InstallExtra {
     /// `bead lib install`'s destination and its rules (refuse an unwritable site library, the
@@ -1435,7 +1435,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     if ok && !failed_any { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
-/// A fatal error of bead's own commands, as printed: one `error: ` before its first line.
+/// A fatal error of the main CLI, as printed: one `error: ` before its first line.
 /// A prefix the message already has (`error: `, or the `! ` of a warning) is replaced, and
 /// its other lines lose their `! `; it ends with one newline unless it ends with more
 pub(crate) fn error_text(msg: &str) -> String {
@@ -1463,7 +1463,7 @@ pub(crate) fn error_text(msg: &str) -> String {
     out
 }
 
-/// Print a fatal error of bead's own commands ([`error_text`]) on stderr
+/// Print a fatal error of the main CLI ([`error_text`]) on stderr
 pub(crate) fn print_error(msg: impl std::fmt::Display) {
     eprint!("{}", error_text(&msg.to_string()));
 }

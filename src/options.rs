@@ -98,7 +98,7 @@ pub struct Options {
     pub scandeps: bool,
     /// work directories older than this many days are removed (cpanm --auto-cleanup)
     pub auto_cleanup: u64,
-    /// the caller reports what was installed (bead's own commands)
+    /// the caller reports what was installed (the main CLI)
     pub no_summary: bool,
     /// the main CLI's renderers, by `event::verbosity` (the status line on a terminal, a
     /// summary otherwise, cpanm's step lines with -v), or a front end's (cpanm's lines)

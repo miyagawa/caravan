@@ -128,7 +128,7 @@ impl Runner {
                 }
             list.join(sep)
         };
-        // bead's own commands: a rolled-out local/ comes first, then the artifacts, which also
+        // the main CLI: a rolled-out local/ comes first, then the artifacts, which also
         // have the test and develop requirements the main CLI's rollout leaves out
         let isolated = self.hide_inc.is_some();
         let mut path = match &self.local {

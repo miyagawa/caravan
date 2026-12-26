@@ -1039,7 +1039,7 @@ bead cpm install -L mylib Plack
 bead cpm install -g Plack
 ```
 
-[`bead lib install`](#install-modules-outside-a-project) is bead's own command
+[`bead lib install`](#install-modules-outside-a-project) is the main CLI's command
 for this. These take cpanm's and cpm's options instead. The first two install
 into `mylib/`. `bead cpanm` runs the distribution's install step and `-n` skips
 tests. `bead cpm` reuses builds across projects and skips tests by default. Use

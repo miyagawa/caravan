@@ -1,4 +1,4 @@
-//! bead.toml (PER-144): a project's committed defaults for bead's own options, next to its
+//! bead.toml (PER-144): a project's committed defaults for the main CLI's options, next to its
 //! cpanfile, so a team shares them without wrapper scripts or environment variables.
 //!
 //! ```toml

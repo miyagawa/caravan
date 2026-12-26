@@ -34,7 +34,7 @@ pub(crate) use exec::{other_perl, other_perl_given, runtime_lib};
 
 const DEFAULT_MIRROR: &str = "https://cpan.metacpan.org/";
 
-/// Help for bead's own commands, shared by `bead help CMD` and `bead CMD --help`.
+/// Help for the main CLI's commands, shared by `bead help CMD` and `bead CMD --help`.
 pub fn command_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
         "add" => "Usage: bead add [OPTIONS] MODULE...
@@ -213,7 +213,7 @@ written into the cpanfile or the snapshot.
 }
 
 /// `carmel help add` and friends: the commands bead added to Carmel's, as the carmel front
-/// end takes them (bead's own commands' help is `command_help`). Carmel's own commands
+/// end takes them (the main CLI's help is `command_help`). Carmel's own commands
 /// (exec, run, diff, ...) are in `carmel help`.
 fn carmel_command_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
@@ -265,7 +265,7 @@ fn capitalize(s: &str) -> String {
 
 /// The main CLI's commands (bead install/add/remove) share Carmel's machinery but not its
 /// output: no "Using X" per module, a summary and the snapshot's changes at the end.
-/// The front end's mode, for the whole process: a process runs bead's own commands or a
+/// The front end's mode, for the whole process: a process runs the main CLI's commands or a
 /// front end's, never both.
 static MAIN_CLI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -396,7 +396,7 @@ pub(crate) fn ui() -> crate::event::Ui {
     if is_main_cli() { crate::event::Ui::MainCli } else { crate::event::Ui::Compat }
 }
 
-/// A line of progress: bead's own commands' on stderr ([`crate::event::say`]), the front
+/// A line of progress: the main CLI's on stderr ([`crate::event::say`]), the front
 /// ends' on stdout, as Carmel prints it
 fn say_or_print(line: &str) {
     if is_main_cli() {
@@ -406,7 +406,7 @@ fn say_or_print(line: &str) {
     }
 }
 
-/// carmel::main for bead's own commands
+/// carmel::main for the main CLI's commands
 pub fn run_from_main_cli(ctx: Ctx, args: Vec<String>) -> ExitCode {
     MAIN_CLI.store(true, std::sync::atomic::Ordering::Relaxed);
     match args.first() {
@@ -427,7 +427,7 @@ fn takes_verbosity(cmd: &str) -> bool {
     matches!(cmd, "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "test-deps")
 }
 
-/// bead's own -q, -v and -vv in a main CLI command's arguments (before any `--`), as its
+/// The main CLI's -q, -v and -vv in one of its commands' arguments (before any `--`), as its
 /// output level ([`crate::event::Verbosity`]); unset, the default
 pub fn set_main_cli_verbosity(args: &[String]) {
     let (mut quiet, mut verbose) = (false, 0u8);
@@ -694,7 +694,7 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         let start = i + 1 + args[i + 1..].iter().position(|a| a == "--" || !a.starts_with('-'))?;
         Some(args.split_off(start))
     });
-    // Getopt::Long pass_through, permute: these are taken from anywhere; bead's own commands
+    // Getopt::Long pass_through, permute: these are taken from anywhere; the main CLI's commands
     // also take -q and -vv (set_main_cli_verbosity read them)
     let mut cmd_override = None;
     let accepts_main_cli_verbosity = is_main_cli() && args.first().is_none_or(|c| takes_verbosity(c));
@@ -800,7 +800,7 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
 
 fn die(e: anyhow::Error) -> ExitCode {
     let msg = e.to_string();
-    // bead's own commands: one `error: ` before it; Carmel's, its own wording
+    // the main CLI: one `error: ` before it; Carmel's, its own wording
     if is_main_cli() && !msg.trim().is_empty() {
         crate::print_error(&msg);
     } else if msg.ends_with('\n') {
@@ -1044,7 +1044,7 @@ impl App {
 
     /// The lowest perl the cpanfile's `requires 'perl'` allows, read as CPAN::Meta and the
     /// perl selection (perls::for_cpanfile) read it: 5.036 or v5.36.0; 5.36 is 5.360. For
-    /// bead's own commands: `bead carmel` and `bead carton` lock as Carmel and Carton do. None
+    /// the main CLI: `bead carmel` and `bead carton` lock as Carmel and Carton do. None
     /// without one.
     fn min_perl(&self) -> Option<Version> {
         if !is_main_cli() {
@@ -1065,7 +1065,7 @@ impl App {
     /// The core modules and their versions ("" for undef) the snapshot can leave out: this
     /// perl's, or when the cpanfile has `requires 'perl'`, those core in every perl from that
     /// version up, each at its lowest version among them, so the snapshot installs on all of
-    /// them (PER-47; bead's own commands only). Not a deprecated one: it leaves core in a later
+    /// them (PER-47; the main CLI only). Not a deprecated one: it leaves core in a later
     /// perl, so the snapshot pins it. The engine counts core by the same rule
     /// (`perl::core_count`, with the same list as its floor, or self-contained on this perl's).
     /// Cached per perl.
@@ -1115,8 +1115,8 @@ impl App {
         self.carton.is_none() && !is_main_cli()
     }
 
-    /// The command the user ran, for the commands an error suggests: `bead` for bead's own
-    /// commands, `carmel` or `carton` under those front ends
+    /// The command the user ran, for the commands an error suggests: `bead` for the main
+    /// CLI, `carmel` or `carton` under those front ends
     fn prog(&self) -> &'static str {
         if is_main_cli() {
             "bead"
@@ -1127,7 +1127,7 @@ impl App {
         }
     }
 
-    /// What rebuilds `package`'s artifact `how`: Carmel's reinstall. bead's own commands and
+    /// What rebuilds `package`'s artifact `how`: Carmel's reinstall. The main CLI and
     /// Carton have none: the lock at `lock` is what to check
     fn reinstall_hint(&self, package: &str, how: &str, lock: &Path) -> String {
         match self.prog() {
@@ -1367,8 +1367,8 @@ impl App {
             // the main CLI: its output levels; -vv streams the builds' output
             ui: ui(),
             verbose: is_main_cli() && crate::event::verbosity() == Some(crate::event::Verbosity::Raw),
-            // the dists are built into the artifact repository, not installed: bead's own
-            // commands say so (Carmel and Carton print cpanm's "Successfully installed")
+            // the dists are built into the artifact repository, not installed: the main
+            // CLI says so (Carmel and Carton print cpanm's "Successfully installed")
             store_install: is_main_cli(),
             mirror_first: mirror.is_some() && !mirror_only,
             // the project's own recipes (vendor/prefs); a script's or a tool's environment
@@ -1469,7 +1469,7 @@ impl App {
     }
 
     /// The perl releases that need a newer one are passed over for, as they're picked
-    /// (PER-35): bead's own commands, the cpanfile's `requires 'perl'`; `bead carmel` and
+    /// (PER-35): the main CLI, the cpanfile's `requires 'perl'`; `bead carmel` and
     /// `bead carton`, the perl in use (PER-134), where Carmel and Carton would build the
     /// newest and fail. Not with --frozen (the snapshot decides) or --cached (offline:
     /// vendor/cache has what it has)
@@ -1478,7 +1478,7 @@ impl App {
         v.filter(|_| !self.frozen.get() && !self.ctx.cached)
     }
 
-    /// bead's own commands: why `module` (wanted as `req`) has no artifact after a build
+    /// The main CLI: why `module` (wanted as `req`) has no artifact after a build
     fn explain_missing(&self, module: &str, req: &str, mirror: Option<&str>) -> String {
         // its archive or repository didn't download: that's why, not its build (PER-164)
         if let Some(why) = self.fetch_failed.borrow().get(module) {
@@ -1561,7 +1561,7 @@ impl App {
         }
     }
 
-    /// bead's own commands: `module` wasn't built because no release in the range asked
+    /// The main CLI: `module` wasn't built because no release in the range asked
     /// runs on the cpanfile's requires 'perl' (PER-35)
     fn explain_perl_refused(&self, module: &str) -> Option<String> {
         let refused = self.perl_refused.borrow();
@@ -1998,7 +1998,7 @@ impl App {
             let had: HashSet<&str> = before.iter().map(String::as_str).collect();
             note_dev_releases(&graph, |name| !had.contains(name));
         }
-        // bead's own commands' summary, said once the rollout into local/ and the snapshot
+        // the main CLI's summary, said once the rollout into local/ and the snapshot
         // are done, so a failed rollout doesn't follow "Installed N dists" (PER-206)
         let mut summary = None;
         if is_main_cli() {
@@ -2025,9 +2025,9 @@ impl App {
         }
         let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
         drop(repo);
-        // bead's own commands copy the runtime phase only, unless --with-test / --with-develop
+        // the main CLI copies the runtime phase only, unless --with-test / --with-develop
         let runtime = if is_main_cli() { self.deploy_set(&graph)? } else { runtime };
-        // local/ was rolled out before; for bead's own commands, from this cpanfile (another
+        // local/ was rolled out before; for the main CLI, from this cpanfile (another
         // cpanfile's stays as it is)
         let sync_local = if is_main_cli() {
             let p = self.ctx.project();
@@ -2431,7 +2431,7 @@ impl App {
         evals.iter().filter(|(o, _)| o != here).flat_map(|(_, cf)| requires(cf)).filter(|w| !own.contains(w)).collect()
     }
 
-    /// bead's own commands: `.bead/env.json` and Bead/Setup.pm for these runtime artifacts,
+    /// The main CLI: `.bead/env.json` and Bead/Setup.pm for these runtime artifacts,
     /// staged in `publication` after the snapshot, whose hash env.json records
     fn stage_env(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<()> {
         let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
@@ -2527,7 +2527,7 @@ impl App {
         let dir = PathBuf::from(".carmel");
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("MySetup.pm"), pm)?;
-        // the same, for bead's own exec/env (no perl start needed)
+        // the same, for the main CLI's exec/env (no perl start needed)
         let json = serde_json::json!({"inc": inc, "path": path, "base": base});
         std::fs::write(dir.join("MySetup.json"), json.to_string())?;
         Ok(())
@@ -2681,7 +2681,7 @@ impl App {
         self.rollout_into(base, &self.resolved_runtime()?, true)
     }
 
-    /// An event after the engine's run, rendered as the run's are (bead's own commands: the
+    /// An event after the engine's run, rendered as the run's are (the main CLI: the
     /// status line's summary)
     fn report(&self, ev: &crate::event::Event) {
         crate::event::report(self.verbose, ui(), ev);
@@ -2958,7 +2958,7 @@ fn is_dev_release(distvname: &str) -> bool {
     distvname.contains("-TRIAL") || distvname.rsplit_once('-').is_some_and(|(_, v)| v.contains('_'))
 }
 
-/// bead's own commands: a note for each exact `== V` requirement (the cpanfile's, `bead add
+/// The main CLI: a note for each exact `== V` requirement (the cpanfile's, `bead add
 /// Foo@V`'s and `bead update Foo@V`'s, or a dist's) that resolved to a developer release
 /// `new` says this run brought into the snapshot, once per module. MetaCPAN, as cpanm asks
 /// it, counts them for `== V` (Time::Local 1.31 to 1.34 are TRIALs only); cpanm and Carmel
@@ -3036,7 +3036,7 @@ pub fn project_cpanfile() -> Option<PathBuf> {
 /// project's local/ from Carton or cpanm is taken over): only lib/, bin/, man/ and share/,
 /// every file under lib/perl5/ or listed in one of its .packlists. Anything else, such as a
 /// lib/Project.pm or a notes.txt, is a file no installer can put back, and the lib isn't
-/// replaced. The same for bead's own commands and the front ends: the lib is the
+/// replaced. The same for the main CLI and the front ends: the lib is the
 /// project's local/ (or Carton's --path), which is theirs to replace.
 fn check_rollout_target(dir: &Path) -> Result<()> {
     let names: Vec<String> = match std::fs::read_dir(dir) {

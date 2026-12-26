@@ -31,7 +31,7 @@ pub struct RunArgs {
 }
 
 /// bead run's own options come first; the target and everything after it are the command's.
-/// (`bead run -q -- -e ...` gives perl's -e, after bead's own options, as `--` ends them)
+/// (`bead run -q -- -e ...` gives perl's -e, after bead run's options, as `--` ends them)
 pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
     let mut r = RunArgs::default();
     let mut it = args.into_iter();

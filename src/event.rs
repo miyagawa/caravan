@@ -7,20 +7,20 @@
 //!
 //! - [`Cpanm`]: cpanm's terminal lines ("Configuring Foo-1.0 ... OK", "! ..."), which the
 //!   cpanm, Carmel and Carton front ends print, each with its tool's -q and -v; and
-//!   bead's own commands with -v (the step lines) or -vv (and the commands' output);
+//!   the main CLI with -v (the step lines) or -vv (and the commands' output);
 //! - [`cpm::Cpm`]: cpm's lines ("DONE build Foo-1.0", "FAIL configure Foo-1.0", "N
 //!   distributions installed."), or its terminal progress, for the cpm front end, which
 //!   turns it on with [`cpm::set_mode`];
-//! - [`Live`]: bead's own commands on a terminal: one status line redrawn in place
+//! - [`Live`]: the main CLI on a terminal: one status line redrawn in place
 //!   ("Building 12/131 · Moose, DBI"), cleared when the run ends;
-//! - [`Plain`]: bead's own commands otherwise (piped, CI, -q): no line per dist, only
+//! - [`Plain`]: the main CLI otherwise (piped, CI, -q): no line per dist, only
 //!   warnings and errors;
 //! - [`Json`]: one JSON object per line, for tests (`BEAD_EVENTS=json` on stdout in place
 //!   of the terminal lines, or `BEAD_EVENTS=json:FILE` appended to FILE next to them).
 //!
-//! bead's own commands set their [`Verbosity`] once (-q, default, -v, -vv); the front ends
+//! The main CLI sets its [`Verbosity`] once (-q, default, -v, -vv); the front ends
 //! leave it unset. Whatever it is, build.log gets every event and every command's output.
-//! bead's own commands print progress, summaries and diagnostics on stderr; stdout is for
+//! The main CLI prints progress, summaries and diagnostics on stderr; stdout is for
 //! the data a command was asked for (list, tree, show).
 //!
 //! The renderer is chosen once per logger, so the cost per event is one virtual call; a
@@ -33,7 +33,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-/// How much bead's own commands print. The front ends (cpanm, cpm, Carmel, Carton) follow
+/// How much the main CLI prints. The front ends (cpanm, cpm, Carmel, Carton) follow
 /// their own tool's -q and -v and leave it unset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verbosity {
@@ -61,12 +61,12 @@ impl Verbosity {
     }
 }
 
-/// bead's own command sets how much it prints, once
+/// The main CLI sets how much it prints, once
 pub fn set_verbosity(v: Verbosity) {
     VERBOSITY.store(v as u8, Ordering::Relaxed);
 }
 
-/// The verbosity of bead's own command; None for a front end
+/// The main CLI's verbosity; None for a front end
 pub fn verbosity() -> Option<Verbosity> {
     match VERBOSITY.load(Ordering::Relaxed) {
         1 => Some(Verbosity::Quiet),
@@ -77,17 +77,17 @@ pub fn verbosity() -> Option<Verbosity> {
     }
 }
 
-/// bead's own command with -q: errors only
+/// The main CLI with -q: errors only
 pub fn errors_only() -> bool {
     verbosity() == Some(Verbosity::Quiet)
 }
 
-/// bead's own command with -v or -vv
+/// The main CLI with -v or -vv
 pub fn verbose_steps() -> bool {
     verbosity() >= Some(Verbosity::Steps)
 }
 
-/// A line of bead's own commands' progress or outcome ("Adding Foo to cpanfile"): on stderr,
+/// A line of the main CLI's progress or outcome ("Adding Foo to cpanfile"): on stderr,
 /// above the status line, and not with -q
 pub fn say(text: &str) {
     if errors_only() {
@@ -177,7 +177,7 @@ pub enum Level {
     /// cpanm's chat: on the terminal with --verbose only
     Chat,
     /// a step's detail ("==> Found dependencies: ..."): with the front ends' --verbose, and
-    /// bead's own -v
+    /// the main CLI's -v
     Detail,
 }
 
@@ -289,7 +289,7 @@ pub enum Event<'a> {
 pub enum RolloutLines {
     /// "Installing Foo-1.0 to local" for each dist (Carmel), and each file with --verbose
     Each,
-    /// "Copied 36 dists into local" (bead's own commands)
+    /// "Copied 36 dists into local" (the main CLI)
     Count,
     /// nothing (Carton)
     Nothing,
@@ -393,7 +393,7 @@ pub fn clear_line_on_signal() {
     }
 }
 
-/// Whether bead's own commands show the status line ([`Live`]): at the default verbosity, on
+/// Whether the main CLI shows the status line ([`Live`]): at the default verbosity, on
 /// a terminal (stderr), without BEAD_EVENTS=json, and not with TERM=dumb
 pub fn live_wanted() -> bool {
     verbosity().unwrap_or(Verbosity::Normal) == Verbosity::Normal
@@ -552,7 +552,7 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
     })
 }
 
-/// What bead's own commands print for an event without -v: warnings and errors, and the
+/// What the main CLI prints for an event without -v: warnings and errors, and the
 /// summaries. The text (for stderr), and whether it's an error (shown with -q too).
 fn main_cli_line(ev: &Event) -> Option<(String, bool)> {
     match ev {
@@ -662,7 +662,7 @@ impl Sink for Cpanm {
     }
 }
 
-/// bead's own commands when the status line isn't wanted (stderr isn't a terminal, -q):
+/// The main CLI when the status line isn't wanted (stderr isn't a terminal, -q):
 /// no line per dist; warnings, errors and the summaries, on stderr; with -q, errors only
 pub struct Plain;
 
@@ -969,7 +969,7 @@ fn clear_line() {
     LINE_ON_SCREEN.store(false, Ordering::Relaxed);
 }
 
-/// bead's own commands on a terminal, as uv shows an install: one status line on stderr,
+/// The main CLI on a terminal, as uv shows an install: one status line on stderr,
 /// redrawn in place a few times a second ("Building 12/131 · Moose, DBI"), cleared when the
 /// run ends; the caller prints the summary. Warnings and errors print above the line, as
 /// [`Plain`] prints them. The first draw waits a tick (80ms), so a quick run never shows
@@ -1171,7 +1171,7 @@ mod tests {
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
         assert_eq!(report_text(&ev, false).unwrap().0, "---> Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n");
         assert_eq!(Json::value(0, &ev)["failures"][0]["step"], "Building Foo-1.0");
-        // the hint: the front ends', and bead's own with -v only
+        // the hint: the front ends', and the main CLI's with -v only
         let ev = Event::Failures { failures: &failures, tails: false, hint: true };
         assert!(report_text(&ev, false).unwrap().0.contains("BEAD_DISABLE=all"));
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "");

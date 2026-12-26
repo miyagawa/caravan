@@ -209,7 +209,7 @@ impl Job {
         self.emit(&Event::Message { level: Level::Chat, text: msg });
     }
 
-    /// A step's detail, which bead's own -v shows ([`Level::Detail`])
+    /// A step's detail, which the main CLI's -v shows ([`Level::Detail`])
     pub fn detail(&mut self, msg: &str) {
         self.emit(&Event::Message { level: Level::Detail, text: msg });
     }

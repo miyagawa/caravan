@@ -14,7 +14,7 @@ Status: phases 1 to 4 done; the five suites pass (cpanm, carmel, carton and cpm,
   `Build.PL`, `make` / `./Build`, and the tests.
 - **Zero dependency:** one statically linked binary with no runtime dependencies (no libssl,
   libcurl or perl modules; TLS through rustls). Well-known crates are fine at build time.
-- **CLI:** bead's own CLI (`bead <subcommand>`, uv/npm style) does not have to be
+- **CLI:** the main CLI (`bead <subcommand>`, uv/npm style) does not have to be
   compatible with cpanm. `bead cpanm`, `bead cpm`, `bead carmel` and `bead carton`
   (or symlinks with those names) take those tools' options.
 - **Logs and output** don't have to match the originals. The ported tests check behavior.
@@ -384,7 +384,7 @@ resolve → fetch → unpack → [configure_requires ready] → configure → (r
   the wall time.
 - Failure: a failing dist marks its dependents as failed (cpanm's "Bailing out" behavior), and
   unrelated branches carry on. Each job reports typed events (see "Events and renderers"),
-  shown cpanm-style, one line per step (or, for bead's own commands on a terminal, as one
+  shown cpanm-style, one line per step (or, for the main CLI on a terminal, as one
   status line), with the full log in build.log.
 - Cycles (rare, e.g. test-requires loops) are broken as cpanm does: an edge that would close a
   cycle, of any phase, is skipped and counts as satisfied ("Already tried"); the dependency
@@ -404,7 +404,7 @@ writes each event's text into build.log and hands it to a `Sink`, the renderer:
 | `Failed { step, msg, always, log }` | `Building Foo-1.0 ... FAIL`, `! msg`; `log` is the failed command and its output's tail |
 | `UsingArtifact { dir }` | `Using the prebuilt artifact DIR` (-v) |
 | `Finished { dist, how }` | `Built Foo-1.0`, `Successfully installed Foo-1.0`, `Using prebuilt Foo-1.0`, ... |
-| `Message { level, text }` | everything else, in cpanm's words (diag; chat for -v; detail, such as `==> Found dependencies`, for -v and bead's own -v) |
+| `Message { level, text }` | everything else, in cpanm's words (diag; chat for -v; detail, such as `==> Found dependencies`, for -v and the main CLI's -v) |
 
 `Step` is fetch, clone, checkout, configure or build (with or without tests). build.log
 always gets cpanm's text, whatever the renderer, so a log reads the same in every mode.
@@ -412,7 +412,7 @@ The renderers (`event.rs`):
 
 - `Cpanm`: cpanm's lines, honoring each front end's -q/-v. The cpanm, Carmel and
   Carton front ends always show the engine this way, so their output stays their tool's.
-  bead's own commands use it with -v (the step lines without the commands' output, plus
+  The main CLI uses it with -v (the step lines without the commands' output, plus
   the `Level::Detail` messages, `==> Found dependencies`, and `Using prebuilt Foo-1.0`) and
   -vv (cpanm's -v: the commands' output as well), everything on stderr.
 - `Live`: the main CLI (`bead install`, `add`, `remove`, `update`, `test-deps`,
@@ -484,7 +484,7 @@ The renderer is picked once per logger, so an event costs one virtual call and a
 object is built only when JSON is on.
 
 A front end's lines after the engine are events too, reported outside any job (job 0)
-through `event::report(verbose, main_cli, ev)`, which renders them as `Plain` for bead's own
+through `event::report(verbose, main_cli, ev)`, which renders them as `Plain` for the main CLI's
 commands and as `Cpanm` for the front ends (`Cpm` for cpm), and doesn't write build.log:
 
 | event | text |
@@ -505,7 +505,7 @@ these are `installed` (`count`, `lib`, `kept`), `summary` (`dists`, `runtime`, `
 `[{dist, files}]`) and `failures` (`failures`: `[{step, log}]`), so `BEAD_EVENTS=json`
 carries the whole run.
 
-bead's own commands end a fatal error with one `error: ` line (`main::print_error`, which
+The main CLI ends a fatal error with one `error: ` line (`main::print_error`, which
 replaces a `! ` or `error: ` the message already has, so none prints twice; a message's
 other lines carry no prefix). Warnings and a step's failure inside a run (`! Configure
 failed for Foo-1.0`) keep `! `; a usage line (`Usage: bead remove MODULE...`) and help
@@ -783,7 +783,7 @@ project's directory don't, and `distroprefs::for_project` keeps one loaded set p
 the engine knows before fetching whether a release is `disabled` or which artifact it
 needs, and the Carmel resolver finds the same answer from an artifact's pathname.
 A `.yml` file that doesn't parse is skipped with a warning, as CPAN.pm does, except by
-the commands that write the snapshot under bead's own and the carmel front ends (install,
+the commands that write the snapshot under the main CLI and the carmel front end (install,
 add, remove, update, reinstall, test-deps, `audit --fix`; carton's front end warns):
 `Prefs::check` stops those before anything is resolved, naming the file, so a hot install that builds nothing doesn't hide it.
 
