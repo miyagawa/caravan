@@ -2136,7 +2136,7 @@ impl App {
     }
 
     fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<ResolvedGraph> {
-        let graph = self.try_install(root, snapshot)?;
+        let graph = self.resolve_and_build(root, snapshot, false)?;
         {
             // before anything is written (MySetup, snapshot, local/)
             let arts: Vec<&Artifact> = graph.artifacts().map(|(a, _)| a).collect();
@@ -2147,10 +2147,6 @@ impl App {
             println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, graph.rec.nodes.len());
         }
         Ok(graph)
-    }
-
-    fn try_install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<ResolvedGraph> {
-        self.resolve_and_build(root, snapshot, false)
     }
 
     /// Resolve `root` to a graph of builds: one run of the resolver, which walks the

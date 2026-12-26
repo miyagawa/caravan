@@ -394,12 +394,7 @@ impl Options {
                 self.build_args.insert(name.trim_end_matches("-args").to_string(), v());
             }
             "j" | "jobs" => self.jobs = v().parse().unwrap_or(self.jobs).max(1),
-            other => {
-                if NEGATABLE.contains(&other) {
-                    return self.set_bool(other, true);
-                }
-                bail!("Unknown option: {other}");
-            }
+            other => bail!("Unknown option: {other}"),
         }
         Ok(())
     }

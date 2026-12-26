@@ -299,6 +299,7 @@ impl Http {
                 Err(e) => Err(e.into()),
             };
         }
+        crate::trace::HTTP_REQUESTS.add(1);
         retrying(url, || {
             let (req, proxy) = self.request(url)?;
             match req.call() {

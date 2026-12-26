@@ -50,7 +50,6 @@ pub static HTTP_REQUESTS: Counter = Counter::new("HTTP requests");
 pub static CONFIGURES: Counter = Counter::new("configure runs");
 pub static BUILDS: Counter = Counter::new("make/Build runs");
 pub static INSTALLS: Counter = Counter::new("make/Build install runs");
-pub static FILES_COPIED: Counter = Counter::new("files copied");
 
 /// Print counters when BEAD_STATS is set.
 pub fn report() {
@@ -59,7 +58,7 @@ pub fn report() {
     }
     let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0;
     eprintln!("--- bead stats ({ms:.0}ms)");
-    for c in [&PERL_SPAWNS, &HELPER_QUERIES, &INDEX_LOADS, &HTTP_REQUESTS, &CONFIGURES, &BUILDS, &INSTALLS, &FILES_COPIED] {
+    for c in [&PERL_SPAWNS, &HELPER_QUERIES, &INDEX_LOADS, &HTTP_REQUESTS, &CONFIGURES, &BUILDS, &INSTALLS] {
         eprintln!("{:>8}  {}", c.get(), c.0);
     }
 }

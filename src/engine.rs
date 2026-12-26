@@ -3230,7 +3230,7 @@ impl Engine {
         }
         let spec = self.spec(job, dir, cmd, vec![], None);
         let _g = self.install_lock.lock().unwrap();
-        runner::run(&self.log, &spec, None, &self.base);
+        runner::run(&self.log, &spec, None);
     }
 
     fn provides_for(&self, dir: &Path, meta: &Meta) -> std::collections::BTreeMap<String, crate::pmfile::Provided> {
@@ -3512,7 +3512,7 @@ impl Engine {
     /// Run a configure or test command (the step that runs it holds a build slot)
     fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
         let t = if timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(timeout)) } else { None };
-        runner::run(&self.log, spec, t, &self.base)
+        runner::run(&self.log, spec, t)
     }
 
     fn configure_this(&self, job: &mut Job, _dist: &Dist, dir: &Path, meta: &Meta, depth: usize) -> ConfigureState {
@@ -3727,7 +3727,7 @@ impl Engine {
         }
         let spec = self.spec(job, dir, cmd, env, args.as_ref());
         let t = if self.opts.build_timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(self.opts.build_timeout)) } else { None };
-        match runner::run(&self.log, &spec, t, &self.base) {
+        match runner::run(&self.log, &spec, t) {
             Outcome::Ok => true,
             Outcome::TimedOut => {
                 job.fail(&runner::timeout_message(self.opts.build_timeout), false);
@@ -3804,7 +3804,7 @@ impl Engine {
         spec.env.retain(|(k, _)| !env_remove.contains(&k.as_str()));
         spec.env_remove.extend(env_remove.iter().map(|k| k.to_string()));
         let _g = self.install_lock.lock().unwrap();
-        matches!(runner::run(&self.log, &spec, None, &self.base), Outcome::Ok)
+        matches!(runner::run(&self.log, &spec, None), Outcome::Ok)
     }
 
     /// `bead lib install --use-install-command`: the dist's own `make install` / `./Build

@@ -257,11 +257,6 @@ pub(crate) fn pause_path_ok(source: &str, package: &str, distfile: &str) -> bool
     }
 }
 
-fn strip_leading(distfile: &str) -> String {
-    // "M/MI/MIYAGAWA/..." stays; cpanm strips "./../" prefixes from metadb output
-    distfile.to_string()
-}
-
 /// CPAN MetaDB lookup. With a version range, scan the package history.
 /// `newest_first`: a tie goes to the newest history line (cpm), not the oldest (Menlo).
 pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str>, newest_first: bool) -> Result<Option<Found>> {
@@ -291,7 +286,7 @@ pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&
                     package: package.to_string(),
                     version: Some(v),
                     download_uri: if is_latest { None } else { Some(format!("https://backpan.perl.org/authors/id/{f}")) },
-                    distfile: strip_leading(&f),
+                    distfile: f,
                 }));
             }
         }
@@ -307,7 +302,7 @@ pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&
                 version = Some(v.trim().trim_matches(['\'', '"']).to_string());
             }
         }
-        Ok(distfile.filter(|d| pause_path_ok("CPAN MetaDB", package, d)).map(|d| Found { package: package.to_string(), version, distfile: strip_leading(&d), download_uri: None }))
+        Ok(distfile.filter(|d| pause_path_ok("CPAN MetaDB", package, d)).map(|d| Found { package: package.to_string(), version, distfile: d, download_uri: None }))
     }
 }
 

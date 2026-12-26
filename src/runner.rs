@@ -384,7 +384,7 @@ pub fn shell_quote(s: &str) -> String {
     }
 }
 
-pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path) -> Outcome {
+pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     crate::trace::mark(|| format!("start {}", spec.cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     let words: Vec<&str> = match &spec.argv {
         Argv::List(v) => v.iter().map(String::as_str).collect(),
@@ -422,7 +422,6 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     // capture stdout and stderr through one pipe (order preserved), read by a thread. A
     // temp file was used before: builds writing their output to a file ran ~3x slower here
     // (Moose's XS make: 1.5s vs 0.65s through a pipe).
-    let _ = tmp_dir;
     // with -v (cpanm's) or -vv (bead's own), the output goes to the terminal as it comes, the
     // command's stdout to stdout and its stderr to stderr, and into build.log too, as cpanm
     // tees it there
@@ -596,7 +595,7 @@ mod tests {
             let log = Logger::new(&dir.join("build.log"), true, verbose, false).unwrap();
             let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![] };
             let started = std::time::Instant::now();
-            assert!(matches!(run(&log, &spec, None, &dir), Outcome::Ok));
+            assert!(matches!(run(&log, &spec, None), Outcome::Ok));
             assert!(started.elapsed() < Duration::from_secs(1), "verbose={verbose}: {:?}", started.elapsed());
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -613,7 +612,7 @@ mod tests {
         let script = format!("(trap '' TERM; sleep 30) & echo $! > {}; while :; do echo still going; sleep 0.1; done", pidfile.display());
         let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![] };
         let started = std::time::Instant::now();
-        assert!(matches!(run(&log, &spec, Some(Duration::from_secs(1)), &dir), Outcome::TimedOut));
+        assert!(matches!(run(&log, &spec, Some(Duration::from_secs(1))), Outcome::TimedOut));
         let took = started.elapsed();
         assert!(took >= Duration::from_secs(3) && took < Duration::from_secs(10), "{took:?}");
         assert!(timeout_message(1).contains("still running after 3s"), "{}", timeout_message(1));
@@ -662,7 +661,7 @@ mod tests {
         // while it runs
         let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![] };
         std::thread::scope(|sc| {
-            let h = sc.spawn(|| run(&log, &spec, None, &dir));
+            let h = sc.spawn(|| run(&log, &spec, None));
             std::thread::sleep(Duration::from_millis(1000));
             assert_eq!(read(), "early\n", "in the log before the step ends");
             assert!(matches!(h.join().unwrap(), Outcome::Ok));
@@ -673,7 +672,7 @@ mod tests {
         let _ = std::fs::write(&path, "");
         let log = Logger::new(&path, true, false, false).unwrap();
         let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![] };
-        assert!(matches!(run(&log, &spec, None, &dir), Outcome::Failed));
+        assert!(matches!(run(&log, &spec, None), Outcome::Failed));
         assert!(take_last_failure().unwrap().ends_with("configuring"));
         std::thread::sleep(Duration::from_millis(2000));
         assert_eq!(read(), "configuring\nOS unsupported\n");
