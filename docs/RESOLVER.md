@@ -283,6 +283,19 @@ Each step keeps the four suites green on its own.
    or edge for them. Reading them from the graph needs nodes that are snapshot entries
    without a build, which `GraphRec` (nodes are artifact paths) doesn't have.
 
+   The Picker (4c) doesn't give them. Its Snapshot source does answer with a release
+   where the snapshot's dist isn't built, but only for a module the walk reaches, and that
+   module is then built. An other-platform entry is one no requirement of this machine's
+   builds reaches: its edges are the requirements another machine recorded in the old
+   snapshot (and the cpanfile evaluated as another OS, which runs perl, so only when
+   there's something to keep). Whether it's kept also depends on the finished snapshot
+   (kept only where the new snapshot has nothing for the module), so the walk can't decide
+   it as it goes. Adding the nodes would be `keep_reached` run after the walk with its
+   result stored in the graph and read back by the snapshot writer: the same second walk,
+   plus a node kind every reader of the graph (`artifact(i)`, tree, the closures) has to
+   skip. It becomes worth it when the snapshot writer takes the graph instead of a list of
+   artifacts; `stage_snapshot` doesn't yet.
+
 6. **The perl ceiling at lookup time. Done (ahead of step 4).** Step 1 found a too-new release
    after building it, and each one cost a build and an engine round (HTML::Tagset: 3.24, then
    3.22, then 3.20: three rounds, three builds). Now the engine checks a pick before it builds
