@@ -138,7 +138,7 @@ BEAD_COOLDOWN_EXEMPT); the command line overrides those too.
 Other options
 
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
   --deployment               Same as --frozen
   --rollout DIR              Same as -L DIR")]
     Install(ProjectInstallArgs),
@@ -195,7 +195,7 @@ Set BEAD_NO_AUDIT=1 to turn those checks off. bead audit still runs.
 
 Other options for --fix
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules")]
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists")]
     Audit {
         /// Print affected distributions and advisories as JSON
         #[arg(long)]
@@ -881,11 +881,11 @@ fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
             break;
         }
         if a == "--cooldown-exempt" {
-            cooldown::add_exempt(&it.next().ok_or("--cooldown-exempt needs module names (Foo,Bar)")?);
+            cooldown::add_exempt(&it.next().ok_or("--cooldown-exempt needs module names (Foo,Bar)")?)?;
             continue;
         }
         if let Some(list) = a.strip_prefix("--cooldown-exempt=") {
-            cooldown::add_exempt(list);
+            cooldown::add_exempt(list)?;
             continue;
         }
         let v = if a == "--cooldown" {

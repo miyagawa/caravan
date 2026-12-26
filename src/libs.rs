@@ -39,7 +39,7 @@ writable, bead refuses: use -l ~/perl5, or a perl of your own (bead perl install
 Other options
 
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules")]
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists")]
     Install(LibInstallArgs),
     /// List the distributions installed in a perl's site library or a local::lib
     #[command(help_template = crate::COMMAND_HELP, after_help = "Only distributions installed there with a .packlist or an install record are listed, not

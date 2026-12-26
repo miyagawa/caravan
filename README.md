@@ -335,7 +335,7 @@ project, and CI, the same defaults for bead's own options:
 ```toml
 [install]
 cooldown = "3d"                    # as --cooldown 3d
-cooldown-exempt = ["My::Internal"] # as --cooldown-exempt My::Internal
+cooldown-exempt = ["My::Internal"] # as --cooldown-exempt My::Internal (a module or dist)
 features = ["postgres"]            # as --feature postgres
 test = true                        # as --test
 ```
@@ -509,8 +509,17 @@ A bad `--cooldown`, `BEAD_COOLDOWN` or bead.toml `cooldown` stops the command
 before it starts, but only the one in effect counts: `--cooldown 1d` runs with
 a broken `BEAD_COOLDOWN`. `BEAD_COOLDOWN=` (empty) is the same as unset, so
 bead.toml's cooldown still applies; `BEAD_COOLDOWN=0` or `--cooldown 0` turns it
-off. Exemptions match module names exactly. In bead.toml, give one name per
-array element: `["Foo", "Bar"]`, not `["Foo,Bar"]`.
+off.
+
+An exemption names a module or the distribution that provides it:
+`--cooldown-exempt Plack` covers Plack::Request too, since it comes from the
+Plack distribution, and `--cooldown-exempt Plack-Middleware-Foo` exempts every
+module in that distribution. Names match exactly, with no prefixes or wildcards:
+`Plack` doesn't cover the Plack-Middleware-Foo distribution. In bead.toml, give
+one name per array element: `["Foo", "Bar"]`. An entry with a comma or a space,
+such as `["Foo,Bar"]` or `[" Foo "]`, is an error that names the file, the key and
+the entry; on the command line and in `BEAD_COOLDOWN_EXEMPT`, names are separated
+by commas, and a name with a space in it is an error.
 
 Both `--cooldown` and `--cooldown-exempt` work with `bead install`, `add`,
 `remove`, `update`, `list --outdated`, `audit --fix` and `test-deps`. They also work
@@ -1086,7 +1095,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `SSL_CERT_FILE` | A PEM file of CA certificates (a company's, a TLS-inspecting proxy's) to trust besides bead's built-in roots. A file bead can't read is reported and ignored. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | bead sends the token only to GitHub's API, which it queries for perl releases. Useful when CI hits the rate limit. `GITHUB_TOKEN` takes precedence. |
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. `0` turns bead.toml's cooldown off; set but empty is the same as unset. |
-| `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. |
+| `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module or distribution names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. |
 | `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. |
 | `BEAD_NO_AUDIT` | Set to `1` to skip the security advisory checks in `bead update`, `bead list --outdated` and `bead diff`. `bead audit` still runs. |
 | `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. |

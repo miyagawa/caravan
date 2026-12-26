@@ -72,7 +72,7 @@ impl Engine {
         if !self.ahead_seen.lock().unwrap().insert(module.to_string()) || self.state.lock().unwrap().modules.contains_key(module) {
             return;
         }
-        if self.cpanfile_global.get().is_some_and(|cf| cf.options_for(module).is_some()) || self.opts.dev_modules.iter().any(|m| m == module) || crate::cooldown::applies(module) {
+        if self.cpanfile_global.get().is_some_and(|cf| cf.options_for(module).is_some()) || self.opts.dev_modules.iter().any(|m| m == module) || crate::cooldown::applies(module, None) {
             return;
         }
         if self.check_module(module, version).0 {

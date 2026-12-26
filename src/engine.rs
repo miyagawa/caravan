@@ -1490,7 +1490,7 @@ impl Engine {
     fn cooldown(&self, job: &mut Job, module: &str, version: Option<&str>, dist: Dist, public: bool) -> Option<Dist> {
         // a snapshot pin is the lock's choice: an empty artifact repository installs it as a full one does
         // (PER-116: it failed, "within the cooldown, and no older release fits")
-        if dist.pinned || !crate::cooldown::applies(module) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
+        if dist.pinned || !crate::cooldown::applies(module, Some(&dist.dist)) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
             return Some(dist);
         }
         let Some(pathname) = dist.pathname.clone() else { return Some(dist) };
@@ -1552,7 +1552,7 @@ impl Engine {
     fn older_for_perl(&self, job: &mut Job, module: &str, version: Option<&str>, dist: &Dist, want: Option<String>, ceiling: &Version) -> PerlPick {
         let Some(want) = want.filter(|w| perl_too_new(w, ceiling)) else { return PerlPick::Fits };
         let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
-        let found = crate::cooldown::older_release_for_perl(&self.http, &self.cache_dir, module, version, &below, ceiling);
+        let found = crate::cooldown::older_release_for_perl(&self.http, &self.cache_dir, module, Some(&dist.dist), version, &below, ceiling);
         let Some(found) = found else {
             // every release the range allows needs a newer perl: building one only fails the lock
             if let Some(lowest) = crate::cooldown::lowest_perl_in_range(&self.http, &self.cache_dir, module, version).filter(|p| perl_too_new(p, ceiling)) {

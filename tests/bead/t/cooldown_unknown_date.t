@@ -50,6 +50,38 @@ subtest 'exempt' => sub {
     $app->cmd($bead, "install", "--cooldown", "1d", "--cooldown-exempt", "Bead::Test::Undated");
     is $app->exit_code, 0, "install --cooldown-exempt" or diag $app->stderr;
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Undated-2\.0$/m, "an exempt module takes the undated release";
+
+    # an exemption names the module or its dist
+    $app->dir->child('cpanfile.snapshot')->remove;
+    $app->cmd($bead, "install", "--cooldown", "1d", "--cooldown-exempt", "Bead-Test-Undated");
+    is $app->exit_code, 0, "install --cooldown-exempt DIST" or diag $app->stderr;
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Undated-2\.0$/m, "the dist's name exempts its modules";
+    $app->dir->child('cpanfile.snapshot')->remove;
+    $app->write_file('bead.toml', "[install]\ncooldown = \"1d\"\ncooldown-exempt = [\"Bead-Test-Undated\"]\n");
+    $app->cmd($bead, "install");
+    is $app->exit_code, 0, "bead.toml's cooldown-exempt, a dist name" or diag $app->stderr;
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Undated-2\.0$/m, "exempts it too";
+    # exact names only
+    $app->dir->child('cpanfile.snapshot')->remove;
+    $app->cmd($bead, "install", "--cooldown-exempt", "Bead-Test");
+    is $app->exit_code, 0, "a prefix of the dist's name" or diag $app->stderr;
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Undated-1\.0$/m, "doesn't exempt it";
+
+    # an entry that can't be a name is an error, not an exemption of nothing
+    $app->write_file('bead.toml', "[install]\ncooldown = \"1d\"\ncooldown-exempt = [\"Bead-Test-Undated,Other\"]\n");
+    $app->cmd($bead, "install");
+    is $app->exit_code, 2, "a comma in a bead.toml entry";
+    like $app->stderr, qr{\S+/bead\.toml:3: install\.cooldown-exempt entry "Bead-Test-Undated,Other": give one module or dist name per entry}, "names the file, the key and the entry";
+    $app->dir->child('bead.toml')->remove;
+    $app->cmd($bead, "install", "--cooldown", "1d", "--cooldown-exempt", "Bead::Test::Undated Other");
+    is $app->exit_code, 2, "a space in --cooldown-exempt";
+    is $app->stderr, "error: --cooldown-exempt: 'Bead::Test::Undated Other' isn't a module or dist name: separate names with commas (Foo,Bar)\n";
+    {
+        local $ENV{BEAD_COOLDOWN_EXEMPT} = "Bead::Test::Undated Other";
+        $app->cmd($bead, "install", "--cooldown", "1d");
+    }
+    is $app->exit_code, 2, "and in BEAD_COOLDOWN_EXEMPT";
+    like $app->stderr, qr/^error: BEAD_COOLDOWN_EXEMPT: 'Bead::Test::Undated Other' isn't a module or dist name/;
 };
 
 subtest 'bead cpanm' => sub {

@@ -13,7 +13,10 @@
 //! policy off. What would weaken integrity or the audit (`no-integrity`, audit settings,
 //! `force`) and hooks or commands are refused. The command line wins over the file, and so
 //! does the environment for the cooldown keys (BEAD_COOLDOWN, BEAD_COOLDOWN_EXEMPT), the only
-//! ones it sets; a higher layer's list replaces the file's. Only the native commands of
+//! ones it sets (`test` and `features` have none: --test, --no-test, --feature and
+//! --no-features on the command line override them); a higher layer's list replaces the
+//! file's. A `cooldown-exempt` entry is one module or dist name: one with a comma or
+//! whitespace is an error. Only the native commands of
 //! the project read it, and only the bead.toml next to its cpanfile (no parent directories);
 //! a bead.toml alone doesn't make a project. Paths in it, when a key takes one, are relative
 //! to its directory. The compatibility front ends (cpanm, cpm, carton, carmel) ignore it.
@@ -104,6 +107,16 @@ fn strings(v: &DeValue) -> Option<Vec<String>> {
     a.iter().map(|x| if let DeValue::String(s) = x.get_ref() { Some(s.to_string()) } else { None }).collect()
 }
 
+/// The first `cooldown-exempt` entry that can't be a name (a comma, a space, or empty):
+/// its byte offset and text
+fn bad_exempt(v: &DeValue) -> Option<(usize, String)> {
+    let DeValue::Array(a) = v else { return None };
+    a.iter().find_map(|x| match x.get_ref() {
+        DeValue::String(s) if s.is_empty() || s.contains(|c: char| c == ',' || c.is_whitespace()) => Some((x.span().start, s.to_string())),
+        _ => None,
+    })
+}
+
 /// Parse bead.toml's text; errors are `path:line: message`, one per line
 pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
     let at = |line: usize| format!("{}:{line}", path.display());
@@ -139,6 +152,11 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                     _ => errors.push(bad("a duration such as \"3d\" or \"12h\"")),
                 },
                 "cooldown-exempt" | "features" => match strings(val) {
+                    // one exact name per entry: "A,B" or " Foo " would exempt nothing
+                    Some(_) if key == "cooldown-exempt" && let Some(bad) = bad_exempt(val) => {
+                        let (eline, entry) = bad;
+                        errors.push((line_of(text, eline), format!("install.cooldown-exempt entry {entry:?}: give one module or dist name per entry, with no commas or spaces, as in [\"Foo\", \"Bar\"]")));
+                    }
                     Some(mut list) => {
                         // features are a set: once each, sorted, so what an install records
                         // from them compares equal to them on the next run
@@ -246,6 +264,13 @@ mod tests {
         assert_eq!(e, "/p/bead.toml:2: install.test must be true or false, not a string");
         let e = p("[install]\nfeatures = \"pg\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: install.features must be a list of names"), "{e}");
+        // an exemption is one exact name: a list in one string, or spaces, would match nothing
+        let e = p("[install]\ncooldown-exempt = [\n  \"Foo\",\n  \"A,B\",\n]\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:4: install.cooldown-exempt entry \"A,B\": give one module or dist name per entry, with no commas or spaces, as in [\"Foo\", \"Bar\"]");
+        let e = p("[install]\ncooldown-exempt = [\" Foo \"]\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: install.cooldown-exempt entry \" Foo \": "), "{e}");
+        assert!(p("[install]\ncooldown-exempt = [\"\"]\n").is_err());
+        assert_eq!(p("[install]\ncooldown-exempt = [\"Plack\", \"Plack-Middleware-Foo\", \"My::Internal\"]\n").unwrap().cooldown_exempt.unwrap().value.len(), 3);
         let e = p("[install]\ncooldown-exempt = [1]\n").unwrap_err();
         assert!(e.contains("install.cooldown-exempt must be a list of names"), "{e}");
         // a bad duration is an error once it's the cooldown in effect (cooldown::check), not

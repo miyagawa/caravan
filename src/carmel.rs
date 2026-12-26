@@ -52,7 +52,7 @@ restores the original cpanfile.
                              (here --test names the test section; bead.toml's test = true
                              turns tests on)
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
   --cpanfile FILE            Use FILE instead of the project's cpanfile
   -q, --quiet                Print only errors
   -v, --verbose              Show each dist's steps; -vv also the build commands' output
@@ -79,7 +79,7 @@ if another dependency needs it. If installation fails, bead restores the cpanfil
 
   --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
   --cpanfile FILE            Use FILE instead of the project's cpanfile
   -q, --quiet                Print only errors
   -v, --verbose              Show each dist's steps; -vv also the build commands' output
@@ -96,7 +96,7 @@ the CPAN release. To change a requirement, use bead add 'Foo>=2'.
 
   --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
   --cpanfile FILE            Use FILE instead of the project's cpanfile
   -q, --quiet                Print only errors
   -v, --verbose              Show each dist's steps; -vv also the build commands' output
@@ -127,7 +127,7 @@ drops those test-only entries.
   -j, --jobs N               Run N suites at once (default is CPU count)
   --timeout SECONDS          Stop each suite after this long (default is 1800 seconds)
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
   --cpanfile FILE            Use FILE instead of the project's cpanfile
 ",
         "exec" => "Usage: bead exec [--cpanfile FILE] [--] COMMAND [ARGS...]
@@ -1406,7 +1406,7 @@ impl App {
         }?;
         // a cooldown (PER-91): the newest release old enough, unless an exact version was asked
         let found = match version {
-            _ if !crate::cooldown::applies(module) => found,
+            _ if !crate::cooldown::applies(module, Some(&crate::cooldown::dist_name(&found.distfile))) => found,
             Some(v) if v.trim_start().starts_with("==") => found,
             _ => {
                 let path = crate::dist::expand_pause_path(&found.distfile);
@@ -1453,7 +1453,7 @@ impl App {
                     crate::trace::mark(|| format!("{} needs a newer perl than {}: looking for an older {module}", found.distfile, min.canonical()));
                     // none known to fit: no floor, so the requirement stays as asked, and the
                     // engine (no release in it runs on the perl) or the check after the build says why
-                    let older = crate::cooldown::older_release_for_perl(http, &cache, module, version, &below, &min);
+                    let older = crate::cooldown::older_release_for_perl(http, &cache, module, Some(&crate::cooldown::dist_name(&found.distfile)), version, &below, &min);
                     self.perl_unfit.set(older.is_none());
                     older?
                 } else {
@@ -1512,7 +1512,7 @@ impl App {
                     let name = crate::dist::DistnameInfo::new(&path).distvname;
                     // too new, or not dated though on public CPAN (PER-202)
                     let held = |date: Option<u64>| date.map_or(mirror.is_none_or(crate::cooldown::public_cpan), crate::cooldown::too_new);
-                    if crate::cooldown::applies(module)
+                    if crate::cooldown::applies(module, Some(&crate::cooldown::dist_name(&f.distfile)))
                         && held(crate::cooldown::release_date(&self.http, &cache_dir(), &path))
                         && crate::cooldown::older_release(&self.http, &cache_dir(), module, Some(&req.as_string()), &v).is_none()
                     {
@@ -2667,7 +2667,7 @@ impl App {
             }
             // within the cooldown (PER-91): an update won't take it yet
             let mut by_cooldown = false;
-            if crate::cooldown::applies(&pkg) {
+            if crate::cooldown::applies(&pkg, Some(&latest.dist)) {
                 let cool = crate::cooldown::human(crate::cooldown::secs());
                 match crate::cooldown::release_date(&self.http, &cache_dir(), &crate::dist::expand_pause_path(&found.distfile)) {
                     Some(date) if crate::cooldown::too_new(date) => {
@@ -4441,7 +4441,10 @@ impl<'a> Resolver<'a> {
             // cooldown exempts: refusing its fresh build failed `bead update --cooldown-exempt
             // Foo Foo` with "didn't install" (PER-119)
             ArtifactSource::Cooldown => {
-                if !(crate::cooldown::applies(module) && self.allowed.is_none()) {
+                // an exemption may name the dist: the snapshot's, else a build's in the
+                // artifact repository, says which it is
+                let dist = || q.dist.map(|d| d.pathname.as_str()).filter(|p| !p.is_empty()).or_else(|| repo.find_match(module, ok).map(Artifact::pathname)).map(crate::cooldown::dist_name);
+                if !(self.allowed.is_none() && crate::cooldown::applies(module, None) && crate::cooldown::applies(module, dist().as_deref())) {
                     return None;
                 }
                 Some(match self.chosen {
@@ -4474,8 +4477,9 @@ impl<'a> Resolver<'a> {
                         let fits = |a: &Artifact| artifact_perl_too_new(a, c).is_none();
                         pick(floor.as_ref(), &fits).or_else(|| {
                             // the latest needs a newer perl: the newest release that fits
-                            pick(floor.as_ref(), &|_| true)?;
-                            let older = crate::cooldown::older_release_for_perl(&Http::new(), &cache_dir(), module, Some(want), latest.as_deref()?, c)?;
+                            let newest = pick(floor.as_ref(), &|_| true)?;
+                            let dist = crate::cooldown::dist_name(newest.pathname());
+                            let older = crate::cooldown::older_release_for_perl(&Http::new(), &cache_dir(), module, Some(&dist), Some(want), latest.as_deref()?, c)?;
                             pick(Some(&Version::parse(older.version.as_deref()?)?), &fits)
                         })
                     }

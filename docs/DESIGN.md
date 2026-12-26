@@ -1197,7 +1197,13 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   MetaCPAN, a public mirror's index; `cooldown::public_cpan`) whose date MetaCPAN doesn't
   give counts as too new (PER-202): a fresh upload is in 02packages and on the mirrors
   before MetaCPAN's API has it, and while MetaCPAN can't be reached nothing is dated. One
-  from a DarkPAN mirror, which MetaCPAN never dates, is used as before. env.json records
+  from a DarkPAN mirror, which MetaCPAN never dates, is used as before. An exemption entry matches the package name, or the dist name of the
+  release that provides it (`cooldown::applies(module, dist)`: `Plack` covers
+  Plack::Request), exactly, with no prefix or wildcard; where the dist isn't known yet
+  (the lookahead) only the package name counts. bead.toml rejects an entry with a comma or
+  whitespace (`path:line`, the key and the entry), and the command line and
+  `BEAD_COOLDOWN_EXEMPT` reject a comma-separated name with a space in it; empty names in
+  those comma lists are dropped (`''` is the empty list). env.json records
   `features_from`: `explicit` (`--feature`, `--all-features`, `--no-features`), `bead.toml`
   or `default`; add, update and run keep an explicit selection and recompute an inherited
   one, and run's up-to-date check reinstalls when bead.toml now selects other features than

@@ -79,8 +79,10 @@ pub fn set(secs: u64) {
 
 /// `--cooldown-exempt Foo,Bar` (repeatable): modules the cooldown doesn't apply to, for an
 /// urgent fix. `--cooldown-exempt ''` gives an empty list, which clears the lower layers'.
-pub fn add_exempt(list: &str) {
-    CLI_EXEMPT.lock().unwrap().get_or_insert_with(Vec::new).extend(split(list));
+pub fn add_exempt(list: &str) -> Result<(), String> {
+    let names = split(list).map_err(|e| format!("--cooldown-exempt: {e}"))?;
+    CLI_EXEMPT.lock().unwrap().get_or_insert_with(Vec::new).extend(names);
+    Ok(())
 }
 
 /// bead.toml's cooldown and exemptions, for a native command in a project (before anything
@@ -89,8 +91,14 @@ pub fn set_file(p: FilePolicy) {
     let _ = FILE.set(p);
 }
 
-fn split(list: &str) -> impl Iterator<Item = String> + '_ {
-    list.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from)
+/// `Foo,Bar`: the names, trimmed; empty ones (`Foo,,Bar`, `''`) are dropped. A name with a
+/// space inside would match nothing, so it's an error.
+fn split(list: &str) -> Result<Vec<String>, String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| if m.contains(char::is_whitespace) { Err(format!("'{m}' isn't a module or dist name: separate names with commas (Foo,Bar)")) } else { Ok(m.to_string()) })
+        .collect()
 }
 
 fn env_nonempty(var: &str) -> Option<String> {
@@ -104,8 +112,12 @@ fn env_nonempty(var: &str) -> Option<String> {
 fn current() -> Result<Policy, String> {
     let env_secs = env_nonempty("BEAD_COOLDOWN").map(|v| parse(&v));
     // set but empty is a list too: it clears bead.toml's
-    let env_exempt = std::env::var("BEAD_COOLDOWN_EXEMPT").ok().map(|v| split(&v).collect());
     let cli_exempt = CLI_EXEMPT.lock().unwrap().clone();
+    // looked at only when --cooldown-exempt doesn't override it
+    let env_exempt = match std::env::var("BEAD_COOLDOWN_EXEMPT") {
+        Ok(v) if cli_exempt.is_none() => Some(split(&v).map_err(|e| format!("BEAD_COOLDOWN_EXEMPT: {e}"))?),
+        _ => None,
+    };
     resolve(CLI_SECS.get().copied(), cli_exempt, env_secs, env_exempt, FILE.get())
 }
 
@@ -168,13 +180,28 @@ pub fn active() -> bool {
 }
 
 /// Exempt by --cooldown-exempt, else BEAD_COOLDOWN_EXEMPT, else bead.toml's `cooldown-exempt`
-pub fn exempt(module: &str) -> bool {
-    policy().exempt.iter().any(|m| m == module)
+fn exempt(module: &str, dist: Option<&str>) -> bool {
+    exempted(&policy().exempt, module, dist)
 }
 
-/// Whether the cooldown applies to `module`
-pub fn applies(module: &str) -> bool {
-    active() && !exempt(module)
+/// Whether an exemption list covers `module`: an entry is the module's name, or the name of
+/// the dist whose release provides it (`dist`, when known), so `Plack` covers Plack::Request
+/// too. Names match exactly: no prefixes or wildcards.
+fn exempted(list: &[String], module: &str, dist: Option<&str>) -> bool {
+    let dist = dist.filter(|d| !d.is_empty());
+    list.iter().any(|m| m == module || dist == Some(m.as_str()))
+}
+
+/// Whether the cooldown applies to `module`, from the release of `dist` (its dist name, such
+/// as `Plack`; None when it isn't known yet, and then only the module's name can exempt it)
+pub fn applies(module: &str, dist: Option<&str>) -> bool {
+    active() && !exempt(module, dist)
+}
+
+/// The dist name of a release, by its PAUSE path (`M/MI/MIYAGAWA/Plack-1.0.tar.gz` is
+/// `Plack`), for `applies`
+pub fn dist_name(pathname: &str) -> String {
+    crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(pathname)).dist
 }
 
 /// Whether `url` (a mirror, or a file on one) is public CPAN, whose releases MetaCPAN
@@ -463,11 +490,11 @@ pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: 
     None
 }
 
-/// The newest release of `package` that fits `range`, is below `below` (a release that needs
-/// a newer perl than `min`), runs on `min` by MetaCPAN, and is older than the cooldown when
-/// one applies (PER-35); None when none is known to
-pub fn older_release_for_perl(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str, min: &crate::version::Version) -> Option<Found> {
-    let cooldown = applies(package);
+/// The newest release of `package` (from `dist`, when known) that fits `range`, is below
+/// `below` (a release that needs a newer perl than `min`), runs on `min` by MetaCPAN, and is
+/// older than the cooldown when one applies (PER-35); None when none is known to
+pub fn older_release_for_perl(http: &Http, cache_dir: &Path, package: &str, dist: Option<&str>, range: Option<&str>, below: &str, min: &crate::version::Version) -> Option<Found> {
+    let cooldown = applies(package, dist);
     let ok = |f: &str| {
         release_perl(http, cache_dir, f).is_some_and(|p| p.is_empty() || !crate::engine::perl_too_new(&p, min))
             && (!cooldown || release_date(http, cache_dir, f).is_some_and(|t| !too_new(t)))
@@ -572,6 +599,32 @@ mod tests {
         // nothing set
         let p = resolve(None, None, None, None, None).unwrap();
         assert_eq!((p.secs, p.secs_from.as_str(), p.exempt_from.as_str()), (0, "default", "default"));
+    }
+
+    #[test]
+    fn exemptions_match_module_or_dist() {
+        let list = vec!["Plack".to_string(), "Plack-Middleware-Foo".to_string(), "My::Internal".to_string()];
+        assert!(exempted(&list, "Plack", None));
+        // Plack::Request is in the Plack dist
+        assert!(exempted(&list, "Plack::Request", Some("Plack")));
+        assert!(!exempted(&list, "Plack::Request", None));
+        assert!(exempted(&list, "Plack::Middleware::Foo", Some("Plack-Middleware-Foo")));
+        assert!(exempted(&list, "My::Internal", Some("My-Internal")));
+        // exact names: no prefixes, no case folding, no :: and - swapping
+        assert!(!exempted(&list, "Plack::Middleware::Bar", Some("Plack-Middleware-Bar")));
+        assert!(!exempted(&list, "Plack::Middleware::Foo", None));
+        assert!(!exempted(&list, "plack", Some("plack")));
+        assert!(!exempted(&list, "Foo", Some("")));
+        assert_eq!(dist_name("M/MI/MIYAGAWA/Plack-1.0051.tar.gz"), "Plack");
+        assert_eq!(dist_name("MIYAGAWA/Plack-Middleware-Foo-0.01.tar.gz"), "Plack-Middleware-Foo");
+    }
+
+    #[test]
+    fn exemption_lists_split() {
+        assert_eq!(split("Foo, Bar,,").unwrap(), vec!["Foo", "Bar"]);
+        assert_eq!(split("").unwrap(), Vec::<String>::new());
+        assert_eq!(split(" , ").unwrap(), Vec::<String>::new());
+        assert_eq!(split("Foo Bar").unwrap_err(), "'Foo Bar' isn't a module or dist name: separate names with commas (Foo,Bar)");
     }
 
     #[test]
