@@ -162,7 +162,8 @@ the default way of working:
 - **`bead install -L local`** (Carmel's rollout, Carton's local/) copies the runtime
   artifacts into a lib on demand with the perl's ExtUtils::Install (import into the artifact
   repository is what clones files, with clonefile on APFS), and
-  **`bead package`** puts the archives into vendor/cache for offline installs.
+  **`bead package`** puts the archives of every snapshot entry (another platform's pins
+  too; without a snapshot, the resolved artifacts) into vendor/cache for offline installs.
 - **Builds against the artifacts:** a dist being built gets its deps' blib dirs in PERL5LIB, not
   an installed tree. That is also what makes the scheduler fast: a dependent can configure
   and build as soon as its deps are *built*. Their tests can still be running, and a dep

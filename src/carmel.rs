@@ -3219,16 +3219,36 @@ impl App {
     }
 
     fn cmd_package(&self) -> Result<()> {
-        let g = self.graph()?;
-        let mut pkgs = index_packages(&g);
-        // a dist from a url or git has no PAUSE path to copy or index (PER-116: "<empty> not
-        // found in ..."): it's left out, and still needs its source to install
+        // every dist the snapshot pins, as `install --cached` may need any of them: those
+        // another OS or perl needs and test pins included, which today's graph doesn't reach;
+        // without a snapshot, the resolved artifacts
         let mut unpackaged: Vec<String> = vec![];
-        for (a, _) in g.artifacts() {
-            if a.pathname().is_empty() && !unpackaged.contains(&a.distname()) {
-                unpackaged.push(a.distname());
+        let mut pkgs = match self.snapshot()? {
+            Some(snap) => {
+                let mut pkgs = BTreeMap::new();
+                for d in &snap.dists {
+                    if crate::dist::check_pause_path(&d.pathname).is_err() {
+                        unpackaged.push(d.name.clone());
+                        continue;
+                    }
+                    for (pkg, v) in &d.provides {
+                        pkgs.entry(pkg.clone()).or_insert_with(|| (v.clone(), d.pathname.clone()));
+                    }
+                }
+                pkgs
             }
-        }
+            None => {
+                let g = self.graph()?;
+                // a dist from a url or git has no PAUSE path to copy or index (PER-116:
+                // "<empty> not found in ..."): it's left out, and still needs its source
+                for (a, _) in g.artifacts() {
+                    if a.pathname().is_empty() && !unpackaged.contains(&a.distname()) {
+                        unpackaged.push(a.distname());
+                    }
+                }
+                index_packages(&g)
+            }
+        };
         pkgs.retain(|_, (_, p)| !p.is_empty());
         let cache = cache_dir().join("dists");
         let target = PathBuf::from("vendor/cache");
@@ -3264,13 +3284,26 @@ impl App {
             };
             let source = source
                 .ok_or_else(|| {
+                    if !native() {
+                        return anyhow!(
+                            "{} not found in {}{}.\nRun `carmel install` to fix this. If that didn't resolve the issue, try removing {}\n",
+                            pathname,
+                            cache.display(),
+                            if offline { " (with --cached, nothing is downloaded: run without it to fetch it from its mirror)" } else { ", nor on its mirrors" },
+                            cache.display()
+                        );
+                    }
+                    // bead install wouldn't bring it back (its build is reused): say where
+                    // it was looked for
+                    if offline {
+                        return anyhow!("{pathname} not found in {} (with --cached, nothing is downloaded: run without it to fetch it from its mirror).\n", cache.display());
+                    }
+                    let mirrors: Vec<String> = self.archive_mirrors(pathname).iter().map(|m| crate::log::mask_uri_passwords(m)).collect();
                     anyhow!(
-                        "{} not found in {}{}.\nRun `{}` to fix this. If that didn't resolve the issue, try removing {}\n",
-                        pathname,
+                        "{pathname} not found in {}, nor on its mirror{} ({}).\nThe snapshot pins a release its mirror no longer has: put the archive back there, or run `bead update` to pin one it has.\n",
                         cache.display(),
-                        if offline { " (with --cached, nothing is downloaded: run without it to fetch it from its mirror)" } else { ", nor on its mirrors" },
-                        if native() { "bead install" } else { "carmel install" },
-                        cache.display()
+                        if mirrors.len() == 1 { "" } else { "s" },
+                        mirrors.join(", ")
                     )
                 })?;
             copies.push((pathname.clone(), source));

@@ -226,7 +226,9 @@ bead package
 ```
 
 Ship `vendor/cache` with the project. It contains an index and the CPAN
-archives, including build dependencies. An archive missing from bead's
+archive of every dist `cpanfile.snapshot` pins, including build dependencies
+and those only another OS or perl needs. A `file:` mirror's archives are copied
+from the mirror itself. An archive missing from bead's
 download cache is downloaded again from the dist's mirror and checked against
 `cpanfile.snapshot.sha256`; `bead package --cached` downloads nothing and fails
 instead. Supply local, URL or Git sources separately. The host needs the right
