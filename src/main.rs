@@ -447,6 +447,38 @@ pub(crate) fn disabled(name: &str) -> bool {
     LIST.get_or_init(|| std::env::var("BEAD_DISABLE").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).iter().any(|s| s == name || s == "all")
 }
 
+/// The candidate a mistyped command or option most likely meant: the nearest within two
+/// edits (a swap of two neighbours is one), none when two are as near
+pub(crate) fn did_you_mean<'a>(word: &str, candidates: &[&'a str]) -> Option<&'a str> {
+    // optimal string alignment distance
+    fn distance(a: &[char], b: &[char]) -> usize {
+        let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+        for (i, row) in d.iter_mut().enumerate() {
+            row[0] = i;
+        }
+        for (j, c) in d[0].iter_mut().enumerate() {
+            *c = j;
+        }
+        for i in 1..=a.len() {
+            for j in 1..=b.len() {
+                let cost = usize::from(a[i - 1] != b[j - 1]);
+                d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+                }
+            }
+        }
+        d[a.len()][b.len()]
+    }
+    let w: Vec<char> = word.chars().collect();
+    let mut scored: Vec<(usize, &str)> = candidates.iter().filter(|c| **c != word).map(|c| (distance(&w, &c.chars().collect::<Vec<_>>()), *c)).filter(|(d, c)| *d <= 2 && *d < c.chars().count()).collect();
+    scored.sort();
+    match scored.as_slice() {
+        [(d, c), rest @ ..] if rest.first().is_none_or(|(d2, _)| d2 > d) => Some(c),
+        _ => None,
+    }
+}
+
 /// BEAD_HOME and BEAD_CACHE_DIR made absolute against the directory bead was started in
 /// (bead and its builds change directory, and the builds get them too), and an empty one
 /// taken for unset
@@ -1917,6 +1949,24 @@ mod tests {
         assert_eq!(super::home_var_value(OsStr::new("relhome"), Some(cwd)).unwrap(), "/start/relhome");
         assert_eq!(super::home_var_value(OsStr::new("./a/../b"), Some(cwd)).unwrap(), "/start/./a/../b");
         assert_eq!(super::home_var_value(OsStr::new("/abs/home"), Some(cwd)).unwrap(), "/abs/home");
+    }
+
+    #[test]
+    fn did_you_mean_picks_the_one_nearest() {
+        use super::did_you_mean;
+        let opts = ["--test", "--develop", "--dev", "--build", "--configure", "--phase", "--ref"];
+        assert_eq!(did_you_mean("--tset", &opts), Some("--test"));
+        assert_eq!(did_you_mean("--devlop", &opts), Some("--develop"));
+        assert_eq!(did_you_mean("--phse", &opts), Some("--phase"));
+        assert_eq!(did_you_mean("--frobnicate", &opts), None);
+        let cmds = ["list", "ls", "install", "find", "which", "pin", "uninstall", "remove", "help"];
+        assert_eq!(did_you_mean("lsit", &cmds), Some("list"));
+        assert_eq!(did_you_mean("instal", &cmds), Some("install"));
+        assert_eq!(did_you_mean("pni", &cmds), Some("pin"));
+        // as near to two: no guess
+        assert_eq!(did_you_mean("ab", &["ax", "ay"]), None);
+        // a one-letter word isn't anything's typo
+        assert_eq!(did_you_mean("x", &["ls"]), None);
     }
 
     fn take(args: &[&str]) -> (Vec<String>, Option<String>) {

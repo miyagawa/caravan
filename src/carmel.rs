@@ -541,6 +541,18 @@ pub fn set_native_verbosity(args: &[String]) {
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(quiet, verbose));
 }
 
+/// `bead add`, `remove` or `update`'s error for an option it doesn't take, with the option
+/// it most likely meant
+fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
+    let mut known = vec!["--test", "--no-test", "--cooldown", "--cooldown-exempt", "--cpanfile", "--quiet", "--verbose", "--help"];
+    if cmd == "add" {
+        known.extend(["--develop", "--dev", "--build", "--configure", "--phase", "--ref"]);
+    }
+    let name = opt.split('=').next().unwrap_or(opt);
+    let guess = crate::did_you_mean(name, &known).map(|g| format!(" (did you mean {g}?)")).unwrap_or_default();
+    anyhow!("Unknown option: {opt}{guess}\nRun `bead {cmd} --help` for the options.\n")
+}
+
 /// `bead add`'s arguments, read: the phase, and the requirements to write
 struct AddArgs {
     phase: String,
@@ -554,24 +566,39 @@ const ADD_USAGE: &str = "Usage: bead add [--test|--develop|--dev|--build|--confi
 /// Read `bead add`'s arguments (`cpanfile`: where relative SOURCE paths are written from).
 /// Everything that can be wrong with them is found here, before anything is written.
 fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
-    let mut phase = "runtime".to_string();
+    // the section, and the option that named it: two that disagree are an error
+    let mut phase: Option<(String, String)> = None;
     let mut git_ref = None;
     let mut raw = vec![];
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--test" => phase = "test".into(),
-            "--develop" | "--dev" => phase = "develop".into(),
-            "--build" => phase = "build".into(),
-            "--configure" => phase = "configure".into(),
-            "--phase" => phase = it.next().ok_or_else(|| anyhow!("--phase needs a name\n"))?.clone(),
-            "--ref" => git_ref = Some(it.next().ok_or_else(|| anyhow!("--ref needs a branch, tag or commit\n"))?.clone()),
-            s if s.starts_with("--ref=") => git_ref = Some(s["--ref=".len()..].to_string()),
-            s if s.starts_with("--phase=") => phase = s["--phase=".len()..].to_string(),
-            s if s.starts_with('-') => bail!("Unknown option: {s}\n{ADD_USAGE}"),
-            s => raw.push(s.to_string()),
+        let named = match a.as_str() {
+            "--test" => "test".to_string(),
+            "--develop" | "--dev" => "develop".into(),
+            "--build" => "build".into(),
+            "--configure" => "configure".into(),
+            "--phase" => it.next().ok_or_else(|| anyhow!("--phase needs a name\n"))?.clone(),
+            s if s.starts_with("--phase=") => s["--phase=".len()..].to_string(),
+            "--ref" => {
+                git_ref = Some(it.next().ok_or_else(|| anyhow!("--ref needs a branch, tag or commit\n"))?.clone());
+                continue;
+            }
+            s if s.starts_with("--ref=") => {
+                git_ref = Some(s["--ref=".len()..].to_string());
+                continue;
+            }
+            s if s.starts_with('-') => return Err(unknown_option("add", s)),
+            s => {
+                raw.push(s.to_string());
+                continue;
+            }
+        };
+        match &phase {
+            Some((p, by)) if *p != named => bail!("{by} and {a} name two sections: give one\n"),
+            _ => phase = Some((named, a.split('=').next().unwrap_or(a).to_string())),
         }
     }
+    let phase = phase.map(|(p, _)| p).unwrap_or_else(|| "runtime".into());
     if raw.is_empty() {
         bail!(ADD_USAGE);
     }
@@ -1827,6 +1854,11 @@ impl App {
 
     /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.
     fn cmd_remove(&self, args: &[String]) -> Result<()> {
+        if native()
+            && let Some(o) = args.iter().find(|a| a.starts_with('-'))
+        {
+            return Err(unknown_option("remove", o));
+        }
         if args.is_empty() || args.iter().any(|a| a.starts_with('-')) {
             bail!("Usage: {} remove {}\n", self.prog(), if native() { "MODULE..." } else { "Module..." });
         }
@@ -1890,6 +1922,11 @@ impl App {
     }
 
     fn cmd_update(&self, args: &[String]) -> Result<()> {
+        if native()
+            && let Some(o) = args.iter().find(|a| a.starts_with('-'))
+        {
+            return Err(unknown_option("update", o));
+        }
         let snapshot = self.snapshot()?.ok_or_else(|| {
             if native() { anyhow!("There's no cpanfile.snapshot to update yet: run `bead install` first.\n") } else { anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n") }
         })?;

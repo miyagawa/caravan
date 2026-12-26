@@ -616,7 +616,8 @@ pub fn main(args: &[String]) -> Result<()> {
         _ => &[],
     };
     if let Some(o) = rest.iter().find(|a| a.starts_with('-') && !options.contains(&a.as_str())) {
-        bail!("unknown option {o} for bead perl {cmd} (try bead perl --help)");
+        let guess = crate::did_you_mean(o, options).map(|g| format!("did you mean {g}? ")).unwrap_or_default();
+        bail!("unknown option {o} for bead perl {cmd} ({guess}try bead perl --help)");
     }
     let arg = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
     match cmd {
@@ -703,7 +704,10 @@ pub fn main(args: &[String]) -> Result<()> {
             print!("{HELP}");
             Ok(())
         }
-        c => bail!("unknown command: bead perl {c} (try bead perl help)"),
+        c => {
+            let guess = crate::did_you_mean(c, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"]).map(|g| format!("did you mean bead perl {g}? ")).unwrap_or_default();
+            bail!("unknown command: bead perl {c} ({guess}try bead perl help)")
+        }
     }
 }
 
