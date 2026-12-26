@@ -599,7 +599,6 @@ fn init_main(perl: Option<&str>) -> anyhow::Result<()> {
         event::say(&format!("Pinned perl {name} ({}) in .perl-version", path.display()));
     }
     ignore_project_dirs()?;
-    event::say("Next: bead add MODULE, then bead run SCRIPT or bead exec -- COMMAND");
     Ok(())
 }
 
