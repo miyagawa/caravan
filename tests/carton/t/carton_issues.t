@@ -63,6 +63,17 @@ subtest 'global options after the command' => sub {
     is $app->stdout, "--verbose -v\n", "exec's command keeps its own";
 };
 
+# Carton #99: a git URL where the module name goes says to use git =>, and no error talks
+# about artifacts, which Carton has none of
+subtest 'a git URL as the module name' => sub {
+    my $app = cli();
+    my $url = "file://" . $app->dir->child('none/repo.git');
+    $app->write_cpanfile("requires '$url';\n");
+    $app->run_fails("install");
+    like $app->stderr, qr/^\Q$url\E is a git URL, not a module name\. Name the module and give the URL with git:\n  requires 'Your::Module', git => '\Q$url\E';$/m, "says to use git =>";
+    unlike $app->stderr, qr/artifact/, "... and nothing about artifacts";
+};
+
 sub snapshot_text { $_[0]->dir->child('cpanfile.snapshot')->slurp }
 
 done_testing;

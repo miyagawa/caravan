@@ -26,6 +26,19 @@ subtest '!= on a dist that two cpanfile requirements come from' => sub {
     like $app->stderr, qr/^ ~ URI \Q$v\E -> [\d.]+$/m, "an older release, for both" or diag $app->stderr;
 };
 
+subtest 'a git URL or a path as the module name' => sub {
+    my $app = cli();
+    my $url = "file://" . $app->dir->child('none/repo.git');
+    $app->write_cpanfile("requires '$url';\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/^error: \Q$url\E is a git URL, not a module name\. Name the module and give the URL with git:\n  requires 'Your::Module', git => '\Q$url\E';$/m or diag $app->stderr;
+    $app->write_cpanfile("requires '/none/Foo-1.0.tar.gz';\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr{^error: /none/Foo-1\.0\.tar\.gz is a path or URL, not a module name\. Name the module and give the archive with url:\n  requires 'Your::Module', url => 'file:/none/Foo-1\.0\.tar\.gz';$}m or diag $app->stderr;
+};
+
 subtest 'a snapshot that does not parse' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");

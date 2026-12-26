@@ -1181,8 +1181,13 @@ impl App {
         let resolver = self.resolver(&repo, snapshot.as_ref());
         resolver.resolve(&mut root, &mut |_, _| {}, &mut |m, v, _| {
             if missing_err.is_none() {
-                let install = if is_main_cli() { "bead install" } else { "carmel install" };
-                missing_err = Some(format!("Can't find an artifact for {m} => {v}\nYou need to run `{install}` first to get the modules installed and artifacts built.\n"));
+                let hint = crate::module_name::source_as_name_hint(m).unwrap_or_default();
+                missing_err = Some(if self.carton.is_some() {
+                    format!("Can't find {m} => {v}\nYou need to run `carton install` first to get the modules installed.\n{hint}")
+                } else {
+                    let install = if is_main_cli() { "bead install" } else { "carmel install" };
+                    format!("Can't find an artifact for {m} => {v}\nYou need to run `{install}` first to get the modules installed and artifacts built.\n{hint}")
+                });
             }
         })?;
         if let Some(e) = missing_err {
@@ -1480,6 +1485,11 @@ impl App {
 
     /// The main CLI: why `module` (wanted as `req`) has no artifact after a build
     fn explain_missing(&self, module: &str, req: &str, mirror: Option<&str>) -> String {
+        // a git URL or an archive where the module name goes (Carton #99): built or not,
+        // nothing provides that name
+        if let Some(hint) = crate::module_name::source_as_name_hint(module) {
+            return format!("error: {hint}");
+        }
         // its archive or repository didn't download: that's why, not its build (PER-164)
         if let Some(why) = self.fetch_failed.borrow().get(module) {
             let src = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone())));
@@ -2221,11 +2231,20 @@ impl App {
             }
             if !test_deps && stalled {
                 let list = missing.map.iter().map(|(m, v)| format!("{} => {}", m, if v.is_empty() { "0" } else { v })).collect::<Vec<_>>().join(", ");
-                if let Some(log) = self.build_failure.borrow().as_ref() {
-                    bail!("Can't find an artifact for {list}\nInstalling them failed. See {} for details.\n", log.display());
+                let hints: String = missing.map.keys().filter_map(|m| crate::module_name::source_as_name_hint(m)).collect();
+                let log = self.build_failure.borrow().clone();
+                // Carton has no artifacts: what Carmel says about them isn't Carton's
+                if self.carton.is_some() {
+                    match log {
+                        Some(log) => bail!("Installing {list} failed. See {} for details.\n{hints}", log.display()),
+                        None => bail!("Couldn't install {list}.\n{hints}"),
+                    }
+                }
+                if let Some(log) = log {
+                    bail!("Can't find an artifact for {list}\nInstalling them failed. See {} for details.\n{hints}", log.display());
                 }
                 bail!(
-                    "Can't find an artifact for {list}\nYou need to run `{} install` first to get the modules installed and artifacts built.\n",
+                    "Can't find an artifact for {list}\nYou need to run `{} install` first to get the modules installed and artifacts built.\n{hints}",
                     self.prog()
                 );
             }

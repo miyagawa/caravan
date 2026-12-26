@@ -20,9 +20,35 @@ pub fn is_loose(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
 }
 
+/// A cpanfile `requires` given a git URL, an archive's URL or a path where the module name
+/// goes (Carton #99): what to write instead, or None for anything else
+pub fn source_as_name_hint(s: &str) -> Option<String> {
+    let git = s.ends_with(".git") || s.ends_with(".git/") || s.starts_with("git@") || s.starts_with("git://");
+    if git {
+        return Some(format!("{s} is a git URL, not a module name. Name the module and give the URL with git:\n  requires 'Your::Module', git => '{s}';\n"));
+    }
+    if s.contains("://") || s.starts_with('/') || s.starts_with("./") || s.starts_with("../") || s.starts_with("file:") {
+        let url = if s.contains(':') { s.to_string() } else { format!("file:{s}") };
+        return Some(format!("{s} is a path or URL, not a module name. Name the module and give the archive with url:\n  requires 'Your::Module', url => '{url}';\n"));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_hints() {
+        for g in ["file:///p/repo.git", "https://github.com/a/b.git", "git@github.com:a/b", "git://host/r"] {
+            assert!(source_as_name_hint(g).is_some_and(|h| h.contains("git => ")), "{g}");
+        }
+        assert!(source_as_name_hint("/abs/Foo-1.0.tar.gz").is_some_and(|h| h.contains("url => 'file:/abs/Foo-1.0.tar.gz'")));
+        assert!(source_as_name_hint("https://example.com/Foo-1.0.tar.gz").is_some_and(|h| h.contains("url => 'https://example.com/Foo-1.0.tar.gz'")));
+        for m in ["Foo::Bar", "perl", "Foo"] {
+            assert!(source_as_name_hint(m).is_none(), "{m}");
+        }
+    }
 
     #[test]
     fn rules() {
