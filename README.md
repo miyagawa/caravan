@@ -1113,6 +1113,16 @@ Running it under that name selects the corresponding commands and options.
   `local/`. They skip `.packlist` files (the lists of installed files used by
   uninstallers) and custom `make install` steps. For example, XML::SAX writes its parser list,
   `ParserDetails.ini`, during installation. Use `bead cpanm` to run that step.
+* An option a command doesn't know is an error (exit 1 for `bead cpanm`, 255
+  for `bead carton`). cpanm and Carton warn and carry on; cpanm's maintainers
+  agreed that failing is better (cpanm #361, #604).
+* `bead carton install` and `bead carmel install` write
+  `cpanfile.snapshot.sha256` beside the snapshot, as `bead install` does.
+  Commit it along with the snapshot.
+* `bead carton install` doesn't fill `local/cache`, which Carton's
+  `carton bundle` copies archives from. Real `carton bundle` over that
+  `local/` writes a `vendor/cache` with no archives (and exits 0). Use
+  `bead carton bundle` or `bead package`, which download what they need.
 * `bead cpm` also copies builds and writes `.packlist` files. When two modules
   need each other only at run time, cpm refuses to install them because of
   the circular dependency. `bead cpm` installs both.
