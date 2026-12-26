@@ -466,6 +466,7 @@ pub(crate) fn in_root(rel: &str) -> PathBuf {
 
 pub fn set_cached() {
     CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::sources::restrict(&crate::sources::Sources::new(crate::sources::Mode::Offline, None));
 }
 
 /// bead package --cached: vendor/cache gets only what the download cache has
@@ -473,6 +474,7 @@ static PACKAGE_CACHED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 pub fn set_package_cached() {
     PACKAGE_CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::sources::restrict(&crate::sources::Sources::new(crate::sources::Mode::Offline, None));
 }
 
 fn package_cached() -> bool {
@@ -1183,8 +1185,32 @@ impl App {
             .clone()
     }
 
+    /// Public CPAN's index, as a fallback past the project mirror: None when the run may
+    /// not ask it (mirror-only, --cached; `crate::sources`)
     fn cpan_index(&self) -> Option<std::sync::Arc<crate::index::PackagesIndex>> {
+        if !self.sources().allows(crate::sources::Service::CpanIndex) {
+            return None;
+        }
         self.mirror_index(DEFAULT_MIRROR)
+    }
+
+    /// What the run may contact (PER-155): `bead install --cached` is offline;
+    /// BEAD_MIRROR_ONLY (and Carton's --cached) keeps to the project mirror. Made the
+    /// process-wide mode, which the cooldown's and the perl ceiling's lookups go by.
+    fn sources(&self) -> crate::sources::Sources {
+        use crate::sources::{Mode, Sources};
+        let mode = if cached() || package_cached() {
+            Mode::Offline
+        } else if std::env::var_os("BEAD_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only) {
+            Mode::MirrorOnly
+        } else {
+            Mode::Normal
+        };
+        // the mirror says whether mirror-only keeps to public CPAN or a DarkPAN; not read
+        // otherwise (it loads the cpanfile)
+        let s = Sources::new(mode, if mode == Mode::MirrorOnly { self.mirror() } else { None }.as_deref());
+        crate::sources::restrict(&s);
+        s
     }
 
     /// The index that says what "latest" is: the project's mirror if it has one, else CPAN.
@@ -1271,8 +1297,10 @@ impl App {
         self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())
     }
 
+    /// The project mirror alone: mirror-only (`App::sources`), or `install --cached`, whose
+    /// mirror is vendor/cache
     fn mirror_only(&self) -> bool {
-        cached() || std::env::var_os("BEAD_MIRROR_ONLY").is_some() || self.carton.as_ref().is_some_and(|c| c.mirror_only)
+        cached() || self.sources().mode == crate::sources::Mode::MirrorOnly
     }
 
     /// The mirrors a build fetches from, in order: the project mirror first, then CPAN
@@ -1469,6 +1497,10 @@ impl App {
     /// The distribution on CPAN for a module (latest, or matching `version`). None when
     /// there's none, or none the cooldown or the cpanfile's requires 'perl' is known to allow.
     fn search_module(&self, module: &str, version: Option<&str>) -> Option<(String, String)> {
+        use crate::sources::Service;
+        // mirror-only and --cached: the mirror only, no CPAN index, cpanmetadb or MetaCPAN
+        // (PER-155: a DarkPAN's package names stay off them)
+        let sources = self.sources();
         // and whether it's from public CPAN, whose releases MetaCPAN dates (PER-202)
         let latest = || {
             let mirror = self.mirror();
@@ -1478,10 +1510,11 @@ impl App {
         let (found, public) = match version {
             // the latest, when it satisfies `v`, is what the history would give (PER-64)
             Some(v) if let Some(f) = latest().filter(|(f, _)| Requirement::parse(v).is_ok_and(|r| r.accepts_str(f.version.as_deref().filter(|x| *x != "undef").unwrap_or("0")))) => Some(f),
-            Some(v) => crate::index::search_cpanmetadb(&self.http, "https://cpanmetadb.plackperl.org/v1.0/", module, Some(v), false)
-                .ok()
+            Some(v) => sources
+                .allows(Service::MetaDB)
+                .then(|| crate::index::search_cpanmetadb(&self.http, "https://cpanmetadb.plackperl.org/v1.0/", module, Some(v), false).ok().flatten())
                 .flatten()
-                .or_else(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten())
+                .or_else(|| sources.allows(Service::MetaCPAN).then(|| crate::index::search_metacpan(&self.http, module, Some(v), false).ok().flatten()).flatten())
                 .map(|f| (f, true)),
             None => latest(),
         }?;
@@ -1581,10 +1614,13 @@ impl App {
         let req = Requirement::parse(req).unwrap_or_default();
         let latest = mirror
             .and_then(|m| self.mirror_index(m)?.lookup(module))
-            // --cached: vendor/cache is the only source; explaining must not go online
-            .or_else(|| if cached() { None } else { self.cpan_index()?.lookup(module) });
+            // --cached and mirror-only: the mirror is the only source; explaining must not go
+            // elsewhere (cpan_index is None then)
+            .or_else(|| self.cpan_index()?.lookup(module));
+        let sources = self.sources();
         match latest {
             None if cached() => format!("error: {module} isn't in vendor/cache (bead install --cached)\n"),
+            None if sources.mode != crate::sources::Mode::Normal => format!("error: {module} isn't on the project's mirror, and {}: CPAN wasn't asked\n", sources.why()),
             None => format!("error: {module} isn't on CPAN{}\n", if mirror.is_some() { " or the project's mirror" } else { "" }),
             Some(f) => {
                 let v = f.version.clone().filter(|v| v != "undef").unwrap_or_else(|| "0".into());
@@ -1849,6 +1885,8 @@ impl App {
     }
 
     fn update_or_install(&self, snapshot: Option<&Snapshot>, args: &[String]) -> Result<()> {
+        // the mode in effect before any lookup, the perl ceiling's prefetch included (PER-155)
+        let _ = self.sources();
         let mut requirements = self.requirements()?;
 
         let check = |requirements: &mut Requirements, module: &str, in_args: bool, version: Option<String>| -> Result<()> {
@@ -1871,11 +1909,17 @@ impl App {
             };
             let Some((distvname, dist_version)) = self.search_module(module, version.as_deref().or(range.as_deref())) else {
                 let unfit = self.perl_unfit.take();
+                // mirror-only or --cached: CPAN wasn't asked, so it's not "on CPAN" (PER-155)
+                let sources = self.sources();
+                let place = match self.mirror().filter(|_| sources.mode != crate::sources::Mode::Normal) {
+                    Some(m) => format!("on the mirror {}, and {}: CPAN wasn't asked", crate::log::mask_uri_passwords(&m), sources.why()),
+                    None => "on CPAN".to_string(),
+                };
                 if let Some(v) = version {
-                    bail!("Can't find {module} ({v}) on CPAN\n");
+                    bail!("Can't find {module} ({v}) {place}\n");
                 }
                 if !native() && !unfit {
-                    eprintln!("Can't find {module} on CPAN");
+                    eprintln!("Can't find {module} {place}");
                 }
                 return Ok(());
             };
@@ -2713,6 +2757,8 @@ impl App {
     /// requirement on one of the dist's packages (the cpanfile's, or another dist's) that its
     /// version there doesn't meet, or the cooldown
     fn outdated_rows(&self, snapshot: &Snapshot) -> Result<Vec<Outdated>> {
+        // mirror-only: the cooldown's dates only for a public CPAN mirror's releases (PER-155)
+        let _ = self.sources();
         let index = self.latest_index(self.mirror().as_deref()).ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
         let public = self.mirror().is_none_or(|m| crate::cooldown::public_cpan(&m));
         let cpanfile = self.requirements()?;
@@ -3202,7 +3248,7 @@ impl App {
             };
             // not cached (a cache cleaned, or one from before each mirror had its own
             // namespace): from the dist's mirror, unless the run is offline
-            let offline = cached() || package_cached();
+            let offline = self.sources().mode == crate::sources::Mode::Offline;
             let source = match source {
                 Some(s) => Some(s),
                 None if offline => None,
