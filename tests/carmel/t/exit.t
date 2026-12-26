@@ -10,6 +10,14 @@ requires 'Plack', '999';
 EOF
 
     $app->run_fails("install");
+    is $app->exit_code, 255, "a failed install exits 255, as Carmel's die does";
+};
+
+subtest 'unknown command' => sub {
+    my $app = cli();
+    $app->run("bogus");
+    is $app->exit_code, 255;
+    like $app->stderr, qr/Can't find command 'bogus'/;
 };
 
 done_testing;

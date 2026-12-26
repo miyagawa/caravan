@@ -808,7 +808,8 @@ fn die(e: anyhow::Error) -> ExitCode {
     } else {
         eprintln!("{msg}");
     }
-    ExitCode::from(1)
+    // Carmel dies, which exits 255; the main CLI exits 1
+    ExitCode::from(if is_main_cli() { 1 } else { 255 })
 }
 
 use crate::{cache_dir, bead_home};
