@@ -126,8 +126,8 @@ the runtime requirements of the selected features and what they need at run time
 builds either way, for bead exec. The two flags
 aren't remembered: a later bead install copies the runtime requirements again.
 
-bead replaces local/ as a whole when its modules change, so it must be new, empty or made
-by an earlier bead install --local. It's bead's:
+bead replaces local/ as a whole when its modules change, one cpanm -L or Carton filled
+too: only a local/ with files no installer put there is refused. It's bead's:
 files you add there by hand are lost when it's replaced. A project has one local/, for one
 of its cpanfiles. To install modules into another directory, use bead lib install -L DIR.
 

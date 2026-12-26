@@ -3863,12 +3863,12 @@ pub fn project_cpanfile() -> Option<PathBuf> {
 /// A lib a rollout may replace, checked in rollout_into for every caller (Carton's --path
 /// included, PER-116) and before a command writes its lock files: missing, empty (empty
 /// directories only), or made by a rollout (`.bead-rollout`, or `.carmel` from Carmel or an
-/// older bead). The front ends (Carton, Carmel) also take a Perl lib an installer made (what
-/// Carton and cpanm -L leave, so a Carton project's local/ still rolls out): only lib/, bin/,
-/// man/ and share/, every file under lib/perl5/ or listed in one of its .packlists. Anything
-/// else, such as a lib/Project.pm, is someone else's, and the lib isn't replaced. bead's own
-/// commands take no unmarked local/ with files in it (PER-201): what cpanm -L local or
-/// Carton put there isn't swapped for the project's dists unasked.
+/// older bead), or a Perl lib an installer made (what Carton and cpanm -L leave, so a
+/// project's local/ from Carton or cpanm is taken over): only lib/, bin/, man/ and share/,
+/// every file under lib/perl5/ or listed in one of its .packlists. Anything else, such as a
+/// lib/Project.pm or a notes.txt, is a file no installer can put back, and the lib isn't
+/// replaced. The same for bead's own commands and the front ends: the lib is the
+/// project's local/ (or Carton's --path), which is theirs to replace.
 fn check_rollout_target(dir: &Path) -> Result<()> {
     let names: Vec<String> = match std::fs::read_dir(dir) {
         Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
@@ -3878,23 +3878,11 @@ fn check_rollout_target(dir: &Path) -> Result<()> {
     if dir.join(".carmel").exists() || dir.join(ROLLOUT_MARK).exists() {
         return Ok(());
     }
-    if native() {
-        let files = lib_files(dir, &names);
-        if !files.is_empty() {
-            let more = if files.len() > 3 { ", ..." } else { "" };
-            bail!(
-                "{d} isn't empty and wasn't made by bead install --local (it has {}{more}, and no {ROLLOUT_MARK}); not replacing it. bead install --local replaces the directory as a whole: remove {d} first. To add modules to a local::lib instead, use bead lib install -L {d} MODULE.\n",
-                files.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
-                d = dir.display(),
-            );
-        }
-        return Ok(());
-    }
     let foreign = foreign_files(dir, &names);
     if !foreign.is_empty() {
         let more = if foreign.len() > 3 { ", ..." } else { "" };
         bail!(
-            "{} isn't empty and wasn't made by bead or a Perl installer (it has {}{more}); not replacing it. Remove it, or roll out somewhere else.\n",
+            "{} isn't empty and wasn't made by bead or a Perl installer (it has {}{more}); not replacing it. Move those files out, or remove it.\n",
             dir.display(),
             foreign.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
         );

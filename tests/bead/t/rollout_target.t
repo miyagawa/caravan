@@ -1,8 +1,8 @@
-# bead: `bead install --local` (and with --frozen) replaces local/ as a whole, so it only
-# takes a local/ bead made (.bead-rollout), a missing one, or an empty one (empty directories
-# only). Anything else, a local::lib cpanm made included (PER-201), is refused before the
-# build and before the snapshot, its checksums and env.json are written, and local/ is left
-# as it was.
+# bead: `bead install --local` (and with --frozen) replaces the project's local/ as a whole.
+# It takes a local/ bead made (.bead-rollout), a missing or empty one, and one an installer
+# filled (cpanm -L local, Carton), as `bead carton install` does. A local/ with files no
+# installer put there is refused before the build and before the snapshot, its checksums and
+# env.json are written, and left as it was. A rollout that fails leaves the old local/.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -32,7 +32,7 @@ $local->child('lib')->mkpath;
 $local->child('lib/Project.pm')->spew("package Project; 1;\n");
 $app->cmd($bead, "install", "--local");
 isnt $app->exit_code, 0, "install --local into an unmarked local/ with files fails";
-like $app->stderr, qr/local isn't empty and wasn't made by bead install --local \(it has lib\/Project\.pm, and no \.bead-rollout\); not replacing it/, "... and says why";
+like $app->stderr, qr/local isn't empty and wasn't made by bead or a Perl installer \(it has lib\/Project\.pm\); not replacing it\. Move those files out, or remove it\./, "... and says why";
 is $local->child('lib/Project.pm')->slurp, "package Project; 1;\n", "... leaving the file";
 ok !$local->child('lib/perl5')->exists, "... and the directory as it was";
 $unchanged->("install --local");
@@ -48,12 +48,11 @@ $local->child('lib/perl5')->mkpath;
 $local->child('notes.txt')->spew("mine\n");
 $app->cmd($bead, "install", "--local");
 isnt $app->exit_code, 0, "a local/ with another file fails";
-like $app->stderr, qr/\(it has notes\.txt, and no \.bead-rollout\)/;
+like $app->stderr, qr/\(it has notes\.txt\)/;
 ok $local->child('notes.txt')->exists;
 $unchanged->("install --local, notes.txt");
 
-# a local::lib cpanm made, every file in a .packlist, isn't bead's: it's refused and left
-# exactly as it was
+# a local::lib cpanm made, every file in a .packlist, is taken over
 $reset->();
 my $files = sub {
     my @f;
@@ -64,21 +63,51 @@ $app->cmd($bead, "cpanm", "-nq", "-L", "local", "Try::Tiny", "Class::Tiny");
 is $app->exit_code, 0 or diag $app->stderr;
 ok $local->child('lib/perl5/Class/Tiny.pm')->exists, "cpanm -L made a lib";
 ok !$local->child('.bead-rollout')->exists, "... with no rollout mark";
-my $cpanm_lib = $files->();
-for my $f ([], ["--frozen"]) {
-    $app->cmd($bead, "install", @$f, "--local");
-    isnt $app->exit_code, 0, "install @$f --local into a cpanm-made lib fails";
-    like $app->stderr, qr/local isn't empty and wasn't made by bead install --local \(it has lib\/perl5\/.*, and no \.bead-rollout\); not replacing it\. bead install --local replaces the directory as a whole: remove \S*local first\. To add modules to a local::lib instead, use bead lib install -L \S*local MODULE\./, "... and says why and what to do";
-    is_deeply $files->(), $cpanm_lib, "... leaving every file as it was";
-    $unchanged->("install @$f --local, cpanm's lib");
-}
 
-# bead lib install -L still adds to it, as cpanm -L does
+# bead lib install -L adds to it, as cpanm -L does, and never replaces it
 $app->cmd($bead, "lib", "install", "-L", "local", "Role::Tiny");
 is $app->exit_code, 0, "lib install -L adds to a cpanm-made lib" or diag $app->stderr;
 ok $local->child('lib/perl5/Role/Tiny.pm')->exists, "... the new module";
 ok $local->child('lib/perl5/Class/Tiny.pm')->exists, "... keeping what was there";
 ok !$local->child('.bead-rollout')->exists, "... and not marking it";
+
+# a rollout that fails (its ExtUtils::Install puts nothing in place) leaves it as it was
+my $cpanm_lib = $files->();
+my $hook = $app->dir->child('hook');
+$hook->mkpath;
+$hook->child('InstallNothing.pm')->spew(<<'PERL');
+package InstallNothing;
+use strict;
+use Cwd ();
+use ExtUtils::Install ();
+no warnings 'redefine';
+my $install = \&ExtUtils::Install::install;
+*ExtUtils::Install::install = sub {
+    return 1 if Cwd::getcwd() =~ m{/builds/.+/Class-Tiny-[^/]+\z};
+    goto &$install;
+};
+1;
+PERL
+$app->cmd("env", "PERL5OPT=-I$hook -MInstallNothing", $bead, "install", "--local");
+isnt $app->exit_code, 0, "a rollout that fails";
+is_deeply $files->(), $cpanm_lib, "... leaves every file of the old local/ as it was";
+is_deeply [grep { /^\.local\./ } map { $_->basename } $app->dir->children], [], "... and nothing next to it";
+$unchanged->("a failed rollout over cpanm's lib");
+
+$app->cmd($bead, "install", "--local");
+is $app->exit_code, 0, "install --local takes over a cpanm-made local/" or diag $app->stderr;
+ok $local->child('.bead-rollout')->exists, "... marks it";
+ok $local->child('lib/perl5/Class/Tiny.pm')->exists, "... with the project's modules";
+ok !$local->child('lib/perl5/Role/Tiny.pm')->exists, "... and nothing else: it's replaced as a whole";
+ok !$local->child("lib/perl5/$_")->exists, "... no $_ of cpanm's" for grep { m{\.packlist$|\.meta/} } map { s{^lib/perl5/}{}r } grep { !m{/$} } @$cpanm_lib;
+
+# and with --frozen
+$reset->();
+$app->cmd($bead, "cpanm", "-nq", "-L", "local", "Role::Tiny");
+$app->cmd($bead, "install", "--frozen", "--local");
+is $app->exit_code, 0, "install --frozen --local takes one over too" or diag $app->stderr;
+ok !$local->child('lib/perl5/Role/Tiny.pm')->exists;
+ok $local->child('lib/perl5/Try/Tiny.pm')->exists;
 
 # a lib an earlier rollout made is replaced, whatever is in it
 $reset->();

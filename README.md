@@ -213,9 +213,10 @@ List `local/` and `.bead/` in `.dockerignore` so `COPY . .` keeps the image's ow
 
 Ship `local/` with the app. The copy always goes into `local/`, next to the
 cpanfile. bead replaces the whole directory when the set of modules changes,
-so it must be new, empty, or made by an earlier `bead install --local`. It
-refuses a `local/` that cpanm -L or Carton installed, or that has other
-files; remove it first. Later installs keep the project's `local/` in sync.
+a `local/` that cpanm -L or Carton installed too. It builds the new copy next
+to it and swaps it in, so a failed install leaves the old one. It refuses only
+a `local/` with files no installer put there, such as your own `lib/App.pm`.
+Later installs keep the project's `local/` in sync.
 To install modules into some other directory, use `bead lib install -L DIR Foo`.
 
 To build on a host without CPAN access, collect the archives on a machine
@@ -986,8 +987,8 @@ Commit the new `cpanfile.snapshot.sha256` and ignore `.bead/` and `local/`.
 The first install may rebuild distributions already in `~/.carmel`.
 bead keeps its own builds in `~/.bead/builds/`.
 
-Use `--local` to get Carton's `local/` directory; remove the `local/` Carton
-made first, as bead doesn't replace a directory it didn't make. You can leave
+Use `--local` to get Carton's `local/` directory; it replaces the one Carton
+made. You can leave
 it off if you run the project with `bead exec` or `bead run`.
 
 | Familiar command | With bead |

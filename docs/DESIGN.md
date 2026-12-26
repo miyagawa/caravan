@@ -1076,16 +1076,17 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   that would write the same list leaves it alone). The list has each artifact's path and
   when it was imported (its file list's modification time), so a build made again at the
   same path is rolled out again (PER-150). `bead exec` puts `local/` first whenever it's
-  this cpanfile's rollout: every install of the cpanfile keeps it in sync. "Empty" means
-  empty directories only. Any other `local/` is refused before anything is built or
-  written, the snapshot, its checksums and `.bead/env.json` included: one with a
-  `lib/Project.pm`, and also a local::lib cpanm or Carton made, though every file in it
-  is in a `.packlist` (PER-201). The error says to remove it, and that `bead lib install
-  -L DIR Foo` adds to a lib instead. There's no override flag (`-f` already means
-  installing a dist whose tests fail). `bead carton install` and `bead carmel rollout` keep
-  the front ends' rule and take an installer-made lib (only `lib/`, `bin/`, `man/` and
-  `share/`, every file under `lib/perl5/` or listed in one of its `.packlist`s), so a
-  Carton project's `local/` still rolls out.
+  this cpanfile's rollout: every install of the cpanfile keeps it in sync. A `local/` an
+  installer made is taken over too (what Carton and cpanm -L leave: only `lib/`, `bin/`,
+  `man/` and `share/`, every file under `lib/perl5/` or listed in one of its `.packlist`s),
+  the same rule as `bead carton install` and `bead carmel rollout`: the directory is the
+  project's own `local/`, not a lib somewhere else (PER-201 refused these while `-L DIR`
+  could name `~/perl5`). Only a `local/` with other files (a `lib/Project.pm`, a
+  `notes.txt`) is refused, before anything is built or written, the snapshot, its
+  checksums and `.bead/env.json` included; `bead lib install -L DIR Foo` adds to a lib
+  and never replaces one. The new lib is built next to `local/` and renamed into place,
+  with the old one moved aside and put back if the rename fails, so a failed rollout
+  leaves `local/` as it was and nothing beside it.
 - `bead install --frozen --local` is the deploy step (`--deployment` is an alias, as in
   Carton). It never resolves or writes the snapshot, fails when there's none or
   the cpanfile needs something it doesn't pin, and builds whatever is missing from the
