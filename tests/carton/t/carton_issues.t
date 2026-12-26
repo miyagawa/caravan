@@ -48,6 +48,21 @@ subtest 'an install keeps the files it did not put in the lib' => sub {
     $app->run_ok("install", "--path", "vendor", "--cached");
 };
 
+# Carton #105, #292: the global options work after the command too, but not past the
+# command exec runs
+subtest 'global options after the command' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->run_ok("install", "--verbose");
+    like $app->stdout, qr{^Installing .*/Try/Tiny\.pm$}m, "install --verbose lists the files";
+    $app->run_ok("install", "--no-verbose");
+    unlike $app->stdout, qr{Try/Tiny\.pm}, "--no-verbose doesn't";
+    $app->run_ok("list", "-v");
+    like $app->stdout, qr/^carton v/, "-v is the version";
+    $app->run_ok("exec", "--verbose", "perl", "-e", 'print "@ARGV\n"', "--", "--verbose", "-v");
+    is $app->stdout, "--verbose -v\n", "exec's command keeps its own";
+};
+
 sub snapshot_text { $_[0]->dir->child('cpanfile.snapshot')->slurp }
 
 done_testing;

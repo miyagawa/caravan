@@ -36,26 +36,57 @@ fn fail(e: impl std::fmt::Display) -> ExitCode {
     ExitCode::from(255)
 }
 
+/// Carton's global options: -h, -v (--version), --verbose. `None`: not one.
+fn global_option(a: &str, verbose: &mut bool) -> Option<Option<&'static str>> {
+    match a {
+        "-h" | "--help" => Some(Some("help")),
+        "-v" | "--version" => Some(Some("version")),
+        "--verbose" => {
+            *verbose = true;
+            Some(None)
+        }
+        "--no-verbose" | "--noverbose" => {
+            *verbose = false;
+            Some(None)
+        }
+        _ => None,
+    }
+}
+
 pub fn main(mut args: Vec<String>) -> ExitCode {
     let mut verbose = false;
     let mut front = vec![];
-    // global options, before the command (Carton: -h, -v is --version, --verbose)
+    // global options, before the command
     while let Some(a) = args.first() {
-        match a.as_str() {
-            "-h" | "--help" => front.push("help".to_string()),
-            "-v" | "--version" => front.push("version".to_string()),
-            "--verbose" => verbose = true,
-            "--no-verbose" | "--noverbose" => verbose = false,
-            _ => break,
-        }
+        let Some(cmd) = global_option(a, &mut verbose) else { break };
+        front.extend(cmd.map(String::from));
         args.remove(0);
     }
     front.extend(args);
     let mut args = front;
     let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
-    // `carton install -h` is `carton help install`
-    if cmd != "exec" && cmd != "run" && args.iter().any(|a| a == "-h" || a == "--help") {
-        return help(Some(&cmd));
+    // and after it, as Carton's Getopt::Long reads them anywhere (Carton #105, #292): for
+    // exec and run only up to the command to run, whose own options they are
+    let mut topic = None;
+    let mut rest = vec![];
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--" || ((cmd == "exec" || cmd == "run") && !a.starts_with('-')) {
+            rest.push(a);
+            rest.extend(it.by_ref());
+            break;
+        }
+        match global_option(&a, &mut verbose) {
+            Some(t) => topic = topic.or(t),
+            None => rest.push(a),
+        }
+    }
+    let args = rest;
+    // `carton install -h` is `carton help install`, `carton install -v` the version
+    match topic {
+        Some("help") if cmd != "help" => return help(Some(&cmd)),
+        Some("version") if cmd != "help" => return main(vec!["version".into()]),
+        _ => {}
     }
     match cmd.as_str() {
         "help" => help(args.first().map(|s| s.as_str())),
