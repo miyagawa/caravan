@@ -14,6 +14,10 @@ EOF
     $app->run("bundle");
 
     ok -f ($app->dir . "/vendor/cache/authors/id/D/DO/DOY/Try-Tiny-0.12.tar.gz");
+
+    # Carton::Index names Carton as the writer
+    my $index = `gzip -dc @{[ $app->dir ]}/vendor/cache/modules/02packages.details.txt.gz`;
+    like $index, qr/^Written-By:\s+Carton v/m;
 }
 
 done_testing;

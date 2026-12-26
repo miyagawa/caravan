@@ -2997,7 +2997,9 @@ impl App {
         if !is_main_cli() {
             eprintln!("Writing {}", index_file.display());
         }
-        let text = packages_index(&pkgs, &format!("Carmel v{}", env!("CARGO_PKG_VERSION")));
+        // Carton::Index's generator names the tool that wrote it
+        let generator = if self.carton.is_some() { "Carton" } else { "Carmel" };
+        let text = packages_index(&pkgs, &format!("{generator} v{}", env!("CARGO_PKG_VERSION")));
         let f = std::fs::File::create(&index_file)?;
         let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
         std::io::Write::write_all(&mut gz, text.as_bytes())?;
