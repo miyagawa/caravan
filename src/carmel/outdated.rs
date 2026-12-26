@@ -1,0 +1,351 @@
+//! `bead list --outdated` and `bead audit` (`--fix`): what the snapshot pins against what's newer, and the advisories on it.
+
+use super::*;
+
+impl App {
+    /// The snapshot's CPAN dists with a newer release, and who keeps that release out: a
+    /// requirement on one of the dist's packages (the cpanfile's, or another dist's) that its
+    /// version there doesn't meet, or the cooldown
+    pub(super) fn outdated_rows(&self, snapshot: &Snapshot) -> Result<Vec<Outdated>> {
+        // mirror-only: the cooldown's dates only for a public CPAN mirror's releases (PER-155)
+        let _ = self.sources();
+        let index = self.latest_index(self.mirror().as_deref()).ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
+        let public = self.mirror().is_none_or(|m| crate::cooldown::public_cpan(&m));
+        let cpanfile = self.requirements()?;
+        // the snapshot's dists with a newer release: (dist, its main package, the latest's index entry)
+        let newer: Vec<(&SnapshotDist, String, crate::index::Found)> = snapshot
+            .dists
+            .iter()
+            .filter_map(|d| {
+                if d.pathname.is_empty() {
+                    return None; // from a url or git: no "latest" to compare with
+                }
+                let info = crate::dist::DistnameInfo::new(&d.pathname);
+                let main = info.dist.replace('-', "::");
+                let pkg = if d.provides.contains_key(&main) { main } else { d.provides.keys().next()?.clone() };
+                let found = index.lookup(&pkg)?;
+                let latest = crate::dist::DistnameInfo::new(&found.distfile);
+                if latest.dist != info.dist || found.distfile.ends_with(&strip_pause_prefix(&d.pathname)) {
+                    return None;
+                }
+                if Version::parse(&latest.version).unwrap_or_else(Version::zero) <= Version::parse(&info.version).unwrap_or_else(Version::zero) {
+                    return None;
+                }
+                Some((d, pkg, found))
+            })
+            .collect();
+        // the cooldown's release dates, from MetaCPAN in a request or two, not one each (PER-171)
+        let dated: Vec<String> = newer
+            .iter()
+            .filter(|(_, pkg, f)| crate::cooldown::applies(pkg, Some(&crate::cooldown::dist_name(&f.distfile))))
+            .map(|(_, _, f)| crate::dist::expand_pause_path(&f.distfile))
+            .collect();
+        crate::cooldown::prefetch_dates(&self.http, &cache_dir(), &dated);
+        let mut rows = vec![];
+        for (d, pkg, found) in newer {
+            let info = crate::dist::DistnameInfo::new(&d.pathname);
+            let latest = crate::dist::DistnameInfo::new(&found.distfile);
+            let mut blockers = vec![];
+            let mut by_cpanfile = false;
+            for p in d.provides.keys() {
+                let v = index.lookup(p).filter(|f| f.distfile == found.distfile).and_then(|f| f.version).unwrap_or_else(|| "0".into());
+                if let Some(r) = cpanfile.get(p).filter(|r| !crate::engine::satisfy_version(&v, r)) {
+                    blockers.push(format!("the cpanfile's {p} {}", show_req(r)));
+                    by_cpanfile = true;
+                }
+                for other in &snapshot.dists {
+                    if let Some(r) = other.requirements.get(p).filter(|r| !crate::engine::satisfy_version(&v, r)) {
+                        blockers.push(format!("{}'s {p} {}", other.name, show_req(r)));
+                    }
+                }
+            }
+            // within the cooldown (PER-91): an update won't take it yet
+            let mut by_cooldown = false;
+            if crate::cooldown::applies(&pkg, Some(&latest.dist)) {
+                let cool = crate::cooldown::human(crate::cooldown::secs());
+                match crate::cooldown::release_date(&self.http, &cache_dir(), &crate::dist::expand_pause_path(&found.distfile)) {
+                    Some(date) if crate::cooldown::too_new(date) => {
+                        blockers.push(format!("the cooldown ({} old; cooldown {cool})", crate::cooldown::age(date)));
+                        by_cooldown = true;
+                    }
+                    // not dated on public CPAN: too new (PER-202)
+                    None if public => {
+                        blockers.push(format!("the cooldown ({}; cooldown {cool})", crate::cooldown::unknown_date()));
+                        by_cooldown = true;
+                    }
+                    _ => {}
+                }
+            }
+            rows.push(Outdated { dist: info.dist, current: info.version, latest: latest.version, pkg, blockers, by_cpanfile, by_cooldown });
+        }
+        Ok(rows)
+    }
+
+    /// `bead list --outdated` (PER-77): the snapshot's CPAN dists with a newer release, and
+    /// whether `bead update` takes it or what keeps it out; with the advisories that affect
+    /// the pinned version, and whether the newer release fixes them (PER-115). Exits 1 when
+    /// any is out of date, for CI.
+    pub(super) fn cmd_list_outdated(&self) -> Result<()> {
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
+        let rows = self.outdated_rows(&snapshot)?;
+        let data = if crate::audit::passive_enabled() { crate::audit::load_data(&cache_dir(), crate::audit::Fetch::Refresh).map_err(|e| eprintln!("! Can't check advisories: {e:#}")).ok() } else { None };
+        let w = rows.iter().map(|r| r.dist.len() + r.current.len() + r.latest.len() + 5).max().unwrap_or(0);
+        for r in &rows {
+            println!("{:<w$}  {}", format!("{} {} -> {}", r.dist, r.current, r.latest), r.hint());
+            if let Some(data) = &data {
+                let now = data.affecting(&r.dist, &r.current);
+                if !now.is_empty() {
+                    println!("{:w$}  ! {}", "", advisories_then(data, &r.dist, &r.current, &now, &r.latest));
+                }
+            }
+        }
+        // affected, and no newer release to take: one line, `bead audit` lists them
+        let stuck = data.as_ref().map(|d| crate::audit::affected(d, &snapshot).0).unwrap_or_default().into_iter().filter(|h| !rows.iter().any(|r| r.dist == h.dist)).count();
+        if stuck > 0 {
+            println!("{}", no_fix_line(stuck));
+        }
+        if rows.is_empty() {
+            println!("Every dist in cpanfile.snapshot is the latest release");
+            return Ok(());
+        }
+        std::io::Write::flush(&mut std::io::stdout())?;
+        std::process::exit(1);
+    }
+
+    /// After `bead update` (PER-115): the advisories it fixed, and the ones still open, each
+    /// with what would take the release that fixes them (the cooldown stays; PER-91)
+    pub(super) fn report_advisories(&self, data: &crate::audit::Data, before: &Snapshot) {
+        let Ok(Some(after)) = self.snapshot() else { return };
+        let (old, _) = crate::audit::affected(data, before);
+        let mut fixed = vec![];
+        for h in &old {
+            let new = after.dists.iter().map(crate::audit::dist_version).find(|(d, _)| *d == h.dist).map(|(_, v)| v);
+            let Some(new) = new.filter(|v| *v != h.version) else { continue };
+            let gone: Vec<&crate::audit::Advisory> = h.advisories.iter().copied().filter(|a| !a.affects(&new)).collect();
+            if !gone.is_empty() {
+                fixed.push(format!("  {} {} -> {new}: {}", h.dist, h.version, crate::audit::count(&gone)));
+            }
+        }
+        if !fixed.is_empty() {
+            println!("Advisories fixed by this update:");
+            for f in &fixed {
+                println!("{f}");
+            }
+        }
+        let (open, _) = crate::audit::affected(data, &after);
+        if open.is_empty() {
+            return;
+        }
+        let rows = self.outdated_rows(&after).unwrap_or_default();
+        let (lines, stuck) = still_affected(data, &open, &rows);
+        if !lines.is_empty() {
+            println!("Still affected (see `bead audit`):");
+            for l in &lines {
+                println!("{l}");
+            }
+        }
+        if stuck > 0 {
+            println!("{}", no_fix_line(stuck));
+        }
+    }
+
+    /// `bead audit [--json] [--offline]` (PER-95): exits 1 when a dist is affected
+    pub(super) fn cmd_audit(&self, args: &[String]) -> Result<()> {
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
+        if args.iter().any(|a| a == "--fix") {
+            return self.cmd_audit_fix(&snapshot, args.iter().any(|a| a == "--force"));
+        }
+        let json = args.iter().any(|a| a == "--json");
+        let offline = args.iter().any(|a| a == "--offline");
+        if crate::audit::run(&snapshot, &cache_dir(), json, offline)? {
+            std::io::Write::flush(&mut std::io::stdout())?;
+            std::process::exit(1);
+        }
+        Ok(())
+    }
+
+    /// `bead audit --fix [--force]` (PER-118): `bead update` for the affected dists whose
+    /// newer release fixes their advisories, as `npm audit fix` does. One the cpanfile caps
+    /// below the fix is `bead add 'Foo>=FIXED'` with --force, else a hint; one the cooldown
+    /// holds back gets the --cooldown-exempt hint; one another dist caps, or with no fixed
+    /// release, is reported. Exits 1 while any advisory stays open.
+    pub(super) fn cmd_audit_fix(&self, snapshot: &Snapshot, force: bool) -> Result<()> {
+        let data = crate::audit::load_data(&cache_dir(), crate::audit::Fetch::Refresh)?;
+        let (hits, _) = crate::audit::affected(&data, snapshot);
+        if hits.is_empty() {
+            println!("No dist in cpanfile.snapshot is affected by a known advisory");
+            return Ok(());
+        }
+        let rows = self.outdated_rows(snapshot)?;
+        let (mut update, mut add) = (vec![], vec![]);
+        for h in &hits {
+            let Some(r) = rows.iter().find(|r| r.dist == h.dist) else { continue };
+            // the newest release must fix at least one of them
+            let left = data.affecting(&r.dist, &r.latest).iter().filter(|a| h.advisories.iter().any(|b| b.id == a.id)).count();
+            if left == h.advisories.len() {
+                continue;
+            }
+            let by_others = r.blockers.iter().any(|b| !b.starts_with("the cpanfile's ") && !b.starts_with("the cooldown "));
+            if r.blockers.is_empty() {
+                update.push(r.pkg.clone());
+            } else if force && r.by_cpanfile && !r.by_cooldown && !by_others {
+                add.push((r.pkg.clone(), r.latest.clone()));
+            }
+        }
+        if update.is_empty() && add.is_empty() {
+            println!("No fix to take now");
+        }
+        // each step on a fresh App: this one has the cpanfile as it was read for the analysis,
+        // and bead add changes it
+        if !add.is_empty() {
+            // widening the cpanfile's range: bead add writes it, installs and rewrites the
+            // snapshot; in each phase whose requirement keeps the fix out (runtime, if none does)
+            let cf = self.cpanfile()?;
+            let mut by_phase: Vec<(String, Vec<String>)> = vec![];
+            for (pkg, latest) in &add {
+                // the phases whose own requirement (outside any feature) is what keeps it out
+                let mut phases: Vec<String> = cf.prereqs.map.iter().filter(|((_, rel), _)| rel == "requires").filter_map(|((p, _), m)| m.get(pkg).filter(|v| !crate::engine::satisfy_version(latest, v)).map(|_| p.clone())).collect();
+                if phases.is_empty() {
+                    phases.push("runtime".into());
+                }
+                for p in phases {
+                    let spec = format!("{pkg}>={latest}");
+                    match by_phase.iter_mut().find(|(q, _)| *q == p) {
+                        Some((_, specs)) if !specs.contains(&spec) => specs.push(spec),
+                        Some(_) => {}
+                        None => by_phase.push((p, vec![spec])),
+                    }
+                }
+            }
+            for (phase, specs) in by_phase {
+                let args: Vec<String> = ["--phase".to_string(), phase].into_iter().chain(specs).collect();
+                self.again().cmd_add(&args)?;
+            }
+        }
+        let app = self.again();
+        if !update.is_empty() {
+            let now = app.snapshot()?.ok_or_else(|| anyhow!("cpanfile.snapshot went away\n"))?;
+            app.update_or_install(Some(&now), &update)?;
+        }
+        // what it fixed, and what's still open with the command that takes each fix
+        app.report_advisories(&data, snapshot);
+        let open = app.snapshot().ok().flatten().map(|s| !crate::audit::affected(&data, &s).0.is_empty()).unwrap_or(true);
+        if open {
+            std::io::Write::flush(&mut std::io::stdout())?;
+            std::process::exit(1);
+        }
+        Ok(())
+    }
+}
+
+/// A snapshot dist with a newer release (`bead list --outdated`)
+pub(super) struct Outdated {
+    pub(super) dist: String,
+    pub(super) current: String,
+    pub(super) latest: String,
+    /// the package `bead update` takes it by
+    pub(super) pkg: String,
+    /// what keeps the latest release out
+    pub(super) blockers: Vec<String>,
+    pub(super) by_cpanfile: bool,
+    pub(super) by_cooldown: bool,
+}
+
+impl Outdated {
+    /// whether `bead update` takes the latest release, or what keeps it out and how to take it
+    pub(super) fn hint(&self) -> String {
+        let (pkg, new) = (&self.pkg, &self.latest);
+        if self.blockers.is_empty() {
+            return format!("`bead update {pkg}` takes it");
+        }
+        let mut takes = vec![];
+        if self.by_cpanfile {
+            takes.push(format!("`bead add '{pkg}>={new}'`"));
+        }
+        if self.by_cooldown {
+            takes.push(format!("`bead update --cooldown-exempt {pkg} {pkg}`"));
+        }
+        let hint = if takes.is_empty() { String::new() } else { format!("; {} to take it", takes.join(" and ")) };
+        format!("held back by {}{hint}", self.blockers.join(", "))
+    }
+}
+
+/// After an update: a line for each affected dist whose newer release fixes some of its
+/// advisories, or is affected too while a later fix is known, with what takes it; and how
+/// many dists have no newer release, or only advisories no release fixes (`bead audit`
+/// lists those, so they don't take a line each on every update)
+pub(super) fn still_affected(data: &crate::audit::Data, open: &[crate::audit::Hit], rows: &[Outdated]) -> (Vec<String>, usize) {
+    let (mut lines, mut stuck) = (vec![], 0);
+    for h in open {
+        let Some(r) = rows.iter().find(|r| r.dist == h.dist).filter(|_| !h.advisories.iter().all(|a| a.unfixed())) else {
+            stuck += 1;
+            continue;
+        };
+        let left = data.affecting(&r.dist, &r.latest).iter().filter(|a| h.advisories.iter().any(|b| b.id == a.id)).count();
+        let then = if left == h.advisories.len() {
+            format!("{} is affected too", r.latest)
+        } else {
+            let what = if left == 0 { "them".to_string() } else { format!("{} of them", h.advisories.len() - left) };
+            format!("{} fixes {what}: {}", r.latest, r.hint())
+        };
+        lines.push(format!("  {} {}: {}; {then}", h.dist, h.version, crate::audit::count(&h.advisories)));
+    }
+    (lines, stuck)
+}
+
+/// "! 2 dists have advisories with no fixed release yet (see `bead audit`)"
+pub(super) fn no_fix_line(n: usize) -> String {
+    format!("! {n} {} advisories with no fixed release yet (see `bead audit`)", if n == 1 { "dist has" } else { "dists have" })
+}
+
+/// "4 advisories (1 critical, 1 high, 2 unrated) affect 1.0030; 1.0056 fixes them"
+pub(super) fn advisories_then(data: &crate::audit::Data, dist: &str, current: &str, now: &[&crate::audit::Advisory], latest: &str) -> String {
+    let left = data.affecting(dist, latest).iter().filter(|a| now.iter().any(|b| b.id == a.id)).count();
+    let then = if left == 0 {
+        format!("{latest} fixes {}", if now.len() == 1 { "it" } else { "them" })
+    } else if left == now.len() {
+        format!("{latest} is affected too")
+    } else {
+        format!("{latest} fixes {} of them", now.len() - left)
+    };
+    format!("{} {} {current}; {then}", crate::audit::count(now), if now.len() == 1 { "affects" } else { "affect" })
+}
+
+/// bead diff (PER-115): the advisories each change fixes or brings in, by CVE (or CPANSA id
+/// when there's none yet): "Plack 1.0030 -> 1.0057 fixes 4 advisories (...): CVE-...".
+pub(super) fn advisory_changes(data: &crate::audit::Data, changes: &[SnapshotChange]) -> Vec<String> {
+    let names = |advs: &[&crate::audit::Advisory]| {
+        let mut ids: Vec<String> = vec![];
+        for a in advs {
+            let id = a.cves.first().cloned().unwrap_or_else(|| a.id.clone());
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        const MAX: usize = 6;
+        let more = if ids.len() > MAX { format!(", ... ({} more)", ids.len() - MAX) } else { String::new() };
+        format!("{}{more}", ids.into_iter().take(MAX).collect::<Vec<_>>().join(", "))
+    };
+    let mut out = vec![];
+    for c in changes {
+        let old = c.old.as_ref().map(|o| data.affecting(&c.dist, &o.version)).unwrap_or_default();
+        let new = c.new.as_ref().map(|n| data.affecting(&c.dist, &n.version)).unwrap_or_default();
+        let fixed: Vec<&crate::audit::Advisory> = old.iter().copied().filter(|a| !new.iter().any(|b| b.id == a.id)).collect();
+        let brought: Vec<&crate::audit::Advisory> = new.iter().copied().filter(|a| !old.iter().any(|b| b.id == a.id)).collect();
+        let head = match (&c.old, &c.new) {
+            (Some(o), Some(n)) => format!("{} {} -> {}", c.dist, o.version, n.version),
+            (None, Some(n)) => format!("{} {} (added)", c.dist, n.version),
+            (Some(o), None) => format!("{} {} (removed)", c.dist, o.version),
+            (None, None) => continue,
+        };
+        if !fixed.is_empty() {
+            let verb = if c.new.is_some() { "fixes" } else { "takes away" };
+            out.push(format!("{head} {verb} {}: {}", crate::audit::count(&fixed), names(&fixed)));
+        }
+        if !brought.is_empty() {
+            let verb = if c.old.is_some() { "brings in" } else { "comes with" };
+            out.push(format!("{head} {verb} {}: {}", crate::audit::count(&brought), names(&brought)));
+        }
+    }
+    out
+}

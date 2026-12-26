@@ -1,0 +1,154 @@
+//! cpanfile.snapshot.sha256: the archives' hashes, written next to the snapshot and checked by `bead install --frozen`.
+
+use super::*;
+
+impl App {
+    pub(super) fn integrity_path(&self) -> PathBuf {
+        PathBuf::from(format!("{}.sha256", self.snapshot_path().display()))
+    }
+
+    /// cpanfile.snapshot.sha256: the archive hash of every dist in the snapshot, so that the
+    /// same bytes get installed everywhere. A artifact built from other bytes than the
+    /// lock says is refused. Kept beside the snapshot (Carton's parser rejects unknown keys).
+    /// The hashes to lock for these artifacts; an error if one was built from other bytes
+    /// than the lock says.
+    pub(super) fn locked_hashes(&self, artifacts: &[&Artifact]) -> Result<BTreeMap<String, String>> {
+        let path = self.integrity_path();
+        if !integrity_enabled() {
+            return Ok(BTreeMap::new());
+        }
+        let old = read_integrity(&path)?;
+        let mut new = BTreeMap::new();
+        for a in artifacts {
+            let p = a.pathname();
+            if p.is_empty() {
+                continue;
+            }
+            // an artifact built before bead recorded hashes: the archive in the download cache
+            let got = a.sha256().map(String::from).or_else(|| self.cached_archives(p).first().and_then(|f| crate::perls::sha256_file(f).ok()));
+            match (got, old.get(p).cloned()) {
+                (Some(got), Some(want)) if got != want => bail!(
+                    "the artifact {} was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; {}\n",
+                    a.distname(),
+                    path.display(),
+                    self.reinstall_hint(a.package(), "from a fresh download", &path)
+                ),
+                (Some(h), _) | (None, Some(h)) => {
+                    new.insert(p.to_string(), h);
+                }
+                (None, None) => {}
+            }
+        }
+        Ok(new)
+    }
+
+    /// --frozen: the artifacts must match the lock's hashes; nothing is written. `snapshot`
+    /// is the one the install resolved, cpanfile.snapshot as it is (--frozen doesn't change it).
+    pub(super) fn check_integrity_only(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
+        if integrity_enabled() {
+            // nothing to check the archives against: say so, a CI run counts on it
+            if native() && !self.integrity_path().exists() {
+                eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `bead install` without --frozen to write it, and commit it.");
+            }
+            self.check_locked_paths(artifacts, snapshot)?;
+            self.locked_hashes(artifacts)?;
+        }
+        Ok(())
+    }
+
+    /// --frozen: an artifact of a dist the snapshot locks must be built from the snapshot's
+    /// archive. Its hash is locked by that pathname, so a build of another author's dist of
+    /// the same name and version would have nothing to be checked against: refused when the
+    /// lock has a hash for the snapshot's archive (PER-147).
+    pub(super) fn check_locked_paths(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
+        let Some(snapshot) = snapshot else { return Ok(()) };
+        let lock = read_integrity(&self.integrity_path())?;
+        let locked: HashMap<&str, String> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty()).map(|d| (d.name.as_str(), crate::dist::expand_pause_path(&d.pathname))).collect();
+        // an install publishes the .sha256 before the snapshot (Publication): cut short
+        // between the two renames, the .sha256 hashes archives the snapshot doesn't have
+        let in_snapshot: HashSet<String> = snapshot.dists.iter().map(|d| crate::dist::expand_pause_path(&d.pathname)).collect();
+        let mut extra: Vec<&str> = lock.keys().map(String::as_str).filter(|p| !in_snapshot.contains(&crate::dist::expand_pause_path(p))).collect();
+        if !extra.is_empty() {
+            extra.sort();
+            let more = if extra.len() > 1 { format!(" and {} more", extra.len() - 1) } else { String::new() };
+            bail!(
+                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `{} install` without --frozen to write both again, or restore both from version control.\n",
+                self.integrity_path().display(),
+                extra[0],
+                self.snapshot_path().display(),
+                self.prog()
+            );
+        }
+        for a in artifacts {
+            let Some(want) = locked.get(a.distname().as_str()) else { continue };
+            if !same_pause_path(a.pathname(), want) && lock.contains_key(want) {
+                let got = if a.pathname().is_empty() { "another source".to_string() } else { a.pathname().to_string() };
+                bail!(
+                    "the artifact {} was built from {got}, but cpanfile.snapshot locks {want} and {} has its hash. {}\n",
+                    a.distname(),
+                    self.integrity_path().display(),
+                    capitalize(&self.reinstall_hint(a.package(), "from the snapshot's archive", &self.integrity_path()))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// cpanfile.snapshot.sha256 for `artifacts` and the `kept` pins' old hashes, staged;
+    /// an error if an artifact was built from other bytes than the lock says
+    pub(super) fn stage_integrity(&self, artifacts: &[&Artifact], kept: &[String], publication: &mut Publication) -> Result<()> {
+        if !integrity_enabled() {
+            return Ok(());
+        }
+        let path = self.integrity_path();
+        let old = read_integrity(&path)?;
+        let mut new = self.locked_hashes(artifacts)?;
+        for p in kept {
+            if let Some(h) = old.get(p) {
+                new.insert(p.clone(), h.clone());
+            }
+        }
+        if new.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        let text: String = new.iter().map(|(p, h)| format!("{h}  {p}\n")).collect();
+        publication.add(path, text);
+        Ok(())
+    }
+}
+
+/// Integrity hashes (cpanfile.snapshot.sha256) are on unless BEAD_NO_INTEGRITY is set.
+pub(super) fn integrity_enabled() -> bool {
+    std::env::var_os("BEAD_NO_INTEGRITY").is_none_or(|v| v.is_empty() || v == "0")
+}
+
+/// sha256 of a CPAN archive in the download cache (any mirror's), if it's there
+/// `<sha256>  <pathname>` lines. No file is no lock; any other read error, or a line that
+/// isn't one of those, is an error rather than a lock that checks nothing (PER-116).
+pub(super) fn read_integrity(path: &Path) -> Result<HashMap<String, String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(e) => bail!("Can't read {}: {e}\n", path.display()),
+    };
+    parse_integrity(&text).map_err(|e| anyhow!("{}: {e}\n", path.display()))
+}
+
+pub(super) fn parse_integrity(text: &str) -> Result<HashMap<String, String>, String> {
+    let mut m = HashMap::new();
+    for (n, l) in text.lines().enumerate() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let (h, p) = l.split_once("  ").map(|(h, p)| (h.trim(), p.trim())).ok_or_else(|| format!("line {} isn't `<sha256>  <pathname>`", n + 1))?;
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) || p.is_empty() {
+            return Err(format!("line {} isn't `<sha256>  <pathname>`", n + 1));
+        }
+        if let Some(old) = m.insert(p.to_string(), h.to_ascii_lowercase())
+            && old != h.to_ascii_lowercase()
+        {
+            return Err(format!("{p} is listed twice, with different hashes"));
+        }
+    }
+    Ok(m)
+}
