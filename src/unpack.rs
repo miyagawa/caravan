@@ -426,6 +426,9 @@ impl Untar<'_, '_> {
         ar.set_preserve_permissions(true);
         ar.set_overwrite(true);
         let mut tops: Tops = vec![];
+        // a file dated in the future is dated now: make would otherwise find Makefile.PL
+        // newer than the Makefile it writes, and stop (cpanminus #578)
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(u64::MAX, |d| d.as_secs());
         // directories made so far: a create_dir_all per entry is a stat per path component (PER-59)
         let mut made: HashSet<PathBuf> = HashSet::new();
         for entry in ar.entries()? {
@@ -506,7 +509,7 @@ impl Untar<'_, '_> {
                     bail!("extracting {}: the archive ends inside it ({} of {size} bytes)", rel.display(), data.len());
                 }
                 let mode = entry.header().mode().unwrap_or(0o644);
-                let mtime = entry.header().mtime().unwrap_or(0);
+                let mtime = entry.header().mtime().unwrap_or(0).min(now);
                 if tx.send(FileJob { out, data, mode, mtime }).is_err() {
                     bail!("extracting {}: writer stopped", rel.display());
                 }
@@ -515,6 +518,9 @@ impl Untar<'_, '_> {
             entry.unpack(&out).with_context(|| format!("extracting {}", rel.display()))?;
             if ty.is_file() && std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) != size {
                 bail!("extracting {}: the archive ends inside it ({size} bytes claimed)", rel.display());
+            }
+            if ty.is_file() && entry.header().mtime().is_ok_and(|m| m > now) {
+                let _ = File::options().write(true).open(&out).and_then(|f| f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(now)));
             }
             if ty.is_dir() {
                 made.insert(out.clone());
@@ -666,6 +672,28 @@ mod tests {
         assert_eq!(mtime, std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000));
         // unpacking again over the read-only files works
         super::unpack(&tgz, &out, &crate::settings::Settings::env()).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// a file dated in the future is dated now, small or large (cpanminus #578)
+    #[test]
+    fn future_mtimes_clamped() {
+        let tmp = tmpdir("future");
+        let future = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 86400 * 365;
+        let mut b = tar::Builder::new(Vec::new());
+        for (path, data) in [("Foo-1.0/Makefile.PL", vec![b'#'; 10]), ("Foo-1.0/big.dat", vec![0u8; (super::IN_MEMORY + 1) as usize])] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_mode(0o644);
+            h.set_mtime(future);
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, path, &data[..]).unwrap();
+        }
+        let (dir, _) = unpack_bytes(&tmp, "Foo-1.0.tar.gz", &gz(&b.into_inner().unwrap()));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        for f in ["Makefile.PL", "big.dat"] {
+            assert!(std::fs::metadata(dir.join(f)).unwrap().modified().unwrap() < later, "{f}");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
