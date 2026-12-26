@@ -1282,7 +1282,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     };
     drop(engine);
     let _ = std::fs::remove_dir_all(&staging);
-    let mut failed = false;
+    let mut failed = 0;
     let mut installed = vec![];
     for (a, r) in results {
         match r {
@@ -1292,16 +1292,17 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                     event::cpm::install_failed(&a.distname());
                 }
                 eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
-                failed = true;
+                failed += 1;
             }
         }
     }
+    let failed_any = failed > 0;
     trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
     if cpm {
         // cpm's: the install phase's lines, the failures again and the count; or that the
         // project's requirements were all there already
-        if x.quiet_satisfied_targets && ok && !failed && closure.is_empty() && report.roots.iter().all(|(_, o)| matches!(o, engine::DepOutcome::Satisfied)) {
+        if x.quiet_satisfied_targets && ok && !failed_any && closure.is_empty() && report.roots.iter().all(|(_, o)| matches!(o, engine::DepOutcome::Satisfied)) {
             eprintln!("All requirements are satisfied.");
             return ExitCode::SUCCESS;
         }
@@ -1310,16 +1311,22 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             event::report(false, false, &event::Event::RolledOut { into: std::path::Path::new(&where_), dists: &dists, lines: event::RolloutLines::Nothing });
         }
         event::report(false, false, &event::Event::Installed { n: installed.len(), into: &where_, kept });
-        if !ok || failed || event::cpm::any_failed() {
+        if !ok || failed_any || event::cpm::any_failed() {
             event::cpm::after_failure(&bead_home().join("build.log"), a.show_build_log_on_failure);
         }
-    } else if !closure.is_empty() {
-        event::report(a.verbose, lib_dest.is_some(), &event::Event::Installed { n: closure.len(), into: &where_, kept });
+    } else {
+        // the dists that went in, not those that were to (PER-205)
+        if !installed.is_empty() {
+            event::report(a.verbose, lib_dest.is_some(), &event::Event::Installed { n: installed.len(), into: &where_, kept });
+        }
+        if failed_any {
+            eprintln!("! {} of {} failed to install into {}", failed, if closure.len() == 1 { "1 dist".to_string() } else { format!("{} dists", closure.len()) }, where_);
+        }
     }
     if let (Some(dest), Some(perl)) = (&lib_dest, &lib_perl) {
         libs::finish(dest, perl, &layout, &installed);
     }
-    if ok && !failed { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    if ok && !failed_any { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
 fn main() -> ExitCode {
