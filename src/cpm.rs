@@ -38,6 +38,7 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-comp
       --color / --no-color        (default: when stdout is a terminal)
       --configure-timeout/--build-timeout/--test-timeout SECS
       --target-perl VERSION       resolve as if the perl were VERSION (its core modules, requires perl)
+      --experimental-config FILE  read, but its distribution_custom is ignored: use distroprefs
   Accepted and ignored: --home, --prebuilt, --retry, --show-progress, --exclude-vendor
   Not supported: --sudo
 ";
@@ -176,6 +177,12 @@ fn install(args: &[String]) -> ExitCode {
             "--prebuilt" | "--no-prebuilt" | "--retry" | "--no-retry" | "--show-progress" | "--no-show-progress" | "--exclude-vendor"
             | "--no-exclude-vendor" | "--static-install" => {}
             "--target-perl" => x.target_perl = Some(need!()),
+            "--experimental-config" => {
+                if let Err(e) = experimental_config(&need!()) {
+                    eprintln!("{e}");
+                    return ExitCode::from(1);
+                }
+            }
             "--sudo" => {
                 eprintln!("{k} isn't supported by bead's cpm");
                 return ExitCode::from(2);
@@ -304,6 +311,21 @@ fn install(args: &[String]) -> ExitCode {
         a.mirror.push("https://cpan.metacpan.org/".into());
     }
     crate::install_with(a, x)
+}
+
+/// cpm's --experimental-config FILE: a JSON file whose `distribution_custom` list gives
+/// build settings by a pattern on the dist's URL. It's read and checked as cpm reads it (a
+/// file that isn't there or isn't JSON is an error), and its settings are ignored with a
+/// warning: bead's per-distribution build settings are distroprefs (BEAD_DISTROPREFS), and
+/// a cpanfile's configure_args and env.
+fn experimental_config(path: &str) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("invalid json file, {path}: {e}"))?;
+    let n = v.get("distribution_custom").and_then(|c| c.as_array()).map_or(0, Vec::len);
+    if n > 0 {
+        eprintln!("WARN bead ignores --experimental-config's distribution_custom ({n} {}); use distroprefs (BEAD_DISTROPREFS) for per-distribution build settings", if n == 1 { "entry" } else { "entries" });
+    }
+    Ok(())
 }
 
 /// The modules `cpm install -` reads from stdin: every word of each line, but for blank lines

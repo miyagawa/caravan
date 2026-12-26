@@ -2,9 +2,10 @@
 # which every argument is a module (Getopt::Long's end of options, as in cpm). The cpanfile
 # is read with the perl a plenv shim on PATH names, not through the shim. Each dist's
 # .meta/<dist> gets cpanm's two files, read-only, as ExtUtils::Install leaves them. As in
-# cpm: a path target is named by its absolute file:// URL (not file://./x); --reinstall
-# installs a target again from its build, not building it and what it needs to build again
-# (cpm #309); `-` reads the modules from stdin (cpm #245).
+# cpm: `-` reads the modules from stdin (cpm #245); --reinstall installs a target again from
+# its build, not building it and what it needs to build again (cpm #309); a path target is
+# named by its absolute file:// URL; --experimental-config is read (its settings ignored,
+# with a warning).
 use strict;
 use Test::More;
 use File::Temp ();
@@ -140,6 +141,21 @@ subtest 'a path target is named by its absolute file:// URL' => sub {
     is $app->exit_code, 0 or diag $app->stderr;
     my $abs = $app->dir->realpath;
     like $app->stderr, qr{^DONE build file://\Q$abs\E/One\.tar\.gz$}m, "file://$abs/One.tar.gz" or diag $app->stderr;
+};
+
+subtest '--experimental-config' => sub {
+    my $app = cli(clean => 1);
+    my $lib = File::Temp::tempdir(CLEANUP => 1);
+    $app->write_file("config.json", '{"distribution_custom":[{"match":"/Bead-CpmArgsOne-","config":{"configure_args":["X=1"]}}]}');
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, "--experimental-config", "config.json", $one);
+    is $app->exit_code, 0, "accepted" or diag $app->stderr;
+    like $app->stderr, qr/WARN bead ignores --experimental-config's distribution_custom \(1 entry\); use distroprefs/, "its settings ignored, with a warning";
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, "--experimental-config", "nope.json", $one);
+    isnt $app->exit_code, 0, "a missing file is an error";
+    $app->write_file("bad.json", "{");
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, "--experimental-config", "bad.json", $one);
+    isnt $app->exit_code, 0, "so is a file that isn't JSON";
+    like $app->stderr, qr/invalid json file, bad\.json/;
 };
 
 subtest '--help lists snapshot for -r' => sub {

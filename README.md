@@ -1101,6 +1101,8 @@ Running it under that name selects the corresponding commands and options.
 * `bead cpm install -` reads the modules from stdin, as cpm does. `--reinstall`
   installs the targets again from the builds bead has, as cpm does from its
   prebuilt ones; `bead lib install --reinstall` builds them again.
+  `--experimental-config FILE` is read, but its `distribution_custom` settings are
+  ignored with a warning: use [distroprefs](#cpanpm-distroprefs) instead.
 * `bead cpm install --cpanfile <(curl -sL URL)` and `bead cpanm --installdeps
   --cpanfile <(...) .` read a cpanfile from a pipe, as cpm and cpanm do. Its local
   `file:` urls are relative to the working directory. A project command can't
