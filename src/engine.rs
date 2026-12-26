@@ -815,7 +815,7 @@ impl Engine {
                 for &r in &roots {
                     walk(r, 0, &nodes, &children, &mut |i, _, pre| {
                         if !pre {
-                            println!("{}", nodes[i].3.as_ref().map(|p| p.trim_start_matches("authors/id/").to_string()).unwrap_or_else(|| nodes[i].2.clone()));
+                            println!("{}", nodes[i].3.as_deref().map(format_dist).unwrap_or_else(|| nodes[i].2.clone()));
                         }
                     });
                 }
@@ -3808,6 +3808,18 @@ fn normal_version(v: &str) -> String {
     format!("v{}.{}.{}", major, n(&frac[0..3]), n(&frac[3..6]))
 }
 
+/// A dist for `--scandeps --format=dists`, as Menlo's format_dist spells it: `AUTHOR/FILE`
+/// ("E/ET/ETHER/Try-Tiny-0.32.tar.gz" -> "ETHER/Try-Tiny-0.32.tar.gz"). A path that isn't a
+/// PAUSE one (a URL) prints as it is.
+fn format_dist(path: &str) -> String {
+    let path = path.trim_start_matches("authors/id/");
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        [a, ab, author, .., file] if a.len() == 1 && ab.len() == 2 && !path.contains("://") => format!("{author}/{file}"),
+        _ => path.to_string(),
+    }
+}
+
 /// Put the cached archive `c` at `dest`: link (or copy) it to a new name, then rename that over
 /// dest. dest may already be a link to `c` (a second fetch of the same archive), and copying
 /// onto it would truncate the cached file itself.
@@ -3823,6 +3835,14 @@ fn place_cached(c: &Path, dest: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use super::uninstall::path_under;
+
+    #[test]
+    fn scandeps_dist_format() {
+        assert_eq!(format_dist("authors/id/E/ET/ETHER/Try-Tiny-0.32.tar.gz"), "ETHER/Try-Tiny-0.32.tar.gz");
+        assert_eq!(format_dist("E/ET/ETHER/Try-Tiny-0.32.tar.gz"), "ETHER/Try-Tiny-0.32.tar.gz");
+        assert_eq!(format_dist("authors/id/M/MI/MIYAGAWA/sub/Foo-1.0.tar.gz"), "MIYAGAWA/Foo-1.0.tar.gz");
+        assert_eq!(format_dist("https://example.com/Foo-1.0.tar.gz"), "https://example.com/Foo-1.0.tar.gz");
+    }
 
     /// two sources with one archive name are two owners; a PAUSE path without an author
     /// stays in `_`
