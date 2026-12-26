@@ -1,7 +1,8 @@
 # bead: under a cooldown, a release whose upload date isn't known (MetaCPAN hasn't indexed a
 # fresh upload yet, or can't be reached) counts as too new: bead skips it for the newest
 # older release with a known date, and says so. Without a cooldown it's used as is.
-# The releases are a stand-in CPAN (Bead::Test::Web): 1.0 dated 2010, 2.0 not on MetaCPAN.
+# The releases are a stand-in CPAN (Bead::Test::Web): 1.0 dated 2010, 2.0 not on MetaCPAN,
+# and no CHECKSUMS to date it by (cooldown_checksums.t has those).
 use strict;
 use Test::More;
 use Bead::Test;

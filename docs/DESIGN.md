@@ -1547,8 +1547,11 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   the Picker's workers wait for one request); it's parsed as a literal, never run in perl,
   and its PGP signature isn't checked (it comes over https). It follows the release-data
   source policy as MetaCPAN does (nothing under --cached or mirror-only with a DarkPAN).
-  BackPAN serves no CHECKSUMS (404 for every author directory tried), so a deleted release
-  is dated by MetaCPAN only. A release from a DarkPAN mirror, which MetaCPAN never dates, is
+  A release the file doesn't list isn't new (PAUSE lists an upload as it's made; mirrors
+  can't be ahead of it): deleted from CPAN, it's on BackPAN only, which serves no CHECKSUMS
+  (404 for every author directory tried). It isn't held back (`cooldown::NOT_NEW`) and
+  nothing is cached for it. Only when the file can't be read (www.cpan.org unreachable, a
+  404, not a CHECKSUMS file) does the release count as too new. A release from a DarkPAN mirror, which MetaCPAN never dates, is
   used as before, and its author's CHECKSUMS aren't asked for. Public CPAN is a
   fixed host list (`engine::public_cpan_host`): a regional or any other mirror is treated
   like a DarkPAN for unknown dates, so an upload whose date isn't known yet passes the

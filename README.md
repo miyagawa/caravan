@@ -642,9 +642,11 @@ number means days. The maximum is seven days. bead checks release dates
 on MetaCPAN and caches them. When MetaCPAN has no date for a CPAN release (it
 never indexed it, or it can't be reached), bead reads the upload day from the
 author's `CHECKSUMS` file on www.cpan.org and counts the release as uploaded at
-the end of that day (UTC). A CPAN release whose date still isn't known counts
-as too new: a fresh upload reaches the mirrors before MetaCPAN lists it. A
-release deleted from CPAN is only dated by MetaCPAN. bead takes the newest
+the end of that day (UTC). PAUSE lists every upload there the moment it's made,
+so a release missing from that file isn't new (it was deleted from CPAN) and
+isn't held back. A CPAN release whose date can't be checked at all (neither
+MetaCPAN nor www.cpan.org answers) counts as too new: a fresh upload reaches
+the mirrors before MetaCPAN lists it. bead takes the newest
 older release with a known date instead, and says so, or fails naming the
 cooldown when there's none. Releases from a DarkPAN mirror aren't on MetaCPAN,
 so bead uses them as they are; the limit only skips one with a known date.

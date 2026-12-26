@@ -8,9 +8,10 @@
 //! When MetaCPAN gives a public CPAN release no date (it never indexed it, its name reads
 //! differently there, or it can't be reached), the author directory's CHECKSUMS on
 //! www.cpan.org is asked next (PER-238): PAUSE writes each file's upload day (UTC) there,
-//! taken as that day's last second so a release never looks older than it is. BackPAN
-//! serves no CHECKSUMS, so a deleted release has only MetaCPAN.
-//! A public CPAN release whose date still isn't known counts as too new (PER-202): a fresh
+//! taken as that day's last second so a release never looks older than it is. PAUSE lists
+//! an upload there the moment it's made, so a release missing from a file bead could read
+//! isn't new (deleted from CPAN, on BackPAN only, which serves no CHECKSUMS): not held back.
+//! A public CPAN release whose date can't be checked at all counts as too new (PER-202): a fresh
 //! upload is on the mirrors and in 02packages before MetaCPAN's API has it, and that's the
 //! upload a cooldown is for. A DarkPAN's releases aren't on MetaCPAN or CPAN, so the
 //! cooldown doesn't hold them back for that, and their authors' CHECKSUMS aren't asked for.
@@ -525,7 +526,9 @@ pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str, public: bool)
 /// releases dated at once (the Picker's workers) wait for one request rather than each
 /// making its own.
 type Dates = std::collections::HashMap<String, u64>;
-static CHECKSUMS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<OnceLock<Dates>>>>> = std::sync::Mutex::new(None);
+/// a directory's CHECKSUMS, read once: None when it couldn't be
+type DirCell = std::sync::Arc<OnceLock<Option<Dates>>>;
+static CHECKSUMS: std::sync::Mutex<Option<std::collections::HashMap<String, DirCell>>> = std::sync::Mutex::new(None);
 
 /// www.cpan.org couldn't be reached: not asked again this run
 static CPAN_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -543,27 +546,37 @@ fn checksums_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> 
         return None;
     }
     let cell = CHECKSUMS.lock().unwrap().get_or_insert_with(Default::default).entry(dir.to_string()).or_default().clone();
-    let dates = cell.get_or_init(|| fetch_checksums(http, dir));
-    let t = *dates.get(file)?;
+    let dates = cell.get_or_init(|| fetch_checksums(http, dir)).as_ref()?;
+    let Some(&t) = dates.get(file) else {
+        // PAUSE lists an upload the moment it's made, so one missing from the file isn't new
+        // (deleted from CPAN, still on BackPAN): no date to cache, but not held back
+        crate::trace::mark(|| format!("{pathname}: not in {dir}/CHECKSUMS, so not a new upload"));
+        return Some(NOT_NEW);
+    };
     crate::trace::mark(|| format!("{pathname}: dated by {dir}/CHECKSUMS, as MetaCPAN gave no date"));
     remember(cache_dir, pathname, t);
     Some(t)
 }
 
-/// The upload dates in `dir`'s CHECKSUMS on www.cpan.org; empty for none, or when it can't
-/// be reached (then for the rest of the run)
-fn fetch_checksums(http: &Http, dir: &str) -> Dates {
+/// What `release_date` answers for a release its author's CHECKSUMS doesn't list: the epoch,
+/// older than any cooldown
+pub const NOT_NEW: u64 = 0;
+
+/// The upload dates in `dir`'s CHECKSUMS on www.cpan.org. None when it couldn't be read: not
+/// there (a CPAN author directory always has one), not a CHECKSUMS file, or www.cpan.org
+/// can't be reached (then for the rest of the run)
+fn fetch_checksums(http: &Http, dir: &str) -> Option<Dates> {
     use std::sync::atomic::Ordering;
     if CPAN_DOWN.load(Ordering::Relaxed) {
-        return Dates::new();
+        return None;
     }
     match http.get_string(&web(&format!("https://www.cpan.org/authors/id/{dir}/CHECKSUMS"))) {
         Ok(Some(text)) => parse_checksums(&text),
-        Ok(None) => Dates::new(),
+        Ok(None) => None,
         Err(e) => {
             crate::trace::mark(|| format!("www.cpan.org can't be reached, not asking it for CHECKSUMS again: {e}"));
             CPAN_DOWN.store(true, Ordering::Relaxed);
-            Dates::new()
+            None
         }
     }
 }
@@ -571,22 +584,22 @@ fn fetch_checksums(http: &Http, dir: &str) -> Dates {
 /// A CHECKSUMS file's upload dates: file name -> the last second of its `mtime` day (UTC).
 /// The file is a Perl hash literal (`$cksum = { 'Foo-1.0.tar.gz' => { 'mtime' =>
 /// '2019-05-06', ... }, ... };`), usually inside a PGP clear-signature, which is skipped:
-/// it's read here, never run. Anything unreadable gives no dates.
-fn parse_checksums(text: &str) -> Dates {
+/// it's read here, never run. None for anything unreadable: then nothing is known.
+fn parse_checksums(text: &str) -> Option<Dates> {
     let mut dates = Dates::new();
-    let Some(start) = text.find("$cksum") else { return dates };
+    let start = text.find("$cksum")?;
     let mut p = PerlLit { s: &text.as_bytes()[start + "$cksum".len()..], i: 0 };
     if !p.eat(b"=") {
-        return dates;
+        return None;
     }
-    let Some(Lit::Hash(files)) = p.value(0) else { return dates };
+    let Some(Lit::Hash(files)) = p.value(0) else { return None };
     for (file, v) in files {
         let Lit::Hash(fields) = v else { continue };
         if let Some(t) = fields.iter().find(|(k, _)| k == "mtime").and_then(|(_, v)| if let Lit::Str(d) = v { end_of_day(d) } else { None }) {
             dates.insert(file, t);
         }
     }
-    dates
+    Some(dates)
 }
 
 /// `2019-05-06` -> the last second of that day, UTC
@@ -918,16 +931,16 @@ __END__
 iQIzBAEBCgAdFiEERYTXieaC+fU7OS8YN9B5QSzJAy4FAmstsJEACgkQN9B5QSzJ
 -----END PGP SIGNATURE-----
 "#;
-        let d = parse_checksums(text);
+        let d = parse_checksums(text).unwrap();
         assert_eq!(d.get("Plack-1.0051.tar.gz"), end_of_day("2024-01-05").as_ref());
         assert_eq!(d.get("It's-0.01.tar.gz"), end_of_day("2001-02-03").as_ref());
         assert_eq!(d.len(), 3, "{d:?}");
         // unsigned, on one line
-        let d = parse_checksums("$cksum = {'Foo-1.0.tar.gz'=>{'mtime'=>'2019-05-06'}};");
+        let d = parse_checksums("$cksum = {'Foo-1.0.tar.gz'=>{'mtime'=>'2019-05-06'}};").unwrap();
         assert_eq!(d.get("Foo-1.0.tar.gz"), end_of_day("2019-05-06").as_ref());
         // not a hash literal: code, cut short, nothing
         for bad in ["$cksum = do { system 'x' };", "$cksum = { 'Foo-1.0.tar.gz' => { 'mtime' => '2019-05-06'", "", "<html>404</html>"] {
-            assert!(parse_checksums(bad).is_empty(), "{bad}");
+            assert!(parse_checksums(bad).is_none(), "{bad}");
         }
     }
 

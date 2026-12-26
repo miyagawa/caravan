@@ -1,6 +1,7 @@
 # bead: under a cooldown, a public CPAN release MetaCPAN gives no date (never indexed, or
 # MetaCPAN can't be reached) is dated by its author directory's CHECKSUMS on www.cpan.org
-# (PER-238): the end of its mtime day, UTC. Not listed there either, it counts as too new.
+# (PER-238): the end of its mtime day, UTC. Not listed there, it isn't new; only when the
+# file can't be read does it count as too new (cooldown_unknown_date.t).
 # A DarkPAN's releases are never looked up there.
 # The releases are a stand-in CPAN (Bead::Test::Web): each 1.0 dated 2010 by MetaCPAN.
 use strict;
@@ -49,10 +50,11 @@ $web->release('Bead-Test-Unlisted', '2.0', undated => 1);
         like $app->stderr, qr/^Skipping Bead-Test-Fresh 2\.0 for Bead::Test::Fresh, released 12 hours ago \(cooldown 1d\): using Bead-Test-Fresh-1\.0$/m, "says how old" or diag $app->stdout, $app->stderr;
     };
 
+    # PAUSE lists an upload as it's made: one the file doesn't list isn't new
     subtest 'not in CHECKSUMS either' => sub {
         my($app, $snapshot) = install($mirror, 'Bead::Test::Unlisted');
-        like $snapshot, qr/^  Bead-Test-Unlisted-1\.0$/m, "held back: the older release";
-        like $app->stderr, qr/^Skipping Bead::Test::Unlisted 2\.0: its upload date isn't known yet \(cooldown 1d\)$/m, "says why" or diag $app->stdout, $app->stderr;
+        like $snapshot, qr/^  Bead-Test-Unlisted-2\.0$/m, "not held back";
+        unlike $app->stdout . $app->stderr, qr/Skipping/, "nothing skipped" or diag $app->stdout, $app->stderr;
     };
 }
 
