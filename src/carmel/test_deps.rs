@@ -184,7 +184,7 @@ impl App {
 /// dropped and nothing set in its place
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, isolate: &[(String, String)], log: &Path, timeout: std::time::Duration) -> crate::runner::Outcome {
-    let Ok(logger) = crate::log::Logger::new(log, true, false, false) else { return crate::runner::Outcome::Failed };
+    let Ok(logger) = crate::log::Logger::new(log, true, false, crate::event::Ui::Compat) else { return crate::runner::Outcome::Failed };
     let mut argv = vec![
         perl.display().to_string(),
         "-MExtUtils::Command::MM".into(),

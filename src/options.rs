@@ -100,9 +100,9 @@ pub struct Options {
     pub auto_cleanup: u64,
     /// the caller reports what was installed (bead's own commands)
     pub no_summary: bool,
-    /// bead's own commands: their renderers, by `event::verbosity` (the status line on a
-    /// terminal, a summary otherwise, cpanm's step lines with -v) instead of cpanm's lines
-    pub live: bool,
+    /// the main CLI's renderers, by `event::verbosity` (the status line on a terminal, a
+    /// summary otherwise, cpanm's step lines with -v), or a front end's (cpanm's lines)
+    pub ui: crate::event::Ui,
     /// --format for --scandeps: tree (default), dists, json, yaml
     pub format: String,
     pub save_dists: Option<String>,
@@ -172,7 +172,7 @@ impl Default for Options {
             scandeps: false,
             auto_cleanup: 7,
             no_summary: false,
-            live: false,
+            ui: crate::event::Ui::Compat,
             format: "tree".into(),
             save_dists: None,
             skip_configure: false,

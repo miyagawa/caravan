@@ -480,7 +480,7 @@ impl Engine {
         prune_work_dirs(&home.join("work"), opts.auto_cleanup);
         let base = new_work_dir(&home.join("work"), now)?;
         let log_path = base.join("build.log");
-        let log = Logger::new(&log_path, opts.quiet, opts.verbose, opts.live)?;
+        let log = Logger::new(&log_path, opts.quiet, opts.verbose, opts.ui)?;
         let latest = home.join("latest-build");
         let _ = std::fs::remove_file(&latest);
         let _ = std::os::unix::fs::symlink(&base, &latest);

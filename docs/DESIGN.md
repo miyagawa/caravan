@@ -453,10 +453,11 @@ The renderers (`event.rs`):
   terminal, `TERM=dumb`, -q): what `Live` prints above its line, and nothing per dist;
   with -q, errors only.
 
-bead's own commands set `event::Verbosity` once (Quiet, Normal, Steps, Raw from -q, none,
--v, -vv); the front ends leave it unset, which is how `report` and `print_failures` tell
-them apart. The engine picks the main CLI's renderers when `Options::live` is set (carmel.rs
-and `bead lib install` set it); `Options::verbose` (-vv, or a front end's -v) makes the
+The main CLI sets `event::Verbosity` once (Quiet, Normal, Steps, Raw from -q, none,
+-v, -vv); the front ends leave it unset, which is how `print_failures` tells them apart.
+`event::sink` and `report` take an `event::Ui` (MainCli or Compat) for whose renderers to
+use; the engine picks the main CLI's when `Options::ui` is `MainCli` (carmel.rs and `bead
+lib install` set it); `Options::verbose` (-vv, or a front end's -v) makes the
 runner stream each command's output, stdout to stdout and stderr to stderr, while it
 still goes into build.log, as cpanm tees it there. build.log keeps the first 1 MiB and
 the last 4 MiB of a command's output, with a line counting what's left out between them.

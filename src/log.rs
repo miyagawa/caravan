@@ -57,10 +57,10 @@ pub struct Logger {
 }
 
 impl Logger {
-    /// `live`: bead's own commands, which show a status line on a terminal (event::Live)
-    pub fn new(path: &Path, quiet: bool, verbose: bool, live: bool) -> std::io::Result<Logger> {
+    /// `ui`: the main CLI's renderers (the status line on a terminal) or a front end's
+    pub fn new(path: &Path, quiet: bool, verbose: bool, ui: crate::event::Ui) -> std::io::Result<Logger> {
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
-        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink: crate::event::sink(quiet, verbose, if live { crate::event::Ui::MainCli } else { crate::event::Ui::Compat }) })
+        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink: crate::event::sink(quiet, verbose, ui) })
     }
 
     /// The run is over: a status line is cleared, so what's printed next starts on a clean line

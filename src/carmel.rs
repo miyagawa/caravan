@@ -1363,8 +1363,8 @@ impl App {
             pin_configure_deps: true,
             rebuild,
             no_summary: is_main_cli(),
-            // bead's own commands: its output levels; -vv streams the builds' output
-            live: is_main_cli(),
+            // the main CLI: its output levels; -vv streams the builds' output
+            ui: ui(),
             verbose: is_main_cli() && crate::event::verbosity() == Some(crate::event::Verbosity::Raw),
             // the dists are built into the artifact repository, not installed: bead's own
             // commands say so (Carmel and Carton print cpanm's "Successfully installed")

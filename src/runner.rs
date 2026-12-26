@@ -592,7 +592,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bead-runner-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for verbose in [false, true] {
-            let log = Logger::new(&dir.join("build.log"), true, verbose, false).unwrap();
+            let log = Logger::new(&dir.join("build.log"), true, verbose, crate::event::Ui::Compat).unwrap();
             let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![] };
             let started = std::time::Instant::now();
             assert!(matches!(run(&log, &spec, None), Outcome::Ok));
@@ -607,7 +607,7 @@ mod tests {
     fn chatty_hang_times_out() {
         let dir = std::env::temp_dir().join(format!("bead-runner-chatty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let log = Logger::new(&dir.join("build.log"), true, false, false).unwrap();
+        let log = Logger::new(&dir.join("build.log"), true, false, crate::event::Ui::Compat).unwrap();
         let pidfile = dir.join("pid");
         let script = format!("(trap '' TERM; sleep 30) & echo $! > {}; while :; do echo still going; sleep 0.1; done", pidfile.display());
         let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![] };
@@ -656,7 +656,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bead-runner-stream-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("build.log");
-        let log = Logger::new(&path, true, false, false).unwrap();
+        let log = Logger::new(&path, true, false, crate::event::Ui::Compat).unwrap();
         let read = || std::fs::read_to_string(&path).unwrap();
         // while it runs
         let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![] };
@@ -670,7 +670,7 @@ mod tests {
         // a child holds the pipe open past the 2s wait, then says why (a Makefile.PL's
         // background probe): the diagnostic is in the log, not lost
         let _ = std::fs::write(&path, "");
-        let log = Logger::new(&path, true, false, false).unwrap();
+        let log = Logger::new(&path, true, false, crate::event::Ui::Compat).unwrap();
         let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![] };
         assert!(matches!(run(&log, &spec, None), Outcome::Failed));
         assert!(take_last_failure().unwrap().ends_with("configuring"));
@@ -686,7 +686,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bead-runner-lines-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("build.log");
-        let log = Logger::new(&path, true, false, false).unwrap();
+        let log = Logger::new(&path, true, false, crate::event::Ui::Compat).unwrap();
         let mut c = Capture::streaming(log.stream());
         c.push(b"one\ntw");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
