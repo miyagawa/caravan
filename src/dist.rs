@@ -30,6 +30,9 @@ pub struct Dist {
     pub git_ref: Option<String>,
     /// found among the pinned versions (the snapshot): what the lock says, never cooled down
     pub pinned: bool,
+    /// the build of it the project's resolver picked in the artifact repository: used as it
+    /// is, with nothing looked up or fetched
+    pub prebuilt: Option<PathBuf>,
 }
 
 impl Dist {
@@ -50,6 +53,7 @@ impl Dist {
             git: None,
             git_ref: None,
             pinned: false,
+            prebuilt: None,
         }
     }
 

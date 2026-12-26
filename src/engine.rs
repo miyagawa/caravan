@@ -195,6 +195,31 @@ impl Lookup {
     }
 }
 
+/// One thing to install: a module (or a path, URL, git repository or PAUSE path, as on
+/// cpanm's command line), and what's known about it beforehand
+#[derive(Clone, Debug, Default)]
+pub struct Target {
+    pub spec: String,
+    /// the requirement on it, as CPAN::Meta::Requirements reads one
+    pub version: Option<String>,
+    /// the release to build, when the project's resolver found it pinned (the snapshot's
+    /// dist for the module): no lookup
+    pub pin: Option<Found>,
+}
+
+impl Target {
+    /// A command-line argument: `Module`, `Module@1.0`, `Module~RANGE`, `lib/Foo/Bar.pm`
+    fn parse(arg: &str) -> Target {
+        let mut module = arg.to_string();
+        if module.to_ascii_lowercase().ends_with(".pm") && !Path::new(&module).exists() {
+            module.truncate(module.len() - 3);
+            module = module.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+        }
+        let (spec, version) = parse_module_args(&module);
+        Target { spec, version, pin: None }
+    }
+}
+
 /// What resolving one requirement came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DepOutcome {
@@ -236,10 +261,9 @@ struct State {
     done: HashMap<TaskId, DepOutcome>,
     /// task -> tasks it is waiting for
     waits: HashMap<TaskId, HashSet<TaskId>>,
-    /// global merge (installs into the artifact repository): every requirement on a module seen so far, merged
-    wanted: HashMap<String, crate::requirements::Requirement>,
-    /// global merge: the module version each module's task resolved to
-    chosen: HashMap<String, String>,
+    /// global merge (installs into the artifact repository): what's wanted of each module
+    /// across the tree, and what each resolved to
+    work: crate::resolve::Worklist,
     /// the task building each dist (unpacked so far), and how far it got: what a build
     /// slot's rank adds up (PER-130)
     builds: HashMap<TaskId, BuildNode>,
@@ -261,23 +285,6 @@ struct BuildNode {
 const STEP_MS_PRIOR: [u64; 3] = [250, 300, 1000];
 
 impl State {
-    /// Merge `version` into what's wanted of `module`; true if that narrowed it. A
-    /// conflicting requirement isn't merged: the resolver reports it with its source.
-    fn want(&mut self, module: &str, version: Option<&str>) -> bool {
-        let Some(r) = version.and_then(|v| crate::requirements::Requirement::parse(v).ok()) else {
-            self.wanted.entry(module.to_string()).or_default();
-            return false;
-        };
-        let cur = self.wanted.entry(module.to_string()).or_default();
-        let before = cur.as_string();
-        let mut next = cur.clone();
-        if next.try_merge(&r).is_err() {
-            return false;
-        }
-        *cur = next;
-        cur.as_string() != before
-    }
-
     /// A step's estimated time, ms: this run's mean for its kind, the prior counted as one sample
     fn step_ms(&self, kind: usize) -> u64 {
         let (sum, n) = self.step_ms[kind];
@@ -445,6 +452,11 @@ pub struct Engine {
     edges: Mutex<HashMap<PathBuf, HashMap<String, PathBuf>>>,
     cpanfile_global: OnceLock<CpanFile>,
     cpanfile_requirements: Mutex<Option<Requirements>>,
+    /// target -> the release the project's resolver says to build for it (`Target::pin`)
+    target_pins: Mutex<HashMap<String, Found>>,
+    /// module -> the build the project's resolver picked for it, and the module's version
+    /// there (`seed`)
+    picks: Mutex<HashMap<String, (PathBuf, String)>>,
 }
 
 pub struct Paths {
@@ -647,6 +659,8 @@ impl Engine {
             cc_quiet: OnceLock::new(),
             cpanfile_global: OnceLock::new(),
             cpanfile_requirements: Mutex::new(None),
+            target_pins: Mutex::new(HashMap::new()),
+            picks: Mutex::new(HashMap::new()),
         };
         e.log.chat(&format!(
             "bead ({}) {} on perl {} built for {}\nWork directory is {}\n",
@@ -794,7 +808,14 @@ impl Engine {
         self.execute().ok()
     }
 
+    /// Install the command line's targets
     pub fn execute(&self) -> BuildReport {
+        self.build_targets(self.opts.argv.iter().map(|a| Target::parse(a)).collect())
+    }
+
+    /// Install `targets`. An engine can be asked again: what it resolved, built or failed
+    /// before stands, and only what's new is worked on.
+    pub fn build_targets(&self, targets: Vec<Target>) -> BuildReport {
         crate::trace::mark(|| "engine run".into());
         let report = std::thread::scope(|s| {
             let (tx, rx) = std::sync::mpsc::channel::<Dep>();
@@ -816,7 +837,7 @@ impl Engine {
                     }
                 }
             });
-            let report = self.with_lookahead(s, || self.execute_roots());
+            let report = self.with_lookahead(s, || self.execute_roots(targets));
             // closes the channel: the worker ends once the queue is drained, and the scope
             // waits for the builds still running
             *self.background.lock().unwrap() = None;
@@ -827,20 +848,16 @@ impl Engine {
         report
     }
 
-    fn execute_roots(&self) -> BuildReport {
-        let targets: Vec<(String, Option<String>)> = self
-            .opts
-            .argv
-            .iter()
-            .map(|arg| {
-                let mut module = arg.clone();
-                if module.to_ascii_lowercase().ends_with(".pm") && !Path::new(&module).exists() {
-                    module.truncate(module.len() - 3);
-                    module = module.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+    fn execute_roots(&self, targets: Vec<Target>) -> BuildReport {
+        {
+            let mut pins = self.target_pins.lock().unwrap();
+            for t in &targets {
+                if let Some(p) = &t.pin {
+                    pins.insert(t.spec.clone(), p.clone());
                 }
-                parse_module_args(&module)
-            })
-            .collect();
+            }
+        }
+        let targets: Vec<(String, Option<String>)> = targets.into_iter().map(|t| (t.spec, t.version)).collect();
         // the targets' trees build in parallel, like dependencies do (they were one after
         // another: a cpanfile's requires waited for each other); results in argument order
         // every target's requirement is known before any lookup (Try::Tiny '< 0.30' in the
@@ -848,7 +865,7 @@ impl Engine {
         if self.global_merge() {
             let mut st = self.state.lock().unwrap();
             for (m, v) in &targets {
-                st.want(m, v.as_deref());
+                st.work.want(m, v.as_deref());
             }
         }
         let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Uninstall && targets.len() > 1
@@ -996,11 +1013,11 @@ impl Engine {
         let mut waited = false;
         let id = loop {
             let mut st = self.state.lock().unwrap();
-            let narrowed = !waited && self.global_merge() && st.want(module, version);
+            let narrowed = !waited && self.global_merge() && st.work.want(module, version);
             if let Some(&other) = st.modules.get(module) {
                 // a requirement that rules out what the module resolved to: resolve it again
                 // (the resolver picks the artifact that satisfies everything)
-                let stale = (narrowed || waited) && st.chosen.get(module).is_some_and(|v| !st.wanted[module].accepts_str(v));
+                let stale = (narrowed || waited) && st.work.stale(module);
                 if !stale {
                     drop(st);
                     if waited {
@@ -1020,7 +1037,7 @@ impl Engine {
                     }
                     return outcome;
                 }
-                st.chosen.remove(module);
+                st.work.requeue(module);
             }
             let id = st.new_task();
             st.modules.insert(module.to_string(), id);
@@ -1040,11 +1057,8 @@ impl Engine {
             self.task_parents.lock().unwrap().insert(id, p);
         }
         // look up what every requirement seen so far allows, not just this one's
-        let merged = self.global_merge().then(|| self.state.lock().unwrap().wanted.get(module).map(|r| r.as_string())).flatten();
-        let version = match &merged {
-            Some(m) if !m.is_empty() && m != "0" => Some(m.as_str()),
-            _ => version,
-        };
+        let merged = self.global_merge().then(|| self.state.lock().unwrap().work.merged(module)).flatten();
+        let version = merged.as_deref().or(version);
         // a test hook: holds a module's lookup open, so another requirement on it arrives
         // while it resolves (tests/bead/t/global_merge_inflight.t)
         if let Some(hold) = std::env::var_os("BEAD_TEST_HOLD_RESOLVE")
@@ -1104,7 +1118,7 @@ impl Engine {
         }
 
         let _ = (take_lookup_errors(), take_fetch_error());
-        let Some(mut dist) = self.resolve_name(job, module, version, dep) else {
+        let Some(mut dist) = self.picked(module, version).or_else(|| self.resolve_name(job, module, version, dep)) else {
             let what = match version {
                 Some(v) => format!("{module} ({v})"),
                 None => module.to_string(),
@@ -1155,7 +1169,7 @@ impl Engine {
             if self.global_merge()
                 && let Some(v) = dist.module_version.clone().or_else(|| (!dist.version.is_empty()).then(|| dist.version.clone()))
             {
-                self.state.lock().unwrap().chosen.insert(module.to_string(), v);
+                self.state.lock().unwrap().work.choose(module, v);
             }
 
             // a dist with no CPAN name by what it's built from: two targets naming the same
@@ -1382,6 +1396,9 @@ impl Engine {
     }
 
     fn prebuilt(&self, dist: &Dist) -> Option<PathBuf> {
+        if let Some(dir) = &dist.prebuilt {
+            return Some(dir.clone());
+        }
         let repo = self.opts.artifact_repo.as_ref()?;
         if !self.reuses_artifact(dist) {
             return None;
@@ -1454,14 +1471,42 @@ impl Engine {
         self.perl_ceiling_running = running;
     }
 
-    /// Requirements that narrow modules without asking for them (an older release where the
-    /// newest needs a newer perl than the cpanfile allows): merged into what's wanted of each
-    /// from the start, so every lookup of the module sees them (global merge only)
-    pub fn set_constraints(&self, constraints: &[(String, String)]) {
+    /// What the project's resolver knows before a `build`: every requirement its walk
+    /// merged (the cpanfile's, those of the builds it picked, and the constraints that narrow
+    /// a module without asking for it), so each lookup sees them from the start; and the
+    /// build it picked for each module, which is used as it is while it fits what's wanted
+    /// (global merge only)
+    pub fn seed(&self, wanted: &Requirements, picks: HashMap<String, (PathBuf, String)>) {
         let mut st = self.state.lock().unwrap();
-        for (m, r) in constraints {
-            st.want(m, Some(r));
+        for (m, r) in &wanted.map {
+            st.work.want(m, Some(r));
         }
+        *self.picks.lock().unwrap() = picks;
+    }
+
+    /// The resolver's pick for `module`, when it has one that fits `version`: its build in
+    /// the artifact repository, as a dist with nothing to look up, fetch or build
+    fn picked(&self, module: &str, version: Option<&str>) -> Option<Dist> {
+        if self.opts.rebuild || !self.global_merge() {
+            return None;
+        }
+        let (dir, v) = self.picks.lock().unwrap().get(module).cloned()?;
+        if !satisfy_version(&v, version.unwrap_or("0")) || !dir.join("blib/meta/install.json").is_file() {
+            return None;
+        }
+        let a = crate::store::Artifact::load(&dir).ok()?;
+        let mut d = match a.pathname() {
+            "" => Dist::empty(Source::Cpan),
+            p => Dist::cpan(p, None, &self.mirrors).ok()?,
+        };
+        if d.distvname.is_empty() {
+            d.distvname = a.distname();
+            (d.dist, d.version) = crate::dist::distname_info(&d.distvname);
+        }
+        d.module_version = Some(v);
+        d.pinned = true;
+        d.prebuilt = Some(dir);
+        Some(d)
     }
 
     /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
@@ -1592,6 +1637,14 @@ impl Engine {
             let mut d = Dist::empty(Source::Local);
             let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
             d.uris = vec![crate::http::file_url(&abs)];
+            return Some(d);
+        }
+        // the release the project's resolver found pinned for this target: the snapshot's
+        // dist, as the lookup in its pins finds it
+        if let Some(found) = self.target_pins.lock().unwrap().get(module).cloned() {
+            job.emit(&Event::Resolving { module, via: Via::Pins("cpanfile.snapshot") });
+            let mut d = self.cpan_module_common(&found);
+            d.pinned = true;
             return Some(d);
         }
         if let Some(rest) = module.strip_prefix("cpan:///distfile/") {

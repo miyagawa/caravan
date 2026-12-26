@@ -14,6 +14,59 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+/// What's asked of each module across the whole tree, and what each was picked as: the
+/// merge the engine resolves against when one version of a module serves every requirer
+/// (installs into the artifact repository, as Carmel and cpm do; cpanm resolves each
+/// requirement where it's met and keeps none of this). A requirement that rules out a pick
+/// makes it `stale`, and the module is picked again (PER-117). Not SAT: there's no search
+/// over alternatives, and requirements that can't all hold are an error with who asked.
+#[derive(Default)]
+pub(crate) struct Worklist {
+    /// module -> every requirement on it seen so far, merged
+    wanted: HashMap<String, Requirement>,
+    /// module -> the version its pick provides
+    chosen: HashMap<String, String>,
+}
+
+impl Worklist {
+    /// Merge `version` into what's wanted of `module`; true if that narrowed it. A
+    /// conflicting requirement isn't merged: the walk reports it, with its source.
+    pub(crate) fn want(&mut self, module: &str, version: Option<&str>) -> bool {
+        let Some(r) = version.and_then(|v| Requirement::parse(v).ok()) else {
+            self.wanted.entry(module.to_string()).or_default();
+            return false;
+        };
+        let cur = self.wanted.entry(module.to_string()).or_default();
+        let before = cur.as_string();
+        let mut next = cur.clone();
+        if next.try_merge(&r).is_err() {
+            return false;
+        }
+        *cur = next;
+        cur.as_string() != before
+    }
+
+    /// Everything asked of `module` so far, as one requirement; None when nothing narrows it
+    pub(crate) fn merged(&self, module: &str) -> Option<String> {
+        self.wanted.get(module).map(Requirement::as_string).filter(|m| !m.is_empty() && m != "0")
+    }
+
+    /// `module` was picked at `version`
+    pub(crate) fn choose(&mut self, module: &str, version: String) {
+        self.chosen.insert(module.to_string(), version);
+    }
+
+    /// The pick for `module` no longer satisfies what's wanted of it
+    pub(crate) fn stale(&self, module: &str) -> bool {
+        self.chosen.get(module).is_some_and(|v| self.wanted.get(module).is_some_and(|w| !w.accepts_str(v)))
+    }
+
+    /// Forget `module`'s pick: it's picked again
+    pub(crate) fn requeue(&mut self, module: &str) {
+        self.chosen.remove(module);
+    }
+}
+
 /// A requirement as a person reads it: `>= 0.07`, `< 5`, `any version`
 pub(crate) fn show_req(r: &str) -> String {
     match r.trim() {
@@ -167,13 +220,17 @@ pub(crate) struct Resolver<'a> {
     /// install --frozen: every module comes from the snapshot, never from whatever else is
     /// in the artifact repository (a new requirement already built for another project got in)
     pub(crate) frozen: bool,
-    /// after the engine resolved the project: only the artifacts it chose, so its choice is
-    /// the answer, not whichever other build in the artifact repository also satisfies a requirement
-    pub(crate) allowed: Option<&'a HashSet<PathBuf>>,
-    /// the fallback pass after the engine ran (resolve_and_build): what it chose, which a
-    /// cooldown takes for a module the snapshot doesn't pin; anything else in the artifact repository
-    /// otherwise (a build-only dependency the engine counted as satisfied)
-    pub(crate) chosen: Option<&'a HashSet<PathBuf>>,
+    /// the artifacts the engine built or reused so far in this run: its pick for a module is
+    /// the answer, before any other source is asked (it looked at the mirrors, the release
+    /// dates and the perl each release needs)
+    pub(crate) picked: Option<&'a HashSet<PathBuf>>,
+    /// modules whose release the engine picks, whatever the artifact repository has: one
+    /// narrowed to keep out a release that needs a newer perl (PER-35), so the newest that
+    /// fits is looked for on CPAN
+    pub(crate) deferred: HashSet<String>,
+    /// module -> the snapshot's dist for it, where the walk found that dist isn't built:
+    /// the release the engine is told to build
+    pub(crate) unbuilt_pins: std::cell::RefCell<HashMap<String, crate::index::Found>>,
     /// requirements that narrow a module without asking for it (PER-35)
     pub(crate) constraints: Vec<Constraint>,
     /// the cpanfile's `requires 'perl'`, when an artifact that needs a newer perl isn't taken
@@ -249,6 +306,19 @@ impl ResolvedGraph {
         self.rec.nodes.iter().map(|(p, _)| p.clone()).collect()
     }
 
+    /// module -> the build the requirements on it resolved to, and the version of the module
+    /// it provides: what the engine reuses for the module instead of looking it up again
+    pub(crate) fn picks(&self) -> HashMap<String, (PathBuf, String)> {
+        let rec = &self.rec;
+        let mut picks = HashMap::new();
+        for e in rec.roots.iter().chain(rec.edges.iter().flatten()) {
+            if let Some(i) = e.to {
+                picks.entry(e.module.clone()).or_insert_with(|| (rec.nodes[i].0.clone(), self.artifact(i).version_str_for(&e.module)));
+            }
+        }
+        picks
+    }
+
     /// the first artifact the walk reached that provides `module`
     pub(crate) fn find(&self, module: &str) -> Option<usize> {
         (0..self.rec.nodes.len()).find(|&i| self.artifact(i).provides_pkg(module))
@@ -292,24 +362,26 @@ impl ResolvedGraph {
 }
 
 /// Where the project resolver looks for a module's build, in `ORDER`; the first source that
-/// applies decides, with a build or with none (the module is missing, and the engine builds
-/// it). The step towards one resolver (docs/RESOLVER.md, step 4): the engine's lookups
-/// (pins, mirror, MetaDB, MetaCPAN, 02packages) are to come after these.
+/// applies decides, with a build or with none: the module is missing, and the engine picks a
+/// release from its own sources, the tail of this list (`engine::Lookup`: the snapshot's
+/// pins, the project mirror, MetaDB, MetaCPAN, 02packages), and builds it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ArtifactSource {
+    /// what the engine picked for the module earlier in this run
+    Picked,
     /// the snapshot pins the module: that dist's build
     Snapshot,
     /// the cpanfile's `dist`, `url` or `git` for it (or for a dist that provides it)
     CpanfilePin,
-    /// a cooldown: the engine picks by release date, then its pick
-    Cooldown,
+    /// the engine picks: under a cooldown, by release date; a module in `Resolver::deferred`
+    Deferred,
     /// the artifact repository: the newest build that fits, at the index's latest version
     /// when there's a "latest" floor (Carmel #65), and not one too new for the perl ceiling
     Artifacts,
 }
 
 impl ArtifactSource {
-    pub(crate) const ORDER: [ArtifactSource; 4] = [ArtifactSource::Snapshot, ArtifactSource::CpanfilePin, ArtifactSource::Cooldown, ArtifactSource::Artifacts];
+    pub(crate) const ORDER: [ArtifactSource; 5] = [ArtifactSource::Picked, ArtifactSource::Snapshot, ArtifactSource::CpanfilePin, ArtifactSource::Deferred, ArtifactSource::Artifacts];
 }
 
 /// One lookup of the walk: the module, its merged requirement, the snapshot's dist for it
@@ -344,6 +416,7 @@ impl<'a> Resolver<'a> {
         for round in 0.. {
             *self.graph.borrow_mut() = GraphRec::default();
             self.why.borrow_mut().clear();
+            self.unbuilt_pins.borrow_mut().clear();
             let mut r = root.clone();
             let mut picks: Vec<(PathBuf, usize)> = vec![];
             let mut absent: Vec<(String, String, usize)> = vec![];
@@ -552,11 +625,10 @@ impl<'a> Resolver<'a> {
     }
 
     /// A build from another source than the cpanfile's doesn't count, even the snapshot's
-    /// (the source changed): it's built again. Nor one the engine didn't choose, once it has
-    /// (`allowed`), nor one made with other build options or distroprefs.
+    /// (the source changed): it's built again. Nor one made with other build options or
+    /// distroprefs.
     pub(crate) fn usable(&self, a: &Artifact, pin: Option<&Pin>) -> bool {
-        self.allowed.is_none_or(|s| s.contains(&a.path))
-            && self.build_ok(a)
+        self.build_ok(a)
             && match pin {
                 Some(p) => p.matches(a),
                 // and a build from a repo or a patched tarball is only for those asking for it
@@ -571,12 +643,21 @@ impl<'a> Resolver<'a> {
         let ok = |a: &Artifact| self.usable(a, q.pin);
         let repo: &'a Repository = self.repo;
         match src {
+            ArtifactSource::Picked => {
+                let picked = self.picked?;
+                repo.find_match(module, |a| picked.contains(&a.path) && ok(a) && accepts_all(root, a.provides())).map(Some)
+            }
             ArtifactSource::Snapshot => {
                 let d = q.dist?;
                 // the snapshot's own release: another author's dist of the same name and
                 // version is another archive (PER-147)
                 let ok = |a: &Artifact| ok(a) && (d.pathname.is_empty() || same_pause_path(a.pathname(), &d.pathname));
-                Some(repo.find_dist_where(module, &d.name, ok).or_else(|| repo.find_dist(&d.name).filter(|a| ok(a))))
+                let found = repo.find_dist_where(module, &d.name, ok).or_else(|| repo.find_dist(&d.name).filter(|a| ok(a)));
+                if found.is_none() && !d.pathname.is_empty() && q.pin.is_none() {
+                    let version = d.provides.get(module).cloned().flatten().filter(|v| !v.is_empty()).unwrap_or_else(|| "undef".into());
+                    self.unbuilt_pins.borrow_mut().insert(module.to_string(), crate::index::Found { package: module.to_string(), version: Some(version), distfile: d.pathname.clone(), download_uri: None });
+                }
+                Some(found)
             }
             ArtifactSource::CpanfilePin => {
                 q.pin?;
@@ -586,37 +667,25 @@ impl<'a> Resolver<'a> {
             // (PER-91); what's in the artifact repository may be too new. Not for a module the
             // cooldown exempts: refusing its fresh build failed `bead update --cooldown-exempt
             // Foo Foo` with "didn't install" (PER-119)
-            ArtifactSource::Cooldown => {
+            ArtifactSource::Deferred => {
+                if self.deferred.contains(module) {
+                    return Some(None);
+                }
                 // an exemption may name the dist: the snapshot's, else a build's in the
                 // artifact repository, says which it is
                 let dist = || q.dist.map(|d| d.pathname.as_str()).filter(|p| !p.is_empty()).or_else(|| repo.find_match(module, ok).map(Artifact::pathname)).map(crate::cooldown::dist_name);
-                if !(self.allowed.is_none() && crate::cooldown::applies(module, None) && crate::cooldown::applies(module, dist().as_deref())) {
-                    return None;
-                }
-                Some(match self.chosen {
-                    // before the engine ran: let it pick, by date
-                    None => None,
-                    // the fallback pass (PER-119): the engine's pick, else a build in the
-                    // artifact repository released before the cooldown, by a known date (PER-202)
-                    Some(c) => repo.find_match(module, |a| ok(a) && c.contains(&a.path) && accepts_all(root, a.provides())).or_else(|| {
-                        let http = Http::new();
-                        repo.find_match(module, |a| {
-                            ok(a) && accepts_all(root, a.provides())
-                                && crate::cooldown::release_date(&http, &cache_dir(), &crate::dist::expand_pause_path(a.pathname())).is_some_and(|t| !crate::cooldown::too_new(t))
-                        })
-                    }),
-                })
+                (crate::cooldown::applies(module, None) && crate::cooldown::applies(module, dist().as_deref())).then_some(None)
             }
             ArtifactSource::Artifacts => {
-                // CPAN's latest, until the engine has chosen (then its choice stands)
-                let latest = self.latest().filter(|_| self.allowed.is_none()).and_then(|i| i.lookup(module)).and_then(|f| f.version).filter(|v| v != "undef" && root.accepts_module(module, v));
+                // CPAN's latest
+                let latest = self.latest().and_then(|i| i.lookup(module)).and_then(|f| f.version).filter(|v| v != "undef" && root.accepts_module(module, v));
                 let floor = latest.as_deref().and_then(Version::parse);
                 let pick = |floor: Option<&Version>, fits: &dyn Fn(&Artifact) -> bool| {
                     repo.find_match(module, |a| ok(a) && accepts_all(root, a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
                 };
-                // before the engine runs, not a release that needs a newer perl than the
-                // cpanfile's (PER-35): the engine would pass it over, in a round of its own
-                let ceiling = self.perl_ceiling.as_ref().filter(|_| self.allowed.is_none() && self.chosen.is_none() && !want.trim_start().starts_with("=="));
+                // not a release that needs a newer perl than the cpanfile's (PER-35): the
+                // engine would pass it over
+                let ceiling = self.perl_ceiling.as_ref().filter(|_| !want.trim_start().starts_with("=="));
                 Some(match ceiling {
                     None => pick(floor.as_ref(), &|_| true),
                     Some(c) => {
@@ -770,8 +839,9 @@ mod resolver_tests {
             build_opts: vec![],
             why: Default::default(),
             frozen: false,
-            allowed: None,
-            chosen: None,
+            picked: None,
+            deferred: HashSet::new(),
+            unbuilt_pins: Default::default(),
             constraints: vec![],
             perl_ceiling: None,
             graph: Default::default(),
