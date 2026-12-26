@@ -1,0 +1,173 @@
+#!/bin/zsh
+# Run CI for one commit on a Docker host over ssh, in a fresh container.
+#   ci/run-remote [-o DIR] [-r] <commit>
+# Runs what .github/workflows/ci.yml runs: cargo build, clippy, cargo test, the scratch
+# perl, the five suites on perl 5.34, and the carmel, cpm and bead suites on perl 5.24.
+# Each step logs a "=== PASS name" or "=== FAIL name" line. The log streams here and is
+# saved, with a per-step summary and any build logs, under DIR (default
+# target/ci/<sha>-<time>). Exits 0 only if every step passed.
+#   -r   rebuild the image even if ci/Dockerfile is unchanged (picks up a new Rust stable)
+# The server is read from ~/.config/bead-ci/host ("ci@ADDRESS" or "ADDRESS"); ssh uses
+# ~/.ssh/bead_ci. BEAD_GITHUB_TOKEN, if set here, is passed to the tests as in CI.
+setopt err_exit pipe_fail no_unset
+
+usage() { print -u2 "usage: ci/run-remote [-o DIR] [-r] <commit>"; exit 2 }
+outdir="" rebuild=0
+while getopts "o:rh" opt; do
+  case $opt in
+    o) outdir=$OPTARG ;;
+    r) rebuild=1 ;;
+    *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+(( $# == 1 )) || usage
+
+repo=$(git rev-parse --show-toplevel)
+sha=$(git -C "$repo" rev-parse --verify "$1^{commit}")
+short=${sha[1,12]}
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+id="$short-$stamp"
+[[ -n $outdir ]] || outdir="$repo/target/ci/$id"
+mkdir -p "$outdir"
+outdir=${outdir:A}
+
+hostfile="$HOME/.config/bead-ci/host"
+[[ -r $hostfile ]] || { print -u2 "no $hostfile (it holds ci@ADDRESS of the server)"; exit 2 }
+host=$(<"$hostfile")
+host=${host//[[:space:]]/}
+[[ $host == *@* ]] || host="ci@$host"
+sshcmd=(ssh -i "$HOME/.ssh/bead_ci" -o IdentitiesOnly=yes -o BatchMode=yes
+  -o ServerAliveInterval=30 "$host")
+
+# the Dockerfile from the commit under test, or this checkout's for commits before ci/
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/bead-ci.XXXXXX")
+cleanup() {
+  "${sshcmd[@]}" "docker rm -f bead-ci-$id >/dev/null 2>&1; rm -rf \"\$HOME/runs/$id\"" || true
+  rm -rf "${tmp:?}"
+}
+trap cleanup EXIT
+trap "exit 130" INT TERM
+
+git -C "$repo" show "$sha:ci/Dockerfile" > "$tmp/Dockerfile" 2>/dev/null \
+  || \cp -f "$repo/ci/Dockerfile" "$tmp/Dockerfile"
+tag=$(shasum -a 256 "$tmp/Dockerfile" | cut -c1-12)
+git -C "$repo" archive --format=tar "$sha" > "$tmp/src.tar"
+if [[ -n ${BEAD_GITHUB_TOKEN:-} ]]; then
+  (umask 077; print -r -- "BEAD_GITHUB_TOKEN=$BEAD_GITHUB_TOKEN" > "$tmp/env")
+fi
+
+# --- runs inside the container ----------------------------------------------------------
+cat > "$tmp/steps.sh" <<'STEPS'
+#!/bin/bash
+set -u
+mkdir /home/ci/work && tar -xf /in/src.tar -C /home/ci/work && cd /home/ci/work || exit 1
+P534=/opt/hostedtoolcache/perl/5.34.3/x64/bin
+P524=/opt/hostedtoolcache/perl/5.24.4/x64/bin
+export PATH="$P534:$PATH"
+scratch=$(sed -n 's/^ *SCRATCH_PERL_VERSION: *"\([^"]*\)".*/\1/p' .github/workflows/ci.yml | head -1)
+scratch=${scratch:-5.36.0.1}
+summary=/out/summary.txt
+: > "$summary"
+fail=0
+
+step() {
+  local name=$1 t0 rc dt st
+  shift
+  echo
+  echo "=== START $name"
+  t0=$(date +%s)
+  "$@"
+  rc=$?
+  dt=$(( $(date +%s) - t0 ))
+  if [ "$rc" = 0 ]; then st=PASS; else st=FAIL; fail=1; fi
+  echo "=== $st $name (${dt}s, exit $rc)"
+  printf '%s %5ss  %s\n' "$st" "$dt" "$name" >> "$summary"
+  return "$rc"
+}
+
+# tests/.deps per perl and tests/bin/setup-deps, kept in the cache volume (as ci.yml
+# caches it); the CPAN download cache likewise
+deps() {
+  local key
+  key="$(perl -e 'print $^V')-$(sha256sum tests/bin/setup-deps | cut -c1-12)"
+  rm -rf tests/.deps
+  if [ -d "/cache/deps/$key" ]; then
+    cp -a "/cache/deps/$key" tests/.deps
+  else
+    tests/bin/setup-deps || return 1
+    mkdir -p /cache/deps && rm -rf "/cache/deps/$key.new" \
+      && cp -a tests/.deps "/cache/deps/$key.new" && mv "/cache/deps/$key.new" "/cache/deps/$key"
+  fi
+}
+if [ -d /cache/downloads ]; then mkdir -p tests/.tmp && cp -a /cache/downloads tests/.tmp/cache; fi
+
+suite() { # suite NAME [VAR=VALUE ...]
+  local s=$1
+  shift
+  env "$@" tests/bin/prove "$s" -- -j4 -r t
+}
+
+echo "# commit $(cat /in/sha), $(nproc) CPUs, $(rustc --version), image $(cat /in/tag)"
+if step "cargo build --release" cargo build --release; then
+  step "cargo clippy --release -- -D warnings" cargo clippy --release -- -D warnings
+  step "cargo test --release" cargo test --release
+  step "tests/bin/build-scratch-perl $scratch" tests/bin/build-scratch-perl "$scratch"
+  if step "test deps (perl 5.34)" deps; then
+    step "prove cpanm (perl 5.34)" suite cpanm BEAD_TEST_REQUIRE_SCRATCH_PERL=1
+    for s in carmel carton cpm bead; do step "prove $s (perl 5.34)" suite "$s"; done
+  fi
+  export PATH="$P524:${PATH#"$P534:"}"
+  if step "test deps (perl 5.24)" deps; then
+    for s in carmel cpm bead; do step "prove $s (perl 5.24)" suite "$s"; done
+  fi
+fi
+
+if [ "$fail" = 1 ]; then
+  find tests/.tmp -name build.log 2>/dev/null | tar -cf /out/build-logs.tar -T - 2>/dev/null
+fi
+if [ -d tests/.tmp/cache ]; then
+  rm -rf /cache/downloads.new && cp -a tests/.tmp/cache /cache/downloads.new \
+    && rm -rf /cache/downloads && mv /cache/downloads.new /cache/downloads
+fi
+echo
+echo "=== summary"
+cat "$summary"
+if [ "$fail" = 0 ]; then echo "=== RESULT PASS"; else echo "=== RESULT FAIL"; fi
+exit "$fail"
+STEPS
+
+# --- runs on the server ----------------------------------------------------------------
+cat > "$tmp/remote.sh" <<'REMOTE'
+set -e
+id=$1 tag=$2 rebuild=$3
+run="$HOME/runs/$id"
+cd "$run"
+if [ "$rebuild" = 1 ] || ! docker image inspect "bead-ci:$tag" >/dev/null 2>&1; then
+  echo "# building image bead-ci:$tag"
+  docker build --pull -t "bead-ci:$tag" - < Dockerfile
+  # drop older images; one still in use by another run stays
+  docker images bead-ci --format '{{.Tag}}' | grep -vx "$tag" \
+    | while read -r t; do docker rmi "bead-ci:$t" >/dev/null 2>&1 || true; done
+fi
+mkdir -p out && chmod 777 out
+set -- --rm --name "bead-ci-$id" --memory 7g --pids-limit 8192 \
+  -v "$run/src.tar:/in/src.tar:ro" -v "$run/steps.sh:/in/steps.sh:ro" \
+  -v "$run/sha:/in/sha:ro" -v "$run/tag:/in/tag:ro" -v "$run/out:/out" \
+  -v bead-ci-cargo-registry:/home/ci/.cargo/registry -v bead-ci-cache:/cache
+[ -f env ] && set -- "$@" --env-file "$run/env"
+# one run at a time: the box has the CPUs of one GitHub runner
+echo "# waiting for the run lock"
+exec flock "$HOME/.bead-ci.lock" docker run "$@" "bead-ci:$tag" bash /in/steps.sh
+REMOTE
+print -r -- "$sha" > "$tmp/sha"
+print -r -- "$tag" > "$tmp/tag"
+
+print "# $sha on $host, log in $outdir/ci.log"
+tar -cf - -C "$tmp" Dockerfile src.tar steps.sh sha tag $([[ -f $tmp/env ]] && print env) \
+  | "${sshcmd[@]}" "umask 077; mkdir -p \"\$HOME/runs/$id\" && tar -xf - -C \"\$HOME/runs/$id\""
+rc=0
+"${sshcmd[@]}" sh -s -- "$id" "$tag" "$rebuild" < "$tmp/remote.sh" 2>&1 | tee "$outdir/ci.log" || rc=$?
+"${sshcmd[@]}" "tar -cf - -C \"\$HOME/runs/$id/out\" ." | tar -xf - -C "$outdir" || true
+print "# exit $rc; log, summary.txt and any build-logs.tar in $outdir"
+exit $rc
