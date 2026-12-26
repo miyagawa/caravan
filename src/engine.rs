@@ -12,8 +12,8 @@
 use crate::cpanfile::CpanFile;
 use crate::dist::{Dist, Source};
 use crate::http::Http;
-use crate::index::{self, Found, PackagesIndex};
-use crate::event::{Done, Event, Step, Via};
+use crate::index::PackagesIndex;
+use crate::event::{Done, Event, Step};
 use crate::log::{mask_uri_passwords, Job, Logger};
 use crate::meta::{Meta, Prereqs};
 use crate::options::{Cmd, KeepSatisfying, Options};
@@ -67,6 +67,10 @@ impl Dep {
     fn requires_version(&self) -> &str {
         self.original_version.as_deref().unwrap_or(&self.version)
     }
+    /// Where it says the module comes from
+    fn origin(&self) -> Origin<'_> {
+        Origin { dist: self.dist.as_deref(), mirror: self.mirror.as_deref(), url: self.url.as_deref(), git: self.git.as_deref(), git_ref: self.git_ref.as_deref() }
+    }
     fn merge_with(&mut self, reqs: &mut Requirements) {
         self.original_version = Some(self.version.clone());
         if reqs.try_add(&self.module, &self.version).is_err() {
@@ -99,10 +103,6 @@ thread_local! {
     /// dependency (or by one): its steps then take build slots before others (PER-84).
     static CUR_TASK: std::cell::Cell<Option<TaskId>> = const { std::cell::Cell::new(None) };
     static URGENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// this thread's module lookup (search_module): whether a source answered (found it or
-    /// said it hasn't it), and the network errors of the ones that couldn't (PER-164). A
-    /// source the run may not ask (crate::sources) isn't asked, so it's neither.
-    static LOOKUP: std::cell::RefCell<(bool, Vec<String>)> = const { std::cell::RefCell::new((false, Vec::new())) };
     /// why this thread's last download or clone failed (fetch_module, git_clone)
     static FETCH_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
@@ -113,23 +113,6 @@ fn fetch_failed(e: String) {
 
 fn take_fetch_error() -> Option<String> {
     FETCH_ERROR.with(|f| f.borrow_mut().take())
-}
-
-/// A source answered this thread's lookup
-fn lookup_answered() {
-    LOOKUP.with(|l| l.borrow_mut().0 = true);
-}
-
-/// A source couldn't be reached for this thread's lookup
-fn lookup_failed(e: &str) {
-    LOOKUP.with(|l| l.borrow_mut().1.push(mask_uri_passwords(e.trim())));
-}
-
-/// The network errors of this thread's last lookup, when no source answered it: every one
-/// it asked failed (an unreachable mirror isn't "not on CPAN"). Cleared.
-fn take_lookup_errors() -> Vec<String> {
-    let (answered, errors) = LOOKUP.with(|l| std::mem::take(&mut *l.borrow_mut()));
-    if answered { vec![] } else { errors }
 }
 
 /// Sets this thread's task and urgency, and puts the old ones back when dropped (a dependency
@@ -149,61 +132,8 @@ impl Drop for TaskScope {
     }
 }
 
-/// One place `search_module` looks a module up (cpm's resolvers).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Lookup {
-    /// an index of pinned versions (a snapshot, `--mirror-index`); strict: stop if it's not there
-    Pins { name: String, strict: bool },
-    /// a project mirror that wins when it has a satisfying version
-    Preferred(String),
-    /// CPAN MetaDB (version ranges; a plain lookup is answered from the first mirror's index)
-    MetaDB,
-    /// MetaCPAN (dev releases, version ranges)
-    MetaCPAN,
-    /// a mirror's 02packages
-    Index(String),
-    /// a local 02packages file, and the mirror its paths are fetched from
-    IndexFile(PathBuf, String),
-    /// cpm's `Fixed,Module@version,...`: these modules at exactly these versions
-    Fixed(Vec<(String, String)>),
-}
-
-impl Lookup {
-    /// cpm's `--resolver` syntax: `02packages[,URL]`, `02packages,FILE[,MIRROR]`, `metadb`,
-    /// `metacpan`.
-    pub fn parse(spec: &str, default_mirror: &str) -> Result<Lookup, String> {
-        let mut parts = spec.splitn(3, ',');
-        let kind = parts.next().unwrap_or_default();
-        let (arg, mirror) = (parts.next(), parts.next());
-        match kind {
-            "02packages" | "02package" => {
-                let arg = arg.unwrap_or(default_mirror);
-                let file = crate::http::file_url_path(arg).and_then(Result::ok).unwrap_or_else(|| PathBuf::from(arg));
-                if file.is_file() {
-                    return Ok(Lookup::IndexFile(file, mirror.unwrap_or(default_mirror).trim_end_matches('/').to_string()));
-                }
-                // a mirror directory given as a plain path
-                if Path::new(arg).is_dir() {
-                    let abs = std::path::absolute(arg).unwrap_or_else(|_| PathBuf::from(arg));
-                    return Ok(Lookup::Index(crate::http::file_url(&abs).trim_end_matches('/').to_string()));
-                }
-                Ok(Lookup::Index(arg.trim_end_matches('/').to_string()))
-            }
-            "Fixed" | "fixed" => {
-                let pins: Option<Vec<(String, String)>> = spec.split(',').skip(1).map(|p| p.split_once('@').map(|(m, v)| (m.to_string(), v.to_string()))).collect();
-                match pins {
-                    Some(p) if !p.is_empty() => Ok(Lookup::Fixed(p)),
-                    _ => Err(format!("{spec}: use Fixed,Module@version[,...]")),
-                }
-            }
-            "metadb" => Ok(Lookup::MetaDB),
-            // cpm's snapshot resolver: the index bead cpm hands over (Engine::set_pins_index)
-            "snapshot" => Ok(Lookup::Pins { name: "cpanfile.snapshot".into(), strict: false }),
-            "metacpan" => Ok(Lookup::MetaCPAN),
-            other => Err(format!("unknown resolver '{other}': use 02packages[,URL], metadb or metacpan")),
-        }
-    }
-}
+pub use crate::resolve::picker::Lookup;
+use crate::resolve::picker::{Ask, Origin, PerlPick, Pick, Picker};
 
 /// One thing to install: a module (or a path, URL, git repository or PAUSE path, as on
 /// cpanm's command line), and what's known about it beforehand
@@ -212,9 +142,6 @@ pub struct Target {
     pub spec: String,
     /// the requirement on it, as CPAN::Meta::Requirements reads one
     pub version: Option<String>,
-    /// the release to build, when the project's resolver found it pinned (the snapshot's
-    /// dist for the module): no lookup
-    pub pin: Option<Found>,
 }
 
 impl Target {
@@ -226,7 +153,7 @@ impl Target {
             module = module.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
         }
         let (spec, version) = parse_module_args(&module);
-        Target { spec, version, pin: None }
+        Target { spec, version }
     }
 }
 
@@ -359,26 +286,6 @@ impl State {
     }
 }
 
-/// A lookup service's answer: what it found, if anything; a network error is logged and
-/// noted for the lookup's error (PER-164), not taken for "not there"
-fn asked(log: &Logger, r: Result<Option<Found>>) -> Option<Found> {
-    match r {
-        Ok(f) => {
-            lookup_answered();
-            f
-        }
-        Err(e) => {
-            let e = mask_uri_passwords(&e.to_string());
-            log.chat(&format!("! {e}\n"));
-            lookup_failed(&e);
-            None
-        }
-    }
-}
-
-/// A mirror's 02packages, loaded at most once and shared between jobs (or why it couldn't be).
-type IndexCell = Arc<OnceLock<Result<Arc<PackagesIndex>, String>>>;
-
 pub struct Engine {
     /// can this perl build XS? (probed once per perl, in the background; PER-54)
     cc_ok: std::sync::Arc<OnceLock<Option<PathBuf>>>,
@@ -393,19 +300,13 @@ pub struct Engine {
     /// whether a module from perl's own lib satisfies a requirement, as the project's resolver
     /// decides it
     core_floor: Option<crate::perl::CoreList>,
-    /// the cpanfile's `requires 'perl'` (PER-35), or the perl in use (PER-134): a release
-    /// from CPAN that needs a newer perl is passed over for the newest older one that fits,
-    /// before it's built
-    perl_ceiling: Option<Version>,
-    /// the ceiling is the perl in use (`bead carmel`, `bead carton`), not `requires 'perl'`
-    perl_ceiling_running: bool,
+    /// which release each requirement is served by: the sources, in order, the cooldown
+    /// and the perl ceiling (docs/RESOLVER.md). Asked from the tasks' threads.
+    picker: Arc<Picker>,
     http: Http,
     pub log: Arc<Logger>,
     pub base: PathBuf,
     cache_dir: PathBuf,
-    mirrors: Vec<String>,
-    /// which services lookups may ask (`crate::sources`)
-    sources: crate::sources::Sources,
     search_inc: Vec<String>,
     perl_lib_dirs: Vec<String>,
     /// env for all build subprocesses (local::lib etc.)
@@ -423,7 +324,7 @@ pub struct Engine {
     scan_nodes: Mutex<Vec<ScanNode>>,
     integrity: OnceLock<HashMap<String, String>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
-    fetch_sem: Semaphore,
+    fetch_sem: Arc<Semaphore>,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
     /// system, and the one a build is waiting on comes out last (PER-58)
     unpack_sem: Semaphore,
@@ -436,17 +337,12 @@ pub struct Engine {
     installed_dists: AtomicUsize,
     /// dists that weren't built because their dependencies failed: name => what failed
     bailed: Mutex<BTreeMap<String, Vec<String>>>,
-    /// modules no release of which, within what's asked of them, runs on the perl ceiling
-    /// (PER-35): module => (the range, the lowest perl a release in it needs)
-    perl_refused: Mutex<BTreeMap<String, (String, String)>>,
     /// modules no source could be asked about: every one failed with a network error
     /// (PER-164): module => the errors
     unreachable: Mutex<BTreeMap<String, Vec<String>>>,
     /// modules whose archive couldn't be downloaded, or repository cloned: module => why
     fetch_failed: Mutex<BTreeMap<String, String>>,
     local_versions: Mutex<HashMap<String, Option<String>>>,
-    mirror_indexes: Mutex<HashMap<String, IndexCell>>,
-    local_index: OnceLock<Option<PackagesIndex>>,
     artifacts: Mutex<Vec<PathBuf>>,
     /// artifact -> the artifacts it needs at build/run time, itself first (no-staging mode)
     closures: Mutex<HashMap<PathBuf, Vec<PathBuf>>>,
@@ -454,13 +350,7 @@ pub struct Engine {
     arch_files: Mutex<HashMap<PathBuf, bool>>,
     /// artifact -> what each of its dependencies resolved to
     edges: Mutex<HashMap<PathBuf, Vec<crate::resolve::Resolved>>>,
-    cpanfile_global: OnceLock<CpanFile>,
     cpanfile_requirements: Mutex<Option<Requirements>>,
-    /// target -> the release the project's resolver says to build for it (`Target::pin`)
-    target_pins: Mutex<HashMap<String, Found>>,
-    /// module -> the build the project's resolver picked for it, and the module's version
-    /// there (`seed`)
-    picks: Mutex<HashMap<String, (PathBuf, String)>>,
 }
 
 pub struct Paths {
@@ -525,7 +415,13 @@ fn path_sep() -> &'static str {
 }
 
 impl Engine {
-    pub fn new(mut opts: Options, paths: Paths) -> Result<Engine> {
+    pub fn new(opts: Options, paths: Paths) -> Result<Engine> {
+        Engine::with_picker(opts, paths, None)
+    }
+
+    /// An engine that asks `picker` for its releases: the one the project's walk asks for
+    /// its builds, made from the same options (`Picker::from_options`). None: its own.
+    pub(crate) fn with_picker(mut opts: Options, paths: Paths, picker: Option<Arc<Picker>>) -> Result<Engine> {
         let perl = match paths.perl {
             Some(p) if opts.perl.is_none() => p,
             _ => Perl::find(opts.perl.as_deref())?,
@@ -591,6 +487,9 @@ impl Engine {
         let _ = std::fs::remove_file(&final_log);
         let _ = std::os::unix::fs::symlink(&log_path, &final_log);
 
+        let picker = picker.unwrap_or_else(|| Arc::new(Picker::from_options(&opts, paths.cache_dir.clone())));
+        let log = Arc::new(log);
+        picker.set_logger(log.clone());
         let checker = ModuleChecker::spawn(&perl)?;
         let make = {
             let m = perl.make();
@@ -603,7 +502,8 @@ impl Engine {
             scan_nodes: Mutex::new(vec![]),
             integrity: OnceLock::new(),
             task_parents: Mutex::new(HashMap::new()),
-            fetch_sem: Semaphore::new(16),
+            fetch_sem: picker.gate.clone(),
+            picker,
             // 1-3 measured the same; each unpack also writes with 4 threads (unpack::untar)
             unpack_sem: Semaphore::new(2),
             ahead: Mutex::new(None),
@@ -614,14 +514,10 @@ impl Engine {
             checker,
             target_core,
             core_floor: None,
-            perl_ceiling: None,
-            perl_ceiling_running: false,
             http: Http::new(),
-            log: Arc::new(log),
+            log,
             base,
             cache_dir: paths.cache_dir,
-            mirrors,
-            sources,
             search_inc: vec![],
             perl_lib_dirs: vec![],
             env: vec![],
@@ -634,20 +530,14 @@ impl Engine {
             bailed: Mutex::new(BTreeMap::new()),
             unreachable: Mutex::new(BTreeMap::new()),
             fetch_failed: Mutex::new(BTreeMap::new()),
-            perl_refused: Mutex::new(BTreeMap::new()),
             local_versions: Mutex::new(HashMap::new()),
-            mirror_indexes: Mutex::new(HashMap::new()),
-            local_index: OnceLock::new(),
             artifacts: Mutex::new(vec![]),
             closures: Mutex::new(HashMap::new()),
             arch_files: Mutex::new(HashMap::new()),
             edges: Mutex::new(HashMap::new()),
             cc_ok: std::sync::Arc::new(OnceLock::new()),
             cc_quiet: OnceLock::new(),
-            cpanfile_global: OnceLock::new(),
             cpanfile_requirements: Mutex::new(None),
-            target_pins: Mutex::new(HashMap::new()),
-            picks: Mutex::new(HashMap::new()),
         };
         e.log.chat(&format!(
             "bead ({}) {} on perl {} built for {}\nWork directory is {}\n",
@@ -811,14 +701,6 @@ impl Engine {
     }
 
     fn execute_roots(&self, targets: Vec<Target>) -> BuildReport {
-        {
-            let mut pins = self.target_pins.lock().unwrap();
-            for t in &targets {
-                if let Some(p) = &t.pin {
-                    pins.insert(t.spec.clone(), p.clone());
-                }
-            }
-        }
         let targets: Vec<(String, Option<String>)> = targets.into_iter().map(|t| (t.spec, t.version)).collect();
         // the targets' trees build in parallel, like dependencies do (they were one after
         // another: a cpanfile's requires waited for each other); results in argument order
@@ -1147,7 +1029,7 @@ impl Engine {
             KeepSatisfying::No => false,
             KeepSatisfying::Ranged => ranged,
             // a git checkout's version can't be compared, so it's installed again (as cpm does)
-            KeepSatisfying::All => !self.cpanfile_global.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.git.is_some()),
+            KeepSatisfying::All => !self.picker.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.git.is_some()),
         };
         if self.opts.skip_satisfied || (depth == 0 && keep) {
             let (ok, local) = self.check_module(module, version.unwrap_or("0"));
@@ -1165,8 +1047,18 @@ impl Engine {
             }
         }
 
-        let _ = (take_lookup_errors(), take_fetch_error());
-        let Some(dist) = self.picked(module, version).or_else(|| self.resolve_name(job, module, version, dep)) else {
+        let _ = take_fetch_error();
+        let ask = Ask { module, version, origin: dep.map(Dep::origin) };
+        let mut errors = vec![];
+        let dist = match self.picker.release(job, &ask) {
+            Ok(Pick::Dist(d)) => Some(*d),
+            Ok(Pick::Git { url, rev }) => self.git_clone(job, &url, rev.as_deref()),
+            Err(miss) => {
+                errors = miss.unreachable;
+                None
+            }
+        };
+        let Some(dist) = dist else {
             let what = match version {
                 Some(v) => format!("{module} ({v})"),
                 None => module.to_string(),
@@ -1174,7 +1066,6 @@ impl Engine {
             job.emit(&Event::ResolveFailed { module });
             // no source could be asked: the network, not CPAN, is why (bead's own commands
             // say it in their error)
-            let errors = take_lookup_errors();
             if !errors.is_empty() {
                 let list: String = errors.iter().map(|e| format!("\n!   {e}")).collect();
                 job.diag(&format!("! Couldn't reach any source to look {module} up:{list}\n"), !self.opts.no_summary);
@@ -1197,7 +1088,7 @@ impl Engine {
         // CPAN's, which would be built too and shadow it in the snapshot (PER-122)
         if dist.source == crate::dist::Source::Cpan
             && dep.is_none_or(|d| d.git.is_none() && d.url.is_none() && d.dist.is_none())
-            && let Some(pinned) = self.cpanfile_global.get().and_then(|cf| {
+            && let Some(pinned) = self.picker.cpanfile.get().and_then(|cf| {
                 cf.options.iter().find(|(m, o)| m.as_str() != module && (o.git.is_some() || o.url.is_some() || o.dist.is_some()) && m.replace("::", "-") == dist.dist).map(|(m, _)| m.clone())
             })
         {
@@ -1209,7 +1100,7 @@ impl Engine {
         // (PER-35), by what's known before it's fetched (the artifact's META when it's built,
         // else MetaCPAN's answer if it's cached), then by the archive's META. Each pass of
         // `release_step` is a release; a few, in case META lies
-        w.use_ceiling = self.perl_ceiling.is_some() && self.perl_ceiling_applies(module, version, &dist, dep);
+        w.use_ceiling = self.picker.ceiling_applies(&ask, &dist);
         w.dist = Some(dist);
         self.release_step(w)
     }
@@ -1224,7 +1115,7 @@ impl Engine {
         let version = version.as_deref();
         let id = w.id;
         let Some(mut dist) = w.dist.take() else { return Next::Done(w, DepOutcome::Failed) };
-        let ceiling = self.perl_ceiling.as_ref().filter(|_| w.use_ceiling);
+        let ceiling = w.use_ceiling;
         let dir = loop {
             // a pass for another release lets go of the last one's lock before it waits on anything
             w.job.build_lock = None;
@@ -1285,12 +1176,12 @@ impl Engine {
                 return Next::Done(w, DepOutcome::Satisfied);
             }
 
-            if let Some(c) = ceiling.filter(|_| w.tries < 4) {
+            if ceiling && w.tries < 4 {
                 let want = match self.prebuilt(&dist) {
                     Some(p) => crate::store::load_meta(&p).and_then(|m| meta_perl(&m)),
                     None => dist.pathname.as_deref().and_then(|p| crate::cooldown::cached_release_perl(&self.cache_dir, &crate::dist::expand_pause_path(p))),
                 };
-                match self.older_for_perl(&mut w.job, module, version, &dist, want, c) {
+                match self.picker.older_for_perl(&mut w.job, module, version, &dist, want) {
                     PerlPick::Older(older) => {
                         dist = *older;
                         w.tries += 1;
@@ -1344,8 +1235,8 @@ impl Engine {
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
                 return Next::Done(w, DepOutcome::Failed);
             };
-            if let Some(c) = ceiling.filter(|_| w.tries < 4) {
-                match self.older_for_perl(&mut w.job, module, version, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m)), c) {
+            if ceiling && w.tries < 4 {
+                match self.picker.older_for_perl(&mut w.job, module, version, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m))) {
                     PerlPick::Older(older) => {
                         dist = *older;
                         w.tries += 1;
@@ -1393,7 +1284,7 @@ impl Engine {
     /// DBD-mysql), wherever it appears in the tree (PER-73), or on a module pinned to this
     /// release by `dist` (PER-166)
     fn build_options(&self, dist: &Dist) -> Option<&crate::cpanfile::ModuleOptions> {
-        let cf = self.cpanfile_global.get()?;
+        let cf = self.picker.cpanfile.get()?;
         let pinned = |o: &crate::cpanfile::ModuleOptions| dist.pathname.is_some() && o.dist.as_deref().and_then(|d| crate::dist::check_pause_path(d).ok()) == dist.pathname;
         cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || m.replace("::", "-") == dist.dist || pinned(o))).map(|(_, o)| o)
     }
@@ -1546,19 +1437,12 @@ impl Engine {
     /// The index a `snapshot` resolver (Lookup::Pins where it's listed) reads, without the
     /// pins-first lookup set_local_index adds. Both are the same snapshot when both are set.
     pub fn set_pins_index(&mut self, index: PackagesIndex) {
-        let _ = self.local_index.set(Some(index));
+        self.picker.set_pins_index(index);
     }
 
     /// Count a module in perl's own lib as core only at `core`'s version (see `core_floor`)
     pub fn set_core_floor(&mut self, core: crate::perl::CoreList) {
         self.core_floor = Some(core);
-    }
-
-    /// Pass over releases that need a newer perl than `v` (the cpanfile's `requires 'perl'`,
-    /// or with `running`, the perl in use) for the newest older release that fits (PER-35)
-    pub fn set_perl_ceiling(&mut self, v: Version, running: bool) {
-        self.perl_ceiling = Some(v);
-        self.perl_ceiling_running = running;
     }
 
     /// What the project's resolver knows before a `build`: every requirement its walk
@@ -1571,39 +1455,14 @@ impl Engine {
         for (m, r) in &wanted.map {
             st.work.want(m, Some(r));
         }
-        *self.picks.lock().unwrap() = picks;
-    }
-
-    /// The resolver's pick for `module`, when it has one that fits `version`: its build in
-    /// the artifact repository, as a dist with nothing to look up, fetch or build
-    fn picked(&self, module: &str, version: Option<&str>) -> Option<Dist> {
-        if self.opts.rebuild || !self.global_merge() {
-            return None;
-        }
-        let (dir, v) = self.picks.lock().unwrap().get(module).cloned()?;
-        if !satisfy_version(&v, version.unwrap_or("0")) || !dir.join("blib/meta/install.json").is_file() {
-            return None;
-        }
-        let a = crate::store::Artifact::load(&dir).ok()?;
-        let mut d = match a.pathname() {
-            "" => Dist::empty(Source::Cpan),
-            p => Dist::cpan(p, None, &self.mirrors).ok()?,
-        };
-        if d.distvname.is_empty() {
-            d.distvname = a.distname();
-            (d.dist, d.version) = crate::dist::distname_info(&d.distvname);
-        }
-        d.module_version = Some(v);
-        d.pinned = true;
-        d.prebuilt = Some(dir);
-        Some(d)
+        self.picker.seed(picks);
     }
 
     /// An in-memory index searched first, as `--mirror-index` would be (a snapshot's pins);
     /// `name` is what the log calls it.
     pub fn set_local_index(&mut self, name: &str, index: PackagesIndex) {
         self.opts.mirror_index = Some(name.to_string());
-        let _ = self.local_index.set(Some(index));
+        self.picker.set_local_index(name, index);
     }
 
     /// Archive hashes a download must match (cpanfile.snapshot.sha256): pathname => sha256
@@ -1629,7 +1488,7 @@ impl Engine {
     /// the modules passed over unbuilt because no release in their range runs on the perl
     /// ceiling: module => (the range, the lowest perl a release in it needs)
     pub fn perl_refused(&self) -> BTreeMap<String, (String, String)> {
-        self.perl_refused.lock().unwrap().clone()
+        self.picker.perl_refused()
     }
 
     /// Distributions built (not reused) in this run
@@ -1639,7 +1498,7 @@ impl Engine {
 
     /// The project cpanfile's per-module options (dist/url/mirror) for every dependency.
     pub fn set_cpanfile_options(&self, cf: CpanFile) {
-        let _ = self.cpanfile_global.set(cf);
+        let _ = self.picker.cpanfile.set(cf);
     }
 
     /// Artifacts built or used in this run.
@@ -1656,198 +1515,6 @@ impl Engine {
     }
 
     // ---- resolution -------------------------------------------------------------
-
-    fn resolve_name(&self, job: &mut Job, module: &str, version: Option<&str>, dep: Option<&Dep>) -> Option<Dist> {
-        // a top-level target (carmel install and cpm pass module names) takes the cpanfile's
-        // options for it, as a dependency does
-        let from_cpanfile;
-        let dep = match dep {
-            Some(d) => Some(d),
-            None => match self.cpanfile_global.get().and_then(|cf| cf.options_for(module)) {
-                Some(o) => {
-                    let mut d = Dep::new(module, version.unwrap_or("0"), "requires");
-                    (d.dist, d.mirror, d.url, d.git, d.git_ref) = (o.dist.clone(), o.mirror.clone(), o.url.clone(), o.git.clone(), o.git_ref.clone());
-                    from_cpanfile = d;
-                    Some(&from_cpanfile)
-                }
-                None => None,
-            },
-        };
-        // a module whose dev releases count is looked up on MetaCPAN, which knows them
-        if !self.opts.dev_release
-            && self.sources.allows(crate::sources::Service::MetaCPAN)
-            && (self.opts.dev_modules.iter().any(|m| m == module) || self.cpanfile_global.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dev))
-            && let Some(d) = self.search_metacpan_dev(job, module, version, true)
-        {
-            return Some(d);
-        }
-        // cpanfile options
-        if let Some(dep) = dep {
-            if let Some(git) = &dep.git {
-                return self.git_clone(job, git, dep.git_ref.as_deref());
-            }
-            if let Some(url) = &dep.url {
-                let mut d = if let Some(i) = url.find("authors/id/") {
-                    cpan_dist(job, &format!("{module}'s url"), &url[i + "authors/id/".len()..], Some(url.clone()), &self.mirrors)?
-                } else if let Some(d) = crate::http::file_url_path(url).and_then(Result::ok).filter(|p| p.is_dir()).and_then(|p| local_source(&p)) {
-                    // a directory; an archive file is fetched by its url, as written
-                    d
-                } else {
-                    let mut d = Dist::empty(Source::Cpan);
-                    d.uris = vec![url.clone()];
-                    d
-                };
-                d.asked = Some(local_url(url));
-                return Some(d);
-            }
-            if let Some(dist) = &dep.dist {
-                let mirrors = match &dep.mirror {
-                    Some(m) => vec![m.trim_end_matches('/').to_string()],
-                    None => self.mirrors.clone(),
-                };
-                return cpan_dist(job, &format!("{module}'s dist"), dist, None, &mirrors);
-            }
-        }
-        // git
-        if let Some((url, rev)) = git_target(module) {
-            return self.git_clone(job, url, rev);
-        }
-        // URL
-        if module.starts_with("http://") || module.starts_with("https://") || module.starts_with("ftp://") || module.starts_with("file:") {
-            if let Some(i) = module.find("authors/id/") {
-                return cpan_dist(job, module, &module[i + "authors/id/".len()..], Some(module.to_string()), &self.mirrors);
-            }
-            let mut d = Dist::empty(Source::Cpan);
-            d.uris = vec![module.to_string()];
-            return Some(d);
-        }
-        // a directory (named as a path: `Foo` is a module, `./Foo` a directory), or a file
-        let p = Path::new(module);
-        if ((module.starts_with('.') || module.starts_with('/')) || !p.is_dir())
-            && let Some(d) = local_source(p)
-        {
-            return Some(d);
-        }
-        // the release the project's resolver found pinned for this target: the snapshot's
-        // dist, as the lookup in its pins finds it. Not once a requirement rules it out
-        // (Test::Fatal 0.016 needs Try::Tiny 0.07, the snapshot pins 0.06): the pin is
-        // dropped and the module looked up as any other, as Carmel's cascading search does
-        if let Some(found) = self.target_pins.lock().unwrap().get(module).cloned().filter(|f| satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))) {
-            job.emit(&Event::Resolving { module, via: Via::Pins("cpanfile.snapshot") });
-            let mut d = self.cpan_module_common(&found);
-            d.pinned = true;
-            return Some(d);
-        }
-        if let Some(rest) = module.strip_prefix("cpan:///distfile/") {
-            return cpan_dist(job, module, rest, None, &self.mirrors);
-        }
-        // PAUSEID/foo or P/PA/PAUSEID/foo
-        if let Some(path) = pause_path(module) {
-            return cpan_dist(job, module, &path, None, &self.mirrors);
-        }
-        let (found, public) = self.search_module(job, module, version)?;
-        self.cooldown(job, module, version, found, public)
-    }
-
-    /// --cooldown / BEAD_COOLDOWN (PER-91): a release uploaded less than that ago is skipped
-    /// for the newest older one that fits. An exact version (`== 1.0`) is taken as asked. A
-    /// release found on public CPAN (`public`) whose date isn't known counts as too new
-    /// (PER-202); a DarkPAN's, which MetaCPAN never dates, is used.
-    fn cooldown(&self, job: &mut Job, module: &str, version: Option<&str>, dist: Dist, public: bool) -> Option<Dist> {
-        // a snapshot pin is the lock's choice: an empty artifact repository installs it as a full one does
-        // (PER-116: it failed, "within the cooldown, and no older release fits")
-        if dist.pinned || !crate::cooldown::applies(module, Some(&dist.dist)) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
-            return Some(dist);
-        }
-        let Some(pathname) = dist.pathname.clone() else { return Some(dist) };
-        let date = crate::cooldown::release_date(&self.http, &self.cache_dir, &pathname);
-        match date {
-            Some(date) if !crate::cooldown::too_new(date) => return Some(dist),
-            None if !public => {
-                job.chat(&format!("Couldn't find when {pathname} was released (not from public CPAN); using it\n"));
-                return Some(dist);
-            }
-            _ => {}
-        }
-        let cool = crate::cooldown::human(crate::cooldown::secs());
-        let newest = if dist.version.is_empty() { dist.distvname.clone() } else { format!("{} {}", dist.dist, dist.version) };
-        let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
-        let range = version.filter(|v| !v.is_empty()).unwrap_or("0");
-        let older = crate::cooldown::older_release(&self.http, &self.cache_dir, module, version, &below).map(|f| self.cpan_module_from(&f, None));
-        match (date, older) {
-            (Some(date), Some(older)) => {
-                job.diag(&format!("Skipping {newest} for {module}, released {} ago (cooldown {cool}): using {}\n", crate::cooldown::age(date), older.distvname), true);
-                Some(older)
-            }
-            (Some(date), None) => {
-                job.fail(&format!("{newest} for {module} was released {} ago, within the cooldown ({cool}), and no older release fits {range}", crate::cooldown::age(date)), true);
-                None
-            }
-            (None, Some(older)) => {
-                if crate::cooldown::first_mention(module) {
-                    job.detail(&format!("Skipping {} for {module}: {} (cooldown {cool}); using {}\n", dist.distvname, crate::cooldown::unknown_date(), older.distvname));
-                }
-                Some(older)
-            }
-            (None, None) => {
-                job.fail(&format!("{} for {module}: {}, so the cooldown ({cool}) holds it back, and no older release with a known date fits {range}", dist.distvname, crate::cooldown::unknown_date()), true);
-                None
-            }
-        }
-    }
-
-    /// Whether the perl ceiling (PER-35) can pass `dist` over for an older release: a
-    /// release found on CPAN for `module`, not one the snapshot pins, the cpanfile takes from
-    /// a dist, url or git, or a requirement asks for exactly (`== 3.24`)
-    fn perl_ceiling_applies(&self, module: &str, version: Option<&str>, dist: &Dist, dep: Option<&Dep>) -> bool {
-        let elsewhere = |dist: &Option<String>, url: &Option<String>, git: &Option<String>| dist.is_some() || url.is_some() || git.is_some();
-        dist.source == Source::Cpan
-            && !dist.pinned
-            && dist.dir.is_none()
-            && dist.pathname.is_some()
-            && !version.is_some_and(|v| v.trim_start().starts_with("=="))
-            && !dep.is_some_and(|d| elsewhere(&d.dist, &d.url, &d.git))
-            && !self.cpanfile_global.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| elsewhere(&o.dist, &o.url, &o.git))
-    }
-
-    /// PER-35: when `want` (`dist`'s requirement on perl) asks for a newer perl than `ceiling`, the newest older
-    /// release of `module` that fits `version` and, by MetaCPAN, the ceiling (and the cooldown,
-    /// when there is one). Refused, unbuilt, when MetaCPAN says no release within `version`
-    /// runs on the ceiling. Fits to go on with `dist`: it fits, or nothing older is known to
-    /// fit (offline, say), and the lock's check after the build says why.
-    fn older_for_perl(&self, job: &mut Job, module: &str, version: Option<&str>, dist: &Dist, want: Option<String>, ceiling: &Version) -> PerlPick {
-        let Some(want) = want.filter(|w| perl_too_new(w, ceiling)) else { return PerlPick::Fits };
-        let below = dist.module_version.clone().unwrap_or_else(|| dist.version.clone());
-        let found = crate::cooldown::older_release_for_perl(&self.http, &self.cache_dir, module, Some(&dist.dist), version, &below, ceiling);
-        let Some(found) = found else {
-            // every release the range allows needs a newer perl: building one only fails the lock
-            if let Some(lowest) = crate::cooldown::lowest_perl_in_range(&self.http, &self.cache_dir, module, version).filter(|p| perl_too_new(p, ceiling)) {
-                let range = version.unwrap_or("0").to_string();
-                let shown = if range.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", range.trim()) } else { range.clone() };
-                job.fail(&format!("No release of {module} matching {shown} runs on perl {}, {}: the oldest needs perl {lowest}", self.ceiling_shown(ceiling), self.ceiling_name()), true);
-                self.perl_refused.lock().unwrap().insert(module.to_string(), (range, lowest));
-                return PerlPick::Refused;
-            }
-            job.chat(&format!("{} needs perl {want}, newer than {} ({}), and no older {module} is known to fit: using it\n", dist.distvname, self.ceiling_name(), self.ceiling_shown(ceiling)));
-            return PerlPick::Fits;
-        };
-        let older = self.cpan_module_from(&found, None);
-        let allows = if self.perl_ceiling_running { format!("the perl in use is {}", self.ceiling_shown(ceiling)) } else { format!("the cpanfile's requires 'perl' allows {}", self.ceiling_shown(ceiling)) };
-        job.diag(&format!("Skipping {} for {module}: it needs perl {want}, and {allows}; using {}\n", dist.distvname, older.distvname), true);
-        job.emit(&Event::Resolved { module, dist: &older.distvname, pathname: older.pathname.as_deref(), uri: None });
-        PerlPick::Older(Box::new(older))
-    }
-
-    /// The ceiling's version, in messages: the perl in use as 5.34.1 (not its `$]`,
-    /// 5.034001); `requires 'perl'` as the cpanfile writes it
-    fn ceiling_shown(&self, ceiling: &Version) -> String {
-        if self.perl_ceiling_running { crate::perl::dotted(&ceiling.canonical()) } else { ceiling.canonical() }
-    }
-
-    /// What the perl ceiling is, in messages
-    fn ceiling_name(&self) -> &'static str {
-        if self.perl_ceiling_running { "the perl in use" } else { "the cpanfile's requires 'perl'" }
-    }
 
     /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work
     /// directory, then built like a local directory.
@@ -1909,256 +1576,6 @@ impl Engine {
         d.git = Some(url.to_string());
         d.git_ref = rev.map(str::to_string);
         Some(d)
-    }
-
-    fn search_common(&self, job: &mut Job, found: Option<Found>, want: Option<&str>) -> Option<Dist> {
-        let found = found?;
-        if self.opts.cascade_search {
-            let v = found.version.clone().unwrap_or_default();
-            if !satisfy_version(&v, want.unwrap_or("0")) {
-                job.chat(&format!("Found {} {} which doesn't satisfy {}.\n", found.package, v, want.unwrap_or("")));
-                return None;
-            }
-        }
-        Some(self.cpan_module_common(&found))
-    }
-
-    fn cpan_module_common(&self, found: &Found) -> Dist {
-        self.cpan_module_from(found, None)
-    }
-
-    /// A dist found in `mirror`'s index downloads from that mirror first.
-    fn cpan_module_from(&self, found: &Found, mirror: Option<&str>) -> Dist {
-        let mirrors = match (&found.download_uri, mirror) {
-            (Some(u), _) => vec![u[..u.find("/authors/id/").unwrap_or(u.len())].to_string()],
-            (None, Some(m)) => std::iter::once(m.to_string()).chain(self.mirrors.iter().filter(|x| x.as_str() != m).cloned()).collect(),
-            (None, None) => self.mirrors.clone(),
-        };
-        // a Found's path was checked where it was made (index.rs, cooldown.rs); one that
-        // wasn't is a dist with nothing to download
-        let mut d = Dist::cpan(&found.distfile, None, &mirrors).unwrap_or_else(|e| {
-            self.log.log(&format!("-> {}: {e}\n", found.package));
-            Dist::empty(Source::Cpan)
-        });
-        d.module = Some(found.package.clone());
-        if let Some(v) = &found.version
-            && v != "undef" {
-                d.module_version = Some(v.clone());
-            }
-        d
-    }
-
-    /// Look `module` up in the sources, in order (see `Lookup`), and whether it was found on
-    /// public CPAN (MetaDB, MetaCPAN, a public mirror's index), not a DarkPAN (PER-202)
-    fn search_module(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<(Dist, bool)> {
-        let vs = version.unwrap_or("");
-        for src in self.lookups() {
-            if matches!(src, Lookup::Pins { .. } | Lookup::IndexFile(..)) {
-                lookup_answered();
-            }
-            match src {
-                Lookup::Pins { name, strict } => {
-                    job.emit(&Event::Resolving { module, via: Via::Pins(&mask_uri_passwords(&name)) });
-                    job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror index {name} ...\n")));
-                    let index = self.local_index.get_or_init(|| PackagesIndex::load_file(Path::new(&name)).ok());
-                    let found = index.as_ref().and_then(|i| i.lookup(module));
-                    if let Some(mut d) = self.search_common(job, found, version) {
-                        d.pinned = true;
-                        return Some((d, false));
-                    }
-                    if strict {
-                        job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror index {name} failed.")), false);
-                        return None;
-                    }
-                }
-                Lookup::Preferred(mirror) => {
-                    job.emit(&Event::Resolving { module, via: Via::Mirror(&mask_uri_passwords(&mirror)) });
-                    job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
-                    if let Some(f) = self.mirror_index_asked(&mirror).and_then(|i| i.lookup(module))
-                        && satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))
-                    {
-                        return Some((self.cpan_module_from(&f, Some(&mirror)), crate::cooldown::public_cpan(&mirror)));
-                    }
-                }
-                Lookup::MetaDB => {
-                    if let Some(d) = self.search_cpanmetadb(job, module, version) {
-                        return Some((d, true));
-                    }
-                }
-                Lookup::MetaCPAN => {
-                    if let Some(d) = self.search_metacpan(job, module, version) {
-                        return Some((d, true));
-                    }
-                }
-                Lookup::Index(mirror) => {
-                    job.emit(&Event::Resolving { module, via: Via::Mirror(&mask_uri_passwords(&mirror)) });
-                    job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
-                    let found = self.mirror_index_asked(&mirror).and_then(|i| i.lookup(module));
-                    if let Some(f) = &found
-                        && self.search_common(job, found.clone(), version).is_some()
-                    {
-                        return Some((self.cpan_module_from(f, Some(&mirror)), crate::cooldown::public_cpan(&mirror)));
-                    }
-                    job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror {mirror} failed.")), false);
-                }
-                Lookup::Fixed(pins) => {
-                    if let Some((_, v)) = pins.iter().find(|(m, _)| m == module)
-                        && let Some(d) = self.search_metacpan(job, module, Some(&format!("== {v}")))
-                    {
-                        return Some((d, true));
-                    }
-                }
-                Lookup::IndexFile(file, mirror) => {
-                    job.emit(&Event::Resolving { module, via: Via::File(&file) });
-                    job.chat(&format!("Searching {module} in {} ...\n", file.display()));
-                    let found = self.file_index(&file).and_then(|i| i.lookup(module));
-                    if let Some(f) = &found
-                        && self.search_common(job, found.clone(), version).is_some()
-                    {
-                        return Some((self.cpan_module_from(f, Some(&mirror)), crate::cooldown::public_cpan(&mirror)));
-                    }
-                    job.fail(&format!("Finding {module} ({vs}) in {} failed.", file.display()), false);
-                }
-            }
-        }
-        None
-    }
-
-    /// The lookup order: `--resolver` if given, else cpanm's (pins, a preferred project
-    /// mirror, MetaDB/MetaCPAN, then each mirror's 02packages).
-    fn lookups(&self) -> Vec<Lookup> {
-        let mut v = vec![];
-        if let Some(name) = &self.opts.mirror_index {
-            v.push(Lookup::Pins { name: name.clone(), strict: !self.opts.cascade_search });
-        }
-        if !self.opts.resolvers.is_empty() {
-            v.extend(self.opts.resolvers.iter().cloned());
-            // Fixed pins some modules; everything else is looked up as usual
-            if !self.opts.resolvers.iter().all(|r| matches!(r, Lookup::Fixed(_))) {
-                return v;
-            }
-        }
-        if self.opts.mirror_first
-            && let Some(m) = self.mirrors.first()
-        {
-            v.push(Lookup::Preferred(m.clone()));
-        }
-        // mirror-only: the mirrors' indexes, not cpanmetadb or MetaCPAN (crate::sources)
-        if self.sources.allows(crate::sources::Service::MetaDB) {
-            if self.opts.dev_release || self.opts.metacpan {
-                v.extend([Lookup::MetaCPAN, Lookup::MetaDB]);
-            } else {
-                v.extend([Lookup::MetaDB, Lookup::MetaCPAN]);
-            }
-        }
-        v.extend(self.mirrors.iter().map(|m| Lookup::Index(m.clone())));
-        v
-    }
-
-    fn file_index(&self, file: &Path) -> Option<Arc<PackagesIndex>> {
-        let cell = {
-            let mut m = self.mirror_indexes.lock().unwrap();
-            m.entry(format!("file:{}", file.display())).or_insert_with(|| Arc::new(OnceLock::new())).clone()
-        };
-        cell.get_or_init(|| match PackagesIndex::load_file(file) {
-            Ok(i) => Ok(Arc::new(i)),
-            Err(e) => {
-                self.log.chat(&format!("! {e}\n"));
-                Err(e.to_string())
-            }
-        })
-        .clone()
-        .ok()
-    }
-
-    fn mirror_index(&self, mirror: &str) -> Option<Arc<PackagesIndex>> {
-        self.mirror_index_result(mirror).ok()
-    }
-
-    /// `mirror_index` for a lookup: the mirror answered it, or couldn't be reached
-    fn mirror_index_asked(&self, mirror: &str) -> Option<Arc<PackagesIndex>> {
-        match self.mirror_index_result(mirror) {
-            Ok(i) => {
-                lookup_answered();
-                Some(i)
-            }
-            Err(e) => {
-                lookup_failed(&e);
-                None
-            }
-        }
-    }
-
-    fn mirror_index_result(&self, mirror: &str) -> Result<Arc<PackagesIndex>, String> {
-        let cell = {
-            let mut m = self.mirror_indexes.lock().unwrap();
-            m.entry(mirror.to_string()).or_insert_with(|| Arc::new(OnceLock::new())).clone()
-        };
-        cell.get_or_init(|| {
-            let _g = self.fetch_sem.acquire();
-            match index::mirror_index(&self.http, &self.cache_dir, mirror, Duration::from_secs(3600)) {
-                Ok(i) => Ok(Arc::new(i)),
-                Err(e) => {
-                    let e = mask_uri_passwords(&e.to_string());
-                    self.log.chat(&format!("! {e}\n"));
-                    Err(e)
-                }
-            }
-        })
-        .clone()
-    }
-
-    fn search_cpanmetadb(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
-        let vs = version.unwrap_or("");
-        let ranged = with_version_range(version);
-        // Fast path: a plain lookup is answered from the mirror's cached 02packages
-        // index, which is the data cpanmetadb serves, when the mirror is CPAN's own (a
-        // DarkPAN's index isn't what cpanmetadb has, and cpanm asks cpanmetadb first). A range
-        // the latest release satisfies too: cpanmetadb's history gives the same highest match
-        // (PER-64) unless versions went backwards on CPAN; only a range the latest misses
-        // (`!= latest`, `< latest`) needs the history.
-        if !self.opts.dev_release
-            && let Some(mirror) = self.mirrors.first()
-                && is_cpan_mirror(mirror)
-                && let Some(idx) = self.mirror_index(mirror) {
-                    job.emit(&Event::Resolving { module, via: Via::MetaDB });
-                    job.chat(&format!("Searching {module} ({vs}) on packages index ...\n"));
-                    if let Some(found) = idx.lookup(module)
-                        && (!ranged || satisfy_version(found.version.as_deref().unwrap_or(""), vs))
-                    {
-                        return self.search_common(job, Some(found), version);
-                    }
-                }
-        job.emit(&Event::Resolving { module, via: Via::MetaDB });
-        job.chat(&format!("Searching {module} ({vs}) on cpanmetadb ...\n"));
-        let found = {
-            let _g = self.fetch_sem.acquire();
-            asked(&self.log, index::search_cpanmetadb(&self.http, &self.opts.cpanmetadb, module, if ranged { version } else { None }, self.opts.metadb_newest_first))
-        };
-        if let Some(d) = self.search_common(job, found, version) {
-            return Some(d);
-        }
-        job.fail(&format!("Finding {module} on cpanmetadb failed."), false);
-        None
-    }
-
-    fn search_metacpan(&self, job: &mut Job, module: &str, version: Option<&str>) -> Option<Dist> {
-        self.search_metacpan_dev(job, module, version, self.opts.dev_release)
-    }
-
-    fn search_metacpan_dev(&self, job: &mut Job, module: &str, version: Option<&str>, dev: bool) -> Option<Dist> {
-        let vs = version.unwrap_or("");
-        job.emit(&Event::Resolving { module, via: Via::MetaCPAN });
-        job.chat(&format!("Searching {module} ({vs}) on metacpan ...\n"));
-        let found = {
-            let _g = self.fetch_sem.acquire();
-            asked(&self.log, index::search_metacpan(&self.http, module, version.filter(|v| !v.is_empty() && *v != "0"), dev))
-        };
-        if let Some(d) = self.search_common(job, found, version) {
-            return Some(d);
-        }
-        job.fail(&format!("Finding {module} ({vs}) on metacpan failed."), false);
-        None
     }
 
     // ---- fetch ------------------------------------------------------------------
@@ -2656,7 +2073,7 @@ impl Engine {
                     d.merge_with(reqs);
                 }
             }
-        if let Some(cf) = self.cpanfile_global.get() {
+        if let Some(cf) = self.picker.cpanfile.get() {
             for d in deps.iter_mut() {
                 if let Some(o) = cf.options_for(&d.module) {
                     if o.dist.is_some() {
@@ -3522,7 +2939,7 @@ impl Engine {
         if cf_path.exists() && self.deps_only(depth) {
             return match CpanFile::load(&cf_path, Some(&self.perl.path)) {
                 Ok(cf) => {
-                    let _ = self.cpanfile_global.set(cf.clone());
+                    let _ = self.picker.cpanfile.set(cf.clone());
                     ConfigureState { configured: true, configured_ok: true, use_module_build: false, cpanfile: Some(cf) }
                 }
                 Err(e) => {
@@ -3897,22 +3314,6 @@ pub(crate) fn local_url(url: &str) -> String {
     }
 }
 
-/// The dist in a directory, or in an archive file; None when `p` is neither
-fn local_source(p: &Path) -> Option<Dist> {
-    let mut d = Dist::empty(Source::Local);
-    let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    if p.is_dir() {
-        // what's in it now, before the build adds its own files
-        crate::store::dir_fingerprint(&abs);
-        d.dir = Some(abs);
-    } else if p.is_file() {
-        d.uris = vec![crate::http::file_url(&abs)];
-    } else {
-        return None;
-    }
-    Some(d)
-}
-
 /// The artifact repository's owner directory for a build that's no PAUSE release, and its
 /// archive's directory in the work directory: `_` and a hash of what it's built from
 /// (`source_key`), so two sources whose archives or dists have the same name (GitHub's
@@ -3981,17 +3382,6 @@ pub(crate) fn mirror_archive(cache_dir: &Path, mirror: &str, pathname: &str) -> 
     }
     let root = cache_dir.join("dists");
     crate::dist::contained(&root, &root.join(cache_namespace(&format!("{mirror}/authors/id/{pathname}"))).join(pathname)).ok()
-}
-
-/// `Dist::cpan`, or the job fails with what's wrong with `path` (`what` gave it)
-fn cpan_dist(job: &mut Job, what: &str, path: &str, url: Option<String>, mirrors: &[String]) -> Option<Dist> {
-    match Dist::cpan(path, url, mirrors) {
-        Ok(d) => Some(d),
-        Err(e) => {
-            job.fail(&format!("{what}: {e}"), true);
-            None
-        }
-    }
 }
 
 /// A host of the public CPAN mirror network (lowercase, no port)
@@ -4086,47 +3476,6 @@ fn bundle_deps(dir: &Path, module: &str) -> Vec<Dep> {
     deps
 }
 
-/// `git://host/x.git`, `https://host/x.git@REF`, `git@host:x.git`, `ssh://...`: the URL and the ref
-fn git_target(s: &str) -> Option<(&str, Option<&str>)> {
-    let is_url = ["git://", "http://", "https://", "ssh://", "file://"].iter().any(|p| s.starts_with(p));
-    if !is_url && !s.starts_with("git@") {
-        return None;
-    }
-    if let Some(i) = s.rfind(".git@") {
-        return Some((&s[..i + 4], Some(&s[i + 5..]).filter(|r| !r.is_empty())));
-    }
-    (s.ends_with(".git") || s.starts_with("git://") || s.starts_with("git@")).then_some((s, None))
-}
-
-fn pause_path(s: &str) -> Option<String> {
-    // ^(?:[A-Z]/[A-Z]{2}/)?([A-Z]{2}[\-A-Z0-9]*/.*)$
-    let rest = {
-        let b = s.as_bytes();
-        if b.len() > 5 && b[0].is_ascii_uppercase() && b[1] == b'/' && b[2].is_ascii_uppercase() && b[3].is_ascii_uppercase() && b[4] == b'/' {
-            &s[5..]
-        } else {
-            s
-        }
-    };
-    let (id, tail) = rest.split_once('/')?;
-    if id.len() >= 2 && id.as_bytes()[0].is_ascii_uppercase() && id.as_bytes()[1].is_ascii_uppercase() && id.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-') && !tail.is_empty() {
-        Some(format!("{id}/{tail}"))
-    } else {
-        None
-    }
-}
-
-/// What the perl ceiling (PER-35) makes of a release: go on with it, an older release in its
-/// place, or none (no release in the range runs on the ceiling)
-enum PerlPick {
-    Fits,
-    Older(Box<Dist>),
-    Refused,
-}
-
-/// blib/meta/MYMETA.json: the configure's MYMETA.json, or its MYMETA.yml converted when
-/// that's all it wrote (an old Module::Install or MakeMaker), so the artifact's readers
-/// (requirements, snapshot, prebuilt reuse, the lib's .meta) see its prereqs either way.
 fn save_mymeta(dir: &Path, blib_meta: &Path) -> Result<()> {
     if dir.join("MYMETA.json").exists() {
         std::fs::copy(dir.join("MYMETA.json"), blib_meta.join("MYMETA.json"))?;
@@ -4170,10 +3519,6 @@ fn unsatisfy_how(ver: &str, want: &str) -> String {
     }
 }
 
-fn with_version_range(v: Option<&str>) -> bool {
-    v.map(|v| v.contains('<') || v.contains("!=") || v.contains("==")).unwrap_or(false)
-}
-
 /// M::B 0.38 and EUMM 6.58 for MYMETA, EU::Install 1.46 for local::lib
 fn upgrade_toolchain(deps: &mut Vec<Dep>) {
     let mut reqs = Requirements::default();
@@ -4201,13 +3546,6 @@ fn is_makemaker_makefile(dir: &Path) -> bool {
     let mut head = [0u8; 512];
     let n = std::fs::File::open(dir.join("Makefile")).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
     String::from_utf8_lossy(&head[..n]).contains("generated automatically by MakeMaker")
-}
-
-/// CPAN itself (www.cpan.org, cpan.metacpan.org), whose 02packages is what cpanmetadb serves;
-/// any other mirror may be a DarkPAN
-fn is_cpan_mirror(url: &str) -> bool {
-    let host = url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or("").to_ascii_lowercase();
-    matches!(host.as_str(), "www.cpan.org" | "cpan.org" | "cpan.metacpan.org")
 }
 
 /// cpanm's --auto-cleanup: remove work directories (`<epoch>.<pid>`) older than `days`;
@@ -4414,14 +3752,6 @@ mod tests {
     }
 
     #[test]
-    fn cpan_mirror() {
-        assert!(is_cpan_mirror("https://www.cpan.org/"));
-        assert!(is_cpan_mirror("http://cpan.metacpan.org"));
-        assert!(!is_cpan_mirror("https://darkpan.example.com/"));
-        assert!(!is_cpan_mirror("file:///srv/minicpan"));
-    }
-
-    #[test]
     fn normal_version() {
         assert_eq!(super::normal_version("5.010001"), "v5.10.1");
         assert_eq!(super::normal_version("5.034001"), "v5.34.1");
@@ -4447,15 +3777,6 @@ mod tests {
         assert_eq!(parse_module_args("DBI~> 1.0, <= 2.0"), ("DBI".into(), Some("> 1.0, <= 2.0".into())));
         assert_eq!(parse_module_args("Foo"), ("Foo".into(), None));
         assert_eq!(parse_module_args("git://x/y.git@abc").1, None);
-        assert_eq!(git_target("git://x/y.git@abc"), Some(("git://x/y.git", Some("abc"))));
-        assert_eq!(git_target("https://github.com/a/b.git"), Some(("https://github.com/a/b.git", None)));
-        assert_eq!(git_target("git@github.com:a/b.git@v1"), Some(("git@github.com:a/b.git", Some("v1"))));
-        assert_eq!(git_target("https://cpan.org/x.tar.gz"), None);
-        assert_eq!(git_target("Plack"), None);
-        assert_eq!(pause_path("MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
-        assert_eq!(pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz").as_deref(), Some("MIYAGAWA/Plack-1.0.tar.gz"));
-        assert_eq!(pause_path("Plack"), None);
-        assert_eq!(pause_path("JV/Getopt-Long-2.39.tar.gz").as_deref(), Some("JV/Getopt-Long-2.39.tar.gz"));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 # One resolver (PER-35): plan
 
 **Where it stands (PER-133):** steps 0 to 4 and 6 are done, and step 5 in part. A project
-install is one run of `resolve::Resolver` with one engine (see step 4's notes). What follows
+install is one run of `resolve::Resolver` with one engine, and both ask one `Picker` (see
+step 4's notes). What follows
 describes where the plan started, then the steps with what each left.
 
 bead had two resolvers that decide versions, and a loop between them:
@@ -191,20 +192,52 @@ Each step keeps the four suites green on its own.
    (`Artifact::built_from`), so a build of the same file or URL made for a dependency, or by
    `bead cpm install URL`, is the pin's.
 
+   **4c done: the Picker.** `resolve/picker.rs` has one ordered list of sources
+   (`Picker::sources`): Picked, Dev, Snapshot, CpanfilePin, Deferred, Artifacts, Target, then
+   an `Index` for each of the engine's old lookups (`Lookup`: the pins' index, a preferred
+   mirror, MetaDB, MetaCPAN, each mirror's 02packages, cpm's `--resolver` list). A source
+   answers with a build when it has one, else with a release:
+
+   | source | a build, for the walk | a release, for a task |
+   |---|---|---|
+   | Picked | what the engine built or reused this run | the walk's pick, while it fits what's wanted |
+   | Dev | | MetaCPAN's newest, for a module whose dev releases count |
+   | Snapshot | the snapshot's dist | that dist's release, where the walk found it unbuilt |
+   | CpanfilePin | a build from the cpanfile's `dist`, `url` or `git` | that release, archive or repository |
+   | Deferred | none: the engine picks (cooldown, perl ceiling) | |
+   | Artifacts | the newest build that fits, at the "latest" floor | |
+   | Target | | what the target names: a URL, a path, a repository, a PAUSE path |
+   | Index | | the index's or service's release, which the cooldown may pass over |
+
+   The walk calls `Picker::build` (the old `Resolver::lookup` over `ArtifactSource::ORDER`);
+   it stops where only releases are left, and the module is missing. The engine's task for
+   it calls `Picker::release` (the old `Engine::picked`, `resolve_name`, `search_module` and
+   `cooldown`) from its own thread, so the lookups stay parallel; what's said goes to the
+   task's `Job`, and the network errors of a lookup come back in its result (`Miss`) rather
+   than through a thread-local. `Picker::older_for_perl` is the perl ceiling, which a task
+   applies again once it has the archive's META. `Picker::peek` answers from the indexes
+   already loaded, for the lookahead. `App::resolve_and_build` makes one Picker
+   (`App::picker`, from the options its engine gets) and gives it to the walk and to the
+   engine (`Engine::with_picker`): the walk's unbuilt snapshot pins go to it
+   (`Picker::pin_releases`, not `Target.pin`), as do the walk's picks (`Picker::seed`), the
+   perl ceiling and the snapshot's index. A walk that only reads (tree, list, exec) uses
+   `Picker::builds()`. An engine outside a project makes its own.
+
+   cpanm's `--cascade-search` is `Picker::cascade`: whether the pins' index is strict, and
+   whether an index's answer that doesn't satisfy the requirement is passed over
+   (`Picker::fitting`). A project install with a snapshot runs in that mode, unless frozen.
+
+   One order serves both callers. The engine used to try a target's own path before the
+   snapshot's pin, so a file in the working directory named as a module the snapshot pins
+   was built in place of the pinned release; the pin is asked first now.
+
    **Left, and why:**
-   - `Resolver::recurse` is still the walk. Putting it on the Worklist means replacing the
-     depth-first walk and its restart (`Resolver::resolve`, `Seeds`, `why`) with a queue:
-     the order of the walk is what Carmel's `Using` lines, the depths and the conflict
-     messages come from, so it's a rewrite of the walk with its tests, not a move.
-   - The engine's lookups aren't sources of the same list. The walk can only ask for what
-     it reaches, and a dist's requirements aren't known before it's configured, so the
-     engine has to look releases up for what it discovers while building, in parallel, with
-     the cooldown, the perl ceiling and the fetch errors tied to its tasks. One list needs a
-     source that answers with a release (not a build) and a resolver the engine's tasks can
-     ask: the `Picker` of 4a's plan, which is the redesign still to do.
-   - cpanm's `--cascade-search` stays an option of the engine's lookups (whether the pins'
-     index is strict, and `search_common`'s version check): it's cpanm's own switch, and
-     goes with the lookups when they move.
+   - `App::search_module` (the floor `bead update` raises a module to, and what
+     `explain_missing` says is latest) still looks releases up itself, with its own cooldown
+     and perl-ceiling messages, and `Resolver.latest` reads the App's own copy of the index.
+     They ask "what is the newest release that fits" without a requirer, print through the
+     front end rather than a `Job`, and their index is the project mirror's or CPAN's, not
+     the Picker's source order; moving them changes what `bead update` prints.
 
 5. **Projections.** With one graph carrying phases, the snapshot writer, env.json / MySetup,
    rollout, the test-deps overlay and a dist's build PERL5LIB are all closures of it. Removes:

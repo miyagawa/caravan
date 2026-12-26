@@ -72,13 +72,13 @@ impl Engine {
         if !self.ahead_seen.lock().unwrap().insert(module.to_string()) || self.state.lock().unwrap().modules.contains_key(module) {
             return;
         }
-        if self.cpanfile_global.get().is_some_and(|cf| cf.options_for(module).is_some()) || self.opts.dev_modules.iter().any(|m| m == module) || crate::cooldown::applies(module, None) {
+        if self.picker.cpanfile.get().is_some_and(|cf| cf.options_for(module).is_some()) || self.opts.dev_modules.iter().any(|m| m == module) || crate::cooldown::applies(module, None) {
             return;
         }
         if self.check_module(module, version).0 {
             return;
         }
-        let Some(dist) = self.ahead_resolve(module, version) else { return };
+        let Some(dist) = self.picker.peek(module, version) else { return };
         if dist.dist == "perl" || self.prebuilt(&dist).is_some() || self.state.lock().unwrap().dists.contains_key(&dist.distvname) {
             return;
         }
@@ -96,37 +96,6 @@ impl Engine {
         if let Some(dir) = cell.get_or_init(|| self.fetch_ahead(&dist, &uri, &name, 0)) {
             self.queue_requirements(dir);
         }
-    }
-
-    /// What `module` resolves to from an index that's loaded, as the lookup would find it;
-    /// None when the lookup would go elsewhere (MetaCPAN, cpanmetadb's history, git, ...)
-    fn ahead_resolve(&self, module: &str, version: &str) -> Option<Dist> {
-        let fits = |f: &Found| satisfy_version(f.version.as_deref().unwrap_or(""), version);
-        for src in self.lookups() {
-            match src {
-                Lookup::Pins { strict, .. } => match self.local_index.get()?.as_ref()?.lookup(module) {
-                    Some(f) => {
-                        let mut d = self.cpan_module_common(&f);
-                        d.pinned = true;
-                        return fits(&f).then_some(d);
-                    }
-                    None if strict => return None,
-                    None => {}
-                },
-                // the packages index cpanmetadb's answer comes from (search_cpanmetadb)
-                Lookup::MetaDB if !self.opts.dev_release => {
-                    let mirror = self.mirrors.first().filter(|m| is_cpan_mirror(m))?;
-                    let f = self.mirror_index(mirror)?.lookup(module)?;
-                    return fits(&f).then(|| self.cpan_module_common(&f));
-                }
-                Lookup::Index(mirror) => {
-                    let f = self.mirror_index(&mirror)?.lookup(module)?;
-                    return fits(&f).then(|| self.cpan_module_from(&f, Some(&mirror)));
-                }
-                _ => return None,
-            }
-        }
-        None
     }
 
     /// The unpacked archive a lookahead fetched or is fetching for `name` (`work_name`): waits

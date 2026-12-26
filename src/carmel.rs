@@ -1093,7 +1093,7 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref());
-        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], perl_ceiling: None, graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -1366,20 +1366,16 @@ impl App {
         }
     }
 
-    /// The engine that builds what a resolve finds missing into the artifact repository
-    /// (Carmel::Builder). `perl_ceiling`: pass over releases that need a newer perl than
-    /// the cpanfile's `requires 'perl'` before building them (PER-35)
-    fn builder(&self, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool, perl_ceiling: bool) -> Result<Builder> {
+    /// The options of the engine that builds for this project, its home, and the directory
+    /// of the lib it's given. `has_snapshot`: the snapshot's pins are searched first.
+    fn engine_options(&self, has_snapshot: bool, mirror: Option<&str>, rebuild: bool) -> (crate::options::Options, PathBuf, PathBuf) {
         let home = bead_home();
         let tmp = home.join("tmp").join(format!("carmel-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp)?;
         let lib = tmp.join("perl5");
 
         let po = &self.ctx.opts;
         let mirror_only = self.mirror_only();
-        let mirrors = Self::mirrors(mirror.as_deref(), mirror_only);
-        let cf = self.cpanfile().ok();
+        let mirrors = Self::mirrors(mirror, mirror_only);
         let defaults = crate::options::Options::default();
         let opts = crate::options::Options {
             quiet: !self.verbose,
@@ -1398,9 +1394,10 @@ impl App {
             local_lib: Some(std::path::absolute(&lib).unwrap_or(lib.clone()).to_string_lossy().into_owned()),
             self_contained: true,
             pod2man: false,
-            // the snapshot's pins are searched first (handed over in memory below); past them,
-            // the mirrors, unless frozen
-            cascade_search: snapshot.is_some() && !self.frozen.get(),
+            // the snapshot's pins are searched first (handed over in memory by `builder`);
+            // past them, the mirrors, unless frozen
+            mirror_index: has_snapshot.then(|| "cpanfile.snapshot".to_string()),
+            cascade_search: has_snapshot && !self.frozen.get(),
             artifact_repo: Some(self.builds_dir()),
             pin_configure_deps: true,
             rebuild,
@@ -1417,7 +1414,32 @@ impl App {
             prefs_project: self.prefs_root(),
             ..defaults
         };
-        let mut engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: Some(self.perl().clone()) })?;
+        (opts, home, tmp)
+    }
+
+    /// The Picker of a resolve: the walk asks it for builds, and the engine that builds
+    /// what's missing, for releases (`builder`). `perl_ceiling`: releases that need a newer
+    /// perl than the cpanfile's `requires 'perl'` are passed over (PER-35): the release's
+    /// META says which perl it needs; MetaCPAN, which perl the older ones need. Not with
+    /// --cached (offline, vendor/cache has what it has) or --frozen (the snapshot decides):
+    /// the check after the build still stands
+    fn picker(&self, snapshot: Option<&Snapshot>, mirror: Option<&str>, rebuild: bool, perl_ceiling: bool) -> std::sync::Arc<crate::resolve::Picker> {
+        let (opts, _, _) = self.engine_options(snapshot.is_some(), mirror, rebuild);
+        let picker = crate::resolve::Picker::from_options(&opts, cache_dir());
+        if perl_ceiling && let Some(v) = self.perl_ceiling() {
+            picker.set_perl_ceiling(v, !native());
+        }
+        std::sync::Arc::new(picker)
+    }
+
+    /// The engine that builds what a resolve finds missing into the artifact repository
+    /// (Carmel::Builder), asking `picker` for the releases
+    fn builder(&self, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool, picker: std::sync::Arc<crate::resolve::Picker>) -> Result<Builder> {
+        let (opts, home, tmp) = self.engine_options(snapshot.is_some(), mirror.as_deref(), rebuild);
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
+        let cf = self.cpanfile().ok();
+        let mut engine = crate::engine::Engine::with_picker(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: Some(self.perl().clone()) }, Some(picker))?;
         if let Some(s) = snapshot {
             engine.set_local_index("cpanfile.snapshot", crate::index::PackagesIndex::from_entries(snapshot_packages(s, false).into_iter().map(|(p, (v, path))| (p, v.filter(|v| !v.is_empty()).unwrap_or_else(|| "undef".into()), path))));
         }
@@ -1431,26 +1453,20 @@ impl App {
         if integrity_enabled() {
             engine.set_integrity(read_integrity(&self.integrity_path())?);
         }
-        // the release's META says which perl it needs; MetaCPAN, which perl the older ones
-        // need. Not with --cached (offline, vendor/cache has what it has) or --frozen (the
-        // snapshot decides): the check after the build still stands
-        if perl_ceiling && let Some(v) = self.perl_ceiling() {
-            engine.set_perl_ceiling(v, !native());
-        }
         Ok(Builder { engine, tmp, counted: 0 })
     }
 
     /// What to build for `reqs`, the requirements a walk found no build for: each by its
     /// module's name. The engine takes a cpanfile `url` (Carmel #72, #96), `dist` or `git`
-    /// from the module's options, with the `mirror` and build options (PER-166); a module
-    /// the snapshot pins (`pins`) is that release.
-    fn targets(&self, reqs: &Requirements, pins: &HashMap<String, crate::index::Found>) -> Vec<crate::engine::Target> {
+    /// from the module's options, with the `mirror` and build options (PER-166), and the
+    /// release of a module the snapshot pins from the Picker (`Picker::pin_releases`).
+    fn targets(&self, reqs: &Requirements) -> Vec<crate::engine::Target> {
         let mut targets = vec![];
         for (module, req) in &reqs.map {
             if module == "perl" {
                 continue;
             }
-            targets.push(crate::engine::Target { spec: module.clone(), version: Some(req.clone()).filter(|r| r != "0" && !r.is_empty()), pin: pins.get(module).cloned() });
+            targets.push(crate::engine::Target { spec: module.clone(), version: Some(req.clone()).filter(|r| r != "0" && !r.is_empty()) });
         }
         targets
     }
@@ -1480,8 +1496,9 @@ impl App {
 
     /// Build `reqs` into the artifact repository, outside a resolve (inject, reinstall)
     fn build(&self, reqs: &Requirements, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool) -> Result<Vec<PathBuf>> {
-        let mut b = self.builder(snapshot, mirror, rebuild, false)?;
-        Ok(self.run_builder(&mut b, self.targets(reqs, &HashMap::new())))
+        let picker = self.picker(snapshot, mirror.as_deref(), rebuild, false);
+        let mut b = self.builder(snapshot, mirror, rebuild, picker)?;
+        Ok(self.run_builder(&mut b, self.targets(reqs)))
     }
 
     /// The distribution on CPAN for a module (latest, or matching `version`). None when
@@ -2190,6 +2207,9 @@ impl App {
         if let Some(s) = snapshot {
             self.repo().preload(&s.dists.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
         }
+        // one list of sources for the run: the walk asks it for builds, the engine's tasks
+        // for the releases of what's missing
+        let picker = self.picker(snapshot, mirror.as_deref(), false, !test_deps);
         loop {
             let (artifacts, missing, using, graph, merged, pins) = {
                 let mut merged = root.clone();
@@ -2202,7 +2222,7 @@ impl App {
                 resolver.picked = picked.as_ref();
                 resolver.deferred = deferred.clone();
                 resolver.constraints = constraints.clone();
-                resolver.perl_ceiling = self.perl_ceiling().filter(|_| !test_deps);
+                resolver.picker = &picker;
                 if self.prefer_latest.get() && !self.frozen.get() && !test_deps {
                     let mirror = mirror.clone();
                     resolver.latest = Some(Box::new(move || self.latest_index(mirror.as_deref())));
@@ -2298,12 +2318,14 @@ impl App {
             asked.extend(new.map.iter().map(|(m, v)| (m.clone(), v.clone())));
             let b = match &mut builder {
                 Some(b) => b,
-                None => builder.insert(self.builder(snapshot, mirror.clone(), false, !test_deps)?),
+                None => builder.insert(self.builder(snapshot, mirror.clone(), false, picker.clone())?),
             };
+            // the snapshot's release for each module the walk found pinned and unbuilt
+            picker.pin_releases(pins);
             // the engine sees what the walk merged and picked: one version of a module for
             // every requirer, and the walk's builds reused as they are
             b.engine.seed(&merged, graph.picks());
-            picked = Some(self.run_builder(b, self.targets(&new, &pins)).into_iter().collect());
+            picked = Some(self.run_builder(b, self.targets(&new)).into_iter().collect());
         }
     }
 

@@ -71,6 +71,7 @@ options.rs         cpanm's command line, parsed into Options
 engine.rs          the installer: resolve, fetch, unpack, configure, build, test, import
 engine/sched.rs    its scheduler: tasks on a fixed pool of worker threads
 resolve.rs         the project resolver, the requirement merge, the resolved graph and its closures
+resolve/picker.rs  the Picker: the ordered sources of builds and releases, the cooldown, the perl ceiling
 index.rs           02packages, MetaCPAN, cpanmetadb, snapshot and darkpan lookups
 dist.rs            PAUSE paths (CPAN::DistnameInfo); every one is checked (check_pause_path)
 http.rs            HTTP(S) (ureq + rustls), conditional GET, file: urls
@@ -333,8 +334,20 @@ and exits with a failure status if any suite fails.
   HTML-Tagset-3.20", and a range no release of which runs fails before building ("... runs
   on perl 5.8.9, the perl in use: ..."). The snapshot check after the build stays bead's
   own: their builds are per perl, so a too-new artifact can't be among them.
-- **One resolver (PER-35).** The engine and Carmel's resolver both pick versions today; the
-  plan to make them one, step by step, is in [RESOLVER.md](RESOLVER.md).
+- **One resolver (PER-35).** Which build or release serves a requirement is answered by one
+  ordered list of sources, the `Picker` (`resolve/picker.rs`): the run's own picks, a
+  module's dev releases, the snapshot's pin, the cpanfile's `dist`/`url`/`git`, the artifact
+  repository, a target that names where it is (a URL, a path, a repository), then the
+  indexes (the pins' index, a preferred mirror, cpanmetadb, MetaCPAN, each mirror's
+  02packages; `--resolver` replaces these). A source answers with a build when it has one,
+  else with a release. The project's walk asks for a build (`Picker::build`); what isn't
+  built is missing, and the engine's task for it asks the same Picker for a release
+  (`Picker::release`) from its own thread, so lookups run in parallel as builds do. A
+  project install makes one Picker and gives it to both. The cooldown and the perl ceiling
+  are the Picker's too, and cpanm's `--cascade-search` is a mode of it (`Picker::cascade`:
+  an index's answer that doesn't satisfy the requirement is passed over for the next
+  source's, and the pins' index isn't the last word). How it got here, step by step, is in
+  [RESOLVER.md](RESOLVER.md).
 - **Dynamic configuration.** Static prereqs come from META. When `dynamic_config` is true (or
   META is missing), the configure step runs and MYMETA is the truth, the same as cpanm. The
   scheduler cannot know those edges until the dist is configured, so the DAG grows while it runs.
@@ -889,7 +902,7 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   | CPANSA feeds | yes | yes | cached copy only |
   | GitHub API (relocatable perls) | yes | yes | no |
 
-  Mirror-only with no project mirror is normal. The engine's lookups (`Engine::lookups`, and
+  Mirror-only with no project mirror is normal. The engine's lookups (`Picker::sources`, and
   the dev-release MetaCPAN lookup) ask `Service::MetaDB`/`MetaCPAN`, so `--mirror-only`
   means what it means in cpanm. The App's lookups go through the same policy:
   `search_module`'s CPAN-index fallback and its cpanmetadb/MetaCPAN history,
