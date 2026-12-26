@@ -144,8 +144,11 @@ impl Runner {
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
         // `bead exec perl -MPlack -e ...` needs the closure on @INC without it. The runtime
         // (Bead::Isolate, Carmel::Setup) comes first there: perl splits PERL5OPT on
-        // whitespace, so a -I in it breaks every perl when BEAD_HOME has a space in it
-        let mut lib = vec![self.runtime.display().to_string()];
+        // whitespace, so a -I in it breaks every perl when BEAD_HOME has a space in it. For
+        // the main CLI it's there only then: otherwise PERL5OPT's -I has it, and the same
+        // directory three times on @INC (PERL5LIB, PERL5OPT, the command line) is noise
+        let rt_in_opt = !self.runtime.to_string_lossy().contains(char::is_whitespace);
+        let mut lib = if self.hide_inc.is_some() && rt_in_opt { vec![] } else { vec![self.runtime.display().to_string()] };
         match &self.local {
             Some(l) => {
                 lib.push(format!("{l}/lib/perl5"));
@@ -232,9 +235,10 @@ impl Runner {
     /// runs PERL5OPT's -M after the command line's, so `perl -MFoo` would load Foo from
     /// site_perl before Bead::Isolate hid it. Under taint (-T or -t, on the command line or
     /// the script's #! line) perl ignores PERL5OPT and PERL5LIB, so the project's libs come
-    /// as -I too, and a #! -T the command line lacks is added, as the kernel would.
+    /// as -I too, the runtime's included, and a #! -T the command line lacks is added, as
+    /// the kernel would.
     pub(super) fn isolate_switches(&self, rest: &[String]) -> Vec<String> {
-        let mut out = vec![format!("-I{}", self.runtime.display()), "-MBead::Isolate".into()];
+        let mut out = vec!["-MBead::Isolate".to_string()];
         let line = PerlCmdline::parse(rest);
         let mut taint = line.taint.is_some();
         if !taint
@@ -244,7 +248,10 @@ impl Runner {
             out.push(format!("-{t}"));
             taint = true;
         }
+        // perl reads PERL5OPT's -I (or PERL5LIB) before it runs any -M, so the runtime needs
+        // a -I here only when it ignores both
         if taint {
+            out.insert(0, format!("-I{}", self.runtime.display()));
             let env = self.env();
             let lib = env.iter().find(|(k, _)| k == "PERL5LIB").map(|(_, v)| v.as_str()).unwrap_or("");
             let rt = self.runtime.to_string_lossy();

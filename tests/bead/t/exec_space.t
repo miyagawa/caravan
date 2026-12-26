@@ -2,7 +2,8 @@
 # Bead::HasCompiler), exec and run. perl splits PERL5OPT on whitespace, so bead's runtime
 # goes first on PERL5LIB and PERL5OPT holds only -M switches when the path has a space. A ':' in it, which
 # PERL5LIB can't hold, is refused by exec with what to do. Without whitespace, PERL5OPT
-# keeps -I<runtime> as well, so it works on its own.
+# keeps -I<runtime> as well, so it works on its own, and PERL5LIB goes without it: the
+# runtime is on @INC once.
 use strict;
 use Test::More;
 use Path::Tiny;
@@ -92,6 +93,15 @@ is $app->exit_code, 0 or diag $app->stderr;
 is $app->stdout, "isolated\nnosite\n", "PERL5LIB cleared: PERL5OPT alone loads Bead::Isolate";
 $app->cmd($bead, "exec", "--", "perl", "-e", 'print "$ENV{PERL5OPT}\n"');
 like $app->stdout, qr/^-I\S+ -MBead::Isolate$/, "PERL5OPT has -I<runtime>";
+
+# the runtime is on @INC once, wherever it comes from
+my $runtimes = q{print scalar(grep m{/runtime/}, @INC), "\n"};
+$app->cmd($bead, "exec", "--", "perl", "-e", $runtimes);
+is $app->stdout, "1\n", "exec perl: the runtime once on \@INC";
+$app->cmd($bead, "exec", "--", "perl", "-T", "-e", $runtimes);
+is $app->stdout, "1\n", "exec perl -T: once";
+$app->cmd($bead, "exec", "--", "sh", "-c", "perl -e '$runtimes'");
+is $app->stdout, "1\n", "a perl the command starts: once";
 
 # a ':' can't be on PERL5LIB
 my $colon = $dir->child('state:colon');

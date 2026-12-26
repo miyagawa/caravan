@@ -1297,12 +1297,11 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `install` writes `.bead/env.json` (the artifacts' lib and script dirs, and the perl's
   site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MBead::Isolate`, an
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.
-  Bead::Isolate's directory (bead's runtime, under BEAD_HOME) is PERL5LIB's first entry, and
-  also a `-I<runtime>` ahead of `-MBead::Isolate` in PERL5OPT when its path has no
-  whitespace, so a program that clears PERL5LIB but keeps PERL5OPT still gets an isolated
-  perl (a duplicate @INC entry is harmless). perl splits PERL5OPT on whitespace, so when
-  BEAD_HOME (or HOME) has a space in it PERL5OPT holds only the `-M` switch and the runtime
-  comes from PERL5LIB alone. Configure steps' `-MBead::HasCompiler` follows the same rule,
+  Bead::Isolate's directory (bead's runtime, under BEAD_HOME) comes as a `-I<runtime>` ahead
+  of `-MBead::Isolate` in PERL5OPT, so a program that clears PERL5LIB but keeps PERL5OPT
+  still gets an isolated perl. perl splits PERL5OPT on whitespace, so when BEAD_HOME (or
+  HOME) has a space in it PERL5OPT holds only the `-M` switch and the runtime is PERL5LIB's
+  first entry instead; either way it's on @INC once. Configure steps' `-MBead::HasCompiler` follows the same rule,
   its directory first on their PERL5LIB. A `:` in the runtime's path can't be on PERL5LIB:
   exec and run refuse it and ask for another BEAD_HOME; configure steps go without
   Bead::HasCompiler.
@@ -1312,9 +1311,10 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   perl applies PERL5OPT's `-M` after the command line's, so when the command is a perl
   (`perl`, `perl5.x.y`, by name or path: `bead exec perl ...`, and everything `bead run` hands
   to perl, scripts and script environments included) exec also puts
-  `-I<runtime> -MBead::Isolate` first on its command line, and `perl -MFoo` can't load Foo
-  from site_perl (PER-145). Under taint (`-T`/`-t` on the command line or the script's `#!`
-  line) perl ignores PERL5OPT and PERL5LIB, so the project's lib dirs come as `-I` too, and a
+  `-MBead::Isolate` first on its command line (perl reads PERL5OPT's `-I` and PERL5LIB
+  before it runs any `-M`), and `perl -MFoo` can't load Foo from site_perl (PER-145). Under taint (`-T`/`-t` on the command line or the script's `#!`
+  line) perl ignores PERL5OPT and PERL5LIB, so the runtime and the project's lib dirs come as
+  `-I` too, and a
   `#!` `-T` the command line lacks is added, as the kernel would. Limits: a perl the program
   starts (`$^X -MFoo`, `system "perl -MFoo ..."`) gets only PERL5OPT, so its own `-M` still
   runs before Bead::Isolate (its `require`s are isolated); a hook that runs earlier would be
