@@ -214,7 +214,7 @@ CF
     $dir->child('vendor/prefs/broken.yml')->spew("---\nmatch: [unclosed\n");
     $app->cmd($bead, "install");
     isnt $app->exit_code, 0, "a broken recipe file is an error";
-    like $app->stderr, qr{^distroprefs file \S+/vendor/prefs/broken\.yml can't be read: YAML: .*line \d+.*\nFix it, or move it out of the prefs directory\.$}m, "naming the file" or diag $app->stderr;
+    like $app->stderr, qr{^error: distroprefs file \S+/vendor/prefs/broken\.yml can't be read: YAML: .*line \d+.*\nFix it, or move it out of the prefs directory\.$}m, "naming the file" or diag $app->stderr;
     $dir->child('vendor/prefs/broken.yml')->remove;
     $app->cmd($bead, "install");
     like $out->(), qr/Bead-Test-PrefOff-1 is disabled/, "without it, the install goes on as before";

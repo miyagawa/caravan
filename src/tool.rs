@@ -316,7 +316,7 @@ fn discard(staging: &Path) {
 /// with what went wrong printed.
 fn build(spec: &str, with: &[String], perl: &Perl) -> Result<Built, ExitCode> {
     let fail = |msg: String, code: u8| {
-        eprintln!("{msg}");
+        crate::print_error(msg);
         ExitCode::from(code)
     };
     let mut cpanfile = format!("# bead tool's environment for {spec} (PER-140)\n");
@@ -391,10 +391,8 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
         }
     }
     if !conflicts.is_empty() && !force {
-        for c in &conflicts {
-            eprintln!("! {c}");
-        }
-        eprintln!("! {} isn't installed: remove those, or use --force to replace them", b.dist);
+        let list: String = conflicts.iter().map(|c| format!("\n  {c}")).collect();
+        crate::print_error(format!("{} isn't installed: remove these, or use --force to replace them:{list}", b.dist));
         discard(&b.staging);
         return ExitCode::from(2);
     }
@@ -454,7 +452,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
         Ok(())
     })();
     if let Err(e) = res {
-        eprintln!("! installing {} into {}: {e}", b.dist, final_dir.display());
+        crate::print_error(format!("installing {} into {}: {e}", b.dist, final_dir.display()));
         discard(&b.staging);
         return ExitCode::from(1);
     }
@@ -501,7 +499,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
 fn lock() -> Result<crate::atomic::FileLock, ExitCode> {
     let dir = tools_dir();
     std::fs::create_dir_all(&dir).and_then(|_| crate::atomic::FileLock::take(&dir.join(".lock"))).map_err(|e| {
-        eprintln!("! {}: {e}", dir.display());
+        crate::print_error(format!("{}: {e}", dir.display()));
         ExitCode::from(1)
     })
 }
@@ -509,14 +507,14 @@ fn lock() -> Result<crate::atomic::FileLock, ExitCode> {
 fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool) -> ExitCode {
     let spec = normalize(spec);
     if let Err(e) = crate::script::with_line(&spec) {
-        eprintln!("error: {}", e.replace("--with ", ""));
+        crate::print_error(e.replace("--with ", ""));
         return ExitCode::from(2);
     }
     let module = module_of(&spec).to_string();
     let perl = match Perl::find_unpinned(perl) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("! {e:#}");
+            crate::print_error(format!("{e:#}"));
             return ExitCode::from(1);
         }
     };
@@ -622,7 +620,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
     let p = match perl {
         Some(p) => Perl::find_unpinned(Some(p)),
         None if !t.perl_path().is_file() => {
-            eprintln!("! {}'s perl {} is gone: bead tool upgrade --perl VERSION {}", t.dist(), t.perl_path().display(), t.dist());
+            crate::print_error(format!("{}'s perl {} is gone: bead tool upgrade --perl VERSION {}", t.dist(), t.perl_path().display(), t.dist()));
             return ExitCode::from(1);
         }
         None => Perl::detect_cached(&t.perl_path()).and_then(Perl::check_minimum),
@@ -630,7 +628,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
     let p = match p {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("! {e:#}");
+            crate::print_error(format!("{e:#}"));
             return ExitCode::from(1);
         }
     };
@@ -694,7 +692,7 @@ fn uninstall(all: bool, force: bool, names: &[String]) -> ExitCode {
         if t.dir.starts_with(tools_dir())
             && let Err(e) = std::fs::remove_dir_all(&t.dir)
         {
-            eprintln!("! {}: {e}", t.dir.display());
+            crate::print_error(format!("{}: {e}", t.dir.display()));
             code = ExitCode::from(1);
             continue;
         }

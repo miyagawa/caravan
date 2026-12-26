@@ -90,7 +90,7 @@ subtest 'mirror-only' => sub {
     # the mirror's latest doesn't fit: not asked of cpanmetadb or MetaCPAN, and it says so
     $public = $run->($app, @mo, "update", 'Bead::Test::Private@3.0');
     isnt $app->exit_code, 0, "update to a version the mirror lacks";
-    like $app->stderr, qr/^Can't find Bead::Test::Private \(== 3\.0\) on the mirror \Q$darkpan\E, and mirror-only is set: CPAN wasn't asked$/m, "says why" or diag $app->stderr;
+    like $app->stderr, qr/^error: Can't find Bead::Test::Private \(== 3\.0\) on the mirror \Q$darkpan\E, and mirror-only is set: CPAN wasn't asked$/m, "says why" or diag $app->stderr;
     is_deeply $public, [], "update: nothing public" or diag @$public;
 
     $public = $run->($app, @mo, "update");

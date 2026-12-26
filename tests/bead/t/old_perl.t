@@ -11,14 +11,18 @@ use Bead::Test::CLI 'carmel';
 my $perl = Bead::Test::old_perl() or plan skip_all => "needs a perl older than 5.12 (BEAD_TEST_OLD_PERL)";
 my $bead = Bead::Test::bead_bin();
 my $bin = File::Basename::dirname($perl);
-my $refused = qr/^(?:! )?perl 5\.\d+\.\d+ \(\Q$perl\E\) is too old for bead: it needs perl 5\.12 or newer \(5\.24 or newer is supported\)$/m;
+my $why = qr/perl 5\.\d+\.\d+ \(\Q$perl\E\) is too old for bead: it needs perl 5\.12 or newer \(5\.24 or newer is supported\)$/;
+# bead's own commands say error:, the front ends as before
+my $refused = qr/^error: $why/m;
+my $front_refused = qr/^(?:! )?$why/m;
 
 my $refuses = sub {
     my($app, $what, @cmd) = @_;
     local $Test::Builder::Level = $Test::Builder::Level + 1;
     $app->cmd($bead, @cmd);
     isnt $app->exit_code, 0, "$what fails";
-    like $app->stderr, $refused, "$what names the perl and the minimum" or diag $app->stdout, $app->stderr;
+    my $re = $cmd[0] =~ /^(?:cpanm|cpm|carmel|carton)$/ ? $front_refused : $refused;
+    like $app->stderr, $re, "$what names the perl and the minimum" or diag $app->stdout, $app->stderr;
     unlike $app->stdout . $app->stderr, qr/Building|Successfully installed/, "$what builds nothing";
 };
 

@@ -228,7 +228,7 @@ pub(crate) fn main(cmd: LibCommand) -> ExitCode {
 }
 
 fn fail(e: anyhow::Error) -> ExitCode {
-    eprintln!("! {e:#}");
+    crate::print_error(format!("{e:#}"));
     ExitCode::from(1)
 }
 
@@ -287,8 +287,7 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
     if let Some(dir) = dest.dir() {
         for mark in [".bead-rollout", ".carmel"] {
             if dir.join(mark).exists() {
-                eprintln!("! {} is a project's local::lib copy ({mark}): the project's next `bead install` or rollout", dir.display());
-                eprintln!("! replaces it, and what bead lib adds would be lost. Pick another directory.");
+                crate::print_error(format!("{} is a project's local::lib copy ({mark}): the project's next `bead install` or rollout\nreplaces it, and what bead lib adds would be lost. Pick another directory.", dir.display()));
                 return Err(ExitCode::from(2));
             }
         }
@@ -298,18 +297,20 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
         let home = crate::bead_home();
         let owner = std::fs::metadata(&home).ok().map(|m| std::os::unix::fs::MetadataExt::uid(&m));
         if std::env::var_os("SUDO_USER").is_some() && owner.is_some_and(|u| u != 0) {
-            eprintln!("! bead lib is running under sudo, and {} belongs to another user:", home.display());
-            eprintln!("! root-owned builds would end up in their artifact repository. Run bead as that user,");
-            eprintln!("! with -l DIR or a perl you can write to (bead perl install), or set BEAD_HOME for root.");
+            crate::print_error(format!(
+                "bead lib is running under sudo, and {} belongs to another user:\nroot-owned builds would end up in their artifact repository. Run bead as that user,\nwith -l DIR or a perl you can write to (bead perl install), or set BEAD_HOME for root.",
+                home.display()
+            ));
             return Err(ExitCode::from(2));
         }
         eprintln!("! Running as root: modules installed into a system perl can change what its other programs load.");
     }
     if !layout.writable() {
-        eprintln!("! Can't write to {} (the site library of {}).", where_, perl.path.display());
-        eprintln!("! Install into a local::lib, or into a perl of your own:");
-        eprintln!("!   bead lib install -l ~/perl5 MODULE");
-        eprintln!("!   bead perl install 5.44 && bead lib install --perl 5.44 MODULE");
+        crate::print_error(format!(
+            "Can't write to {} (the site library of {}).\nInstall into a local::lib, or into a perl of your own:\n  bead lib install -l ~/perl5 MODULE\n  bead perl install 5.44 && bead lib install --perl 5.44 MODULE",
+            where_,
+            perl.path.display()
+        ));
         return Err(ExitCode::from(2));
     }
     // with -v, where and for which perl up front; else the summary names them
@@ -532,28 +533,26 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             let file = format!("{}.pm", m.replace("::", "/"));
             let core = [perl.cfg("privlibexp"), perl.cfg("archlibexp")].iter().filter(|d| !d.is_empty()).any(|d| Path::new(d).join(&file).is_file());
             if core {
-                eprintln!("! {m} is part of perl itself (core): bead lib uninstall removes only what was installed into {where_}");
+                crate::print_error(format!("{m} is part of perl itself (core): bead lib uninstall removes only what was installed into {where_}"));
             } else if [&layout.arch, &layout.lib].iter().any(|d| d.join(&file).is_file()) {
-                eprintln!("! {m} is in {where_}, but with no .packlist: bead can't tell which files are its");
+                crate::print_error(format!("{m} is in {where_}, but with no .packlist: bead can't tell which files are its"));
             } else {
-                eprintln!("! {m} isn't installed in {where_}");
+                crate::print_error(format!("{m} isn't installed in {where_}"));
             }
             ok = false;
             continue;
         };
         let label = r.dist.clone().unwrap_or_else(|| r.name.clone());
         let Some(packlist) = &r.packlist else {
-            eprintln!("! {label} in {where_} has no .packlist: bead can't tell which files are its");
+            crate::print_error(format!("{label} in {where_} has no .packlist: bead can't tell which files are its"));
             ok = false;
             continue;
         };
         let files = read_packlist(packlist);
         let outside: Vec<&PathBuf> = files.iter().filter(|f| !inside(f, &roots)).collect();
         if !outside.is_empty() {
-            eprintln!("! {label}'s .packlist lists files outside {where_}; nothing removed:");
-            for f in outside {
-                eprintln!("!   {}", f.display());
-            }
+            let list: String = outside.iter().map(|f| format!("\n  {}", f.display())).collect();
+            crate::print_error(format!("{label}'s .packlist lists files outside {where_}; nothing removed:{list}"));
             ok = false;
             continue;
         }
@@ -580,7 +579,7 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             if let Err(e) = std::fs::remove_file(f)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
-                eprintln!("! {}: {e}", f.display());
+                crate::print_error(format!("{}: {e}", f.display()));
                 failed = true;
             }
         }

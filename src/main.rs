@@ -746,7 +746,7 @@ fn add_main(args: Vec<String>, test: Option<bool>) -> ExitCode {
         match start_project() {
             Ok(s) => Some(s),
             Err(e) => {
-                eprintln!("! {e:#}");
+                print_error(format!("{e:#}"));
                 return ExitCode::from(1);
             }
         }
@@ -1067,7 +1067,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     }
     if a.cached {
         if !std::path::Path::new("vendor/cache/modules/02packages.details.txt.gz").exists() {
-            eprintln!("! bead install --cached needs vendor/cache; run `bead package` where the project installs");
+            print_error("bead install --cached needs vendor/cache; run `bead package` where the project installs");
             return ExitCode::from(2);
         }
         ctx.cached = true;
@@ -1121,7 +1121,7 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
             Ctx::project_at(&root, project_state::named().map(Path::to_path_buf), c)
         }
         Err(e) => {
-            eprintln!("error: {e}");
+            print_error(&e);
             return Err(ExitCode::from(2));
         }
     };
@@ -1130,12 +1130,12 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     if !matches!(cmd, "exec" | "tree" | "show" | "diff")
         && let Err(e) = cooldown::check()
     {
-        eprintln!("error: {e}");
+        print_error(&e);
         return Err(ExitCode::from(2));
     }
     cooldown::trace_policy();
     if chdir && let Err(e) = std::env::set_current_dir(&root) {
-        eprintln!("! {}: {e}", root.display());
+        print_error(format!("{}: {e}", root.display()));
         return Err(ExitCode::from(1));
     }
     Ok(ctx)
@@ -1143,6 +1143,9 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
 
 pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let lib_dest = x.lib_dest.take();
+    // bead lib install's fatal errors say `error: `; cpm's keep its `! `
+    let native = lib_dest.is_some();
+    let fatal = |msg: String| if native { print_error(msg) } else { eprintln!("! {msg}") };
     let Some(local_lib) = a.local_lib.clone().or_else(|| (a.global || lib_dest.is_some()).then(String::new)) else {
         eprintln!("! Outside a project (no cpanfile here or above), bead install with modules needs");
         eprintln!("! -L DIR (a lib to install into) or -g (global). To start a project: bead init");
@@ -1186,7 +1189,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                 p
             })
             .map_err(|e| {
-                eprintln!("! {e:#}");
+                fatal(format!("{e:#}"));
                 ExitCode::from(1)
             })
     };
@@ -1198,7 +1201,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             Err(code) => return code,
         };
         let Some(layout) = dest.layout(&perl) else {
-            eprintln!("! {} doesn't say where its site library is: use -l DIR", perl.path.display());
+            print_error(format!("{} doesn't say where its site library is: use -l DIR", perl.path.display()));
             return ExitCode::from(1);
         };
         if let Err(code) = libs::preflight(dest, &perl, &layout, a.perl.is_some() || std::env::var("BEAD_PERL").is_ok_and(|v| !v.is_empty())) {
@@ -1294,7 +1297,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             e
         }
         Err(e) => {
-            eprintln!("! {e:#}");
+            fatal(format!("{e:#}"));
             return ExitCode::from(1);
         }
     };
@@ -1303,8 +1306,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         && !engine::satisfy_version(engine.requirement_perl_version(), want)
     {
         match &o_target {
-            Some(t) => eprintln!("! This needs perl {want}, but the target perl is {t}"),
-            None => eprintln!("! This needs perl {}, but {} is {}", want, engine.perl().path.display(), engine.perl().version),
+            Some(t) => fatal(format!("This needs perl {want}, but the target perl is {t}")),
+            None => fatal(format!("This needs perl {}, but {} is {}", want, engine.perl().path.display(), engine.perl().version)),
         }
         return ExitCode::from(1);
     }
@@ -1325,12 +1328,17 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     } else if !a.verbose {
         log::print_failures(if a.show_build_log_on_failure { Some(true) } else if a.no_show_build_log_on_failure { Some(false) } else { None });
     }
+    // bead lib install: after the steps' own lines, which targets the failure stopped
+    if native && !ok {
+        let failed: Vec<&str> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.as_str()).collect();
+        print_error(format!("couldn't install {}", failed.join(", ")));
+    }
     let mut loaded = vec![];
     for p in engine.artifacts() {
         match store::Artifact::load(&p) {
             Ok(a) => loaded.push(a),
             Err(e) => {
-                eprintln!("! Can't read the artifact {}: {}", p.display(), e);
+                fatal(format!("Can't read the artifact {}: {}", p.display(), e));
                 return ExitCode::from(1);
             }
         }
@@ -1392,7 +1400,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                 if cpm {
                     event::cpm::install_failed(&a.distname());
                 }
-                eprintln!("! Installing {} into {} failed: {}", a.distname(), where_, e);
+                fatal(format!("Installing {} into {} failed: {}", a.distname(), where_, e));
                 failed += 1;
             }
         }
@@ -1422,13 +1430,46 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             event::report(a.verbose, lib_dest.is_some(), &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: version });
         }
         if failed_any {
-            eprintln!("! {} of {} failed to install into {}", failed, if closure.len() == 1 { "1 dist".to_string() } else { format!("{} dists", closure.len()) }, where_);
+            fatal(format!("{} of {} failed to install into {}", failed, if closure.len() == 1 { "1 dist".to_string() } else { format!("{} dists", closure.len()) }, where_));
         }
     }
     if let (Some(dest), Some(perl)) = (&lib_dest, &lib_perl) {
         libs::finish(dest, perl, &layout, &installed);
     }
     if ok && !failed_any { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+/// A fatal error of bead's own commands, as printed: one `error: ` before its first line.
+/// A prefix the message already has (`error: `, or the `! ` of a warning) is replaced, and
+/// its other lines lose their `! `; it ends with one newline unless it ends with more
+pub(crate) fn error_text(msg: &str) -> String {
+    // a usage line is printed as it is
+    if msg.starts_with("Usage: ") {
+        return if msg.ends_with('\n') { msg.to_string() } else { format!("{msg}\n") };
+    }
+    let mut out = String::new();
+    for (i, line) in msg.split('\n').enumerate() {
+        if i == 0 {
+            let mut l = line;
+            while let Some(r) = l.strip_prefix("error: ").or_else(|| l.strip_prefix("! ")) {
+                l = r;
+            }
+            out.push_str("error: ");
+            out.push_str(l);
+        } else {
+            out.push('\n');
+            out.push_str(line.strip_prefix("! ").unwrap_or(line));
+        }
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// Print a fatal error of bead's own commands ([`error_text`]) on stderr
+pub(crate) fn print_error(msg: impl std::fmt::Display) {
+    eprint!("{}", error_text(&msg.to_string()));
 }
 
 fn main() -> ExitCode {
@@ -1454,14 +1495,14 @@ fn real_main() -> ExitCode {
     let argv = match take_cooldown(argv, &prog) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("error: {e}");
+            print_error(&e);
             return ExitCode::from(2);
         }
     };
     // a bad BEAD_COOLDOWN fails here, not when the first release is looked up (PER-202);
     // bead.toml's is checked once it's read (enter_project)
     if checks && let Err(e) = cooldown::check() {
-        eprintln!("error: {e}");
+        print_error(&e);
         return ExitCode::from(2);
     }
     let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -1483,7 +1524,7 @@ fn real_main() -> ExitCode {
     let (argv, named) = match take_cpanfile(argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("error: {e}");
+            print_error(&e);
             return ExitCode::from(2);
         }
     };
@@ -1500,7 +1541,7 @@ fn real_main() -> ExitCode {
         _ => None,
     });
     if let Err(e) = project_state::set_named(named.as_deref()) {
-        eprintln!("error: {e}");
+        print_error(&e);
         return ExitCode::from(2);
     }
     if matches!(cli.command, Command::Cpanm { .. } | Command::Debug { .. }) {
@@ -1511,7 +1552,7 @@ fn real_main() -> ExitCode {
         Command::Init { perl } => match init_main(perl.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("! {e:#}");
+                print_error(format!("{e:#}"));
                 ExitCode::from(1)
             }
         },
@@ -1584,7 +1625,7 @@ fn real_main() -> ExitCode {
             let r = match script::parse(args) {
                 Ok(r) => r,
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    print_error(&e);
                     return ExitCode::from(2);
                 }
             };
@@ -1617,7 +1658,7 @@ fn real_main() -> ExitCode {
             };
             // a pinned perl that isn't installed fails before the install, as exec does
             if let Err(e) = perls::check_pin(Some(&ctx)) {
-                eprintln!("{e}");
+                print_error(&e);
                 return ExitCode::from(1);
             }
             // the project installed first when it's out of date; exec never installs (PER-136)
@@ -1638,7 +1679,7 @@ fn real_main() -> ExitCode {
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("! {e:#}");
+                print_error(format!("{e:#}"));
                 ExitCode::from(1)
             }
         },
@@ -1966,6 +2007,19 @@ fn runs_with_perl(arg: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::take_cpanfile;
+
+    #[test]
+    fn error_text_one_prefix() {
+        use super::error_text;
+        assert_eq!(error_text("no cpanfile"), "error: no cpanfile\n");
+        assert_eq!(error_text("error: no cpanfile\n"), "error: no cpanfile\n");
+        assert_eq!(error_text("error: error: doubled"), "error: doubled\n");
+        assert_eq!(error_text("! a warning's prefix"), "error: a warning's prefix\n");
+        assert_eq!(error_text("! Can't write to x.\n! Install elsewhere:\n!   bead lib install -l ~/perl5 M"), "error: Can't write to x.\nInstall elsewhere:\n  bead lib install -l ~/perl5 M\n");
+        assert_eq!(error_text("needs a project.\n\n  bead init\n"), "error: needs a project.\n\n  bead init\n");
+        assert_eq!(error_text("error: A failed\nerror: B failed\n"), "error: A failed\nerror: B failed\n");
+        assert_eq!(error_text("Usage: bead remove MODULE...\n"), "Usage: bead remove MODULE...\n");
+    }
 
     #[test]
     fn home_vars_absolute_and_empty_unset() {

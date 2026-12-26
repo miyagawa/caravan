@@ -50,23 +50,29 @@ isnt $app->exit_code, 0, "uninstalling a core module fails";
 like $app->stderr, qr/strict is part of perl itself/, "... and says why";
 $app->cmd($bead, "lib", "uninstall", "No::Such::Module");
 isnt $app->exit_code, 0, "uninstalling what isn't there fails";
-like $app->stderr, qr/No::Such::Module isn't installed in /;
+like $app->stderr, qr/^error: No::Such::Module isn't installed in /m;
 
 # a lib that isn't there: list and uninstall fail, naming it, rather than finding it empty
 my $missing = $dir->child('no-such-lib');
 for my $opt ("-l", "-L") {
     $app->cmd($bead, "lib", "list", $opt, "$missing");
     is $app->exit_code, 1, "lib list $opt with a missing directory fails";
-    like $app->stderr, qr/\Q$missing\E doesn't exist$/m, "... naming it";
+    like $app->stderr, qr/^error: \Q$missing\E doesn't exist$/m, "... naming it";
     unlike $app->stderr, qr/No distributions installed/, "... rather than listing nothing";
 }
 $app->cmd($bead, "lib", "uninstall", "-l", "$missing", "Try::Tiny");
 is $app->exit_code, 1, "lib uninstall with a missing directory fails";
-like $app->stderr, qr/\Q$missing\E doesn't exist$/m, "... naming it";
+like $app->stderr, qr/^error: \Q$missing\E doesn't exist$/m, "... naming it";
 $app->write_file("not-a-dir", "");
 $app->cmd($bead, "lib", "list", "-l", "not-a-dir");
 is $app->exit_code, 1, "lib list -l with a file fails";
-like $app->stderr, qr/not-a-dir isn't a directory$/m, "... saying so";
+like $app->stderr, qr/^error: \S*not-a-dir isn't a directory$/m, "... saying so";
+
+# a target that can't be installed: the step's own line, then one error naming it
+$app->cmd($bead, "lib", "install", "-l", "ll-missing", "Bead::No::Such::Module");
+is $app->exit_code, 1, "a module that isn't on CPAN fails";
+like $app->stderr, qr/^error: couldn't install Bead::No::Such::Module$/m, "... with one error naming it" or diag $app->stderr;
+unlike $app->stderr, qr/error: (?:error|!)/, "... and no doubled prefix";
 
 # an unwritable site library: refused before building, and no ~/perl5 fallback
 my $ro = $dir->child('ro');
@@ -76,7 +82,7 @@ chmod 0555, "$ro";
     local $ENV{BEAD_TEST_SITE_DIR} = "$ro/site";
     $app->cmd($bead, "lib", "install", "Try::Tiny");
     is $app->exit_code, 2, "an unwritable site library is refused";
-    like $app->stderr, qr/Can't write to /, "... saying so";
+    like $app->stderr, qr/^error: Can't write to /m, "... saying so";
     like $app->stderr, qr/bead lib install -l ~\/perl5/, "... and suggests a local::lib";
     unlike $app->stderr, qr/sudo/, "... never sudo";
     unlike $app->stderr, qr/Installing into|Fetching|Building/, "... before anything is built";

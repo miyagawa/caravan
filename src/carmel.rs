@@ -552,6 +552,8 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
 /// `bead add`'s arguments checked before it starts a project for them, so that a bad one
 /// leaves nothing behind; Err is the exit code, its message printed
 pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
+    // bead add's: its errors are a native command's
+    NATIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     let args: Vec<String> = args.iter().filter(|a| !matches!(a.as_str(), "-v" | "-vv" | "-q" | "--quiet" | "--verbose" | "--no-verbose" | "--noverbose")).cloned().collect();
     parse_add(&args, &cwd().join("cpanfile")).map(|_| ()).map_err(die)
 }
@@ -793,7 +795,10 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
 
 fn die(e: anyhow::Error) -> ExitCode {
     let msg = e.to_string();
-    if msg.ends_with('\n') {
+    // bead's own commands: one `error: ` before it; Carmel's, its own wording
+    if native() && !msg.trim().is_empty() {
+        crate::print_error(&msg);
+    } else if msg.ends_with('\n') {
         eprint!("{msg}");
     } else {
         eprintln!("{msg}");
@@ -878,7 +883,11 @@ impl App {
         self.perl.get_or_init(|| match Perl::find_in(None, Some(&self.ctx)) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("! {e:#}");
+                if native() {
+                    crate::print_error(format!("{e:#}"));
+                } else {
+                    eprintln!("! {e:#}");
+                }
                 std::process::exit(1);
             }
         })

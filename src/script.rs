@@ -192,27 +192,27 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
         match with_line(spec) {
             Ok(l) => cpanfile.push_str(&l),
             Err(e) => {
-                eprintln!("error: {e}");
+                crate::print_error(&e);
                 return ExitCode::from(2);
             }
         }
     }
     let dir = env_dir(&cpanfile);
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("! {}: {e}", dir.display());
+        crate::print_error(format!("{}: {e}", dir.display()));
         return ExitCode::from(1);
     }
     // one install at a time per environment: a second run waits, then finds it installed
     let _lock = match crate::atomic::FileLock::take(&dir.join(".lock")) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("! {}: {e}", dir.display());
+            crate::print_error(format!("{}: {e}", dir.display()));
             return ExitCode::from(1);
         }
     };
     let env = dir.join(".bead/env.json");
     if let Err(e) = write_cpanfile(&dir, &cpanfile) {
-        eprintln!("! {e}");
+        crate::print_error(&e);
         return ExitCode::from(1);
     }
     if r.refresh {
@@ -271,7 +271,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
 pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     let p = project.project();
     let fail = |msg: String, code: u8| {
-        eprintln!("{msg}");
+        crate::print_error(msg);
         ExitCode::from(code)
     };
     let (Ok(cpanfile_text), Ok(snapshot_bytes)) = (std::fs::read_to_string(&p.cpanfile), std::fs::read(&p.snapshot)) else {
@@ -489,7 +489,7 @@ pub(crate) fn install_quietly(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     args.extend(RUN_VERBOSITY.get().into_iter().flatten().cloned());
     let cwd = std::env::current_dir().ok();
     if let Err(e) = std::env::set_current_dir(&dir) {
-        eprintln!("! {}: {e}", dir.display());
+        crate::print_error(format!("{}: {e}", dir.display()));
         return ExitCode::from(1);
     }
     use std::io::Write;

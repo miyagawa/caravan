@@ -256,7 +256,7 @@ pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
         return Ok(());
     }
     let _lock = lock(ctx).map_err(|e| {
-        eprintln!("! {}: {e}", ctx.in_root(NATIVE_DIR).join("lock").display());
+        crate::print_error(format!("{}: {e}", ctx.in_root(NATIVE_DIR).join("lock").display()));
         ExitCode::from(1)
     })?;
     // another run may have installed it while this one waited

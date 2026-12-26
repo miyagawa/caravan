@@ -257,7 +257,12 @@ impl Runner {
         use std::os::unix::process::CommandExt;
         let Some(mut c) = self.command(cmd) else { return Ok(127) };
         let err = c.exec();
-        eprintln!("Can't exec \"{}\": {}", cmd.iter().find(|s| s.as_str() != "--").cloned().unwrap_or_default(), err);
+        let msg = format!("Can't exec \"{}\": {}", cmd.iter().find(|s| s.as_str() != "--").cloned().unwrap_or_default(), err);
+        if super::native() {
+            crate::print_error(msg);
+        } else {
+            eprintln!("{msg}");
+        }
         Ok(127)
     }
 

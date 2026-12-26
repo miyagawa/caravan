@@ -482,6 +482,15 @@ these are `installed` (`count`, `lib`, `kept`), `summary` (`dists`, `runtime`, `
 `[{dist, files}]`) and `failures` (`failures`: `[{step, log}]`), so `BEAD_EVENTS=json`
 carries the whole run.
 
+bead's own commands end a fatal error with one `error: ` line (`main::print_error`, which
+replaces a `! ` or `error: ` the message already has, so none prints twice; a message's
+other lines carry no prefix). Warnings and a step's failure inside a run (`! Configure
+failed for Foo-1.0`) keep `! `; a usage line (`Usage: bead remove MODULE...`) and help
+text have none. `bead lib install` ends a failed run with `error: couldn't install Foo`
+after the steps' lines. The front ends (`bead cpanm`, `carton`, `carmel`, `cpm` and their
+shims) keep their tools' wording: `carmel::die` prefixes only when `native()` holds, and
+`install_with`'s errors say `! ` for cpm's -g and -L.
+
 ### Scheduler: measurements and plan (PER-36)
 
 **How the engine schedules.** Each requirement is a task (`engine/sched.rs`): it resolves,

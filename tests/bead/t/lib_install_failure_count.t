@@ -29,14 +29,14 @@ my $good = $dist->('Bead-Test-Installs', '');
 
 $app->cmd($bead, "lib", "install", "--use-install-command", "-L", "only-bad", $bad);
 isnt $app->exit_code, 0, "the install fails";
-like $app->stderr, qr/^! Installing Bead-Test-NoInstall-0\.01 into .*only-bad failed/m, "naming the dist" or diag $app->stderr;
+like $app->stderr, qr/^error: Installing Bead-Test-NoInstall-0\.01 into .*only-bad failed/m, "naming the dist" or diag $app->stderr;
 unlike $app->stderr, qr/^Installed \d+ dist/m, "no dist counted as installed";
-like $app->stderr, qr/^! 1 of 1 dist failed to install into .*only-bad$/m, "the failure summary";
+like $app->stderr, qr/^error: 1 of 1 dist failed to install into .*only-bad$/m, "the failure summary";
 
 $app->cmd($bead, "lib", "install", "--use-install-command", "-L", "both", $bad, $good);
 isnt $app->exit_code, 0, "one of two fails";
 like $app->stderr, qr/^Installed 1 dist into .*both \(perl 5\.\d+\.\d+\)$/m, "only the one installed counted" or diag $app->stderr;
-like $app->stderr, qr/^! 1 of 2 dists failed to install into .*both$/m, "and the failure";
+like $app->stderr, qr/^error: 1 of 2 dists failed to install into .*both$/m, "and the failure";
 ok $dir->child('both/lib/perl5/Bead/Test/Installs.pm')->exists, "the good one is there";
 
 done_testing;
