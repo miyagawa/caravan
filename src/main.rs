@@ -547,7 +547,7 @@ fn run_engine(opts: options::Options, home: PathBuf) -> ExitCode {
 }
 
 fn cpanm_main(args: &[String]) -> ExitCode {
-    let opts = match options::Options::parse(args) {
+    let mut opts = match options::Options::parse(args) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("{e}");
@@ -569,6 +569,11 @@ fn cpanm_main(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
         None => {}
+    }
+    // `cpan-outdated -p | cpanm`: with no targets, cpanm reads them from a stdin that isn't
+    // a terminal, one or more a line, `#` starting a comment (cpanminus #506)
+    if opts.argv.is_empty() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        opts.argv = options::targets_from(std::io::stdin().lock());
     }
     if opts.argv.is_empty() && !opts.installdeps {
         print!("{CPANM_USAGE}");

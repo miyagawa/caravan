@@ -1080,6 +1080,8 @@ bead carmel exec -- prove -lr t
 You can also symlink `cpanm`, `cpm`, `carton` or `carmel` to the bead executable.
 Running it under that name selects the corresponding commands and options.
 
+* `bead cpanm` reads its targets from stdin when none are given and stdin isn't
+  a terminal, as cpanm does: `cpan-outdated -p | bead cpanm`.
 * `bead cpanm -U` also removes the module's install record (`.meta/<dist>`),
   so `bead lib list` stops listing it, and removes files through sudo with `-S`.
   When a file can't be removed, it fails and keeps the `.packlist`, so you can

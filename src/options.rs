@@ -215,6 +215,12 @@ pub fn mirror_url(m: &str) -> String {
     if m.starts_with('/') { format!("file://{m}") } else { m.to_string() }
 }
 
+/// cpanm's load_argv_from_fh: targets a line, split on whitespace, with what follows a
+/// `#` left out (a line that's only `#` too)
+pub fn targets_from(r: impl std::io::BufRead) -> Vec<String> {
+    r.lines().map_while(Result::ok).flat_map(|l| l.split('#').next().unwrap_or("").split_whitespace().map(String::from).collect::<Vec<_>>()).collect()
+}
+
 pub fn expand_tilde(p: &str) -> String {
     if let Some(rest) = p.strip_prefix("~/") {
         if let Ok(h) = std::env::var("HOME") {
@@ -490,6 +496,12 @@ mod tests {
         assert!(Options::parse_with_env(&["--unknown-option".to_string()], None).is_err());
         let o = Options::parse_with_env(&["--no-notest".to_string()], Some("-q --notest")).unwrap();
         assert!(!o.notest && o.quiet);
+    }
+
+    #[test]
+    fn stdin_targets() {
+        let text = "# from cpan-outdated\nPlack\n  Moo  Try::Tiny # two\n#\n\nFoo@1.0\n";
+        assert_eq!(targets_from(text.as_bytes()), vec!["Plack", "Moo", "Try::Tiny", "Foo@1.0"]);
     }
 
     #[test]
