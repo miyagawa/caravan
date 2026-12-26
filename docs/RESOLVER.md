@@ -1,6 +1,10 @@
 # One resolver (PER-35): plan
 
-bead has two resolvers that decide versions, and a loop between them:
+**Where it stands (PER-133):** steps 0 to 4 and 6 are done, and step 5 in part. A project
+install is one run of `resolve::Resolver` with one engine (see step 4's notes). What follows
+describes where the plan started, then the steps with what each left.
+
+bead had two resolvers that decide versions, and a loop between them:
 
 - **The engine** (`src/engine.rs`) resolves while it schedules. `install_dep` dedupes by module
   name (`State.modules`) and by dist (`State.dists`). In artifact-repository mode it merges
@@ -159,13 +163,39 @@ Each step keeps the four suites green on its own.
    the first source that applies decides, with a build or with none (missing). `Resolver::usable`
    is the shared "this build counts" test (allowed, build key, pin). The engine's
    `Vec<Lookup>` is the tail to append once the engine half (4a) moves `State.wanted` /
-   `State.chosen` behind the `Picker`. Not done yet: 4a, 4b, so `allowed`, `chosen`, `prev`
-   and the second engine round are still there.
+   `State.chosen` behind the `Picker`.
+
+   **4a done:** the engine's merge is `resolve::Worklist` (`wanted`, `chosen`, the PER-117
+   re-queue), held in its `State`. `Resolver`, `GraphRec`, `Pin` and the sources are in
+   `src/resolve.rs`.
+
+   **4b done:** `App::resolve_and_build` is one run. The resolver walks; what no build
+   satisfies goes to the one engine of the run (`Builder`, kept across rounds) as
+   `engine::Target`s: a module with its merged requirement, and the snapshot's release as a
+   fixed pathname (`Target.pin`) where the walk found one unbuilt. Only what wasn't asked
+   before is handed over (`asked`: asking for nothing new is the stall, and an error). Before
+   each round the engine is seeded with the walk's merged requirements and picks
+   (`Engine::seed`), so its Worklist sees them; after it, the engine's builds and reuses are
+   the `Picked` source at the head of `ArtifactSource::ORDER` (Picked, Snapshot, CpanfilePin,
+   Deferred, Artifacts), and the walk goes on through them. `Deferred` is the old Cooldown
+   source plus what `narrow_for_perl` sent back. Gone: `allowed`, `chosen`, `prev`, the
+   second engine and the fallback pass, `Module~req` target strings. Left: `Resolver::recurse`
+   is still the walk (not the Worklist), the engine's lookups aren't sources of the same
+   list, a cpanfile `url` still goes to the engine as its URL, and cpanm's `cascade_search`
+   is its own mode.
 
 5. **Projections.** With one graph carrying phases, the snapshot writer, env.json / MySetup,
    rollout, the test-deps overlay and a dist's build PERL5LIB are all closures of it. Removes:
    `keep_other_platform_pins`' second graph walk over the old snapshot, the engine's own
    staging-@INC "is it satisfied" scan for artifact-repository builds.
+
+   **In part:** an engine run is a `GraphRec` too (`Engine::graph`: its builds, what each
+   dependency resolved to with the phases asking for it, the targets as roots), and
+   `bead cpm install` / `install -L DIR Foo` take what they copy from
+   `GraphRec::runtime_closure` and `runtime_order`, as the project's rollout does;
+   `store::runtime_closure_with` and `dependency_order` are gone. Not done:
+   `keep_other_platform_pins` still walks the old snapshot, and the engine still scans its
+   staging @INC.
 
 6. **The perl ceiling at lookup time. Done (ahead of step 4).** Step 1 found a too-new release
    after building it, and each one cost a build and an engine round (HTML::Tagset: 3.24, then

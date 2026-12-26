@@ -300,9 +300,28 @@ pub fn set_rollout(dir: &str) -> Result<()> {
     Ok(())
 }
 
-/// Written into a rolled-out lib: the artifacts in it. A rollout that would write the same
-/// list leaves the lib alone; the file also marks the lib as made by a rollout.
+/// Written into a rolled-out lib: the artifacts in it, each with when it was built
+/// (`store::artifact_stamp`: a build made again at the same path is another one, PER-150).
+/// A rollout that would write the same list leaves the lib alone; the file also marks the
+/// lib as made by a rollout.
 const ROLLOUT_MARK: &str = ".bead-rollout";
+
+/// What a rollout of `arts` for this perl writes as its mark
+fn rollout_mark(archname: &str, arts: &[PathBuf]) -> String {
+    let mut list: Vec<String> = arts.iter().map(|p| format!("{}\t{}", p.display(), crate::store::artifact_stamp(p))).collect();
+    list.sort();
+    format!("{archname}\n{}\n", list.join("\n"))
+}
+
+/// Whether the lib rolled out in `dir` still holds this install's builds: each artifact its
+/// mark lists is one of the install's (`inc`, env.json's), as it was built then. Not after
+/// an install that rolled out somewhere else (`-L DIR`) and left this lib behind, or after a
+/// rebuild; `bead exec` then loads from the artifacts alone.
+fn rollout_current(dir: &Path, inc: &[String]) -> bool {
+    let Ok(mark) = std::fs::read_to_string(dir.join(ROLLOUT_MARK)) else { return false };
+    let installed: HashSet<&str> = inc.iter().filter_map(|i| i.strip_suffix("/blib/lib").or_else(|| i.strip_suffix("/blib/arch"))).collect();
+    mark.lines().skip(1).filter(|l| !l.is_empty()).all(|l| l.split_once('\t').is_some_and(|(path, stamp)| installed.contains(path) && crate::store::artifact_stamp(Path::new(path)) == stamp))
+}
 
 /// Written into a lib bead's native commands roll out: the cpanfile it's from (Project::owner_for),
 /// so a project's other cpanfile never takes it over unasked
@@ -1596,6 +1615,9 @@ impl App {
             let src = crate::log::mask_uri_passwords(&src);
             return match self.build_failure.borrow().as_ref() {
                 Some(log) => format!("error: {module} (from {src}) failed to build\n  build log: {}\n", log.display()),
+                // what's there now isn't the dist the snapshot pins (a directory that moved
+                // on to another version)
+                None if self.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it.\n"),
                 None => format!("error: {module} (from {src}) didn't install\n"),
             };
         }
@@ -3181,9 +3203,7 @@ impl App {
     /// Copy the artifacts' files into `base` (a local::lib layout), replacing what's there,
     /// unless it already holds exactly these artifacts (`force`: `carmel rollout` asked for it).
     fn rollout_into(&self, base: PathBuf, arts: &[PathBuf], force: bool) -> Result<()> {
-        let mut list: Vec<String> = arts.iter().map(|p| p.display().to_string()).collect();
-        list.sort();
-        let mark = format!("{}\n{}\n", self.perl().archname, list.join("\n"));
+        let mark = rollout_mark(&self.perl().archname, arts);
         let owner = self.check_rollout_owner(&base)?;
         if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
             return Ok(());
@@ -4325,11 +4345,12 @@ impl Runner {
         let j: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow!("reading {}: {e}\n", env.display()))?;
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
         let base = j["base"].as_str().unwrap_or(".").to_string();
-        let local = rolled_out_for(&project, &in_root("local")).then(|| format!("{base}/local"));
+        let inc = strs(&j["inc"]);
+        let local = (rolled_out_for(&project, &in_root("local")) && rollout_current(&in_root("local"), &inc)).then(|| format!("{base}/local"));
         crate::project_state::warn_exec(&j);
         let requires_perl = crate::project_state::recorded_requires_perl(&j);
         warn_other_perl(&j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));
-        Ok(Runner { base, path: strs(&j["path"]), inc: strs(&j["inc"]), local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])), requires_perl })
+        Ok(Runner { base, path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])), requires_perl })
     }
 
     fn env(&self) -> Vec<(String, String)> {

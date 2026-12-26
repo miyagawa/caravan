@@ -1397,12 +1397,15 @@ impl Engine {
         cf.options.iter().find(|(m, o)| o.build_key().is_some() && (dist.module.as_deref() == Some(m.as_str()) || m.replace("::", "-") == dist.dist || pinned(o))).map(|(_, o)| o)
     }
 
-    /// The artifact repository's owner directory for a build: the PAUSE id ("" for a git or local build),
-    /// with `@KEY` when it was made with build options, so it never stands in for a plain one
+    /// The artifact repository's owner directory for a build: the PAUSE id, or for a build
+    /// that's no PAUSE release (a URL, a file, a directory, a git repository) `source_owner`'s
+    /// name for where it's from; with `@KEY` when it was made with build options, so it
+    /// never stands in for a plain one
     fn store_owner(&self, dist: &Dist, cpanid: &str) -> String {
+        let owner = if cpanid.is_empty() { source_owner(dist) } else { cpanid.to_string() };
         match crate::distroprefs::build_key(self.build_options(dist), self.pref(dist).as_deref()) {
-            Some(k) => format!("{}@{k}", if cpanid.is_empty() { "_" } else { cpanid }),
-            None => cpanid.to_string(),
+            Some(k) => format!("{owner}@{k}"),
+            None => owner,
         }
     }
 
@@ -1715,7 +1718,10 @@ impl Engine {
         let p = Path::new(module);
         if (module.starts_with('.') || module.starts_with('/')) && p.is_dir() {
             let mut d = Dist::empty(Source::Local);
-            d.dir = Some(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+            let dir = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            // what's in it now, before the build adds its own files
+            crate::store::dir_fingerprint(&dir);
+            d.dir = Some(dir);
             return Some(d);
         }
         // file
@@ -3263,8 +3269,9 @@ impl Engine {
         // a dist that's no PAUSE path (a URL, a file, a directory) and has no META is named
         // by its configure's MYMETA, as its build's lines are, not by a guess from its
         // archive's name (PER-180: a VERSION_FROM that EUMM can't read is version 0). With
-        // a META the archive's name stays (a patched Foo-1.0-patched.tar.gz)
-        let by_meta = dist.pathname.is_none() && !meta_name.is_empty() && !["META.json", "META.yml"].iter().any(|f| dir.join(f).is_file());
+        // a META the archive's name stays (a patched Foo-1.0-patched.tar.gz) when it's the
+        // dist's: a tag's archive (GitHub's v1.0.tar.gz) says nothing of what's in it
+        let by_meta = dist.pathname.is_none() && !meta_name.is_empty() && (!dist.distvname.starts_with(meta_name) || !["META.json", "META.yml"].iter().any(|f| dir.join(f).is_file()));
         let distvname = if !by_meta && !dist.distvname.is_empty() {
             dist.distvname.clone()
         } else if !meta_name.is_empty() {
@@ -3295,6 +3302,15 @@ impl Engine {
             "provides": prov,
         });
         let mut json = json;
+        // what a build that's no PAUSE release was made from (its owner directory is named
+        // by it), and for a directory what was in it (`dir_fingerprint`): the build is
+        // made again once that changes (PER-150)
+        if dist.pathname.is_none() {
+            json["source"] = source_key(dist).into();
+            if let Some(d) = dist.dir.as_ref().filter(|_| dist.git.is_none()) {
+                json["source_fingerprint"] = crate::store::dir_fingerprint(d).into();
+            }
+        }
         // where a git build came from: a cpanfile's git/ref picks builds by it (PER-90)
         if let Some(g) = &dist.git {
             json["git"] = g.clone().into();
@@ -3904,9 +3920,13 @@ impl Engine {
 }
 
 /// What a dist without a CPAN name is built from, the same for a path and a `file:` url
-/// naming one archive: its directory or file (real path), else its url
+/// naming one archive: its git repository and ref, its directory or file (real path), else
+/// its url
 fn source_key(dist: &Dist) -> Option<String> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string();
+    if let Some(g) = &dist.git {
+        return Some(format!("git:{g}#{}", dist.git_ref.as_deref().unwrap_or("")));
+    }
     if let Some(d) = &dist.dir {
         return Some(format!("dir:{}", real(d)));
     }
@@ -3915,6 +3935,19 @@ fn source_key(dist: &Dist) -> Option<String> {
         Some(Ok(p)) => Some(format!("file:{}", real(&p))),
         Some(Err(_)) => None,
         None => Some(format!("url:{uri}")),
+    }
+}
+
+/// The artifact repository's owner directory for a build that's no PAUSE release, and its
+/// archive's directory in the work directory: `_` and a hash of what it's built from
+/// (`source_key`), so two sources whose archives or dists have the same name (GitHub's
+/// One/archive/v1.0.tar.gz and Two/archive/v1.0.tar.gz, two checkouts of a Foo-0.01) are two
+/// builds (PER-150). A release with a PAUSE path and no author (a flat DarkPAN) stays in
+/// `_`, where an older bead put all of these: what's there is still read.
+fn source_owner(dist: &Dist) -> String {
+    match source_key(dist).filter(|_| dist.pathname.is_none()) {
+        Some(k) => format!("_{}", crate::index::short_hash(&k)),
+        None => "_".to_string(),
     }
 }
 
@@ -4024,8 +4057,16 @@ pub(crate) fn public_cpan_host(host: &str) -> bool {
 /// Where a dist's archive goes in the work directory, and what keys its lookahead fetch:
 /// the author's directory and the file name, so two authors' Foo-1.0.tar.gz don't meet
 /// (PER-147): AUTHOR/Foo-1.0.tar.gz, a directory a file name without an author can't be.
+/// An archive that's no PAUSE release goes by where it's from (`source_owner`), so two
+/// URLs' v1.0.tar.gz don't meet either.
 pub(super) fn work_name(dist: &Dist, name: &str) -> String {
-    if dist.cpanid.is_empty() { name.to_string() } else { format!("{}/{name}", dist.cpanid) }
+    if !dist.cpanid.is_empty() {
+        return format!("{}/{name}", dist.cpanid);
+    }
+    match source_owner(dist).as_str() {
+        "_" => name.to_string(),
+        o => format!("{o}/{name}"),
+    }
 }
 
 fn sanitize(s: &str) -> String {

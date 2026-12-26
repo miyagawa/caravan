@@ -189,7 +189,8 @@ impl Pin {
     pub(crate) fn matches(&self, a: &Artifact) -> bool {
         match self {
             Pin::Dist(d, path) => &a.distname() == d && path.as_ref().is_none_or(|p| same_pause_path(a.pathname(), p)),
-            Pin::Url(u) => a.target() == Some(u.as_str()),
+            // a directory's build only while the directory is as it was built (PER-150)
+            Pin::Url(u) => a.target() == Some(u.as_str()) && a.source_unchanged(),
             Pin::Git(g, r) => a.git() == Some((g.as_str(), r.as_deref())),
         }
     }
@@ -720,7 +721,10 @@ impl<'a> Resolver<'a> {
         match src {
             ArtifactSource::Picked => {
                 let picked = self.picked?;
-                repo.find_match(module, |a| picked.contains(&a.path) && ok(a) && accepts_all(root, a.provides())).map(Some)
+                // --frozen: only the snapshot's dist, when the engine built from a source
+                // that isn't a release (a directory that moved on to another version)
+                let pinned = |a: &Artifact| !self.frozen || q.dist.is_none_or(|d| d.name == a.distname());
+                repo.find_match(module, |a| picked.contains(&a.path) && ok(a) && pinned(a) && accepts_all(root, a.provides())).map(Some)
             }
             ArtifactSource::Snapshot => {
                 let d = q.dist?;
@@ -829,6 +833,10 @@ impl<'a> Resolver<'a> {
         // pinned elsewhere: the snapshot's dist counts only if its build is from there
         match self.pin_for(module) {
             Some(Pin::Dist(dv, path)) if dv != &d.name || path.as_ref().is_some_and(|p| !same_pause_path(&d.pathname, p)) => return None,
+            // --frozen has only the snapshot to go by: a dist it has no PAUSE path for is
+            // taken as the pin's, built or not, so a new artifact repository builds it from
+            // there, and only a build of the snapshot's name and version counts (PER-150)
+            Some(Pin::Url(_) | Pin::Git(..)) if self.frozen && d.pathname.is_empty() => {}
             Some(p @ (Pin::Url(_) | Pin::Git(..))) if self.repo.find_dist_where(module, &d.name, |a| p.matches(a)).is_none() => return None,
             _ => {}
         }

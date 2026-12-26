@@ -46,6 +46,8 @@ pub struct Artifact {
     git_ref: Option<String>,
     /// made with a cpanfile's build options (configure_args, env): their key (PER-73)
     build_key: Option<String>,
+    /// a build from a directory: what was in it (`dir_fingerprint`)
+    source_fingerprint: Option<String>,
     sha256: Option<String>,
     /// package -> version (None: undef), without stale `Foo.pm` keys or invalid names
     provides: BTreeMap<String, Option<String>>,
@@ -140,6 +142,7 @@ impl Artifact {
             git: s("git"),
             git_ref: s("git_ref"),
             build_key: s("build_key"),
+            source_fingerprint: s("source_fingerprint"),
             sha256: s("sha256"),
             provides,
             configure_requires: install["configure_requires"].as_object().into_iter().flatten().map(|(m, v)| (m.clone(), v.as_str().unwrap_or("0").to_string())).collect(),
@@ -167,6 +170,18 @@ impl Artifact {
 
     pub fn target(&self) -> Option<&str> {
         self.target.as_deref()
+    }
+
+    /// A build from a directory: whether the directory (its `target`) still holds what it
+    /// was built from (`dir_fingerprint`). A build an older bead made recorded nothing, and
+    /// counts as changed. Any other build is as its source is.
+    pub fn source_unchanged(&self) -> bool {
+        match (&self.source_fingerprint, self.target.as_deref().map(Path::new).filter(|t| t.is_absolute() && t.is_dir())) {
+            (Some(fp), Some(dir)) => &dir_fingerprint(dir) == fp,
+            (Some(_), None) => false,
+            (None, Some(_)) => false,
+            (None, None) => true,
+        }
     }
 
     /// the key of the cpanfile build options it was made with; None for a plain build
@@ -580,6 +595,65 @@ pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> Result<PathB
         }
     }
     crate::dist::contained(store, &store.join(owner).join(distvname))
+}
+
+/// What's in a directory a dist is built from, to tell when it has changed: a hash of its
+/// files' names, sizes and modification times. Read once per process (a build in the
+/// directory adds files to it). Left out: what a build leaves there (blib, Makefile, MYMETA,
+/// _build, objects and the C made from XS), version control's directories, and `local`.
+/// Touching a file in the directory makes its build stale.
+pub fn dir_fingerprint(dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    static SEEN: OnceLock<std::sync::Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(f) = seen.lock().unwrap().get(dir) {
+        return f.clone();
+    }
+    const TOP: &[&str] = &["blib", "_build", "Makefile", "Makefile.old", "MYMETA.json", "MYMETA.yml", "pm_to_blib", "Build", "local", ".bead"];
+    const ANY: &[&str] = &[".git", ".hg", ".svn"];
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) {
+        use std::os::unix::fs::MetadataExt;
+        let entries: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
+        let names: std::collections::HashSet<String> = entries.iter().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if ANY.contains(&name.as_str()) || (rel.is_empty() && TOP.contains(&name.as_str())) {
+                continue;
+            }
+            let path = format!("{rel}{name}");
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                walk(&e.path(), &format!("{path}/"), out);
+                continue;
+            }
+            // a build's own: objects, and the C xsubpp writes next to a .xs
+            let stem = |ext: &str| name.strip_suffix(ext).filter(|s| !s.is_empty());
+            if stem(".o").is_some() || stem(".bs").is_some() || stem(".c").is_some_and(|s| names.contains(&format!("{s}.xs"))) {
+                continue;
+            }
+            out.push(format!("{path}\0{}\0{}.{}\n", m.len(), m.mtime(), m.mtime_nsec()));
+        }
+    }
+    let mut files = vec![];
+    walk(dir, "", &mut files);
+    files.sort();
+    let mut h = Sha256::new();
+    for f in &files {
+        h.update(f.as_bytes());
+    }
+    let f: String = h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect();
+    seen.lock().unwrap().insert(dir.to_path_buf(), f.clone());
+    f
+}
+
+/// When an artifact was put in the repository: its file list's modification time, which
+/// `import` writes last. A build made again at the same path has another.
+pub fn artifact_stamp(dir: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(dir.join(MANIFEST)).or_else(|_| std::fs::metadata(dir.join("blib/meta/install.json"))) {
+        Ok(m) => format!("{}.{:09}", m.mtime(), m.mtime_nsec()),
+        Err(_) => "-".to_string(),
+    }
 }
 
 /// An artifact a build may stand in for: imported whole (its manifest is written last

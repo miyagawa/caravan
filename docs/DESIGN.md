@@ -148,7 +148,24 @@ the default way of working:
   read from its MYMETA.yml). `-pp` is a `--pureperl-only` build. `@<key>` is a build with
   cpanfile build options (`configure_args`, `env`) or a distroprefs recipe that changes the
   build, the hash `distroprefs::build_key` gives.
-  A dist without a PAUSE id goes under `_`. There's no hash of the perl or the XS deps.
+  There's no hash of the perl or the XS deps.
+- A build that's no PAUSE release (a URL outside `authors/id/`, an archive file, a
+  directory, a git repository) has `_<hash>` for its `<CPANID>`: 12 hex digits of the
+  SHA-256 of what it's built from (`engine::source_key`: `url:URL`, `file:` or `dir:` and
+  the real path, `git:URL#REF`), so two sources with one archive name or one dist name and
+  version are two builds (PER-150). Its archive's place in the work directory has the same
+  prefix. install.json records the key as `source`. Such a dist is named by its MYMETA when
+  it has no META or its archive isn't named for it (GitHub's `v1.0.tar.gz`). An older bead
+  put all of these in `_`, as a release with a PAUSE path and no author still is; builds
+  there are read as before, and nothing is moved (a project's `.bead/env.json` names the
+  paths).
+- A directory's build also records `source_fingerprint` (`store::dir_fingerprint`): a hash
+  of the directory's file names, sizes and modification times, without what a build
+  leaves there (blib, Makefile, MYMETA, pm_to_blib, Build, _build, `*.o`, `*.bs`, the `.c`
+  next to a `.xs`), `.git`/`.hg`/`.svn`, `local` and `.bead`. A cpanfile `url` pin takes the
+  build only while the directory's fingerprint is the recorded one; otherwise the engine
+  builds it again, into the same path (a directory's build is always replaced). A build
+  without a fingerprint (an older bead's) counts as changed.
 - Several versions of a dist live side by side. A build is immutable once written, so it can
   be shared by every project that uses that perl.
 - **Resolution against the artifacts:** a requirement that an artifact satisfies (by its
@@ -1040,7 +1057,11 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
 - `bead install -L DIR` with no targets does the same, then rolls the project out into DIR.
   DIR is replaced as a whole, so it must be new, empty, or made by an earlier rollout (it has a
   `.bead-rollout` file listing its artifacts, or Carmel's `.carmel`; an install that would
-  write the same list leaves DIR alone). "Empty" means empty directories only. Any other DIR
+  write the same list leaves DIR alone). The list has each artifact's path and when it was
+  imported (its file list's modification time), so a build made again at the same path is
+  rolled out again. `bead exec` puts `local/` first only while every artifact its list
+  names is one of the install's (`.bead/env.json`), as imported then: not after an install
+  to another `-L DIR` changed the set, or with a list an older bead wrote (PER-150). "Empty" means empty directories only. Any other DIR
   is refused before anything is built or written, the snapshot, its checksums and
   `.bead/env.json` included: one with a `lib/Project.pm`, and also a local::lib cpanm or
   Carton made, though every file in it is in a `.packlist` (PER-201). Taking those would let

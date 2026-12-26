@@ -193,6 +193,9 @@ builds those either way, so `bead exec` still finds them. The flags aren't
 remembered: a later `bead install` copies the runtime requirements again, so
 pass them each time. bead replaces a `-L` directory it made as a whole, so
 don't add files there by hand; they're lost the next time it changes.
+`bead exec` loads from `local/` only while it matches the last install. After
+`bead install -L` to another directory, or a rebuild, it loads the builds
+themselves until an install brings `local/` up to date.
 
 ```sh
 bead install --frozen -L local
@@ -851,6 +854,12 @@ requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x
   the cpanfile is a symlink). A `file:` URL is percent-encoded, as in URI.pm:
   `file:patches/My%20Dist-1.0.tar.gz` names `My Dist-1.0.tar.gz`, and
   `bead add` writes it that way. An HTTPS archive URL also works.
+* **Local directory.** `url => 'file:my-fork'` builds the distribution in that
+  directory, where it leaves `blib/` and a `Makefile` as `perl Makefile.PL &&
+  make` does. `bead install` builds it again when a file in the directory has
+  changed: a new, removed or resized file, or a newer modification time. To
+  force a rebuild, `touch` any file in it, such as `Makefile.PL`. With
+  `--frozen`, the directory has to build the version the snapshot pins.
 * **Git fork.** Use `@ref` or `--ref REF` to choose a branch, tag or commit.
   The checkout needs to be buildable with `Makefile.PL` or `Build.PL`.
   A Dist::Zilla repository with only `dist.ini` needs a release build first.
