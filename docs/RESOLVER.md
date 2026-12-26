@@ -174,7 +174,10 @@ Each step keeps the four suites green on its own.
    **4b done:** `App::resolve_and_build` is one run. The resolver walks; what no build
    satisfies goes to the one engine of the run (`Builder`, kept across rounds) as
    `engine::Target`s: a module with its merged requirement, and the snapshot's release as a
-   fixed pathname (`Target.pin`) where the walk found one unbuilt. Only what wasn't asked
+   fixed pathname (`Target.pin`) where the walk found one unbuilt. The engine keeps to that
+   release only while it fits what's wanted of the module: a requirement that rules it out
+   (the snapshot's Try-Tiny-0.06, then Test::Fatal 0.016 asking for 0.07) drops the pin, and
+   the module is looked up as any other, as Carmel's cascading cpanm search does. Only what wasn't asked
    before is handed over (`asked`: asking for nothing new is the stall, and an error). Before
    each round the engine is seeded with the walk's merged requirements and picks
    (`Engine::seed`), so its Worklist sees them; after it, the engine's builds and reuses are

@@ -1729,8 +1729,10 @@ impl Engine {
             return Some(d);
         }
         // the release the project's resolver found pinned for this target: the snapshot's
-        // dist, as the lookup in its pins finds it
-        if let Some(found) = self.target_pins.lock().unwrap().get(module).cloned() {
+        // dist, as the lookup in its pins finds it. Not once a requirement rules it out
+        // (Test::Fatal 0.016 needs Try::Tiny 0.07, the snapshot pins 0.06): the pin is
+        // dropped and the module looked up as any other, as Carmel's cascading search does
+        if let Some(found) = self.target_pins.lock().unwrap().get(module).cloned().filter(|f| satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))) {
             job.emit(&Event::Resolving { module, via: Via::Pins("cpanfile.snapshot") });
             let mut d = self.cpan_module_common(&found);
             d.pinned = true;
