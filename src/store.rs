@@ -350,6 +350,46 @@ fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The pid in the name of an import's staging copy: `.<Dist-Version>.tmp.<pid>.<thread>.<n>`
+/// (`atomic::temp_path`), or `.<Dist-Version>.tmp-<pid>` from older beads. None for any
+/// other name.
+fn staging_pid(name: &str) -> Option<u32> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let rest = name.strip_prefix('.')?;
+    if let Some((dist, tail)) = rest.rsplit_once(".tmp-")
+        && !dist.is_empty()
+        && digits(tail)
+    {
+        return tail.parse().ok();
+    }
+    let mut it = rest.rsplitn(4, '.');
+    let (n, thread, pid, head) = (it.next()?, it.next()?, it.next()?, it.next()?);
+    let dist = head.strip_suffix(".tmp")?;
+    (!dist.is_empty() && digits(n) && digits(thread) && digits(pid)).then(|| pid.parse().ok()).flatten()
+}
+
+/// Is a process with this pid running (or one we may not signal)?
+fn pid_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    // SAFETY: signal 0 only checks that the process exists
+    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+/// A staging copy left by an import that's gone: its name is import's (`staging_pid`), no
+/// process has its pid, and it hasn't changed for an hour (a repository shared between
+/// machines has other machines' pids in it).
+fn stale_staging(dir: &Path) -> bool {
+    stale_staging_at(dir, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
+}
+
+/// `stale_staging` at `now` (seconds since the epoch)
+fn stale_staging_at(dir: &Path, now: i64) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(pid) = dir.file_name().and_then(|n| n.to_str()).and_then(staging_pid) else { return false };
+    let old = std::fs::symlink_metadata(dir).is_ok_and(|m| now - m.ctime().max(m.mtime()) > 3600);
+    old && !pid_alive(pid)
+}
+
 /// All artifacts in a artifact repository directory. Loading only lists the directories; an artifact's
 /// install.json is read when it's asked for, and the package index is built the first
 /// time a lookup by package needs it, so resolving a pinned snapshot reads only the
@@ -373,16 +413,20 @@ impl Repository {
         let mut repo = Repository { entries: vec![], by_name: HashMap::new(), by_path: HashMap::new(), packages: OnceLock::new() };
         // <builds>/<PAUSEID>/<Dist-Version>/blib. A dot-name is import's: a staging copy
         // (`.<Dist-Version>.tmp.*`, complete or not, left by an interrupted import) or a
-        // build lock (`.<Dist-Version>.lock`), never an artifact
+        // build lock (`.<Dist-Version>.lock`), never an artifact. A staging copy whose
+        // process is gone is removed as it's seen (see `stale_staging`).
         let list = |d: &Path| -> Vec<PathBuf> {
-            let mut v: Vec<PathBuf> = std::fs::read_dir(d)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
-                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-                .map(|e| e.path())
-                .collect();
+            let mut v: Vec<PathBuf> = vec![];
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                if !e.file_name().as_encoded_bytes().starts_with(b".") {
+                    v.push(e.path());
+                } else if stale_staging(&e.path()) {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
             v.sort();
             v
         };
@@ -1808,6 +1852,39 @@ mod import_tests {
         let repo = super::Repository::load(&store);
         let paths: Vec<&PathBuf> = repo.entries.iter().map(|e| &e.path).collect();
         assert_eq!(paths, [&store.join("AU/Foo-1")]);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn staging_names() {
+        use super::staging_pid;
+        assert_eq!(staging_pid(".Foo-Bar-1.0.tmp.4242.7.0"), Some(4242));
+        assert_eq!(staging_pid(".Foo-1.tmp-123"), Some(123));
+        for n in [".Foo-1.lock", "Foo-1.tmp.1.2.3", ".tmp.1.2.3", ".Foo-1.tmp.1.2", ".Foo-1.tmp.x.2.3", ".Foo-1.tmp-", ".Foo-1.tmp-12a", ".-tmp-1", ".Foo-1.tmpx.1.2.3"] {
+            assert_eq!(staging_pid(n), None, "{n}");
+        }
+    }
+
+    /// a staging copy is removed only when its process is gone and it's an hour old
+    #[test]
+    fn stale_staging_copies() {
+        let t = std::env::temp_dir().join(format!("bead-load-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let au = t.join("store/AU");
+        // 999999999: more than any pid_max, so no process has it
+        let (dead, mine, other) = (au.join(".Foo-1.tmp.999999999.1.0"), au.join(format!(".Foo-1.tmp-{}", std::process::id())), au.join(".Foo-1.keep"));
+        for d in [&dead, &mine, &other] {
+            std::fs::create_dir_all(d.join("blib")).unwrap();
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert!(!super::stale_staging_at(&dead, now), "a recent one is kept");
+        let later = now + 2 * 3600;
+        assert!(super::stale_staging_at(&dead, later));
+        assert!(!super::stale_staging_at(&mine, later), "a live process's is kept");
+        assert!(!super::stale_staging_at(&other, later), "a name import doesn't make is kept");
+        // load removes only what's stale now: all of them are recent
+        super::Repository::load(&t.join("store"));
+        assert!(dead.is_dir() && mine.is_dir() && other.is_dir());
         let _ = std::fs::remove_dir_all(&t);
     }
 

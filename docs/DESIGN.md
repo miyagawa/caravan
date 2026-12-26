@@ -605,7 +605,10 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
   artifact, or a build from a url, path or git); else the new copy is swapped in and the
   old one deleted. The copy is staged as `<cpanid>/.<Dist-Version>.tmp.*`; the artifact
   repository's listing skips every dot-name, so a staging copy an interrupted import left
-  is never an artifact (`tests/bead/t/import_staging_dir.t`). A rollout reading the deleted one (ExtUtils::Install then installs
+  is never an artifact (`tests/bead/t/import_staging_dir.t`). Loading the repository removes
+  a staging copy whose pid (in its name) no process has and that hasn't changed for an hour
+  (a repository shared between machines holds other machines' pids); no other dot-name is
+  touched. A rollout reading the deleted one (ExtUtils::Install then installs
   nothing, without an error) sees that the artifact's path names another directory and
   installs again from it (`tests/bead/t/rollout_replaced_artifact.t`). After each artifact
   the rollout checks that its manifest's files are in the target, and fails (a project's
