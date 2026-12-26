@@ -3483,18 +3483,28 @@ impl App {
 
     /// A snapshot dist's archive: from the download cache, else downloaded into `tmp`.
     fn dist_archive(&self, pathname: &str, tmp: &Path) -> Result<PathBuf> {
-        let cache = cache_dir().join("dists");
-        if let Some(p) = std::fs::read_dir(&cache).into_iter().flatten().flatten().map(|e| e.path().join(pathname)).find(|p| p.is_file()) {
+        // the dist's own mirrors' copies only (PER-176)
+        if let Some(p) = self.cached_archives(pathname).into_iter().next() {
             return Ok(p);
         }
-        let base = self.mirror().unwrap_or_else(|| "https://cpan.metacpan.org".to_string());
+        // from the mirrors a build fetches it from: the project mirror, then CPAN (PER-155);
+        // mirror-only, the mirror alone
         let dest = tmp.join(pathname);
         std::fs::create_dir_all(dest.parent().unwrap())?;
-        let url = format!("{}/authors/id/{pathname}", base.trim_end_matches('/'));
-        if !self.http.download(&url, &dest)? {
-            bail!("{url}: not found");
+        let mut tried = vec![];
+        for base in self.archive_mirrors(pathname) {
+            let url = format!("{}/authors/id/{pathname}", base.trim_end_matches('/'));
+            match self.http.download(&url, &dest) {
+                Ok(true) => return Ok(dest),
+                Ok(false) => tried.push(format!("{}: not found", crate::log::mask_uri_passwords(&url))),
+                Err(e) => tried.push(crate::log::mask_uri_passwords(&format!("{url}: {e:#}"))),
+            }
         }
-        Ok(dest)
+        let sources = self.sources();
+        if self.mirror().is_some() && !sources.allows(crate::sources::Service::CpanIndex) {
+            bail!("{pathname} isn't on the project's mirror, and {}: CPAN wasn't asked ({})", sources.why(), tried.join("; "));
+        }
+        bail!("{}", tried.join("; "))
     }
 }
 
