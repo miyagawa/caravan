@@ -121,8 +121,13 @@ isn't a terminal, as in CI logs, there's no status line and the rest is the same
 
 At every level, the run's build log (`~/.bead/work/*/build.log`, linked from
 `~/.bead/build.log`) has everything, including each command's output (the first
-1 MiB and the last 4 MiB of a command that prints more). When a
-build fails, bead prints the end of its log and the log's path. `NO_COLOR`,
+1 MiB and the last 4 MiB of a command that prints more). It starts with what
+the run used: the command line, the perl, the mirrors, whether tests ran,
+where modules went, and the environment variables that change those
+(`BEAD_*`, `PERL_CPANM_OPT` and the other front ends' variables, `PERL_MM_OPT`,
+`PERL_MB_OPT`, `PERL5LIB`). URLs there lose their user and password, and a
+variable whose name or value looks like a secret is listed without its value.
+When a build fails, bead prints the end of its log and the log's path. `NO_COLOR`,
 `CLICOLOR=0` and `TERM=dumb` turn colour and the status line off.
 
 The `bead cpanm`, `bead cpm`, `bead carmel` and `bead carton` front ends print

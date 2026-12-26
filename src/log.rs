@@ -294,9 +294,75 @@ pub fn mask_uri_passwords(s: &str) -> String {
     out
 }
 
+/// URLs in `s` without their userinfo (`https://user:secret@host/` -> `https://host/`), for
+/// what build.log's header records of the command line and the environment, where not even
+/// a masked user name is needed
+pub fn strip_userinfo(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        out.push_str(&rest[..i + 3]);
+        rest = &rest[i + 3..];
+        let end = rest.find(|c: char| c == '/' || c.is_whitespace()).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        out.push_str(authority.rfind('@').map_or(authority, |at| &authority[at + 1..]));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A value that looks like a token or a key (one long word of letters and digits, as
+/// GitHub's `ghp_...`), which build.log's header leaves out
+fn token_like(v: &str) -> bool {
+    v.len() >= 20 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') && v.chars().any(|c| c.is_ascii_digit()) && v.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// The environment variables that change what a run does, for build.log's header (cpanminus
+/// #495): bead's, the front ends' (PERL_CPANM_OPT and the rest) and the build tools' and
+/// local::lib's. A name that says it holds a secret, or a value that looks like one, is
+/// listed without its value; URLs lose their userinfo.
+pub fn env_for_log(vars: impl Iterator<Item = (String, String)>) -> Vec<String> {
+    const PREFIXES: &[&str] = &["BEAD_", "PERL_CPANM_", "PERL_CPM_", "PERL_CARTON_", "PERL_CARMEL_"];
+    const NAMES: &[&str] = &["PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT", "PERL5LIB", "PERL5OPT"];
+    const SECRET: &[&str] = &["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "KEY"];
+    let mut out: Vec<String> = vars
+        .filter(|(k, _)| PREFIXES.iter().any(|p| k.starts_with(p)) || NAMES.contains(&k.as_str()))
+        .map(|(k, v)| {
+            let upper = k.to_ascii_uppercase();
+            if SECRET.iter().any(|w| upper.contains(w)) || token_like(&v) {
+                format!("{k} (value not shown)")
+            } else {
+                format!("{k}={}", strip_userinfo(&v))
+            }
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_keeps_credentials_out() {
+        assert_eq!(strip_userinfo("--mirror https://alice:s3cret@host/pan -n"), "--mirror https://host/pan -n");
+        assert_eq!(strip_userinfo("https://ghp_TOKEN@github.com/a/b.git and ssh://git@h/x"), "https://github.com/a/b.git and ssh://h/x");
+        assert_eq!(strip_userinfo("no url, a@b"), "no url, a@b");
+        let env = [
+            ("PERL_CPANM_OPT", "--notest --mirror http://u:p@m/"),
+            ("BEAD_GITHUB_TOKEN", "x"),
+            ("BEAD_DISABLE", "make-j"),
+            ("BEAD_COOLDOWN_EXEMPT", "ghp_0123456789abcdefghijABCDEFGHIJ"),
+            ("HOME", "/home/me"),
+            ("PERL_MM_OPT", "INSTALL_BASE=/x"),
+        ];
+        assert_eq!(
+            env_for_log(env.iter().map(|(k, v)| (k.to_string(), v.to_string()))),
+            vec!["BEAD_COOLDOWN_EXEMPT (value not shown)", "BEAD_DISABLE=make-j", "BEAD_GITHUB_TOKEN (value not shown)", "PERL_CPANM_OPT=--notest --mirror http://m/", "PERL_MM_OPT=INSTALL_BASE=/x"]
+        );
+    }
 
     #[test]
     fn masks_passwords_and_tokens() {

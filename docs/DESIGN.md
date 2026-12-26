@@ -419,6 +419,12 @@ writes each event's text into build.log and hands it to a `Sink`, the renderer:
 
 `Step` is fetch, clone, checkout, configure or build (with or without tests). build.log
 always gets cpanm's text, whatever the renderer, so a log reads the same in every mode.
+After cpanm's first lines it records the run's settings (`Engine::run_header`, cpanminus
+#495): the command line, perl, mirrors, tests, the lib, jobs, `disable`, and the
+environment variables that change a run (`log::env_for_log`). It never holds a
+credential: URLs lose their userinfo whole (not masked, as the event text is), and a
+variable named like a secret (`TOKEN`, `KEY`, `PASSWORD`, ...) or whose value is one long
+letters-and-digits word is listed by name only.
 The renderers (`event.rs`):
 
 - `Cpanm`: cpanm's lines, honoring each front end's -q/-v. The cpanm, Carmel and

@@ -601,9 +601,52 @@ impl Engine {
             e.base.display()
         ));
         e.bootstrap_local_lib();
+        e.log.log(&e.run_header());
         let cc_cache_dir = e.cache_dir.clone();
         e.start_cc_probe(&cc_cache_dir);
         Ok(e)
+    }
+
+    /// What build.log records of the run after its first lines (cpanminus #495): the command
+    /// line, the perl, the mirrors, whether tests run, where modules go, and the environment
+    /// variables that change any of it. No credentials: URLs lose their userinfo, and secrets'
+    /// values are left out (`log::env_for_log`).
+    fn run_header(&self) -> String {
+        let o = &self.opts;
+        let quote = |a: String| if a.is_empty() || a.contains(|c: char| c.is_whitespace() || "'\"$\\".contains(c)) { format!("'{}'", a.replace('\'', "'\\''")) } else { a };
+        let mut argv = std::env::args();
+        let cmd: Vec<String> = argv.next().map(|a| Path::new(&a).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or(a)).into_iter().chain(argv).map(|a| quote(crate::log::strip_userinfo(&a))).collect();
+        let mut h = format!("Command line: {}\n", cmd.join(" "));
+        h.push_str(&format!("Perl: {}\n", self.perl.path.display()));
+        let only = if o.mirror_only { " (mirror only)" } else { "" };
+        h.push_str(&format!("Mirrors: {}{only}\n", o.mirrors.iter().map(|m| crate::log::strip_userinfo(m)).collect::<Vec<_>>().join(", ")));
+        let tests = match (o.notest, o.test_only) {
+            (_, true) => "run, nothing installed (--test-only)",
+            (true, _) => "skipped (--notest)",
+            _ => "run",
+        };
+        h.push_str(&format!("Tests: {tests}\n"));
+        let repo = |r: &Option<PathBuf>| r.as_ref().map(|r| r.display().to_string()).unwrap_or_default();
+        let into = match (&o.final_lib, &self.local_lib) {
+            (Some(l), _) => format!("{l}, from builds in {}", repo(&o.artifact_repo)),
+            (None, _) if o.store_install => format!("the artifact repository {}", repo(&o.artifact_repo)),
+            (None, Some(l)) => format!("{l}{}", if o.self_contained { " (self-contained)" } else { "" }),
+            (None, None) => format!("perl's site lib{}", if o.sudo { " (sudo)" } else { "" }),
+        };
+        h.push_str(&format!("Installing into: {into}\n"));
+        h.push_str(&format!("Jobs: {}\n", o.jobs));
+        let disable = o.settings.disable();
+        if !disable.is_empty() {
+            h.push_str(&format!("Disabled: {}\n", disable.join(",")));
+        }
+        let env = crate::log::env_for_log(std::env::vars());
+        if !env.is_empty() {
+            h.push_str("Environment:\n");
+            for v in env {
+                h.push_str(&format!("  {v}\n"));
+            }
+        }
+        h
     }
 
     /// Find out in the background whether this perl can build XS, the way ExtUtils::CBuilder
