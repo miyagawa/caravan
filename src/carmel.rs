@@ -5811,6 +5811,41 @@ mod resolver_tests {
         assert_eq!(run(&r, &[("Foo", "3.0")]).unwrap(), (vec![], vec![("Foo".into(), "3.0".into())]));
     }
 
+    /// resolver.t: a range no build in the artifact repository meets is missing with the
+    /// range as asked (`Can't find an artifact for Try::Tiny => < 0.22`), whatever newer
+    /// build is there; once the older one is built both stay, and each requirement picks its own
+    #[test]
+    fn missing_keeps_the_range() {
+        let f = Fixture::new("range");
+        f.artifact("Tiny-0.31", &[("Tiny", "0.31")], &[], &[]);
+        let core = HashMap::new();
+        let repo = f.repo();
+        assert_eq!(run(&resolver(&f, &repo, None, &core), &[("Tiny", "< 0.22")]).unwrap(), (vec![], vec![("Tiny".into(), "< 0.22".into())]));
+        f.artifact("Tiny-0.21", &[("Tiny", "0.21")], &[], &[]);
+        let repo = f.repo();
+        assert_eq!(repo.list("Tiny").len(), 2);
+        assert_eq!(run(&resolver(&f, &repo, None, &core), &[("Tiny", "< 0.22")]).unwrap().0, vec!["Tiny-0.21"]);
+        assert_eq!(run(&resolver(&f, &repo, None, &core), &[("Tiny", "0.22")]).unwrap().0, vec!["Tiny-0.31"]);
+    }
+
+    /// core.t with a clean artifact repository: a snapshot pin newer than core that isn't
+    /// built is missing at the pinned version, for the engine to build; an older or equal pin
+    /// is core's, with nothing to build
+    #[test]
+    fn core_rule_without_builds() {
+        let f = Fixture::new("core-clean");
+        f.artifact("App-1.0", &[("App", "1.0")], &[("Tiny", "0")], &[]);
+        let repo = f.repo();
+        let core: HashMap<String, String> = [("Tiny".to_string(), "0.076".to_string())].into();
+        let newer = snapshot(&[("Tiny-0.078", &[("Tiny", "0.078")])]);
+        assert_eq!(run(&resolver(&f, &repo, Some(&newer), &core), &[("App", "0")]).unwrap(), (vec!["App-1.0".into()], vec![("Tiny".into(), "0.078".into())]));
+        for pin in ["Tiny-0.056", "Tiny-0.076"] {
+            let v = pin.rsplit_once('-').unwrap().1;
+            let snap = snapshot(&[(pin, &[("Tiny", v)])]);
+            assert_eq!(run(&resolver(&f, &repo, Some(&snap), &core), &[("App", "0")]).unwrap(), (vec!["App-1.0".into()], vec![]));
+        }
+    }
+
     /// subdep_clobbers_root.t: a dependency's requirement merges into the cpanfile's, and
     /// the module the cpanfile asks for later in the walk is picked by both
     #[test]
