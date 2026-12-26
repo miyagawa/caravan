@@ -526,6 +526,7 @@ impl Engine {
             if crate::perl::which(&m).is_some() { m } else { "make".into() }
         };
 
+        let http = Http::with_retries(opts.settings.retries());
         let mut e = Engine {
             sched: sched::Sched::default(),
             urgent: Mutex::new(HashSet::new()),
@@ -543,7 +544,7 @@ impl Engine {
             perl,
             checker,
             target_perl,
-            http: Http::new(),
+            http,
             log,
             base,
             cache_dir: paths.cache_dir,

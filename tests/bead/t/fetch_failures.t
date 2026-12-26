@@ -2,7 +2,8 @@
 # doesn't clone, isn't "failed to build" and isn't about the module's guessed name; a 404 isn't
 # tried again; a mirror that can't be reached isn't "not on CPAN" (PER-164). Each error names
 # the url once: an index's 401 says whose, a url target's error doesn't repeat it, and a
-# missing file: archive isn't an HTTP 404 (cpanminus #337, #575)
+# missing file: archive isn't an HTTP 404 (cpanminus #337, #575). A 503 is tried again as
+# many times as BEAD_RETRIES or bead.toml's install.retries say (cpanminus #380)
 use strict;
 use Test::More;
 use Bead::Test;
@@ -29,7 +30,9 @@ if (!$pid) {
         my ($path) = $req =~ m{^\w+ (\S+)};
         (my $name = $path) =~ s{.*/}{};
         my $f = $files->child($name);
-        if ($path =~ m{^/private/}) {
+        if ($path =~ m{^/busy/}) {
+            print $c "HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        } elsif ($path =~ m{^/private/}) {
             print $c "HTTP/1.0 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         } elsif ($name ne '' && -f $f) {
             my $body = $f->slurp_raw;
@@ -123,6 +126,27 @@ subtest 'urls named once' => sub {
     my $missing = Path::Tiny->tempdir->child('Bead-Test-Nope-1.0.tar.gz');
     $app->cmd($bead, "cpanm", "-L", "lib", "file://$missing");
     like $app->stdout . $app->stderr, qr{^! Failed to fetch distribution file://\Q$missing\E: no such file$}m, "a missing file: archive" or diag $app->stdout, $app->stderr;
+};
+
+subtest 'a 503 is retried as BEAD_RETRIES and bead.toml say' => sub {
+    my $asked = sub { scalar grep m{^GET /busy/}, $seen->lines };
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror 'http://127.0.0.1:$port/busy/';\nrequires 'Bead::Test::Gone';\n");
+    for ([0, 1], [1, 2]) {
+        my ($retries, $want) = @$_;
+        $seen->remove;
+        $app->cmd("env", "BEAD_MIRROR_ONLY=1", "BEAD_RETRIES=$retries", $bead, "install");
+        isnt $app->exit_code, 0;
+        like $app->stderr, qr{02packages\.details\.txt\.gz: 503 Service Unavailable}, "the 503 is the error" or diag $app->stderr;
+        is $asked->(), $want, "BEAD_RETRIES=$retries: asked $want time(s)";
+    }
+    $app->dir->child('bead.toml')->spew("[install]\nretries = 0\n");
+    $seen->remove;
+    $app->cmd("env", "BEAD_MIRROR_ONLY=1", $bead, "install");
+    is $asked->(), 1, "bead.toml's retries = 0: asked once" or diag $app->stderr;
+    $app->cmd("env", "BEAD_RETRIES=nope", $bead, "install");
+    is $app->exit_code, 2, "a bad BEAD_RETRIES fails at startup";
+    like $app->stderr, qr/BEAD_RETRIES must be a number of retries/;
 };
 
 done_testing;

@@ -2,7 +2,8 @@
 //! engine, the rollout, unpacking, distroprefs), `perl.download` (perl selection), the
 //! cooldown (the picker) and the step timeouts (the engine). A `Settings` is the command
 //! line's and the BEAD_ variables' values (BEAD_DISABLE, BEAD_NO_PERL_DOWNLOAD, BEAD_COOLDOWN,
-//! BEAD_COOLDOWN_EXEMPT, BEAD_CONFIGURE_TIMEOUT, BEAD_BUILD_TIMEOUT, BEAD_TEST_TIMEOUT), and for a
+//! BEAD_COOLDOWN_EXEMPT, BEAD_CONFIGURE_TIMEOUT, BEAD_BUILD_TIMEOUT, BEAD_TEST_TIMEOUT,
+//! BEAD_RETRIES), and for a
 //! main CLI project its bead.toml under them. Each install carries its own (`Ctx::settings`,
 //! then `Options::settings` into the engine and the Picker), so only the project's work sees
 //! its bead.toml: the front ends, `bead lib`, scripts' and tools' environments get
@@ -21,7 +22,12 @@ struct Inner {
     perl_download: OnceLock<(bool, String)>,
     cooldown: OnceLock<crate::cooldown::Policy>,
     timeouts: OnceLock<Result<Timeouts, String>>,
+    retries: OnceLock<Result<u32, String>>,
 }
+
+/// How many more times a download that failed in a way that can pass (a 5xx or 429, a
+/// timeout, a dropped connection) is tried, by default
+pub const RETRIES: u32 = 2;
 
 /// Seconds a configure, build or test step may go without output; 0: no limit
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,7 +69,7 @@ impl Settings {
     }
 
     fn new(file: Option<Arc<Config>>) -> Settings {
-        Settings(Arc::new(Inner { file, disable: OnceLock::new(), perl_download: OnceLock::new(), cooldown: OnceLock::new(), timeouts: OnceLock::new() }))
+        Settings(Arc::new(Inner { file, disable: OnceLock::new(), perl_download: OnceLock::new(), cooldown: OnceLock::new(), timeouts: OnceLock::new(), retries: OnceLock::new() }))
     }
 
     fn file(&self) -> Option<&Config> {
@@ -146,11 +152,35 @@ impl Settings {
         })
     }
 
+    /// The download retries: BEAD_RETRIES, else bead.toml's `install.retries`, else
+    /// `RETRIES`. An error when the variable isn't a number (`check` says so at startup)
+    fn retries_checked(&self) -> &Result<u32, String> {
+        self.0.retries.get_or_init(|| {
+            let env = match std::env::var("BEAD_RETRIES") {
+                Ok(v) if !v.trim().is_empty() => Some((v.trim().parse::<u32>().map_err(|_| format!("BEAD_RETRIES must be a number of retries (0: none), not {v:?}"))?, "BEAD_RETRIES".to_string())),
+                _ => None,
+            };
+            let file = self.file().and_then(|c| c.layer(&c.retries));
+            Ok(pick("install.retries", self.traced(), [env, file], RETRIES, u32::to_string))
+        })
+    }
+
+    /// The download retries in effect (`retries_checked`); a bad BEAD_RETRIES a caller
+    /// didn't `check` ends the command
+    pub fn retries(&self) -> u32 {
+        self.retries_checked().clone().unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            std::process::exit(2)
+        })
+    }
+
     /// Check the settings that can be wrong, at startup: a bad BEAD_COOLDOWN or bead.toml
     /// `cooldown` fails the command before it does anything, not when the first release is
-    /// looked up (PER-202), and a bad BEAD_*_TIMEOUT before the first build
+    /// looked up (PER-202), a bad BEAD_*_TIMEOUT before the first build, and a bad
+    /// BEAD_RETRIES before the first download
     pub fn check(&self) -> Result<(), String> {
         crate::cooldown::current(self.file().map(Config::cooldown_policy).as_ref())?;
+        self.retries_checked().clone()?;
         self.timeouts_checked().clone().map(|_| ())
     }
 
@@ -161,5 +191,6 @@ impl Settings {
         self.disable();
         self.perl_download();
         let _ = self.timeouts_checked();
+        let _ = self.retries_checked();
     }
 }

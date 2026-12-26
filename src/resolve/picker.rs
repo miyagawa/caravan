@@ -392,7 +392,7 @@ impl Picker {
     }
 
     fn http(&self) -> &Http {
-        self.http.get_or_init(Http::new)
+        self.http.get_or_init(|| Http::with_retries(self.settings.retries()))
     }
 
     fn note(&self, msg: &str) {
@@ -531,7 +531,7 @@ impl Picker {
                             // the latest needs a newer perl: the newest release that fits
                             let newest = pick(floor.as_ref(), &|_| true)?;
                             let dist = crate::cooldown::dist_name(newest.pathname());
-                            let older = crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&dist)), &Http::new(), &crate::cache_dir(), module, Some(want), latest.as_deref()?, c)?;
+                            let older = crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&dist)), self.http(), &crate::cache_dir(), module, Some(want), latest.as_deref()?, c)?;
                             pick(Some(&Version::parse(older.version.as_deref()?)?), &fits)
                         })
                     }

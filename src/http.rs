@@ -13,6 +13,9 @@ pub struct Http {
     https_proxy: Option<Via>,
     /// NO_PROXY's entries: hosts (and their subdomains), IPs, CIDR blocks, `*`
     no_proxy: Vec<String>,
+    /// how many more times a fetch that failed in a way that can pass is tried
+    /// (`Settings::retries`)
+    retries: u32,
 }
 
 /// A proxy from the environment: the variable and its value (password masked), and an agent
@@ -203,18 +206,25 @@ impl From<ureq::Error> for Fail {
     }
 }
 
-/// Run a fetch, trying twice more (after 1s, then 3s) when it failed in a way that can pass.
-fn retrying<T>(url: &str, mut f: impl FnMut() -> Result<T, Fail>) -> Result<T> {
-    let mut wait = 1;
+/// The wait before retry `n` (0-based): 1s, 3s, 9s, 27s, then 30s each
+fn backoff(n: u32) -> Duration {
+    Duration::from_secs(3u64.saturating_pow(n).min(30))
+}
+
+/// Run a fetch, trying it `retries` more times (after 1s, 3s, 9s, ... `backoff`) when it
+/// failed in a way that can pass
+fn retrying<T>(url: &str, retries: u32, mut f: impl FnMut() -> Result<T, Fail>) -> Result<T> {
+    let mut n = 0;
     loop {
         match f() {
             Ok(v) => return Ok(v),
             Err(Fail::Fatal(e)) => return Err(e),
-            Err(Fail::Retry(e)) if wait > 3 => return Err(anyhow!("{e}")),
+            Err(Fail::Retry(e)) if n >= retries => return Err(anyhow!("{e}")),
             Err(Fail::Retry(e)) => {
-                crate::trace::mark(|| format!("retrying {url} in {wait}s: {e}"));
-                std::thread::sleep(Duration::from_secs(wait));
-                wait *= 3;
+                let wait = backoff(n);
+                crate::trace::mark(|| format!("retrying {url} in {}s: {e}", wait.as_secs()));
+                std::thread::sleep(wait);
+                n += 1;
             }
         }
     }
@@ -224,11 +234,19 @@ impl Http {
     /// A client that goes through the proxy the environment names, as curl, cpanm and cpm do:
     /// `https_proxy`/`HTTPS_PROXY` for https:// urls, `http_proxy`/`HTTP_PROXY` for http://,
     /// `all_proxy`/`ALL_PROXY` for either, except for the hosts in `no_proxy`/`NO_PROXY`
+    /// It retries as BEAD_RETRIES says (`Settings::env`); a project's work, whose bead.toml
+    /// may say otherwise, uses `with_retries`.
     pub fn new() -> Http {
-        Http::with_env(|k| std::env::var(k).ok())
+        Http::with_retries(crate::settings::Settings::env().retries())
     }
 
-    fn with_env(env: impl Fn(&str) -> Option<String>) -> Http {
+    /// A client (as `new`) that tries a fetch that failed in a way that can pass `retries`
+    /// more times
+    pub fn with_retries(retries: u32) -> Http {
+        Http::with_env(|k| std::env::var(k).ok(), retries)
+    }
+
+    fn with_env(env: impl Fn(&str) -> Option<String>, retries: u32) -> Http {
         let builder = || {
             ureq::AgentBuilder::new()
                 .user_agent(concat!("bead/", env!("CARGO_PKG_VERSION")))
@@ -257,6 +275,7 @@ impl Http {
             http_proxy: via(&["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]),
             https_proxy: via(&["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]),
             no_proxy,
+            retries,
         }
     }
 
@@ -300,7 +319,7 @@ impl Http {
             };
         }
         crate::trace::HTTP_REQUESTS.add(1);
-        retrying(url, || {
+        retrying(url, self.retries, || {
             let (req, proxy) = self.request(url)?;
             match req.call() {
                 Ok(resp) => {
@@ -366,7 +385,7 @@ impl Http {
             std::fs::copy(&p, tmp).with_context(|| format!("copying {}", p.display()))?;
             return Ok(true);
         }
-        retrying(url, || {
+        retrying(url, self.retries, || {
             let (req, proxy) = self.request(url)?;
             match req.call() {
                 Ok(resp) => {
@@ -410,7 +429,7 @@ impl Http {
         crate::trace::HTTP_REQUESTS.add(1);
         crate::trace::mark(|| format!("mirror {url}"));
         // retried as get/download are (PER-116: a refresh failed on the first 503 or reset)
-        retrying(url, || {
+        retrying(url, self.retries, || {
             let (mut req, proxy) = self.request(url)?;
             for (k, v) in &headers {
                 req = req.set(k, v);
@@ -748,17 +767,51 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bead-http-part-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("Foo-1.0.tar.gz");
-        assert!(super::Http::new().download(&format!("http://127.0.0.1:{port}/Foo-1.0.tar.gz"), &dest).is_err());
+        assert!(super::Http::with_retries(2).download(&format!("http://127.0.0.1:{port}/Foo-1.0.tar.gz"), &dest).is_err());
         server.join().unwrap();
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(left.is_empty(), "left behind: {left:?}");
         let _ = std::fs::remove_dir(&dir);
     }
 
+    /// a 503 is tried again as many times as the client's retries say, and no more; a 404
+    /// isn't tried again
+    #[test]
+    fn retries_as_set() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut paths = vec![];
+            for i in 0..4 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                paths.push(String::from_utf8_lossy(&buf[..n]).split(' ').nth(1).unwrap_or_default().to_string());
+                let resp = match i {
+                    0 | 1 => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    2 => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                };
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+            paths
+        });
+        let url = |p: &str| format!("http://127.0.0.1:{port}/{p}");
+        let started = std::time::Instant::now();
+        let e = super::Http::with_retries(0).get(&url("a")).unwrap_err().to_string();
+        assert!(e.starts_with("503"), "{e}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(900), "no retry, no wait: {:?}", started.elapsed());
+        assert_eq!(super::Http::with_retries(1).get(&url("b")).unwrap().as_deref(), Some(&b"ok"[..]), "the second try");
+        assert!(super::Http::with_retries(3).get(&url("c")).unwrap().is_none(), "a 404 once");
+        assert_eq!(server.join().unwrap(), ["/a", "/b", "/b", "/c"]);
+        assert_eq!([0, 1, 2, 3, 4, 9].map(|n| super::backoff(n).as_secs()), [1, 3, 9, 27, 30, 30]);
+    }
+
     /// a client seeing only these environment variables
     fn http_with(vars: &[(&str, &str)]) -> super::Http {
         let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        super::Http::with_env(move |k| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+        super::Http::with_env(move |k| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()), crate::settings::RETRIES)
     }
 
     #[test]

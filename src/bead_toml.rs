@@ -14,6 +14,7 @@
 //! configure-timeout = 300
 //! build-timeout = 3600
 //! test-timeout = 1800
+//! retries = 2
 //!
 //! [perl]
 //! download = false
@@ -66,6 +67,8 @@ pub struct Config {
     pub configure_timeout: Option<Setting<u64>>,
     pub build_timeout: Option<Setting<u64>>,
     pub test_timeout: Option<Setting<u64>>,
+    /// how many more times a download that failed in a way that can pass is tried
+    pub retries: Option<Setting<u32>>,
     pub perl_download: Option<Setting<bool>>,
     pub keep_perl5lib: Option<Setting<bool>>,
 }
@@ -106,6 +109,7 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
             ("configure-timeout", "BEAD_CONFIGURE_TIMEOUT"),
             ("build-timeout", "BEAD_BUILD_TIMEOUT"),
             ("test-timeout", "BEAD_TEST_TIMEOUT"),
+            ("retries", "BEAD_RETRIES"),
         ],
     ),
     ("perl", &[("download", "BEAD_NO_PERL_DOWNLOAD")]),
@@ -258,6 +262,10 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                     }
                     _ => errors.push(bad("a number of seconds (0: no limit)")),
                 },
+                ("install", "retries") => match val {
+                    DeValue::Integer(i) if let Ok(n) = u32::from_str_radix(i.as_str(), i.radix()) => c.retries = Some(Setting { value: n, line: kline }),
+                    _ => errors.push(bad("a number of retries (0: none)")),
+                },
                 ("perl", "download") => flag(&mut c.perl_download, &mut errors),
                 ("exec", "keep-perl5lib") => flag(&mut c.keep_perl5lib, &mut errors),
                 _ => errors.push((kline, not_taken(Some(table), key))),
@@ -357,7 +365,7 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 13);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 14);
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
         assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));
         assert_eq!(c.build_timeout.map(|s| s.value), Some(0));
@@ -365,6 +373,11 @@ mod tests {
         for bad in ["\"10m\"", "-1", "1.5", "true"] {
             let e = p(&format!("[install]\ntest-timeout = {bad}\n")).unwrap_err();
             assert!(e.starts_with("/p/bead.toml:2: install.test-timeout must be a number of seconds"), "{bad}: {e}");
+        }
+        assert_eq!(p("[install]\nretries = 5\n").unwrap().retries, Some(Setting { value: 5, line: 2 }));
+        for bad in ["\"3\"", "-1", "1.5"] {
+            let e = p(&format!("[install]\nretries = {bad}\n")).unwrap_err();
+            assert!(e.starts_with("/p/bead.toml:2: install.retries must be a number of retries (0: none)"), "{bad}: {e}");
         }
     }
 
@@ -379,7 +392,7 @@ mod tests {
     #[test]
     fn unknown_and_refused_keys() {
         let e = p("[install]\ntest = true\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout");
+        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries");
         let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
         assert!(e.ends_with("; [perl] takes download"), "{e}");

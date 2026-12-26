@@ -469,7 +469,12 @@ in all, and not before an hour (`runner::total_for`), so a configure step that b
 library and says so isn't cut off at three minutes. They're `Settings::timeouts`:
 BEAD_CONFIGURE_TIMEOUT / BEAD_BUILD_TIMEOUT / BEAD_TEST_TIMEOUT, then a project's bead.toml,
 then cpanm's 60/3600/1800; a front end's flag (`Options::configure_timeout` and the others,
-None when not given) wins over them (`Options::timeouts`). A timeout's message is always
+None when not given) wins over them (`Options::timeouts`). A fetch that failed in a way that can
+pass (a 5xx or 429, a transport error, a body cut short; `http::Fail::Retry`) is tried
+`Settings::retries` more times, 1s, 3s, 9s, 27s, then 30s apart: BEAD_RETRIES, then a project's
+bead.toml `install.retries`, then 2 (cpanminus #380). The engine, the Picker and the Carmel
+App build their `Http` from their install's settings; other callers' `Http::new` reads the
+environment's. A timeout's message is always
 shown by the main CLI, which otherwise prints only the step's failure. A timeout sends SIGTERM to the command's process group, then SIGKILL. carmel.rs sets `Options::store_install`
 for the main CLI, so a build into the artifact repository is `Done::Built` and a
 reused one `Done::Prebuilt { into_lib: false }`; the Carmel and Carton front ends keep
@@ -1383,7 +1388,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   not YAML: YAML's implicit typing turns `5.40` into a number and `no` into false. A strict
   allowlist (`bead_toml::ENV`): `[install]` `cooldown`, `cooldown-exempt`, `features`,
   `test`, `mirror-only`, `distroprefs`, `disable`, `show-logs`, `configure-timeout`,
-  `build-timeout`, `test-timeout`; `[perl]` `download`;
+  `build-timeout`, `test-timeout`, `retries`; `[perl]` `download`;
   `[exec]` `keep-perl5lib`. Any other key is an error with `path:line` naming what its
   table takes, and the ones that would weaken integrity or the audit (`no-integrity`,
   `[audit]`, `force`) or run commands (hooks, `exec = "..."`) say they're refused.
@@ -1394,7 +1399,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `.npmrc`). Every key has a BEAD_ variable: the existing ones (`BEAD_COOLDOWN`,
   `BEAD_COOLDOWN_EXEMPT`, `BEAD_MIRROR_ONLY`, `BEAD_DISTROPREFS`, `BEAD_DISABLE`,
   `BEAD_SHOW_LOGS`, `BEAD_NO_PERL_DOWNLOAD`, `BEAD_KEEP_PERL5LIB`), the timeouts'
-  (`BEAD_CONFIGURE_TIMEOUT`, `BEAD_BUILD_TIMEOUT`, `BEAD_TEST_TIMEOUT`), and `BEAD_FEATURES`
+  (`BEAD_CONFIGURE_TIMEOUT`, `BEAD_BUILD_TIMEOUT`, `BEAD_TEST_TIMEOUT`), `BEAD_RETRIES`, and `BEAD_FEATURES`
   (comma list, set but empty clears) and `BEAD_TEST` (1/0), which only the main CLI's
   project commands read, as bead.toml. A switch reads as `bead_toml::env_bool`: unset or
   empty says nothing, `0` is off (so `BEAD_MIRROR_ONLY=0` overrides `mirror-only = true`;
