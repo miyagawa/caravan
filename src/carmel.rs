@@ -654,23 +654,33 @@ impl Publication {
     }
 }
 
-/// What changed in the snapshot, by dist name: added, removed, or another version.
-/// `direct`: the dists (Foo-1.0) of the cpanfile's own requirements.
-fn dist_changes(old: &[String], new: &[String], direct: &HashSet<String>) -> Vec<crate::event::Change> {
+/// A snapshot's dists for [`dist_changes`]: each one's name (Foo-1.0), and the commit a
+/// dist from git was built from
+fn snapshot_dist_keys(s: Option<&Snapshot>) -> Vec<(String, Option<String>)> {
+    s.map(|s| s.dists.iter().map(|d| (d.name.clone(), d.git.as_ref().map(|g| g.rev.clone()))).collect()).unwrap_or_default()
+}
+
+/// What changed in the snapshot, by dist name: added, removed, another version, or for a
+/// dist from git, another commit. `direct`: the dists (Foo-1.0) of the cpanfile's own
+/// requirements.
+fn dist_changes(old: &[(String, Option<String>)], new: &[(String, Option<String>)], direct: &HashSet<String>) -> Vec<crate::event::Change> {
     let split = split_distvname;
-    let olds: HashSet<&String> = old.iter().collect();
-    let news: HashSet<&String> = new.iter().collect();
+    let olds: HashSet<&(String, Option<String>)> = old.iter().collect();
+    let news: HashSet<&(String, Option<String>)> = new.iter().collect();
     let mut by_name: BTreeMap<String, crate::event::Change> = BTreeMap::new();
     for (d, is_old) in old.iter().filter(|d| !news.contains(d)).map(|d| (d, true)).chain(new.iter().filter(|d| !olds.contains(d)).map(|d| (d, false))) {
-        let (name, v) = split(d);
-        let c = by_name.entry(name.clone()).or_insert_with(|| crate::event::Change { name, old: None, new: None, direct: false });
+        let (dist, commit) = d;
+        let (name, v) = split(dist);
+        let c = by_name.entry(name.clone()).or_insert_with(|| crate::event::Change { name, old: None, new: None, direct: false, old_commit: None, new_commit: None });
         let v = v.unwrap_or_default();
         if is_old {
             c.old = Some(v);
+            c.old_commit = commit.clone();
         } else {
             c.new = Some(v);
+            c.new_commit = commit.clone();
         }
-        c.direct |= direct.contains(d);
+        c.direct |= direct.contains(dist);
     }
     by_name.into_values().collect()
 }
@@ -1207,7 +1217,7 @@ impl App {
                         "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. --frozen builds only what the snapshot records: run `{} install` to update it.\n",
                         g.url,
                         g.git_ref.as_deref().map(|r| format!(" '{r}'")).unwrap_or_default(),
-                        short_commit(&g.rev),
+                        crate::event::short_commit(&g.rev),
                         git_ref.map(|r| format!(" '{r}'")).unwrap_or_default(),
                         self.prog()
                     ),
@@ -1220,9 +1230,9 @@ impl App {
                     if refresh && same_source && is_main_cli() {
                         let was = recorded.as_ref().map(|g| g.rev.as_str()).unwrap_or_default();
                         if was == c {
-                            crate::event::say(&format!("{m} is up to date: {what} of {shown} is still at {}", short_commit(&c)));
+                            crate::event::say(&format!("{m} is up to date: {what} of {shown} is still at {}", crate::event::short_commit(&c)));
                         } else {
-                            crate::event::say(&format!("{m}: {what} of {shown} is at {} now (was {})", short_commit(&c), short_commit(was)));
+                            crate::event::say(&format!("{m}: {what} of {shown} is at {} now (was {})", crate::event::short_commit(&c), crate::event::short_commit(was)));
                         }
                     }
                     self.git_revs.lock().unwrap().insert(key, c);
@@ -2212,7 +2222,7 @@ impl App {
         }
         // --frozen lists no changes: the snapshot before is only needed without it
         let before_snapshot = if self.frozen.get() { None } else { self.snapshot().ok().flatten() };
-        let before: Vec<String> = before_snapshot.as_ref().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
+        let before = snapshot_dist_keys(before_snapshot.as_ref());
         let after_snapshot = if self.frozen.get() {
             // the lock is the input; check it, don't rewrite it
             self.check_integrity_only(&arts, snapshot)?;
@@ -2223,7 +2233,7 @@ impl App {
         if is_main_cli() && !self.frozen.get() {
             // what this run adds to the snapshot, or moves to another release: a pin from
             // before stays quiet, so a no-op install doesn't repeat it
-            let had: HashSet<&str> = before.iter().map(String::as_str).collect();
+            let had: HashSet<&str> = before.iter().map(|(d, _)| d.as_str()).collect();
             note_dev_releases(&graph, |name| !had.contains(name));
         }
         // the main CLI's summary, said once the rollout into local/ and the snapshot
@@ -2237,7 +2247,7 @@ impl App {
             let changes = if self.frozen.get() {
                 vec![]
             } else {
-                let mut after: Vec<String> = after_snapshot.as_ref().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
+                let mut after = snapshot_dist_keys(after_snapshot.as_ref());
                 after.sort();
                 // the dists of the cpanfile's own requirements, before and after
                 let direct: HashSet<String> = self
@@ -3222,10 +3232,6 @@ fn strip_pause_prefix(p: &str) -> String {
     }
 }
 
-/// A commit ID as git shortens it in messages
-fn short_commit(c: &str) -> &str {
-    &c[..c.len().min(12)]
-}
 
 /// `path` relative to `base`, as "./x" or "../x" (git's <rev>:<path> resolves those against cwd).
 fn relative_to(path: &Path, base: &Path) -> String {

@@ -192,19 +192,43 @@ pub struct Change {
     pub new: Option<String>,
     /// one of the cpanfile's own requirements
     pub direct: bool,
+    /// the commit a dist from git was built from, before and after (PER-237)
+    pub old_commit: Option<String>,
+    pub new_commit: Option<String>,
 }
 
 impl Change {
-    /// " + Plack 1.0057", " - Foo 1.0", " ~ URI 5.30 -> 5.40"
+    /// " + Plack 1.0057", " - Foo 1.0", " ~ URI 5.30 -> 5.40"; a dist from git that moved
+    /// to another commit: " ~ Foo 0.32: 3f2a9c1 -> 8b0e7d2", or with another version too,
+    /// " ~ Foo 0.32 -> 0.33 (3f2a9c1 -> 8b0e7d2)"
     pub fn line(&self) -> String {
-        let line = match (&self.old, &self.new) {
-            (None, Some(n)) => format!(" + {} {n}", self.name),
-            (Some(o), None) => format!(" - {} {o}", self.name),
-            (Some(o), Some(n)) => format!(" ~ {} {o} -> {n}", self.name),
-            (None, None) => format!("   {}", self.name),
+        let commits = commit_change(self.old_commit.as_deref(), self.new_commit.as_deref());
+        let line = match (&self.old, &self.new, commits) {
+            (None, Some(n), _) => format!(" + {} {n}", self.name),
+            (Some(o), None, _) => format!(" - {} {o}", self.name),
+            (Some(o), Some(n), Some(c)) if o == n => format!("{}: {c}", format!(" ~ {} {o}", self.name).trim_end()),
+            (Some(o), Some(n), Some(c)) => format!(" ~ {} {o} -> {n} ({c})", self.name),
+            (Some(o), Some(n), None) => format!(" ~ {} {o} -> {n}", self.name),
+            (None, None, _) => format!("   {}", self.name),
         };
         // a dist without a version (from a directory)
         line.trim_end().to_string()
+    }
+}
+
+/// A commit ID as bead shows it in messages: git's short form, 7 hex digits
+pub fn short_commit(c: &str) -> &str {
+    &c[..c.len().min(7)]
+}
+
+/// How a dist's git commit changed, "3f2a9c1 -> 8b0e7d2" (short IDs); None when it didn't.
+/// A dist that came from elsewhere before, or goes elsewhere now: "git 8b0e7d2", "was git 3f2a9c1".
+pub fn commit_change(old: Option<&str>, new: Option<&str>) -> Option<String> {
+    match (old, new) {
+        (Some(o), Some(n)) if o != n => Some(format!("{} -> {}", short_commit(o), short_commit(n))),
+        (None, Some(n)) => Some(format!("git {}", short_commit(n))),
+        (Some(o), None) => Some(format!("was git {}", short_commit(o))),
+        _ => None,
     }
 }
 
@@ -737,8 +761,13 @@ impl Json {
             Event::Installed { n, into, kept, .. } => json!({"event": "installed", "count": n, "lib": into, "kept": kept}),
             Event::Summary { dists, runtime, built, secs, changes } => {
                 // an upgrade is the old version removed and the new one added
-                let added: Vec<String> = changes.iter().filter_map(|c| Some(format!("{} {}", c.name, c.new.as_ref()?).trim_end().to_string())).collect();
-                let removed: Vec<String> = changes.iter().filter_map(|c| Some(format!("{} {}", c.name, c.old.as_ref()?).trim_end().to_string())).collect();
+                // a dist from git: "Foo 0.32 #COMMIT" (the full commit)
+                let entry = |name: &str, v: &Option<String>, commit: &Option<String>| -> Option<String> {
+                    let at = commit.as_ref().map(|c| format!(" #{c}")).unwrap_or_default();
+                    Some(format!("{name} {}", v.as_ref()?).trim_end().to_string() + &at)
+                };
+                let added: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.new, &c.new_commit)).collect();
+                let removed: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.old, &c.old_commit)).collect();
                 json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": added, "removed": removed})
             }
             Event::RolledOut { into, dists, .. } => {
@@ -1134,7 +1163,7 @@ mod tests {
     }
 
     fn change(name: &str, old: Option<&str>, new: Option<&str>, direct: bool) -> Change {
-        Change { name: name.into(), old: old.map(String::from), new: new.map(String::from), direct }
+        Change { name: name.into(), old: old.map(String::from), new: new.map(String::from), direct, old_commit: None, new_commit: None }
     }
 
     #[test]
@@ -1154,6 +1183,18 @@ mod tests {
         let v = Json::value(0, &ev);
         assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
         assert_eq!(v["removed"], serde_json::json!(["URI 5.30", "Foo 1.0"]));
+        // a dist from git that moved to another commit (PER-237)
+        let (c1, c2) = ("3f2a9c1".to_string() + &"0".repeat(33), "8b0e7d2".to_string() + &"1".repeat(33));
+        let git = |old: &str, new: &str| Change { old_commit: Some(c1.clone()), new_commit: Some(c2.clone()), ..change("Try-Tiny", Some(old), Some(new), true) };
+        assert_eq!(git("0.32", "0.32").line(), " ~ Try-Tiny 0.32: 3f2a9c1 -> 8b0e7d2");
+        assert_eq!(git("0.32", "0.33").line(), " ~ Try-Tiny 0.32 -> 0.33 (3f2a9c1 -> 8b0e7d2)");
+        assert_eq!(git("", "").line(), " ~ Try-Tiny: 3f2a9c1 -> 8b0e7d2");
+        assert_eq!(Change { old_commit: None, ..git("0.32", "0.32") }.line(), " ~ Try-Tiny 0.32: git 8b0e7d2");
+        assert_eq!(Change { old_commit: Some(c2.clone()), ..git("0.32", "0.33") }.line(), " ~ Try-Tiny 0.32 -> 0.33");
+        let gits = [git("0.32", "0.32")];
+        let v = Json::value(0, &Event::Summary { dists: 1, runtime: 1, built: 1, secs: 0.5, changes: &gits });
+        assert_eq!(v["added"], serde_json::json!([format!("Try-Tiny 0.32 #{c2}")]));
+        assert_eq!(v["removed"], serde_json::json!([format!("Try-Tiny 0.32 #{c1}")]));
         // many: the cpanfile's own, and a count
         let many: Vec<Change> = (0..12).map(|i| change(&format!("D{i:02}"), None, Some("1"), i == 3 || i == 7)).collect();
         assert_eq!(change_lines(&many, false), " + D03 1\n + D07 1\n … and 10 more\n");

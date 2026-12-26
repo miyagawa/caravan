@@ -895,7 +895,10 @@ pathname isn't a PAUSE path).
   (`source_key`) and install.json records it as `git_rev`. A `git` pin takes only the
   build of its commit, from whichever ref.
 - `bead update` asks again for every git source's commit, `bead update Module` for that
-  module's (or its dist's), and says whether it moved.
+  module's (or its dist's), and says whether it moved. A dist whose commit changed is a
+  change in the install summary and in `bead diff` even at the same version
+  (` ~ Foo 0.32: 3f2a9c1 -> 8b0e7d2`, `M Foo (0.32: 3f2a9c1 -> 8b0e7d2)`); `bead carmel
+  diff` compares versions only, as Carmel does.
 - `--frozen` takes the snapshot's commit. One recorded for another URL or ref than the
   cpanfile's is an error; a snapshot with no commit (an older bead's) builds what the ref
   names now, with a warning, and the next `bead install` records it.

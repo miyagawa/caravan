@@ -54,9 +54,9 @@ impl App {
                     all.push(a);
                 }
             }
-            let before: Vec<String> = snapshot.as_ref().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
+            let before = snapshot_dist_keys(snapshot.as_ref());
             self.save_snapshot(&all)?;
-            let after: Vec<String> = self.snapshot()?.map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
+            let after = snapshot_dist_keys(self.snapshot()?.as_ref());
             if before != after {
                 println!("Pinned the test suites' requirements in cpanfile.snapshot:");
                 if !crate::event::errors_only() {

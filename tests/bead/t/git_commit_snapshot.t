@@ -96,13 +96,49 @@ subtest 'bead install keeps the recorded commit where it\'s built' => sub {
     is $pathname->($one), "git+file://$repo?ref=fix#$c1";
 };
 
+# the project in git, for bead diff
+sub pgit {
+    my $out = `git -C @{[$one->dir]} -c user.name=t -c user.email=t\@t @_`;
+    $? == 0 or die "git @_ failed";
+    $out;
+}
+pgit("init", "-q");
+pgit("add", "cpanfile", "cpanfile.snapshot");
+pgit("commit", "-qm", "snapshot");
+my $short = sub { substr $_[0], 0, 7 };
+
 subtest 'bead update Module takes the branch\'s new commit' => sub {
     bead_ok($one, "update", "Bead::Test::Gc");
-    like $one->stdout . $one->stderr, qr/'fix' of file:\S+ is at \Q@{[substr $c2, 0, 12]}\E now \(was \Q@{[substr $c1, 0, 12]}\E\)/, "says the commit moved";
+    like $one->stdout . $one->stderr, qr/'fix' of file:\S+ is at \Q@{[$short->($c2)]}\E now \(was \Q@{[$short->($c1)]}\E\)/, "says the commit moved";
+    like $one->stderr, qr/^ ~ Bead-Test-Gc 1 -> 2 \(\Q@{[$short->($c1)]} -> @{[$short->($c2)]}\E\)$/m, "the summary has the version and the commits";
     is $pathname->($one), "git+file://$repo?ref=fix#$c2", "the snapshot records it";
     is $probe->($one), "2";
+    bead_ok($one, "diff", "--no-changes");
+    is $one->stdout, "M Bead-Test-Gc (1 -> 2, @{[$short->($c1)]} -> @{[$short->($c2)]})\n", "bead diff: the version and the commits";
+    pgit("commit", "-qam", "update");
     bead_ok($one, "update");
-    like $one->stdout . $one->stderr, qr/is up to date: 'fix' of \S+ is still at \Q@{[substr $c2, 0, 12]}\E/, "nothing new";
+    like $one->stdout . $one->stderr, qr/is up to date: 'fix' of \S+ is still at \Q@{[$short->($c2)]}\E/, "nothing new";
+    unlike $one->stderr, qr/^ ~ /m, "no changes in the summary";
+};
+
+subtest 'a new commit with the same version shows in bead diff and the summary' => sub {
+    git("checkout", "-q", "fix");
+    $repo->child('README')->spew("more\n");
+    git("add", "-A");
+    git("commit", "-qm", "readme");
+    my $c3 = git("rev-parse", "HEAD");
+    git("checkout", "-q", "main");
+    bead_ok($one, "update", "Bead::Test::Gc");
+    my $commits = "@{[$short->($c2)]} -> @{[$short->($c3)]}";
+    like $one->stderr, qr/^ ~ Bead-Test-Gc 2: \Q$commits\E$/m, "the summary";
+    is $pathname->($one), "git+file://$repo?ref=fix#$c3";
+    bead_ok($one, "diff");
+    is $one->stdout, "M Bead-Test-Gc (2: $commits)\n\nBead-Test-Gc 2: $commits: not from CPAN, no changelog to compare\n", "bead diff";
+    bead_ok($one, "diff", "HEAD", "--no-changes");
+    is $one->stdout, "M Bead-Test-Gc (2: $commits)\n", "bead diff REF";
+    # Carmel's diff compares versions only
+    bead_ok($one, "carmel", "diff");
+    is $one->stdout, "", "bead carmel diff: the version is the same";
 };
 
 subtest 'an older snapshot without a commit' => sub {

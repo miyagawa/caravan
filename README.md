@@ -110,7 +110,9 @@ Installed 36 dists in 1.66s (built 7, reused 29)
 "Reused" counts distributions bead had already built, for this project or
 another. A short list of changes is printed whole; a long one lists the
 cpanfile's own requirements and counts the rest. A new version shows as
-` ~ URI 5.30 -> 5.40`. Warnings and errors print as they happen. When stderr
+` ~ URI 5.30 -> 5.40`. A dist from Git that moved to another commit shows
+the short commit IDs: ` ~ Try-Tiny 0.32: 3f2a9c1 -> 8b0e7d2`, or
+` ~ Try-Tiny 0.32 -> 0.33 (3f2a9c1 -> 8b0e7d2)` with a new version. Warnings and errors print as they happen. When stderr
 isn't a terminal, as in CI logs, there's no status line and the rest is the same.
 
 | option | prints |
@@ -578,6 +580,9 @@ the cpanfile, use `bead add 'Plack>=1.0050'`. Both `bead update` and
 
 `bead diff` compares the snapshot with the last Git commit. It lists changes,
 security advisories fixed or introduced and new changelog entries.
+A changed dist shows as `M URI (5.30 -> 5.40)`; a dist from Git that moved to
+another commit as `M Try-Tiny (0.32: 3f2a9c1 -> 8b0e7d2)`, or
+`M Try-Tiny (0.32 -> 0.33, 3f2a9c1 -> 8b0e7d2)` with a new version.
 
 ```sh
 bead diff v1.0                       # Compare with a Git tag or commit
@@ -1021,7 +1026,8 @@ requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x
   commit, `--frozen` included, even after the branch moves on. A commit that's
   already built isn't fetched again. `bead update Try::Tiny` (or `bead update`
   for everything) asks the repository again, takes the branch's new commit,
-  and records it. Changing `ref` or the URL in the cpanfile takes the new
+  and records it; the summary and `bead diff` show the commits it moved
+  between, even when the version stayed the same. Changing `ref` or the URL in the cpanfile takes the new
   ref's commit on the next `bead install`; `--frozen` refuses until then. A
   snapshot from an older bead has no commit: `--frozen` warns and builds what
   the ref points to now, and the next `bead install` records it. `bead carton`

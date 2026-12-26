@@ -26,7 +26,8 @@ impl App {
         if self.verbose {
             return self.text_diff(old, new);
         }
-        for c in snapshot_changes(old, new) {
+        // Carmel's diff goes by distvname: a commit-only change isn't one
+        for c in snapshot_changes(old, new, false) {
             println!("{}", c.summary());
         }
     }
@@ -54,7 +55,7 @@ impl App {
             [a, b] => (Snapshot::load(Path::new(a))?, Snapshot::load(Path::new(b))?, a.clone()),
             _ => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes] [--code[=MODULE,...]]\n"),
         };
-        let changes = snapshot_changes(&old, &new);
+        let changes = snapshot_changes(&old, &new, true);
         if changes.is_empty() {
             println!("No changes to the snapshot since {against}");
             return Ok(());
@@ -83,7 +84,7 @@ impl App {
         for c in changes.iter().filter(|c| c.kind == 'M') {
             let (Some(o), Some(n)) = (&c.old, &c.new) else { continue };
             println!();
-            let head = format!("{} {} -> {}", c.dist, o.version, n.version);
+            let head = format!("{} {}", c.dist, c.span());
             if o.pathname.is_empty() || n.pathname.is_empty() {
                 println!("{head}: not from CPAN, no changelog to compare");
                 continue;
@@ -133,7 +134,7 @@ impl App {
             for c in picked {
                 let (Some(o), Some(n)) = (&c.old, &c.new) else { continue };
                 if o.pathname.is_empty() || n.pathname.is_empty() {
-                    println!("{} {} -> {}: not from CPAN, no archives to compare", c.dist, o.version, n.version);
+                    println!("{} {}: not from CPAN, no archives to compare", c.dist, c.span());
                     continue;
                 }
                 let work = tmp.join("code").join(&c.dist);
@@ -254,9 +255,26 @@ pub(super) struct SnapshotChange {
 pub(super) struct ChangeSide {
     pub(super) version: String,
     pub(super) pathname: String,
+    /// the commit a dist from git was built from
+    pub(super) commit: Option<String>,
 }
 
 impl SnapshotChange {
+    /// How a changed dist differs: "0.32 -> 0.33"; for a dist from git that moved to
+    /// another commit, "0.32: 3f2a9c1 -> 8b0e7d2" or "0.32 -> 0.33, 3f2a9c1 -> 8b0e7d2"
+    pub(super) fn span(&self) -> String {
+        let (Some(o), Some(n)) = (&self.old, &self.new) else { return String::new() };
+        self.span_with(o, n, &o.version, &n.version)
+    }
+
+    fn span_with(&self, o: &ChangeSide, n: &ChangeSide, old_v: &str, new_v: &str) -> String {
+        match crate::event::commit_change(o.commit.as_deref(), n.commit.as_deref()) {
+            Some(c) if o.version == n.version => format!("{}: {c}", o.version),
+            Some(c) => format!("{old_v} -> {new_v}, {c}"),
+            None => format!("{old_v} -> {new_v}"),
+        }
+    }
+
     pub(super) fn summary(&self) -> String {
         let color = |code: u8, t: &str| {
             if crate::event::color_ok(std::io::IsTerminal::is_terminal(&std::io::stdout())) {
@@ -268,16 +286,18 @@ impl SnapshotChange {
         match (&self.old, &self.new) {
             (None, Some(n)) => format!("{} {} ({})", color(33, "A"), self.dist, color(32, &n.version)),
             (Some(o), None) => format!("{} {} ({})", color(33, "D"), self.dist, color(31, &o.version)),
-            (Some(o), Some(n)) => format!("{} {} ({} -> {})", color(32, "M"), self.dist, color(31, &o.version), color(32, &n.version)),
+            (Some(o), Some(n)) => format!("{} {} ({})", color(32, "M"), self.dist, self.span_with(o, n, &color(31, &o.version), &color(32, &n.version))),
             _ => String::new(),
         }
     }
 }
 
-/// (distvname, version, pathname)
-pub(super) type SideKey = (String, String, String);
+/// (distvname, version, pathname, git commit)
+pub(super) type SideKey = (String, String, String, Option<String>);
 
-pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot) -> Vec<SnapshotChange> {
+/// The dists that differ between two snapshots. `commits`: a dist from git that moved to
+/// another commit is a change too (the main CLI), not only another version (Carmel).
+pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot, commits: bool) -> Vec<SnapshotChange> {
     // dist name => [old, new] as (distvname, version, pathname); a dist from a url or git
     // has no pathname, so it goes by its snapshot name
     let mut dists: BTreeMap<String, [Option<SideKey>; 2]> = BTreeMap::new();
@@ -285,17 +305,18 @@ pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot) -> Vec<SnapshotCh
         for d in &s.dists {
             let info = d.info();
             let key = if info.dist.is_empty() { d.name.clone() } else { info.dist.clone() };
-            dists.entry(key).or_default()[i] = Some((info.distvname, info.version, d.pathname.clone()));
+            let commit = d.git.as_ref().filter(|_| commits).map(|g| g.rev.clone());
+            dists.entry(key).or_default()[i] = Some((info.distvname, info.version, d.pathname.clone(), commit));
         }
     }
     let mut keys: Vec<String> = dists.keys().cloned().collect();
     keys.sort_by_key(|k| k.to_lowercase());
-    let side = |x: &Option<SideKey>| x.as_ref().map(|(_, v, p)| ChangeSide { version: v.clone(), pathname: p.clone() });
+    let side = |x: &Option<SideKey>| x.as_ref().map(|(_, v, p, c)| ChangeSide { version: v.clone(), pathname: p.clone(), commit: c.clone() });
     let mut out = vec![];
     for k in keys {
         let [o, n] = &dists[&k];
         let kind = match (o, n) {
-            (Some(o), Some(n)) if o.0 == n.0 && o.2 == n.2 => continue,
+            (Some(o), Some(n)) if o.0 == n.0 && o.2 == n.2 && o.3 == n.3 => continue,
             (None, Some(_)) => 'A',
             (Some(_), None) => 'D',
             (Some(_), Some(_)) => 'M',
