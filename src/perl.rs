@@ -330,7 +330,7 @@ while (my $line = <STDIN>) {
 "#;
 
 struct HelperProc {
-    _child: Child,
+    child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
 }
@@ -570,19 +570,37 @@ impl ModuleChecker {
     }
 
     fn find_perl(&self, module: &str, inc: &[String], perl_lib: &[String]) -> Result<Option<Installed>> {
-        let mut guard = self.proc.lock().unwrap();
-        if guard.is_none() {
-            crate::trace::mark(|| format!("{module} needs perl to read its version"));
-            *guard = Some(HelperProc::spawn(&self.perl)?);
-        }
-        let p = guard.as_mut().unwrap();
         let line = format!("{}\t{}\t{}\n", module, perl_lib.join("\x01"), inc.join("\t"));
-        p.stdin.write_all(line.as_bytes())?;
-        p.stdin.flush()?;
-        let mut resp = String::new();
-        p.stdout.read_line(&mut resp)?;
+        let mut guard = self.proc.lock().unwrap();
+        // a helper that died (killed, or a module's load took it down) answers nothing:
+        // start a new one and ask again, once
+        let mut resp = None;
+        for attempt in 0..2 {
+            if guard.is_none() {
+                crate::trace::mark(|| format!("{module} needs perl to read its version"));
+                *guard = Some(HelperProc::spawn(&self.perl)?);
+            }
+            match guard.as_mut().unwrap().ask(&line) {
+                Some(r) => {
+                    resp = Some(r);
+                    break;
+                }
+                None => {
+                    if let Some(mut dead) = guard.take() {
+                        let _ = dead.child.kill();
+                        let _ = dead.child.wait();
+                    }
+                    if attempt == 0 {
+                        crate::trace::mark(|| "module helper died; respawning".into());
+                    }
+                }
+            }
+        }
+        let Some(resp) = resp else {
+            bail!("the perl module helper ({}) stopped answering while looking up {module}", self.perl.path.display());
+        };
         let resp = resp.trim_end_matches('\n');
-        if resp == "NOTFOUND" || resp.is_empty() {
+        if resp == "NOTFOUND" {
             return Ok(None);
         }
         let f: Vec<&str> = resp.split('\t').collect();
@@ -615,7 +633,18 @@ impl HelperProc {
             .context("starting the perl module helper")?;
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Ok(HelperProc { _child: child, stdin, stdout })
+        Ok(HelperProc { child, stdin, stdout })
+    }
+
+    /// One query's answer line; None when the helper is gone (a write error or EOF)
+    fn ask(&mut self, line: &str) -> Option<String> {
+        self.stdin.write_all(line.as_bytes()).ok()?;
+        self.stdin.flush().ok()?;
+        let mut resp = String::new();
+        match self.stdout.read_line(&mut resp) {
+            Ok(n) if n > 0 && resp.ends_with('\n') => Some(resp),
+            _ => None,
+        }
     }
 }
 
@@ -730,6 +759,23 @@ mod tests {
         assert!(line.ends_with("\t1"), "{line:?}");
         let line = text.lines().find(|l| l.starts_with("strict\t")).unwrap();
         assert!(line.ends_with("\t0"), "{line:?}");
+    }
+
+    #[test]
+    fn a_dead_helper_is_respawned() {
+        let perl = Perl::detect(Path::new("perl")).unwrap();
+        let checker = ModuleChecker::spawn(&perl).unwrap();
+        let inc = perl.inc.clone();
+        let first = checker.find_perl("strict", &inc, &[]).unwrap().expect("strict is installed");
+        {
+            let mut g = checker.proc.lock().unwrap();
+            let p = g.as_mut().unwrap();
+            p.child.kill().unwrap();
+            p.child.wait().unwrap();
+        }
+        let again = checker.find_perl("strict", &inc, &[]).unwrap().expect("asked a new helper");
+        assert_eq!((first.version, first.file), (again.version, again.file));
+        assert!(checker.find_perl("Bead::No::Such::Module", &inc, &[]).unwrap().is_none());
     }
 
     #[test]
