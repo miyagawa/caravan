@@ -29,7 +29,8 @@ sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 
 # Name-VERSION.tar.gz by BEADTEST, its module at VERSION; perl => V makes it require perl V;
 # undated => 1 leaves it out of MetaCPAN's release API, as a fresh upload MetaCPAN hasn't
-# indexed yet (on the mirror and in the history, with no date)
+# indexed yet (on the mirror and in the history, with no date); checksums => 'YYYY-MM-DD'
+# lists it in the author's CHECKSUMS on www.cpan.org with that mtime
 sub release {
     my($self, $name, $version, %opt) = @_;
     (my $pkg = $name) =~ s/-/::/g;
@@ -60,6 +61,10 @@ sub release {
 
     push @{$self->{releases}}, [ $pkg, $version, $path ];
     $self->_index;
+    if ($opt{checksums}) {
+        $self->{checksums}{"$name-$version.tar.gz"} = $opt{checksums};
+        $self->_checksums;
+    }
     $path;
 }
 
@@ -75,6 +80,25 @@ sub dev_release {
     my $f = $self->{dir}->child('fastapi.metacpan.org/v1/release/_search');
     $f->parent->mkpath;
     $f->spew(JSON::PP->new->encode({ hits => { hits => $self->{dev}, total => scalar @{$self->{dev}} } }));
+}
+
+# the author's CHECKSUMS on www.cpan.org, clear-signed as PAUSE writes it
+sub _checksums {
+    my $self = shift;
+    my $c = $self->{checksums};
+    my $body = join "", map "  '$_' => {\n    'cpan_path' => 'B/BE/$AUTHOR',\n    'mtime' => '$c->{$_}',\n    'size' => 100\n  },\n", sort keys %$c;
+    my $f = $self->{dir}->child("www.cpan.org/authors/id/B/BE/$AUTHOR/CHECKSUMS");
+    $f->parent->mkpath;
+    $f->spew("0&&<<''; # this PGP-signed message is also valid perl\n-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
+        . "# CHECKSUMS file written by a test\n\$cksum = {\n$body};\n__END__\n-----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----\n");
+}
+
+# MetaCPAN can't be reached: its host's directory is a file, which can't be read from
+sub metacpan_down {
+    my $self = shift;
+    my $d = $self->{dir}->child('fastapi.metacpan.org');
+    $d->remove_tree;
+    $d->spew('');
 }
 
 # cpanmetadb's history (every release) and the mirror's 02packages (the newest)

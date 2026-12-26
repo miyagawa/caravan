@@ -5,10 +5,15 @@
 //! It never touches what the snapshot pins, or explicit pins (`== 1.0`, dist, url, git).
 //! Release dates come from MetaCPAN, cached (they never change). Not the tarball's
 //! Last-Modified: a re-copied BackPAN served 2025 for releases from 2014-2021.
-//! A public CPAN release whose date isn't known counts as too new (PER-202): a fresh upload
-//! is on the mirrors and in 02packages before MetaCPAN's API has it, and that's the upload a
-//! cooldown is for; so is every release while MetaCPAN can't be reached. A DarkPAN's
-//! releases aren't on MetaCPAN, so the cooldown doesn't hold them back for that.
+//! When MetaCPAN gives a public CPAN release no date (it never indexed it, its name reads
+//! differently there, or it can't be reached), the author directory's CHECKSUMS on
+//! www.cpan.org is asked next (PER-238): PAUSE writes each file's upload day (UTC) there,
+//! taken as that day's last second so a release never looks older than it is. BackPAN
+//! serves no CHECKSUMS, so a deleted release has only MetaCPAN.
+//! A public CPAN release whose date still isn't known counts as too new (PER-202): a fresh
+//! upload is on the mirrors and in 02packages before MetaCPAN's API has it, and that's the
+//! upload a cooldown is for. A DarkPAN's releases aren't on MetaCPAN or CPAN, so the
+//! cooldown doesn't hold them back for that, and their authors' CHECKSUMS aren't asked for.
 //! The same answer says which perl a release requires, which the perl ceiling (PER-35)
 //! reads to pass over releases that need a newer perl than the cpanfile's `requires 'perl'`;
 //! `older_release_where` serves both.
@@ -505,12 +510,174 @@ fn dependency_perl(deps: &serde_json::Value) -> String {
 }
 
 /// When `pathname` (A/AU/AUTHOR/Dist-1.0.tar.gz) was released: MetaCPAN's release API,
-/// cached. None for a release MetaCPAN doesn't know (a DarkPAN's)
-pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
+/// else, for a release found on public CPAN (`public`), its author directory's CHECKSUMS
+/// (`checksums_date`); cached. None when neither knows it, and for a DarkPAN's release
+/// MetaCPAN doesn't know.
+pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str, public: bool) -> Option<u64> {
     if let Some(t) = std::fs::read_to_string(cache_file(cache_dir, pathname)).ok().and_then(|s| s.trim().parse().ok()) {
         return Some(t);
     }
-    fetch_release(http, cache_dir, pathname).map(|(t, _)| t)
+    fetch_release(http, cache_dir, pathname).map(|(t, _)| t).or_else(|| public.then(|| checksums_date(http, cache_dir, pathname)).flatten())
+}
+
+/// Each author directory's CHECKSUMS asked for this run (A/AU/AUTHOR, or a subdirectory of
+/// it): its files' upload dates, empty when it couldn't be had. One cell a directory, so
+/// releases dated at once (the Picker's workers) wait for one request rather than each
+/// making its own.
+type Dates = std::collections::HashMap<String, u64>;
+static CHECKSUMS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<OnceLock<Dates>>>>> = std::sync::Mutex::new(None);
+
+/// www.cpan.org couldn't be reached: not asked again this run
+static CPAN_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// When `pathname` was uploaded, by its author directory's CHECKSUMS on www.cpan.org: the
+/// end of its `mtime` day (UTC), cached with MetaCPAN's dates. Only where the source policy
+/// allows release data (not --cached, not mirror-only with a DarkPAN), as for MetaCPAN.
+/// None when the file isn't listed there (deleted from CPAN, or not uploaded yet).
+fn checksums_date(http: &Http, cache_dir: &Path, pathname: &str) -> Option<u64> {
+    if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
+        return None;
+    }
+    let (dir, file) = pathname.rsplit_once('/')?;
+    if dir.split('/').count() < 3 || dir.split('/').any(|c| c.is_empty() || c == "." || c == "..") {
+        return None;
+    }
+    let cell = CHECKSUMS.lock().unwrap().get_or_insert_with(Default::default).entry(dir.to_string()).or_default().clone();
+    let dates = cell.get_or_init(|| fetch_checksums(http, dir));
+    let t = *dates.get(file)?;
+    crate::trace::mark(|| format!("{pathname}: dated by {dir}/CHECKSUMS, as MetaCPAN gave no date"));
+    remember(cache_dir, pathname, t);
+    Some(t)
+}
+
+/// The upload dates in `dir`'s CHECKSUMS on www.cpan.org; empty for none, or when it can't
+/// be reached (then for the rest of the run)
+fn fetch_checksums(http: &Http, dir: &str) -> Dates {
+    use std::sync::atomic::Ordering;
+    if CPAN_DOWN.load(Ordering::Relaxed) {
+        return Dates::new();
+    }
+    match http.get_string(&web(&format!("https://www.cpan.org/authors/id/{dir}/CHECKSUMS"))) {
+        Ok(Some(text)) => parse_checksums(&text),
+        Ok(None) => Dates::new(),
+        Err(e) => {
+            crate::trace::mark(|| format!("www.cpan.org can't be reached, not asking it for CHECKSUMS again: {e}"));
+            CPAN_DOWN.store(true, Ordering::Relaxed);
+            Dates::new()
+        }
+    }
+}
+
+/// A CHECKSUMS file's upload dates: file name -> the last second of its `mtime` day (UTC).
+/// The file is a Perl hash literal (`$cksum = { 'Foo-1.0.tar.gz' => { 'mtime' =>
+/// '2019-05-06', ... }, ... };`), usually inside a PGP clear-signature, which is skipped:
+/// it's read here, never run. Anything unreadable gives no dates.
+fn parse_checksums(text: &str) -> Dates {
+    let mut dates = Dates::new();
+    let Some(start) = text.find("$cksum") else { return dates };
+    let mut p = PerlLit { s: &text.as_bytes()[start + "$cksum".len()..], i: 0 };
+    if !p.eat(b"=") {
+        return dates;
+    }
+    let Some(Lit::Hash(files)) = p.value(0) else { return dates };
+    for (file, v) in files {
+        let Lit::Hash(fields) = v else { continue };
+        if let Some(t) = fields.iter().find(|(k, _)| k == "mtime").and_then(|(_, v)| if let Lit::Str(d) = v { end_of_day(d) } else { None }) {
+            dates.insert(file, t);
+        }
+    }
+    dates
+}
+
+/// `2019-05-06` -> the last second of that day, UTC
+fn end_of_day(date: &str) -> Option<u64> {
+    let b = date.as_bytes();
+    if !(b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())) {
+        return None;
+    }
+    let (m, d): (u32, u32) = (date[5..7].parse().ok()?, date[8..10].parse().ok()?);
+    ((1..=12).contains(&m) && (1..=31).contains(&d)).then(|| parse_date(date)).flatten().map(|t| t + 86399)
+}
+
+/// A value in a Perl literal: a string (quoted, or a bare number or word) or a hash
+enum Lit {
+    Str(String),
+    Hash(Vec<(String, Lit)>),
+}
+
+/// A reader for the small Perl literal CHECKSUMS is: hashes, `=>` and `,`, quoted strings
+struct PerlLit<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl PerlLit<'_> {
+    fn skip_ws(&mut self) {
+        while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, tok: &[u8]) -> bool {
+        self.skip_ws();
+        if self.s[self.i..].starts_with(tok) {
+            self.i += tok.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A value; None for anything else (code, nesting deeper than CHECKSUMS has)
+    fn value(&mut self, depth: usize) -> Option<Lit> {
+        self.skip_ws();
+        match *self.s.get(self.i)? {
+            b'{' if depth < 4 => {
+                self.i += 1;
+                let mut pairs = vec![];
+                loop {
+                    if self.eat(b"}") {
+                        return Some(Lit::Hash(pairs));
+                    }
+                    let Lit::Str(k) = self.value(depth + 1)? else { return None };
+                    if !self.eat(b"=>") {
+                        return None;
+                    }
+                    pairs.push((k, self.value(depth + 1)?));
+                    if self.eat(b"}") {
+                        return Some(Lit::Hash(pairs));
+                    }
+                    if !self.eat(b",") {
+                        return None;
+                    }
+                }
+            }
+            q @ (b'\'' | b'"') => {
+                self.i += 1;
+                let mut out = vec![];
+                while let Some(&c) = self.s.get(self.i) {
+                    self.i += 1;
+                    match c {
+                        b'\\' if self.s.get(self.i).is_some_and(|&n| n == q || n == b'\\') => {
+                            out.push(self.s[self.i]);
+                            self.i += 1;
+                        }
+                        c if c == q => return Some(Lit::Str(String::from_utf8_lossy(&out).into_owned())),
+                        c => out.push(c),
+                    }
+                }
+                None
+            }
+            c if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-' => {
+                let from = self.i;
+                while self.s.get(self.i).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-')) {
+                    self.i += 1;
+                }
+                Some(Lit::Str(String::from_utf8_lossy(&self.s[from..self.i]).into_owned()))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The perl `pathname` requires (configure, build or runtime), "" for none: MetaCPAN's
@@ -532,7 +699,7 @@ pub fn cached_release_perl(cache_dir: &Path, pathname: &str) -> Option<String> {
 /// too, each dated by MetaCPAN; MetaCPAN's download_url (CPAN releases only) when the
 /// history can't be had.
 pub fn older_release(policy: &Policy, http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str) -> Option<Found> {
-    older_release_where(http, cache_dir, package, range, below, &|f| release_date(http, cache_dir, f).is_some_and(|t| !policy.too_new(t)))
+    older_release_where(http, cache_dir, package, range, below, &|f| release_date(http, cache_dir, f, true).is_some_and(|t| !policy.too_new(t)))
 }
 
 /// The newest release of `package` that fits `range`, is below `below` and that `ok` takes
@@ -573,7 +740,7 @@ pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: 
 pub fn older_release_for_perl(cooldown: Option<&Policy>, http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str, min: &crate::version::Version) -> Option<Found> {
     let ok = |f: &str| {
         release_perl(http, cache_dir, f).is_some_and(|p| p.is_empty() || !crate::engine::perl_too_new(&p, min))
-            && cooldown.is_none_or(|c| release_date(http, cache_dir, f).is_some_and(|t| !c.too_new(t)))
+            && cooldown.is_none_or(|c| release_date(http, cache_dir, f, true).is_some_and(|t| !c.too_new(t)))
     };
     older_release_where(http, cache_dir, package, range, below, &ok)
 }
@@ -713,6 +880,54 @@ mod tests {
         }
         for m in ["https://darkpan.example.com/", "file:///srv/minicpan", "cpan.metacpan.org", "https://cpan.metacpan.org.example.com/"] {
             assert!(!public_cpan(m), "{m}");
+        }
+    }
+
+    #[test]
+    fn checksums_dates() {
+        // the end of the upload day, UTC: never older than the release is
+        assert_eq!(end_of_day("2024-01-05"), Some(parse_date("2024-01-05T23:59:59").unwrap()));
+        assert!(end_of_day("2024-01-05").unwrap() >= parse_date("2024-01-05T23:11:02").unwrap());
+        for bad in ["2024-1-05", "2024-13-01", "2024-01-00", "20240105", "2024-01-05T00:00:00", "", "２０２４-01-05"] {
+            assert_eq!(end_of_day(bad), None, "{bad}");
+        }
+        let text = r#"0&&<<''; # this PGP-signed message is also valid perl
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+# CHECKSUMS file written on Thu Dec 24 23:53:53 2026 GMT by CPAN::Checksums (v2.14)
+$cksum = {
+  'Plack-1.0051.meta' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'mtime' => '2024-01-05',
+    'size' => 9754
+  },
+  'Plack-1.0051.tar.gz' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => '0b3e573458b37ad69069fc8cb307b6b8',
+    'mtime' => '2024-01-05',
+    'size' => 1234,
+  },
+  'It\'s-0.01.tar.gz' => { 'mtime' => '2001-02-03' },
+  "No-Date-1.0.tar.gz" => { size => 12 },
+  'Bad-Date-1.0.tar.gz' => { 'mtime' => 'soon' },
+};
+__END__
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEERYTXieaC+fU7OS8YN9B5QSzJAy4FAmstsJEACgkQN9B5QSzJ
+-----END PGP SIGNATURE-----
+"#;
+        let d = parse_checksums(text);
+        assert_eq!(d.get("Plack-1.0051.tar.gz"), end_of_day("2024-01-05").as_ref());
+        assert_eq!(d.get("It's-0.01.tar.gz"), end_of_day("2001-02-03").as_ref());
+        assert_eq!(d.len(), 3, "{d:?}");
+        // unsigned, on one line
+        let d = parse_checksums("$cksum = {'Foo-1.0.tar.gz'=>{'mtime'=>'2019-05-06'}};");
+        assert_eq!(d.get("Foo-1.0.tar.gz"), end_of_day("2019-05-06").as_ref());
+        // not a hash literal: code, cut short, nothing
+        for bad in ["$cksum = do { system 'x' };", "$cksum = { 'Foo-1.0.tar.gz' => { 'mtime' => '2019-05-06'", "", "<html>404</html>"] {
+            assert!(parse_checksums(bad).is_empty(), "{bad}");
         }
     }
 

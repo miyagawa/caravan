@@ -62,7 +62,7 @@ impl App {
             let mut by_cooldown = false;
             if self.ctx.settings.cooldown().applies(&pkg, Some(&latest.dist)) {
                 let cool = self.ctx.settings.cooldown().human();
-                match crate::cooldown::release_date(&self.http, &cache_dir(), &crate::dist::expand_pause_path(&found.distfile)) {
+                match crate::cooldown::release_date(&self.http, &cache_dir(), &crate::dist::expand_pause_path(&found.distfile), public) {
                     Some(date) if self.ctx.settings.cooldown().too_new(date) => {
                         blockers.push(format!("the cooldown ({} old; cooldown {cool})", crate::cooldown::age(date)));
                         by_cooldown = true;

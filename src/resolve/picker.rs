@@ -1181,7 +1181,7 @@ impl Picker {
         if !self.cooldown_policy().applies(module, Some(dist)) || version.is_some_and(|v| v.trim_start().starts_with("==")) {
             return Cooled::Keep;
         }
-        let date = crate::cooldown::release_date(self.http(), &self.cache_dir, pathname);
+        let date = crate::cooldown::release_date(self.http(), &self.cache_dir, pathname, public);
         match date {
             Some(date) if !self.cooldown_policy().too_new(date) => Cooled::Keep,
             None if !public => Cooled::Undated,

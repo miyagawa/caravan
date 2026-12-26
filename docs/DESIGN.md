@@ -147,6 +147,7 @@ remove it when the work goes back to perl.
 | `dist.rs` | CPAN::DistnameInfo (cpanid, filename, dist and version of a PAUSE path) | every index lookup and snapshot entry | unit tests, tests/distname-diff (all of 02packages, PER-106) | distname_info's backtracking regex ported by hand; same archive types as CPAN::DistnameInfo |
 | `http.rs` `file_url_path`, `encode_path` | URI 5.34's `URI->new($url)->file` and `URI::file->new($path)` for `file:` urls | a cpanfile's url options, mirrors and downloads go through it; URI isn't core | unit tests (cases checked with URI 5.34) | `%XX` decoded, an invalid escape left as written, `?query`/`#fragment`/`;params` cut; `%2F` and `%00` are errors (URI returns undef). `file://localhost/x` is `/x`; `file://rel` is relative where URI reads a host (see cpanfile). Written urls encode all but letters, digits and `-._~!$&'()*+,=:@/`, as URI::file does |
 | `cpmfile.rs` | Module::cpmfile 1.0 (`load`, `effective_requirements`) for `bead cpm`'s cpm.yml | cpm.yml is read once per `bead cpm install`, and YAML is already parsed in Rust for META.yml; Module::cpmfile would need YAML::PP installed | unit tests; tests/cpm `19_cpmfile.t`, `39_final_install.t` | read into the same model as a cpanfile. The known phases and relationships only, versions merged through requirements.rs, a module's later options replacing earlier ones, the stream's first document. Scalars kept as written (YAML::PP reads `1.10` as 1.1; the same version either way); `dev: false` is false. A relative `file:` url is taken from the cpm.yml's directory, as bead does for a cpanfile |
+| `cooldown.rs` `parse_checksums` | reading PAUSE's CHECKSUMS (a Perl hash literal, which CPAN.pm evals in a Safe compartment) for each file's `mtime` | the cooldown's fallback date source (PER-238); evaluating a downloaded file in perl is what's avoided | unit tests; parsed real CHECKSUMS from www.cpan.org (all 2,020 entries of a large author directory); tests/bead `cooldown_checksums.t` | quoted strings, bare words and numbers, nested hashes only; anything else gives no dates. The PGP clear-signature around it is skipped, not checked |
 | `index.rs` | 02packages and MetaDB readers | simple formats | unit tests, integration suites | |
 | `snapshot.rs` | Carton::Snapshot (parser and emitter) | | unit round trip, tests/carton and tests/carmel suites; all 22 real snapshots on this machine round-trip as Carton's parser and emitter do | the emitter follows Carton::Snapshot::Emitter's layout; requirements are read through requirements.rs, as Carton reads them through CMR (`>= 0, != 6.04` becomes `!= 6.04`) |
 | `unpack.rs` | Archive::Tar / `tar`, Archive::Zip | no tar binary needed; parallel unpack | unit tests, integration suites, tests/diff | path sanitizing, with a warning in the build log for each entry left out; an archive without a root directory goes in one named after it; `BEAD_DISABLE=par-unpack` |
@@ -1013,7 +1014,7 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   `Picker::newest`'s CPAN-index fallback and its cpanmetadb/MetaCPAN history (sources a
   mirror-only Picker doesn't list), `explain_missing`, the perl ceiling's and the cooldown's prefetches, `list --outdated` and `bead diff`'s
   archive fetch, which tries the project mirror and then CPAN as installs do. The
-  cooldown's and the perl ceiling's MetaCPAN and cpanmetadb requests (`cooldown.rs`) are
+  cooldown's and the perl ceiling's MetaCPAN, cpanmetadb and CHECKSUMS requests (`cooldown.rs`) are
   deep in both, so the mode is process-wide (`sources::restrict`, which only ever makes it
   stricter): the App sets it from its settings, and `Engine::new` from its options. Release
   data under mirror-only stays allowed for a public CPAN mirror, whose names are public
@@ -1536,8 +1537,19 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   way to turn bead.toml's off. Under a cooldown, a release found on public CPAN (MetaDB,
   MetaCPAN, a public mirror's index; `cooldown::public_cpan`) whose date MetaCPAN doesn't
   give counts as too new (PER-202): a fresh upload is in 02packages and on the mirrors
-  before MetaCPAN's API has it, and while MetaCPAN can't be reached nothing is dated. One
-  from a DarkPAN mirror, which MetaCPAN never dates, is used as before. Public CPAN is a
+  before MetaCPAN's API has it. Before that, a release MetaCPAN gives no date (never indexed:
+  a broken or very old upload, a name CPAN::DistnameInfo reads differently; or MetaCPAN
+  can't be reached) is looked up in its author directory's CHECKSUMS on www.cpan.org
+  (PER-238, `cooldown::checksums_date`), which lists every file still on CPAN, a minute-old
+  upload too. Its `mtime` is a UTC day, read as that day's last second so a release never
+  looks older than it is; the date goes in the same cache as MetaCPAN's. Each directory's
+  file is fetched once a run, when first needed, and held in memory (one cell a directory, so
+  the Picker's workers wait for one request); it's parsed as a literal, never run in perl,
+  and its PGP signature isn't checked (it comes over https). It follows the release-data
+  source policy as MetaCPAN does (nothing under --cached or mirror-only with a DarkPAN).
+  BackPAN serves no CHECKSUMS (404 for every author directory tried), so a deleted release
+  is dated by MetaCPAN only. A release from a DarkPAN mirror, which MetaCPAN never dates, is
+  used as before, and its author's CHECKSUMS aren't asked for. Public CPAN is a
   fixed host list (`engine::public_cpan_host`): a regional or any other mirror is treated
   like a DarkPAN for unknown dates, so an upload whose date isn't known yet passes the
   cooldown there (a dated one is still held back); telling regional mirrors from DarkPANs

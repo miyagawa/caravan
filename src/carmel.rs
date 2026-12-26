@@ -1690,9 +1690,10 @@ impl App {
                     let path = crate::dist::expand_pause_path(&f.distfile);
                     let name = crate::dist::DistnameInfo::new(&path).distvname;
                     // too new, or not dated though on public CPAN (PER-202)
-                    let held = |date: Option<u64>| date.map_or(mirror.is_none_or(crate::cooldown::public_cpan), |d| self.ctx.settings.cooldown().too_new(d));
+                    let public = mirror.is_none_or(crate::cooldown::public_cpan);
+                    let held = |date: Option<u64>| date.map_or(public, |d| self.ctx.settings.cooldown().too_new(d));
                     if self.ctx.settings.cooldown().applies(module, Some(&crate::cooldown::dist_name(&f.distfile)))
-                        && held(crate::cooldown::release_date(&self.http, &cache_dir(), &path))
+                        && held(crate::cooldown::release_date(&self.http, &cache_dir(), &path, public))
                         && crate::cooldown::older_release(self.ctx.settings.cooldown(), &self.http, &cache_dir(), module, Some(&req.as_string()), &v).is_none()
                     {
                         return format!(

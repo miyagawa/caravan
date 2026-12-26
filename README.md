@@ -639,9 +639,12 @@ module to update.
 
 Use days, hours, minutes or seconds (`7d`, `12h`, `30m` or `90s`). A bare
 number means days. The maximum is seven days. bead checks release dates
-on MetaCPAN and caches them. A CPAN release whose date isn't known counts
-as too new: a fresh upload reaches the mirrors before MetaCPAN lists it, and
-while MetaCPAN can't be reached no date can be checked. bead takes the newest
+on MetaCPAN and caches them. When MetaCPAN has no date for a CPAN release (it
+never indexed it, or it can't be reached), bead reads the upload day from the
+author's `CHECKSUMS` file on www.cpan.org and counts the release as uploaded at
+the end of that day (UTC). A CPAN release whose date still isn't known counts
+as too new: a fresh upload reaches the mirrors before MetaCPAN lists it. A
+release deleted from CPAN is only dated by MetaCPAN. bead takes the newest
 older release with a known date instead, and says so, or fails naming the
 cooldown when there's none. Releases from a DarkPAN mirror aren't on MetaCPAN,
 so bead uses them as they are; the limit only skips one with a known date.
