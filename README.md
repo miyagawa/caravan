@@ -981,7 +981,10 @@ requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x
   The checkout needs to be buildable with `Makefile.PL` or `Build.PL`.
   Its submodules are checked out too, recursively, at the commits the ref
   pins; Git's own settings apply to them (a submodule at a local path needs
-  `protocol.file.allow`). A Dist::Zilla repository with only `dist.ini` needs a release build first.
+  `protocol.file.allow`). When stdin isn't a terminal (CI, a script), bead
+  runs Git's ssh with `-o BatchMode=yes`, so a key that isn't loaded fails the
+  clone at once instead of waiting on a passphrase prompt; `GIT_SSH_COMMAND`,
+  `GIT_SSH` or `core.sshCommand`, when set, is used as it is. A Dist::Zilla repository with only `dist.ini` needs a release build first.
   bead builds a Git source once for each repository URL and ref, and doesn't
   fetch it again: after new commits on a branch, `bead install` and
   `bead update` keep the old build. To take them, set `ref` to the new commit

@@ -115,6 +115,29 @@ fn take_fetch_error() -> Option<String> {
     FETCH_ERROR.with(|f| f.borrow_mut().take())
 }
 
+/// The GIT_SSH_COMMAND bead's git commands get, if any (cpm #191): with no terminal on
+/// stdin (CI, a script), ssh in batch mode, so a key that isn't loaded or a host that isn't
+/// known fails the clone at once instead of waiting on a prompt nobody answers. Never when
+/// the user chose an ssh command (GIT_SSH_COMMAND, GIT_SSH or core.sshCommand), and not on a
+/// terminal, where ssh may still ask for a passphrase. Worked out once.
+fn git_ssh_command() -> Option<&'static str> {
+    static CMD: OnceLock<Option<&'static str>> = OnceLock::new();
+    *CMD.get_or_init(|| {
+        let tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+        let var = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+        let config = || {
+            std::process::Command::new("git").args(["config", "--get", "core.sshCommand"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty())
+        };
+        ssh_batch_mode(tty, var, config).then_some("ssh -o BatchMode=yes")
+    })
+}
+
+/// `git_ssh_command`'s decision: `config` (whether core.sshCommand is set) is asked last,
+/// since it runs git
+fn ssh_batch_mode(tty: bool, var: impl Fn(&str) -> bool, config: impl FnOnce() -> bool) -> bool {
+    !tty && !var("GIT_SSH_COMMAND") && !var("GIT_SSH") && !config()
+}
+
 /// Sets this thread's task and urgency, and puts the old ones back when dropped (a dependency
 /// installed inline runs on its parent's thread).
 struct TaskScope(Option<TaskId>, bool);
@@ -1614,7 +1637,12 @@ impl Engine {
         job.start(Step::Clone(shown.clone()));
         // Err: what git said went wrong, for the error
         let git = |args: &[&str], cwd: &Path| -> Result<(), String> {
-            let out = std::process::Command::new("git").args(args).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output();
+            let mut cmd = std::process::Command::new("git");
+            cmd.args(args).current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null());
+            if let Some(ssh) = git_ssh_command() {
+                cmd.env("GIT_SSH_COMMAND", ssh);
+            }
+            let out = cmd.output();
             match out {
                 Ok(o) => {
                     // git may say the URL
@@ -3849,6 +3877,17 @@ fn place_cached(c: &Path, dest: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use super::uninstall::path_under;
+
+    #[test]
+    fn ssh_batch_mode_off_a_terminal() {
+        let none = |_: &str| false;
+        assert!(ssh_batch_mode(false, none, || false), "CI: batch mode");
+        assert!(!ssh_batch_mode(true, none, || panic!("not asked on a terminal")), "a terminal keeps ssh's prompts");
+        for v in ["GIT_SSH_COMMAND", "GIT_SSH"] {
+            assert!(!ssh_batch_mode(false, |k| k == v, || panic!("not asked when {v} is set")), "{v} is the user's");
+        }
+        assert!(!ssh_batch_mode(false, none, || true), "core.sshCommand is the user's");
+    }
 
     #[test]
     fn scandeps_dist_format() {
