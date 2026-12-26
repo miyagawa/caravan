@@ -1098,6 +1098,9 @@ Running it under that name selects the corresponding commands and options.
   doesn't switch interpreters. Custom plugins and `--sudo` aren't supported.
 * `bead cpm install` reads `cpm.yml` as cpm does: `--cpmfile FILE`, or
   `./cpm.yml` ahead of `./cpanfile` when no modules are given.
+* `bead cpm install --reinstall` installs the targets again from the builds bead
+  has, as cpm does from its prebuilt ones; `bead lib install --reinstall` builds
+  them again.
 * `bead cpm install --cpanfile <(curl -sL URL)` and `bead cpanm --installdeps
   --cpanfile <(...) .` read a cpanfile from a pipe, as cpm and cpanm do. Its local
   `file:` urls are relative to the working directory. A project command can't

@@ -845,6 +845,9 @@ pub(crate) struct InstallExtra {
     /// versions to prefer (cpm: cpanfile.snapshot), falling back to the usual lookups
     pub pins: Option<index::PackagesIndex>,
     pub cascade: bool,
+    /// cpm's --reinstall: the targets are installed again from the builds there are, not
+    /// built again (`InstallArgs::reinstall` rebuilds them)
+    pub reinstall_from_builds: bool,
     pub dev: bool,
     pub pure_perl: bool,
     pub man_pages: bool,
@@ -1255,7 +1258,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         notest: a.no_test || !a.test,
         force: a.force,
         skip_installed: !(a.force || a.reinstall),
-        rebuild: a.reinstall,
+        rebuild: a.reinstall && !x.reinstall_from_builds,
         jobs: a.jobs.map(|j| j.max(1)).unwrap_or_else(|| options::Options::default().jobs),
         mirrors: a.mirror,
         mirror_only: a.mirror_only,

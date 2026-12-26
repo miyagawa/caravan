@@ -2,7 +2,9 @@
 # which every argument is a module (Getopt::Long's end of options, as in cpm). The cpanfile
 # is read with the perl a plenv shim on PATH names, not through the shim. Each dist's
 # .meta/<dist> gets cpanm's two files, read-only, as ExtUtils::Install leaves them. As in
-# cpm: a path target is named by its absolute file:// URL (not file://./x).
+# cpm: a path target is named by its absolute file:// URL (not file://./x); --reinstall
+# installs a target again from its build, not building it and what it needs to build again
+# (cpm #309).
 use strict;
 use Test::More;
 use File::Temp ();
@@ -90,6 +92,28 @@ SH
     like $app->stderr, qr/^Loading requirements from cpanfile/m, "the cpanfile is read" or diag $app->stderr;
     my $ran = -e $log ? $log->slurp : "";
     unlike $ran, qr/cpanfile/i, "not through the shim" or diag $ran;
+};
+
+# a darkpan with Bead-CpmArgsOne: CPAN releases can be reused from the artifact repository
+my $pan = File::Temp::tempdir(CLEANUP => 1);
+{
+    require IO::Compress::Gzip;
+    system("mkdir", "-p", "$pan/authors/id/L/LO/LOCAL", "$pan/modules") == 0 or die;
+    system("cp", $one, "$pan/authors/id/L/LO/LOCAL/") == 0 or die;
+    my $text = "File: 02packages.details.txt\nLine-Count: 1\n\n" . sprintf("%-40s %s  %s\n", "Bead::CpmArgsOne", "0.01", "L/LO/LOCAL/Bead-CpmArgsOne-0.01.tar.gz");
+    IO::Compress::Gzip::gzip(\$text => "$pan/modules/02packages.details.txt.gz") or die;
+}
+my @pan = ("--resolver", "02packages,file://$pan");
+
+subtest '--reinstall installs the target again from its build' => sub {
+    my $app = cli(clean => 1);
+    my $lib = File::Temp::tempdir(CLEANUP => 1);
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, @pan, "Bead::CpmArgsOne");
+    is $app->exit_code, 0 or diag $app->stderr;
+    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, @pan, "--reinstall", "Bead::CpmArgsOne");
+    is $app->exit_code, 0 or diag $app->stderr;
+    like $app->stderr, qr/DONE fetch Bead-CpmArgsOne-0\.01 \(using prebuilt\)/, "--reinstall: from its build";
+    like $app->stderr, qr/^1 distribution installed/m, "installed again";
 };
 
 subtest 'a path target is named by its absolute file:// URL' => sub {

@@ -128,7 +128,12 @@ fn install(args: &[String]) -> ExitCode {
             "--mirror" => a.mirror.push(need!()),
             "--mirror-only" => a.mirror_only = true,
             "--dev" => x.dev = true,
-            "--reinstall" => a.reinstall = true,
+            // as cpm: the targets are installed even if satisfied, from a build there is (cpm
+            // #309); what they need to build isn't built again
+            "--reinstall" => {
+                a.reinstall = true;
+                x.reinstall_from_builds = true;
+            }
             "--pp" | "--pureperl" | "--pureperl-only" => x.pure_perl = true,
             "--man-pages" => x.man_pages = true,
             "--feature" => a.features.push(need!()),
