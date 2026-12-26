@@ -226,6 +226,15 @@ CF
     }
     $app->cmd($bead, "install");
     like $out->(), qr/Bead-Test-PrefOff-1 is disabled by distroprefs patch\.yml\[1\]/, "the project's install still follows them";
+
+    # Carton and Carmel find the cpanfile from a subdirectory, walking up: the project's
+    # recipes come with it
+    $dir->child('sub')->mkpath;
+    for my $front ("carmel", "carton") {
+        $app->cmd_in_dir("sub", $bead, $front, "install");
+        isnt $app->exit_code, 0, "bead $front install from a subdirectory: the disabled dist isn't built";
+        like $out->(), qr/Bead-Test-PrefOff-1 is disabled by distroprefs patch\.yml\[1\]/, "bead $front install from a subdirectory follows vendor/prefs";
+    }
 }
 
 done_testing;

@@ -1038,6 +1038,13 @@ impl App {
             .map_err(|e| anyhow!(e))
     }
 
+    /// The project whose `vendor/prefs` its builds follow: the cpanfile's directory, found
+    /// as the cpanfile is (walking up from a subdirectory, as Carton and Carmel do)
+    fn prefs_root(&self) -> Option<PathBuf> {
+        let p = std::path::absolute(self.cpanfile_path()).unwrap_or_else(|_| self.cpanfile_path());
+        p.parent().map(Path::to_path_buf)
+    }
+
     fn snapshot_path(&self) -> PathBuf {
         let p = std::path::absolute(self.cpanfile_path()).unwrap_or_else(|_| self.cpanfile_path());
         PathBuf::from(format!("{}.snapshot", p.display()))
@@ -1168,7 +1175,8 @@ impl App {
             })
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
-        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None, constraints: vec![], perl_ceiling: None, graph: Default::default() }
+        let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref());
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), allowed: None, chosen: None, constraints: vec![], perl_ceiling: None, graph: Default::default() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -1446,7 +1454,7 @@ impl App {
             mirror_first: mirror.is_some() && !mirror_only,
             // the project's own recipes (vendor/prefs); a script's or a tool's environment
             // has none
-            prefs_project: Some(project_root()),
+            prefs_project: self.prefs_root(),
             ..defaults
         };
         let mut engine = crate::engine::Engine::new(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: Some(self.perl().clone()) })?;
@@ -4206,6 +4214,8 @@ struct Resolver<'a> {
     build_opts: Vec<(String, crate::cpanfile::ModuleOptions)>,
     /// the perl the builds are for: what distroprefs match on
     perl: &'a Perl,
+    /// the project's distroprefs, as its builds were made with (Engine::pref)
+    prefs: &'static crate::distroprefs::Prefs,
     /// module -> each requirement merged into it and who asked (a dist, or the cpanfile),
     /// to explain a conflict
     why: std::cell::RefCell<HashMap<String, Vec<(String, String)>>>,
@@ -4707,8 +4717,7 @@ impl<'a> Resolver<'a> {
     /// applies to its release, or with none when none does: the key the engine gives it
     fn build_ok(&self, a: &Artifact) -> bool {
         let opts = self.build_opts.iter().find(|(m, _)| a.provides().contains_key(m) || m.replace("::", "-") == a.package().replace("::", "-")).map(|(_, o)| o);
-        // the project's prefs, as its builds were made with (Engine::pref)
-        let pref = crate::distroprefs::for_project(Some(&project_root())).for_pathname(Some(a.pathname()), self.perl);
+        let pref = self.prefs.for_pathname(Some(a.pathname()), self.perl);
         a.build_key() == crate::distroprefs::build_key(opts, pref.as_deref()).as_deref()
     }
 
@@ -5626,6 +5635,7 @@ mod resolver_tests {
             snapshot,
             core,
             perl: &f.perl,
+            prefs: crate::distroprefs::for_project(None),
             latest: None,
             latest_index: OnceLock::new(),
             pins: HashMap::new(),
