@@ -242,8 +242,9 @@ impl Via<'_> {
 pub enum Event<'a> {
     /// a requirement is looked up (cpanm's "Searching ..." chat line says it too)
     Resolving { module: &'a str, via: Via<'a> },
-    /// a requirement resolved to a dist (nothing on cpanm's terminal)
-    Resolved { module: &'a str, dist: &'a str, pathname: Option<&'a str> },
+    /// a requirement resolved to a dist (nothing on cpanm's terminal); `uri`: the url or git
+    /// repository the cpanfile gives for it, when the dist has no CPAN name
+    Resolved { module: &'a str, dist: &'a str, pathname: Option<&'a str>, uri: Option<&'a str> },
     /// no dist has the module (a Failed with cpanm's "Couldn't find ..." follows)
     ResolveFailed { module: &'a str },
     /// a requirement is met by the installed `version` and nothing is built (a Message with
@@ -684,7 +685,7 @@ impl Json {
                 }
                 v
             }
-            Event::Resolved { module, dist, pathname } => json!({"event": "resolved", "module": module, "dist": dist, "pathname": pathname}),
+            Event::Resolved { module, dist, pathname, .. } => json!({"event": "resolved", "module": module, "dist": dist, "pathname": pathname}),
             Event::ResolveFailed { module } => json!({"event": "resolve_failed", "module": module}),
             Event::Satisfied { module, version, latest, .. } => json!({"event": "satisfied", "module": module, "version": version, "latest": latest}),
             Event::Working { module } => json!({"event": "working", "module": module}),

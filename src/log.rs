@@ -92,9 +92,10 @@ impl Logger {
                     return self.emit_masked(job, &Event::Resolving { module: &module, via });
                 }
             }
-            Event::Resolved { module, dist, pathname } => {
-                if let Some(module) = m(module) {
-                    return self.emit_masked(job, &Event::Resolved { module: &module, dist, pathname });
+            Event::Resolved { module, dist, pathname, uri } => {
+                let (mm, mu) = (m(module), uri.and_then(m));
+                if mm.is_some() || mu.is_some() {
+                    return self.emit_masked(job, &Event::Resolved { module: mm.as_deref().unwrap_or(module), dist, pathname, uri: mu.as_deref().or(uri) });
                 }
             }
             Event::ResolveFailed { module } => {

@@ -1020,7 +1020,10 @@ impl Engine {
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
             return DepOutcome::Failed;
         };
-        job.emit(&Event::Resolved { module, dist: &dist.distvname, pathname: dist.pathname.as_deref() });
+        // a module the cpanfile takes from a url or git has no CPAN name: cpm names it by that
+        let is_package = !module.is_empty() && module.split("::").all(|w| w.chars().next().is_some_and(|c| !c.is_ascii_digit()) && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        let uri = (dist.distvname.is_empty() && is_package).then(|| dist.git.as_deref().or(dist.uris.first().map(String::as_str))).flatten();
+        job.emit(&Event::Resolved { module, dist: &dist.distvname, pathname: dist.pathname.as_deref(), uri });
         // another package of a dist the cpanfile takes from git, a url or a dist path
         // (XML::SAX::DocumentLocator, with XML::SAX pinned to a repo): the pinned build, not
         // CPAN's, which would be built too and shadow it in the snapshot (PER-122)
@@ -1565,7 +1568,7 @@ impl Engine {
         let older = self.cpan_module_from(&found, None);
         let allows = if self.perl_ceiling_running { format!("the perl in use is {}", self.ceiling_shown(ceiling)) } else { format!("the cpanfile's requires 'perl' allows {}", self.ceiling_shown(ceiling)) };
         job.diag(&format!("Skipping {} for {module}: it needs perl {want}, and {allows}; using {}\n", dist.distvname, older.distvname), true);
-        job.emit(&Event::Resolved { module, dist: &older.distvname, pathname: older.pathname.as_deref() });
+        job.emit(&Event::Resolved { module, dist: &older.distvname, pathname: older.pathname.as_deref(), uri: None });
         PerlPick::Older(Box::new(older))
     }
 

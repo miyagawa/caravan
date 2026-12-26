@@ -6,6 +6,7 @@
 use strict;
 use Test::More;
 use File::Temp ();
+use Cwd ();
 use Bead::Test;
 use Bead::Test::CLI 'carmel';
 
@@ -122,6 +123,22 @@ subtest '--color: cpm colours' => sub {
     my $app = cli(clean => 1);
     cpm($app, "--color", $good);
     like $app->stderr, qr/^\e\[32mDONE\e\[m \e\[36mbuild\e\[m \Q$G\E$/m, "DONE green, the phase cyan";
+};
+
+subtest "a cpanfile url: named by the url, not the module (PER-195)" => sub {
+    my $app = cli(clean => 1);
+    system("cp", $other, $app->dir->child("Bead-CpmOther-0.02.tar.gz")) == 0 or die;
+    $app->write_cpanfile(<<"EOF");
+requires 'Bead::CpmGood', url => '$G';
+requires 'Bead::CpmOther', url => 'file:Bead-CpmOther-0.02.tar.gz';
+EOF
+    cpm($app);
+    is $app->exit_code, 0 or diag $app->stderr;
+    my @done = sort grep /^DONE/, split /\n/, $app->stderr;
+    my $here = Cwd::realpath($app->dir->stringify);
+    is_deeply \@done, [ sort "DONE build $G", "DONE build file://$here/Bead-CpmOther-0.02.tar.gz" ],
+        "each by its url, a relative file: one made absolute (cpm takes only file://)" or diag $app->stderr;
+    unlike $app->stderr, qr{file://Bead::}, "not a URI made of the module";
 };
 
 done_testing;

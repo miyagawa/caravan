@@ -278,7 +278,10 @@ impl Cpm {
         let m = &self.m;
         match ev {
             // a path, URL or git target (no dist name yet): cpm names it by its URI, a path
-            // as a file: URL; a CPAN URL by its dist
+            // as a file: URL; a CPAN URL by its dist; a cpanfile url or git by that, as written
+            Event::Resolved { dist: "", uri: Some(uri), .. } => {
+                st.jobs.entry(job).or_default().uri = Some(uri.to_string());
+            }
             Event::Resolved { module, dist: "", .. } => {
                 if !module.contains("/authors/id/") || module.contains(".git") {
                     let uri = if module.contains("://") || module.starts_with("git@") { module.to_string() } else { format!("file://{module}") };
@@ -584,7 +587,7 @@ mod tests {
         let st = run(
             Mode { tty: true, ..Default::default() },
             &[
-                (1, Event::Resolved { module: "Bad", dist: "Bad-1.0", pathname: None }),
+                (1, Event::Resolved { module: "Bad", dist: "Bad-1.0", pathname: None, uri: None }),
                 (1, Event::Started(&conf)),
                 (1, Event::Ended { step: Some(&conf), result: "N/A" }),
                 (1, Event::Failed { step: None, msg: "Configure failed for Bad-1.0.", always: true, log: None }),
