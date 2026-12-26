@@ -275,8 +275,17 @@ versions without CPAN access.
 
 ### What bead contacts
 
+The project's mirror is the cpanfile's `mirror` line (the first one, if there
+are several):
+
+```perl
+mirror 'https://darkpan.example.com/';
+```
+
 By default bead asks the project's mirror first and then public CPAN:
-CPAN's index, cpanmetadb and MetaCPAN. Under a cooldown or a
+CPAN's index, cpanmetadb and MetaCPAN. When the mirror can't be reached, bead
+says so once and looks modules up on CPAN. Each download still tries the mirror
+first, so the install is slower until the mirror is back. Under a cooldown or a
 `requires 'perl'`, it also asks MetaCPAN for release dates and the perl
 version each release needs. Two modes narrow this:
 
@@ -299,7 +308,7 @@ bead says so instead of reporting that the module isn't on CPAN:
 Can't find Foo::Bar (== 2.0) on the mirror https://darkpan.example.com/, and mirror-only is set: CPAN wasn't asked
 ```
 
-`BEAD_MIRROR_ONLY` without a project mirror changes nothing.
+`BEAD_MIRROR_ONLY` without a `mirror` line in the cpanfile changes nothing.
 `bead install --cached` and `bead package --cached` contact nothing at all.
 
 ### Check archive integrity
@@ -1138,7 +1147,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 |---|---|
 | `BEAD_HOME` | bead's home directory for builds, perls, script environments and caches. Defaults to `~/.bead`. A relative path is taken against the directory bead starts in; empty is unset. |
 | `BEAD_CACHE_DIR` | Downloads and indexes. Defaults to `$BEAD_HOME/cache`. Relative and empty as for `BEAD_HOME`. |
-| `BEAD_MIRROR_ONLY` | Set to `1` to use only the project's configured mirror: no fallback to public CPAN, and no package lookups on cpanmetadb or MetaCPAN. See [What bead contacts](#what-bead-contacts). |
+| `BEAD_MIRROR_ONLY` | Set to `1` to use only the project's mirror (the cpanfile's `mirror` line): no fallback to public CPAN, and no package lookups on cpanmetadb or MetaCPAN. See [What bead contacts](#what-bead-contacts). |
 | `BEAD_PERL` | Choose a perl by version or path. |
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. |
 | `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |

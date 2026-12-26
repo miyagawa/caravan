@@ -84,6 +84,17 @@ subtest 'a mirror that is not there: not "not on CPAN"' => sub {
     like $app->stdout . $app->stderr, qr{^! Couldn't find module or a distribution Bead::Test::Gone$}m;
 };
 
+subtest 'a mirror that is not there, without mirror-only: said once, then CPAN' => sub {
+    my $app = cli();
+    $app->write_cpanfile("mirror 'http://127.0.0.1:1/';\nrequires 'Bead::Test::Gone';\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0, "not on CPAN either";
+    my @warned = $app->stderr =~ m{^! Can't fetch the mirror's index: http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: .*Connection.*\n! Looking modules up on CPAN instead}mg;
+    is scalar(@warned), 1, "the mirror is named once" or diag $app->stderr;
+    $app->cmd($bead, "install", "-q");
+    unlike $app->stderr, qr/Can't fetch the mirror's index/, "-q: errors only";
+};
+
 subtest 'mirror-only with the mirror up: not a network error' => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("mirror 'http://127.0.0.1:$port/';\nrequires 'Bead::Test::Elsewhere';\n");

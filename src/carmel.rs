@@ -1162,9 +1162,18 @@ impl App {
         let mut map = INDEXES.get_or_init(Default::default).lock().unwrap();
         map.entry(key.clone())
             .or_insert_with(|| {
-                crate::index::mirror_index(&self.http, &cache_dir(), &key, std::time::Duration::from_secs(3600))
-                    .map(std::sync::Arc::new)
-                    .map_err(|e| crate::log::mask_uri_passwords(&e.to_string()))
+                let r = crate::index::mirror_index(&self.http, &cache_dir(), &key, std::time::Duration::from_secs(3600)).map(std::sync::Arc::new).map_err(|e| crate::log::mask_uri_passwords(&e.to_string()));
+                // the project's mirror can't be reached and lookups go on to CPAN: said once,
+                // as the install is slower for it (mirror-only's error names the mirror)
+                if let Err(e) = &r
+                    && key != DEFAULT_MIRROR.trim_end_matches('/')
+                    && !crate::event::errors_only()
+                    && self.sources().allows(crate::sources::Service::CpanIndex)
+                {
+                    // e names the index's url
+                    crate::event::above_line(|| eprintln!("! Can't fetch the mirror's index: {e}\n! Looking modules up on CPAN instead; downloads still try the mirror first"));
+                }
+                r
             })
             .clone()
     }
