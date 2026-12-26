@@ -1304,7 +1304,11 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   first entry instead; either way it's on @INC once. Configure steps' `-MBead::HasCompiler` follows the same rule,
   its directory first on their PERL5LIB. A `:` in the runtime's path can't be on PERL5LIB:
   exec and run refuse it and ask for another BEAD_HOME; configure steps go without
-  Bead::HasCompiler.
+  Bead::HasCompiler. For the same reason the engine refuses, before it builds
+  anything (`engine::lib_paths_fit`), a library with a `:` in its path (cpanm's and cpm's
+  -l / -L, `bead lib install -l`/`-L`) and an artifact repository under such a BEAD_HOME:
+  the build steps would see two wrong directories and miss installed dependencies
+  (cpanminus #498).
   For the same reason the shell's PERL5LIB (a ~/perl5 local::lib) is dropped, not appended
   (BEAD_TRACE notes it; `BEAD_KEEP_PERL5LIB=1` appends it). The shell's PERL5OPT stays in
   front of Bead::Isolate's: it holds per-run switches such as `-d` or `-MDevel::Cover`.

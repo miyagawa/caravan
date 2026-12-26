@@ -415,6 +415,29 @@ fn path_sep() -> &'static str {
     ":"
 }
 
+/// The libraries a run puts on PERL5LIB, checked before anything is built: perl splits
+/// PERL5LIB on ':', so a library whose path has one would be two wrong directories to every
+/// build step, and the builds would fail on dependencies that are installed (cpanminus
+/// #498). -l / -L, the final lib, and the artifact repository builds read their
+/// dependencies from.
+fn lib_paths_fit(opts: &Options, home: &Path) -> Result<()> {
+    let mut libs: Vec<(String, &str)> = vec![];
+    if let Some(l) = opts.local_lib.as_deref().filter(|l| *l != "_") {
+        let l = crate::options::expand_tilde(l);
+        libs.push((std::path::absolute(&l).map(|p| p.to_string_lossy().into_owned()).unwrap_or(l), "the library"));
+    }
+    if let Some(f) = &opts.final_lib {
+        libs.push((f.clone(), "the library"));
+    }
+    if opts.store_install {
+        libs.push((home.display().to_string(), "bead's home (BEAD_HOME)"));
+    }
+    match libs.into_iter().find(|(p, _)| p.contains(path_sep())) {
+        Some((p, what)) => anyhow::bail!("{p}: {what} can't have a ':' in its path, which PERL5LIB would split it at. Use a directory without one."),
+        None => Ok(()),
+    }
+}
+
 impl Engine {
     pub fn new(opts: Options, paths: Paths) -> Result<Engine> {
         Engine::with_picker(opts, paths, None)
@@ -428,6 +451,7 @@ impl Engine {
             _ => Perl::find(opts.perl.as_deref())?,
         };
         opts.store_install |= opts.final_lib.is_some();
+        lib_paths_fit(&opts, &paths.home)?;
         let target_core = match &opts.target_perl {
             Some(t) => {
                 let c = crate::perl::CoreList::load_for(&perl, Some(t));
