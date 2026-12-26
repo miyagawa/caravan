@@ -1,6 +1,6 @@
 # bead: fetches go through the proxy the environment names (http_proxy, HTTPS_PROXY,
 # ALL_PROXY), as curl, cpanm and cpm do, except to the hosts NO_PROXY lists; a proxy that
-# can't be reached fails the fetch, naming it (PER-196)
+# can't be reached fails the fetch, naming it (PER-196), in the error (PER-206)
 use strict;
 use Test::More;
 use Bead::Test;
@@ -56,8 +56,13 @@ my $install = sub {
 my $dead = "http://127.0.0.1:1";
 
 subtest 'a dead proxy: the fetch fails, naming it' => sub {
+    my $started = time;
     my $app = $install->("http://127.0.0.1:$port/", "HTTP_PROXY=$dead", "HTTPS_PROXY=$dead");
     isnt $app->exit_code, 0, "the install fails";
+    # on the terminal, not only in build.log (PER-206); a refused proxy isn't tried again
+    like $app->stderr, qr{^error: Bead::Test::Proxied couldn't be looked up: no source could be reached\n(  .*\n)*  .*\(through the proxy HTTP_PROXY=\Q$dead\E\)$}m, "the error names the proxy" or diag $app->stderr;
+    unlike $app->stderr, qr/isn't on/;
+    cmp_ok time - $started, '<', 10, "no retries";
     my $log = $app->dir->child('.state/bead-home/build.log')->slurp;
     like $log, qr{^! http://127\.0\.0\.1:$port/modules/02packages\.details\.txt\.gz: .*\(through the proxy HTTP_PROXY=\Q$dead\E\)$}m, "the index fetch names the proxy" or diag $log;
 };

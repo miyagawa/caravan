@@ -278,9 +278,12 @@ impl Http {
     }
 
     /// A failed call's error, saying which proxy it went through: a refused connection is
-    /// the proxy's
+    /// the proxy's, and isn't tried again (a dead proxy stays dead for the next second;
+    /// PER-206)
     fn failed(e: ureq::Error, proxy: Option<&str>) -> Fail {
+        let refused = matches!(&e, ureq::Error::Transport(t) if t.kind() == ureq::ErrorKind::ConnectionFailed);
         match (Fail::from(e), proxy) {
+            (Fail::Retry(e), Some(p)) if refused => Fail::Fatal(anyhow!("{e} (through the proxy {p})")),
             (Fail::Retry(e), Some(p)) => Fail::Retry(std::io::Error::other(format!("{e} (through the proxy {p})"))),
             (Fail::Fatal(e), Some(p)) => Fail::Fatal(e.context(format!("through the proxy {p}"))),
             (f, None) => f,
@@ -786,8 +789,10 @@ mod tests {
     #[test]
     fn proxy_from_env() {
         let http = http_with(&[("HTTP_PROXY", "http://127.0.0.1:1"), ("https_proxy", "http://u:secret@127.0.0.1:1/")]);
+        let started = std::time::Instant::now();
         let e = http.get("http://example.invalid/x").unwrap_err().to_string();
         assert!(e.contains("through the proxy HTTP_PROXY=http://127.0.0.1:1"), "{e}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "a refused proxy isn't tried again: {:?}", started.elapsed());
 
         let (port, server) = gzip_server(1, b"direct");
         let got = http_with(&[("ALL_PROXY", "http://127.0.0.1:1"), ("NO_PROXY", "example.com, 127.0.0.1")]).get(&format!("http://127.0.0.1:{port}/x")).unwrap();

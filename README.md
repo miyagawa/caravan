@@ -51,8 +51,9 @@ same rules apply to every command, including `bead cpanm`, `bead cpm`,
 - **HTTP proxies and extra CAs come from the environment.** bead goes through
   the proxy `https_proxy`, `http_proxy` or `all_proxy` names (in either case),
   except to the hosts `no_proxy` lists, as curl, cpanm and cpm do. The proxy is
-  reached over plain http; SOCKS and `https://` proxies aren't supported. bead
-  trusts the root certificates built into it, plus the ones in the PEM file
+  reached over plain http; SOCKS and `https://` proxies aren't supported. A
+  proxy that refuses the connection fails the fetch at once, and the error
+  names it. bead trusts the root certificates built into it, plus the ones in the PEM file
   `SSL_CERT_FILE` names, not ones added to the system.
 - **Perl older than 5.12 is refused.** Every command stops and names the perl it
   found and the minimum version. On those perls, upgraded core modules are
