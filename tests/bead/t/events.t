@@ -46,7 +46,8 @@ subtest 'a project install: the summary, and a rollout' => sub {
     $app->write_cpanfile("requires 'Bead::EvGood', url => 'file://$good';\n");
     my $lib = File::Temp::tempdir(CLEANUP => 1) . "/lib";
     $app->cmd_ok("env", "BEAD_EVENTS=json:$events", $bead, "install", "-L", $lib);
-    like $app->stderr, qr/^Installed 1 dist in \S+ \(built 1\)\n \+ Bead-EvGood 0\.01\nCopied 1 dist into \Q$lib\E$/m, "the summary, the change and the rollout, on stderr";
+    # the summary once the rollout is done (PER-206)
+    like $app->stderr, qr/^Copied 1 dist into \Q$lib\E\nInstalled 1 dist in \S+ \(built 1\)\n \+ Bead-EvGood 0\.01$/m, "the rollout, the summary and the change, on stderr";
     is $app->stdout, "", "nothing on stdout";
     my $ev = events();
     my ($s) = @{ $ev->{summary} || [] };
@@ -61,6 +62,18 @@ subtest 'a project install: the summary, and a rollout' => sub {
     my @lines = split /\n/, $app->stdout;
     is_deeply [ grep !/^\{"/, @lines ], [], "nothing but JSON on stdout" or diag $app->stdout;
     ok( (grep /"event":"summary"/, @lines), "the summary is one of them");
+};
+
+subtest 'a failed rollout: no summary' => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::EvGood', url => 'file://$good';\n");
+    my $ro = File::Temp::tempdir(CLEANUP => 1);
+    chmod 0555, $ro;
+    $app->cmd("env", "BEAD_EVENTS=json:$events", $bead, "install", "-L", "$ro/lib");
+    chmod 0755, $ro;
+    isnt $app->exit_code, 0, "the rollout fails";
+    unlike $app->stderr, qr/^Installed \d+ dist/m, "no summary before the error" or diag $app->stderr;
+    ok !events()->{summary}, "no summary event";
 };
 
 subtest 'a failed build: the failure summary' => sub {

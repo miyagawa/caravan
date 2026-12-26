@@ -2117,6 +2117,9 @@ impl App {
             let had: HashSet<&str> = before.iter().map(String::as_str).collect();
             note_dev_releases(&graph, |name| !had.contains(name));
         }
+        // bead's own commands' summary, said once the rollout into local/ and the snapshot
+        // are done, so a failed rollout doesn't follow "Installed N dists" (PER-206)
+        let mut summary = None;
         if native() {
             // after the snapshot: env.json records its hash (PER-136)
             self.stage_env(&runtime, &mut publication)?;
@@ -2137,8 +2140,7 @@ impl App {
                 dist_changes(&before, &after, &direct)
             };
             let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
-            let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
-            self.report(&crate::event::Event::Summary { dists: arts.len(), runtime: runtime.len(), built, secs, changes: &changes });
+            summary = Some((arts.len(), runtime.len(), built, changes));
         }
         let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
         drop(repo);
@@ -2163,6 +2165,11 @@ impl App {
         }
         publication.publish()?;
         crate::trace::mark(|| "snapshot and env.json written".into());
+        if let Some((dists, runtime, built, changes)) = summary {
+            // the rollout's time counts
+            let secs = STARTED.get().map(|t| t.elapsed().as_secs_f64()).unwrap_or_default();
+            self.report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes });
+        }
         Ok(())
     }
 
