@@ -511,7 +511,9 @@ prevent an update, such as another module's version requirement. It exits
 with status 1 if any distribution is out of date.
 
 `bead update Plack` installs the newest Plack the cpanfile allows and updates
-the snapshot. Run `bead update` to update everything. A requirement your
+the snapshot. It moves the whole distribution, even for a module with no
+version of its own, and says so when it's already at the newest release. Run
+`bead update` to update everything. A requirement your
 perl's own copy satisfies stays with it, even when CPAN has a newer release;
 name it (`bead update Time::Local`) to take the CPAN release, and give your
 perl's version (`bead update Time::Local@1.30`) to go back to it, which drops the

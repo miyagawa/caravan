@@ -1842,8 +1842,43 @@ impl App {
                 }
                 return Ok(());
             };
-            if is_perl_dist(&crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&found.distfile)).distvname) {
+            let distvname = |distfile: &str| crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(distfile)).distvname;
+            let found_dist = distvname(&found.distfile);
+            if is_perl_dist(&found_dist) {
                 return Ok(());
+            }
+            let pinned = snapshot.and_then(|s| s.find_module(module));
+            if in_args && version.is_none() {
+                // a named module the snapshot has at the newest release it can take: say so,
+                // rather than finishing with no change listed (Carton #218)
+                if pinned.is_some_and(|d| d.name == found_dist) {
+                    if is_main_cli() {
+                        let within = range.as_deref().map(|r| format!(" the cpanfile's {r} allows")).unwrap_or_default();
+                        crate::event::say(&format!("{module} is up to date: {found_dist} is the newest release{within}"));
+                    }
+                    return Ok(());
+                }
+                // a module with no version of its own (Data::Printer::Common): no requirement
+                // on it rules the snapshot's release out, so require a package of the newer
+                // release that has one, the dist's main package first (Carton #218)
+                if found.version.as_deref().is_none_or(|v| v == "undef")
+                    && let Some(d) = pinned
+                {
+                    let main = d.name.rsplit_once('-').map(|(n, _)| n.replace('-', "::")).unwrap_or_default();
+                    let mut packages: Vec<&String> = d.provides.keys().filter(|p| **p != module).collect();
+                    packages.sort_by_key(|p| **p != main);
+                    let newer = packages.into_iter().find_map(|p| {
+                        let f = self.lookups().newest(p, None, &mut |_| {}).ok()?;
+                        let v = f.version.filter(|v| v != "undef" && distvname(&f.distfile) == found_dist)?;
+                        Some((p.clone(), v))
+                    });
+                    match newer {
+                        Some((p, v)) => requirements.try_add(&p, &v).map_err(|e| anyhow!("The update for {module} ({found_dist}) conflicts with version required in cpanfile for {p}: {}\n", strip_illegal(&e)))?,
+                        None if is_main_cli() => crate::event::say(&format!("{module} stays at {}: it has no version, and no package of {found_dist} has one to update to", d.name)),
+                        None => {}
+                    }
+                    return Ok(());
+                }
             }
             let dist_version = found.version.unwrap_or_else(|| "0".into());
             let old = requirements.get(module).unwrap_or("0").to_string();

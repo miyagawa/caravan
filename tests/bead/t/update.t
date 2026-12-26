@@ -33,4 +33,21 @@ $app->cmd($bead, "update", "No::Such::Module");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/No::Such::Module is not found in cpanfile or cpanfile\.snapshot/;
 
+# a named module with no version of its own (Data::Printer::Common is undef in the index):
+# the update moves its dist, and says so when there's nothing newer (Carton #218)
+{
+    my $app = cli();
+    $app->write_cpanfile("requires 'Data::Printer', '== 1.001000';\n");
+    $app->cmd($bead, "install");
+    is $app->exit_code, 0 or diag $app->stderr;
+    $app->write_cpanfile("requires 'Data::Printer::Common';\n");
+    $app->cmd($bead, "update", "Data::Printer::Common");
+    is $app->exit_code, 0 or diag $app->stderr;
+    unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Data-Printer-1\.001000$/m;
+    like $app->stderr, qr/^ ~ Data-Printer 1\.001000 -> /m;
+    $app->cmd($bead, "update", "Data::Printer::Common");
+    is $app->exit_code, 0 or diag $app->stderr;
+    like $app->stderr, qr/^Data::Printer::Common is up to date: Data-Printer-\S+ is the newest release$/m;
+}
+
 done_testing;
