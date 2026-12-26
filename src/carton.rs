@@ -378,7 +378,7 @@ fn help(topic: Option<&str>) -> ExitCode {
         Some("list") => "carton list [--distfile]\n\nList the distributions in cpanfile.snapshot.\n",
         Some("tree") => "carton tree\n\nShow the dependency tree from cpanfile.snapshot.\n",
         Some("show") => "carton show Module...\n\nShow the distribution in cpanfile.snapshot that provides each module.\n",
-        Some("exec") | Some("run") => "carton exec command [args...]\n\nRun a command with local/lib/perl5 in PERL5LIB and local/bin in PATH.\n",
+        Some("exec") | Some("run") => "carton exec command [args...]\ncarton run command [args...]\n\nRun a command with local/lib/perl5 in PERL5LIB and local/bin in PATH.\n",
         Some("bundle") => "carton bundle\n\nCopy the tarballs of the snapshot's distributions into vendor/cache, with an index,\nfor `carton install --cached`.\n",
         Some("version") => "carton version\n\nPrint the version.\n",
         Some(other) => {
@@ -402,6 +402,7 @@ Commands:
   tree       Show the dependency tree
   show       Show the distribution of a module
   exec       Run a command with local/ on PERL5LIB and PATH
+  run        The same as exec
   bundle     Bundle the distributions into vendor/cache
   version    Print the version
   help       Show help for a command
@@ -423,4 +424,7 @@ into the artifact repository, and write cpanfile.snapshot.
   --path DIR     install into DIR instead of local/ (also PERL_CARTON_PATH)
 
 PERL_CARTON_MIRROR sets the mirror (a URL or a directory); CPAN is the fallback.
+
+As in Carton, the dependencies' tests aren't run. To run them, use `bead test-deps`
+in the project, or install with `bead install --test`.
 ";

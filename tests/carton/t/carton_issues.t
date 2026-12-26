@@ -74,6 +74,16 @@ subtest 'a git URL as the module name' => sub {
     unlike $app->stderr, qr/artifact/, "... and nothing about artifacts";
 };
 
+# Carton #243: help install says the dependencies' tests aren't run, and where to run them;
+# run is listed with exec
+subtest 'help' => sub {
+    my $app = cli();
+    $app->run_ok("help", "install");
+    like $app->stdout, qr/the dependencies' tests aren't run\. To run them, use `bead test-deps`/;
+    $app->run_ok("help");
+    like $app->stdout, qr/^  run +The same as exec$/m;
+};
+
 sub snapshot_text { $_[0]->dir->child('cpanfile.snapshot')->slurp }
 
 done_testing;
