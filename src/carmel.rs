@@ -195,10 +195,12 @@ core modules.
     })
 }
 
-/// `add --help` and friends: the commands bead added to Carmel's.
+/// `carmel help add` and friends: the commands bead added to Carmel's, as the carmel front
+/// end takes them (bead's own commands' help is `command_help`). Carmel's own commands
+/// (exec, run, diff, ...) are in `carmel help`.
 fn carmel_command_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
-        "add" => "Usage: bead add [--test|--develop|--build|--configure|--phase P] MODULE...
+        "add" => "Usage: carmel add [--test|--develop|--build|--configure|--phase P] [--ref REF] MODULE...
 
 Adds requirements to the cpanfile (creating it if there's none), then installs and writes
 cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
@@ -209,71 +211,39 @@ cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
   'Foo>=1.0,<2'  requires 'Foo', '>= 1.0, < 2';
 
 A module already in that phase of the cpanfile has its version range replaced.
+
+A source can stand in for a module (MODULE=SOURCE names it): a tarball or directory
+(./Foo-1.0.tar.gz, Foo=./my-foo), a PAUSE path (AUTHOR/Foo-1.0.tar.gz), a URL, or a git
+repository (https://github.com/me/foo.git@v1, or --ref REF).
 ",
-        "update" => "Usage: bead update [MODULE...]
+        "update" => "Usage: carmel update [MODULE...]
 
 Updates the modules named (all of them, if none) in cpanfile.snapshot to the newest
 versions the cpanfile's ranges allow, then installs. To go past a range, change it with
-`bead add 'Foo>=2'`.
+`carmel add 'Foo>=2'`.
 ",
-        "exec" => "Usage: bead exec [--] COMMAND [ARGS...]
-
-Runs COMMAND with the project's perl first in PATH and its modules (from the artifact repository) on
-PERL5LIB, as `carmel exec` does, in place of the shell's PERL5LIB (set BEAD_KEEP_PERL5LIB=1 to
-keep it after them). Run `bead install` first.
-",
-        "run" => "Usage: bead run [--with MODULE]... [--refresh] [--script] SCRIPT|-e CODE|COMMAND [ARGS...]
-
-Runs a perl script (a .pl or .t file, a file with a perl #!), or perl switches such as
--e '...' or -MFoo, with the project's perl and modules; anything else runs as with
-`bead exec` (bead run plackup). Run `bead install` first.
-
-A script that declares its modules, or a run with --with, gets an environment of its own,
-inside a project or not (the project's modules aren't in it), as uv run does:
-
-  =for cpanfile
-  Plack>=1.0
-  perl>=5.036
-
-  =cut
-
-A line is a module, optionally with a version range (as --with takes it), or a cpanfile
-line (requires 'Foo', url => ...). The block ends at a blank line; =begin cpanfile ...
-=end cpanfile takes blank lines too. The modules are built into the artifact repository once; later runs start at once. Outside a project, a
-script without a block runs with core modules only.
-
-  --with MODULE   also install MODULE (Foo, or 'Foo>=1.0'); repeatable
-  --refresh       resolve the script's modules again (newer releases)
-  --script        the target is a script file, for a #! line:
-                  #!/usr/bin/env -S bead run --script
-",
-        "remove" | "rm" => "Usage: bead remove MODULE...
+        "remove" | "rm" => "Usage: carmel remove MODULE...
 
 Removes the modules' requires lines from the cpanfile (any phase), then installs and
 rewrites cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
 ",
-        "diff" => "Usage: bead diff [REF | OLD NEW] [--no-changes] [--code[=MODULE,...]]
-
-Shows what changed in cpanfile.snapshot: added, removed and upgraded dists, with what
-each upgraded dist's changelog adds. With no arguments it compares against git's HEAD;
-REF compares against that commit, and OLD NEW compares two snapshot files.
-
-  --no-changes            the list of changes only, without the changelog entries
-  --code[=MODULE,...]     the code diff of each upgraded dist (or of the dists providing
-                          MODULEs) between its old and new release, instead of changelogs
-",
-        "test-deps" => "Usage: bead test-deps [-j N] [--timeout SECONDS] [MODULE...]
+        "test-deps" => "Usage: carmel test-deps [-j N] [--timeout SECONDS] [MODULE...]
 
 Runs the test suites of the project's dependencies (all of them, or the named modules'
 dists) against exactly the project's set of modules, several at a time. The suites' own
 requirements are pinned in cpanfile.snapshot, so the next run tests against the same set;
-`bead install` keeps them, and `bead update` lets them go.
+`carmel install` keeps them, and `carmel update` lets them go.
 
   -j N               run N suites at a time (default: the number of CPUs)
-  --timeout SECONDS  stop a suite that runs longer than this
+  --timeout SECONDS  stop a suite that runs longer than this (default: 1800)
 ",
         _ => return None,
     })
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// Integrity hashes (cpanfile.snapshot.sha256) are on unless BEAD_NO_INTEGRITY is set.
@@ -1206,6 +1176,27 @@ impl App {
             .clone()
     }
 
+    /// The command the user ran, for the commands an error suggests: `bead` for bead's own
+    /// commands, `carmel` or `carton` under those front ends
+    fn prog(&self) -> &'static str {
+        if native() {
+            "bead"
+        } else if self.carton.is_some() {
+            "carton"
+        } else {
+            "carmel"
+        }
+    }
+
+    /// What rebuilds `package`'s artifact `how`: Carmel's reinstall. bead's own commands and
+    /// Carton have none: the lock at `lock` is what to check
+    fn reinstall_hint(&self, package: &str, how: &str, lock: &Path) -> String {
+        match self.prog() {
+            "carmel" => format!("`carmel reinstall {package}` rebuilds it {how}."),
+            _ => format!("if {} changed by mistake, restore it from version control.", lock.display()),
+        }
+    }
+
     /// Why `module` couldn't be looked up, when it's the network: the engine reached no
     /// source for it, or an index to say what's latest didn't download. Not a source the
     /// run may not ask (mirror-only, --cached): that's not asked at all.
@@ -1736,7 +1727,7 @@ impl App {
             match a.as_str() {
                 // Carmel #57; --deployment is carton's name for it
                 "--frozen" | "--deployment" => self.frozen.set(true),
-                _ => bail!("Usage: carmel install [--frozen]\n"),
+                _ => bail!("Usage: {} install [--frozen]\n", self.prog()),
             }
         }
         self.prefer_latest.set(true);
@@ -1744,7 +1735,7 @@ impl App {
             if native() {
                 bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot.\n");
             }
-            bail!("carmel install --frozen needs cpanfile.snapshot. Run `carmel install` first.\n");
+            bail!("{p} install --frozen needs cpanfile.snapshot. Run `{p} install` first.\n", p = self.prog());
         }
         match self.snapshot()? {
             Some(s) => self.update_dependencies(self.requirements()?, Some(&s)),
@@ -1866,7 +1857,7 @@ impl App {
     /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.
     fn cmd_remove(&self, args: &[String]) -> Result<()> {
         if args.is_empty() || args.iter().any(|a| a.starts_with('-')) {
-            bail!("Usage: carmel remove Module...\n");
+            bail!("Usage: {} remove {}\n", self.prog(), if native() { "MODULE..." } else { "Module..." });
         }
         let path = self.cpanfile_path();
         let old = read_cpanfile(&path)?.ok_or_else(|| anyhow!("Can't read {}: no such file\n", path.display()))?;
@@ -2270,7 +2261,10 @@ impl App {
             {
                 let new: Vec<&str> = keys.iter().map(String::as_str).filter(|m| s.find_module(m).is_none()).collect();
                 if !new.is_empty() {
-                    bail!("{} not in cpanfile.snapshot (install --frozen). Run `carmel install` to update the snapshot.\n", new.join(", "));
+                    if native() {
+                        bail!("{} not in cpanfile.snapshot, and --frozen installs only what it pins. Run `bead install` without --frozen to update the snapshot.\n", new.join(", "));
+                    }
+                    bail!("{} not in cpanfile.snapshot (install --frozen). Run `{} install` to update the snapshot.\n", new.join(", "), self.prog());
                 }
             }
             if !test_deps && prev.as_ref() == Some(&keys) && native() {
@@ -2306,7 +2300,8 @@ impl App {
                     bail!("Can't find an artifact for {list}\nInstalling them failed. See {} for details.\n", log.display());
                 }
                 bail!(
-                    "Can't find an artifact for {list}\nYou need to run `carmel install` first to get the modules installed and artifacts built.\n"
+                    "Can't find an artifact for {list}\nYou need to run `{} install` first to get the modules installed and artifacts built.\n",
+                    self.prog()
                 );
             }
             if !native() && !test_deps {
@@ -2396,10 +2391,10 @@ impl App {
             let got = a.sha256().map(String::from).or_else(|| self.cached_archives(p).first().and_then(|f| crate::perls::sha256_file(f).ok()));
             match (got, old.get(p).cloned()) {
                 (Some(got), Some(want)) if got != want => bail!(
-                    "the artifact {} was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; `carmel reinstall {}` rebuilds it from a fresh download.\n",
+                    "the artifact {} was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; {}\n",
                     a.distname(),
                     path.display(),
-                    a.package()
+                    self.reinstall_hint(a.package(), "from a fresh download", &path)
                 ),
                 (Some(h), _) | (None, Some(h)) => {
                     new.insert(p.to_string(), h);
@@ -2443,7 +2438,7 @@ impl App {
                 self.integrity_path().display(),
                 extra[0],
                 self.snapshot_path().display(),
-                if native() { "bead" } else { "carmel" }
+                self.prog()
             );
         }
         for a in artifacts {
@@ -2451,10 +2446,10 @@ impl App {
             if !same_pause_path(a.pathname(), want) && lock.contains_key(want) {
                 let got = if a.pathname().is_empty() { "another source".to_string() } else { a.pathname().to_string() };
                 bail!(
-                    "the artifact {} was built from {got}, but cpanfile.snapshot locks {want} and {} has its hash. `carmel reinstall {}` rebuilds it from the snapshot's archive.\n",
+                    "the artifact {} was built from {got}, but cpanfile.snapshot locks {want} and {} has its hash. {}\n",
                     a.distname(),
                     self.integrity_path().display(),
-                    a.package()
+                    capitalize(&self.reinstall_hint(a.package(), "from the snapshot's archive", &self.integrity_path()))
                 );
             }
         }
