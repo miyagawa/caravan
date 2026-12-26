@@ -208,8 +208,12 @@ It builds any missing test requirements and records their versions in
 entries while the suites still need them and the versions still fit. A full
 `bead update` drops the test-only entries.
 
-The extra modules go on `@INC` only for the tests. `bead carmel test-deps`
-also uses them for the tests but leaves the snapshot and `MySetup` unchanged.
+The extra modules go on `@INC` only for the tests. As under `bead exec`, the
+suites run with `PERL5OPT=-MBead::Isolate`, so site_perl is off `@INC` and a
+suite loads only the resolved set and perl's core library; the shell's own
+PERL5OPT isn't passed on. `bead carmel test-deps` also uses the extra modules
+for the tests but leaves the snapshot and `MySetup` unchanged, and runs the
+suites without Bead::Isolate, as Carmel does.
 Suites run in parallel (`-j`). bead logs each suite separately, prints a summary
 and exits with a failure status if any suite fails.
 

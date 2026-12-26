@@ -4148,6 +4148,20 @@ impl App {
 
         let perl = self.perl().path.clone();
         let env_path = format!("{}{}", path.iter().map(|p| format!("{p}:")).collect::<String>(), std::env::var("PATH").unwrap_or_default());
+        // bead's own: site_perl off @INC, as `bead exec` has it, so a suite only loads what
+        // the project resolved (and perl's core library)
+        let mut isolate = vec![];
+        if native() {
+            let rt = exec_runtime("bead", BEAD_RUNTIME)?;
+            let rt = rt.display().to_string();
+            let perl = self.perl();
+            let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
+            // -I in PERL5OPT too, unless the path has whitespace (perl splits PERL5OPT on it),
+            // for a test that clears PERL5LIB
+            let opt = if rt.contains(char::is_whitespace) { "-MBead::Isolate".to_string() } else { format!("-I{rt} -MBead::Isolate") };
+            isolate = vec![("PERL5OPT".to_string(), opt), ("BEAD_HIDE_INC".to_string(), hide.join(":"))];
+            inc.insert(0, rt);
+        }
         let perl5lib = inc.join(":");
         let queue = std::sync::Mutex::new(targets.iter().map(|a| (a.distname(), a.path.clone())).collect::<Vec<_>>());
         let failed = std::sync::Mutex::new(vec![]);
@@ -4164,7 +4178,7 @@ impl App {
                     // a disposable copy: suites write into their dist dir, and artifacts are immutable
                     let ws = logdir.join(&name);
                     let outcome = match crate::store::copy_tree(&dir, &ws) {
-                        Ok(()) => run_tests(&perl, &ws, &files, &perl5lib, &env_path, &log, timeout),
+                        Ok(()) => run_tests(&perl, &ws, &files, &perl5lib, &env_path, &isolate, &log, timeout),
                         Err(e) => {
                             let _ = std::fs::write(&log, format!("! Couldn't copy {} to a workspace: {e:#}\n", dir.display()));
                             crate::runner::Outcome::Failed
@@ -4201,7 +4215,10 @@ impl App {
     }
 }
 
-fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, log: &Path, timeout: std::time::Duration) -> crate::runner::Outcome {
+/// `isolate`: PERL5OPT and BEAD_HIDE_INC for Bead::Isolate; empty, the shell's PERL5OPT is
+/// dropped and nothing set in its place
+#[allow(clippy::too_many_arguments)]
+fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, isolate: &[(String, String)], log: &Path, timeout: std::time::Duration) -> crate::runner::Outcome {
     let Ok(logger) = crate::log::Logger::new(log, true, false, false) else { return crate::runner::Outcome::Failed };
     let mut argv = vec![
         perl.display().to_string(),
@@ -4215,8 +4232,8 @@ fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &s
     let spec = crate::runner::Spec {
         argv: crate::runner::Argv::List(argv),
         cwd: dir.to_path_buf(),
-        env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
-        env_remove: vec!["PERL5OPT".into()],
+        env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(isolate.iter().cloned()).collect(),
+        env_remove: if isolate.is_empty() { vec!["PERL5OPT".into()] } else { vec![] },
     };
     crate::runner::run(&logger, &spec, Some(timeout), log.parent().unwrap_or(dir))
 }
