@@ -793,6 +793,13 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
             Err(e) => die(e),
         };
     }
+    // `run COMMAND ARGS...`: what follows the command is its own (`run perl --version`), so
+    // carmel's options are only read before it (`run --help` is still carmel's)
+    let run_args = args
+        .iter()
+        .position(|a| !a.starts_with('-'))
+        .filter(|&i| args[i] == "run" && args.get(i + 1).is_some_and(|c| !c.starts_with('-')))
+        .map(|i| args.split_off(i + 1));
     // Getopt::Long pass_through, permute: these are taken from anywhere; bead's own commands
     // also take -q and -vv (set_native_verbosity read them)
     let mut cmd_override = None;
@@ -852,6 +859,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     };
 
     if cmd == "run" {
+        let args = run_args.unwrap_or(args);
         return match Runner::new().and_then(|r| r.run(&args)) {
             Ok(code) => ExitCode::from(code),
             Err(e) => die(e),
