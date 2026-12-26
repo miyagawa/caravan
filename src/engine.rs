@@ -2422,7 +2422,7 @@ impl Engine {
                     }
                 }
             }
-            None => match self.find_prereqs(job, dir, &b.meta, depth, &want_phases) {
+            None => match self.find_prereqs(job, dir, &b.meta, depth, &want_phases, true) {
                 Ok(d) => d,
                 Err(e) => {
                     job.fail(&format!("{}: {e}", dist.distvname), true);
@@ -2484,8 +2484,8 @@ impl Engine {
             && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none()
             && !self.opts.settings.disabled("split-deps");
         let deps = if split {
-            // its phases merged above; the build phase's alone can't fail
-            let mut build = self.find_prereqs(job, dir, &b.meta, depth, &["build"]).unwrap_or_default();
+            // its phases merged above; the build phase's alone can't fail (nor warn again)
+            let mut build = self.find_prereqs(job, dir, &b.meta, depth, &["build"], false).unwrap_or_default();
             self.merge_with_cpanfile(&mut build, false);
             let names: HashSet<String> = build.iter().map(|d| d.module.clone()).collect();
             let (now, later): (Vec<Dep>, Vec<Dep>) = deps.into_iter().partition(|d| names.contains(&d.module) || d.module == "perl");
@@ -2939,7 +2939,8 @@ impl Engine {
     /// cpanm's extract_meta_prereqs: the first of MYMETA.json, MYMETA.yml (then META.json,
     /// META.yml for a static META) that exists; if that one doesn't load, no deps. Features
     /// are chosen from that file's own (a Makefile.PL may add some to MYMETA).
-    fn find_prereqs(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize, phases: &[&str]) -> Result<Vec<Dep>, String> {
+    /// The dist's requirements in `phases`; `warn`: say so when configure wrote no MYMETA
+    fn find_prereqs(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize, phases: &[&str], warn: bool) -> Result<Vec<Dep>, String> {
         let mut names = vec!["MYMETA.json", "MYMETA.yml"];
         if meta.dynamic_config == Some(false) {
             names.extend(["META.json", "META.yml"]);
@@ -2965,8 +2966,15 @@ impl Engine {
             }
         }
         // (with no build script at all, the caller says that instead)
-        if dir.join("Makefile.PL").exists() || dir.join("Build.PL").exists() {
-            job.fail("No MYMETA file is found after configure. Your toolchain is too old?", false);
+        // cpanm says it with -v; the main CLI always, naming the dist, as its dependencies
+        // are then left out
+        if warn && (dir.join("Makefile.PL").exists() || dir.join("Build.PL").exists()) {
+            if self.opts.ui == crate::event::Ui::MainCli {
+                let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                job.fail(&format!("{name}: No MYMETA file is found after configure, so its dependencies aren't installed. Its toolchain is too old?"), true);
+            } else {
+                job.fail("No MYMETA file is found after configure. Your toolchain is too old?", false);
+            }
         }
         Ok(vec![])
     }
