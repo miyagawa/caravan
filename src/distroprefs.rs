@@ -127,6 +127,8 @@ pub struct Prefs {
     docs: Vec<Arc<Doc>>,
     /// problems reading the files: reported once, by the first build that looks
     load_warnings: Mutex<Vec<String>>,
+    /// the YAML files that don't parse (`check`)
+    unreadable: Vec<String>,
     /// perlconfig names some document matches on (perl::Perl has only a few of %Config)
     config_keys: Vec<String>,
     cache: Mutex<HashMap<(PathBuf, String), Found>>,
@@ -233,6 +235,7 @@ impl Prefs {
     pub fn load(dirs: &[PathBuf]) -> Prefs {
         let mut docs = vec![];
         let mut warnings = vec![];
+        let mut unreadable = vec![];
         let mut keys = HashSet::new();
         for root in dirs {
             let mut files = vec![];
@@ -249,6 +252,7 @@ impl Prefs {
                     Ok(v) => v,
                     Err(e) => {
                         warnings.push(format!("Error reading distroprefs file {}, skipping: {e}", path.display()));
+                        unreadable.push(format!("distroprefs file {} can't be read: {e}", path.display()));
                         continue;
                     }
                 };
@@ -272,7 +276,16 @@ impl Prefs {
         }
         let mut config_keys: Vec<String> = keys.into_iter().collect();
         config_keys.sort();
-        Prefs { docs, load_warnings: Mutex::new(warnings), config_keys, cache: Default::default(), config: Default::default(), warned: Default::default() }
+        Prefs { docs, load_warnings: Mutex::new(warnings), unreadable, config_keys, cache: Default::default(), config: Default::default(), warned: Default::default() }
+    }
+
+    /// Err when a file doesn't parse: a project command stops there rather than build
+    /// without the recipes in it (CPAN.pm, and bead's other commands, warn and skip it)
+    pub fn check(&self) -> Result<(), String> {
+        match self.unreadable.as_slice() {
+            [] => Ok(()),
+            errs => Err(format!("{}\nFix it, or move it out of the prefs directory.", errs.join("\n"))),
+        }
     }
 
     /// Reading the files went wrong: what to say, the first time it's asked
@@ -755,6 +768,8 @@ mod tests {
         assert_eq!(a.args_for("pl").map(String::as_str), Some("A A2"));
         let w = p.take_load_warnings();
         assert!(w.iter().any(|w| w.contains("bad.yml")), "{w:?}");
+        let e = p.check().unwrap_err();
+        assert!(e.starts_with("distroprefs file ") && e.contains("bad.yml can't be read: YAML: ") && !e.contains("re.yml"), "{e}");
         assert!(w.iter().any(|w| w.contains("re.yml[0]")), "{w:?}");
     }
 

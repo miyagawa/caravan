@@ -827,6 +827,10 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     } else {
         None
     };
+    // a recipe file that doesn't parse: stop, rather than build without its recipes
+    if writes_snapshot && let Err(e) = crate::distroprefs::for_project(app.prefs_root().as_deref()).check() {
+        return die(anyhow!("{e}\n"));
+    }
 
     if cmd == "run" {
         let args = run_args.unwrap_or(args);

@@ -745,6 +745,10 @@ project's directory don't, and `distroprefs::for_project` keeps one loaded set p
 `not_` forms) applies, as in CPAN.pm. It's looked up from the release's PAUSE path, so
 the engine knows before fetching whether a release is `disabled` or which artifact it
 needs, and the Carmel resolver finds the same answer from an artifact's pathname.
+A `.yml` file that doesn't parse is skipped with a warning, as CPAN.pm does, except by
+the commands that write the snapshot under bead's own and the carmel front ends (install,
+add, remove, update, reinstall, test-deps, `audit --fix`; carton's front end warns):
+`Prefs::check` stops those before anything is resolved, naming the file, so a hot install that builds nothing doesn't hide it.
 
 What a recipe does: `pl.args` is the configure arguments unless the cpanfile has
 `configure_args` for the dist (the project's options win); `pl`/`make`/`test`/`install`

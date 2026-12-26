@@ -209,6 +209,15 @@ CF
     $dir->child('vendor/prefs/old.dd')->spew("\$VAR1 = [];\n");
     $app->cmd($bead, "install");
     like $out->(), qr/bead reads only YAML distroprefs; skipping .*old\.dd/, "a Data::Dumper file is reported, not read";
+
+    # a YAML file that doesn't parse stops the install, even when nothing is built
+    $dir->child('vendor/prefs/broken.yml')->spew("---\nmatch: [unclosed\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0, "a broken recipe file is an error";
+    like $app->stderr, qr{^distroprefs file \S+/vendor/prefs/broken\.yml can't be read: YAML: .*line \d+.*\nFix it, or move it out of the prefs directory\.$}m, "naming the file" or diag $app->stderr;
+    $dir->child('vendor/prefs/broken.yml')->remove;
+    $app->cmd($bead, "install");
+    like $out->(), qr/Bead-Test-PrefOff-1 is disabled/, "without it, the install goes on as before";
 }
 
 # the project's recipes are for its own builds: bead lib, cpanm and cpm in the project's

@@ -924,7 +924,10 @@ commands (`bead install`, `update`, `bead carmel`, `bead carton` and the like) r
 its name in the recipe file's directory, the prefs directory, and the `patches`
 directory next to it (`vendor/patches`, `~/.cpan/patches`). A patch that doesn't
 apply fails the build: `patch` never stops to ask. bead reads YAML only:
-it skips CPAN.pm's `.dd` and `.st` files with a warning.
+it skips CPAN.pm's `.dd` and `.st` files with a warning. A `.yml` file that
+isn't valid YAML stops `bead install`, `add`, `remove` and `update` with an
+error naming the file. CPAN.pm skips such a file with a warning, and so do
+`bead lib`, `bead cpanm`, `bead cpm` and `bead carton`.
 
 * **`match`**: `distribution` (a regex for `AUTHOR/Dist-1.0.tar.gz`), `module`,
   `perl`, `perlconfig`, `env`, and their `not_` forms. `module` matches the
