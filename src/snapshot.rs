@@ -163,7 +163,9 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                     }
                 }
                 St::DistMeta => {
-                    if let Some(p) = line.strip_prefix("    pathname: ") {
+                    // Carton writes `pathname: ` with its trailing space when there's no
+                    // pathname; an editor that strips trailing whitespace leaves `pathname:`
+                    if let Some(p) = line.strip_prefix("    pathname: ").or_else(|| (line == "    pathname:").then_some("")) {
                         // it names the archive in the download cache and on the mirror
                         // (PER-200); a dist from git or a URL has none
                         let d = cur.as_mut().unwrap();
@@ -286,6 +288,21 @@ DISTRIBUTIONS
         assert!(out.contains("      Hash::MultiValue 0.16\n"), "{out}");
         assert!(out.contains("      Carp v1.2.3\n"), "{out}"); // through CMR, as Carton
         assert!(out.contains("      Try::Tiny::ScopeGuard undef\n"), "{out}");
+    }
+
+    #[test]
+    fn empty_pathname_both_forms() {
+        let d = SnapshotDist { name: "Foo-1".into(), provides: [("Foo".to_string(), Some("1".to_string()))].into(), ..Default::default() };
+        let mut s = Snapshot::new();
+        s.add(d);
+        let out = s.emit();
+        // as Carton's emitter: `pathname: ` keeps its trailing space
+        assert!(out.contains("\n    pathname: \n"), "{out:?}");
+        assert_eq!(parse(&out).unwrap().emit(), out);
+        let stripped = out.replace("    pathname: \n", "    pathname:\n");
+        let p = parse(&stripped).unwrap();
+        assert_eq!(p.dists[0].pathname, "");
+        assert_eq!(p.emit(), out);
     }
 
     #[test]
