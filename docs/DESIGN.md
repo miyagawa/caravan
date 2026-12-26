@@ -1197,7 +1197,11 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   MetaCPAN, a public mirror's index; `cooldown::public_cpan`) whose date MetaCPAN doesn't
   give counts as too new (PER-202): a fresh upload is in 02packages and on the mirrors
   before MetaCPAN's API has it, and while MetaCPAN can't be reached nothing is dated. One
-  from a DarkPAN mirror, which MetaCPAN never dates, is used as before. An exemption entry matches the package name, or the dist name of the
+  from a DarkPAN mirror, which MetaCPAN never dates, is used as before. Public CPAN is a
+  fixed host list (`engine::public_cpan_host`): a regional or any other mirror is treated
+  like a DarkPAN for unknown dates, so an upload whose date isn't known yet passes the
+  cooldown there (a dated one is still held back); telling regional mirrors from DarkPANs
+  isn't attempted. An exemption entry matches the package name, or the dist name of the
   release that provides it (`cooldown::applies(module, dist)`: `Plack` covers
   Plack::Request), exactly, with no prefix or wildcard; where the dist isn't known yet
   (the lookahead) only the package name counts. bead.toml rejects an entry with a comma or

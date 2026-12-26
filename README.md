@@ -498,10 +498,12 @@ as too new: a fresh upload reaches the mirrors before MetaCPAN lists it, and
 while MetaCPAN can't be reached no date can be checked. bead takes the newest
 older release with a known date instead, and says so, or fails naming the
 cooldown when there's none. Releases from a DarkPAN mirror aren't on MetaCPAN,
-so bead uses them as they are; the limit only skips one with a known date. A
-regional CPAN mirror (any host but www.cpan.org, cpan.org, cpan.perl.org,
-backpan.perl.org, cpan.cpantesters.org and the metacpan.org hosts) counts as a
-DarkPAN here, so a release from it with no known date is used. The
+so bead uses them as they are; the limit only skips one with a known date.
+Only a fixed list of hosts counts as public CPAN: www.cpan.org, cpan.org,
+cpan.perl.org, backpan.perl.org, cpan.cpantesters.org and the metacpan.org
+hosts. A regional CPAN mirror, or any other mirror, is treated like a DarkPAN
+for unknown upload dates, so an upload whose date isn't known yet passes the
+cooldown there; one with a known date is still held back. The
 limit leaves existing snapshot versions, exact requests such as `== 0.30`, and
 modules from a `dist`, `url` or `git` source alone.
 
