@@ -356,7 +356,9 @@ fn retrying<T>(url: &str, retries: u32, mut f: impl FnMut() -> Result<T, Fail>) 
 impl Http {
     /// A client that goes through the proxy the environment names, as curl, cpanm and cpm do:
     /// `https_proxy`/`HTTPS_PROXY` for https:// urls, `http_proxy`/`HTTP_PROXY` for http://,
-    /// `all_proxy`/`ALL_PROXY` for either, except for the hosts in `no_proxy`/`NO_PROXY`
+    /// `all_proxy`/`ALL_PROXY` for either, except for the hosts in `no_proxy`/`NO_PROXY`.
+    /// The proxy is an http one or a SOCKS one (`socks5://`, `socks5h://`, `socks4://`,
+    /// `socks4a://`; cpanminus #633).
     /// It retries as BEAD_RETRIES says (`Settings::env`); a project's work, whose bead.toml
     /// may say otherwise, uses `with_retries`.
     pub fn new() -> Http {
@@ -382,11 +384,16 @@ impl Http {
         let via = |names: &[&'static str]| {
             first(names).map(|(k, v)| {
                 let shown = format!("{k}={}", crate::log::mask_uri_passwords(&v));
-                let scheme = v.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
-                let agent = match scheme.as_deref() {
-                    None | Some("http") => ureq::Proxy::new(&v).map(|p| builder().proxy(p).build()).map_err(|e| format!("{shown}: {e}")),
-                    Some(s) => Err(format!("{shown}: bead talks to a proxy over http only, not {s}")),
+                let (scheme, rest) = v.split_once("://").map_or((None, v.as_str()), |(s, r)| (Some(s.to_ascii_lowercase()), r));
+                // socks5h is curl's name for SOCKS5 that leaves the host name to the proxy to
+                // look up, which is what ureq's socks5 does (an IP address aside)
+                let proto = match scheme.as_deref() {
+                    None | Some("http") => Ok("http"),
+                    Some("socks5h" | "socks5" | "socks") => Ok("socks5"),
+                    Some(s @ ("socks4" | "socks4a")) => Ok(s),
+                    Some(s) => Err(format!("{shown}: bead talks to a proxy over http or SOCKS only, not {s}")),
                 };
+                let agent = proto.and_then(|p| ureq::Proxy::new(format!("{p}://{rest}")).map(|p| builder().proxy(p).build()).map_err(|e| format!("{shown}: {e}")));
                 Via { shown, agent }
             })
         };
@@ -977,8 +984,13 @@ mod tests {
         assert_eq!(got.as_deref(), Some(&b"direct"[..]));
         server.join().unwrap();
 
-        let e = http_with(&[("https_proxy", "socks5://127.0.0.1:1080")]).get("https://example.invalid/x").unwrap_err().to_string();
-        assert!(e.contains("https_proxy=socks5://127.0.0.1:1080: bead talks to a proxy over http only"), "{e}");
+        let e = http_with(&[("https_proxy", "https://127.0.0.1:1080")]).get("https://example.invalid/x").unwrap_err().to_string();
+        assert!(e.contains("https_proxy=https://127.0.0.1:1080: bead talks to a proxy over http or SOCKS only, not https"), "{e}");
+
+        let started = std::time::Instant::now();
+        let e = http_with(&[("ALL_PROXY", "SOCKS5H://127.0.0.1:1")]).get("http://example.invalid/x").unwrap_err().to_string();
+        assert!(e.contains("through the proxy ALL_PROXY=SOCKS5H://127.0.0.1:1"), "{e}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "a refused SOCKS proxy isn't tried again: {:?}", started.elapsed());
     }
 
     #[test]
@@ -1079,5 +1091,62 @@ mod tests {
         assert_eq!(got.as_deref(), Some(&b"proxied"[..]));
         let reqs = server.join().unwrap();
         assert!(reqs[0].starts_with("get http://mirror.invalid/modules/x.json?q=1 http/1.1"), "{reqs:?}");
+    }
+
+    /// A SOCKS5 server (no auth) for one connection: it connects to 127.0.0.1 at the port
+    /// asked for, whatever the host, and says which host and port it was asked for
+    fn socks5_server() -> (u16, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut head = [0u8; 2];
+            c.read_exact(&mut head).unwrap();
+            let mut methods = vec![0u8; head[1] as usize];
+            c.read_exact(&mut methods).unwrap();
+            c.write_all(&[5, 0]).unwrap();
+            let mut req = [0u8; 4];
+            c.read_exact(&mut req).unwrap();
+            assert_eq!(&req[..3], &[5, 1, 0], "CONNECT");
+            let host = match req[3] {
+                3 => {
+                    let mut n = [0u8; 1];
+                    c.read_exact(&mut n).unwrap();
+                    let mut name = vec![0u8; n[0] as usize];
+                    c.read_exact(&mut name).unwrap();
+                    String::from_utf8(name).unwrap()
+                }
+                1 => {
+                    let mut ip = [0u8; 4];
+                    c.read_exact(&mut ip).unwrap();
+                    std::net::Ipv4Addr::from(ip).to_string()
+                }
+                t => panic!("address type {t}"),
+            };
+            let mut p = [0u8; 2];
+            c.read_exact(&mut p).unwrap();
+            let target_port = u16::from_be_bytes(p);
+            let mut t = std::net::TcpStream::connect(("127.0.0.1", target_port)).unwrap();
+            c.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+            let (mut c2, mut t2) = (c.try_clone().unwrap(), t.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut c2, &mut t2);
+            });
+            let _ = std::io::copy(&mut t, &mut c);
+            format!("{host}:{target_port}")
+        });
+        (port, server)
+    }
+
+    /// a socks5h:// proxy is asked to connect to the url's host by name (cpanminus #633)
+    #[test]
+    fn socks_proxy() {
+        let (port, server) = gzip_server(1, b"through socks");
+        let (socks, proxy) = socks5_server();
+        let got = http_with(&[("all_proxy", &format!("socks5h://127.0.0.1:{socks}"))]).get(&format!("http://mirror.invalid:{port}/x.json")).unwrap();
+        assert_eq!(got.as_deref(), Some(&b"through socks"[..]));
+        assert_eq!(proxy.join().unwrap(), format!("mirror.invalid:{port}"));
+        assert!(server.join().unwrap()[0].starts_with("get /x.json http/1.1"), "asked for the path, not the url");
     }
 }

@@ -108,7 +108,8 @@ runtime/           Perl modules bead installs for exec and builds (Bead::Isolate
 
 ### Crates
 
-clap (CLI), ureq with rustls (ring) and webpki roots (HTTP, no OpenSSL; proxies,
+clap (CLI), ureq with rustls (ring) and webpki roots (HTTP, no OpenSSL; http and SOCKS
+proxies, the latter through ureq's `socks-proxy` feature and the pure-Rust socks crate;
 SSL_CERT_FILE and SSL_CERT_DIR from the environment), rustls-native-certs (the system's
 trusted CAs, cpm #249), flate2 with its Rust
 backend, bzip2-rs, tar, zip, serde_json, yaml-rust2 (META.yml, distroprefs), toml (bead.toml),

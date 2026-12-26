@@ -51,7 +51,8 @@ same rules apply to every command, including `bead cpanm`, `bead cpm`,
 - **HTTP proxies and extra CAs come from the environment.** bead goes through
   the proxy `https_proxy`, `http_proxy` or `all_proxy` names (in either case),
   except to the hosts `no_proxy` lists, as curl, cpanm and cpm do. The proxy is
-  reached over plain http; SOCKS and `https://` proxies aren't supported. A
+  an http one or a SOCKS one (`socks5://`, `socks5h://`, `socks4://`,
+  `socks4a://`); `https://` proxies aren't supported. A
   proxy that refuses the connection fails the fetch at once, and the error
   names it. bead trusts the root certificates built into it and the ones the
   system trusts: a CA added to the macOS keychain, the Windows store, or a Linux
@@ -1321,7 +1322,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_MIRROR` | The mirror to use in place of public CPAN's, a URL or a directory, for every command: `bead cpanm`, `bead cpm`, `bead lib install` and `bead tool install` when no `--mirror` is given, and a project's fallback after the cpanfile's `mirror` line (its only mirror without one). `--mirror` and the cpanfile's `mirror` win over it. Package lookups on cpanmetadb and MetaCPAN still happen, as with `--mirror`; add `--mirror-only` (or `BEAD_MIRROR_ONLY=1` in a project with a `mirror` line) to keep to the mirror. Environment only. |
 | `BEAD_PERL` | Choose a perl by version or path. |
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. `0` overrides bead.toml. bead.toml: `perl.download = false`. |
-| `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |
+| `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`, or a SOCKS proxy: `socks5://[user:password@]host:port` (`socks5h://` and `socks://` are the same; the proxy looks the host name up), `socks4://` (bead looks the host up) or `socks4a://`. The SOCKS port defaults to 1080. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |
 | `no_proxy` | Comma-separated hosts reached without the proxy: a name also covers its subdomains (`example.com`, `.example.com`), an IP or CIDR block (`10.0.0.0/8`) the addresses in it, `host:port` that port only, and `*` every host. |
 | `SSL_CERT_FILE` | A PEM file of CA certificates (a company's, a TLS-inspecting proxy's) to trust besides bead's built-in roots. With it (or `SSL_CERT_DIR`) set, bead doesn't read the system's certificate store. A file bead can't read is reported and ignored. |
 | `SSL_CERT_DIR` | Directories of PEM files of CA certificates, colon-separated (an OpenSSL `-CApath` directory works), trusted as `SSL_CERT_FILE`'s are. |
