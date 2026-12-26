@@ -1080,6 +1080,9 @@ bead carmel exec -- prove -lr t
 You can also symlink `cpanm`, `cpm`, `carton` or `carmel` to the bead executable.
 Running it under that name selects the corresponding commands and options.
 
+* A bare word is a module name even when a file of that name is in the
+  current directory, in every command (cpanm and cpm take the file). Name a
+  local archive as a path (`./foo`) or by its archive name (`Foo-1.0.tar.gz`).
 * `bead cpanm` reads its targets from stdin when none are given and stdin isn't
   a terminal, as cpanm does: `cpan-outdated -p | bead cpanm`.
 * `bead cpanm -U` also removes the module's install record (`.meta/<dist>`),

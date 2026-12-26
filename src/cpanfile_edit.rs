@@ -24,9 +24,9 @@ pub enum Source {
     Git { url: String, git_ref: Option<String> },
 }
 
-const ARCHIVE: [&str; 5] = [".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".zip"];
+const ARCHIVE: [&str; 6] = [".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar", ".zip"];
 
-fn is_archive(s: &str) -> bool {
+pub(crate) fn is_archive(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     ARCHIVE.iter().any(|e| l.ends_with(e))
 }

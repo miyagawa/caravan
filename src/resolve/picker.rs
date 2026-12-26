@@ -691,9 +691,13 @@ impl Picker {
             d.uris = vec![module.to_string()];
             return dist(Some(d));
         }
-        // a directory (named as a path: `Foo` is a module, `./Foo` a directory), or a file
+        // a directory or a file named as a path (`./Foo`, `/x/Foo`, `sub/Foo-1.0.tar.gz`),
+        // or a bare archive name (`Foo-1.0.tar.gz`). A bare word is a module even when a
+        // file or a directory has its name: `strict` with a ./strict file, or `Digest` with
+        // a `digest` command on a case-insensitive disk, is the module (cpanminus #641,
+        // cpm #217, #252)
         let p = Path::new(module);
-        if ((module.starts_with('.') || module.starts_with('/')) || !p.is_dir())
+        if (module.starts_with('.') || module.contains('/') || (crate::cpanfile_edit::is_archive(module) && p.is_file()))
             && let Some(d) = local_source(p)
         {
             return dist(Some(d));
