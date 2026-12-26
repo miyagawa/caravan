@@ -32,6 +32,7 @@ mod requirements;
 mod runner;
 mod script;
 mod snapshot;
+mod sources;
 mod static_install;
 mod store;
 mod sync;

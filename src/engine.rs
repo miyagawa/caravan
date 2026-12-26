@@ -343,6 +343,8 @@ pub struct Engine {
     pub base: PathBuf,
     cache_dir: PathBuf,
     mirrors: Vec<String>,
+    /// which services lookups may ask (`crate::sources`)
+    sources: crate::sources::Sources,
     search_inc: Vec<String>,
     perl_lib_dirs: Vec<String>,
     /// env for all build subprocesses (local::lib etc.)
@@ -487,6 +489,13 @@ impl Engine {
             opts.mirrors.push("https://www.cpan.org/".into());
         }
         let mirrors: Vec<String> = opts.mirrors.iter().map(|m| m.trim_end_matches('/').to_string()).collect();
+        // what the run may contact (PER-155): the cooldown's and the perl ceiling's MetaCPAN
+        // requests go by the process-wide mode, which this makes at least as strict
+        let sources = crate::sources::Sources::for_mirrors(
+            if opts.mirror_only { crate::sources::Mode::MirrorOnly } else { crate::sources::Mode::Normal },
+            &mirrors.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        crate::sources::restrict(&sources);
 
         // work directory and build.log, laid out like ~/.cpanm
         let home = paths.home.clone();
@@ -533,6 +542,7 @@ impl Engine {
             base,
             cache_dir: paths.cache_dir,
             mirrors,
+            sources,
             search_inc: vec![],
             perl_lib_dirs: vec![],
             env: vec![],
@@ -1421,6 +1431,7 @@ impl Engine {
         };
         // a module whose dev releases count is looked up on MetaCPAN, which knows them
         if !self.opts.dev_release
+            && self.sources.allows(crate::sources::Service::MetaCPAN)
             && (self.opts.dev_modules.iter().any(|m| m == module) || self.cpanfile_global.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dev))
             && let Some(d) = self.search_metacpan_dev(job, module, version, true)
         {
@@ -1765,7 +1776,8 @@ impl Engine {
         {
             v.push(Lookup::Preferred(m.clone()));
         }
-        if !self.opts.mirror_only {
+        // mirror-only: the mirrors' indexes, not cpanmetadb or MetaCPAN (crate::sources)
+        if self.sources.allows(crate::sources::Service::MetaDB) {
             if self.opts.dev_release || self.opts.metacpan {
                 v.extend([Lookup::MetaCPAN, Lookup::MetaDB]);
             } else {

@@ -212,6 +212,10 @@ pub fn resolve(spec: &str) -> Result<Option<PathBuf>> {
     if downloads_disabled() {
         bail!("perl {spec} isn't installed and BEAD_NO_PERL_DOWNLOAD is set: run `bead perl install {spec}`");
     }
+    // --cached is offline (PER-155)
+    if !crate::sources::allowed(crate::sources::Service::GitHub) {
+        bail!("perl {spec} isn't installed, and {}: run `bead perl install {spec}` first", crate::sources::current().why());
+    }
     eprintln!("---> perl {spec} isn't installed; installing it");
     Ok(Some(install(spec, false)?.perl))
 }

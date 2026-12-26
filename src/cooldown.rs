@@ -312,6 +312,10 @@ fn metacpan_get(http: &Http, url: &str) -> Option<String> {
     if METACPAN_DOWN.load(Ordering::Relaxed) {
         return None;
     }
+    // mirror-only with a DarkPAN, or --cached: its release names stay off MetaCPAN (PER-155)
+    if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
+        return None;
+    }
     match http.get_string(&web(url)) {
         Ok(t) => t,
         Err(e) => {
@@ -508,6 +512,9 @@ fn history_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<V
     use crate::version::Version;
     let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
     let req = crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default();
+    if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
+        return None;
+    }
     let text = http.get_string(&web(&format!("https://cpanmetadb.plackperl.org/v1.0/history/{package}"))).ok()??;
     let mut cands: Vec<(Version, String, String)> = text
         .lines()

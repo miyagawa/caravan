@@ -292,6 +292,9 @@ pub struct Data {
 }
 
 pub fn load_data(cache: &Path, fetch: Fetch) -> Result<Data> {
+    // --cached is offline: the copies cached before (PER-155). Mirror-only fetches them, as
+    // the feeds are fetched whole and send no package names
+    let fetch = if crate::sources::allowed(crate::sources::Service::Cpansa) { fetch } else { Fetch::CachedOnly };
     let http = crate::http::Http::new();
     let dir = cache.join("audit");
     let rel_url = std::env::var("BEAD_AUDIT_RELEASE_URL").unwrap_or_else(|_| RELEASE_URL.into());
