@@ -1105,9 +1105,10 @@ impl Engine {
                 job.diag(&format!("! Couldn't reach any source to look {module} up:{list}\n"), !self.opts.no_summary);
                 self.unreachable.lock().unwrap().insert(module.to_string(), errors);
             }
-            // a git target that didn't clone
+            // a git target that didn't clone: the clone's failure said why (cpanminus #447)
             if let Some(e) = take_fetch_error() {
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), e);
+                return Next::Done(w, DepOutcome::Failed);
             }
             // the main CLI explains a missing module itself
             job.fail(&format!("Couldn't find module or a distribution {what}"), !self.opts.no_summary);
