@@ -132,7 +132,7 @@ fn install(args: &[String]) -> ExitCode {
             "--pp" | "--pureperl" | "--pureperl-only" => x.pure_perl = true,
             "--man-pages" => x.man_pages = true,
             "--feature" => a.features.push(need!()),
-            "--show-build-log-on-failure" => a.show_build_log_on_failure = true,
+            "--show-build-log-on-failure" => a.show_logs = true,
             "-v" | "--verbose" => verbose = true,
             "--progress" => match need!().as_str() {
                 p @ ("auto" | "tty" | "plain") => progress = p.to_string(),

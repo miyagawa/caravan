@@ -359,11 +359,11 @@ pub(crate) struct ProjectInstallArgs {
     #[arg(short = 'f', long)]
     force: bool,
     /// Print the end of the build log on failure
-    #[arg(long, overrides_with = "no_show_build_log_on_failure")]
-    show_build_log_on_failure: bool,
+    #[arg(long, overrides_with = "no_show_logs")]
+    show_logs: bool,
     /// Omit the build log on failure
     #[arg(long)]
-    no_show_build_log_on_failure: bool,
+    no_show_logs: bool,
     /// Show each dist's steps; -vv also shows the build commands' output
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -439,9 +439,9 @@ pub(crate) struct InstallArgs {
     /// Enable all optional features of the targets
     all_features: bool,
     /// Print the failing steps' build log tails (default when stderr isn't a terminal)
-    show_build_log_on_failure: bool,
+    show_logs: bool,
     /// Don't print build log tails on failure
-    no_show_build_log_on_failure: bool,
+    no_show_logs: bool,
     /// Show each build's output
     verbose: bool,
     /// Print only errors
@@ -1025,9 +1025,9 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         Ok(c) => c,
         Err(code) => return code,
     };
-    let show_build_log = if a.show_build_log_on_failure {
+    let show_logs = if a.show_logs {
         Some(true)
-    } else if a.no_show_build_log_on_failure {
+    } else if a.no_show_logs {
         Some(false)
     } else {
         None
@@ -1049,7 +1049,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    ctx.opts = carmel::ProjectOpts { jobs: a.jobs, test, force: a.force, show_build_log, features, with_test: a.with_test, with_develop: a.with_develop };
+    ctx.opts = carmel::ProjectOpts { jobs: a.jobs, test, force: a.force, show_logs, features, with_test: a.with_test, with_develop: a.with_develop };
     if a.force && !ctx.tests_on() {
         eprintln!("error: -f/--force installs a distribution whose tests fail, and tests are off: add --test (-t)");
         return ExitCode::from(2);
@@ -1321,11 +1321,11 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let cpm = event::cpm::mode().is_some();
     if cpm {
         let _ = log::take_failures();
-    } else if ok && !a.show_build_log_on_failure {
+    } else if ok && !a.show_logs {
         // the targets installed: a failure on the way didn't matter, so its log tail isn't news
         let _ = log::take_failures();
     } else if !a.verbose {
-        log::print_failures(if a.show_build_log_on_failure { Some(true) } else if a.no_show_build_log_on_failure { Some(false) } else { None });
+        log::print_failures(if a.show_logs { Some(true) } else if a.no_show_logs { Some(false) } else { None });
     }
     // bead lib install: after the steps' own lines, which targets the failure stopped
     if lib_install && !ok {
@@ -1420,7 +1420,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         }
         event::report(false, event::Ui::Compat, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: None });
         if !ok || failed_any || event::cpm::any_failed() {
-            event::cpm::after_failure(&bead_home().join("build.log"), a.show_build_log_on_failure);
+            event::cpm::after_failure(&bead_home().join("build.log"), a.show_logs);
         }
     } else {
         // the dists that went in, not those that were to (PER-205)

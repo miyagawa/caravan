@@ -333,8 +333,8 @@ pub struct ProjectOpts {
     /// --test / --no-test; None: bead.toml's `test`, else off (`run_tests`)
     pub test: Option<bool>,
     pub force: bool,
-    /// Some(true/false): --show-build-log-on-failure / --no-show-build-log-on-failure
-    pub show_build_log: Option<bool>,
+    /// Some(true/false): --show-logs / --no-show-logs
+    pub show_logs: Option<bool>,
     /// the cpanfile features installed. The snapshot pins every feature; these say which go
     /// on @INC, as uv sync --extra does (`selected_features`)
     pub features: FeatureChoice,
@@ -1444,7 +1444,7 @@ impl App {
         self.built.set(self.built.get() + built - b.counted);
         b.counted = built;
         if !ok {
-            crate::log::print_failures(self.ctx.opts.show_build_log);
+            crate::log::print_failures(self.ctx.opts.show_logs);
         }
         *self.bailed.borrow_mut() = b.engine.bailed();
         *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();

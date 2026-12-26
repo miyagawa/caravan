@@ -119,11 +119,11 @@ pub(crate) struct LibInstallArgs {
     #[arg(long)]
     use_install_command: bool,
     /// Print the end of the build log on failure
-    #[arg(long, overrides_with = "no_show_build_log_on_failure")]
-    show_build_log_on_failure: bool,
+    #[arg(long, overrides_with = "no_show_logs")]
+    show_logs: bool,
     /// Omit the build log on failure
     #[arg(long)]
-    no_show_build_log_on_failure: bool,
+    no_show_logs: bool,
     /// Show each dist's steps; -vv also shows the build commands' output
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -270,8 +270,8 @@ fn install(a: LibInstallArgs) -> ExitCode {
         with_suggests: a.with_suggests,
         features: a.features,
         all_features: a.all_features,
-        show_build_log_on_failure: a.show_build_log_on_failure,
-        no_show_build_log_on_failure: a.no_show_build_log_on_failure,
+        show_logs: a.show_logs,
+        no_show_logs: a.no_show_logs,
         verbose: a.verbose >= 2 && !a.quiet,
         quiet: a.quiet,
         ..Default::default()

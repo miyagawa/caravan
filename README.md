@@ -1168,7 +1168,7 @@ seconds). Times are rounded to 0.1 seconds.
 ### A distribution builds with cpanm but fails with bead
 
 ```sh
-bead install --show-build-log-on-failure
+bead install --show-logs
 BEAD_DISABLE=all bead install -j 1 -v
 ```
 
@@ -1214,7 +1214,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_NO_AUDIT` | Set to `1` to skip the security advisory checks in `bead update`, `bead list --outdated` and `bead diff`. `bead audit` still runs. |
 | `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. |
 | `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`. |
-| `BEAD_BUILD_LOG_ON_FAILURE` | Set to `1` to show log excerpts or `0` to hide them. By default bead shows them when stderr isn't a terminal, and for bead's own commands on a terminal. |
+| `BEAD_SHOW_LOGS` | Set to `1` to show the end of a failed build's log or `0` to hide it, as `--show-logs` and `--no-show-logs` do. By default bead shows it when stderr isn't a terminal, and for the main CLI on a terminal. |
 | `PERL_CARMEL_CPANFILE` | The cpanfile project commands use, as `--cpanfile` names it. A relative path is from the current directory. |
 | `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out. |
 | `BEAD_TOOL_BIN_DIR` | Where `bead tool install` puts launchers. Defaults to `$BEAD_HOME/bin` when `BEAD_HOME` is set, else `$XDG_BIN_HOME`, else `~/.local/bin`. |

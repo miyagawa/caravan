@@ -18,10 +18,10 @@ pub fn take_failures() -> Vec<(String, String)> {
 }
 
 /// Report the failed steps at the end of a run (event::Event::Failures): their log tails when
-/// BEAD_BUILD_LOG_ON_FAILURE is 1, or by default when stderr isn't a terminal (CI) or the
+/// BEAD_SHOW_LOGS is 1, or by default when stderr isn't a terminal (CI) or the
 /// status line replaced the step lines, and it isn't 0. `force` overrides both.
 pub fn print_failures(force: Option<bool>) {
-    let env = std::env::var("BEAD_BUILD_LOG_ON_FAILURE").ok();
+    let env = std::env::var("BEAD_SHOW_LOGS").ok();
     let tails = force.unwrap_or_else(|| match env.as_deref() {
         Some("1") => true,
         Some("0") => false,
