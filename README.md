@@ -796,8 +796,8 @@ and can download it. `bead lib` and `bead cpm install -g` don't: they use
 
 bead downloads [ready-to-use perls](https://github.com/skaji/relocatable-perl)
 into `~/.bead/perls/` and checks GitHub's SHA-256 checksum. If there's no
-published checksum, bead records the first download's checksum and refuses a
-different one later.
+published checksum, as for releases before 5.42, bead records the first
+download's checksum and refuses a different one later.
 
 ### One snapshot for several perls and platforms
 
