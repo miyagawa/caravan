@@ -821,9 +821,11 @@ fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     // SAFETY: two valid NUL-terminated paths.
     let r = unsafe { libc::renamex_np(ca.as_ptr(), cb.as_ptr(), libc::RENAME_SWAP) };
+    // the raw syscall, not libc's wrapper: musl has no renameat2, so the static musl build
+    // wouldn't link
     #[cfg(target_os = "linux")]
     // SAFETY: two valid NUL-terminated paths, relative to the cwd.
-    let r = unsafe { libc::renameat2(libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_EXCHANGE) };
+    let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_EXCHANGE) } as i32;
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let r = -1;
     if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
