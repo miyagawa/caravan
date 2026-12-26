@@ -809,6 +809,35 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
 - Decided (user, 2026-12-23):
   - #55: a cpanfile `mirror` is searched first, CPAN is the fallback, so pins work.
     `BEAD_MIRROR_ONLY=1` keeps DarkPAN-only.
+- Sources (`sources.rs`, PER-155): one policy says which services each mode may contact,
+  and every lookup goes through it. The modes are normal, mirror-only (`BEAD_MIRROR_ONLY`,
+  `--mirror-only`, Carton's `--cached`) and offline (`bead install --cached`, whose mirror
+  is vendor/cache, and `bead package --cached`, which copies from the download cache).
+
+  | service | normal | mirror-only | offline |
+  |---|---|---|---|
+  | project mirror (02packages, archives) | yes | yes | vendor/cache only |
+  | CPAN's 02packages and archives | yes | no | no |
+  | cpanmetadb / MetaCPAN lookups | yes | no | no |
+  | release data (dates, perl needs, history) | yes | only when the mirror is public CPAN | no |
+  | CPANSA feeds | yes | yes | cached copy only |
+  | GitHub API (relocatable perls) | yes | yes | no |
+
+  Mirror-only with no project mirror is normal. The engine's lookups (`Engine::lookups`, and
+  the dev-release MetaCPAN lookup) ask `Service::MetaDB`/`MetaCPAN`, so `--mirror-only`
+  means what it means in cpanm. The App's lookups go through the same policy:
+  `search_module`'s CPAN-index fallback and its cpanmetadb/MetaCPAN history,
+  `explain_missing`, the perl ceiling's prefetch, `list --outdated` and `bead diff`'s
+  archive fetch, which tries the project mirror and then CPAN as installs do. The
+  cooldown's and the perl ceiling's MetaCPAN and cpanmetadb requests (`cooldown.rs`) are
+  deep in both, so the mode is process-wide (`sources::restrict`, which only ever makes it
+  stricter): the App sets it from its settings, and `Engine::new` from its options. Release
+  data under mirror-only stays allowed for a public CPAN mirror, whose names are public
+  anyway, so `cpanm --mirror-only --cooldown` still dates releases. A DarkPAN's releases go
+  undated, which the cooldown takes as "not public CPAN's, use it" (PER-202). The CPANSA
+  fetch is allowed under mirror-only because it downloads the whole feed and names no
+  package. Offline reads the cached copy. A refused lookup says why: "on the mirror M, and
+  mirror-only is set: CPAN wasn't asked", not "not on CPAN".
   - #60: the artifact repository is `builds/<perl>-<arch>/<PAUSEID>/<Dist-Version>` (see
     "Artifact repository" for the `-pp` and `@<key>` variants).
   - #65: in `install`, a requirement that's not in the snapshot resolves to CPAN's latest,

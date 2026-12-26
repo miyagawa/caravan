@@ -270,6 +270,35 @@ satisfy the cpanfile. `--cached` uses only `vendor/cache` for CPAN archives
 and still allows snapshot updates. Combine them to install the recorded
 versions without CPAN access.
 
+### What bead contacts
+
+By default bead asks the project's mirror first and then public CPAN:
+CPAN's index, cpanmetadb and MetaCPAN. Under a cooldown or a
+`requires 'perl'`, it also asks MetaCPAN for release dates and the perl
+version each release needs. Two modes narrow this:
+
+| Service | Default | `BEAD_MIRROR_ONLY=1` | `--cached` |
+|---|---|---|---|
+| The project's mirror | yes | yes | no (`vendor/cache` or the download cache) |
+| CPAN's index and archives | yes | no | no |
+| cpanmetadb, MetaCPAN | yes | only for release data, and only when the mirror is public CPAN | no |
+| Advisory feeds (`bead audit`) | yes | yes | cached copy only |
+| GitHub (perl downloads) | yes | yes | no |
+
+With `BEAD_MIRROR_ONLY=1`, a DarkPAN's package and release names never
+leave the machine. This holds for `install`, `add`, `update`,
+`list --outdated` and `diff`. Under a cooldown, releases from a DarkPAN have
+no known date, so they aren't held back. The advisory feeds send no package
+names, so `bead audit` still fetches them. When a lookup stops at the mirror,
+bead says so instead of reporting that the module isn't on CPAN:
+
+```
+Can't find Foo::Bar (== 2.0) on the mirror https://darkpan.example.com/, and mirror-only is set: CPAN wasn't asked
+```
+
+`BEAD_MIRROR_ONLY` without a project mirror changes nothing.
+`bead install --cached` and `bead package --cached` contact nothing at all.
+
 ### Check archive integrity
 
 Commit `cpanfile.snapshot.sha256` alongside the snapshot. bead rejects a
@@ -1092,7 +1121,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 |---|---|
 | `BEAD_HOME` | bead's home directory for builds, perls, script environments and caches. Defaults to `~/.bead`. A relative path is taken against the directory bead starts in; empty is unset. |
 | `BEAD_CACHE_DIR` | Downloads and indexes. Defaults to `$BEAD_HOME/cache`. Relative and empty as for `BEAD_HOME`. |
-| `BEAD_MIRROR_ONLY` | Set to `1` to install from the project's configured mirror without falling back to the public CPAN mirror. |
+| `BEAD_MIRROR_ONLY` | Set to `1` to use only the project's configured mirror: no fallback to public CPAN, and no package lookups on cpanmetadb or MetaCPAN. See [What bead contacts](#what-bead-contacts). |
 | `BEAD_PERL` | Choose a perl by version or path. |
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. |
 | `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |
