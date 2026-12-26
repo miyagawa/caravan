@@ -33,6 +33,7 @@ EOF
 
     $app->run("check");
     like $app->stdout, qr/not satisfied/;
+    is $app->exit_code, 255, "an unsatisfied check exits 255, as Carton's does";
 
  TODO: {
         local $TODO = 'exec does not verify lock';

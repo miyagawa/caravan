@@ -331,7 +331,8 @@ fn check(app: &App) -> Result<ExitCode> {
         println!("{m}");
     }
     println!("Run `carton install` to install them.");
-    Ok(ExitCode::from(1))
+    // Carton::Error::CommandExit: 255, as for every other failure
+    Ok(ExitCode::from(255))
 }
 
 fn exec(mut args: Vec<String>, verbose: bool) -> ExitCode {
