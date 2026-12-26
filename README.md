@@ -325,6 +325,9 @@ Can't find Foo::Bar (== 2.0) on the mirror https://darkpan.example.com/, and mir
 ```
 
 `BEAD_MIRROR_ONLY` without a `mirror` line in the cpanfile changes nothing.
+`BEAD_MIRROR` replaces public CPAN's index and archives with another mirror's,
+such as a company's CPAN mirror, for every command (see
+[Environment variables](#environment-variables)).
 `bead install --cached` and `bead package --cached` contact nothing at all.
 
 ### Check archive integrity
@@ -1295,6 +1298,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_HOME` | bead's home directory for builds, perls, script environments and caches. Defaults to `~/.bead`. A relative path is taken against the directory bead starts in; empty is unset. |
 | `BEAD_CACHE_DIR` | Downloads and indexes. Defaults to `$BEAD_HOME/cache`. Relative and empty as for `BEAD_HOME`. |
 | `BEAD_MIRROR_ONLY` | Set to `1` to use only the project's mirror (the cpanfile's `mirror` line): no fallback to public CPAN, and no package lookups on cpanmetadb or MetaCPAN. `0` turns bead.toml's `mirror-only` off. See [What bead contacts](#what-bead-contacts). bead.toml: `install.mirror-only`. |
+| `BEAD_MIRROR` | The mirror to use in place of public CPAN's, a URL or a directory, for every command: `bead cpanm`, `bead cpm`, `bead lib install` and `bead tool install` when no `--mirror` is given, and a project's fallback after the cpanfile's `mirror` line (its only mirror without one). `--mirror` and the cpanfile's `mirror` win over it. Package lookups on cpanmetadb and MetaCPAN still happen, as with `--mirror`; add `--mirror-only` (or `BEAD_MIRROR_ONLY=1` in a project with a `mirror` line) to keep to the mirror. Environment only. |
 | `BEAD_PERL` | Choose a perl by version or path. |
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. `0` overrides bead.toml. bead.toml: `perl.download = false`. |
 | `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |

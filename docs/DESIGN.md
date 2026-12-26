@@ -924,6 +924,13 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
 - Decided (user, 2026-12-23):
   - #55: a cpanfile `mirror` is searched first, CPAN is the fallback, so pins work.
     `BEAD_MIRROR_ONLY=1` keeps DarkPAN-only.
+- `BEAD_MIRROR` (PER-230, cpm PR #205's PERL_CPM_MIRROR): the default mirror, in place of
+  the built-in CPAN one (`options::default_mirror`), for every command: the front ends'
+  and `bead lib`'s default when no `--mirror` is given, and a project's fallback after its
+  cpanfile `mirror` (or its only mirror without one). bead.toml has no mirror key (the
+  cpanfile holds the project's), so the order is `--mirror` / cpanfile `mirror` >
+  `BEAD_MIRROR` > CPAN. It only moves where indexes and archives come from: cpanmetadb and
+  MetaCPAN lookups go on as with `--mirror`, unless mirror-only is on.
 - Sources (`sources.rs`, PER-155): one policy says which services each mode may contact,
   and every lookup goes through it. The modes are normal, mirror-only (`BEAD_MIRROR_ONLY`,
   `--mirror-only`, Carton's `--cached`) and offline (`bead install --cached`, whose mirror

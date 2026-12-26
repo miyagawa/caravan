@@ -510,7 +510,7 @@ impl Engine {
             opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}{pp}", perl.cfg("version"), perl.archname)));
         }
         if opts.mirrors.is_empty() {
-            opts.mirrors.push("https://www.cpan.org/".into());
+            opts.mirrors.push(crate::options::default_mirror("https://www.cpan.org/"));
         }
         let mirrors: Vec<String> = opts.mirrors.iter().map(|m| crate::options::mirror_url(m)).collect();
         // what the run may contact (PER-155): the cooldown's and the perl ceiling's MetaCPAN

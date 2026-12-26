@@ -1170,7 +1170,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     // Like `carmel rollout`: build everything into the artifact repository through a staging lib,
     // then install only the targets' runtime closure into the lib. Configure/build-only
     // dependencies (and test modules some dists misdeclare as build requires) stay out.
-    let default_mirror = a.mirror.first().cloned().unwrap_or_else(|| "https://www.cpan.org/".into());
+    let default_mirror = a.mirror.first().cloned().unwrap_or_else(|| options::default_mirror("https://www.cpan.org/"));
     let mut resolvers = vec![];
     for spec in &a.resolver {
         match engine::Lookup::parse(spec, &default_mirror) {

@@ -266,7 +266,7 @@ impl Picker {
     pub(crate) fn from_options(opts: &Options, cache_dir: PathBuf) -> Picker {
         let mut mirrors: Vec<String> = opts.mirrors.iter().map(|m| crate::options::mirror_url(m)).collect();
         if mirrors.is_empty() {
-            mirrors.push("https://www.cpan.org".into());
+            mirrors.push(crate::options::mirror_url(&crate::options::default_mirror("https://www.cpan.org")));
         }
         // what the run may contact (PER-155)
         let services = crate::sources::Sources::for_mirrors(

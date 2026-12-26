@@ -1267,12 +1267,13 @@ impl App {
     }
 
     /// The mirrors a build fetches from, in order: the project mirror first, then CPAN
-    /// (Carmel #55); BEAD_MIRROR_ONLY=1 for DarkPAN-only
+    /// (Carmel #55), or BEAD_MIRROR in its place; BEAD_MIRROR_ONLY=1 for DarkPAN-only
     fn mirrors(mirror: Option<&str>, mirror_only: bool) -> Vec<String> {
+        let default = crate::options::default_mirror(DEFAULT_MIRROR);
         match mirror {
             Some(m) if mirror_only => vec![m.to_string()],
-            Some(m) => vec![m.to_string(), DEFAULT_MIRROR.into()],
-            None => vec![DEFAULT_MIRROR.into()],
+            Some(m) => vec![m.to_string(), default],
+            None => vec![default],
         }
     }
 
