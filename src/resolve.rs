@@ -275,15 +275,100 @@ pub(crate) struct Edge {
     pub(crate) to: Option<usize>,
 }
 
-/// The resolver's walk: artifacts in the order it first reached them, at that depth, and for
-/// each, what its requirements resolved to, with the phases that ask for each.
+/// One requirement and the build it resolved to, as the engine reports what it installed
+/// for a dist (`Edge`, before the builds are numbered)
+#[derive(Clone, Debug)]
+pub struct Resolved {
+    pub module: String,
+    pub req: String,
+    pub phases: u8,
+    /// None: satisfied without a build (core, or installed already)
+    pub to: Option<PathBuf>,
+}
+
+/// The resolved graph: artifacts in the order the walk first reached them, at that depth,
+/// and for each, what its requirements resolved to, with the phases that ask for each. The
+/// project's resolver records its walk in one; the engine's run makes one (`from_builds`).
+/// What's installed where is a closure of it.
 #[derive(Default)]
 pub(crate) struct GraphRec {
     pub(crate) nodes: Vec<(PathBuf, usize)>,
     pub(crate) index: HashMap<PathBuf, usize>,
     pub(crate) edges: Vec<Vec<Edge>>,
-    /// the cpanfile's requirements
+    /// the cpanfile's requirements, or the targets
     pub(crate) roots: Vec<Edge>,
+}
+
+impl GraphRec {
+    /// The graph of an engine run: `builds` in the order they finished, and what each one's
+    /// dependencies resolved to
+    pub(crate) fn from_builds(builds: &[PathBuf], resolved: &HashMap<PathBuf, Vec<Resolved>>, roots: impl Iterator<Item = Resolved>) -> GraphRec {
+        let mut g = GraphRec::default();
+        for p in builds {
+            if !g.index.contains_key(p) {
+                g.index.insert(p.clone(), g.nodes.len());
+                g.nodes.push((p.clone(), 0));
+            }
+        }
+        let edge = |g: &GraphRec, r: &Resolved| Edge { module: r.module.clone(), req: r.req.clone(), phases: r.phases, to: r.to.as_ref().and_then(|p| g.index.get(p).copied()) };
+        g.edges = g.nodes.iter().map(|(p, _)| resolved.get(p).map(|v| v.iter().map(|r| edge(&g, r)).collect()).unwrap_or_default()).collect();
+        g.roots = roots.map(|r| edge(&g, &r)).collect();
+        g
+    }
+
+    /// The runtime closure of the roots that `wanted` keeps: the nodes reached from them
+    /// through runtime edges only, in walk order. An edge left without a build (core, or
+    /// installed already) still reaches the graph's build of the module when `provider`
+    /// knows one (another dist needed a newer release than core's).
+    pub(crate) fn runtime_closure(&self, wanted: impl Fn(&str) -> bool, mut provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
+        let mut target = |e: &Edge| e.to.or_else(|| provider(&e.module));
+        let mut seen = vec![false; self.nodes.len()];
+        let mut todo: Vec<usize> = self.roots.iter().filter(|e| wanted(&e.module)).filter_map(&mut target).collect();
+        while let Some(i) = todo.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            todo.extend(self.edges[i].iter().filter(|e| e.phases & crate::store::phase::RUNTIME != 0).filter_map(&mut target));
+        }
+        (0..self.nodes.len()).filter(|&i| seen[i]).collect()
+    }
+
+    /// `nodes` in dependency order: each after those of `nodes` it needs at run time, for
+    /// installs that run one after another (`make install`); a cycle is cut where it closes
+    pub(crate) fn runtime_order(&self, nodes: &[usize], mut provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
+        let pos: HashMap<usize, usize> = nodes.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+        let deps: Vec<Vec<usize>> = nodes
+            .iter()
+            .map(|&i| self.edges[i].iter().filter(|e| e.phases & crate::store::phase::RUNTIME != 0).filter_map(|e| e.to.or_else(|| provider(&e.module))).filter_map(|d| pos.get(&d).copied()).collect())
+            .collect();
+        // depth-first, each node after its dependencies
+        let mut state = vec![0u8; nodes.len()];
+        let mut out = Vec::with_capacity(nodes.len());
+        for start in 0..nodes.len() {
+            let mut stack = vec![(start, 0usize)];
+            while let Some((k, next)) = stack.pop() {
+                if next == 0 {
+                    if state[k] != 0 {
+                        continue;
+                    }
+                    state[k] = 1;
+                }
+                match deps[k].get(next) {
+                    Some(&d) => {
+                        stack.push((k, next + 1));
+                        if state[d] == 0 {
+                            stack.push((d, 0));
+                        }
+                    }
+                    None => {
+                        state[k] = 2;
+                        out.push(nodes[k]);
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The resolved project: what tree, show, list and the rest print (PER-83)
@@ -335,29 +420,19 @@ impl ResolvedGraph {
     pub(crate) fn runtime_closure(&self, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
         let rec = &self.rec;
         let mut by_pkg: Option<HashMap<&str, usize>> = None;
-        let mut target = |e: &Edge| -> Option<usize> {
-            e.to.or_else(|| {
-                let m = by_pkg.get_or_insert_with(|| {
-                    let mut m = HashMap::new();
-                    for i in 0..rec.nodes.len() {
-                        for p in self.artifact(i).provides().keys() {
-                            m.entry(p.as_str()).or_insert(i);
-                        }
+        let provider = |module: &str| {
+            let m = by_pkg.get_or_insert_with(|| {
+                let mut m = HashMap::new();
+                for i in 0..rec.nodes.len() {
+                    for p in self.artifact(i).provides().keys() {
+                        m.entry(p.as_str()).or_insert(i);
                     }
-                    m
-                });
-                m.get(e.module.as_str()).copied()
-            })
+                }
+                m
+            });
+            m.get(module).copied()
         };
-        let mut seen = vec![false; rec.nodes.len()];
-        let mut todo: Vec<usize> = rec.roots.iter().filter(|e| wanted(&e.module)).filter_map(&mut target).collect();
-        while let Some(i) = todo.pop() {
-            if std::mem::replace(&mut seen[i], true) {
-                continue;
-            }
-            todo.extend(rec.edges[i].iter().filter(|e| e.phases & crate::store::phase::RUNTIME != 0).filter_map(&mut target));
-        }
-        (0..rec.nodes.len()).filter(|&i| seen[i]).map(|i| rec.nodes[i].0.clone()).collect()
+        rec.runtime_closure(wanted, provider).into_iter().map(|i| rec.nodes[i].0.clone()).collect()
     }
 }
 

@@ -46,11 +46,17 @@ pub struct Dep {
     /// cpanfile `git => URL, ref => REF`
     pub git: Option<String>,
     pub git_ref: Option<String>,
+    /// the phases that ask for it (`store::phase` bits)
+    pub phases: u8,
 }
 
 impl Dep {
     fn new(module: &str, version: &str, typ: &str) -> Dep {
-        Dep { module: module.into(), version: version.into(), original_version: None, typ: typ.into(), dist: None, mirror: None, url: None, git: None, git_ref: None }
+        Dep { module: module.into(), version: version.into(), original_version: None, typ: typ.into(), dist: None, mirror: None, url: None, git: None, git_ref: None, phases: 0 }
+    }
+    fn on(mut self, phase: u8) -> Dep {
+        self.phases = phase;
+        self
     }
     fn is_requirement(&self) -> bool {
         self.typ == "requires"
@@ -76,7 +82,8 @@ fn deps_from_prereqs(prereqs: &Prereqs, phases: &[&str], types: &[String]) -> Re
     let mut deps = vec![];
     for typ in types {
         for (module, ver) in prereqs.merged_requirements(phases, typ, None)?.map {
-            deps.push(Dep::new(&module, &ver, typ));
+            let on = phases.iter().filter(|p| prereqs.get(p, typ).is_some_and(|m| m.contains_key(&module))).fold(0, |b, p| b | crate::store::phase::bit(p));
+            deps.push(Dep::new(&module, &ver, typ).on(on));
         }
     }
     Ok(deps)
@@ -244,10 +251,6 @@ pub struct BuildReport {
 impl BuildReport {
     pub fn ok(&self) -> bool {
         self.roots.iter().all(|(_, o)| o.ok())
-    }
-
-    pub fn root_artifacts(&self) -> Vec<PathBuf> {
-        self.roots.iter().filter_map(|(_, o)| if let DepOutcome::Artifact(p) = o { Some(p.clone()) } else { None }).collect()
     }
 }
 
@@ -448,8 +451,8 @@ pub struct Engine {
     closures: Mutex<HashMap<PathBuf, Vec<PathBuf>>>,
     /// artifact -> whether its blib/arch has files (an artifact doesn't change), for PERL5LIB
     arch_files: Mutex<HashMap<PathBuf, bool>>,
-    /// artifact -> module -> the artifact its dependency on that module resolved to
-    edges: Mutex<HashMap<PathBuf, HashMap<String, PathBuf>>>,
+    /// artifact -> what each of its dependencies resolved to
+    edges: Mutex<HashMap<PathBuf, Vec<crate::resolve::Resolved>>>,
     cpanfile_global: OnceLock<CpanFile>,
     cpanfile_requirements: Mutex<Option<Requirements>>,
     /// target -> the release the project's resolver says to build for it (`Target::pin`)
@@ -1412,7 +1415,8 @@ impl Engine {
         job.emit(&Event::UsingArtifact { dir });
         let meta = crate::store::load_meta(dir).unwrap_or_default();
         // it's built: what its users need is its runtime dependencies, not its build ones
-        let deps = match deps_from_prereqs(&meta.prereqs, &["runtime"], &self.opts.install_types) {
+        // (a target's with the features asked for, as when it's built here)
+        let deps = match meta.effective_prereqs(&self.features_for(&meta, depth)).and_then(|p| deps_from_prereqs(&p, &["runtime"], &self.opts.install_types)) {
             Ok(d) => d,
             Err(e) => {
                 job.fail(&format!("{}: {e}", dist.distvname), true);
@@ -1442,15 +1446,20 @@ impl Engine {
             let mut c = vec![artifact.to_path_buf()];
             c.extend(job.closure.iter().filter(|p| p.as_path() != artifact).cloned());
             self.closures.lock().unwrap().insert(artifact.to_path_buf(), c);
-            let e = job.providers.iter().filter(|(_, p)| p.as_path() != artifact).cloned().collect();
+            let e = job.providers.iter().filter(|r| r.to.as_deref() != Some(artifact)).cloned().collect();
             self.edges.lock().unwrap().insert(artifact.to_path_buf(), e);
         }
     }
 
-    /// The resolved graph's edges: for each artifact, which artifact each module it
-    /// depended on resolved to (no-staging builds only).
-    pub fn edges(&self) -> HashMap<PathBuf, HashMap<String, PathBuf>> {
-        self.edges.lock().unwrap().clone()
+    /// What the run resolved, as the project's resolver records its walk: the builds, what
+    /// each of their dependencies resolved to with the phases that ask for it, and the
+    /// targets as the roots (no-staging builds only).
+    pub fn graph(&self, report: &BuildReport) -> crate::resolve::GraphRec {
+        let roots = report.roots.iter().filter_map(|(m, o)| match o {
+            DepOutcome::Artifact(p) => Some(crate::resolve::Resolved { module: m.clone(), req: String::new(), phases: 0, to: Some(p.clone()) }),
+            _ => None,
+        });
+        crate::resolve::GraphRec::from_builds(&self.artifacts(), &self.edges.lock().unwrap(), roots)
     }
 
     /// The index a `snapshot` resolver (Lookup::Pins where it's listed) reads, without the
@@ -2454,8 +2463,13 @@ impl Engine {
             }
             drop(closures);
             for (dep, o) in install.iter().zip(&outcomes) {
-                if let DepOutcome::Artifact(p) = o {
-                    job.providers.push((dep.module.clone(), p.clone()));
+                let to = match o {
+                    DepOutcome::Artifact(p) => Some(Some(p.clone())),
+                    DepOutcome::Satisfied => Some(None),
+                    DepOutcome::Failed => None,
+                };
+                if let Some(to) = to {
+                    job.providers.push(crate::resolve::Resolved { module: dep.module.clone(), req: dep.requires_version().to_string(), phases: dep.phases, to });
                 }
                 if dep.is_requirement() && !o.ok() {
                     fail.push(format!("{} failed", dep.module));
@@ -2627,12 +2641,12 @@ impl Engine {
             vec![]
         };
         if dir.join("Build.PL").exists() && config_deps.is_empty() {
-            config_deps.push(Dep::new("Module::Build", "0.38", "requires"));
+            config_deps.push(Dep::new("Module::Build", "0.38", "requires").on(crate::store::phase::CONFIGURE));
         }
         if let Some(a) = &job.pref {
             for (_, m, v) in a.depends.iter().filter(|(p, _, _)| *p == "configure") {
                 config_deps.retain(|d| &d.module != m);
-                config_deps.push(Dep::new(m, v, "requires"));
+                config_deps.push(Dep::new(m, v, "requires").on(crate::store::phase::CONFIGURE));
             }
         }
         self.merge_with_cpanfile(&mut config_deps, false);
@@ -2748,7 +2762,7 @@ impl Engine {
         self.merge_with_cpanfile(&mut deps, state.cpanfile.is_some());
         if static_install && !self.opts.notest {
             // the static test runner uses TAP::Harness (cpanm adds this dependency too)
-            deps.push(Dep::new("TAP::Harness::Env", "0", "requires"));
+            deps.push(Dep::new("TAP::Harness::Env", "0", "requires").on(crate::store::phase::TEST));
         }
         let mut meta_name = meta.name.clone();
         let mut meta_version = meta.version.clone();
@@ -3886,7 +3900,7 @@ fn bundle_deps(dir: &Path, module: &str) -> Vec<Dep> {
                 let mut w = line.split_whitespace();
                 if let Some(m) = w.next() {
                     let v = w.next().filter(|v| v.starts_with(|c: char| c.is_ascii_digit()) || (v.starts_with('.') && v[1..].starts_with(|c: char| c.is_ascii_digit())));
-                    deps.push(Dep::new(m, v.unwrap_or("0"), "requires"));
+                    deps.push(Dep::new(m, v.unwrap_or("0"), "requires").on(crate::store::phase::RUNTIME));
                 }
             }
         }
@@ -3995,7 +4009,7 @@ fn upgrade_toolchain(deps: &mut Vec<Dep>) {
             d.merge_with(&mut reqs);
         }
         if !deps.iter().any(|d| d.module == "ExtUtils::Install") {
-            deps.push(Dep::new("ExtUtils::Install", "0", "requires"));
+            deps.push(Dep::new("ExtUtils::Install", "0", "requires").on(crate::store::phase::CONFIGURE));
         }
         if let Some(d) = deps.iter_mut().find(|d| d.module == "ExtUtils::Install") {
             d.merge_with(&mut reqs);

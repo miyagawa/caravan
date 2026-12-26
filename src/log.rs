@@ -185,7 +185,7 @@ pub struct Job<'a> {
     /// artifacts this job's build sees (its dependencies' closures), without a staging lib
     pub closure: Vec<std::path::PathBuf>,
     /// module -> the artifact this job's dependency on it resolved to (the graph's edges)
-    pub providers: Vec<(String, std::path::PathBuf)>,
+    pub providers: Vec<crate::resolve::Resolved>,
     /// the cpanfile's build options for this dist (PER-73): added to Makefile.PL/Build.PL,
     /// and set for every step
     pub configure_args: Option<String>,

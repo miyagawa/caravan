@@ -18,6 +18,19 @@ pub mod phase {
     pub const CONFIGURE: u8 = 1;
     pub const BUILD: u8 = 2;
     pub const RUNTIME: u8 = 4;
+    pub const TEST: u8 = 8;
+    pub const DEVELOP: u8 = 16;
+
+    pub fn bit(phase: &str) -> u8 {
+        match phase {
+            "configure" => CONFIGURE,
+            "build" => BUILD,
+            "runtime" => RUNTIME,
+            "test" => TEST,
+            "develop" => DEVELOP,
+            _ => 0,
+        }
+    }
 }
 
 /// A built distribution in the artifact repository. `blib/meta/install.json` (cpanm's .meta format) is
@@ -241,24 +254,6 @@ impl Artifact {
             }
         }
         (reqs, phases)
-    }
-
-    /// What it needs at run time (what goes on @INC or into local/ with it).
-    /// Runtime prerequisites of the given relationships, with optional features enabled.
-    pub fn runtime_prereqs(&self, rels: &[&str], features: &[String]) -> Requirements {
-        let mut reqs = Requirements::default();
-        if let Some(meta) = self.meta() {
-            // a built artifact: a feature that can't be merged failed its build
-            let p = meta.effective_prereqs(features).unwrap_or_else(|_| meta.prereqs.clone());
-            for rel in rels {
-                if let Some(m) = p.get("runtime", rel) {
-                    for (module, req) in m {
-                        reqs.add(module, req);
-                    }
-                }
-            }
-        }
-        reqs
     }
 
     pub fn blib(&self) -> PathBuf {
@@ -1514,97 +1509,6 @@ pub(crate) fn relative_path(from: &Path, to: &Path) -> PathBuf {
     }
     for c in &t[common..] {
         out.push(c);
-    }
-    out
-}
-
-/// The runtime closure of `roots` within `pool` (`bead install -L`, cpm's final install):
-/// the artifacts reachable from them through runtime requirements only. Configure/build-only
-/// (and misdeclared test) dependencies stay out. A requirement no artifact in the pool
-/// provides is satisfied elsewhere (core, or already installed) and is not followed. The
-/// project front end takes its closure from the resolver's graph instead.
-///
-/// It follows `rels` (requires, recommends, suggests) everywhere and
-/// `root_features(root)` on the roots (cpanm applies --with-feature to the targets only).
-/// `edges`: the engine's graph (artifact -> module -> the artifact that dependency resolved
-/// to), followed first; a module it doesn't name goes to the first artifact in `pool` that
-/// provides it.
-pub fn runtime_closure_with<'a>(
-    roots: &[&'a Artifact],
-    pool: &[&'a Artifact],
-    rels: &[&str],
-    edges: Option<&HashMap<PathBuf, HashMap<String, PathBuf>>>,
-    root_features: impl Fn(&Artifact) -> Vec<String>,
-) -> Vec<&'a Artifact> {
-    let by_path: HashMap<&Path, &'a Artifact> = pool.iter().map(|a| (a.path.as_path(), *a)).collect();
-    let mut by_pkg: HashMap<&str, &'a Artifact> = HashMap::new();
-    let provides: Vec<(String, &'a Artifact)> = pool.iter().flat_map(|a| a.provides().keys().map(move |k| (k.clone(), *a))).collect();
-    for (k, a) in &provides {
-        by_pkg.entry(k.as_str()).or_insert(*a);
-    }
-    let mut seen: std::collections::HashSet<&Path> = Default::default();
-    let mut out = vec![];
-    let mut todo: Vec<(&'a Artifact, bool)> = roots.iter().map(|a| (*a, true)).collect();
-    while let Some((a, root)) = todo.pop() {
-        if !seen.insert(a.path.as_path()) {
-            continue;
-        }
-        out.push(a);
-        let features = if root { root_features(a) } else { vec![] };
-        let resolved = edges.and_then(|e| e.get(&a.path));
-        for module in a.runtime_prereqs(rels, &features).map.keys() {
-            let edge = resolved.and_then(|r| r.get(module)).and_then(|p| by_path.get(p.as_path()));
-            if let Some(dep) = edge.or_else(|| by_pkg.get(module.as_str())) {
-                todo.push((dep, false));
-            }
-        }
-    }
-    out
-}
-
-/// `closure` in dependency order: each artifact after those of `closure` it needs at run time
-/// (with any of its features), for installs that run one after another (`make install`)
-pub fn dependency_order<'a>(closure: &[&'a Artifact], rels: &[&str], edges: Option<&HashMap<PathBuf, HashMap<String, PathBuf>>>) -> Vec<&'a Artifact> {
-    let by_path: HashMap<&Path, usize> = closure.iter().enumerate().map(|(i, a)| (a.path.as_path(), i)).collect();
-    let mut by_pkg: HashMap<String, usize> = HashMap::new();
-    for (i, a) in closure.iter().enumerate() {
-        for k in a.provides().keys() {
-            by_pkg.entry(k.clone()).or_insert(i);
-        }
-    }
-    let deps: Vec<Vec<usize>> = closure
-        .iter()
-        .map(|a| {
-            let features: Vec<String> = a.meta().map(|m| m.features.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
-            let resolved = edges.and_then(|e| e.get(&a.path));
-            a.runtime_prereqs(rels, &features).map.keys().filter_map(|m| resolved.and_then(|r| r.get(m)).and_then(|p| by_path.get(p.as_path())).or_else(|| by_pkg.get(m)).copied()).collect()
-        })
-        .collect();
-    // depth-first, each artifact after its dependencies; a cycle is cut where it closes
-    let mut state = vec![0u8; closure.len()];
-    let mut out = Vec::with_capacity(closure.len());
-    for start in 0..closure.len() {
-        let mut stack = vec![(start, 0usize)];
-        while let Some((i, next)) = stack.pop() {
-            if next == 0 {
-                if state[i] != 0 {
-                    continue;
-                }
-                state[i] = 1;
-            }
-            match deps[i].get(next) {
-                Some(&d) => {
-                    stack.push((i, next + 1));
-                    if state[d] == 0 {
-                        stack.push((d, 0));
-                    }
-                }
-                None => {
-                    state[i] = 2;
-                    out.push(closure[i]);
-                }
-            }
-        }
     }
     out
 }

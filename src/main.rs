@@ -1284,16 +1284,22 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             }
         }
     }
-    let edges = engine.edges();
-    let targets = report.root_artifacts();
-    let roots: Vec<&store::Artifact> = loaded.iter().filter(|a| targets.contains(&a.path)).collect();
-    let pool: Vec<&store::Artifact> = loaded.iter().collect();
-    let (wanted, all_features) = (a.features.clone(), a.all_features);
-    let closure = if x.final_install_all { pool.clone() } else { store::runtime_closure_with(&roots, &pool, &rels, Some(&edges), |root| {
-        let names = root.meta().map(|m| m.features.iter().map(|f| f.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
-        names.into_iter().filter(|n| all_features || wanted.contains(n)).collect()
-    }) };
-    trace::mark(|| format!("closure: {} of {} dists ({} with edges)", closure.len(), loaded.len(), edges.values().filter(|e| !e.is_empty()).count()));
+    // what's installed is a closure of the run's graph: the targets and what they need at
+    // run time. Configure/build-only (and misdeclared test) dependencies stay out; a
+    // requirement no build of the run provides is satisfied elsewhere (core, or installed)
+    let graph = engine.graph(&report);
+    let by_path: std::collections::HashMap<&std::path::Path, &store::Artifact> = loaded.iter().map(|a| (a.path.as_path(), a)).collect();
+    let node = |i: usize| by_path[graph.nodes[i].0.as_path()];
+    let mut by_pkg: std::collections::HashMap<&str, usize> = Default::default();
+    for i in 0..graph.nodes.len() {
+        for k in node(i).provides().keys() {
+            by_pkg.entry(k.as_str()).or_insert(i);
+        }
+    }
+    let provider = |m: &str| by_pkg.get(m).copied();
+    let nodes: Vec<usize> = if x.final_install_all { (0..graph.nodes.len()).collect() } else { graph.runtime_closure(|_| true, provider) };
+    let closure: Vec<&store::Artifact> = nodes.iter().map(|&i| node(i)).collect();
+    trace::mark(|| format!("closure: {} of {} dists ({} with edges)", closure.len(), loaded.len(), graph.edges.iter().filter(|e| !e.is_empty()).count()));
     let layout = if rebase { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) } else { layout };
     let lib_perl = lib_dest.as_ref().map(|_| engine.perl().clone());
     let perl_path = engine.perl().path.clone();
@@ -1303,9 +1309,11 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // cpm does after a real install. A build with no Makefile or Build (a static
         // install) is copied.
         let base = lib_dest.as_ref().and_then(|d| d.final_lib()).map(std::path::PathBuf::from);
-        store::dependency_order(&closure, &rels, Some(&edges))
+        graph
+            .runtime_order(&nodes, provider)
             .into_iter()
-            .map(|a| {
+            .map(|i| {
+                let a = node(i);
                 let r = match engine.install_command(&a.path, base.as_deref()) {
                     Ok(true) => {
                         let files = libs::read_packlist(&store::packlist_path(a, &layout));
