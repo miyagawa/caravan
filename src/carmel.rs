@@ -468,6 +468,17 @@ pub fn set_cached() {
     CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// bead package --cached: vendor/cache gets only what the download cache has
+static PACKAGE_CACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_package_cached() {
+    PACKAGE_CACHED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn package_cached() -> bool {
+    PACKAGE_CACHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn cached() -> bool {
     CACHED.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -1280,14 +1291,66 @@ impl App {
     /// path (another team's DarkPAN, a host-wide namespace from before PER-149) isn't this
     /// dist's (PER-176)
     fn cached_archives(&self, pathname: &str) -> Vec<PathBuf> {
+        self.archive_mirrors(pathname).iter().filter_map(|m| crate::engine::mirror_archive(&cache_dir(), m, pathname)).filter(|p| p.is_file()).collect()
+    }
+
+    /// The mirrors a build fetches a dist's archive from, in order: the `mirror` of a
+    /// cpanfile `dist` pin to it, else the project's
+    fn archive_mirrors(&self, pathname: &str) -> Vec<String> {
         let pinned = self.cpanfile().ok().and_then(|cf| {
             cf.options.values().find(|o| o.dist.as_deref().and_then(|d| crate::dist::check_pause_path(d).ok()).as_deref() == Some(pathname)).and_then(|o| o.mirror.clone())
         });
-        let mirrors = match pinned {
+        match pinned {
             Some(m) => vec![m],
             None => Self::mirrors(self.mirror().as_deref(), self.mirror_only()),
-        };
-        mirrors.iter().filter_map(|m| crate::engine::mirror_archive(&cache_dir(), m, pathname)).filter(|p| p.is_file()).collect()
+        }
+    }
+
+    /// Download a dist's archive into the download cache, from its mirrors in the order a
+    /// build would (`archive_mirrors`), into that mirror's namespace; checked against the
+    /// lock's hash, when it has one, before it goes in. For `bead package` when the cache
+    /// has no copy: None when no mirror has it.
+    fn fetch_archive(&self, pathname: &str, want: Option<&String>) -> Result<Option<PathBuf>> {
+        let mut failed = None;
+        for m in self.archive_mirrors(pathname) {
+            // a file: mirror isn't cached: its own file was looked for already
+            if crate::http::file_url_path(&m).is_some() {
+                continue;
+            }
+            let Some(dest) = crate::engine::mirror_archive(&cache_dir(), &m, pathname) else { continue };
+            let url = format!("{}/authors/id/{pathname}", m.trim_end_matches('/'));
+            std::fs::create_dir_all(dest.parent().unwrap_or(Path::new(".")))?;
+            let tmp = crate::atomic::temp_path(&dest);
+            match self.http.download(&url, &tmp) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    failed = Some(anyhow!("{}: {e:#}", crate::log::mask_uri_passwords(&url)));
+                    continue;
+                }
+            }
+            if let Some(want) = want {
+                let got = crate::perls::sha256_file(&tmp);
+                if !got.as_ref().is_ok_and(|h| h == want) {
+                    let _ = std::fs::remove_file(&tmp);
+                    bail!(
+                        "{} has sha256 {}, but {} says {want}. Check where the archive came from.\n",
+                        crate::log::mask_uri_passwords(&url),
+                        got.map_err(|e| e.to_string()).unwrap_or_else(|e| e),
+                        self.integrity_path().display()
+                    );
+                }
+            }
+            if let Err(e) = std::fs::rename(&tmp, &dest) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+            return Ok(Some(dest));
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(None),
+        }
     }
 
     /// Build what's missing into the artifact repository (Carmel::Builder->install).
@@ -3137,12 +3200,26 @@ impl App {
                 })?),
                 _ => found.into_iter().next(),
             };
+            // not cached (a cache cleaned, or one from before each mirror had its own
+            // namespace): from the dist's mirror, unless the run is offline
+            let offline = cached() || package_cached();
+            let source = match source {
+                Some(s) => Some(s),
+                None if offline => None,
+                None => {
+                    if !native() {
+                        println!("Fetching {pathname}");
+                    }
+                    self.fetch_archive(pathname, locked.get(pathname))?
+                }
+            };
             let source = source
                 .ok_or_else(|| {
                     anyhow!(
-                        "{} not found in {}.\nRun `{}` to fix this. If that didn't resolve the issue, try removing {}\n",
+                        "{} not found in {}{}.\nRun `{}` to fix this. If that didn't resolve the issue, try removing {}\n",
                         pathname,
                         cache.display(),
+                        if offline { " (with --cached, nothing is downloaded: run without it to fetch it from its mirror)" } else { ", nor on its mirrors" },
                         if native() { "bead install" } else { "carmel install" },
                         cache.display()
                     )

@@ -239,6 +239,9 @@ Provide any local, URL or Git sources separately.")]
     Package {
         #[command(flatten)]
         cf: CpanfileArg,
+        /// Copy only what the download cache has: download no missing archive
+        #[arg(long)]
+        cached: bool,
     },
     /// Run a command with the project's perl and modules
     #[command(disable_help_flag = true)]
@@ -1424,7 +1427,7 @@ fn real_main() -> ExitCode {
     // the cpanfile a project command acts on, before anything looks the project up
     let named = named.or_else(|| match &cli.command {
         Command::Install(ProjectInstallArgs { cf, .. }) => cf.cpanfile.clone(),
-        Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Show { cf, .. } | Command::Package { cf } => cf.cpanfile.clone(),
+        Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Show { cf, .. } | Command::Package { cf, .. } => cf.cpanfile.clone(),
         _ => None,
     });
     if let Err(e) = project_state::set_named(named.as_deref()) {
@@ -1443,7 +1446,12 @@ fn real_main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Command::Package { .. } => in_project("package", true, || carmel::main_native(vec!["package".into()])),
+        Command::Package { cached, .. } => in_project("package", true, || {
+            if cached {
+                carmel::set_package_cached();
+            }
+            carmel::main_native(vec!["package".into()])
+        }),
         Command::List { outdated, .. } => in_project("list", true, || {
             let mut a = vec!["list".to_string()];
             if outdated {
