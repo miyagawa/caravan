@@ -256,9 +256,10 @@ fn register(pid: i32) -> Option<usize> {
 
 const TAIL_LINES: usize = 30;
 
-/// A step's output kept for build.log: its first `HEAD_BYTES` and last `TAIL_BYTES`, with a
+/// A step's output, for build.log and the failure's tail: its first `HEAD_BYTES` go into the
+/// log as they arrive (whole lines), and its last `TAIL_BYTES` when the step is done, with a
 /// line saying how much was left out between them, so a step that prints without end
-/// doesn't fill memory
+/// doesn't fill memory or the log
 const HEAD_BYTES: usize = 1 << 20;
 const TAIL_BYTES: usize = 4 << 20;
 
@@ -271,14 +272,43 @@ struct Capture {
     head: Vec<u8>,
     tail: std::collections::VecDeque<u8>,
     dropped: u64,
+    /// build.log, which the head streams into (None: kept in memory only)
+    log: Option<crate::log::LogStream>,
+    /// how much of the head is in the log
+    streamed: usize,
+    /// the step is done (`finish`): what a process it left running prints still goes into
+    /// the log, up to `HEAD_BYTES` more
+    late: Option<usize>,
 }
 
 impl Capture {
+    fn streaming(log: crate::log::LogStream) -> Capture {
+        Capture { log: Some(log), ..Default::default() }
+    }
+
     fn push(&mut self, mut b: &[u8]) {
+        if let Some(n) = &mut self.late {
+            let take = b.len().min(HEAD_BYTES.saturating_sub(*n));
+            *n += take;
+            if let Some(log) = &self.log {
+                log.write(&b[..take]);
+            }
+            return;
+        }
         if self.head.len() < HEAD_BYTES {
             let n = b.len().min(HEAD_BYTES - self.head.len());
             self.head.extend_from_slice(&b[..n]);
             b = &b[n..];
+            // whole lines, so another build's line doesn't land inside one; all of a full head
+            let upto = if self.head.len() == HEAD_BYTES {
+                Some(self.head.len())
+            } else {
+                self.head[self.streamed..].iter().rposition(|&c| c == b'\n').map(|i| self.streamed + i + 1)
+            };
+            if let (Some(upto), Some(log)) = (upto, &self.log) {
+                log.write(&self.head[self.streamed..upto]);
+                self.streamed = upto;
+            }
         }
         if b.len() >= TAIL_BYTES {
             self.dropped += (self.tail.len() + b.len() - TAIL_BYTES) as u64;
@@ -292,15 +322,23 @@ impl Capture {
         self.tail.extend(b);
     }
 
-    fn into_bytes(self) -> Vec<u8> {
-        let mut out = self.head;
+    /// The step is done: what's not in the log yet goes in, and the whole output kept is
+    /// returned (for the failure's tail)
+    fn finish(&mut self) -> Vec<u8> {
+        let mut out = std::mem::take(&mut self.head);
+        let streamed = std::mem::take(&mut self.streamed);
         if self.dropped > 0 {
             if !out.ends_with(b"\n") {
                 out.push(b'\n');
             }
             out.extend_from_slice(format!("[... {} bytes of output not kept ...]\n", self.dropped).as_bytes());
         }
-        out.extend(self.tail);
+        out.extend(std::mem::take(&mut self.tail));
+        self.dropped = 0;
+        if let Some(log) = &self.log {
+            log.write(&out[streamed..]);
+        }
+        self.late = Some(0);
         out
     }
 }
@@ -414,7 +452,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     // probes) isn't killed because other builds slow it down; one that hangs still is
     let last_output = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // the output, as it arrived from either pipe; each reader says when its pipe closed
-    let captured = std::sync::Arc::new(std::sync::Mutex::new(Capture::default()));
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Capture::streaming(log.stream())));
     let n_readers = readers.len();
     let out_rx = (n_readers > 0).then(|| {
         let (out_tx, out_rx) = std::sync::mpsc::channel::<()>();
@@ -509,7 +547,8 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
     });
     {
         // a process the step left running (a test server) may hold the pipe open: don't wait
-        // for it beyond a moment after the step itself is done
+        // for it beyond a moment after the step itself is done. What it prints later still
+        // goes into build.log (Capture::finish)
         if let Some(rx) = out_rx {
             let until = std::time::Instant::now() + Duration::from_secs(2);
             for _ in 0..n_readers {
@@ -517,8 +556,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>, tmp_dir: &Path)
                     break;
                 }
             }
-            let buf = std::mem::take(&mut *captured.lock().unwrap()).into_bytes();
-            log.log_bytes(&buf);
+            let buf = captured.lock().unwrap().finish();
             if failed {
                 let text = String::from_utf8_lossy(&buf);
                 let lines: Vec<&str> = text.lines().collect();
@@ -594,7 +632,7 @@ mod tests {
         // one write bigger than the whole tail
         let big: Vec<u8> = (0..TAIL_BYTES + 7).map(|k| (k % 13) as u8).collect();
         c.push(&big);
-        let out = c.into_bytes();
+        let out = c.finish();
         let marker = format!("[... {} bytes of output not kept ...]\n", 12_345 + TAIL_BYTES + 7);
         assert_eq!(out.len(), HEAD_BYTES + 1 + marker.len() + TAIL_BYTES);
         assert!((0..HEAD_BYTES).all(|k| out[k] == (k % 251) as u8));
@@ -603,6 +641,54 @@ mod tests {
         // a step that printed little is kept whole
         let mut c = Capture::default();
         c.push(b"hello\n");
-        assert_eq!(c.into_bytes(), b"hello\n");
+        assert_eq!(c.finish(), b"hello\n");
+    }
+
+    /// PER-164: a step's output is in build.log as it arrives, not when its pipe closes, and
+    /// what a process it left running prints after it's done goes in too
+    #[test]
+    fn output_streams_into_the_log() {
+        let dir = std::env::temp_dir().join(format!("bead-runner-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("build.log");
+        let log = Logger::new(&path, true, false, false).unwrap();
+        let read = || std::fs::read_to_string(&path).unwrap();
+        // while it runs
+        let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![] };
+        std::thread::scope(|sc| {
+            let h = sc.spawn(|| run(&log, &spec, None, &dir));
+            std::thread::sleep(Duration::from_millis(1000));
+            assert_eq!(read(), "early\n", "in the log before the step ends");
+            assert!(matches!(h.join().unwrap(), Outcome::Ok));
+        });
+        assert_eq!(read(), "early\ndone\n");
+        // a child holds the pipe open past the 2s wait, then says why (a Makefile.PL's
+        // background probe): the diagnostic is in the log, not lost
+        let _ = std::fs::write(&path, "");
+        let log = Logger::new(&path, true, false, false).unwrap();
+        let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![] };
+        assert!(matches!(run(&log, &spec, None, &dir), Outcome::Failed));
+        assert!(take_last_failure().unwrap().ends_with("configuring"));
+        std::thread::sleep(Duration::from_millis(2000));
+        assert_eq!(read(), "configuring\nOS unsupported\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// a partial line waits for its end (another build's line doesn't land inside it); the
+    /// rest goes in when the step is done
+    #[test]
+    fn capture_streams_whole_lines() {
+        let dir = std::env::temp_dir().join(format!("bead-runner-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("build.log");
+        let log = Logger::new(&path, true, false, false).unwrap();
+        let mut c = Capture::streaming(log.stream());
+        c.push(b"one\ntw");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
+        c.push(b"o\nthr");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        assert_eq!(c.finish(), b"one\ntwo\nthr");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\nthr");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,11 +1,12 @@
 //! build.log and the jobs' events. A job's events go through its Logger: their text into
-//! build.log, and to the renderer (src/event.rs) for the terminal. Command output goes into
-//! build.log one command at a time, so a command's output is never interleaved.
+//! build.log, and to the renderer (src/event.rs) for the terminal. A command's output goes
+//! into build.log as it arrives, whole lines at a time (runner.rs), so what a step printed
+//! is there even when the step never closes its output; parallel builds' lines interleave.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::event::{Event, Level, Sink, Step};
 
@@ -49,7 +50,7 @@ pub fn print_failures(force: Option<bool>) {
 
 pub struct Logger {
     pub path: PathBuf,
-    file: Mutex<File>,
+    file: Arc<Mutex<File>>,
     pub verbose: bool,
     sink: Box<dyn Sink>,
 }
@@ -58,7 +59,7 @@ impl Logger {
     /// `live`: bead's own commands, which show a status line on a terminal (event::Live)
     pub fn new(path: &Path, quiet: bool, verbose: bool, live: bool) -> std::io::Result<Logger> {
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
-        Ok(Logger { path: path.to_path_buf(), file: Mutex::new(file), verbose, sink: crate::event::sink(quiet, verbose, live) })
+        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink: crate::event::sink(quiet, verbose, live) })
     }
 
     /// The run is over: a status line is cleared, so what's printed next starts on a clean line
@@ -74,9 +75,10 @@ impl Logger {
         let _ = f.write_all(masked.as_deref().unwrap_or(msg).as_bytes());
     }
 
-    pub fn log_bytes(&self, b: &[u8]) {
-        let mut f = self.file.lock().unwrap();
-        let _ = f.write_all(b);
+    /// A handle that writes into build.log from another thread, one that may outlive the
+    /// step it reads for (runner.rs: a process the step left running keeps printing)
+    pub fn stream(&self) -> LogStream {
+        LogStream(self.file.clone())
     }
 
     /// An event: its text into build.log, and to the renderer. A failed command's log
@@ -159,6 +161,18 @@ impl Logger {
 
     pub fn chat(&self, msg: &str) {
         self.emit(0, &Event::Message { level: Level::Chat, text: msg });
+    }
+}
+
+/// build.log, for a step's output read on its own thread (`Logger::stream`)
+#[derive(Clone)]
+pub struct LogStream(Arc<Mutex<File>>);
+
+impl LogStream {
+    pub fn write(&self, b: &[u8]) {
+        if !b.is_empty() {
+            let _ = self.0.lock().unwrap().write_all(b);
+        }
     }
 }
 
