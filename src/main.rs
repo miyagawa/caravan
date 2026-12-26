@@ -131,6 +131,9 @@ The snapshot covers all features. Only the ones you select go on @INC.
 Tests are off by default. Use bead test-deps to test previously built distributions.
 Later installs keep the project's local/ copy up to date.
 A bead.toml next to the cpanfile can set defaults for the features, tests and cooldown.
+--feature, --all-features, --no-features, --test and --no-test override its features and
+tests. Only the cooldown settings also have environment variables (BEAD_COOLDOWN,
+BEAD_COOLDOWN_EXEMPT); the command line overrides those too.
 
 Other options
 
@@ -832,7 +835,7 @@ fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), Str
             continue;
         }
         // exec: --cpanfile comes first; run: among its own options, before what it runs
-        let run_opt = cmd == "run" && (matches!(a.as_str(), "--with" | "--refresh" | "--script" | "--frozen" | "-q" | "--quiet" | "-v" | "--verbose" | "-vv") || a.starts_with("--with="));
+        let run_opt = cmd == "run" && (matches!(a.as_str(), "--with" | "--refresh" | "--script" | "--frozen" | "--test" | "--no-test" | "-q" | "--quiet" | "-v" | "--verbose" | "-vv") || a.starts_with("--with="));
         let done = a == "--" || (leading && !run_opt);
         let with = a == "--with" && run_opt;
         out.push(a);
@@ -896,6 +899,33 @@ fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
+}
+
+/// `--test` / `--no-test` for `bead update` and `bead remove`, and `--no-test` for `bead add`
+/// (whose `--test` writes in the test section): taken out of the arguments, so they're never
+/// read as module names, and returned as whether the install they make runs tests (None:
+/// bead.toml's `test`, else off). The last one given wins. Nothing after `--` is looked at.
+fn take_test(args: Vec<String>, takes_test: bool) -> (Vec<String>, Option<bool>) {
+    let mut test = None;
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--" => {
+                out.push(a);
+                out.extend(it.by_ref());
+            }
+            "--no-test" => test = Some(false),
+            "--test" if takes_test => test = Some(true),
+            _ => out.push(a),
+        }
+    }
+    (out, test)
+}
+
+/// The test setting of a native command that installs, for `carmel::tests_on`
+fn set_test(test: Option<bool>) {
+    carmel::set_project_opts(carmel::ProjectOpts { test, ..Default::default() });
 }
 
 fn print_help(cmd: &str) -> ExitCode {
@@ -1456,9 +1486,21 @@ fn real_main() -> ExitCode {
         Command::Add { args } if is_help(&args) => carmel::main_native(vec!["add".into(), "--help".into()]),
         Command::Remove { args } if is_help(&args) => carmel::main_native(vec!["remove".into(), "--help".into()]),
         Command::Update { args } if is_help(&args) => carmel::main_native(vec!["update".into(), "--help".into()]),
-        Command::Add { args } => add_main(args),
-        Command::Remove { args } => in_project("remove", true, || carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect())),
-        Command::Update { args } => in_project("update", true, || carmel::main_native(std::iter::once("update".to_string()).chain(args).collect())),
+        Command::Add { args } => {
+            let (args, test) = take_test(args, false);
+            set_test(test);
+            add_main(args)
+        }
+        Command::Remove { args } => {
+            let (args, test) = take_test(args, true);
+            set_test(test);
+            in_project("remove", true, || carmel::main_native(std::iter::once("remove".to_string()).chain(args).collect()))
+        }
+        Command::Update { args } => {
+            let (args, test) = take_test(args, true);
+            set_test(test);
+            in_project("update", true, || carmel::main_native(std::iter::once("update".to_string()).chain(args).collect()))
+        }
         Command::Exec { args } if is_help(&args) => print_help("exec"),
         Command::Run { args } if is_help(&args) => print_help("run"),
         Command::Exec { args } => in_project("exec", false, || carmel::main_native(std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
@@ -1471,6 +1513,7 @@ fn real_main() -> ExitCode {
                 }
             };
             script::set_run_verbosity(&r);
+            set_test(r.test);
             // the script's own environment, as uv run gives a script with inline metadata (PER-72)
             let block = r.rest.first().filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
             // --cpanfile names the project's environment: a script's own isn't it
@@ -1849,6 +1892,21 @@ mod tests {
 
     fn take(args: &[&str]) -> (Vec<String>, Option<String>) {
         take_cpanfile(std::iter::once("bead").chain(args.iter().copied()).map(String::from).collect()).unwrap()
+    }
+
+    #[test]
+    fn test_options_taken_out() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::take_test(v(&["--no-test", "Plack"]), true), (v(&["Plack"]), Some(false)));
+        assert_eq!(super::take_test(v(&["Plack", "--test"]), true), (v(&["Plack"]), Some(true)));
+        assert_eq!(super::take_test(v(&["--test", "--no-test"]), true), (v(&[]), Some(false)));
+        assert_eq!(super::take_test(v(&["Plack"]), true), (v(&["Plack"]), None));
+        // bead add's --test is the test phase
+        assert_eq!(super::take_test(v(&["--test", "--no-test", "Test::Fatal"]), false), (v(&["--test", "Test::Fatal"]), Some(false)));
+        // after --, they're not bead's
+        assert_eq!(super::take_test(v(&["--", "--no-test"]), true), (v(&["--", "--no-test"]), None));
+        // bead run's, among its own options, leave --cpanfile after them to bead
+        assert_eq!(take(&["run", "--no-test", "--cpanfile", "c.dev", "x.pl"]).1, Some("c.dev".into()));
     }
 
     #[test]

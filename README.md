@@ -351,11 +351,14 @@ taken on its own from the highest level that sets it, so `cooldown = "3d"` in
 bead.toml with `--cooldown-exempt Foo` on the command line gives a three-day
 cooldown that skips Foo, and `BEAD_COOLDOWN=7d` keeps bead.toml's
 `cooldown-exempt`. A list replaces the lower levels' list rather than adding to
-it, and an empty one clears it. On `bead install`, `--no-features` and
-`--no-test` clear bead.toml's features and tests; `bead add`, `update` and `run`
-have no such options. A CI that wants no project exemptions sets
-`BEAD_COOLDOWN_EXEMPT=` (empty). Only the cooldown settings have environment
-variables. `BEAD_TRACE=1` prints each setting and where it
+it, and an empty one clears it. On `bead install`, `--feature`, `--all-features`
+and `--no-features` replace bead.toml's features. `--test` and `--no-test` override
+its `test` on `bead install`, `update`, `remove` and `run` (for the install a run
+makes first); `bead add` takes `--no-test`, since its `--test` writes in the test
+section. A CI that wants no project exemptions sets `BEAD_COOLDOWN_EXEMPT=`
+(empty). Only the cooldown settings have environment variables (`BEAD_COOLDOWN`
+and `BEAD_COOLDOWN_EXEMPT`): `features` and `test` have none, so the command line
+is the only way to override them. `BEAD_TRACE=1` prints each setting and where it
 came from.
 
 bead reads only the bead.toml next to the project's cpanfile (or the one next to
@@ -528,7 +531,8 @@ bead test-deps -j 2 --timeout 300 Plack URI
 ```
 
 By default `bead install` skips tests; `test = true` in
-[bead.toml](#share-project-settings-in-beadtoml) runs them, and `--no-test` skips them again. `bead test-deps` runs suites against the
+[bead.toml](#share-project-settings-in-beadtoml) runs them, and `--no-test` skips them again
+(on `bead add`, `update`, `remove` and `run` too). `bead test-deps` runs suites against the
 project's versions. The last example runs up to two suites at once and allows
 each five minutes. Check the snapshot afterwards. bead records extra modules
 the suites need so later runs can use the same versions. A full `bead update`

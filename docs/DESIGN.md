@@ -1175,7 +1175,13 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   key, when one comes, resolves from the file's directory. Precedence: command line >
   environment > bead.toml > default, a higher layer's list replacing a lower one's
   (`--no-features`, `--no-test` clear the file's), the order npm uses (flags >
-  `npm_config_*` > a project's `.npmrc`). Each key resolves on its own
+  `npm_config_*` > a project's `.npmrc`). Only the cooldown keys have an environment
+  layer (`BEAD_COOLDOWN`, `BEAD_COOLDOWN_EXEMPT`); `features` and `test` have none, by
+  choice, and only the command line overrides them. `--test`/`--no-test` are taken on
+  every native command that installs: install (clap), update and remove (`take_test`, out
+  of the arguments before they're read as modules), run (its own options, for the install
+  it makes first), and add, which takes only `--no-test` since its `--test` is the test
+  phase. Each key resolves on its own
   (`cooldown::resolve`): the cooldown and its exemptions can come from different layers
   (bead.toml's cooldown with `--cooldown-exempt Foo`; `BEAD_COOLDOWN` with bead.toml's
   exemptions). A layer that sets a list replaces the lower ones' and never merges, so

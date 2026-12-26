@@ -135,6 +135,25 @@ subtest 'tests: bead.toml, --test, --no-test' => sub {
     like $app->stderr, qr/-f\/--force installs a distribution whose tests fail, and tests are off/;
     $app->cmd_ok($bead, "add", "Test::Fatal");
     like $setting->($app->stderr, 'test'), qr/^true \(\S+bead\.toml:2\)$/, "bead add installs with it too";
+    # every command that installs takes --no-test, as an option, not a module name
+    $app->cmd_ok($bead, "add", "--no-test", "Test::Needs");
+    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead add --no-test";
+    like $app->dir->child('cpanfile')->slurp, qr/^requires 'Test::Needs';$/m, "--no-test isn't the test phase";
+    $app->cmd_ok($bead, "update", "--no-test");
+    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead update --no-test";
+    unlike $app->stdout . $app->stderr, qr/--no-test.*(isn't|not) (in|on)/, "not read as a module";
+    $app->cmd_ok($bead, "update", "--no-test", "Try::Tiny");
+    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead update --no-test MODULE";
+    $app->cmd_ok($bead, "remove", "--no-test", "Test::Needs");
+    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead remove --no-test";
+    $app->write_file('bead.toml', "[install]\ntest = false\n");
+    $app->cmd_ok($bead, "update", "--test", "Try::Tiny");
+    is $setting->($app->stderr, 'test'), "true (--test)", "bead update --test";
+    # bead run installs first when the project changed: the cpanfile here
+    $app->write_cpanfile("requires 'Try::Tiny';\nrequires 'Test::Fatal';\nrequires 'Test::Needs';\n");
+    $app->cmd_ok($bead, "run", "--test", "-e", "print qq{ran\\n}");
+    is $setting->($app->stderr, 'test'), "true (--test)", "bead run --test, for its install";
+    is $app->stdout, "ran\n";
 };
 
 subtest 'the cooldown and its exemptions' => sub {

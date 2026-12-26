@@ -19,6 +19,9 @@ pub struct RunArgs {
     /// `--frozen`: a project's run installs only what cpanfile.snapshot pins, and fails
     /// rather than write it (PER-136)
     pub frozen: bool,
+    /// `--test` / `--no-test`: whether the install a run makes first runs tests (None:
+    /// bead.toml's `test`, else off)
+    pub test: Option<bool>,
     /// bead's `-q` and `-v`/`-vv`, for the install a run may make first
     pub quiet: bool,
     pub verbose: u8,
@@ -38,6 +41,8 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
             "--refresh" => r.refresh = true,
             "--script" => r.script = true,
             "--frozen" => r.frozen = true,
+            "--test" => r.test = Some(true),
+            "--no-test" => r.test = Some(false),
             "-q" | "--quiet" => r.quiet = true,
             "-v" | "--verbose" => r.verbose += 1,
             "-vv" => r.verbose += 2,
@@ -401,6 +406,10 @@ mod tests {
         assert!(r.quiet && r.verbose == 3);
         assert_eq!(r.rest, v(&["s.pl", "-q", "-v"]));
         assert_eq!(parse(v(&["-q", "--", "-e", "1"])).unwrap().rest, v(&["-e", "1"]));
+        // --test / --no-test before the target are bead's, for the install a run makes first
+        let r = parse(v(&["--test", "--no-test", "app.pl", "--test"])).unwrap();
+        assert_eq!((r.test, r.rest), (Some(false), v(&["app.pl", "--test"])));
+        assert_eq!(parse(v(&["app.pl"])).unwrap().test, None);
     }
 
     #[test]

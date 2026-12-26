@@ -48,6 +48,9 @@ restores the original cpanfile.
   --build, --configure       Write in the build or configure section
   --phase NAME               For example, --phase test writes in on 'test' => sub { ... }
   --ref REF                  Choose a Git branch, tag or commit
+  --no-test                  Don't run tests while installing, whatever bead.toml says
+                             (here --test names the test section; bead.toml's test = true
+                             turns tests on)
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules
   --cpanfile FILE            Use FILE instead of the project's cpanfile
@@ -74,6 +77,7 @@ of the cpanfile.
 Reinstall the project and update cpanfile.snapshot. A module stays in the snapshot
 if another dependency needs it. If installation fails, bead restores the cpanfile.
 
+  --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules
   --cpanfile FILE            Use FILE instead of the project's cpanfile
@@ -90,6 +94,7 @@ Install the newest versions the cpanfile allows and record them in cpanfile.snap
 A module your perl's own copy satisfies stays with it; name the module to take
 the CPAN release. To change a requirement, use bead add 'Foo>=2'.
 
+  --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules
   --cpanfile FILE            Use FILE instead of the project's cpanfile
@@ -175,6 +180,9 @@ core modules.
   --refresh      Check for newer versions of the script's modules
   --frozen       Install only what cpanfile.snapshot pins; fail rather than
                  write or change it (builds still run; it isn't offline)
+  --test, --no-test
+                 Run tests in the install a run makes first, or don't,
+                 whatever bead.toml says
   --script       Treat the file as a Perl script, as in this first line
                  #!/usr/bin/env -S bead run --script
   --cpanfile FILE
