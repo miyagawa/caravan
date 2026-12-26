@@ -398,6 +398,31 @@ impl GraphRec {
         (0..self.nodes.len()).filter(|&i| seen[i]).collect()
     }
 
+    /// `nodes` in the order a walk from the roots reaches them through runtime edges,
+    /// breadth first, each node's edges in their order; those it doesn't reach after, by
+    /// path. The engine's builds are numbered as they finished, which varies from run to
+    /// run: this order doesn't, so of two dists that install the same file the same one
+    /// wins each time (Carton #293).
+    pub(crate) fn walk_order(&self, nodes: &[usize], mut provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
+        let wanted: HashSet<usize> = nodes.iter().copied().collect();
+        let mut seen = vec![false; self.nodes.len()];
+        let mut out = Vec::with_capacity(nodes.len());
+        let mut todo: VecDeque<usize> = self.roots.iter().filter_map(|e| e.to.or_else(|| provider(&e.module))).collect();
+        while let Some(i) = todo.pop_front() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            if wanted.contains(&i) {
+                out.push(i);
+            }
+            todo.extend(self.edges[i].iter().filter(|e| e.phases & crate::store::phase::RUNTIME != 0).filter_map(|e| e.to.or_else(|| provider(&e.module))));
+        }
+        let mut rest: Vec<usize> = nodes.iter().copied().filter(|&i| !seen[i]).collect();
+        rest.sort_by(|&a, &b| self.nodes[a].0.cmp(&self.nodes[b].0));
+        out.extend(rest);
+        out
+    }
+
     /// `nodes` in dependency order: each after those of `nodes` it needs at run time, for
     /// installs that run one after another (`make install`); a cycle is cut where it closes
     pub(crate) fn runtime_order(&self, nodes: &[usize], mut provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {

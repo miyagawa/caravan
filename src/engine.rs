@@ -1557,6 +1557,7 @@ impl Engine {
                 job.fail(&format!("Installing the artifact {distvname} failed: {e}"), true);
                 return Next::Done(w, DepOutcome::Failed);
             }
+            self.log.log(&crate::store::note_installed(&dir, &distvname));
         }
         job.emit(&Event::Finished { dist: &distvname, how: Done::Prebuilt { into_lib: !self.opts.store_install } });
         self.artifacts.lock().unwrap().push(dir.clone());
@@ -2793,6 +2794,11 @@ impl Engine {
             };
             let module_name = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta_name.replace('-', "::"));
             let configure: serde_json::Map<String, serde_json::Value> = config_deps.iter().filter(|d| d.is_requirement() && d.module != "perl").map(|d| (d.module.clone(), serde_json::Value::from(if d.version.is_empty() { "0" } else { d.version.as_str() }))).collect();
+            // installed into the lib as it was built (cpanm): over another dist's files?
+            if !self.opts.no_staging && !self.opts.store_install {
+                let _g = self.install_lock.lock().unwrap();
+                self.log.log(&crate::store::note_installed(dir, &distname));
+            }
             // said once it's stored (the artifact moved into the repository, its meta
             // written), so an interrupt can't lose a dist reported installed (Carmel #6)
             let saved = self.save_meta(job, stuff, dist, dir, provides.unwrap_or_default(), &module_name, &meta_name, &meta_version, configure);

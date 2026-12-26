@@ -1234,6 +1234,21 @@ modules. Programs the command starts, such as `prove` running tests, see the
 project's modules too. If you made
 a `local/` copy with bead, the commands use that copy.
 
+Two distributions sometimes ship the same file: an `Alt::` distribution such
+as Alt-Crypt-RSA-BigInt replaces `Crypt/RSA.pm`, which Crypt-RSA also
+installs. bead installs both, as cpanm and Carton do, and warns once per
+file, naming both and the copy that's used:
+
+```
+! Crypt/RSA.pm is installed by both Alt-Crypt-RSA-BigInt-0.06 and Crypt-RSA-1.99; using Alt-Crypt-RSA-BigInt-0.06's
+```
+
+The copy used is the first distribution's in the order bead walks the
+cpanfile's requirements, so `bead exec` and `local/` load the same one.
+`bead lib install` and `bead cpm` go by the order of the targets.
+`bead cpanm` installs each distribution as it's built, as cpanm does, so the
+last one installed wins.
+
 `bead exec` and `bead run` replace themselves with the command. A process
 supervisor sees the command's own PID, signals and exit status.
 

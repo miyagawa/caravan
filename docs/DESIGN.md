@@ -727,6 +727,27 @@ and rebuilding the same dist for every project is slow. bead takes Carmel's appr
   the rollout checks that its manifest's files are in the target, and fails (a project's
   `local/` isn't marked rolled out) when they aren't (`tests/bead/t/rollout_installs_nothing.t`).
   A dist's own `make install` target doesn't run; `bead cpanm` runs it, as cpanm does.
+- **Two dists, one file** (Carton #293: Alt-Crypt-RSA-BigInt ships `Crypt/RSA.pm`, as
+  Crypt-RSA does, and indexes only `Alt::Crypt::RSA::BigInt`, so a project can get both).
+  Resolution doesn't change; the install warns once per file, naming the dists and whose
+  copy is used: `! Crypt/RSA.pm is installed by both A-1 and B-2; using A-1's` (cpm's front
+  end: `WARN ...`; not with the main CLI's `-q`). Real cpanm and Carton say nothing; the
+  later install overwrites. Counted: what goes into lib/perl5, the arch dir (blib/lib's
+  files go there when blib/arch has any, so they're a different file) and bin/, by each
+  artifact's manifest; not man pages (they follow the modules), install records,
+  `.packlist`s, nor a dist with an INSTALL.SKIP. The check is one hash map over the
+  manifests the rollout reads anyway (`store::file_clashes`). Who wins:
+  - a rollout (`store::rollout_all`: `local/`, `bead lib install`, cpm): the first of them
+    in its order, as the first on @INC is the one perl loads; the artifacts that share a
+    file are installed in reverse order (`rollout_chunks`). The main CLI and the Carton and
+    Carmel front ends give the resolver's walk order, which is also `bead exec`'s @INC order,
+    so `local/` and `bead exec` load the same copy. `bead install` checks @INC too, when it
+    changes (env.json's `inc`). `bead lib install` and cpm give the engine's graph walked
+    from the targets in order (`GraphRec::walk_order`), not the order the builds finished;
+  - `--use-install-command`: one `make install` after another, dependencies first, so the
+    last one's;
+  - `bead cpanm`: each dist installs as its build finishes, as cpanm's do, so the last one
+    installed (`store::note_installed`). With parallel builds that order can vary.
 - `bead lib install --use-install-command` (cpm's name) runs the dist's own `make install` /
   `./Build install` in its build in the artifact repository instead, through the engine's
   install step (`Engine::install_command`: the install lock, the build log), one at a time

@@ -1368,6 +1368,9 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     }
     let provider = |m: &str| by_pkg.get(m).copied();
     let nodes: Vec<usize> = if x.final_install_all { (0..graph.nodes.len()).collect() } else { graph.runtime_closure(|_| true, provider) };
+    // the builds in an order that doesn't depend on which finished first: the first of two
+    // dists that install the same file wins (Carton #293)
+    let nodes = graph.walk_order(&nodes, provider);
     let closure: Vec<&store::Artifact> = nodes.iter().map(|&i| node(i)).collect();
     trace::mark(|| format!("closure: {} of {} dists ({} with edges)", closure.len(), loaded.len(), graph.edges.iter().filter(|e| !e.is_empty()).count()));
     let layout = if rebase { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) } else { layout };
@@ -1379,8 +1382,12 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // cpm does after a real install. A build with no Makefile or Build (a static
         // install) is copied.
         let base = lib_dest.as_ref().and_then(|d| d.final_lib()).map(std::path::PathBuf::from);
-        graph
-            .runtime_order(&nodes, provider)
+        let order = graph.runtime_order(&nodes, provider);
+        // each install overwrites what an earlier one wrote: the last one's copy is used
+        let dirs: Vec<&std::path::Path> = order.iter().map(|&i| node(i).path.as_path()).collect();
+        let manifests: Vec<store::Manifest> = dirs.iter().map(|d| store::Manifest::load(d).unwrap_or_default()).collect();
+        store::warn_clashes(&dirs, &manifests, true);
+        order
             .into_iter()
             .map(|i| {
                 let a = node(i);

@@ -2545,6 +2545,14 @@ impl App {
     fn stage_env(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<()> {
         let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
         let path: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_paths()).map(|p| p.display().to_string()).collect();
+        // two dists on @INC with the same file: the first one's is loaded (Carton #293); said
+        // when @INC changes, not at every install
+        let last_inc = crate::project_state::read_env(&self.ctx).map(|e| e["inc"].clone());
+        if last_inc.as_ref().and_then(|v| v.as_array()).is_none_or(|v| v.iter().filter_map(|s| s.as_str()).ne(inc.iter().map(String::as_str))) {
+            let dirs: Vec<&Path> = artifacts.iter().map(|a| a.path.as_path()).collect();
+            let manifests: Vec<crate::store::Manifest> = dirs.iter().map(|d| crate::store::Manifest::load(d).unwrap_or_default()).collect();
+            crate::store::warn_clashes(&dirs, &manifests, false);
+        }
         // bead exec/run: PERL5LIB, PATH, and the site dirs Bead::Isolate hides
         let perl = self.perl();
         let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
