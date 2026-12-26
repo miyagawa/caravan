@@ -1114,7 +1114,7 @@ impl App {
                         let pin = if let Some(g) = &o.git {
                             Pin::Git(g.clone(), o.git_ref.clone())
                         } else if let Some(u) = &o.url {
-                            Pin::Url(self.local_url(u))
+                            Pin::Url(crate::engine::local_url(u))
                         } else {
                             Pin::dist(o.dist.as_ref()?)
                         };
@@ -1463,22 +1463,17 @@ impl App {
         Ok(Builder { engine, tmp, counted: 0 })
     }
 
-    /// What to build for `reqs`, the requirements a walk found no build for. A cpanfile
-    /// `url` (Carmel #72, #96) is built from there; a `dist` or `git` pin by its module's
-    /// name, as the engine takes them from the module's options, with the `mirror` and
-    /// build options (PER-166); a module the snapshot pins (`pins`) as that release.
+    /// What to build for `reqs`, the requirements a walk found no build for: each by its
+    /// module's name. The engine takes a cpanfile `url` (Carmel #72, #96), `dist` or `git`
+    /// from the module's options, with the `mirror` and build options (PER-166); a module
+    /// the snapshot pins (`pins`) is that release.
     fn targets(&self, reqs: &Requirements, pins: &HashMap<String, crate::index::Found>) -> Vec<crate::engine::Target> {
-        let cf = self.cpanfile().ok();
         let mut targets = vec![];
         for (module, req) in &reqs.map {
             if module == "perl" {
                 continue;
             }
-            let opt = cf.as_ref().and_then(|c| c.options_for(module));
-            targets.push(match opt.and_then(|o| o.url.as_deref()) {
-                Some(url) => crate::engine::Target { spec: self.local_url(url), version: None, pin: None },
-                None => crate::engine::Target { spec: module.clone(), version: Some(req.clone()).filter(|r| r != "0" && !r.is_empty()), pin: pins.get(module).cloned() },
-            });
+            targets.push(crate::engine::Target { spec: module.clone(), version: Some(req.clone()).filter(|r| r != "0" && !r.is_empty()), pin: pins.get(module).cloned() });
         }
         targets
     }
@@ -1510,16 +1505,6 @@ impl App {
     fn build(&self, reqs: &Requirements, snapshot: Option<&Snapshot>, mirror: Option<String>, rebuild: bool) -> Result<Vec<PathBuf>> {
         let mut b = self.builder(snapshot, mirror, rebuild, false)?;
         Ok(self.run_builder(&mut b, self.targets(reqs, &HashMap::new())))
-    }
-
-    /// A local cpanfile url as a path; CpanFile::load already made it absolute. Its real
-    /// path, so two urls naming one file (through a symlinked directory) are one target, and
-    /// pin the same artifact (PER-192)
-    fn local_url(&self, url: &str) -> String {
-        match crate::http::file_url_path(url).and_then(Result::ok) {
-            Some(p) => std::fs::canonicalize(&p).unwrap_or(p).display().to_string(),
-            None => url.to_string(),
-        }
     }
 
     /// The distribution on CPAN for a module (latest, or matching `version`). None when

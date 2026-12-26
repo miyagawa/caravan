@@ -46,6 +46,8 @@ pub struct Artifact {
     git_ref: Option<String>,
     /// made with a cpanfile's build options (configure_args, env): their key (PER-73)
     build_key: Option<String>,
+    /// what a build that's no PAUSE release was made from (`engine::source_key`)
+    source: Option<String>,
     /// a build from a directory: what was in it (`dir_fingerprint`)
     source_fingerprint: Option<String>,
     sha256: Option<String>,
@@ -142,6 +144,7 @@ impl Artifact {
             git: s("git"),
             git_ref: s("git_ref"),
             build_key: s("build_key"),
+            source: s("source"),
             source_fingerprint: s("source_fingerprint"),
             sha256: s("sha256"),
             provides,
@@ -172,6 +175,29 @@ impl Artifact {
         self.target.as_deref()
     }
 
+    /// Whether it was built from `url`, a cpanfile `url` as `engine::local_url` gives it (a
+    /// URL, or a file's or directory's real path): by what it was made from, whoever asked
+    /// for the build and however they named it; an older bead's build by its target
+    pub fn built_from(&self, url: &str) -> bool {
+        match self.source.as_deref().and_then(|s| s.split_once(':')) {
+            Some(("url" | "file" | "dir", from)) => from == url,
+            _ => self.target.as_deref() == Some(url),
+        }
+    }
+
+    pub fn has_source(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// The directory or archive file it was built from, when it's one of those
+    fn source_path(&self) -> Option<&Path> {
+        match self.source.as_deref().and_then(|s| s.split_once(':')) {
+            Some(("file" | "dir", p)) => Some(Path::new(p)),
+            Some(_) => None,
+            None => self.target.as_deref().map(Path::new).filter(|t| t.is_absolute()),
+        }
+    }
+
     /// A build from a directory: whether the directory (its `target`) still holds what it
     /// was built from (`dir_fingerprint`). A build an older bead made recorded nothing, and
     /// counts as changed. A build from an archive file that's no PAUSE release: whether the
@@ -179,13 +205,13 @@ impl Artifact {
     /// Any other build is as its source is: an archive behind a URL is compared when it's
     /// next downloaded (`import_replaces`).
     pub fn source_unchanged(&self) -> bool {
-        if let (true, Some(want), Some(file)) = (self.pathname.is_empty(), &self.sha256, self.target.as_deref().map(Path::new).filter(|t| t.is_absolute() && t.is_file())) {
+        if let (true, Some(want), Some(file)) = (self.pathname.is_empty(), &self.sha256, self.source_path().filter(|t| t.is_file())) {
             static SEEN: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
             let mut seen = SEEN.get_or_init(Default::default).lock().unwrap();
             let got = seen.entry(file.to_path_buf()).or_insert_with(|| crate::perls::sha256_file(file).ok());
             return got.as_ref().is_none_or(|g| g == want);
         }
-        match (&self.source_fingerprint, self.target.as_deref().map(Path::new).filter(|t| t.is_absolute() && t.is_dir())) {
+        match (&self.source_fingerprint, self.source_path().filter(|t| t.is_dir())) {
             (Some(fp), Some(dir)) => &dir_fingerprint(dir) == fp,
             (Some(_), None) => false,
             (None, Some(_)) => false,

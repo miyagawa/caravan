@@ -179,10 +179,27 @@ Each step keeps the four suites green on its own.
    the `Picked` source at the head of `ArtifactSource::ORDER` (Picked, Snapshot, CpanfilePin,
    Deferred, Artifacts), and the walk goes on through them. `Deferred` is the old Cooldown
    source plus what `narrow_for_perl` sent back. Gone: `allowed`, `chosen`, `prev`, the
-   second engine and the fallback pass, `Module~req` target strings. Left: `Resolver::recurse`
-   is still the walk (not the Worklist), the engine's lookups aren't sources of the same
-   list, a cpanfile `url` still goes to the engine as its URL, and cpanm's `cascade_search`
-   is its own mode.
+   second engine and the fallback pass, `Module~req` target strings, and a cpanfile `url` as a
+   target: every target is a module's name, and the engine takes the `url` from the module's
+   options as it does `dist` and `git` (a directory too). The build records what it was
+   made from (`source` in install.json), and the resolver's `url` pin matches that
+   (`Artifact::built_from`), so a build of the same file or URL made for a dependency, or by
+   `bead cpm install URL`, is the pin's.
+
+   **Left, and why:**
+   - `Resolver::recurse` is still the walk. Putting it on the Worklist means replacing the
+     depth-first walk and its restart (`Resolver::resolve`, `Seeds`, `why`) with a queue:
+     the order of the walk is what Carmel's `Using` lines, the depths and the conflict
+     messages come from, so it's a rewrite of the walk with its tests, not a move.
+   - The engine's lookups aren't sources of the same list. The walk can only ask for what
+     it reaches, and a dist's requirements aren't known before it's configured, so the
+     engine has to look releases up for what it discovers while building, in parallel, with
+     the cooldown, the perl ceiling and the fetch errors tied to its tasks. One list needs a
+     source that answers with a release (not a build) and a resolver the engine's tasks can
+     ask: the `Picker` of 4a's plan, which is the redesign still to do.
+   - cpanm's `--cascade-search` stays an option of the engine's lookups (whether the pins'
+     index is strict, and `search_common`'s version check): it's cpanm's own switch, and
+     goes with the lookups when they move.
 
 5. **Projections.** With one graph carrying phases, the snapshot writer, env.json / MySetup,
    rollout, the test-deps overlay and a dist's build PERL5LIB are all closures of it. Removes:
@@ -194,8 +211,11 @@ Each step keeps the four suites green on its own.
    `bead cpm install` / `install -L DIR Foo` take what they copy from
    `GraphRec::runtime_closure` and `runtime_order`, as the project's rollout does;
    `store::runtime_closure_with` and `dependency_order` are gone. Not done:
-   `keep_other_platform_pins` still walks the old snapshot, and the engine still scans its
-   staging @INC.
+   the engine still scans its staging @INC. `keep_other_platform_pins` and `keep_test_pins`
+   still walk the old snapshot's recorded requirements (one walk now, `keep_reached`): the
+   entries they keep are ones this run resolved nothing to, so the run's graph has no node
+   or edge for them. Reading them from the graph needs nodes that are snapshot entries
+   without a build, which `GraphRec` (nodes are artifact paths) doesn't have.
 
 6. **The perl ceiling at lookup time. Done (ahead of step 4).** Step 1 found a too-new release
    after building it, and each one cost a build and an engine round (HTML::Tagset: 3.24, then

@@ -1686,11 +1686,17 @@ impl Engine {
                 return self.git_clone(job, git, dep.git_ref.as_deref());
             }
             if let Some(url) = &dep.url {
-                if let Some(i) = url.find("authors/id/") {
-                    return cpan_dist(job, &format!("{module}'s url"), &url[i + "authors/id/".len()..], Some(url.clone()), &self.mirrors);
-                }
-                let mut d = Dist::empty(Source::Cpan);
-                d.uris = vec![url.clone()];
+                let mut d = if let Some(i) = url.find("authors/id/") {
+                    cpan_dist(job, &format!("{module}'s url"), &url[i + "authors/id/".len()..], Some(url.clone()), &self.mirrors)?
+                } else if let Some(d) = crate::http::file_url_path(url).and_then(Result::ok).filter(|p| p.is_dir()).and_then(|p| local_source(&p)) {
+                    // a directory; an archive file is fetched by its url, as written
+                    d
+                } else {
+                    let mut d = Dist::empty(Source::Cpan);
+                    d.uris = vec![url.clone()];
+                    d
+                };
+                d.asked = Some(local_url(url));
                 return Some(d);
             }
             if let Some(dist) = &dep.dist {
@@ -1714,21 +1720,11 @@ impl Engine {
             d.uris = vec![module.to_string()];
             return Some(d);
         }
-        // directory
+        // a directory (named as a path: `Foo` is a module, `./Foo` a directory), or a file
         let p = Path::new(module);
-        if (module.starts_with('.') || module.starts_with('/')) && p.is_dir() {
-            let mut d = Dist::empty(Source::Local);
-            let dir = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            // what's in it now, before the build adds its own files
-            crate::store::dir_fingerprint(&dir);
-            d.dir = Some(dir);
-            return Some(d);
-        }
-        // file
-        if p.is_file() {
-            let mut d = Dist::empty(Source::Local);
-            let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            d.uris = vec![crate::http::file_url(&abs)];
+        if ((module.starts_with('.') || module.starts_with('/')) || !p.is_dir())
+            && let Some(d) = local_source(p)
+        {
             return Some(d);
         }
         // the release the project's resolver found pinned for this target: the snapshot's
@@ -3291,7 +3287,9 @@ impl Engine {
         let version = provides.get(module_name).and_then(|p| p.version.clone()).unwrap_or_else(|| if by_meta || dist.version.is_empty() { meta_version.to_string() } else { dist.version.clone() });
         let json = serde_json::json!({
             "name": module_name,
-            "target": target,
+            // what was asked to be built: a cpanfile `url`'s dist by the url, which the
+            // resolver's pin looks for
+            "target": dist.asked.as_deref().unwrap_or(target),
             "version": version,
             "dist": distvname,
             "pathname": dist.pathname,
@@ -3938,6 +3936,32 @@ fn source_key(dist: &Dist) -> Option<String> {
         Some(Err(_)) => None,
         None => Some(format!("url:{uri}")),
     }
+}
+
+/// A local cpanfile url as a path (CpanFile::load made it absolute): its real path, so two
+/// urls naming one file (through a symlinked directory) are one source, and pin the same
+/// artifact (PER-192). Another url as it is.
+pub(crate) fn local_url(url: &str) -> String {
+    match crate::http::file_url_path(url).and_then(Result::ok) {
+        Some(p) => std::fs::canonicalize(&p).unwrap_or(p).display().to_string(),
+        None => url.to_string(),
+    }
+}
+
+/// The dist in a directory, or in an archive file; None when `p` is neither
+fn local_source(p: &Path) -> Option<Dist> {
+    let mut d = Dist::empty(Source::Local);
+    let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if p.is_dir() {
+        // what's in it now, before the build adds its own files
+        crate::store::dir_fingerprint(&abs);
+        d.dir = Some(abs);
+    } else if p.is_file() {
+        d.uris = vec![crate::http::file_url(&abs)];
+    } else {
+        return None;
+    }
+    Some(d)
 }
 
 /// The artifact repository's owner directory for a build that's no PAUSE release, and its

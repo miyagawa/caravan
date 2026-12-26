@@ -27,6 +27,11 @@ for my $tool (qw(cpm cpanm)) {
     ok $dir->child("$tool-lib/lib/perl5/Bead/Test/Twice.pm")->exists, "it's in the lib";
 }
 
+# in a project, with an artifact repository that doesn't have its build yet (the installs
+# above made one, which a project's `url` to the same file would use)
+$app = cli(clean => 1);
+system("cp", $dir->child('Bead-Test-Twice-1.tar.gz'), $app->dir) == 0 or die;
+$url = "file://" . $app->dir->child('Bead-Test-Twice-1.tar.gz');
 $app->write_cpanfile(<<"CF");
 requires 'Bead::Test::Twice', url => 'file:Bead-Test-Twice-1.tar.gz';
 requires 'Bead::Test::Twice::Other', url => '$url';

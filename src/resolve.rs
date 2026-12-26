@@ -183,14 +183,14 @@ impl Pin {
     /// Built from a git repo, a local path or a URL outside CPAN's authors/id, as a cpanfile
     /// `git` or `url` asked: not CPAN's release of that version
     pub(crate) fn from_elsewhere(a: &Artifact) -> bool {
-        a.pathname().is_empty() && (a.git().is_some() || a.target().is_some_and(|t| t.contains('/')))
+        a.pathname().is_empty() && (a.git().is_some() || a.has_source() || a.target().is_some_and(|t| t.contains('/')))
     }
 
     pub(crate) fn matches(&self, a: &Artifact) -> bool {
         match self {
             Pin::Dist(d, path) => &a.distname() == d && path.as_ref().is_none_or(|p| same_pause_path(a.pathname(), p)),
             // a directory's build only while the directory is as it was built (PER-150)
-            Pin::Url(u) => a.target() == Some(u.as_str()) && a.source_unchanged(),
+            Pin::Url(u) => a.built_from(u) && a.source_unchanged(),
             Pin::Git(g, r) => a.git() == Some((g.as_str(), r.as_deref())),
         }
     }

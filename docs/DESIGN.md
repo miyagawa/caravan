@@ -154,7 +154,8 @@ the default way of working:
   SHA-256 of what it's built from (`engine::source_key`: `url:URL`, `file:` or `dir:` and
   the real path, `git:URL#REF`), so two sources with one archive name or one dist name and
   version are two builds (PER-150). Its archive's place in the work directory has the same
-  prefix. install.json records the key as `source`. Such a dist is named by its MYMETA when
+  prefix. install.json records the key as `source`, which a cpanfile `url` pin matches
+  (`Artifact::built_from`; an older build by its `target`). Such a dist is named by its MYMETA when
   it has no META or its archive isn't named for it (GitHub's `v1.0.tar.gz`). An older bead
   put all of these in `_`, as a release with a PAUSE path and no author still is; builds
   there are read as before, and nothing is moved (a project's `.bead/env.json` names the
