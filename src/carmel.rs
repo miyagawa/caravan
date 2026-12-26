@@ -1032,7 +1032,7 @@ impl App {
     /// both in one list, as Carton does (`runtime_set`).
     fn requirements_without(&self, phases: &[&str], features: &[String]) -> Result<Requirements> {
         let cf = self.cpanfile()?;
-        let prereqs = if self.carton.is_some() || is_main_cli() {
+        let prereqs = if !self.is_carmel() {
             let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !features.contains(n)).collect();
             cf.prereqs_with(&feats)?
         } else {
@@ -1108,6 +1108,11 @@ impl App {
     /// its indexes.
     fn lookups(&self) -> &crate::resolve::Picker {
         self.lookups.get_or_init(|| self.picker(None, self.mirror().as_deref(), false, true))
+    }
+
+    /// Running as the carmel front end: neither carton's nor the main CLI
+    fn is_carmel(&self) -> bool {
+        self.carton.is_none() && !is_main_cli()
     }
 
     /// The command the user ran, for the commands an error suggests: `bead` for bead's own
@@ -1810,7 +1815,7 @@ impl App {
             // carton and bead: an update stays within the cpanfile's range rather than
             // conflicting with it (carmel goes to the latest)
             let range = match &version {
-                None if self.carton.is_some() || is_main_cli() => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
+                None if !self.is_carmel() => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
                 _ => None,
             };
             // the newest release on CPAN (or the project's mirror) that fits, and that the
@@ -1903,7 +1908,7 @@ impl App {
             // snapshot doesn't pin. One pinned from CPAN keeps updating, and naming it
             // (`bead update Time::Local`) takes CPAN's release.
             let keep_core = match snapshot {
-                None => self.carton.is_some() || is_main_cli(),
+                None => !self.is_carmel(),
                 Some(_) => is_main_cli(),
             };
             if keep_core {
@@ -2054,7 +2059,7 @@ impl App {
             self.locked_hashes(&arts)?;
         }
         let n = self.requirements()?.map.keys().filter(|m| m.as_str() != "perl").count();
-        if self.carton.is_none() && !is_main_cli() {
+        if self.is_carmel() {
             println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, graph.rec.nodes.len());
         }
         Ok(graph)
@@ -2121,7 +2126,7 @@ impl App {
             }
             if missing.map.is_empty() {
                 // Carmel's; Carton never printed them
-                if !is_main_cli() && self.carton.is_none() && !test_deps {
+                if self.is_carmel() && !test_deps {
                     for l in &using {
                         println!("{l}");
                     }
@@ -2708,7 +2713,7 @@ impl App {
         let _ = std::fs::remove_dir_all(&tmp);
         let archname = self.perl().archname.clone();
         use crate::event::RolloutLines;
-        let lines = if (self.carton.is_none() && !is_main_cli()) || self.verbose {
+        let lines = if self.is_carmel() || self.verbose {
             RolloutLines::Each
         } else if is_main_cli() {
             RolloutLines::Count
@@ -2743,7 +2748,7 @@ impl App {
             bail!("installing the artifacts into {} installed nothing", base.display());
         }
         std::fs::create_dir_all(&tmp)?;
-        if self.carton.is_none() && !is_main_cli() {
+        if self.is_carmel() {
             std::fs::write(tmp.join(".carmel"), "")?;
         }
         std::fs::write(tmp.join(ROLLOUT_MARK), &mark)?;
