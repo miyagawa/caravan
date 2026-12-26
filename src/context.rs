@@ -27,6 +27,15 @@ pub(crate) struct Ctx {
     pub(crate) package_cached: bool,
     /// bead install --local: copy the project's modules into its local/ once it's resolved
     pub(crate) rollout_local: bool,
+    /// where `.perl-version` is looked for, when it isn't the root: the environment `bead run
+    /// --with` adds to a project runs with the project's perl
+    pub(crate) pin_root: Option<PathBuf>,
+    /// the project whose `vendor/prefs` the builds follow, when it isn't the cpanfile's
+    /// directory: the environment `bead run --with` adds to a project builds as the project does
+    pub(crate) prefs_root: Option<PathBuf>,
+    /// `bead run --with` in a project: the versions the environment must keep, the
+    /// project's snapshot's (hard pins)
+    pub(crate) locked: Option<Arc<Locked>>,
     /// `bead run` checked (and installed) the project already: its exec needn't say it's
     /// out of date
     pub(crate) prepared: bool,
@@ -34,6 +43,30 @@ pub(crate) struct Ctx {
     pub(crate) features: OnceLock<(Vec<String>, &'static str)>,
     /// worked out once per install: whether it runs the tests of what it builds
     pub(crate) tests_on: OnceLock<bool>,
+}
+
+/// The snapshot an environment layered on a project is held to (`Ctx::locked`)
+pub(crate) struct Locked {
+    pub(crate) snapshot: crate::snapshot::Snapshot,
+    /// what a conflict calls it: "the project's cpanfile.snapshot"
+    pub(crate) name: String,
+    /// the modules `--with` asks for, which a conflict names as its
+    pub(crate) extras: Vec<String>,
+}
+
+impl Locked {
+    /// Each package the snapshot's dists provide at a version, pinned to exactly that version
+    pub(crate) fn constraints(&self) -> Vec<crate::resolve::Constraint> {
+        let mut out = vec![];
+        for d in &self.snapshot.dists {
+            for (pkg, v) in &d.provides {
+                if let Some(v) = v.as_deref().filter(|v| !v.is_empty() && *v != "undef") {
+                    out.push(crate::resolve::Constraint { module: pkg.clone(), req: format!("== {v}"), why: format!("{} ({})", self.name, d.name) });
+                }
+            }
+        }
+        out
+    }
 }
 
 impl Ctx {
@@ -60,7 +93,7 @@ impl Ctx {
     /// Where `.perl-version` is looked for from: the root, so a subdirectory can't pick
     /// another perl than the one the project was installed with; None: the current directory
     pub(crate) fn pin_base(&self) -> Option<&Path> {
-        self.root.as_deref()
+        self.pin_root.as_deref().or(self.root.as_deref())
     }
 
     pub(crate) fn toml(&self) -> Option<&crate::bead_toml::Config> {

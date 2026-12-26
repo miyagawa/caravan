@@ -1,5 +1,5 @@
 # bead: `bead run` gives a script its own environment, as `uv run` does with inline
-# metadata (PER-72): a =for cpanfile or =begin cpanfile block, or --with, installs into the artifact repository once and runs
+# metadata (PER-72): a =for cpanfile or =begin cpanfile block (and --with), or --with outside a project, installs into the artifact repository once and runs
 # with exactly those modules, in a project or not; a project's own modules aren't in it.
 use strict;
 use Test::More;
@@ -66,7 +66,7 @@ chmod 0755, $app->dir->child("tool");
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->stdout, qr{^\./tool \S+\nTry::Tiny 0\.32\nno Class::Tiny\nargs=x\n\z}, "#!/usr/bin/env -S bead run --script";
 
-# inside a project: a block or --with wins over the project; a plain script is the project's
+# inside a project: a block wins over the project; a plain script is the project's (--with alone adds to the project: run_with_project.t)
 my $proj = cli();
 $proj->write_cpanfile("requires 'Class::Tiny';\n");
 $proj->cmd_ok($bead, "install");

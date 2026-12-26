@@ -85,7 +85,7 @@ pub(crate) fn conflict_message(module: &str, lines: &[(String, String)]) -> Stri
         let who = match who.as_str() {
             "cpanfile" => "the cpanfile".to_string(),
             // a constraint says why itself (Constraint::why)
-            w if w.starts_with("the ") => w.to_string(),
+            w if w.starts_with("the ") || w.starts_with("--") => w.to_string(),
             w => format!("required by {w}"),
         };
         out.push_str(&format!("  {:<w$}  {who}\n", show_req(r)));
@@ -241,6 +241,9 @@ pub(crate) struct Resolver<'a> {
     pub(crate) perl_ceiling: Option<Version>,
     /// what the walk chose (PER-83): the commands that show the project read it
     pub(crate) graph: std::cell::RefCell<GraphRec>,
+    /// who asks for a cpanfile requirement, where it isn't the cpanfile: `bead run --with`'s
+    /// extras, in the cpanfile of the environment it adds to a project
+    pub(crate) root_why: HashMap<String, String>,
 }
 
 /// A requirement on a module that nothing asked for, which narrows it wherever it's asked
@@ -597,7 +600,7 @@ impl<'a> Resolver<'a> {
         {
             let mut why = self.why.borrow_mut();
             for (m, v) in &root.map {
-                why.entry(m.clone()).or_default().push((v.clone(), "cpanfile".into()));
+                why.entry(m.clone()).or_default().push((v.clone(), self.root_why.get(m).cloned().unwrap_or_else(|| "cpanfile".into())));
             }
             // they narrow what's asked for, and aren't walked themselves
             for c in &self.constraints {
@@ -968,6 +971,7 @@ mod resolver_tests {
             constraints: vec![],
             perl_ceiling: None,
             graph: Default::default(),
+            root_why: HashMap::new(),
         }
     }
 

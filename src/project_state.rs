@@ -127,7 +127,7 @@ pub(crate) fn inputs_with(ctx: &Ctx, snapshot: Option<&[u8]>) -> serde_json::Val
 }
 
 /// This cpanfile's env.json, parsed; None when there's none (or it isn't JSON)
-fn read_env(ctx: &Ctx) -> Option<serde_json::Value> {
+pub(crate) fn read_env(ctx: &Ctx) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(ctx.project().env_json()).ok()?).ok()
 }
 

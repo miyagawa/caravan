@@ -1075,8 +1075,9 @@ refuses it until it's removed (a lib from an older bead, with no `.bead-cpanfile
 as the root `cpanfile`'s), install keeps only its own file's `local/` in sync, and exec
 adds `local/` only when it's its own file's. All of these paths come from
 `project_state::project()`. `bead carton --cpanfile`/`PERL_CARTON_CPANFILE` and `bead
-carmel` keep their behaviour; a script's or a tool's environment ignores the named file, and
-`bead run --cpanfile` with `--with` or `--script` is an error. vendor/cache stays one per
+carmel` keep their behaviour; a script's or a tool's environment ignores the named file,
+`bead run --cpanfile FILE --with X` adds X to FILE's project, and `bead run --cpanfile`
+with `--script` is an error. vendor/cache stays one per
 root.
 
 `bead add` outside a project starts one (PER-137) when the current directory is a Git root
@@ -1198,8 +1199,10 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   range), get one line between them, `! N dists have advisories with no fixed release yet`,
   as they'd show on every run; `bead audit` lists each.
 - Scripts (PER-72), as `uv run` does with inline metadata: a script with a
-  `=begin cpanfile` ... `=end cpanfile` POD block, or a run with `--with Foo>=1`, gets its own
-  environment, in a project or not (the project's modules aren't in it). It is a hidden project
+  `=begin cpanfile` ... `=end cpanfile` POD block, or a run with `--script`, gets its own
+  environment, in a project or not (the project's modules aren't in it), and `--with Foo>=1`
+  adds to it; outside a project, `--with` alone makes one. In a project, `--with` alone adds
+  to the project instead (below). It is a hidden project
   in `$BEAD_HOME/scripts/<hash>`, the hash of its cpanfile and the perl that would run it
   (`BEAD_PERL` as set, else the PATH perl through a plenv shim: its path, version and archname, so
   another perl gets another environment), installed with the native install (its output on
@@ -1224,6 +1227,32 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   for `bead run ./tool` when the file has a block or a `bead run` `#!` line, so bead doesn't
   run again from the `#!`; a file with a block and no `#!` runs with perl, not the shell, and a
   `bead run --script` `#!` gives it its own environment in a project too.
+- `bead run --with` in a project (PER-139), with no block or `--script`: one environment of
+  the project's modules and the extras, not two stacked module paths. The project is
+  installed first as a plain `bead run` installs it; then a hidden project in
+  `$BEAD_HOME/scripts/<hash>` gets the project's cpanfile (its relative `url`s and `file:`
+  mirrors made absolute) followed by the `--with` lines, and starts from a copy of the
+  project's snapshot. Every package the project's snapshot pins at a version is a resolver
+  constraint `== version` (`Ctx::locked`), so the extras and their dependencies are added
+  and nothing of the project's moves: a requirement it rules out is the resolver's conflict
+  error, which names the snapshot's version ("the project's cpanfile.snapshot (Dist-1.0)")
+  and the other requirement and who asked (`--with`, or the dist that requires it), and the
+  run stops. There's no override; `bead add` puts the module in the project. The install
+  uses the project's perl (env.json's, as BEAD_PERL, and the project root as the
+  `.perl-version` base), its distroprefs (`Ctx::prefs_root`), its bead.toml and the feature
+  selection its env.json records. Nothing is written into the project. The hash covers the
+  environment's cpanfile (so the project's cpanfile and the extras), the project's snapshot,
+  the features and the perl's path, version and archname: changing any of them is another
+  environment, and the old one stays, as script environments do. Within one, the project
+  check (inputs, perl, builds still there) reinstalls it, and `--refresh` resolves the
+  extras again from the project's snapshot. Before the run, `check_layer` checks that every
+  dist the project's snapshot pins is there at the same release, that no package of a
+  project dist is also in a dist the extras added (one would hide the other on @INC), that
+  the environment was built for the project's perl version and archname, and that every
+  build on the project's @INC is on its @INC too (another build of an XS dist would load
+  another .so); a failure stops the run. `--frozen` applies to the project's install.
+  `--with` with a block or `--script` stays the script's own environment, the same in a
+  project or not.
   `install` writes `.bead/env.json` (the artifacts' lib and script dirs, and the perl's
   site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MBead::Isolate`, an
   eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.

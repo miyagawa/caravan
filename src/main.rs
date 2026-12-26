@@ -1590,9 +1590,10 @@ fn real_main() -> ExitCode {
             script::set_run_verbosity(&r);
             // the script's own environment, as uv run gives a script with inline metadata (PER-72)
             let block = r.rest.first().filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
-            // --cpanfile names the project's environment: a script's own isn't it
-            if project_state::named_by_arg() && (r.script || !r.with.is_empty()) {
-                eprintln!("error: bead run --cpanfile runs with a project's cpanfile; --with and --script make a script's own environment.");
+            // --cpanfile names the project's environment: a script's own isn't it (--with adds
+            // to the project's)
+            if project_state::named_by_arg() && r.script {
+                eprintln!("error: bead run --cpanfile runs with a project's cpanfile; --script makes a script's own environment.");
                 return ExitCode::from(2);
             }
             let block = block.filter(|_| !project_state::named_by_arg());
@@ -1624,6 +1625,10 @@ fn real_main() -> ExitCode {
             }
             let mut ctx = ctx;
             ctx.prepared = true;
+            // --with: the extras on top of the project's modules, in an environment of their own
+            if !r.with.is_empty() {
+                return script::run_layered(&ctx, r);
+            }
             let perl = r.rest.first().map(|t| script::perl_for(t, false)).unwrap_or_default();
             carmel::main_native(ctx, ["exec".to_string()].into_iter().chain(perl).chain(r.rest).collect())
         }

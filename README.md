@@ -636,12 +636,27 @@ A blank line ends the `=for cpanfile` paragraph. Use `=begin cpanfile` and
 `=end cpanfile` for longer blocks. You can write several names on a line,
 include `perl>=5.036` or use cpanfile syntax such as `requires 'DBI', '1.643';`.
 
-With a block, `--with` or `--script`, bead gives the script its own modules
-even inside a project. Include everything it needs. bead keeps the selected
-versions under `~/.bead/scripts/`, one environment per perl, and installs
-again when one of its builds is gone. Run `bead run --refresh report.pl` to check
-for newer versions. To share exact versions with teammates, use a project
-and commit its snapshot.
+With a block or `--script`, bead gives the script its own modules even inside
+a project, and `--with` adds to them. Include everything it needs. bead keeps the
+selected versions under `~/.bead/scripts/`, one environment per perl, and
+installs again when one of its builds is gone. Run `bead run --refresh report.pl`
+to check for newer versions. To share exact versions with teammates, use a
+project and commit its snapshot.
+
+Inside a project, `--with` on its own adds modules to the project's:
+
+```sh
+bead run --with Data::Printer script.pl
+```
+
+The project's modules keep the versions `cpanfile.snapshot` pins. The extra
+modules, and anything they need that the project doesn't have, are added in an
+environment of their own under `~/.bead/scripts/`, built with the project's perl.
+Nothing is written into the cpanfile or the snapshot. If an extra needs a
+version of a module that the snapshot rules out, the run stops and names both
+versions. To let the project's versions change, add the module with `bead add`.
+A change to the cpanfile, the snapshot, the selected features or the perl gives
+another environment; `--refresh` resolves the extras again.
 
 Without any of these options or a block, a script uses the project's modules.
 Outside a project it starts with perl's core modules.

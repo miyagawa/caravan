@@ -112,10 +112,11 @@ pub fn with_line(spec: &str) -> Result<String, String> {
     Ok(format!("{}\n", crate::cpanfile_edit::requires_stmt("requires", &s)))
 }
 
-/// Whether `bead run` gives the target its own environment: an inline block, `--with` or
-/// `--script`, or no project around it.
+/// Whether `bead run` gives the target its own environment, self-contained (the same in a
+/// project or not): an inline block or `--script` (with `--with` adding to it), or no project
+/// around it. In a project, `--with` alone adds to the project instead (`run_layered`).
 pub fn wanted(r: &RunArgs, block: Option<&str>, in_project: bool) -> bool {
-    block.is_some() || !r.with.is_empty() || r.script || !in_project
+    block.is_some() || r.script || !in_project
 }
 
 /// The environment's directory: its cpanfile and the perl it's for name it: `$BEAD_PERL`
@@ -256,6 +257,162 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     args.extend(perl_for(target, r.script || block.is_some()));
     args.extend(r.rest);
     crate::carmel::main_native(ctx, args)
+}
+
+/// `bead run --with` in a project (PER-139): one environment of the project's modules and the
+/// extras. Its cpanfile is the project's with the `--with` lines added, its snapshot starts as
+/// the project's, and every version the project's snapshot pins is a hard pin, so the extras
+/// and what they need are added and nothing of the project's changes; a requirement the
+/// snapshot rules out stops the run, naming both versions. It's built with the project's perl
+/// and distroprefs and its feature selection. Nothing goes into the project's files: the
+/// environment is a hidden one in `$BEAD_HOME/scripts/<hash>`, named by the project's
+/// cpanfile and snapshot, the extras, the features and the perl, so changing any of them
+/// gets another one. `project` is entered and installed (`prepare_run`).
+pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
+    let p = project.project();
+    let fail = |msg: String, code: u8| {
+        eprintln!("{msg}");
+        ExitCode::from(code)
+    };
+    let (Ok(cpanfile_text), Ok(snapshot_bytes)) = (std::fs::read_to_string(&p.cpanfile), std::fs::read(&p.snapshot)) else {
+        return fail(format!("error: bead run --with adds to the project's {}, and there's none: run `bead install{}` first.", p.snapshot_name(), p.flag()), 1);
+    };
+    let snapshot = match crate::snapshot::parse(&String::from_utf8_lossy(&snapshot_bytes)) {
+        Ok(s) => s,
+        Err(e) => return fail(format!("! {}: {e:#}", p.snapshot.display()), 1),
+    };
+    let Some(env) = crate::project_state::read_env(project) else {
+        return fail(format!("error: the project isn't installed: run `bead install{}` first.", p.flag()), 1);
+    };
+    let (features, _) = crate::carmel::recorded_features(&env);
+    // the perl the project was installed for builds the extras too: their XS against its builds
+    let Some(perl) = env["perl"]["path"].as_str().map(PathBuf::from) else {
+        return fail(format!("error: {} doesn't record the project's perl: run `bead install{}` again.", p.env_json().display(), p.flag()), 1);
+    };
+    let root = project.root();
+    let mut cpanfile = format!("# bead run --with on {} (PER-139): the project's cpanfile, then the extras\n", p.cpanfile.display());
+    cpanfile.push_str(&crate::cpanfile_edit::absolute_paths(&cpanfile_text, &root));
+    if !cpanfile.ends_with('\n') {
+        cpanfile.push('\n');
+    }
+    cpanfile.push_str("\n# --with\n");
+    for spec in &r.with {
+        match with_line(spec) {
+            Ok(l) => cpanfile.push_str(&l),
+            Err(e) => return fail(format!("error: {e}"), 2),
+        }
+    }
+    let dir = layer_dir(&cpanfile, &snapshot_bytes, &features, &env["perl"]);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return fail(format!("! {}: {e}", dir.display()), 1);
+    }
+    let _lock = match crate::atomic::FileLock::take(&dir.join(".lock")) {
+        Ok(l) => l,
+        Err(e) => return fail(format!("! {}: {e}", dir.display()), 1),
+    };
+    if let Err(e) = write_cpanfile(&dir, &cpanfile) {
+        return fail(format!("! {e}"), 1);
+    }
+    let env_json = dir.join(".bead/env.json");
+    let snap = dir.join("cpanfile.snapshot");
+    if r.refresh {
+        let _ = std::fs::remove_file(&snap);
+        let _ = std::fs::remove_file(&env_json);
+    }
+    // a new environment starts from the project's versions
+    if !snap.exists()
+        && let Err(e) = crate::atomic::write_atomic(&snap, &snapshot_bytes, false)
+    {
+        return fail(format!("! {}: {e}", snap.display()), 1);
+    }
+    let mut ctx = Ctx::env_at(&dir);
+    ctx.toml = project.toml.clone();
+    ctx.opts.test = r.test;
+    ctx.opts.features = crate::carmel::FeatureChoice::Explicit(features);
+    ctx.prefs_root = Some(root.clone());
+    ctx.pin_root = Some(root.clone());
+    let extras = r.with.iter().filter_map(|s| crate::cpanfile_edit::parse_spec(s).ok().map(|s| s.module)).collect();
+    ctx.locked = Some(std::sync::Arc::new(crate::context::Locked { snapshot: snapshot.clone(), name: format!("the project's {}", p.snapshot_name()), extras }));
+    let recorded = std::fs::read_to_string(&env_json).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    if let Some(stale) = crate::project_state::check(&ctx, recorded.as_ref(), true) {
+        if !matches!(stale, crate::project_state::Stale::NotInstalled) {
+            eprintln!("bead run: the environment --with adds to the project is out of date: {}; installing it again", stale.reason(&ctx));
+        }
+        let code = install_for(&ctx, Some(perl));
+        if code != ExitCode::SUCCESS {
+            eprintln!("bead run --with adds to the project without changing its versions ({}); to let them change, add the module to the project with `bead add`.", p.snapshot_name());
+            return code;
+        }
+    }
+    if let Err(e) = check_layer(&snapshot, &dir, &env, &p.snapshot_name()) {
+        return fail(format!("error: {e}"), 1);
+    }
+    drop(_lock);
+    let Some(target) = r.rest.first() else {
+        return fail("error: bead run needs a script or a command to run.".into(), 2);
+    };
+    let mut args = vec!["exec".to_string()];
+    args.extend(perl_for(target, false));
+    args.extend(r.rest);
+    ctx.prepared = true;
+    crate::carmel::main_native(ctx, args)
+}
+
+/// The environment `--with` adds to a project: named by its cpanfile (the project's and the
+/// extras), the project's snapshot, the features and the perl (`env.json`'s record of it)
+fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_json::Value) -> PathBuf {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    for part in [b"layer".as_slice(), cpanfile.as_bytes(), snapshot, features.join(",").as_bytes()] {
+        h.update(part);
+        h.update(b"\0");
+    }
+    for k in ["path", "version", "archname"] {
+        h.update(perl[k].as_str().unwrap_or("").as_bytes());
+        h.update(b"\0");
+    }
+    let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    crate::bead_home().join("scripts").join(hex)
+}
+
+/// What the environment `--with` adds to a project must keep: every dist the project's
+/// snapshot pins at its version, the project's builds of them on @INC (another build of an
+/// XS dist would load another .so), the project's perl, and no package of the project's in
+/// a dist of the extras' too (one would hide the other on @INC).
+fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &serde_json::Value, snap_name: &str) -> Result<(), String> {
+    let layered = crate::snapshot::Snapshot::load(&dir.join("cpanfile.snapshot")).map_err(|e| format!("{}: {e:#}", dir.join("cpanfile.snapshot").display()))?;
+    let env: serde_json::Value = std::fs::read_to_string(dir.join(".bead/env.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let ours: std::collections::HashMap<String, &crate::snapshot::SnapshotDist> = project.dists.iter().map(|d| (d.info().dist, d)).collect();
+    let mut extras = vec![];
+    for d in &layered.dists {
+        match ours.get(&d.info().dist) {
+            Some(o) if o.name != d.name => return Err(format!("the project's {snap_name} pins {}, and the environment --with adds has {}: bead run --with doesn't change the project's versions.", o.name, d.name)),
+            Some(_) => {}
+            None => extras.push(d),
+        }
+    }
+    for d in &extras {
+        for pkg in d.provides.keys() {
+            if let Some(o) = project.dists.iter().find(|o| o.provides.contains_key(pkg)) {
+                return Err(format!("{pkg} is in both {} (the project's) and {} (what --with adds): one would hide the other on @INC.", o.name, d.name));
+            }
+        }
+    }
+    let (perl, ours_perl) = (&env["perl"], &project_env["perl"]);
+    if perl["version"] != ours_perl["version"] || perl["archname"] != ours_perl["archname"] {
+        return Err(format!(
+            "the environment --with adds was built for perl {} ({}), and the project for perl {} ({}).",
+            perl["version"].as_str().unwrap_or("?"),
+            perl["archname"].as_str().unwrap_or("?"),
+            ours_perl["version"].as_str().unwrap_or("?"),
+            ours_perl["archname"].as_str().unwrap_or("?")
+        ));
+    }
+    let inc: std::collections::HashSet<&str> = env["inc"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect();
+    if let Some(missing) = project_env["inc"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).find(|l| !inc.contains(l)) {
+        return Err(format!("the environment --with adds doesn't load the project's build {missing}: it would run other builds than the project's."));
+    }
+    Ok(())
 }
 
 /// What runs `target` under exec: perl for a perl script (`script`: it is one), and for a
@@ -461,13 +618,59 @@ mod tests {
         assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
+    /// PER-139: what the environment --with adds to a project must keep
+    #[test]
+    fn layer_checks() {
+        use crate::snapshot::{Snapshot, SnapshotDist};
+        let dist = |name: &str, path: &str, pkgs: &[(&str, &str)]| SnapshotDist {
+            name: name.into(),
+            pathname: path.into(),
+            provides: pkgs.iter().map(|(p, v)| (p.to_string(), Some(v.to_string()))).collect(),
+            requirements: Default::default(),
+        };
+        let mut project = Snapshot::new();
+        project.add(dist("Foo-1.0", "A/AU/AUTHOR/Foo-1.0.tar.gz", &[("Foo", "1.0"), ("Foo::Util", "1.0")]));
+        let dir = std::env::temp_dir().join(format!("bead-layer-checks-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".bead")).unwrap();
+        let perl = serde_json::json!({"version": "5.40.0", "archname": "darwin-2level"});
+        let project_env = serde_json::json!({"perl": perl, "inc": ["/b/Foo-1.0/blib/lib"]});
+        let check = |layered: &Snapshot, env: serde_json::Value| {
+            std::fs::write(dir.join("cpanfile.snapshot"), layered.emit()).unwrap();
+            std::fs::write(dir.join(".bead/env.json"), env.to_string()).unwrap();
+            check_layer(&project, &dir, &project_env, "cpanfile.snapshot")
+        };
+        let ok_env = serde_json::json!({"perl": perl, "inc": ["/b/Foo-1.0/blib/lib", "/b/Bar-2.0/blib/lib"]});
+        let mut layered = project.clone();
+        layered.add(dist("Bar-2.0", "A/AU/AUTHOR/Bar-2.0.tar.gz", &[("Bar", "2.0")]));
+        assert_eq!(check(&layered, ok_env.clone()), Ok(()));
+
+        let mut other = Snapshot::new();
+        other.add(dist("Foo-1.1", "A/AU/AUTHOR/Foo-1.1.tar.gz", &[("Foo", "1.1")]));
+        let e = check(&other, ok_env.clone()).unwrap_err();
+        assert!(e.contains("pins Foo-1.0") && e.contains("has Foo-1.1"), "{e}");
+
+        let mut dup = layered.clone();
+        dup.add(dist("Baz-3.0", "A/AU/AUTHOR/Baz-3.0.tar.gz", &[("Foo::Util", "3.0")]));
+        let e = check(&dup, ok_env.clone()).unwrap_err();
+        assert!(e.contains("Foo::Util is in both Foo-1.0") && e.contains("Baz-3.0"), "{e}");
+
+        let e = check(&layered, serde_json::json!({"perl": perl, "inc": ["/b/Foo-1.0-rebuilt/blib/lib"]})).unwrap_err();
+        assert!(e.contains("/b/Foo-1.0/blib/lib"), "{e}");
+
+        let e = check(&layered, serde_json::json!({"perl": {"version": "5.38.0", "archname": "darwin-2level"}, "inc": ["/b/Foo-1.0/blib/lib"]})).unwrap_err();
+        assert!(e.contains("perl 5.38.0") && e.contains("perl 5.40.0"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn script_env_wanted() {
         let none = RunArgs::default();
         assert!(!wanted(&none, None, true), "in a project, a plain run is the project's");
         assert!(wanted(&none, None, false), "outside one, a script gets its own (core only)");
         assert!(wanted(&none, Some(""), true), "a block wins over the project, as in uv");
-        assert!(wanted(&RunArgs { with: v(&["X"]), ..Default::default() }, None, true));
+        assert!(!wanted(&RunArgs { with: v(&["X"]), ..Default::default() }, None, true), "in a project, --with adds to the project (PER-139)");
+        assert!(wanted(&RunArgs { with: v(&["X"]), ..Default::default() }, Some(""), true), "--with adds to a block, which stays self-contained");
+        assert!(wanted(&RunArgs { with: v(&["X"]), ..Default::default() }, None, false));
         assert!(wanted(&RunArgs { script: true, ..Default::default() }, None, true));
     }
 }

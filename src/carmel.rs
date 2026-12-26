@@ -183,10 +183,15 @@ A script can list its own modules in POD. Start each line at the left margin.
 Use a blank line to end the list. For multiple paragraphs, use =begin cpanfile
 and =end cpanfile. You can also write ordinary cpanfile lines in the block.
 
-A POD list, --with or --script gives the script its own set of modules, even in
-a project. bead saves the snapshot under ~/.bead/scripts/ and reuses those
-versions. Outside a project, a script with no requirements starts with just
-core modules.
+A POD list or --script gives the script its own set of modules, even in a
+project, and --with adds to that list. bead saves the snapshot under
+~/.bead/scripts/ and reuses those versions. Outside a project, a script with no
+requirements starts with just core modules.
+
+In a project, --with without a POD list or --script adds modules to the
+project's: the project's versions stay as cpanfile.snapshot pins them, and the
+run stops if a module needs a version the snapshot rules out. Nothing is
+written into the cpanfile or the snapshot.
 
   --with MODULE  Include a module such as 'Plack>=1.0' (repeat for more)
   --refresh      Check for newer versions of the script's modules
@@ -935,6 +940,9 @@ impl App {
     /// The project whose `vendor/prefs` its builds follow: the cpanfile's directory, found
     /// as the cpanfile is (walking up from a subdirectory, as Carton and Carmel do)
     fn prefs_root(&self) -> Option<PathBuf> {
+        if let Some(r) = &self.ctx.prefs_root {
+            return Some(r.clone());
+        }
         let p = std::path::absolute(self.cpanfile_path()).unwrap_or_else(|_| self.cpanfile_path());
         p.parent().map(Path::to_path_buf)
     }
@@ -1076,7 +1084,7 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref());
-        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], perl_ceiling: None, graph: Default::default() }
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: None, latest_index: OnceLock::new(), pins, build_opts, why: Default::default(), frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], perl_ceiling: None, graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default() }
     }
 
     /// The CPAN index, to check a requirement that isn't in the snapshot against CPAN's
@@ -2162,7 +2170,8 @@ impl App {
         let mirror = self.mirror();
         // what keeps out the releases that need a newer perl than the cpanfile's requires
         // 'perl', added as the walks find them (PER-35), and the modules they narrow
-        let mut constraints: Vec<Constraint> = vec![];
+        // and, for `bead run --with` in a project, the project's versions, which it keeps
+        let mut constraints: Vec<Constraint> = self.ctx.locked.as_ref().map(|l| l.constraints()).unwrap_or_default();
         let mut deferred: HashSet<String> = HashSet::new();
         let mut builder: Option<Builder> = None;
         // what the engine built or reused so far: its picks
