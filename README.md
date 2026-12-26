@@ -578,7 +578,7 @@ bead test-deps -j 2 --timeout 300 Plack URI
 
 By default `bead install` skips tests; `test = true` in
 [bead.toml](#share-project-settings-in-beadtoml) runs them, and `--no-test` skips them again
-(on `bead add`, `update`, `remove` and `run` too). `bead test-deps` runs suites against the
+(on `bead add`, `update`, `remove`, `audit --fix` and `run` too). `bead test-deps` runs suites against the
 project's versions. The last example runs up to two suites at once and allows
 each five minutes. Check the snapshot afterwards. bead records extra modules
 the suites need so later runs can use the same versions. A full `bead update`

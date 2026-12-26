@@ -210,6 +210,12 @@ Other options for --fix
         /// With --fix, also change cpanfile requirements that block a fix
         #[arg(long, requires = "fix")]
         force: bool,
+        /// With --fix, run tests for the upgrades it builds
+        #[arg(long = "test", requires = "fix", overrides_with = "no_test")]
+        test: bool,
+        /// With --fix, don't run tests, whatever bead.toml says
+        #[arg(long, requires = "fix")]
+        no_test: bool,
         #[command(flatten)]
         cf: CpanfileArg,
     },
@@ -905,7 +911,8 @@ fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// `--test` / `--no-test` for `bead update` and `bead remove`, and `--no-test` for `bead add`
+/// `--test` / `--no-test` for `bead update` and `bead remove` (`bead audit` takes them
+/// through clap), and `--no-test` for `bead add`
 /// (whose `--test` writes in the test section): taken out of the arguments, so they're never
 /// read as module names, and returned as whether the install they make runs tests (None:
 /// bead.toml's `test`, else off). The last one given wins. Nothing after `--` is looked at.
@@ -1460,7 +1467,8 @@ fn real_main() -> ExitCode {
             }
             carmel::main_native(a)
         }),
-        Command::Audit { json, offline, fix, force, .. } => in_project("audit", true, || {
+        Command::Audit { json, offline, fix, force, test, no_test, .. } => in_project("audit", true, || {
+            set_test(if test { Some(true) } else if no_test { Some(false) } else { None });
             let mut a = vec!["audit".to_string()];
             if fix {
                 a.push("--fix".into());

@@ -146,9 +146,19 @@ subtest 'tests: bead.toml, --test, --no-test' => sub {
     is $setting->($app->stderr, 'test'), "false (--no-test)", "bead update --no-test MODULE";
     $app->cmd_ok($bead, "remove", "--no-test", "Test::Needs");
     is $setting->($app->stderr, 'test'), "false (--no-test)", "bead remove --no-test";
+    # audit --fix installs upgrades: it exits 1 when advisories stay open, so only its
+    # setting is checked
+    $app->cmd($bead, "audit", "--fix", "--no-test");
+    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead audit --fix --no-test";
+    $app->cmd($bead, "audit", "--fix");
+    like $setting->($app->stderr, 'test'), qr/^true \(\S+bead\.toml:2\)$/, "bead audit --fix takes bead.toml's";
+    $app->cmd($bead, "audit", "--no-test");
+    is $app->exit_code, 2, "--no-test is for --fix";
     $app->write_file('bead.toml', "[install]\ntest = false\n");
     $app->cmd_ok($bead, "update", "--test", "Try::Tiny");
     is $setting->($app->stderr, 'test'), "true (--test)", "bead update --test";
+    $app->cmd($bead, "audit", "--fix", "--test");
+    is $setting->($app->stderr, 'test'), "true (--test)", "bead audit --fix --test";
     # bead run installs first when the project changed: the cpanfile here
     $app->write_cpanfile("requires 'Try::Tiny';\nrequires 'Test::Fatal';\nrequires 'Test::Needs';\n");
     $app->cmd_ok($bead, "run", "--test", "-e", "print qq{ran\\n}");
