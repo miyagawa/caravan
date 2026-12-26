@@ -4343,6 +4343,34 @@ fn place_cached(c: &Path, dest: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// two sources with one archive name are two owners; a PAUSE path without an author
+    /// stays in `_`
+    #[test]
+    fn owners_by_source() {
+        let url = |u: &str| {
+            let mut d = Dist::empty(Source::Cpan);
+            d.uris = vec![u.to_string()];
+            d
+        };
+        let (one, two) = (url("https://example.com/One/archive/v1.0.tar.gz"), url("https://example.com/Two/archive/v1.0.tar.gz"));
+        assert_ne!(source_owner(&one), source_owner(&two));
+        assert_eq!(source_owner(&one), source_owner(&one.clone()));
+        assert!(source_owner(&one).starts_with('_') && source_owner(&one).len() == 13);
+        assert_ne!(work_name(&one, "v1.0.tar.gz"), work_name(&two, "v1.0.tar.gz"));
+        let mut git = Dist::empty(Source::Local);
+        git.dir = Some(PathBuf::from("/tmp/work/.git-x"));
+        git.git = Some("https://example.com/x.git".into());
+        let mut other = git.clone();
+        other.dir = Some(PathBuf::from("/tmp/work2/.git-x"));
+        assert_eq!(source_owner(&git), source_owner(&other), "a git build by its repository, not its clone");
+        other.git_ref = Some("v2".into());
+        assert_ne!(source_owner(&git), source_owner(&other));
+        let mut flat = url("https://darkpan.example/authors/id/Foo-1.0.tar.gz");
+        flat.pathname = Some("Foo-1.0.tar.gz".into());
+        assert_eq!(source_owner(&flat), "_");
+        assert_eq!(work_name(&flat, "Foo-1.0.tar.gz"), "Foo-1.0.tar.gz");
+    }
+
     /// the compiler probe is skipped only for a build that can't compile C
     #[test]
     fn which_builds_may_compile() {
