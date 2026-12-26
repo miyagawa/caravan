@@ -1136,7 +1136,49 @@ impl Engine {
         // else MetaCPAN's answer if it's cached), then by the archive's META. Each pass of
         // `release_step` is a release; a few, in case META lies
         w.use_ceiling = self.picker.ceiling_applies(&ask, &dist);
+        // another package of a dist whose main module is asked for at a version this release
+        // isn't (Test::Deep::NoTest, with Test::Deep@1.130 asked for): the release that
+        // satisfies that, when it has the package at a version that fits, not a second
+        // release of the dist whose files would go into the same lib (cpm #228, #265)
+        let main = dist.dist.replace('-', "::");
+        let wanted = || self.state.lock().unwrap().work.merged(&main);
+        if self.global_merge()
+            && dist.source == crate::dist::Source::Cpan
+            && dep.is_none_or(|d| d.git.is_none() && d.url.is_none() && d.dist.is_none())
+            && main != module
+            && let Some(req) = wanted()
+            && !satisfy_version(&dist.version, &req)
+        {
+            job.chat(&format!("{module} is in {}, and {main} is wanted at {req}: trying that release first\n", dist.dist));
+            w.redirect = Some(DepReq::new(&main, Some(&req), None));
+            w.dist = Some(dist);
+            return self.covered_poll(w);
+        }
         w.dist = Some(dist);
+        self.release_step(w)
+    }
+
+    /// Waits for the release the dist's main module is wanted at (`module_start`); done if
+    /// it has the task's module at a version that fits, else the task's own pick is built
+    fn covered_poll(&self, mut w: Box<Work>) -> Next {
+        let Some(mut r) = w.redirect.take() else { return Next::Done(w, DepOutcome::Failed) };
+        let outcome = match self.req_poll(&mut r, Some(w.id), w.depth, self.is_urgent()) {
+            None => r.outcome(),
+            Some(other) => {
+                w.redirect = Some(r);
+                return Next::Wait(w, vec![other], Engine::covered_poll);
+            }
+        };
+        let want = w.version.clone().unwrap_or_default();
+        let covered = match &outcome {
+            DepOutcome::Artifact(dir) => crate::store::Artifact::load(dir).is_ok_and(|a| a.provides().get(&w.module).is_some_and(|v| satisfy_version(v.as_deref().unwrap_or("0"), &want))),
+            DepOutcome::Satisfied => self.check_module(&w.module, &want).0,
+            DepOutcome::Failed => false,
+        };
+        if covered {
+            w.job.chat(&format!("{} is in {}'s release\n", w.module, r.module));
+            return Next::Done(w, outcome);
+        }
         self.release_step(w)
     }
 
