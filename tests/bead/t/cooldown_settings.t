@@ -33,7 +33,7 @@ subtest 'a bad BEAD_COOLDOWN fails at startup' => sub {
         $app->cmd($bead, "install");
     }
     is $app->exit_code, 2, "longer than 7d";
-    is $app->stderr, "error: BEAD_COOLDOWN: cooldown '9d' is too long: the most is 7d\n";
+    is $app->stderr, "error: BEAD_COOLDOWN: cooldown '9d' can't be more than 7d\n";
 
     {
         local $ENV{BEAD_COOLDOWN} = 'garbage';
@@ -60,7 +60,7 @@ subtest 'only the cooldown in effect is checked' => sub {
     $app->write_file("bead.toml", "[install]\ncooldown = \"9d\"\n");
     $app->cmd($bead, "install");
     is $app->exit_code, 2, "a bad bead.toml cooldown in effect";
-    like $app->stderr, qr/bead\.toml:2: install\.cooldown: cooldown '9d' is too long: the most is 7d/, "names the file and line";
+    like $app->stderr, qr/bead\.toml:2: install\.cooldown: cooldown '9d' can't be more than 7d/, "names the file and line";
 
     $app->cmd($bead, "install", "--cooldown", "1d");
     is $app->exit_code, 0, "--cooldown overrides it" or diag $app->stderr;

@@ -38,7 +38,7 @@ pub fn parse(s: &str) -> Result<u64, String> {
     };
     let secs = n.saturating_mul(mult);
     if secs > MAX {
-        return Err(format!("cooldown '{s}' is too long: the most is 7d"));
+        return Err(format!("cooldown '{s}' can't be more than 7d"));
     }
     Ok(secs)
 }
@@ -630,7 +630,7 @@ mod tests {
         assert!(p.exempt.is_empty());
         // only the cooldown in effect is checked: a bad lower layer under a good higher one is fine
         let bad = FilePolicy { secs: Some((parse("9d"), "bead.toml:2".into())), exempt: None };
-        assert_eq!(resolve(None, None, None, None, Some(&bad)).unwrap_err(), "bead.toml:2: install.cooldown: cooldown '9d' is too long: the most is 7d");
+        assert_eq!(resolve(None, None, None, None, Some(&bad)).unwrap_err(), "bead.toml:2: install.cooldown: cooldown '9d' can't be more than 7d");
         assert_eq!(resolve(None, None, Some(parse("garbage")), None, Some(&file)).unwrap_err(), "BEAD_COOLDOWN: bad cooldown 'garbage': use 7d, 12h, 30m or 90s");
         assert_eq!(resolve(Some(86400), None, Some(parse("garbage")), None, Some(&bad)).unwrap().secs, 86400);
         assert_eq!(resolve(None, None, Some(Ok(0)), None, Some(&bad)).unwrap().secs, 0);

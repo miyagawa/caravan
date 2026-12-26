@@ -276,7 +276,7 @@ mod tests {
         // a bad duration is an error once it's the cooldown in effect (cooldown::check), not
         // when a higher layer overrides it
         let c = p("[install]\ncooldown = \"8d\"\n").unwrap();
-        assert_eq!(c.cooldown_policy().secs, Some((Err("cooldown '8d' is too long: the most is 7d".into()), "/p/bead.toml:2".into())));
+        assert_eq!(c.cooldown_policy().secs, Some((Err("cooldown '8d' can't be more than 7d".into()), "/p/bead.toml:2".into())));
         let e = p("[install]\ncooldown = 3\n").unwrap_err();
         assert!(e.contains("must be a duration"), "{e}");
         // TOML syntax errors carry the line too
