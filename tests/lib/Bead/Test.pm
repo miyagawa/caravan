@@ -20,6 +20,33 @@ use Test::More ();
 our $ROOT = Cwd::abs_path(File::Spec->catdir(File::Basename::dirname(__FILE__), ('..') x 3));
 our $TESTS = "$ROOT/tests";
 
+# --- a clean environment -------------------------------------------------------------
+#
+# The tests don't depend on the caller's shell: settings for perl, the CPAN tools and bead
+# (PERL_CPANM_OPT=--notest, PERL5LIB, PERL_MM_OPT=INSTALL_BASE=..., BEAD_HOME,
+# BEAD_MIRROR, ...), proxies and the selected plenv/perlbrew perl are dropped before any
+# test runs. A test that wants one sets it itself. tests/bin/prove does the same before
+# perl starts (PERL5OPT and PERL5LIB act on the perl running the tests); this covers a
+# test file run with plain `prove`.
+#
+# Kept, as the harness's own inputs: BEAD_TEST_* (tests/README.md), BEAD_BIN, and where
+# perls are installed (PLENV_ROOT, PERLBREW_ROOT; old_perl looks there). PERL5LIB keeps
+# only the harness's lib dirs (tests/lib, tests/.deps).
+sub is_harness_lib { $_[0] =~ m{^\Q$TESTS\E/(?:lib|\.deps)(?:/|$)} }
+
+sub clean_env {
+    for my $k (keys %ENV) {
+        next if $k =~ /^BEAD_TEST_/ || $k eq 'BEAD_BIN' || $k eq 'PLENV_ROOT' || $k eq 'PERLBREW_ROOT';
+        if ($k eq 'PERL5LIB') {
+            my $lib = join $Config{path_sep}, grep { is_harness_lib($_) } split /\Q$Config{path_sep}\E/, $ENV{$k};
+            length $lib ? ($ENV{$k} = $lib) : delete $ENV{$k};
+        } elsif ($k =~ /^(?:PERL|BEAD_)/ || $k =~ /^(?:https?|all|no)_proxy$/i || $k eq 'PLENV_VERSION') {
+            delete $ENV{$k};
+        }
+    }
+}
+clean_env();
+
 sub impl {
     my $impl = $ENV{BEAD_TEST_IMPL} || 'bead';
     $impl =~ /^(bead|orig)$/ or die "BEAD_TEST_IMPL must be 'bead' or 'orig', not '$impl'\n";
@@ -61,7 +88,8 @@ sub tool_cmd {
         $script = $dev if -e $dev;
     }
     $script ||= which($tool) or die "$tool not found: set $env\n";
-    my @lib = $ENV{"${env}_LIB"} ? ("-I" . $ENV{"${env}_LIB"}) : ();
+    # the real tool's lib dirs (PERL5LIB is cleared): a checkout's lib/, and its deps
+    my @lib = map "-I$_", grep length, split /\Q$Config{path_sep}\E/, $ENV{"${env}_LIB"} // '';
     return ($perl, @lib, $script);
 }
 

@@ -24,8 +24,19 @@ BEAD_TEST_IMPL=orig tests/bin/prove      # against the real cpanm / carton / car
 ```
 
 The real tools come from `BEAD_TEST_CPANM`, `BEAD_TEST_CARMEL` and `BEAD_TEST_CPM` (optionally with
-`*_LIB` for a checkout's lib/), or from PATH. cpanm defaults to the fatpacked
+`*_LIB`, a `:`-separated list of lib dirs for a checkout's lib/ and its deps), or from PATH. cpanm defaults to the fatpacked
 `~/dev/cpanminus/App-cpanminus/cpanm`, the version the tests were written for.
+
+## A clean environment, a clean tree
+
+The caller's shell doesn't change results. `tests/bin/prove`, and `Bead::Test` for a test
+file run with plain `prove`, unset every `PERL*` variable (`PERL_CPANM_OPT`, `PERL5LIB`,
+`PERL5OPT`, `PERL_MM_OPT`, `PERL_MB_OPT`, `PERL_LOCAL_LIB_ROOT`, `PERL_CARTON_*`,
+`PERL_CARMEL_*`, `PERLBREW_*`, ...), every `BEAD_*` variable, the proxy variables
+(`http_proxy`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, either case) and `PLENV_VERSION`
+before any test runs. A test that needs one sets it itself. Kept, as the harness's inputs:
+`BEAD_TEST_*`, `BEAD_BIN`, and where perls are installed (`PLENV_ROOT`, `PERLBREW_ROOT`).
+`PERL5LIB` is set to the harness's own `tests/lib` and `tests/.deps`.
 
 ## Logs are not part of the contract
 

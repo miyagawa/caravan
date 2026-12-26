@@ -11,7 +11,6 @@ use Cwd ();
 use File::Basename ();
 use Bead::Test;
 
-delete $ENV{PERL_CPANM_OPT};
 $ENV{PERL_CPANM_HOME} = Bead::Test::tempdir();
 # bead keeps its work dirs (and latest-build/build.log) in PERL_CPANM_HOME in cpanm
 # mode; its build cache goes to BEAD_HOME, isolated per test file like cpanm's home.
