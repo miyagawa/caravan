@@ -153,30 +153,153 @@ fn no_proxy_matches(entries: &[String], rest: &str, scheme: &str) -> bool {
     })
 }
 
-/// rustls with the root certificates built into bead, and those in the PEM file
-/// `$SSL_CERT_FILE` names as well (a company's CA, a TLS-inspecting proxy's). A file that
+/// rustls with the root certificates built into bead, and those the system trusts as well
+/// (a company's CA, a TLS-inspecting proxy's; cpm #249): the PEM file `$SSL_CERT_FILE`
+/// names and the directories of PEM files `$SSL_CERT_DIR` lists (colon-separated), as
+/// OpenSSL reads them, else the platform's store (`Verifier`). A file or directory that
 /// can't be read, or holds no certificate, is said once and left out.
 fn tls_config() -> std::sync::Arc<rustls::ClientConfig> {
     static CONFIG: std::sync::OnceLock<std::sync::Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
     CONFIG
         .get_or_init(|| {
             let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-            if let Some(file) = std::env::var_os("SSL_CERT_FILE").filter(|f| !f.is_empty())
-                && let Err(e) = add_cert_file(&mut roots, Path::new(&file))
-            {
-                eprintln!("! SSL_CERT_FILE={}: {e:#}; using bead's own root certificates only", Path::new(&file).display());
-            }
+            let named = add_named_roots(&mut roots, |k| std::env::var_os(k).filter(|v| !v.is_empty()));
             // ring, as ureq's own config has it (aws-lc-rs, the post-quantum one, builds C)
             #[allow(deprecated)]
             let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+            let verifier = Verifier::new(roots, if named { Box::new(Vec::new) } else { Box::new(platform_roots) }, provider.clone());
             let config = rustls::ClientConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
                 .expect("ring supports TLS 1.2 and 1.3")
-                .with_root_certificates(roots)
+                .dangerous()
+                .with_custom_certificate_verifier(std::sync::Arc::new(verifier))
                 .with_no_client_auth();
             std::sync::Arc::new(config)
         })
         .clone()
+}
+
+/// SSL_CERT_FILE's and SSL_CERT_DIR's certificates into `roots`; whether either is set (as
+/// OpenSSL, curl and rustls-native-certs read them, they replace the platform's store)
+fn add_named_roots(roots: &mut rustls::RootCertStore, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let (file, dirs) = (env("SSL_CERT_FILE"), env("SSL_CERT_DIR"));
+    if let Some(file) = &file
+        && let Err(e) = add_cert_file(roots, Path::new(file))
+    {
+        eprintln!("! SSL_CERT_FILE={}: {e:#}; leaving it out", Path::new(file).display());
+    }
+    for dir in dirs.iter().flat_map(std::env::split_paths).filter(|d| !d.as_os_str().is_empty()) {
+        if let Err(e) = add_cert_dir(roots, &dir) {
+            eprintln!("! SSL_CERT_DIR: {}: {e:#}", dir.display());
+        }
+    }
+    file.is_some() || dirs.is_some()
+}
+
+/// The platform's trusted certificates (rustls-native-certs): the macOS keychains' trust
+/// settings, the Windows store, the CA bundle and directory a Linux distribution keeps
+/// (where update-ca-certificates puts a company's CA). What can't be read is left out, and
+/// BEAD_TRACE says why.
+fn platform_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    let started = std::time::Instant::now();
+    let found = rustls_native_certs::load_native_certs();
+    crate::trace::mark(|| format!("{} certificates from the system's store in {:.1}ms", found.certs.len(), started.elapsed().as_secs_f64() * 1000.0));
+    for e in &found.errors {
+        crate::trace::mark(|| format!("the system's certificate store: {e}"));
+    }
+    found.certs
+}
+
+/// What reads the system's roots, when `Verifier` first needs them
+type Loader = Box<dyn Fn() -> Vec<rustls::pki_types::CertificateDer<'static>> + Send + Sync>;
+
+/// A server's certificate checked against bead's roots first, and only when none of them
+/// issued it (`UnknownIssuer`) against the system's: reading the platform's store costs
+/// ~80ms on macOS (the keychains), which a run that reaches only public hosts shouldn't
+/// pay. The system's store is read once, the first time it's needed.
+struct Verifier {
+    builtin: std::sync::Arc<rustls::client::WebPkiServerVerifier>,
+    system: std::sync::OnceLock<Option<std::sync::Arc<rustls::client::WebPkiServerVerifier>>>,
+    load: Loader,
+    provider: std::sync::Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl std::fmt::Debug for Verifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Verifier").finish_non_exhaustive()
+    }
+}
+
+impl Verifier {
+    fn new(roots: rustls::RootCertStore, load: Loader, provider: std::sync::Arc<rustls::crypto::CryptoProvider>) -> Verifier {
+        let builtin = rustls::client::WebPkiServerVerifier::builder_with_provider(std::sync::Arc::new(roots), provider.clone()).build().expect("bead's roots aren't empty");
+        Verifier { builtin, system: std::sync::OnceLock::new(), load, provider }
+    }
+
+    /// The verifier with the system's roots; None when it has none
+    fn system(&self) -> Option<&rustls::client::WebPkiServerVerifier> {
+        self.system
+            .get_or_init(|| {
+                let mut roots = rustls::RootCertStore::empty();
+                roots.add_parsable_certificates((self.load)());
+                rustls::client::WebPkiServerVerifier::builder_with_provider(std::sync::Arc::new(roots), self.provider.clone()).build().ok()
+            })
+            .as_deref()
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for Verifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        match self.builtin.verify_server_cert(end_entity, intermediates, server_name, ocsp, now) {
+            Err(e @ rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)) => match self.system() {
+                // the system's error when it knows the issuer (the name doesn't match, say)
+                Some(system) => match system.verify_server_cert(end_entity, intermediates, server_name, ocsp, now) {
+                    Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)) => Err(e),
+                    r => r,
+                },
+                None => Err(e),
+            },
+            r => r,
+        }
+    }
+
+    fn verify_tls12_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.builtin.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.builtin.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.builtin.supported_verify_schemes()
+    }
+}
+
+/// The certificates of the PEM files in a directory into `roots`, as OpenSSL's `-CApath`
+/// (a `c_rehash` directory: its hash-named links and the files they name are read once).
+/// Its certificates count even when one of its files can't be read, which is said.
+fn add_cert_dir(roots: &mut rustls::RootCertStore, dir: &Path) -> Result<()> {
+    if !dir.is_dir() {
+        bail!("no such directory");
+    }
+    // what could be read counts; a file that couldn't is said
+    let found = rustls_native_certs::load_certs_from_paths(None, Some(dir));
+    let (added, _) = roots.add_parsable_certificates(found.certs);
+    if let Some(e) = found.errors.first() {
+        bail!("{e}");
+    }
+    if added == 0 {
+        bail!("no certificate in it");
+    }
+    Ok(())
 }
 
 /// The certificates of a PEM file into `roots`
@@ -874,6 +997,78 @@ mod tests {
         let e = super::add_cert_file(&mut roots, &f).unwrap_err().to_string();
         let _ = std::fs::remove_file(&f);
         assert_eq!(e, "no certificate in it");
+    }
+
+    /// A CA and a certificate for `localhost` it issued, made with the openssl command (None
+    /// without one): the CA's PEM file and the certificate's DER
+    fn test_ca(dir: &std::path::Path) -> Option<(std::path::PathBuf, rustls::pki_types::CertificateDer<'static>)> {
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("leaf.ext"), "basicConstraints=CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
+        let ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"];
+        let steps: [Vec<&str>; 3] = [
+            [&["req", "-x509"][..], &ec, &["-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=bead test CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign"]].concat(),
+            [&["req"][..], &ec, &["-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=localhost"]].concat(),
+            vec!["x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "leaf.pem", "-days", "2", "-extfile", "leaf.ext"],
+        ];
+        for args in steps {
+            let ok = std::process::Command::new("openssl").args(args).current_dir(dir).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+            if !ok {
+                return None;
+            }
+        }
+        let leaf = CertificateDer::from_pem_file(dir.join("leaf.pem")).unwrap();
+        Some((dir.join("ca.pem"), leaf))
+    }
+
+    /// cpm #249: a server whose CA isn't among bead's roots is trusted when the system's
+    /// store has it (read only then), or SSL_CERT_DIR's directory does
+    #[test]
+    fn system_roots_are_trusted() {
+        use rustls::client::danger::ServerCertVerifier;
+        use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime};
+        let dir = std::env::temp_dir().join(format!("bead-http-roots-{}", std::process::id()));
+        let Some((ca, leaf)) = test_ca(&dir) else {
+            eprintln!("skipped: no openssl command to make a CA with");
+            return;
+        };
+        let ca_der = CertificateDer::from_pem_file(&ca).unwrap();
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let builtin = || rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+        let verify = |v: &super::Verifier, name: &'static str| v.verify_server_cert(&leaf, &[], &ServerName::try_from(name).unwrap(), &[], UnixTime::now());
+        let unknown = |r: Result<_, rustls::Error>| matches!(r, Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)));
+
+        let none = super::Verifier::new(builtin(), Box::new(Vec::new), provider.clone());
+        assert!(unknown(verify(&none, "localhost")), "not among bead's roots");
+
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (n, c) = (asked.clone(), ca_der.clone());
+        let system = super::Verifier::new(builtin(), Box::new(move || {
+            n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            vec![c.clone()]
+        }), provider.clone());
+        assert!(verify(&system, "localhost").is_ok(), "the system's store has its CA");
+        assert!(verify(&system, "localhost").is_ok());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1, "the store is read once");
+        let e = verify(&system, "other.example").unwrap_err();
+        assert!(matches!(e, rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. })), "the system's own error: {e:?}");
+
+        // SSL_CERT_DIR: a directory of PEM files, read with the built-in roots
+        let certs = dir.join("certs");
+        std::fs::create_dir_all(&certs).unwrap();
+        std::fs::copy(&ca, certs.join("corp-ca.pem")).unwrap();
+        let mut roots = builtin();
+        let env = |dirs: String| move |k: &str| (k == "SSL_CERT_DIR").then(|| std::ffi::OsString::from(dirs.clone()));
+        assert!(super::add_named_roots(&mut roots, env(format!("/nonexistent:{}", certs.display()))), "named: no platform store");
+        assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len() + 1);
+        assert!(verify(&super::Verifier::new(roots, Box::new(Vec::new), provider.clone()), "localhost").is_ok());
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        assert_eq!(super::add_cert_dir(&mut roots, &empty).unwrap_err().to_string(), "no certificate in it");
+        assert_eq!(super::add_cert_dir(&mut roots, std::path::Path::new("/nonexistent")).unwrap_err().to_string(), "no such directory");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// a request through a proxy asks it for the whole url

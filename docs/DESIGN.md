@@ -108,12 +108,23 @@ runtime/           Perl modules bead installs for exec and builds (Bead::Isolate
 
 ### Crates
 
-clap (CLI), ureq with rustls (ring) and webpki roots (HTTP, no OpenSSL; proxies and an
-SSL_CERT_FILE from the environment), flate2 with its Rust
+clap (CLI), ureq with rustls (ring) and webpki roots (HTTP, no OpenSSL; proxies,
+SSL_CERT_FILE and SSL_CERT_DIR from the environment), rustls-native-certs (the system's
+trusted CAs, cpm #249), flate2 with its Rust
 backend, bzip2-rs, tar, zip, serde_json, yaml-rust2 (META.yml, distroprefs), toml (bead.toml),
 regex (distroprefs patterns), sha2, libc and anyhow. No tokio: the work
 is mostly subprocesses and a bounded number of downloads, so plain threads are simpler and fast
 enough. Release builds use `x86_64/aarch64-unknown-linux-musl` and macOS targets, statically linked.
+
+A server's certificate is checked against bead's roots (webpki's, plus SSL_CERT_FILE's and
+SSL_CERT_DIR's) first; only when none issued it does `http::Verifier` read the platform's
+store (rustls-native-certs: the macOS keychains' trust settings, the Windows store, the
+Linux bundle `update-ca-certificates` writes) and check it against that, once per run.
+Reading the store eagerly cost ~85ms per run on macOS. SSL_CERT_FILE or SSL_CERT_DIR set
+replaces the platform's store, as for OpenSSL and curl. rustls-native-certs, not
+rustls-platform-verifier: it adds roots to rustls' own verifier rather than handing the
+check to the OS, so the check is the same on every platform and the Linux build stays
+static (openssl-probe only finds the bundle's path).
 
 ## Perl reimplemented in Rust
 
@@ -1422,7 +1433,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `distroprefs::for_project`'s cache key. Kept out of bead.toml: `BEAD_NO_AUDIT`,
   `BEAD_NO_INTEGRITY` (a committed file must not switch checks off), the per-machine
   `BEAD_HOME`, `BEAD_CACHE_DIR`, `BEAD_TOOL_BIN_DIR`, `BEAD_PERL` (`.perl-version` is the
-  project's), `BEAD_TRACE`, `BEAD_EVENTS`, proxies, `SSL_CERT_FILE` and tokens.
+  project's), `BEAD_TRACE`, `BEAD_EVENTS`, proxies, `SSL_CERT_FILE`, `SSL_CERT_DIR` and tokens.
   `--test`/`--no-test` are taken on
   every main CLI command that installs: install (clap), update and remove (`take_test`, out
   of the arguments before they're read as modules), run (its own options, for the install

@@ -53,8 +53,10 @@ same rules apply to every command, including `bead cpanm`, `bead cpm`,
   except to the hosts `no_proxy` lists, as curl, cpanm and cpm do. The proxy is
   reached over plain http; SOCKS and `https://` proxies aren't supported. A
   proxy that refuses the connection fails the fetch at once, and the error
-  names it. bead trusts the root certificates built into it, plus the ones in the PEM file
-  `SSL_CERT_FILE` names, not ones added to the system.
+  names it. bead trusts the root certificates built into it and the ones the
+  system trusts: a CA added to the macOS keychain, the Windows store, or a Linux
+  distribution's bundle (`update-ca-certificates`). `SSL_CERT_FILE` and
+  `SSL_CERT_DIR` name the system's CAs instead, as they do for OpenSSL and curl.
 - **Perl older than 5.12 is refused.** Every command stops and names the perl it
   found and the minimum version. On those perls, upgraded core modules are
   installed into perl's own library directory. bead can't keep them out of a
@@ -1292,7 +1294,8 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. `0` overrides bead.toml. bead.toml: `perl.download = false`. |
 | `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |
 | `no_proxy` | Comma-separated hosts reached without the proxy: a name also covers its subdomains (`example.com`, `.example.com`), an IP or CIDR block (`10.0.0.0/8`) the addresses in it, `host:port` that port only, and `*` every host. |
-| `SSL_CERT_FILE` | A PEM file of CA certificates (a company's, a TLS-inspecting proxy's) to trust besides bead's built-in roots. A file bead can't read is reported and ignored. |
+| `SSL_CERT_FILE` | A PEM file of CA certificates (a company's, a TLS-inspecting proxy's) to trust besides bead's built-in roots. With it (or `SSL_CERT_DIR`) set, bead doesn't read the system's certificate store. A file bead can't read is reported and ignored. |
+| `SSL_CERT_DIR` | Directories of PEM files of CA certificates, colon-separated (an OpenSSL `-CApath` directory works), trusted as `SSL_CERT_FILE`'s are. |
 | `BEAD_GITHUB_TOKEN` | A GitHub token for GitHub's API, which bead queries for the list of prebuilt perls. Useful when CI hits GitHub's rate limit for unauthenticated requests (in GitHub Actions: `BEAD_GITHUB_TOKEN: ${{ github.token }}`). bead sends it only to api.github.com, and never sends `GITHUB_TOKEN` or `GH_TOKEN` from the environment. Environment only. |
 | `BEAD_COOLDOWN` | Set the minimum age for new releases, up to `7d`. `0` turns bead.toml's cooldown off; set but empty is the same as unset. bead.toml: `install.cooldown`. |
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module or distribution names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. bead.toml: `install.cooldown-exempt`. |
