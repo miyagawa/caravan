@@ -511,7 +511,7 @@ impl Picker {
                 // CPAN's latest, unless a requirement rules its release out: on the module, or
                 // on another package of the dist (URI != 5.40 rules out URI::Escape's 5.40 too,
                 // and the newest build that fits is URI-5.39 for both)
-                let latest = r.latest.then(|| self.latest_index()).flatten().and_then(|i| {
+                let latest = r.latest.then(|| self.module_mirror(module).and_then(|m| self.index(m.trim_end_matches('/')).ok()).filter(|i| i.lookup(module).is_some()).or_else(|| self.latest_index())).flatten().and_then(|i| {
                     let f = i.lookup(module)?;
                     let fits = |m: &str| i.lookup(m).filter(|g| g.distfile == f.distfile).and_then(|g| g.version).filter(|v| v != "undef").is_none_or(|v| root.accepts_module(m, &v));
                     f.version.clone().filter(|v| v != "undef" && root.accepts_module(module, v) && root.map.keys().all(|m| m == module || fits(m)))
@@ -582,7 +582,8 @@ impl Picker {
                     }
                     if let Some(found) = self.snapshot_pins.lock().unwrap().get(module).cloned().filter(|f| satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))) {
                         job.emit(&Event::Resolving { module, via: Via::Pins("cpanfile.snapshot") });
-                        let mut d = self.cpan_module_from(&found, None);
+                        // from the module's own `mirror`, if the cpanfile gives it one
+                        let mut d = self.cpan_module_from(&found, origin.and_then(|o| o.mirror).map(|m| m.trim_end_matches('/')));
                         d.pinned = true;
                         return dist(Some(d), tally);
                     }
@@ -617,6 +618,13 @@ impl Picker {
                             None => self.mirrors.clone(),
                         };
                         return dist(cpan_dist(job, &format!("{module}'s dist"), path, None, &mirrors), tally);
+                    }
+                    // `mirror` alone: that mirror's index first, then the usual lookups
+                    // (cpanminus #607)
+                    if let Some(m) = o.mirror.filter(|_| self.services.mode != crate::sources::Mode::Offline)
+                        && let Searched::Found(d, public) = self.search(job, &mut tally, &Lookup::Preferred(m.trim_end_matches('/').to_string()), module, version)
+                    {
+                        return dist(self.cooldown(job, module, version, *d, public), tally);
                     }
                 }
                 Source::Deferred | Source::Artifacts => {}
@@ -990,6 +998,16 @@ impl Picker {
             crate::event::above_line(|| eprintln!("! Can't fetch the mirror's index: {e}\n! Looking modules up on CPAN instead; downloads still try the mirror first"));
         }
         r
+    }
+
+    /// The mirror a cpanfile `mirror` option gives the module without a `dist`, `url` or
+    /// `git`: its index is asked first (cpanminus #607)
+    fn module_mirror(&self, module: &str) -> Option<&str> {
+        let o = self.cpanfile.get()?.options_for(module)?;
+        if o.dist.is_some() || o.url.is_some() || o.git.is_some() || self.services.mode == crate::sources::Mode::Offline {
+            return None;
+        }
+        o.mirror.as_deref()
     }
 
     /// The index that says what "latest" is (the Artifacts source's floor, `bead outdated`):

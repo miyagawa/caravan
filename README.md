@@ -282,6 +282,13 @@ are several):
 mirror 'https://darkpan.example.com/';
 ```
 
+A module's own `mirror` option, without a `dist`, sends bead to that mirror's
+index for it first, and then to the usual lookups below:
+
+```perl
+requires 'Try::Tiny', mirror => 'https://darkpan.example.com/';
+```
+
 By default bead asks the project's mirror first and then public CPAN:
 CPAN's index, cpanmetadb and MetaCPAN. When the mirror can't be reached, bead
 says so once and looks modules up on CPAN. Each download still tries the mirror

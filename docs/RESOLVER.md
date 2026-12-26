@@ -212,9 +212,9 @@ Each step keeps the four suites green on its own.
    | Picked | what the engine built or reused this run | the walk's pick, while it fits what's wanted |
    | Dev | | MetaCPAN's newest, for a module whose dev releases count |
    | Snapshot | the snapshot's dist | that dist's release, where the walk found it unbuilt |
-   | CpanfilePin | a build from the cpanfile's `dist`, `url` or `git` | that release, archive or repository |
+   | CpanfilePin | a build from the cpanfile's `dist`, `url` or `git` | that release, archive or repository; for a `mirror` alone, that mirror's release when its index has one that fits |
    | Deferred | none: the engine picks (cooldown, perl ceiling) | |
-   | Artifacts | the newest build that fits, at the "latest" floor | |
+   | Artifacts | the newest build that fits, at the "latest" floor (a module's own `mirror`'s, when its index has the module) | |
    | Target | | what the target names: a URL, a path, a repository, a PAUSE path |
    | Index | | the index's or service's release, which the cooldown may pass over |
 
