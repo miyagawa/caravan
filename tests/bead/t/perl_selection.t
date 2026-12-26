@@ -40,6 +40,15 @@ subtest "requires 'perl' no perl meets, with BEAD_NO_PERL_DOWNLOAD" => sub {
     ok !$app->dir->child("cpanfile.snapshot")->exists, "no snapshot is written";
 };
 
+subtest "requires 'perl', '5.36': what it means, in the error" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror 'http://127.0.0.1:9/';\nrequires 'perl', '5.36';\n");
+    local $ENV{BEAD_NO_PERL_DOWNLOAD} = 1;
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/cpanfile requires perl 5\.36 \(5\.36 is 5\.360 as a decimal version; for perl 5\.36 write 5\.036 or v5\.36\.0\), and no installed perl satisfies it/ or diag $app->stderr;
+};
+
 subtest "bead perl X --help prints help and does nothing else" => sub {
     my $app = cli(clean => 1);
     for my $args (["install", "--help"], ["install", "-h"], ["install", "5.40", "--help"], ["list", "--help"], ["pin", "--help"], ["pin", "5.40", "-h"], ["find", "--help"], ["uninstall", "--help"]) {

@@ -292,6 +292,16 @@ pub fn for_cpanfile(perl: &Path, current: &str) -> Result<Option<PathBuf>> {
     for_requirement(perl, current, &want)
 }
 
+/// For a `requires 'perl'` with a version like 5.36: what it means as a decimal number,
+/// and how to write perl 5.36 (none for 5.036, v5.36.0 or 5.36.0)
+fn decimal_hint(want: &str) -> Option<String> {
+    let v = want.split(',').map(|r| r.trim().trim_start_matches(['>', '<', '=', '!']).trim()).find(|v| {
+        v.strip_prefix("5.").is_some_and(|m| (1..=2).contains(&m.len()) && m.bytes().all(|b| b.is_ascii_digit()) && !m.starts_with('0'))
+    })?;
+    let minor = &v[2..];
+    Some(format!(" ({v} is {v}{} as a decimal version; for perl 5.{minor} write 5.{minor:0>3} or v5.{minor}.0)", "0".repeat(3 - minor.len())))
+}
+
 /// How many installed perls the no-perl-satisfies error names, besides the current one
 const CONSIDERED_SHOWN: usize = 3;
 
@@ -324,7 +334,8 @@ fn for_requirement(perl: &Path, current: &str, want: &str) -> Result<Option<Path
         return Ok(None);
     }
     let considered = considered(&format!("{} ({})", crate::perl::dotted(current), perl.display()), &candidates);
-    let none = format!("cpanfile requires perl {want}, and no installed perl satisfies it (considered: {considered})");
+    let hint = decimal_hint(want).unwrap_or_default();
+    let none = format!("cpanfile requires perl {want}{hint}, and no installed perl satisfies it (considered: {considered})");
     if downloads_disabled() {
         bail!("{none}; BEAD_NO_PERL_DOWNLOAD is set, so none is downloaded");
     }
@@ -714,6 +725,16 @@ pub fn main(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decimal_hint_for_a_dotted_looking_version() {
+        assert_eq!(decimal_hint("5.36").as_deref(), Some(" (5.36 is 5.360 as a decimal version; for perl 5.36 write 5.036 or v5.36.0)"));
+        assert_eq!(decimal_hint(">= 5.36, < 5.38").as_deref(), Some(" (5.36 is 5.360 as a decimal version; for perl 5.36 write 5.036 or v5.36.0)"));
+        assert_eq!(decimal_hint("5.8").as_deref(), Some(" (5.8 is 5.800 as a decimal version; for perl 5.8 write 5.008 or v5.8.0)"));
+        for ok in ["5.036", "v5.36.0", "5.36.0", "== 5.034001", ">= 5.010"] {
+            assert_eq!(decimal_hint(ok), None, "{ok}");
+        }
+    }
 
     #[test]
     fn considered_names_the_newest_few() {

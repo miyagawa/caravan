@@ -792,6 +792,17 @@ This means perl 5.36 or later. bead compares perl versions as CPAN::Meta does,
 as decimal numbers: `5.36` is 5.360, not 5.36.0. So `>= 5.36, < 5.38` matches no
 5.36.x perl. Write `>= 5.036, < 5.038` or `>= v5.36.0, < v5.38.0`.
 
+| `requires 'perl', ...` | Means |
+|---|---|
+| `'5.036'`, `'v5.36.0'` or `'5.36.0'` | perl 5.36.0 or later |
+| `'>= 5.036, < 5.040'` | perl 5.36.x or 5.38.x |
+| `'== 5.036001'` or `'== v5.36.1'` | perl 5.36.1 only |
+| `'5.36'` | perl 5.360 or later, which no perl is |
+
+When the perl that would run doesn't meet it, bead picks another, as
+[Which perl runs my project?](#which-perl-runs-my-project) says. If none does,
+the command fails and names the perls it considered.
+
 Suppose you build on 5.40 and a module in core
 is too old on 5.36. bead records a CPAN version in the snapshot so both perls
 use it. bead checks the stable perls known to Module::CoreList from your
