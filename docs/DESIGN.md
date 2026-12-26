@@ -53,7 +53,12 @@ Native commands (`bead --help` has the full list and options):
 | `perl list/install/pin/find/uninstall` | plenv / perlbrew | relocatable-perl builds |
 
 Carmel's `list`, `tree`, `show`, `diff`, `look`, `index` and `test-deps` are under
-`bead carmel`. Ranges in the native commands go right after the module name
+`bead carmel`. `bead tree` differs from Carmel's: it walks the resolved graph's edges
+(`ResolvedGraph::tree_lines`) from the cpanfile's requirements, each at the top level,
+showing each dist once under the first that requires it (a top-level one isn't repeated),
+and marks an edge with no runtime phase `[configure]`, `[build]` or `[test]`. `carmel tree`
+prints the resolver's walk, where a cpanfile requirement another dist reached first is
+only nested. Ranges in the native commands go right after the module name
 (`'Foo>=1.0,<2'`); cpanm's `Foo~RANGE` works in `bead cpanm` and `bead cpm`.
 
 ## Architecture

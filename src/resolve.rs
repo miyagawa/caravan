@@ -407,6 +407,38 @@ impl ResolvedGraph {
         picks
     }
 
+    /// `bead tree`'s lines from `starts` down: (node, depth, the phases of the requirement
+    /// that reached it, 0 for a start). Each dist shows once, under the first that needs it,
+    /// and a start isn't repeated under another: with the cpanfile's requirements as the
+    /// starts, each of them is at the top.
+    pub(crate) fn tree_lines(&self, starts: &[usize]) -> Vec<(usize, usize, u8)> {
+        let mut seen: HashSet<usize> = starts.iter().copied().collect();
+        let mut out = vec![];
+        for &s in starts {
+            // depth-first, children in the order they were required
+            let mut stack = vec![(s, 0usize, 0u8)];
+            while let Some((i, depth, phases)) = stack.pop() {
+                out.push((i, depth, phases));
+                let mut kids = vec![];
+                for e in &self.rec.edges[i] {
+                    if let Some(to) = e.to
+                        && seen.insert(to)
+                    {
+                        kids.push((to, depth + 1, e.phases));
+                    }
+                }
+                stack.extend(kids.into_iter().rev());
+            }
+        }
+        out
+    }
+
+    /// The nodes the cpanfile's requirements resolved to, once each, in their order
+    pub(crate) fn root_nodes(&self) -> Vec<usize> {
+        let mut seen = HashSet::new();
+        self.rec.roots.iter().filter_map(|e| e.to).filter(|i| seen.insert(*i)).collect()
+    }
+
     /// the first artifact the walk reached that provides `module`
     pub(crate) fn find(&self, module: &str) -> Option<usize> {
         (0..self.rec.nodes.len()).find(|&i| self.artifact(i).provides_pkg(module))

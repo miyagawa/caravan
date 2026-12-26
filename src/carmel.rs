@@ -541,6 +541,22 @@ pub fn set_native_verbosity(args: &[String]) {
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(quiet, verbose));
 }
 
+/// bead tree's lines: a dist per line, indented under the one that requires it, with the
+/// phase of a requirement that isn't needed at run time (`[build]`, `[configure]`, `[test]`)
+fn print_tree(g: &crate::resolve::ResolvedGraph, starts: &[usize]) {
+    use crate::store::phase;
+    for (i, depth, phases) in g.tree_lines(starts) {
+        let a = g.artifact(i);
+        let mark = if phases == 0 || phases & phase::RUNTIME != 0 {
+            String::new()
+        } else {
+            let names: Vec<&str> = [(phase::CONFIGURE, "configure"), (phase::BUILD, "build"), (phase::TEST, "test"), (phase::DEVELOP, "develop")].into_iter().filter(|(b, _)| phases & b != 0).map(|(_, n)| n).collect();
+            format!(" [{}]", names.join(", "))
+        };
+        println!("{}{} ({}){mark}", " ".repeat(depth), a.package(), a.version_str());
+    }
+}
+
 /// `bead add`, `remove` or `update`'s error for an option it doesn't take, with the option
 /// it most likely meant
 fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
@@ -3055,7 +3071,12 @@ impl App {
     }
 
     fn cmd_tree(&self) -> Result<()> {
-        for (a, depth) in self.graph()?.artifacts() {
+        let g = self.graph()?;
+        if native() {
+            print_tree(&g, &g.root_nodes());
+            return Ok(());
+        }
+        for (a, depth) in g.artifacts() {
             println!("{}{} ({})", " ".repeat(depth), a.package(), a.version_str());
         }
         Ok(())
@@ -3079,11 +3100,7 @@ impl App {
         let Some(i) = g.find(module) else {
             bail!("Can't find a module named '{module}' in the cpanfile dependencies.\n");
         };
-        let (a, start) = (g.artifact(i), g.rec.nodes[i].1);
-        println!("{} ({})", a.package(), a.version_str());
-        for (a, depth) in g.artifacts().skip(i + 1).take_while(|(_, d)| *d > start) {
-            println!("{}{} ({})", " ".repeat(depth - start), a.package(), a.version_str());
-        }
+        print_tree(&g, &[i]);
         Ok(())
     }
 

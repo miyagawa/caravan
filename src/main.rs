@@ -228,7 +228,11 @@ Other options for --fix
     },
     /// Show which modules the project needs and what they depend on
     #[command(help_template = COMMAND_HELP, after_help = "  bead tree Plack         What does Plack need?
-  bead tree --invert URI  Why is URI in this project?")]
+  bead tree --invert URI  Why is URI in this project?
+
+The tree starts with the cpanfile's requirements and shows each distribution once.
+[configure], [build] or [test] marks one needed only to configure, build or test the
+one above it.")]
     Tree {
         /// Start at this module
         module: Option<String>,

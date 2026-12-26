@@ -455,15 +455,19 @@ run `bead add` in.
 ### See what's installed and why
 
 ```sh
-bead list               # Main modules and versions
+bead list               # Every distribution, by main module, and its version
 bead show Plack         # Version and build directory
 bead tree               # All dependencies
 bead tree Plack         # What does Plack need?
 bead tree --invert URI  # What needs URI?
 ```
 
-`--invert` follows each chain of requirements back to the cpanfile.
-`(*)` marks a distribution already shown.
+`bead list` includes the tools needed only to build, such as Module::Build.
+`bead tree` starts with the cpanfile's requirements and shows each distribution
+once, under the first one that needs it. A distribution needed only to
+configure, build or test the one above it is marked `[configure]`, `[build]`
+or `[test]`. `--invert` follows each chain of requirements back to the
+cpanfile; there, `(*)` marks a distribution already shown.
 
 ### Update and review changes
 

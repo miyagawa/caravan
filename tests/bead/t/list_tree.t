@@ -15,6 +15,15 @@ $app->cmd_ok($bead, "list");
 like $app->stdout, qr/^Cookie::Baker \(0\.14\)$/m;
 like $app->stdout, qr/^URI \([\d.]+\)$/m;
 
+# the cpanfile's requirements are the top level, though Cookie::Baker needs URI too
+$app->cmd_ok($bead, "tree");
+like $app->stdout, qr/^URI \([\d.]+\)$/m, "a requirement of the cpanfile's at the top";
+unlike $app->stdout, qr/^ URI /m, "and not again under another";
+like $app->stdout, qr/^ Module::Build::Tiny \([\d.]+\) \[configure\]$/m, "a requirement for configure is marked";
+my @tree = $app->stdout =~ /^(\S.*|\s+\S.*)$/mg;
+$app->cmd_ok($bead, "list");
+is scalar(@tree), scalar(split /\n/, $app->stdout), "every dist once, as bead list has them";
+
 $app->cmd_ok($bead, "tree", "Cookie::Baker");
 like $app->stdout, qr/\ACookie::Baker \(0\.14\)\n/, "starts at Cookie::Baker";
 like $app->stdout, qr/^ URI /m, "with what it requires";
