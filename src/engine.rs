@@ -3022,9 +3022,12 @@ impl Engine {
         runner::run(&self.log, spec, t)
     }
 
-    fn configure_this(&self, job: &mut Job, _dist: &Dist, dir: &Path, meta: &Meta, depth: usize) -> ConfigureState {
+    fn configure_this(&self, job: &mut Job, dist: &Dist, dir: &Path, meta: &Meta, depth: usize) -> ConfigureState {
         let cf_path = dir.join(&self.opts.cpanfile_path);
-        if cf_path.exists() && self.deps_only(depth) {
+        // a cpanfile is the project's in a directory (or a git checkout) named as the
+        // target; one shipped in a release (a tarball, a CPAN name) is the author's, and its
+        // Makefile.PL is what says what the release needs (cpanminus #300)
+        if cf_path.exists() && self.deps_only(depth) && dist.dir.is_some() {
             return match CpanFile::load(&cf_path, Some(&self.perl.path)) {
                 Ok(cf) => {
                     let _ = self.picker.cpanfile.set(cf.clone());
