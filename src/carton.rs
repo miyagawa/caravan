@@ -158,8 +158,9 @@ fn run(cmd: &str, args: Vec<String>, verbose: bool) -> Result<ExitCode> {
     let cpanfile = app.cpanfile_path();
     match cmd {
         "install" => {
+            let before = app.snapshot()?;
             if o.deployment {
-                if app.snapshot()?.is_none() {
+                if before.is_none() {
                     bail!("--deployment requires cpanfile.snapshot: Run `carton install` and make sure cpanfile.snapshot is checked into your version control.\n");
                 }
                 println!("Installing modules using {} (deployment mode)", cpanfile.display());
@@ -168,12 +169,12 @@ fn run(cmd: &str, args: Vec<String>, verbose: bool) -> Result<ExitCode> {
                 println!("Installing modules using {}", cpanfile.display());
             }
             app.prefer_latest.set(true);
-            let before = app.snapshot()?;
             match &before {
                 Some(s) => app.update_dependencies(app.requirements()?, Some(s))?,
                 None => app.update_or_install(None, &[])?,
             }
-            if let Some(b) = &before {
+            // --deployment leaves the snapshot as it was: no changes to report
+            if let Some(b) = before.as_ref().filter(|_| !app.frozen.get()) {
                 report_changes(b, &app.snapshot()?.unwrap_or_default());
             }
             println!("Complete! Modules were installed into {}", app.carton.as_ref().unwrap().install_path.display());

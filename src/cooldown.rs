@@ -366,15 +366,43 @@ fn perl_cache_file(cache_dir: &Path, pathname: &str) -> std::path::PathBuf {
     cache_dir.join("release-perl-metacpan").join(pathname.replace('/', "%"))
 }
 
+/// Releases MetaCPAN answered without a date this run (a DarkPAN's): not asked again
+static UNDATED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+
 /// MetaCPAN's release API for `pathname`, with its date and its perl requirement cached.
 /// None for a release MetaCPAN doesn't know (a DarkPAN's), or when it can't be reached.
 fn fetch_release(http: &Http, cache_dir: &Path, pathname: &str) -> Option<(u64, String)> {
+    if UNDATED.lock().unwrap().as_ref().is_some_and(|u| u.contains(pathname)) {
+        return None;
+    }
     let parts: Vec<&str> = pathname.split('/').collect();
     let author = parts.get(2)?;
     let release = crate::dist::DistnameInfo::new(pathname).distvname;
-    let text = metacpan_get(http, &format!("https://fastapi.metacpan.org/v1/release/{author}/{release}"))?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    store_release(cache_dir, pathname, if v["release"].is_object() { &v["release"] } else { &v })
+    let got = metacpan_get(http, &format!("https://fastapi.metacpan.org/v1/release/{author}/{release}"))
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|v| store_release(cache_dir, pathname, if v["release"].is_object() { &v["release"] } else { &v }));
+    if got.is_none() && !METACPAN_DOWN.load(std::sync::atomic::Ordering::Relaxed) && crate::sources::allowed(crate::sources::Service::ReleaseData) {
+        UNDATED.lock().unwrap().get_or_insert_with(Default::default).insert(pathname.to_string());
+    }
+    got
+}
+
+/// What `release_date` answers, for many releases (A/AU/AUTHOR/Dist-1.0.tar.gz) at once:
+/// each asked of MetaCPAN's release API, up to 8 at a time (PER-171), rather than one after
+/// another. Not `prefetch`'s one search: the CDN in front of MetaCPAN caches a release's
+/// answer (~20ms once anyone asked) but never a search's (~200ms, every time). MetaCPAN is
+/// asked only where the source policy allows release data (`metacpan_get`).
+pub fn prefetch_dates(http: &Http, cache_dir: &Path, pathnames: &[String]) {
+    let want: Vec<&String> = pathnames.iter().filter(|p| !cache_file(cache_dir, p).exists()).collect();
+    if want.is_empty() || !crate::sources::allowed(crate::sources::Service::ReleaseData) {
+        return;
+    }
+    let groups: Vec<&[&String]> = want.chunks(want.len().div_ceil(8)).collect();
+    crate::threads::par_map(&groups, "MetaCPAN release dates", |_| false, || (), |group| {
+        for p in *group {
+            fetch_release(http, cache_dir, p);
+        }
+    });
 }
 
 /// Cache a MetaCPAN release's date and perl requirement
@@ -392,7 +420,9 @@ fn store_release(cache_dir: &Path, pathname: &str, r: &serde_json::Value) -> Opt
 
 /// Ask MetaCPAN once, for many releases (A/AU/AUTHOR/Dist-1.0.tar.gz), for what
 /// `release_perl` and `release_date` answer, so that checking a whole tree is a request or
-/// two rather than one per release. What it doesn't answer is asked one by one later.
+/// two rather than one per release, those at once (PER-171). What it doesn't answer is
+/// asked one by one later. MetaCPAN is asked only where the source policy allows release
+/// data (`metacpan_get`).
 pub fn prefetch(http: &Http, cache_dir: &Path, pathnames: &[String]) {
     let want: Vec<(&str, String, &String)> = pathnames
         .iter()
@@ -400,7 +430,8 @@ pub fn prefetch(http: &Http, cache_dir: &Path, pathnames: &[String]) {
         .filter_map(|p| Some((*p.split('/').collect::<Vec<_>>().get(2)?, crate::dist::DistnameInfo::new(p).distvname, p)))
         .filter(|(_, name, _)| !name.is_empty())
         .collect();
-    for chunk in want.chunks(50) {
+    let chunks: Vec<&[(&str, String, &String)]> = want.chunks(50).collect();
+    crate::threads::par_map(&chunks, "MetaCPAN release prefetch", |_| false, || (), |chunk| {
         let names: Vec<&str> = chunk.iter().map(|(_, n, _)| n.as_str()).collect();
         let q = serde_json::json!({
             "size": chunk.len() * 2,
@@ -415,7 +446,7 @@ pub fn prefetch(http: &Http, cache_dir: &Path, pathnames: &[String]) {
                 store_release(cache_dir, p, r);
             }
         }
-    }
+    });
 }
 
 /// The perl a release's `dependency` list (MetaCPAN) requires to configure, build or run:

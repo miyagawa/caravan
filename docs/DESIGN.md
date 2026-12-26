@@ -836,7 +836,7 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   the dev-release MetaCPAN lookup) ask `Service::MetaDB`/`MetaCPAN`, so `--mirror-only`
   means what it means in cpanm. The App's lookups go through the same policy:
   `search_module`'s CPAN-index fallback and its cpanmetadb/MetaCPAN history,
-  `explain_missing`, the perl ceiling's prefetch, `list --outdated` and `bead diff`'s
+  `explain_missing`, the perl ceiling's and the cooldown's prefetches, `list --outdated` and `bead diff`'s
   archive fetch, which tries the project mirror and then CPAN as installs do. The
   cooldown's and the perl ceiling's MetaCPAN and cpanmetadb requests (`cooldown.rs`) are
   deep in both, so the mode is process-wide (`sources::restrict`, which only ever makes it

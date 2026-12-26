@@ -1739,13 +1739,15 @@ impl App {
             }
         }
         self.prefer_latest.set(true);
-        if self.frozen.get() && self.snapshot()?.is_none() {
+        // read once: the resolver, the --frozen check and the integrity check share it
+        let snapshot = self.snapshot()?;
+        if self.frozen.get() && snapshot.is_none() {
             if native() {
                 bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot.\n");
             }
             bail!("{p} install --frozen needs cpanfile.snapshot. Run `{p} install` first.\n", p = self.prog());
         }
-        match self.snapshot()? {
+        match snapshot {
             Some(s) => self.update_dependencies(self.requirements()?, Some(&s)),
             None => {
                 if !native() {
@@ -2065,12 +2067,22 @@ impl App {
                 });
             }
             checks.extend(missing.map.keys().cloned());
-            // which perl each release needs, from MetaCPAN in a request or two, not one each
-            if self.perl_ceiling().is_some() {
+            // which perl each release needs, from MetaCPAN in a request or two, not one
+            // each; or, under a cooldown, when each was released, asked all at once (PER-171)
+            let ceiling = self.perl_ceiling().is_some();
+            if ceiling || crate::cooldown::active() {
                 let index = self.mirror().and_then(|m| self.mirror_index(&m)).or_else(|| self.cpan_index());
-                let paths: std::collections::BTreeSet<String> = checks.iter().filter_map(|m| index.as_ref()?.lookup(m)).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect();
+                let paths: std::collections::BTreeSet<String> = checks
+                    .iter()
+                    .filter_map(|m| index.as_ref()?.lookup(m).filter(|f| ceiling || crate::cooldown::applies(m, Some(&crate::cooldown::dist_name(&f.distfile)))))
+                    .map(|f| crate::dist::expand_pause_path(&f.distfile))
+                    .collect();
                 let paths: Vec<String> = paths.into_iter().collect();
-                crate::cooldown::prefetch(&self.http, &cache_dir(), &paths);
+                if ceiling {
+                    crate::cooldown::prefetch(&self.http, &cache_dir(), &paths);
+                } else {
+                    crate::cooldown::prefetch_dates(&self.http, &cache_dir(), &paths);
+                }
             }
             for m in checks {
                 check(&mut requirements, &m, false, None)?;
@@ -2110,11 +2122,12 @@ impl App {
             self.dump_bootstrap(&runtime)?;
             crate::trace::mark(|| "MySetup written".into());
         }
-        let before_snapshot = self.snapshot().ok().flatten();
+        // --frozen lists no changes: the snapshot before is only needed without it
+        let before_snapshot = if self.frozen.get() { None } else { self.snapshot().ok().flatten() };
         let before: Vec<String> = before_snapshot.as_ref().map(|s| s.dists.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
         let after_snapshot = if self.frozen.get() {
             // the lock is the input; check it, don't rewrite it
-            self.check_integrity_only(&arts)?;
+            self.check_integrity_only(&arts, snapshot)?;
             None
         } else {
             Some(self.stage_snapshot(&arts, &mut publication)?)
@@ -2420,14 +2433,15 @@ impl App {
         Ok(new)
     }
 
-    /// --frozen: the artifacts must match the lock's hashes; nothing is written
-    fn check_integrity_only(&self, artifacts: &[&Artifact]) -> Result<()> {
+    /// --frozen: the artifacts must match the lock's hashes; nothing is written. `snapshot`
+    /// is the one the install resolved, cpanfile.snapshot as it is (--frozen doesn't change it).
+    fn check_integrity_only(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
         if integrity_enabled() {
             // nothing to check the archives against: say so, a CI run counts on it
             if native() && !self.integrity_path().exists() {
                 eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `bead install` without --frozen to write it, and commit it.");
             }
-            self.check_locked_paths(artifacts)?;
+            self.check_locked_paths(artifacts, snapshot)?;
             self.locked_hashes(artifacts)?;
         }
         Ok(())
@@ -2437,8 +2451,8 @@ impl App {
     /// archive. Its hash is locked by that pathname, so a build of another author's dist of
     /// the same name and version would have nothing to be checked against: refused when the
     /// lock has a hash for the snapshot's archive (PER-147).
-    fn check_locked_paths(&self, artifacts: &[&Artifact]) -> Result<()> {
-        let Some(snapshot) = self.snapshot()? else { return Ok(()) };
+    fn check_locked_paths(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
+        let Some(snapshot) = snapshot else { return Ok(()) };
         let lock = read_integrity(&self.integrity_path())?;
         let locked: HashMap<&str, String> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty()).map(|d| (d.name.as_str(), crate::dist::expand_pause_path(&d.pathname))).collect();
         // an install publishes the .sha256 before the snapshot (Publication): cut short
@@ -2833,22 +2847,39 @@ impl App {
         let index = self.latest_index(self.mirror().as_deref()).ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
         let public = self.mirror().is_none_or(|m| crate::cooldown::public_cpan(&m));
         let cpanfile = self.requirements()?;
+        // the snapshot's dists with a newer release: (dist, its main package, the latest's index entry)
+        let newer: Vec<(&SnapshotDist, String, crate::index::Found)> = snapshot
+            .dists
+            .iter()
+            .filter_map(|d| {
+                if d.pathname.is_empty() {
+                    return None; // from a url or git: no "latest" to compare with
+                }
+                let info = crate::dist::DistnameInfo::new(&d.pathname);
+                let main = info.dist.replace('-', "::");
+                let pkg = if d.provides.contains_key(&main) { main } else { d.provides.keys().next()?.clone() };
+                let found = index.lookup(&pkg)?;
+                let latest = crate::dist::DistnameInfo::new(&found.distfile);
+                if latest.dist != info.dist || found.distfile.ends_with(&strip_pause_prefix(&d.pathname)) {
+                    return None;
+                }
+                if Version::parse(&latest.version).unwrap_or_else(Version::zero) <= Version::parse(&info.version).unwrap_or_else(Version::zero) {
+                    return None;
+                }
+                Some((d, pkg, found))
+            })
+            .collect();
+        // the cooldown's release dates, from MetaCPAN in a request or two, not one each (PER-171)
+        let dated: Vec<String> = newer
+            .iter()
+            .filter(|(_, pkg, f)| crate::cooldown::applies(pkg, Some(&crate::cooldown::dist_name(&f.distfile))))
+            .map(|(_, _, f)| crate::dist::expand_pause_path(&f.distfile))
+            .collect();
+        crate::cooldown::prefetch_dates(&self.http, &cache_dir(), &dated);
         let mut rows = vec![];
-        for d in &snapshot.dists {
-            if d.pathname.is_empty() {
-                continue; // from a url or git: no "latest" to compare with
-            }
+        for (d, pkg, found) in newer {
             let info = crate::dist::DistnameInfo::new(&d.pathname);
-            let main = info.dist.replace('-', "::");
-            let pkg = if d.provides.contains_key(&main) { main } else { match d.provides.keys().next() { Some(k) => k.clone(), None => continue } };
-            let Some(found) = index.lookup(&pkg) else { continue };
             let latest = crate::dist::DistnameInfo::new(&found.distfile);
-            if latest.dist != info.dist || found.distfile.ends_with(&strip_pause_prefix(&d.pathname)) {
-                continue;
-            }
-            if Version::parse(&latest.version).unwrap_or_else(Version::zero) <= Version::parse(&info.version).unwrap_or_else(Version::zero) {
-                continue;
-            }
             let mut blockers = vec![];
             let mut by_cpanfile = false;
             for p in d.provides.keys() {

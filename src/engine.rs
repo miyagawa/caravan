@@ -439,6 +439,8 @@ pub struct Engine {
     artifacts: Mutex<Vec<PathBuf>>,
     /// artifact -> the artifacts it needs at build/run time, itself first (no-staging mode)
     closures: Mutex<HashMap<PathBuf, Vec<PathBuf>>>,
+    /// artifact -> whether its blib/arch has files (an artifact doesn't change), for PERL5LIB
+    arch_files: Mutex<HashMap<PathBuf, bool>>,
     /// artifact -> module -> the artifact its dependency on that module resolved to
     edges: Mutex<HashMap<PathBuf, HashMap<String, PathBuf>>>,
     cpanfile_global: OnceLock<CpanFile>,
@@ -481,6 +483,31 @@ fn compiles_c(dir: &Path) -> bool {
     ["", "xs", "src"].iter().any(|sub| {
         std::fs::read_dir(dir.join(sub)).is_ok_and(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "xs" || x == "c")))
     })
+}
+
+/// Whether a configured dist's build step may run the C compiler: `compiles_c`, or its
+/// MakeMaker Makefile lists object files or subdirectories (which may build XS of their
+/// own), or it has a .xs under lib/ (Module::Build's place for them). A pure-Perl build
+/// then skips the compiler probe of `mute_token_split` (PER-171).
+fn build_may_compile(dir: &Path) -> bool {
+    fn xs_under(dir: &Path, depth: usize) -> bool {
+        std::fs::read_dir(dir).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                let p = e.path();
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    depth > 0 && xs_under(&p, depth - 1)
+                } else {
+                    p.extension().is_some_and(|x| x == "xs")
+                }
+            })
+        })
+    }
+    let makefile_lists = || {
+        std::fs::read_to_string(dir.join("Makefile")).is_ok_and(|m| {
+            m.lines().any(|l| ["O_FILES", "XS_FILES", "C_FILES", "DIR"].iter().any(|k| l.strip_prefix(k).and_then(|r| r.trim_start().strip_prefix('=')).is_some_and(|v| !v.trim().is_empty())))
+        })
+    };
+    compiles_c(dir) || makefile_lists() || xs_under(&dir.join("lib"), 6)
 }
 
 /// A dist's name in BEAD_TRACE lines: its build directory's, as the runner's `start`/`step` use
@@ -614,6 +641,7 @@ impl Engine {
             local_index: OnceLock::new(),
             artifacts: Mutex::new(vec![]),
             closures: Mutex::new(HashMap::new()),
+            arch_files: Mutex::new(HashMap::new()),
             edges: Mutex::new(HashMap::new()),
             cc_ok: std::sync::Arc::new(OnceLock::new()),
             cc_quiet: OnceLock::new(),
@@ -3085,6 +3113,19 @@ impl Engine {
         "1".into()
     }
 
+    /// Whether an artifact's blib/arch has a file other than MakeMaker's `.exists` markers
+    fn arch_has_files(&self, artifact: &Path) -> bool {
+        fn any_file(dir: &Path) -> bool {
+            std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { any_file(&e.path()) } else { e.file_name() != ".exists" }))
+        }
+        if let Some(&b) = self.arch_files.lock().unwrap().get(artifact) {
+            return b;
+        }
+        let b = any_file(&artifact.join("blib/arch"));
+        self.arch_files.lock().unwrap().insert(artifact.to_path_buf(), b);
+        b
+    }
+
     fn spec(&self, job: &Job, dir: &Path, argv: Vec<String>, extra_env: Vec<(String, String)>, args: Option<&String>) -> Spec {
         let mut env = self.env.clone();
         if !job.closure.is_empty() {
@@ -3092,7 +3133,11 @@ impl Engine {
             let mut libs = vec![];
             let mut bins = vec![];
             for a in &job.closure {
-                libs.push(a.join("blib/arch").display().to_string());
+                // a pure-Perl build's blib/arch has only MakeMaker's .exists files: left off,
+                // each perl the step runs has one directory fewer to look through (PER-171)
+                if self.arch_has_files(a) {
+                    libs.push(a.join("blib/arch").display().to_string());
+                }
                 libs.push(a.join("blib/lib").display().to_string());
                 if a.join("blib/script").is_dir() {
                     bins.push(a.join("blib/script").display().to_string());
@@ -3314,6 +3359,7 @@ impl Engine {
     /// retried serially.
     fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize) -> bool {
         if self.opts.jobs > 1 && !crate::disabled("make-j") {
+            let quiet = self.quiet_cc_for(dir);
             // the step's own slot first, then the free ones on top; the step doesn't take a
             // slot again (taking the extras first could leave none for it: a hang)
             let own = self.slot(dir, StepKind::Build);
@@ -3323,7 +3369,7 @@ impl Engine {
             // start in a busy moment shouldn't run serially after the others finish
             let j = (extra.len() + 1).max(4.min(self.opts.jobs));
             if j > 1 {
-                let ok = self.build_held(job, dir, meta, self.make_cmd(dir, Some(j)), depth);
+                let ok = self.build_held(job, dir, meta, self.make_cmd(dir, Some(j)), depth, quiet);
                 drop(extra);
                 drop(own);
                 if ok {
@@ -3380,15 +3426,23 @@ impl Engine {
         })
     }
 
-    fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
-        let _g = self.slot(dir, StepKind::Build);
-        self.build_held(job, dir, meta, cmd, depth)
+    /// Whether this build step mutes clang's token-split warnings: asked before the step
+    /// takes its slot, so the compiler probe isn't timed as a build, and only of a build that
+    /// may compile C
+    fn quiet_cc_for(&self, dir: &Path) -> bool {
+        build_may_compile(dir) && self.mute_token_split()
     }
 
-    /// `build` with the caller holding the step's slot(s)
-    fn build_held(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
+    fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize) -> bool {
+        let quiet = self.quiet_cc_for(dir);
+        let _g = self.slot(dir, StepKind::Build);
+        self.build_held(job, dir, meta, cmd, depth, quiet)
+    }
+
+    /// `build` with the caller holding the step's slot(s); `quiet` is `quiet_cc_for`'s answer
+    fn build_held(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, depth: usize, quiet: bool) -> bool {
         let mut env = self.base_env(job, meta, false);
-        if self.mute_token_split() {
+        if quiet {
             env.push(("CCC_OVERRIDE_OPTIONS".into(), format!("#+{QUIET_CC_FLAG}")));
         }
         let args = self.step_args(job, "make", if depth == 0 { self.opts.build_args.get("build") } else { None });
@@ -3988,6 +4042,28 @@ fn place_cached(c: &Path, dest: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the compiler probe is skipped only for a build that can't compile C
+    #[test]
+    fn which_builds_may_compile() {
+        let d = std::env::temp_dir().join(format!("bead-may-compile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("lib/Foo")).unwrap();
+        std::fs::write(d.join("lib/Foo/Bar.pm"), "").unwrap();
+        std::fs::write(d.join("Makefile"), "DIRFILESEP = /\nC_FILES = \nO_FILES = \nXS_FILES = \nDIR = \n").unwrap();
+        assert!(!build_may_compile(&d));
+        // a subdirectory with a Makefile.PL of its own
+        std::fs::write(d.join("Makefile"), "C_FILES = \nDIR = Sub\n").unwrap();
+        assert!(build_may_compile(&d));
+        std::fs::write(d.join("Makefile"), "O_FILES  = Foo.o\n").unwrap();
+        assert!(build_may_compile(&d));
+        // Module::Build's place for XS
+        std::fs::remove_file(d.join("Makefile")).unwrap();
+        assert!(!build_may_compile(&d));
+        std::fs::write(d.join("lib/Foo/Bar.xs"), "").unwrap();
+        assert!(build_may_compile(&d));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// two engine runs of one process in the same second get a work directory each
     #[test]
