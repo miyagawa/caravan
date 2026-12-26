@@ -82,13 +82,24 @@ impl Perl {
         crate::trace::mark(|| "detecting perl".into());
         let _t = TraceDone("perl detected");
         let in_path = || which("perl").ok_or_else(|| anyhow!("perl not found in PATH"));
+        let auto = crate::perls::AUTO_INSTALL.load(std::sync::atomic::Ordering::Relaxed);
+        // what chose the perl, when a project command must check it against the cpanfile's
+        // `requires 'perl'` (the cpanm interface doesn't: cpanm never did)
+        let chosen = match explicit {
+            Some(p) => Some((p.to_string(), crate::perls::Chooser::Option)),
+            None => crate::perls::pinned().map(|(v, file)| (v, crate::perls::Chooser::of_pin(file))),
+        }
+        .filter(|_| auto);
+        if let Some((spec, chooser)) = &chosen {
+            crate::perls::check_chosen_spec(spec, chooser)?;
+        }
         // --perl takes a path or a version; native front ends honor the .perl-version pin
         let path = match explicit {
             Some(p) => match crate::perls::resolve(p)? {
                 Some(p) => p,
                 None => in_path()?,
             },
-            None => match crate::perls::pinned().filter(|_| crate::perls::AUTO_INSTALL.load(std::sync::atomic::Ordering::Relaxed)) {
+            None => match crate::perls::pinned().filter(|_| auto) {
                 Some((v, file)) => {
                     let p = crate::perls::resolve(&v).with_context(|| match &file {
                         Some(f) => format!("the perl pinned in {}", f.display()),
@@ -103,7 +114,7 @@ impl Perl {
             },
         };
         // no pin: a cpanfile `requires 'perl'` the PATH perl doesn't meet picks another perl
-        let path = if explicit.is_none() && crate::perls::AUTO_INSTALL.load(std::sync::atomic::Ordering::Relaxed) && crate::perls::pinned().is_none() {
+        let path = if explicit.is_none() && auto && crate::perls::pinned().is_none() {
             let p = resolve_plenv_shim(&path).unwrap_or(path);
             let other = match Perl::detect_cached(&p) {
                 Ok(perl) => crate::perls::for_cpanfile(&p, &perl.version)?,
@@ -129,7 +140,11 @@ impl Perl {
             _ => path,
         };
         crate::trace::mark(|| format!("perl is {}", path.display()));
-        Perl::detect_cached(&path)?.check_minimum()
+        let perl = Perl::detect_cached(&path)?.check_minimum()?;
+        if let Some((_, chooser)) = &chosen {
+            crate::perls::check_chosen(&path, &perl.version, chooser)?;
+        }
+        Ok(perl)
     }
 
     /// The perl for work outside a project (`bead lib`, `bead cpm install -g`): --perl, then

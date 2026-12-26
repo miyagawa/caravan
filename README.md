@@ -740,7 +740,9 @@ bead install                  # Build the project for that perl
 ```
 
 `bead perl pin` records the full version in `.perl-version` at the project
-root, or in the current directory outside a project. Use `bead perl pin system`
+root, or in the current directory outside a project. It won't pin a perl that
+the cpanfile's `requires 'perl'` rules out, and checks a version before
+downloading it. Use `bead perl pin system`
 for the perl on `PATH`. plenv reads the same file. If only bead has the pinned
 version, running plain `perl` through plenv fails here. Use `bead run` or
 `bead exec`, or install that version in plenv too (`plenv install 5.44.0`). bead
@@ -776,6 +778,11 @@ existing `.perl-version`.
    fails before installing anything, and names the perls it considered.
    Release candidates (5.36.0-RC2) and development perls (5.37.x) aren't picked
    this way. A pin picks one only by its full name.
+
+A perl chosen by `BEAD_PERL`, `.perl-version` or `--perl` must meet the
+cpanfile's `requires 'perl'` too. If it doesn't, `bead install`, `bead exec`,
+`bead run` and the other project commands fail, naming the requirement and
+where the perl was chosen. bead doesn't pick another perl over your choice.
 
 `BEAD_PERL` and `.perl-version` take a version, `system`, the name of an
 installed perl, or a path to a perl. bead refuses anything else, such as

@@ -1,8 +1,9 @@
 # bead: the cpanfile is perl code, and each evaluation starts a perl. `bead install`
 # evaluates it once (perl selection and the install read the same evaluation); `bead exec`
 # and `bead run` don't evaluate it while env.json is current for it (env.json records its
-# `requires 'perl'`), and still notice when it changed. Perl selection reads the cpanfile
-# the command was given (`--cpanfile FILE`), not the root's.
+# `requires 'perl'`), and still notice when it changed; a pin is checked against that
+# evaluation. Perl selection reads the cpanfile the command was given (`--cpanfile FILE`),
+# not the root's.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -35,6 +36,12 @@ subtest "evaluated once by install, never by exec or run while env.json is curre
     $evaluations->("run", "true");
     like $app->stderr, qr/bead run: the cpanfile changed since the last install; installing the project first/, "and makes run install" or diag $app->stderr;
     is $evaluations->("exec", "true"), 0, "after which exec doesn't evaluate it again";
+
+    # checking a pin against the cpanfile's requires 'perl' reads the install's evaluation
+    $app->write_file(".perl-version", "system\n");
+    is $evaluations->("install"), 1, "a pinned install evaluates it once too";
+    is $evaluations->("exec", "true"), 0, "and exec on a pin doesn't";
+    $app->dir->child(".perl-version")->remove;
 };
 
 subtest "--cpanfile FILE's requires 'perl' picks the perl" => sub {

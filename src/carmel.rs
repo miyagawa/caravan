@@ -4363,6 +4363,8 @@ impl Runner {
         let local = rolled_out_for(&project, &in_root("local")).then(|| format!("{base}/local"));
         crate::project_state::warn_exec(&j);
         let requires_perl = crate::project_state::recorded_requires_perl(&j);
+        // a pin the cpanfile's `requires 'perl'` rules out fails here, as the install does
+        crate::perls::check_pin_requirement(requires_perl.as_ref().map(|r| r.as_deref()))?;
         warn_other_perl(&j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));
         Ok(Runner { base, path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])), requires_perl })
     }

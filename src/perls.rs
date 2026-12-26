@@ -253,6 +253,116 @@ pub fn check_pin() -> Result<()> {
     })
 }
 
+/// What chose a project's perl, for the error when it doesn't meet the cpanfile's
+/// `requires 'perl'`
+pub enum Chooser {
+    /// a .perl-version
+    Pin(PathBuf),
+    /// $BEAD_PERL
+    Env,
+    /// --perl on the command line
+    Option,
+    /// `bead perl pin`, before it writes the pin
+    PinCommand,
+}
+
+impl Chooser {
+    pub fn of_pin(file: Option<PathBuf>) -> Chooser {
+        file.map_or(Chooser::Env, Chooser::Pin)
+    }
+}
+
+/// The error for a perl (`version` like 5.040002; `path`, when it's installed) that
+/// doesn't meet the cpanfile's `requires 'perl', want`
+fn unmet(want: &str, chooser: &Chooser, version: &str, path: Option<&Path>) -> anyhow::Error {
+    let hint = decimal_hint(want).unwrap_or_default();
+    let v = crate::perl::dotted(version);
+    let at = path.map(|p| format!(" ({})", p.display())).unwrap_or_default();
+    let (who, fix) = match chooser {
+        Chooser::Pin(f) => (format!("the perl pinned in {}, {v}{at},", f.display()), ": pin one that does with `bead perl pin VERSION`"),
+        Chooser::Env => (format!("the perl BEAD_PERL names, {v}{at},"), ": set BEAD_PERL to one that does"),
+        Chooser::Option => (format!("the perl --perl names, {v}{at},"), ": pass --perl one that does"),
+        Chooser::PinCommand => (format!("perl {v}{at}"), ", so it isn't pinned"),
+    };
+    anyhow!("cpanfile requires perl {want}{hint}, and {who} doesn't satisfy it{fix}")
+}
+
+/// The cpanfile perl selection reads: the project's (the one the command was given,
+/// `--cpanfile FILE`), wherever in it bead runs; ./cpanfile outside a project
+fn selection_cpanfile() -> PathBuf {
+    // exec and run stay in the invocation directory: ./cpanfile in a subdirectory isn't there
+    if PIN_BASE.get().is_some() { crate::project_state::project().cpanfile } else { PathBuf::from("cpanfile") }
+}
+
+/// A perl to evaluate a cpanfile with before the chosen perl is there: the one on PATH, unless
+/// that's a plenv shim that fails (plenv lacks the pinned version), then the newest installed
+fn evaluating_perl() -> Option<PathBuf> {
+    let path = crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p));
+    match path {
+        Some(p) if !crate::perl::is_plenv_shim(&p) => Some(p),
+        p => installed().into_iter().next().map(|f| f.perl).or(p),
+    }
+}
+
+/// The `requires 'perl'` of `file`, evaluated with `perl`; None when it has none or can't
+/// be read (the install says why)
+fn requires_perl_in(file: &Path, perl: &Path) -> Option<String> {
+    crate::cpanfile::CpanFile::load(file, Some(perl)).ok()?.requires_perl()
+}
+
+/// A pinned (or --perl) perl must meet the cpanfile's `requires 'perl'`: `perl` is the perl
+/// chosen (its version `version`, a `$]`), which evaluates the cpanfile, as the install does
+pub fn check_chosen(perl: &Path, version: &str, chooser: &Chooser) -> Result<()> {
+    let Some(want) = requires_perl_in(&selection_cpanfile(), perl) else { return Ok(()) };
+    if crate::engine::satisfy_version(version, &want) {
+        return Ok(());
+    }
+    Err(unmet(&want, chooser, version, Some(perl)))
+}
+
+/// `check_chosen` before a download: a full version (5.40.2) that isn't installed and that
+/// the cpanfile's `requires 'perl'` rules out fails here, not after downloading it
+pub fn check_chosen_spec(spec: &str, chooser: &Chooser) -> Result<()> {
+    let Some(v) = parse_version(spec).filter(|v| v.len() >= 3) else { return Ok(()) };
+    if spec.contains('/') || find_installed(spec).is_some() || plenv_named(spec).is_some() {
+        return Ok(());
+    }
+    let Some(perl) = evaluating_perl() else { return Ok(()) };
+    let Some(want) = requires_perl_in(&selection_cpanfile(), &perl) else { return Ok(()) };
+    let version = decimal(&v);
+    if crate::engine::satisfy_version(&version, &want) {
+        return Ok(());
+    }
+    Err(unmet(&want, chooser, &version, None))
+}
+
+/// For exec and run: the pinned perl must meet the cpanfile's `requires 'perl'`, as the
+/// install checks it. `recorded`: the requirement env.json recorded when it's current for
+/// the cpanfile (Some(None): it has none); None: the cpanfile is evaluated
+pub fn check_pin_requirement(recorded: Option<Option<&str>>) -> Result<()> {
+    let Some((v, file)) = pinned() else { return Ok(()) };
+    let perl = match v.as_str() {
+        "system" => match crate::perl::which("perl") {
+            Some(p) => crate::perl::resolve_plenv_shim(&p).unwrap_or(p),
+            None => return Ok(()),
+        },
+        p if p.contains('/') => PathBuf::from(p),
+        _ => match find_installed(&v).map(|f| f.perl).or_else(|| plenv_named(&v)) {
+            Some(p) => p,
+            None => return Ok(()),
+        },
+    };
+    let Ok(found) = crate::perl::Perl::detect_cached(&perl) else { return Ok(()) };
+    let want = match recorded {
+        Some(w) => w.map(String::from),
+        None => requires_perl_in(&selection_cpanfile(), &perl),
+    };
+    match want {
+        Some(want) if !crate::engine::satisfy_version(&found.version, &want) => Err(unmet(&want, &Chooser::of_pin(file), &found.version, Some(&perl))),
+        _ => Ok(()),
+    }
+}
+
 /// The bin directory of the pinned perl, for `exec`/`run` to put first in PATH (so
 /// `perl` there is the pinned one, as with `uv run`). Installed perls only.
 pub fn pinned_bin() -> Option<PathBuf> {
@@ -301,11 +411,7 @@ fn decimal(v: &[u64]) -> String {
 /// (its plenv shim resolved: a version-manager shim can be slow).
 /// R compares as CPAN::Meta does, as a decimal number: 5.36 is 5.360, so write 5.036 or v5.36.0.
 pub fn for_cpanfile(perl: &Path, current: &str) -> Result<Option<PathBuf>> {
-    // the project's cpanfile, wherever in it bead runs (exec and run stay in the invocation
-    // directory): ./cpanfile in a subdirectory isn't there, and picked the PATH perl
-    let file = if PIN_BASE.get().is_some() { crate::project_state::project().cpanfile } else { PathBuf::from("cpanfile") };
-    let Ok(cf) = crate::cpanfile::CpanFile::load(&file, Some(perl)) else { return Ok(None) };
-    let Some(want) = cf.requires_perl() else { return Ok(None) };
+    let Some(want) = requires_perl_in(&selection_cpanfile(), perl) else { return Ok(None) };
     for_requirement(perl, current, &want)
 }
 
@@ -650,15 +756,17 @@ pub const HELP: &str = "Usage: bead perl <command>
 
 With no version, install and find use BEAD_PERL first, then the nearest
 .perl-version. Without either, install downloads the latest release and find
-fails. pin downloads a missing version if needed.
+fails. pin downloads a missing version if needed. In a project, pin refuses a
+perl the cpanfile's requires 'perl' rules out.
 Downloads are available for macOS and Linux on x86_64 and arm64.
 
 plenv also reads .perl-version. If plenv lacks that version, plain perl through
 plenv fails here. Use bead run or bead exec, or install that version in plenv too.
 
 Project installs, bead cpm, bead carmel and bead carton use BEAD_PERL or
-.perl-version and can download a missing perl. bead exec and bead run don't
-download: a pinned perl that isn't installed is an error. bead cpanm normally uses perl
+.perl-version and can download a missing perl. That perl must meet the
+cpanfile's requires 'perl'. bead exec and bead run don't download: a pinned
+perl that isn't installed is an error. bead cpanm normally uses perl
 on PATH. Its --perl option takes a path or an already installed version.
 
   bead cpanm --perl 5.44 -nL mylib Plack
@@ -733,8 +841,24 @@ pub fn main(args: &[String]) -> Result<()> {
             let mut latest = None;
             let mut path = None;
             if spec != "system" {
+                let cpanfile = crate::find_project().map(|r| r.join("cpanfile")).filter(|f| f.is_file());
+                // a version the cpanfile's `requires 'perl'` rules out isn't downloaded
+                if let Some(cf) = &cpanfile
+                    && let Some(v) = parse_version(spec).filter(|v| v.len() >= 3 && find_installed(spec).is_none())
+                    && let Some(cur) = evaluating_perl()
+                    && let Some(want) = requires_perl_in(cf, &cur)
+                    && !crate::engine::satisfy_version(&decimal(&v), &want)
+                {
+                    return Err(unmet(&want, &Chooser::PinCommand, &decimal(&v), None));
+                }
                 let p = resolve(spec)?.ok_or_else(|| anyhow!("perl {spec} not found"))?;
                 let perl = crate::perl::Perl::detect_cached(&p)?.check_minimum()?;
+                if let Some(cf) = &cpanfile
+                    && let Some(want) = requires_perl_in(cf, &p)
+                    && !crate::engine::satisfy_version(&perl.version, &want)
+                {
+                    return Err(unmet(&want, &Chooser::PinCommand, &perl.version, Some(&p)));
+                }
                 // "latest" pins the version it installed, not a moving target
                 latest = (spec == "latest").then(|| crate::perl::dotted(&perl.version));
                 path = Some(p);
@@ -792,6 +916,20 @@ mod tests {
         for ok in ["5.036", "v5.36.0", "5.36.0", "== 5.034001", ">= 5.010"] {
             assert_eq!(decimal_hint(ok), None, "{ok}");
         }
+    }
+
+    #[test]
+    fn unmet_names_what_chose_the_perl() {
+        let p = Path::new("/p/bin/perl");
+        let e = |c: &Chooser, path| unmet("5.042", c, "5.040002", path).to_string();
+        assert_eq!(
+            e(&Chooser::Pin(PathBuf::from("/x/.perl-version")), Some(p)),
+            "cpanfile requires perl 5.042, and the perl pinned in /x/.perl-version, 5.40.2 (/p/bin/perl), doesn't satisfy it: pin one that does with `bead perl pin VERSION`"
+        );
+        assert_eq!(e(&Chooser::Env, None), "cpanfile requires perl 5.042, and the perl BEAD_PERL names, 5.40.2, doesn't satisfy it: set BEAD_PERL to one that does");
+        assert_eq!(e(&Chooser::Option, Some(p)), "cpanfile requires perl 5.042, and the perl --perl names, 5.40.2 (/p/bin/perl), doesn't satisfy it: pass --perl one that does");
+        assert_eq!(e(&Chooser::PinCommand, None), "cpanfile requires perl 5.042, and perl 5.40.2 doesn't satisfy it, so it isn't pinned");
+        assert!(unmet("5.42", &Chooser::Env, "5.040002", None).to_string().starts_with("cpanfile requires perl 5.42 (5.42 is 5.420 as a decimal version;"));
     }
 
     #[test]
