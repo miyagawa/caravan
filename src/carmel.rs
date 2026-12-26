@@ -346,6 +346,31 @@ fn rolled_out_for(p: &crate::project_state::Project, dir: &Path) -> bool {
     dir.join(ROLLOUT_MARK).exists() && rollout_owner(p, dir).is_none_or(|o| o == p.owner_for(dir))
 }
 
+/// Add to `snap` the `candidates` (an older snapshot's dists it doesn't have) that `wants`
+/// reach: one that provides a wanted module at a version that satisfies it, where `snap`
+/// has none for the module, and then what that dist requires in turn. The walk over the old
+/// snapshot's recorded edges that keeps its test and other-platform pins: this run's graph
+/// has no node for them (nothing here was resolved to them). Returns the kept pathnames.
+fn keep_reached(mut candidates: Vec<&SnapshotDist>, mut wants: Vec<(String, String)>, snap: &mut Snapshot) -> Vec<String> {
+    let mut kept = vec![];
+    loop {
+        let before = candidates.len();
+        candidates.retain(|d| {
+            let wanted = wants.iter().any(|(m, r)| d.provides.get(m).is_some_and(|v| crate::engine::satisfy_version(v.as_deref().unwrap_or("0"), r)) && snap.find_module(m).is_none());
+            if wanted {
+                wants.extend(d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())));
+                snap.add((*d).clone());
+                kept.push(d.pathname.clone());
+            }
+            !wanted
+        });
+        if candidates.len() == before {
+            break;
+        }
+    }
+    kept
+}
+
 /// `bead install`'s build options, for a project install
 #[derive(Default)]
 pub struct ProjectOpts {
@@ -2543,7 +2568,7 @@ impl App {
             return vec![];
         }
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
-        let mut candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
+        let candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
         if candidates.is_empty() {
             return vec![];
         }
@@ -2554,25 +2579,7 @@ impl App {
                 wants.extend(m);
             }
         }
-        let mut kept = vec![];
-        loop {
-            let before = candidates.len();
-            candidates.retain(|d| {
-                let wanted = wants.iter().any(|(m, r)| {
-                    d.provides.get(m).is_some_and(|v| crate::engine::satisfy_version(v.as_deref().unwrap_or("0"), r)) && snap.find_module(m).is_none()
-                });
-                if wanted {
-                    wants.extend(d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())));
-                    snap.add((*d).clone());
-                    kept.push(d.pathname.clone());
-                }
-                !wanted
-            });
-            if candidates.len() == before {
-                break;
-            }
-        }
-        kept
+        keep_reached(candidates, wants, snap)
     }
 
     /// The old snapshot's entries that another OS or perl needs (PER-47): a dist's prereqs can
@@ -2606,7 +2613,7 @@ impl App {
                 }
             }
         }
-        let mut candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
+        let candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
         if candidates.is_empty() {
             return vec![];
         }
@@ -2619,25 +2626,7 @@ impl App {
             .collect();
         // and what the cpanfile requires on another OS: `if ($^O eq 'MSWin32') { requires ... }`
         wants.extend(self.other_os_requirements());
-        let mut kept = vec![];
-        loop {
-            let before = candidates.len();
-            candidates.retain(|d| {
-                let wanted = wants.iter().any(|(m, r)| {
-                    d.provides.get(m).is_some_and(|v| crate::engine::satisfy_version(v.as_deref().unwrap_or("0"), r)) && snap.find_module(m).is_none()
-                });
-                if wanted {
-                    wants.extend(d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())));
-                    snap.add((*d).clone());
-                    kept.push(d.pathname.clone());
-                }
-                !wanted
-            });
-            if candidates.len() == before {
-                break;
-            }
-        }
-        kept
+        keep_reached(candidates, wants, snap)
     }
 
     /// The cpanfile's requires (runtime, test and develop, every feature's, as `requirements`)
