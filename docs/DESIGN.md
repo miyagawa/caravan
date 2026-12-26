@@ -979,8 +979,9 @@ surface and files and fixes the rest.
 - `--deployment` installs exactly what the snapshot says and never writes it.
   `--cached` installs from vendor/cache only (`carton bundle` writes it).
 - PERL_CARTON_CPANFILE / `--cpanfile` select the cpanfile, and its snapshot is
-  `<cpanfile>.snapshot`. PERL_CARTON_MIRROR takes a URL or a plain directory, and CPAN
-  is the fallback.
+  `<cpanfile>.snapshot`. Carton tests these and PERL_CARTON_PATH / `--path` for Perl
+  truth, so an empty or `0` value means the default. PERL_CARTON_MIRROR takes a URL or a
+  plain directory, and CPAN is the fallback.
 - `update [Module...]` moves to the latest version within the cpanfile's range. Carmel
   takes CPAN's latest and reports a conflict.
 - `install` and `update` print what changed in the snapshot (Added, Upgraded A -> B,
