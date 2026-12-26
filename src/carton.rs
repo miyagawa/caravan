@@ -114,16 +114,17 @@ fn parse(cmd: &str, args: Vec<String>) -> Result<Opts> {
 }
 
 /// The App, set up the way Carton finds things.
+/// (an empty PERL_CARTON_CPANFILE or PERL_CARTON_PATH is unset, as Carton reads them)
 fn app(o: &Opts, verbose: bool) -> Result<App> {
     let mut app = App::new(verbose);
-    let cpanfile = o.cpanfile.clone().or_else(|| std::env::var("PERL_CARTON_CPANFILE").ok()).map(|p| std::path::absolute(&p).unwrap_or_else(|_| PathBuf::from(p)));
+    let cpanfile = o.cpanfile.clone().or_else(|| std::env::var("PERL_CARTON_CPANFILE").ok().filter(|v| !v.is_empty())).map(|p| std::path::absolute(&p).unwrap_or_else(|_| PathBuf::from(p)));
     app.carton = Some(Settings { cpanfile, mirror: None, mirror_only: false, without: o.without.clone(), install_path: PathBuf::new() });
     let cpanfile = app.cpanfile_path();
     if !cpanfile.is_file() {
         bail!("Can't locate cpanfile: {}\n", cpanfile.display());
     }
     let root = std::path::absolute(&cpanfile)?.parent().map(Path::to_path_buf).unwrap_or_else(cwd);
-    let install_path = match o.path.clone().or_else(|| std::env::var("PERL_CARTON_PATH").ok()) {
+    let install_path = match o.path.clone().or_else(|| std::env::var("PERL_CARTON_PATH").ok().filter(|v| !v.is_empty())) {
         Some(p) => std::path::absolute(p)?,
         None => root.join("local"),
     };
