@@ -131,6 +131,11 @@ too: only a local/ with files no installer put there is refused. It's bead's:
 files you add there by hand are lost when it's replaced. A project has one local/, for one
 of its cpanfiles. To install modules into another directory, use bead lib install -L DIR.
 
+A cpanfile url to a local directory is built again when a file in it changes (touch one
+to force it), and one to an archive file when the file changes. An HTTPS archive and a git
+source are built once for each URL and ref: give a changed archive a new URL, and a git
+source the new commit ID as its ref.
+
 The snapshot covers all features. Only the ones you select go on @INC.
 Tests are off by default. Use bead test-deps to test previously built distributions.
 Later installs keep the project's local/ copy up to date.

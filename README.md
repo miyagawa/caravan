@@ -885,9 +885,12 @@ requires 'Try::Tiny', git => 'https://github.com/me/Try-Tiny.git', ref => 'fix-x
 * **Git fork.** Use `@ref` or `--ref REF` to choose a branch, tag or commit.
   The checkout needs to be buildable with `Makefile.PL` or `Build.PL`.
   A Dist::Zilla repository with only `dist.ini` needs a release build first.
-  A project can reuse the recorded Git build. Direct Git targets in
-  `bead cpanm` and `bead cpm` can build again on each install.
-  Use a commit ID if you want everyone to build the same revision.
+  bead builds a Git source once for each repository URL and ref, and doesn't
+  fetch it again: after new commits on a branch, `bead install` and
+  `bead update` keep the old build. To take them, set `ref` to the new commit
+  ID, as in `bead add --ref 3f2a9c1 https://github.com/me/Try-Tiny.git`. Use a
+  commit ID if you want everyone to build the same revision. Direct Git
+  targets in `bead cpanm` and `bead cpm` can build again on each install.
 * **Checksums.** A `dist` entry has a CPAN archive and checksum. For a Git
   checkout or a URL without a CPAN `authors/id/` path, the snapshot has an
   empty `pathname` and `cpanfile.snapshot.sha256` has no checksum. Keep the
