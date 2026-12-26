@@ -1,9 +1,11 @@
-# bead: `bead perl find` never downloads.
+# bead: `bead perl install` of an installed perl needs no network, and offline it uses the
+# last release list, however old; `bead perl find` never downloads.
 # Nothing here reaches GitHub: a proxy that isn't there stops any request.
 use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'carmel';
+use JSON::PP;
 use Path::Tiny;
 
 my $bead = Bead::Test::bead_bin();
@@ -30,6 +32,35 @@ sub bead_perl {
 
 my $ran = qr/^ran$/m;
 my @exec = ("exec", "perl", "-e", "print qq{ran\\n}");
+
+subtest "bead perl install offline" => sub {
+    my $app = cli(clean => 1);
+    bead_perl($app, "5.99.0.1");
+    my $list = $app->dir->child(".state/cache/perls-releases.json");
+    for my $spec ("5.99", "5.99.0", "5.99.0.1") {
+        $app->cmd($bead, "perl", "install", $spec);
+        is $app->exit_code, 0, "bead perl install $spec of an installed perl" or diag $app->stderr;
+        like $app->stderr, qr/perl 5\.99\.0\.1 is already installed in /;
+    }
+    ok !$list->exists, "without the release list";
+
+    # an old release list, and a release in it served from a file
+    my $tree = Path::Tiny->tempdir;
+    $tree->child("perl/bin")->mkpath;
+    $tree->child("perl/bin/perl")->spew($wrapper);
+    chmod 0755, $tree->child("perl/bin/perl");
+    my $tarball = $app->dir->child("perl.tar.gz");
+    system("tar", "czf", "$tarball", "-C", "$tree", "perl") == 0 or die "tar failed";
+    my @assets = map +{ name => "perl-$_.tar.gz", browser_download_url => "file://$tarball" }, qw(darwin-arm64 darwin-amd64 linux-arm64 linux-amd64);
+    $list->parent->mkpath;
+    $list->spew(encode_json([{ tag_name => "5.98.0.0", prerelease => JSON::PP::false, draft => JSON::PP::false, assets => \@assets }]));
+    my $old = time - 3 * 86400;
+    utime $old, $old, "$list";
+    $app->cmd($bead, "perl", "install", "5.98");
+    is $app->exit_code, 0, "a perl that isn't installed, offline" or diag $app->stderr;
+    like $app->stderr, qr/^! couldn't list the prebuilt perls \(.*\): using the list fetched 3 days ago$/m, "says it uses the old list, in one line" or diag $app->stderr;
+    ok $app->dir->child(".state/bead-home/perls/5.98.0.0/bin/perl")->exists, "and installs from it";
+};
 
 subtest "bead perl find never downloads" => sub {
     my $app = cli(clean => 1);

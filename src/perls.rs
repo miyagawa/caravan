@@ -388,12 +388,23 @@ pub fn releases() -> Result<Vec<Release>> {
     let body = if fresh {
         std::fs::read_to_string(&cache)?
     } else {
-        let b = crate::http::Http::new().get_string(RELEASES)?.ok_or_else(|| anyhow!("no relocatable-perl releases found"))?;
-        if let Some(d) = cache.parent() {
-            let _ = std::fs::create_dir_all(d);
+        match crate::http::Http::new().get_string(RELEASES).and_then(|b| b.ok_or_else(|| anyhow!("no relocatable-perl releases found"))) {
+            Ok(b) => {
+                if let Some(d) = cache.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let _ = crate::atomic::write_atomic(&cache, &b, false);
+                b
+            }
+            // offline: the list from the last time, however old
+            Err(e) => match std::fs::read_to_string(&cache) {
+                Ok(b) => {
+                    eprintln!("! couldn't list the prebuilt perls ({e:#}): using the list fetched {}", age(&cache));
+                    b
+                }
+                Err(_) => return Err(e),
+            },
         }
-        let _ = crate::atomic::write_atomic(&cache, &b, false);
-        b
     };
     let json: serde_json::Value = serde_json::from_str(&body).context("parsing the relocatable-perl release list")?;
     let asset = platform_asset()?;
@@ -411,6 +422,17 @@ pub fn releases() -> Result<Vec<Release>> {
     }
     out.sort_by(|a, b| b.version.cmp(&a.version));
     Ok(out)
+}
+
+/// How long ago `file` was written: "3 days ago"
+fn age(file: &Path) -> String {
+    let secs = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(0, |d| d.as_secs());
+    let (n, unit) = match secs {
+        s if s < 7200 => (s / 60, "minute"),
+        s if s < 2 * 86400 => (s / 3600, "hour"),
+        s => (s / 86400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 /// Download, verify and unpack the newest release matching `spec` ("latest", "5.44", "5.42.2.0").
@@ -441,6 +463,15 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
     };
     if let Some(w) = &want {
         check_version(spec, w)?;
+    }
+    // a perl bead installed that matches needs no release list (and no network)
+    if !reinstall
+        && let Some(w) = &want
+        && let Some(f) = installed().into_iter().filter(|f| f.source == "bead" && matches(&f.version, w) && !is_prerelease(&f.name)).max_by(prefer)
+    {
+        let dir = f.perl.parent().and_then(Path::parent).unwrap_or(&f.perl);
+        eprintln!("perl {} is already installed in {}", f.name, dir.display());
+        return Ok(f);
     }
     let rels = releases()?;
     let rel = match &want {
@@ -596,6 +627,7 @@ pub const HELP: &str = "Usage: bead perl <command>
   list                    List perls from bead, plenv, perlbrew and PATH
     -a, --available       Also list versions available for download
   install [VERSION]       Download a ready-to-use perl into ~/.bead/perls
+                          (nothing to do if bead has a perl of that version)
     -f, --reinstall       Download and install it again
     --no-verify           Accept a change to a checksum recorded on first download
                           A published checksum must still match

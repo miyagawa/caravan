@@ -733,7 +733,7 @@ a command once without installing it, use `bead run --with Perl::Tidy perltidy`.
 ```sh
 bead perl list                # Installed perls, including plenv and perlbrew
 bead perl list --available    # Also show available downloads
-bead perl install 5.44
+bead perl install 5.44        # Does nothing if a 5.44 is installed
 bead perl pin 5.44            # Write .perl-version, downloading perl if needed
 bead perl find                # Print the path to the pinned perl
 bead install                  # Build the project for that perl
@@ -750,6 +750,10 @@ doesn't add its own perls to plenv.
 `.perl-version`. It fails if neither is set. You can also ask for a version
 directly with `bead perl find 5.44`. `find` never downloads: for a version
 that isn't installed it fails and says to run `bead perl install VERSION`.
+
+`bead perl install 5.44` does nothing when bead already has a 5.44 perl, and
+doesn't need the network for it. When the list of downloads can't be fetched,
+bead uses the last list it fetched, however old, and says so.
 
 `bead perl uninstall VERSION` removes a perl that bead installed, and
 names the [tools](#install-commands-on-your-path) that ran on it.

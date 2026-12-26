@@ -994,7 +994,7 @@ upgrades go to site, which Bead::Isolate hides.
     the first download is recorded in `perls/known-sha256.json`, and a later download that differs
     is refused unless you pass `--no-verify`. A mismatch with a published digest always fails.
   - The release list is cached for an hour, because unauthenticated GitHub API calls are
-    rate limited.
+    rate limited. When fetching it fails, the cached list is used whatever its age.
 - `bead perl list` shows bead's perls and the ones plenv (`~/.plenv/versions`) and
   perlbrew (`~/perl5/perlbrew/perls`) have, plus the perl in PATH and the active pin.
 - Pins:
@@ -1011,6 +1011,10 @@ upgrades go to site, which Bead::Isolate hides.
   - `--perl` takes a version as well as a path.
 - `bead perl find` never downloads, as `uv python find` doesn't: a version that isn't installed
   is an error pointing to `bead perl install VERSION`; `find latest` is the newest installed.
+- `bead perl install VERSION` returns a matching perl bead already has without fetching the
+  release list, as `uv python install` does (5.44 is satisfied by any installed 5.44.x;
+  `--reinstall` and `latest` still fetch it). When the list can't be fetched, the cached one is
+  used however old, with a one-line note.
 - Without a pin, a cpanfile `requires 'perl', R` (the cpanfile the command acts on: `--cpanfile
   FILE`'s, else the root's) that the PATH perl doesn't satisfy selects the
   highest installed perl that does, or installs the newest prebuilt release that does.
