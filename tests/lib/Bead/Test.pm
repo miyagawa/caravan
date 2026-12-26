@@ -29,14 +29,14 @@ our $TESTS = "$ROOT/tests";
 # perl starts (PERL5OPT and PERL5LIB act on the perl running the tests); this covers a
 # test file run with plain `prove`.
 #
-# Kept, as the harness's own inputs: BEAD_TEST_* (tests/README.md), BEAD_BIN, and where
+# Kept, as the harness's own inputs: BEAD_TEST_* (tests/README.md), BEAD_BIN, BEAD_GITHUB_TOKEN, and where
 # perls are installed (PLENV_ROOT, PERLBREW_ROOT; old_perl looks there). PERL5LIB keeps
 # only the harness's lib dirs (tests/lib, tests/.deps).
 sub is_harness_lib { $_[0] =~ m{^\Q$TESTS\E/(?:lib|\.deps)(?:/|$)} }
 
 sub clean_env {
     for my $k (keys %ENV) {
-        next if $k =~ /^BEAD_TEST_/ || $k eq 'BEAD_BIN' || $k eq 'PLENV_ROOT' || $k eq 'PERLBREW_ROOT';
+        next if $k =~ /^BEAD_TEST_/ || $k eq 'BEAD_BIN' || $k eq 'BEAD_GITHUB_TOKEN' || $k eq 'PLENV_ROOT' || $k eq 'PERLBREW_ROOT';
         if ($k eq 'PERL5LIB') {
             my $lib = join $Config{path_sep}, grep { is_harness_lib($_) } split /\Q$Config{path_sep}\E/, $ENV{$k};
             length $lib ? ($ENV{$k} = $lib) : delete $ENV{$k};

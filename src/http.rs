@@ -314,8 +314,9 @@ impl Http {
         })
     }
 
-    /// A GET; api.github.com gets $GITHUB_TOKEN / $GH_TOKEN when set (its unauthenticated
-    /// rate limit is 60 an hour per IP, which shared CI runners run out of). It asks for
+    /// A GET; api.github.com gets $BEAD_GITHUB_TOKEN when it's set (its unauthenticated
+    /// rate limit is 60 an hour per IP, which shared CI runners run out of). Only bead's
+    /// own variable: a GITHUB_TOKEN or GH_TOKEN in the environment is never sent. It asks for
     /// gzip, except for a file that's compressed already (see `body`).
     fn request(&self, url: &str) -> Result<(ureq::Request, Option<&str>), Fail> {
         let (agent, proxy) = self.agent_for(url)?;
@@ -324,7 +325,7 @@ impl Http {
             req = req.set("Accept-Encoding", "gzip");
         }
         if url.starts_with("https://api.github.com/")
-            && let Some(token) = ["GITHUB_TOKEN", "GH_TOKEN"].iter().find_map(|v| std::env::var(v).ok().filter(|t| !t.is_empty()))
+            && let Some(token) = std::env::var("BEAD_GITHUB_TOKEN").ok().filter(|t| !t.is_empty())
         {
             req = req.set("Authorization", &format!("Bearer {token}"));
         }

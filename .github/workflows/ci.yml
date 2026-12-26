@@ -94,30 +94,30 @@ jobs:
         if: ${{ !cancelled() }}
         run: tests/bin/prove cpanm -- -j4 -r t
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          BEAD_GITHUB_TOKEN: ${{ github.token }}
           # a site-lib test with no scratch perl fails instead of skipping
           BEAD_TEST_REQUIRE_SCRATCH_PERL: 1
       - name: tests/bin/prove carmel
         if: ${{ !cancelled() }}
         run: tests/bin/prove carmel -- -j4 -r t
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          BEAD_GITHUB_TOKEN: ${{ github.token }}
       - name: tests/bin/prove carton
         if: ${{ !cancelled() }}
         run: tests/bin/prove carton -- -j4 -r t
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          BEAD_GITHUB_TOKEN: ${{ github.token }}
       - name: tests/bin/prove cpm
         if: ${{ !cancelled() }}
         run: tests/bin/prove cpm -- -j4 -r t
         env:
           # bead perl install asks GitHub's API for relocatable-perl releases
-          GITHUB_TOKEN: ${{ github.token }}
+          BEAD_GITHUB_TOKEN: ${{ github.token }}
       - name: tests/bin/prove bead
         if: ${{ !cancelled() }}
         run: tests/bin/prove bead -- -j4 -r t
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          BEAD_GITHUB_TOKEN: ${{ github.token }}
       - name: build logs of failed installs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -170,17 +170,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: tests/bin/prove carmel -- -j4 -r t
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          BEAD_GITHUB_TOKEN: ${{ github.token }}
       - name: tests/bin/prove cpm
         if: ${{ !cancelled() }}
         run: tests/bin/prove cpm -- -j4 -r t
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          BEAD_GITHUB_TOKEN: ${{ github.token }}
       - name: tests/bin/prove bead
         if: ${{ !cancelled() }}
         run: tests/bin/prove bead -- -j4 -r t
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          BEAD_GITHUB_TOKEN: ${{ github.token }}
       - name: build logs of failed installs
         if: failure()
         uses: actions/upload-artifact@v4

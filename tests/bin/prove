@@ -10,7 +10,8 @@
 # every PERL* variable (PERL_CPANM_OPT, PERL5LIB, PERL5OPT, PERL_MM_OPT, PERL_MB_OPT,
 # PERL_LOCAL_LIB_ROOT, PERL_CARTON_*, PERL_CARMEL_*, PERLBREW_*, ...), every BEAD_*
 # variable, the proxy variables (http_proxy, HTTPS_PROXY, ALL_PROXY, NO_PROXY, ...) and
-# PLENV_VERSION are unset. Kept, as inputs: BEAD_TEST_* (tests/README.md), BEAD_BIN, and
+# PLENV_VERSION are unset. Kept, as inputs: BEAD_TEST_* (tests/README.md), BEAD_BIN,
+# BEAD_GITHUB_TOKEN (CI's token for GitHub's API), and
 # where perls are installed (PLENV_ROOT, PERLBREW_ROOT). Bead::Test does the same for a
 # test file run with plain prove. A test that needs one of these sets it itself.
 # Tests don't write into the source tree: the cpanm suite builds testdist/ from a copy
@@ -18,7 +19,7 @@
 set -e
 for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
   case $v in
-    BEAD_TEST_*|BEAD_BIN|PLENV_ROOT|PERLBREW_ROOT) ;;
+    BEAD_TEST_*|BEAD_BIN|BEAD_GITHUB_TOKEN|PLENV_ROOT|PERLBREW_ROOT) ;;
     PERL*|BEAD_*|PLENV_VERSION) unset "$v" ;;
     [Hh][Tt][Tt][Pp]_[Pp][Rr][Oo][Xx][Yy]|[Hh][Tt][Tt][Pp][Ss]_[Pp][Rr][Oo][Xx][Yy]) unset "$v" ;;
     [Aa][Ll][Ll]_[Pp][Rr][Oo][Xx][Yy]|[Nn][Oo]_[Pp][Rr][Oo][Xx][Yy]) unset "$v" ;;
