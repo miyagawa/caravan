@@ -53,7 +53,7 @@ impl App {
             if is_main_cli() && !self.integrity_path().exists() {
                 if indexes {
                     bail!(
-                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it.\n",
+                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it\n",
                         self.integrity_path().display()
                     );
                 }
@@ -92,11 +92,11 @@ impl App {
             extra.sort();
             let more = if extra.len() > 1 { format!(" and {} more", extra.len() - 1) } else { String::new() };
             bail!(
-                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `{} install` without --frozen to write both again, or restore both from version control.\n",
+                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `{} install` without --frozen to write both again, or restore both from version control{stop}\n",
                 self.integrity_path().display(),
                 extra[0],
                 self.snapshot_path().display(),
-                self.prog()
+                self.prog(), stop = crate::full_stop()
             );
         }
         for a in artifacts {

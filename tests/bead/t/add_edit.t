@@ -93,7 +93,7 @@ subtest 'arguments are checked before a project is started' => sub {
         unlike $app->stderr, qr/Restored|Removed/;
         ok !$app->dir->child('cpanfile')->exists, "$bad: no cpanfile";
     }
-    like $app->stderr, qr/--phase is runtime, test/;
+    like $app->stderr, qr/^error: invalid value 'nope' for '--phase <NAME>': it's runtime, test/;
     $app->cmd($bead, "add", "--bogus", "Foo");
     like $app->stderr, qr/unexpected argument '--bogus' found/;
 

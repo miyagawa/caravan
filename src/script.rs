@@ -278,21 +278,21 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
         ExitCode::from(code)
     };
     let (Ok(cpanfile_text), Ok(snapshot_bytes)) = (std::fs::read_to_string(&p.cpanfile), std::fs::read(&p.snapshot)) else {
-        return fail(format!("error: bead run --with adds to the project's {}, and there's none: run `bead install{}` first.", p.snapshot_name(), p.flag()), 1);
+        return fail(format!("error: bead run --with adds to the project's {}, and there's none: run `bead install{}` first", p.snapshot_name(), p.flag()), 1);
     };
     let snapshot = match crate::snapshot::parse(&String::from_utf8_lossy(&snapshot_bytes)) {
         Ok(s) => s,
         Err(e) => return fail(format!("! {}: {e:#}", p.snapshot.display()), 1),
     };
     let Some(env) = crate::project_state::read_env(project) else {
-        return fail(format!("error: the project isn't installed: run `bead install{}` first.", p.flag()), 1);
+        return fail(format!("error: the project isn't installed: run `bead install{}` first", p.flag()), 1);
     };
     let (features, _) = crate::carmel::recorded_features(&env);
     // pure-Perl builds, as the project's install has them: its extras too
     let pure_perl = crate::context::recorded_pure_perl(&env);
     // the perl the project was installed for builds the extras too: their XS against its builds
     let Some(perl) = env["perl"]["path"].as_str().map(PathBuf::from) else {
-        return fail(format!("error: {} doesn't record the project's perl: run `bead install{}` again.", p.env_json().display(), p.flag()), 1);
+        return fail(format!("error: {} doesn't record the project's perl: run `bead install{}` again", p.env_json().display(), p.flag()), 1);
     };
     let root = project.root();
     let mut cpanfile = format!("# bead run --with on {} (PER-139): the project's cpanfile, then the extras\n", p.cpanfile.display());
@@ -356,7 +356,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     }
     drop(_lock);
     let Some(target) = r.rest.first() else {
-        return fail("error: bead run needs a script or a command to run.".into(), 2);
+        return fail("error: bead run needs a script or a command to run".into(), 2);
     };
     let mut args = vec!["exec".to_string()];
     args.extend(perl_for(target, false));
@@ -398,7 +398,7 @@ fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &se
     let mut extras = vec![];
     for d in &layered.dists {
         match ours.get(&d.info().dist) {
-            Some(o) if o.name != d.name => return Err(format!("the project's {snap_name} pins {}, and the environment --with adds has {}: bead run --with doesn't change the project's versions.", o.name, d.name)),
+            Some(o) if o.name != d.name => return Err(format!("the project's {snap_name} pins {}, and the environment --with adds has {}: bead run --with doesn't change the project's versions", o.name, d.name)),
             Some(_) => {}
             None => extras.push(d),
         }
@@ -406,14 +406,14 @@ fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &se
     for d in &extras {
         for pkg in d.provides.keys() {
             if let Some(o) = project.dists.iter().find(|o| o.provides.contains_key(pkg)) {
-                return Err(format!("{pkg} is in both {} (the project's) and {} (what --with adds): one would hide the other on @INC.", o.name, d.name));
+                return Err(format!("{pkg} is in both {} (the project's) and {} (what --with adds): one would hide the other on @INC", o.name, d.name));
             }
         }
     }
     let (perl, ours_perl) = (&env["perl"], &project_env["perl"]);
     if perl["version"] != ours_perl["version"] || perl["archname"] != ours_perl["archname"] {
         return Err(format!(
-            "the environment --with adds was built for perl {} ({}), and the project for perl {} ({}).",
+            "the environment --with adds was built for perl {} ({}), and the project for perl {} ({})",
             perl["version"].as_str().unwrap_or("?"),
             perl["archname"].as_str().unwrap_or("?"),
             ours_perl["version"].as_str().unwrap_or("?"),
@@ -422,7 +422,7 @@ fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &se
     }
     let inc: std::collections::HashSet<&str> = env["inc"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect();
     if let Some(missing) = project_env["inc"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).find(|l| !inc.contains(l)) {
-        return Err(format!("the environment --with adds doesn't load the project's build {missing}: it would run other builds than the project's."));
+        return Err(format!("the environment --with adds doesn't load the project's build {missing}: it would run other builds than the project's"));
     }
     Ok(())
 }

@@ -518,7 +518,7 @@ fn lib_paths_fit(opts: &Options, home: &Path) -> Result<()> {
         libs.push((home.display().to_string(), "bead's home (BEAD_HOME)"));
     }
     match libs.into_iter().find(|(p, _)| p.contains(path_sep())) {
-        Some((p, what)) => anyhow::bail!("{p}: {what} can't have a ':' in its path, which PERL5LIB would split it at. Use a directory without one."),
+        Some((p, what)) => anyhow::bail!("{p}: {what} can't have a ':' in its path, which PERL5LIB would split it at. Use a directory without one{stop}", stop = crate::full_stop()),
         None => Ok(()),
     }
 }

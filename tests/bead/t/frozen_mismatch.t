@@ -27,6 +27,12 @@ subtest 'a pin the cpanfile rules out' => sub {
     is $app->exit_code, 1;
     like $app->stderr, qr/^error: cpanfile\.snapshot pins Try-Tiny-0\.30, and the cpanfile needs Try::Tiny >= 99, which no release of Try::Tiny satisfies: change the requirement$/m, "says no release satisfies it" or diag $app->stderr;
     unlike $app->stderr, qr/without --frozen/, "and doesn't suggest dropping --frozen";
+    # each requirement alone has releases, the two together none: what's checked is both
+    # (the runtime and test ones merge into the cpanfile's one requirement)
+    $app->write_cpanfile("requires 'Test::Fatal';\nrequires 'Try::Tiny', '> 0.31';\non test => sub {\n    requires 'Try::Tiny', '< 0.32';\n};\n");
+    $app->cmd($bead, "install", "--frozen");
+    is $app->exit_code, 1;
+    like $app->stderr, qr/^error: cpanfile\.snapshot pins Try-Tiny-0\.30, and the cpanfile needs Try::Tiny > 0\.31, < 0\.32, which no release of Try::Tiny satisfies: change the requirement$/m, "the requirements together" or diag $app->stderr;
 };
 
 subtest 'a new requirement' => sub {

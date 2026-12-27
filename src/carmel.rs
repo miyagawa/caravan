@@ -495,6 +495,13 @@ fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
     if cmd == "add" {
         known.extend(["--develop", "--dev", "--build", "--configure", "--phase", "--ref"]);
     }
+    // the main CLI's usage errors are clap's; the carmel front end's, as they were
+    if !is_main_cli() {
+        known.retain(|o| !matches!(*o, "--pure-perl" | "--no-pure-perl" | "--index" | "--default-index"));
+        let name = opt.split('=').next().unwrap_or(opt);
+        let guess = crate::did_you_mean(name, &known).map(|g| format!(" (did you mean {g}?)")).unwrap_or_default();
+        return anyhow!("Unknown option: {opt}{guess}\nRun `bead {cmd} --help` for the options.\n");
+    }
     anyhow::Error::new(crate::UsageError::unexpected(opt, &known, command_help(cmd).unwrap_or_default()))
 }
 
@@ -509,6 +516,11 @@ fn requirement_shown(req: &str) -> String {
     } else {
         req.to_string()
     }
+}
+
+/// A usage error: clap's form in the main CLI, `old` (the message as it was) in the front ends
+pub(super) fn usage_or(usage: crate::UsageError, old: &str) -> anyhow::Error {
+    if is_main_cli() { anyhow::Error::new(usage) } else { anyhow!("{old}") }
 }
 
 /// `bead add`'s arguments, read: the phase, and the requirements to write
@@ -535,10 +547,10 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
             "--develop" | "--dev" => "develop".into(),
             "--build" => "build".into(),
             "--configure" => "configure".into(),
-            "--phase" => it.next().ok_or_else(|| anyhow!("--phase needs a name\n"))?.clone(),
+            "--phase" => it.next().ok_or_else(|| usage_or(crate::UsageError::missing_value("--phase <NAME>"), "--phase needs a name\n"))?.clone(),
             s if s.starts_with("--phase=") => s["--phase=".len()..].to_string(),
             "--ref" => {
-                git_ref = Some(it.next().ok_or_else(|| anyhow!("--ref needs a branch, tag or commit\n"))?.clone());
+                git_ref = Some(it.next().ok_or_else(|| usage_or(crate::UsageError::missing_value("--ref <REF>"), "--ref needs a branch, tag or commit\n"))?.clone());
                 continue;
             }
             s if s.starts_with("--ref=") => {
@@ -561,7 +573,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
         bail!(ADD_USAGE);
     }
     if !matches!(phase.as_str(), "runtime" | "test" | "develop" | "build" | "configure") {
-        bail!("--phase is runtime, test, develop, build or configure, not {phase}\n");
+        return Err(usage_or(crate::UsageError::invalid_value(&phase, "--phase <NAME>", "it's runtime, test, develop, build or configure"), &format!("--phase is runtime, test, develop, build or configure, not {phase}\n")));
     }
     let mut specs = vec![];
     let mut guessed = vec![];
@@ -866,7 +878,9 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
 
 fn die(e: anyhow::Error) -> ExitCode {
     // the main CLI's usage errors, as clap's: exit 2
-    if let Some(u) = e.downcast_ref::<crate::UsageError>() {
+    if is_main_cli()
+        && let Some(u) = e.downcast_ref::<crate::UsageError>()
+    {
         return u.print();
     }
     let msg = e.to_string();
@@ -1293,12 +1307,12 @@ impl App {
             if self.frozen.get() {
                 match &recorded {
                     Some(g) if !same_source => bail!(
-                        "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. --frozen builds only what the snapshot records: run `{} install` to update it.\n",
+                        "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. --frozen builds only what the snapshot records: run `{} install` to update it{stop}\n",
                         g.url,
                         g.git_ref.as_deref().map(|r| format!(" '{r}'")).unwrap_or_default(),
                         crate::event::short_commit(&g.rev),
                         git_ref.map(|r| format!(" '{r}'")).unwrap_or_default(),
-                        self.prog()
+                        self.prog(), stop = crate::full_stop()
                     ),
                     None if self.snapshot_unindexed(m).is_some() => eprintln!("! cpanfile.snapshot records no commit for {m} ({shown}), as an older bead wrote it: building the commit {what} names now. Run `{} install` to record it.", self.prog()),
                     _ => {}
@@ -1358,7 +1372,7 @@ impl App {
     fn reinstall_hint(&self, package: &str, how: &str, lock: &Path) -> String {
         match self.prog() {
             "carmel" => format!("`carmel reinstall {package}` rebuilds it {how}."),
-            _ => format!("if {} changed by mistake, restore it from version control.", lock.display()),
+            _ => format!("if {} changed by mistake, restore it from version control{}", lock.display(), crate::full_stop()),
         }
     }
 
@@ -1644,10 +1658,10 @@ impl App {
                 if !got.as_ref().is_ok_and(|h| h == want) {
                     let _ = std::fs::remove_file(&tmp);
                     bail!(
-                        "{} has sha256 {}, but {} says {want}. Check where the archive came from.\n",
+                        "{} has sha256 {}, but {} says {want}. Check where the archive came from{stop}\n",
                         crate::log::redact_uri(&url),
                         got.map_err(|e| e.to_string()).unwrap_or_else(|e| e),
-                        self.integrity_path().display()
+                        self.integrity_path().display(), stop = crate::full_stop()
                     );
                 }
             }
@@ -1779,7 +1793,7 @@ impl App {
             if self.frozen.get() && is_main_cli() && self.index_set().is_some_and(|s| s.has_others()) {
                 if !self.integrity_path().exists() {
                     bail!(
-                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it.\n",
+                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it\n",
                         self.integrity_path().display()
                     );
                 }
@@ -1897,7 +1911,7 @@ impl App {
                 Some(log) => format!("error: {module} (from {src}) {}\n  build log: {}\n", self.failed_how(&[module]), log.display()),
                 // what's there now isn't the dist the snapshot pins (a directory that moved
                 // on to another version)
-                None if self.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it.\n"),
+                None if self.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it\n"),
                 None => format!("error: {module} (from {src}) didn't install\n"),
             };
         }
@@ -2002,7 +2016,7 @@ impl App {
         let unpinned = self.frozen_unpinned(deps);
         let (is, they, it) = if unpinned.len() > 1 { ("aren't", "they", "them") } else if unpinned.is_empty() { return None } else { ("isn't", "it", "it") };
         Some(format!(
-            "error: {} (required by {dist}) {is} in cpanfile.snapshot, so {they} can't be installed with --frozen: {dist} asks for {it} when it's configured here, and didn't where the snapshot was made. Run `bead install` without --frozen to add {it}, and commit the snapshot.\n",
+            "error: {} (required by {dist}) {is} in cpanfile.snapshot, so {they} can't be installed with --frozen: {dist} asks for {it} when it's configured here, and didn't where the snapshot was made. Run `bead install` without --frozen to add {it}, and commit the snapshot\n",
             unpinned.join(", ")
         ))
     }
@@ -2031,7 +2045,7 @@ impl App {
         let snapshot = self.snapshot()?;
         if self.frozen.get() && snapshot.is_none() {
             if is_main_cli() {
-                bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot.\n");
+                bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot\n");
             }
             bail!("{p} install --frozen needs cpanfile.snapshot. Run `{p} install` first.\n", p = self.prog());
         }
@@ -2227,7 +2241,7 @@ impl App {
     fn verify_edit(&self, path: &Path, old: &str, new: &str, changes: &[crate::cpanfile_edit::Change], cmd: &str) -> Result<()> {
         let name = path.display().to_string();
         crate::cpanfile_edit::verify(old, new, &self.edit_perl()?.path, &name, changes)
-            .map_err(|e| anyhow!("{}.\nbead {cmd} left {name} as it is; edit it by hand, then run bead install.\n", e.trim_end_matches('.')))
+            .map_err(|e| anyhow!("{}{}\nbead {cmd} left {name} as it is; edit it by hand, then run bead install.\n", e.trim_end_matches('.'), crate::full_stop()))
     }
 
     /// The perl that reads the cpanfile for an edit: the project's, found without exiting
@@ -2353,7 +2367,7 @@ impl App {
             return Err(unknown_option("update", o));
         }
         let snapshot = self.snapshot()?.ok_or_else(|| {
-            if is_main_cli() { anyhow!("There's no cpanfile.snapshot to update yet: run `bead install` first.\n") } else { anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n") }
+            if is_main_cli() { anyhow!("There's no cpanfile.snapshot to update yet: run `bead install` first\n") } else { anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n") }
         })?;
         if !is_main_cli() {
             println!("---> Checking updates...");
@@ -2860,7 +2874,7 @@ impl App {
                 let new: Vec<&str> = keys.iter().map(String::as_str).filter(|m| s.find_module(m).is_none()).collect();
                 if !new.is_empty() {
                     if is_main_cli() {
-                        bail!("{} not in cpanfile.snapshot, and --frozen installs only what it pins. Run `bead install` without --frozen to update the snapshot.\n", new.join(", "));
+                        bail!("{} not in cpanfile.snapshot, and --frozen installs only what it pins. Run `bead install` without --frozen to update the snapshot\n", new.join(", "));
                     }
                     bail!("{} not in cpanfile.snapshot (install --frozen). Run `{} install` to update the snapshot.\n", new.join(", "), self.prog());
                 }
@@ -2997,7 +3011,7 @@ impl App {
         }
         gone.sort();
         let them = if gone.len() == 1 { "it" } else { "them" };
-        bail!("vendor/cache has no {}, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add {them}.\n", gone.join(", "));
+        bail!("vendor/cache has no {}, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add {them}{stop}\n", gone.join(", "), stop = crate::full_stop());
     }
 
     fn cmd_inject(&self, args: &[String]) -> Result<()> {
@@ -3399,7 +3413,7 @@ impl App {
     fn cmd_subtree(&self, module: &str) -> Result<()> {
         let g = self.graph()?;
         let Some(i) = g.find(module) else {
-            bail!("Can't find a module named '{module}' in the cpanfile dependencies.\n");
+            bail!("Can't find a module named '{module}' in the cpanfile dependencies{stop}\n", stop = crate::full_stop());
         };
         print_tree(&g, &[i]);
         Ok(())
@@ -3410,7 +3424,7 @@ impl App {
     fn cmd_tree_invert(&self, module: &str) -> Result<()> {
         let g = self.graph()?;
         let Some(target) = g.find(module) else {
-            bail!("Can't find a module named '{module}' in the cpanfile dependencies.\n");
+            bail!("Can't find a module named '{module}' in the cpanfile dependencies{stop}\n", stop = crate::full_stop());
         };
         // requirers of node i: (node or None for the cpanfile, the module asked for, its
         // requirement); a dist once, by the first of its requirements that i satisfied
@@ -3454,7 +3468,7 @@ impl App {
         let g = self.graph()?;
         g.find(module)
             .map(|i| g.rec.nodes[i].0.clone())
-            .ok_or_else(|| anyhow!("Can't find a module named '{module}' in the cpanfile dependencies.\n"))
+            .ok_or_else(|| anyhow!("Can't find a module named '{module}' in the cpanfile dependencies{stop}\n", stop = crate::full_stop()))
     }
 
     fn cmd_show(&self, module: Option<&str>) -> Result<()> {
@@ -3697,14 +3711,14 @@ impl App {
                     // bead install wouldn't bring it back (its build is reused): say where
                     // it was looked for
                     if offline {
-                        return anyhow!("{pathname} not found in {} (with --cached, nothing is downloaded: run without it to fetch it from its mirror).\n", cache.display());
+                        return anyhow!("{pathname} not found in {} (with --cached, nothing is downloaded: run without it to fetch it from its mirror){stop}\n", cache.display(), stop = crate::full_stop());
                     }
                     let mirrors: Vec<String> = self.archive_mirrors(pathname).iter().map(|m| crate::log::redact_uri(m)).collect();
                     anyhow!(
-                        "{pathname} not found in {}, nor on its mirror{} ({}).\nThe snapshot pins a release its mirror no longer has: put the archive back there, or run `bead update` to pin one it has.\n",
+                        "{pathname} not found in {}, nor on its mirror{} ({}){stop}\nThe snapshot pins a release its mirror no longer has: put the archive back there, or run `bead update` to pin one it has.\n",
                         cache.display(),
                         if mirrors.len() == 1 { "" } else { "s" },
-                        mirrors.join(", ")
+                        mirrors.join(", "), stop = crate::full_stop()
                     )
                 })?;
             copies.push((pathname.clone(), source));
@@ -3890,9 +3904,9 @@ fn check_rollout_target(dir: &Path) -> Result<()> {
     if !foreign.is_empty() {
         let more = if foreign.len() > 3 { ", ..." } else { "" };
         bail!(
-            "{} isn't empty and wasn't made by bead or a Perl installer (it has {}{more}); not replacing it. Move those files out, or remove it.\n",
+            "{} isn't empty and wasn't made by bead or a Perl installer (it has {}{more}); not replacing it. Move those files out, or remove it{stop}\n",
             dir.display(),
-            foreign.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+            foreign.iter().take(3).cloned().collect::<Vec<_>>().join(", "), stop = crate::full_stop()
         );
     }
     Ok(())

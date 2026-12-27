@@ -153,4 +153,18 @@ for my $cmd (qw(install list upgrade uninstall)) {
     like $app->stdout, qr/^Usage: bead tool \Q$cmd\E\b/m, "tool $cmd --help";
 }
 
+# a commit that fails (the bin directory can't be made): no install summary before the error
+SKIP: {
+    skip "root can write anywhere", 3 if $> == 0;
+    my $ro = $dir->child("ro");
+    $ro->mkpath;
+    chmod 0555, "$ro";
+    local $ENV{BEAD_TOOL_BIN_DIR} = "$ro/bin";
+    $app->cmd($bead, "tool", "install", "App::FatPacker");
+    chmod 0755, "$ro";
+    isnt $app->exit_code, 0, "an unwritable bin directory fails the install" or diag $app->stderr;
+    like $app->stderr, qr/^error: installing App-FatPacker into /m, "... saying why" or diag $app->stderr;
+    unlike $app->stderr, qr/^Installed \d+ dist|^ \+ /m, "... with no install summary before it" or diag $app->stderr;
+}
+
 done_testing;

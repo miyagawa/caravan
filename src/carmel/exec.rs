@@ -104,8 +104,8 @@ impl Runner {
         let project = ctx.project();
         let env = project.env_json();
         let text = std::fs::read_to_string(&env).map_err(|_| {
-            let what = if project.default { "This project".to_string() } else { format!("{} in this project", project.name) };
-            anyhow!("{what} isn't installed yet (no {}): run `bead install{}` first.\n", env.display(), project.flag())
+            let what = if project.default { "this project".to_string() } else { format!("{} in this project", project.name) };
+            anyhow!("{what} isn't installed yet (no {}): run `bead install{}` first\n", env.display(), project.flag())
         })?;
         let j: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow!("reading {}: {e}\n", env.display()))?;
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
@@ -450,8 +450,8 @@ pub(super) fn exec_runtime(name: &str, files: &[(&str, &str)]) -> Result<PathBuf
     let dir = runtime_lib(name, files)?;
     if dir.to_string_lossy().contains(':') {
         bail!(
-            "bead's runtime directory {} has a ':' in its path, and perl's PERL5LIB can't hold it (':' separates its entries).\nSet BEAD_HOME to a directory without one.\n",
-            dir.display()
+            "bead's runtime directory {} has a ':' in its path, and perl's PERL5LIB can't hold it (':' separates its entries){stop}\nSet BEAD_HOME to a directory without one.\n",
+            dir.display(), stop = crate::full_stop()
         );
     }
     Ok(dir)

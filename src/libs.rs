@@ -323,7 +323,7 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
     }
     if !layout.writable() {
         crate::print_error(format!(
-            "Can't write to {} (the site library of {}).\nInstall into a local::lib, or into a perl of your own:\n  bead lib install -l ~/perl5 MODULE\n  bead perl install 5.44 && bead lib install --perl 5.44 MODULE",
+            "can't write to {} (the site library of {})\nInstall into a local::lib, or into a perl of your own:\n  bead lib install -l ~/perl5 MODULE\n  bead perl install 5.44 && bead lib install --perl 5.44 MODULE",
             where_,
             perl.path.display()
         ));

@@ -190,7 +190,7 @@ pub(crate) fn check_one_release_each(artifacts: &[&Artifact], core: &HashMap<Str
         if let Some(b) = by_name.insert(name.clone(), a)
             && b.path != a.path
         {
-            bail!("cpanfile.snapshot isn't written: the resolver picked two releases of {name}, {} and {}. This is a bug in bead.\n", b.distname(), a.distname());
+            bail!("cpanfile.snapshot isn't written: the resolver picked two releases of {name}, {} and {}. This is a bug in bead{stop}\n", b.distname(), a.distname(), stop = crate::full_stop());
         }
     }
     let mut merged = Requirements::default();
@@ -713,8 +713,8 @@ impl<'a> Resolver<'a> {
                 if let Some(core_v) = self.core.get(module) {
                     let core_v = if core_v.is_empty() { "0" } else { core_v.as_str() };
                     bail!(
-                        "{module} {} (required by {by}) isn't in cpanfile.snapshot, which doesn't record core modules, and this perl's core has {module} {core_v}: an older perl than the snapshot was made with? It can't be installed with --frozen. Install without --frozen to add it to the snapshot.\n",
-                        show_req(&want)
+                        "{module} {} (required by {by}) isn't in cpanfile.snapshot, which doesn't record core modules, and this perl's core has {module} {core_v}: an older perl than the snapshot was made with? It can't be installed with --frozen. Install without --frozen to add it to the snapshot{stop}\n",
+                        show_req(&want), stop = crate::full_stop()
                     );
                 }
                 // the snapshot has it, at a version a requirement rules out: say which one
@@ -727,9 +727,11 @@ impl<'a> Resolver<'a> {
                         Some(l) => {
                             // a range no release fits: installing without --frozen can't help
                             // either (None: CPAN's history couldn't be had, and it may)
-                            if crate::cooldown::any_release_in_range(&crate::http::Http::new(), module, Some(&l.req)) == Some(false) {
+                            // what all of them ask of it together, not just the one that fails
+                            if crate::cooldown::any_release_in_range(&crate::http::Http::new(), module, Some(&want)) == Some(false) {
+                                let all = if show_req(&want) == show_req(&l.req) { String::new() } else { format!(" (with the other requirements on it, {})", show_req(&want)) };
                                 bail!(
-                                    "cpanfile.snapshot pins {}, and {} needs {module} {}, which no release of {module} satisfies: change the requirement\n",
+                                    "cpanfile.snapshot pins {}, and {} needs {module} {}{all}, which no release of {module} satisfies: change the requirement\n",
                                     d.name,
                                     l.by(),
                                     show_req(&l.req)
@@ -739,12 +741,12 @@ impl<'a> Resolver<'a> {
                         }
                         None => format!("cpanfile.snapshot pins {}, which isn't the build the cpanfile asks for", d.name),
                     };
-                    bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it.\n");
+                    bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it\n");
                 }
                 if is_main_cli() {
                     // a dist's prereqs can depend on the OS or perl (dynamic_config) (PER-47)
-                    let hint = if by == "the cpanfile" { "" } else { " If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds." };
-                    bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot.{hint}\n");
+                    let hint = if by == "the cpanfile" { "" } else { ". If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds" };
+                    bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot{hint}\n");
                 }
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
             }

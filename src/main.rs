@@ -89,8 +89,8 @@ A module for a project, or for a perl
 Each built distribution is an artifact. Projects share these builds in the
 artifact repository, ~/.bead/builds/ by default.
 
-Run bead help COMMAND for details. -q (quiet) and -v / -vv (verbose) go before or after
-the command: bead -q install. Project commands look for a cpanfile here or above;
+Run bead help COMMAND for details. -q (quiet) and -v / -vv (verbose) for install, add,
+remove, update, test-deps, run and lib install go before or after it: bead -q install. Project commands look for a cpanfile here or above;
 --cpanfile FILE names another, with its own snapshot and install.
 For existing scripts, you can symlink cpanm, cpm, carton or carmel to bead."
 )]
@@ -563,6 +563,16 @@ impl UsageError {
         UsageError(format!("error: unexpected argument '{arg}' found\n\n{tip}{usage}\n\nFor more information, try '--help'.\n"))
     }
 
+    /// `opt` (as its help names it: `--phase <NAME>`) was given no value
+    pub(crate) fn missing_value(opt: &str) -> UsageError {
+        UsageError(format!("error: a value is required for '{opt}' but none was supplied\n\nFor more information, try '--help'.\n"))
+    }
+
+    /// `value` isn't one `opt` takes (`why`: what it takes)
+    pub(crate) fn invalid_value(value: &str, opt: &str, why: &str) -> UsageError {
+        UsageError(format!("error: invalid value '{value}' for '{opt}': {why}\n\nFor more information, try '--help'.\n"))
+    }
+
     /// `word` isn't one of the `commands` of the command whose help starts with `usage`
     pub(crate) fn unrecognized_subcommand(word: &str, commands: &[&str], usage: &str) -> UsageError {
         let tip = did_you_mean(word, commands).map(|g| format!("  tip: a similar subcommand exists: '{g}'\n\n")).unwrap_or_default();
@@ -987,6 +997,24 @@ fn in_project(cmd: &str, chdir: bool, f: impl FnOnce(Ctx) -> ExitCode) -> ExitCo
 /// `bead exec --help`: the command's own first argument (`bead exec -- prog --help` runs prog)
 fn is_help(args: &[String]) -> bool {
     matches!(args.first().map(String::as_str), Some("-h" | "--help"))
+}
+
+/// `bead run --help`, after bead run's own options too (`bead run -q --help`, `bead -q run
+/// --help`), up to what it runs: `bead run prog --help` runs prog
+fn run_is_help(args: &[String]) -> bool {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => return true,
+            "--with" => {
+                it.next();
+            }
+            "-q" | "--quiet" | "-v" | "--verbose" | "-vv" | "--refresh" | "--script" | "--frozen" | "--test" | "--no-test" => {}
+            s if s.starts_with("--with=") => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// `--cpanfile FILE` / `--cpanfile=FILE` for the project commands that take their arguments
@@ -1719,7 +1747,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                 if cpm {
                     event::cpm::install_failed(&a.distname());
                 }
-                fatal(format!("Installing {} into {} failed: {}", a.distname(), where_, e));
+                fatal(format!("{} {} into {} failed: {}", if lib_install { "installing" } else { "Installing" }, a.distname(), where_, e));
                 failed += 1;
             }
         }
@@ -1802,25 +1830,28 @@ pub(crate) fn error_text(msg: &str) -> String {
 }
 
 /// An `error: ` line in the main CLI's style, as clap and cargo write theirs: lower case after
-/// `error: ` and no full stop at the end. Many messages are shared with the front ends, which
-/// keep their tools' wording (Carmel's "Can't find a module named ..."), so the main CLI's
-/// are styled here: a first word that is plain English is lower-cased (never a module or
-/// dist name, which may start a message too), and one trailing full stop is dropped.
+/// `error: `. Many messages are shared with the front ends, which keep their tools' wording
+/// (Carmel's "Can't find a module named ..."), so the main CLI lower-cases them as it prints
+/// them: only those starting with one of bead's own message openings, which no interpolated
+/// value can look like (an apostrophe, or more than one word: a module may be named `Run` or
+/// `No`). Their trailing full stop is dropped where they're written (`full_stop`): one here
+/// could belong to a path or perl's own message.
 fn error_style(line: &str) -> String {
-    const WORDS: &[&str] = &[
-        "Can't", "Cannot", "Couldn't", "Could", "The", "There's", "There", "This", "No", "Unknown", "Installing", "Installed", "Requested", "Found", "Failed", "Option", "Running", "Not", "Run", "Use",
+    const OPENINGS: &[&str] = &[
+        "Can't ", "Couldn't ", "There's ", "Cannot fetch ", "Could not parse ", "The cpanfile ", "The update for ", "No advisory data ", "No upgraded dist ", "No test suite ", "No cached copy ",
+        "Installed version for ", "Requested version for ", "Found conflicting requirement ", "Failed to unpack ", "This needs perl ", "Installing the ",
     ];
-    let first = line.split(' ').next().unwrap_or("").trim_end_matches(':');
-    let mut out = if WORDS.contains(&first) {
+    if OPENINGS.iter().any(|o| line.starts_with(o)) {
         let mut c = line.chars();
-        c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
-    } else {
-        line.to_string()
-    };
-    if out.ends_with('.') && !out.ends_with("..") {
-        out.pop();
+        return c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default();
     }
-    out
+    line.to_string()
+}
+
+/// The full stop that ends an error message the main CLI shares with the front ends: theirs
+/// keep it, the main CLI's style has none
+pub(crate) fn full_stop() -> &'static str {
+    if in_front_end() { "." } else { "" }
 }
 
 /// Print a fatal error of the main CLI ([`error_text`]) on stderr
@@ -2013,7 +2044,7 @@ fn real_main() -> ExitCode {
             in_project("update", true, |c| carmel::run_from_main_cli(with_test(c, test, pp), std::iter::once("update".to_string()).chain(args).collect()))
         }
         Command::Exec { args } if is_help(&args) => print_help("exec"),
-        Command::Run { args } if is_help(&args) => print_help("run"),
+        Command::Run { args } if run_is_help(&args) => print_help("run"),
         Command::Exec { args } => in_project("exec", false, |c| carmel::run_from_main_cli(c, std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
         Command::Run { args } => {
             let r = match script::parse(args) {
@@ -2412,15 +2443,17 @@ mod tests {
         assert_eq!(error_text("error: no cpanfile\n"), "error: no cpanfile\n");
         assert_eq!(error_text("error: error: doubled"), "error: doubled\n");
         assert_eq!(error_text("! a warning's prefix"), "error: a warning's prefix\n");
-        assert_eq!(error_text("! Can't write to x.\n! Install elsewhere:\n!   bead lib install -l ~/perl5 M"), "error: can't write to x\nInstall elsewhere:\n  bead lib install -l ~/perl5 M\n");
-        assert_eq!(error_text("needs a project.\n\n  bead init\n"), "error: needs a project\n\n  bead init\n");
-        // lower case after `error: `, but never a name; no full stop at the end
-        assert_eq!(error_text("Can't find a module named 'Foo' in the cpanfile dependencies.\n"), "error: can't find a module named 'Foo' in the cpanfile dependencies\n");
+        assert_eq!(error_text("! Can't write to x.\n! Install elsewhere:\n!   bead lib install -l ~/perl5 M"), "error: can't write to x.\nInstall elsewhere:\n  bead lib install -l ~/perl5 M\n");
+        assert_eq!(error_text("needs a project.\n\n  bead init\n"), "error: needs a project.\n\n  bead init\n");
+        // lower case after `error: `, for bead's own openings only: never a name
+        assert_eq!(error_text("Can't find a module named 'Foo' in the cpanfile dependencies\n"), "error: can't find a module named 'Foo' in the cpanfile dependencies\n");
         assert_eq!(error_text("The cpanfile has no feature 'x'"), "error: the cpanfile has no feature 'x'\n");
-        assert_eq!(error_text("Plack isn't on CPAN."), "error: Plack isn't on CPAN\n");
+        assert_eq!(error_text("Run is given more than once: give one requirement for it"), "error: Run is given more than once: give one requirement for it\n");
+        assert_eq!(error_text("No isn't on CPAN"), "error: No isn't on CPAN\n");
         assert_eq!(error_text("No::Such isn't on CPAN"), "error: No::Such isn't on CPAN\n");
-        assert_eq!(error_text("waiting..."), "error: waiting...\n");
-        assert_eq!(error_text("error: A failed.\nerror: Installing B failed.\n"), "error: A failed\nerror: installing B failed\n");
+        // a full stop that may be a value's is kept
+        assert_eq!(error_text("cpanfile: syntax error at cpanfile line 3."), "error: cpanfile: syntax error at cpanfile line 3.\n");
+        assert_eq!(error_text("error: A failed\nerror: Can't B\n"), "error: A failed\nerror: can't B\n");
         assert_eq!(error_text("error: A failed\nerror: B failed\n"), "error: A failed\nerror: B failed\n");
         assert_eq!(error_text("Usage: bead remove MODULE...\n"), "Usage: bead remove MODULE...\n");
     }
@@ -2446,6 +2479,16 @@ mod tests {
         assert_eq!(h(&["-q", "exec", "perl"]), "-q exec perl");
         assert_eq!(h(&["-q", "lib", "list"]), "-q lib list");
         assert_eq!(h(&["install", "-q"]), "install -q");
+    }
+
+    #[test]
+    fn run_help_after_its_options() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(super::run_is_help(&v(&["--help"])));
+        assert!(super::run_is_help(&v(&["-q", "--help"])));
+        assert!(super::run_is_help(&v(&["--with", "Foo", "-h"])));
+        assert!(!super::run_is_help(&v(&["prog", "--help"])));
+        assert!(!super::run_is_help(&v(&["--", "--help"])));
     }
 
     #[test]

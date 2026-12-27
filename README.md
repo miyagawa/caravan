@@ -386,8 +386,9 @@ fatpack file script.pl > script.packed.pl
 | Put a CPAN command on your PATH | `bead tool install App::Ack` |
 
 `--frozen` leaves the snapshot unchanged and fails if it's missing or can't
-satisfy the cpanfile. The error says to install without `--frozen` when a
-release would satisfy the cpanfile, and says when no release on CPAN does. `--cached` uses only `vendor/cache` for CPAN archives
+satisfy the cpanfile. The error says what to do: usually to install without
+`--frozen`, which updates the snapshot, and to change the requirement when the
+snapshot pins a release it rules out and CPAN has no release that satisfies it. `--cached` uses only `vendor/cache` for CPAN archives
 and still allows snapshot updates. Combine them to install the recorded
 versions without CPAN access.
 
@@ -1187,10 +1188,12 @@ that isn't installed it fails and says to run `bead perl install VERSION`.
 
 The downloads have four-part versions, such as `5.44.0.1`: perl 5.44.0, and
 the fourth number is the relocatable-perl build of it (a rebuild of the same
-perl gets the next one). `bead perl install 5.44` takes the newest build of the
-newest 5.44 release, and `bead perl install 5.44.0.0` a build by its full
-version. bead installs it in `~/.bead/perls/5.44.0.1`, and a pin records it as
-`5.44.0`, which means the newest build of 5.44.0 bead has.
+perl gets the next one). `bead perl install 5.44` downloads the newest build of
+the newest 5.44 release when bead has no 5.44 yet (with one, there's nothing
+to do; `-f` downloads again), and `bead perl install 5.44.0.0` a build by its
+full version. bead installs it in `~/.bead/perls/5.44.0.1`, and a pin records
+it as `5.44.0`: a perl named that (a plenv or perlbrew `5.44.0`) if there is
+one, else the newest build of 5.44.0 bead has.
 
 `bead perl list` shows the version of the perl on `PATH` (`system`), and marks
 a perl bead refuses because it's older than 5.12, and a release candidate,

@@ -741,17 +741,25 @@ pub fn older_release_for_perl(cooldown: Option<&Policy>, http: &Http, cache_dir:
 }
 
 /// Whether any release of `package` fits `range` (a bare version is a minimum), by MetaDB's
-/// history; None when that can't be had
+/// history; None when that can't be had, or lists no release of it at all (an empty or
+/// unreadable answer isn't evidence there's none)
 pub fn any_release_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<bool> {
-    history_in_range(http, package, range).map(|c| !c.is_empty())
+    let all = history_in_range(http, package, None).filter(|all| !all.is_empty())?;
+    let req = range_requirement(range);
+    Some(all.iter().any(|(v, _, _)| req.accepts(v)))
+}
+
+/// A range as a requirement: a bare version is a minimum, none is any
+fn range_requirement(range: Option<&str>) -> crate::requirements::Requirement {
+    let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
+    crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default()
 }
 
 /// Every release of `package` that fits `range` (a bare version is a minimum), newest first,
 /// from MetaDB's history: (version, as written, pathname). None when the history can't be had.
 fn history_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<Vec<(crate::version::Version, String, String)>> {
     use crate::version::Version;
-    let req = range.filter(|r| !r.is_empty() && *r != "0").map(|r| if r.trim_start().starts_with(|c: char| c.is_ascii_digit() || c == 'v') { format!(">= {}", r.trim()) } else { r.to_string() });
-    let req = crate::requirements::Requirement::parse(req.as_deref().unwrap_or("0")).unwrap_or_default();
+    let req = range_requirement(range);
     if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
         return None;
     }

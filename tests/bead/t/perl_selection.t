@@ -130,6 +130,20 @@ subtest "bead perl list: the system perl's version, and the perls bead won't sim
     like $out, qr{^  5\.98\.0-RC2 +plenv +\S+  \(release candidate: used only by its full name\)$}m, "a release candidate, marked";
     like $out, qr{^  5\.8\.9 +plenv +\S+  \(too old: bead needs 5\.12 or newer\)$}m, "a perl bead refuses, marked";
     like $out, qr{^  system +PATH +\S+  \(5\.\d+\.\d+\)$}m, "the perl on PATH, with its version";
+    # * marks the pinned perl, pinned by version, as system, or by path
+    {
+        local $ENV{BEAD_PERL} = "system";
+        $app->cmd_ok($bead, "perl", "list");
+        like $app->stdout, qr{^\* system +PATH }m, "a system pin marks the PATH perl" or diag $app->stdout;
+        unlike $app->stdout, qr{^\* 5\.98\.0 }m;
+        $ENV{BEAD_PERL} = $plenv->child("versions/5.98.0/bin/perl")->stringify;
+        $app->cmd_ok($bead, "perl", "list");
+        like $app->stdout, qr{^\* 5\.98\.0 +plenv }m, "a path pin marks that perl" or diag $app->stdout;
+        $ENV{BEAD_PERL} = "5.98.0";
+        $app->cmd_ok($bead, "perl", "list");
+        like $app->stdout, qr{^\* 5\.98\.0 +plenv }m, "a version pin marks it" or diag $app->stdout;
+        like $app->stdout, qr{^  system }m;
+    }
     $plenv->child("versions/$_")->remove_tree for "5.98.0", "5.98.0-RC2", "5.8.9";
 };
 
@@ -146,6 +160,12 @@ subtest "bead perl find and install say what to run next" => sub {
     $app->cmd($bead, "perl", "install", "5.96");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/no relocatable-perl release for 5\.96 on this platform: `bead perl list --available` lists them/, "a version with no release points at the list" or diag $app->stderr;
+    # a front end's download of a pinned perl keeps its message
+    $app->write_cpanfile("mirror 'http://127.0.0.1:9/';\nrequires 'Try::Tiny';\n");
+    $app->cmd("env", "BEAD_PERL=5.96", $bead, "carmel", "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/no relocatable-perl release for 5\.96 on this platform/ or diag $app->stderr;
+    unlike $app->stderr, qr/bead perl list --available/, "with no hint about bead perl list";
 };
 
 done_testing;

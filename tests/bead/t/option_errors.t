@@ -29,6 +29,39 @@ subtest 'add, remove and update' => sub {
     like $app->stderr, qr/^error: unexpected argument '--jbos' found\n\n  tip: a similar argument exists: '--jobs'\n\nUsage: bead test-deps /;
 };
 
+subtest "missing and bad values" => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->cmd($bead, "add", "Foo", "--phase");
+    is $app->exit_code, 2, "--phase with no value";
+    is $app->stderr, "error: a value is required for '--phase <NAME>' but none was supplied\n\nFor more information, try '--help'.\n";
+    $app->cmd($bead, "add", "--phase", "bogus", "Foo");
+    is $app->exit_code, 2, "a --phase that's no section";
+    like $app->stderr, qr/^error: invalid value 'bogus' for '--phase <NAME>': it's runtime, test, develop, build or configure\n/;
+    is $app->dir->child('cpanfile')->slurp, "requires 'Try::Tiny';\n", "the cpanfile is unchanged";
+};
+
+subtest "the carmel front end keeps Carmel's exit code" => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->cmd($bead, "carmel", "add", "--bogus", "Foo");
+    is $app->exit_code, 255, "carmel add --bogus dies, as Carmel does";
+    like $app->stderr, qr/^Unknown option: --bogus\n/, "with the message it had";
+    unlike $app->stderr, qr/unexpected argument|^error:/m;
+    $app->cmd($bead, "carmel", "add", "Foo", "--phase");
+    is $app->exit_code, 255;
+    is $app->stderr, "--phase needs a name\n";
+};
+
+subtest "help after bead run's options" => sub {
+    my $app = cli();
+    for my $args (["-q", "run", "--help"], ["run", "-v", "--help"]) {
+        $app->cmd($bead, @$args);
+        is $app->exit_code, 0, "bead @$args";
+        like $app->stdout, qr/^Usage: bead run /, "... prints bead run's help" or diag $app->stderr;
+    }
+};
+
 subtest "clap's errors show the command's usage" => sub {
     my $app = cli();
     $app->cmd($bead, "install", "--frozne");

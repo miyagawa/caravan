@@ -11,14 +11,14 @@ impl App {
         let mut it = args.iter();
         while let Some(a) = it.next() {
             if a == "--timeout" {
-                let secs: u64 = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("--timeout needs seconds\n"))?;
+                let v = it.next().ok_or_else(|| usage_or(crate::UsageError::missing_value("--timeout <SECONDS>"), "--timeout needs seconds\n"))?;
+                let secs: u64 = v.parse().map_err(|_| usage_or(crate::UsageError::invalid_value(v, "--timeout <SECONDS>", "it's a number of seconds"), "--timeout needs seconds\n"))?;
                 timeout = std::time::Duration::from_secs(secs.max(1));
             } else if a == "-j" || a == "--jobs" {
-                jobs = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("-j needs a number\n"))?;
+                let v = it.next().ok_or_else(|| usage_or(crate::UsageError::missing_value("--jobs <JOBS>"), "-j needs a number\n"))?;
+                jobs = v.parse().map_err(|_| usage_or(crate::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"), "-j needs a number\n"))?;
             } else if let Some(v) = a.strip_prefix("-j") {
-                jobs = v.parse().map_err(|_| anyhow!("bad -j {v}\n"))?;
-            } else if is_main_cli() && matches!(a.as_str(), "-q" | "--quiet" | "-v" | "--verbose" | "-vv") {
-                // the output level, set already (set_main_cli_verbosity)
+                jobs = v.parse().map_err(|_| usage_or(crate::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"), &format!("bad -j {v}\n")))?;
             } else if is_main_cli() && a.starts_with('-') {
                 return Err(anyhow::Error::new(crate::UsageError::unexpected(a, &["--jobs", "--timeout", "--cpanfile", "--quiet", "--verbose", "--help"], command_help("test-deps").unwrap_or_default())));
             } else {

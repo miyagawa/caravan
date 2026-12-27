@@ -29,6 +29,15 @@ like $app->dir->child('cpanfile.snapshot.sha256')->slurp, qr/Test-Time/, "and it
 $app->cmd_ok($bead, "test-deps", "Cookie::Baker");
 unlike $app->stdout, qr/Pinned/, "a second run tests against the same set";
 
+# the output level, before or after the command: the suites still run
+for my $args (["test-deps", "-v", "Cookie::Baker"], ["-q", "test-deps", "Cookie::Baker"]) {
+    $app->cmd_ok($bead, @$args);
+    like $app->stdout, qr/^Testing Cookie-Baker-[\d.]+ \.\.\. OK/m, "bead @$args runs the suite" or diag $app->stdout, $app->stderr;
+}
+$app->cmd($bead, "test-deps", "-j", "bad");
+is $app->exit_code, 2, "a bad -j is a usage error";
+like $app->stderr, qr/^error: invalid value 'bad' for '--jobs <JOBS>'/;
+
 $app->cmd_ok($bead, "update");
 like $app->stderr, qr/^ - Test-Time /m, "a full update lets it go";
 unlike $snap->(), qr/Test-Time/;

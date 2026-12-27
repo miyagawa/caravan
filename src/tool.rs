@@ -249,7 +249,7 @@ fn lowercase_hint(name: &str) -> Option<String> {
     Some(if known(&guess).unwrap_or(false) {
         format!("error: there's no module {name} on CPAN. For the {name} command: bead tool install {guess}")
     } else {
-        format!("error: there's no module {name} on CPAN. bead tool install takes the module whose distribution has the command: App::Ack for ack, Perl::Tidy for perltidy.")
+        format!("error: there's no module {name} on CPAN. bead tool install takes the module whose distribution has the command: App::Ack for ack, Perl::Tidy for perltidy")
     })
 }
 
@@ -367,7 +367,7 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
         let module = module_of(spec).to_string();
         let snap = crate::snapshot::Snapshot::load(&staging.join("cpanfile.snapshot")).map_err(|e| fail(format!("! {}: {e}", staging.join("cpanfile.snapshot").display()), 1))?;
         let Some(sd) = snap.find_module(&module) else {
-            return Err(fail(format!("error: {module} comes with perl itself, not in a CPAN distribution bead can install as a tool."), 2));
+            return Err(fail(format!("error: {module} comes with perl itself, not in a CPAN distribution bead can install as a tool"), 2));
         };
         let crate::dist::DistnameInfo { dist, version, .. } = sd.info();
         let env: Value = std::fs::read_to_string(staging.join(".bead/env.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
@@ -417,9 +417,8 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
             Some(None) => conflicts.push(format!("{} is already there, and bead didn't write it", bin.join(exe).display())),
         }
     }
-    // what the build installed, now that it's going in
-    crate::event::release_summary(conflicts.is_empty() || force);
     if !conflicts.is_empty() && !force {
+        crate::event::release_summary(false);
         let list: String = conflicts.iter().map(|c| format!("\n  {c}")).collect();
         crate::print_error(format!("{} isn't installed: remove these, or use --force to replace them:{list}", b.dist));
         discard(&b.staging);
@@ -481,6 +480,8 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
         }
         Ok(())
     })();
+    // what the build installed, said once the tool is in place; nothing when it isn't
+    crate::event::release_summary(res.is_ok());
     if let Err(e) = res {
         crate::print_error(format!("installing {} into {}: {e}", b.dist, final_dir.display()));
         discard(&b.staging);

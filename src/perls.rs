@@ -592,7 +592,11 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
         None => rels.first(),
         Some(w) => rels.iter().find(|r| matches(&r.version, w)),
     }
-    .ok_or_else(|| anyhow!("no relocatable-perl release for {spec} on this platform: `bead perl list --available` lists them"))?;
+    .ok_or_else(|| {
+        // the front ends' automatic downloads keep their message as it was
+        let hint = if crate::in_front_end() { "" } else { ": `bead perl list --available` lists them" };
+        anyhow!("no relocatable-perl release for {spec} on this platform{hint}")
+    })?;
     let dest = perls_dir().join(&rel.tag);
     let found = |dest: &Path| Found { name: rel.tag.clone(), version: rel.version.clone(), perl: dest.join("bin/perl"), source: "bead" };
     if dest.join("bin/perl").is_file() && !reinstall {
@@ -798,18 +802,21 @@ A perl older than 5.12 is marked too old: bead refuses it. A release candidate
 (5.36.0-RC2) is marked too: it's used only when a pin names it in full.
 
 Downloads have four-part versions, such as 5.44.0.1: perl 5.44.0, build 1 of the
-relocatable-perl package. bead perl install 5.44 takes the newest build of the newest 5.44.
+relocatable-perl package. bead perl install 5.44 downloads the newest build of the newest
+5.44, if bead has no 5.44 yet.
 ",
         "install" => "Usage: bead perl install [OPTIONS] [VERSION]
 
 Download a ready-to-use perl into ~/.bead/perls (relocatable-perl, macOS and Linux on
-x86_64 and arm64). Nothing to do if bead already has a perl of that version.
+x86_64 and arm64). Nothing to do if bead already has a perl of that version: for 5.44,
+any 5.44 it has.
 
   -f, --reinstall   Download and install it again
   --no-verify       Accept a change to a checksum recorded on first download
                     (a published checksum must still match)
 
-  bead perl install 5.44       The newest 5.44 (the newest build of it, such as 5.44.0.1)
+  bead perl install 5.44       The newest 5.44 (its newest build, such as 5.44.0.1), if bead
+                               has no 5.44
   bead perl install 5.42.2     That release
   bead perl install            BEAD_PERL, else the nearest .perl-version, else the latest
 
@@ -868,20 +875,27 @@ pub fn main(args: &[String]) -> Result<()> {
     match cmd {
         "list" | "ls" => {
             let pin = pinned(None);
-            let current = pin.as_ref().and_then(|(v, _)| find_installed(v)).map(|f| f.perl);
+            // the pinned perl: a version's, a path's, or the one on PATH for `system`
+            let system = crate::perl::which("perl");
+            let current = pin.as_ref().and_then(|(v, _)| match v.as_str() {
+                "system" => system.clone(),
+                v if v.contains('/') => Some(PathBuf::from(v)),
+                v => find_installed(v).map(|f| f.perl),
+            });
             for f in installed() {
                 let mark = if current.as_ref() == Some(&f.perl) { "*" } else { " " };
                 let note = list_note(&f.name, &f.version).map(|n| format!("  ({n})")).unwrap_or_default();
                 println!("{mark} {:<14} {:<9} {}{note}", f.name, f.source, f.perl.display());
             }
-            if let Some(p) = crate::perl::which("perl") {
+            if let Some(p) = system {
                 // its version, as the others' names say theirs
                 let version = crate::perl::Perl::detect_cached(&p).ok().map(|perl| crate::perl::dotted(&perl.version));
                 let note = match version.as_deref().and_then(|v| Some((v, parse_version(v)?))) {
                     Some((v, parts)) => format!("  ({})", std::iter::once(v.to_string()).chain(list_note(v, &parts)).collect::<Vec<_>>().join(", ")),
                     None => String::new(),
                 };
-                println!("  {:<14} {:<9} {}{note}", "system", "PATH", p.display());
+                let mark = if current.as_ref() == Some(&p) { "*" } else { " " };
+                println!("{mark} {:<14} {:<9} {}{note}", "system", "PATH", p.display());
             }
             if let Some((v, file)) = pin {
                 println!("pinned: {v}{}", file.map(|f| format!(" ({})", f.display())).unwrap_or_else(|| " ($BEAD_PERL)".into()));

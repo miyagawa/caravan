@@ -92,7 +92,7 @@ impl App {
     /// the pinned version, and whether the newer release fixes them (PER-115). Exits 1 when
     /// any is out of date, for CI.
     pub(super) fn cmd_list_outdated(&self, dev: bool) -> Result<()> {
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first\n"))?;
         let rows = self.outdated_rows(&snapshot)?;
         let devs = if dev { self.dev_rows(&snapshot, &rows) } else { vec![] };
         let data = if crate::audit::passive_enabled() { self.advisory_data(crate::audit::Fetch::Refresh).map_err(|e| eprintln!("! Can't check advisories: {e:#}")).ok() } else { None };
@@ -222,7 +222,7 @@ impl App {
 
     /// `bead audit [--json] [--offline]` (PER-95): exits 1 when a dist is affected
     pub(super) fn cmd_audit(&self, args: &[String]) -> Result<()> {
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first\n"))?;
         if args.iter().any(|a| a == "--fix") {
             return self.cmd_audit_fix(&snapshot, args.iter().any(|a| a == "--force"));
         }
