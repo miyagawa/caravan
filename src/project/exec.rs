@@ -3,8 +3,8 @@
 use super::*;
 
 /// `bead exec`/`run`: say so when the perl they'd run (the pinned one, else PATH's) isn't the
-/// version and archname the project was installed for, whose builds are on @INC (PER-81;
-/// Carton #98, #128, #213). Only a different path costs a (cached) perl probe.
+/// version and archname the project was installed for, whose builds are on @INC
+/// (Carton #98, #128, #213). Only a different path costs a (cached) perl probe.
 pub(super) fn warn_other_perl(ctx: &Ctx, built: &serde_json::Value, requires: Option<Option<&str>>) {
     if let Some((version, arch, p, now)) = other_perl_given(ctx, built, requires) {
         eprintln!(
@@ -45,7 +45,7 @@ pub(super) struct Runner {
     pub(super) inc: Vec<String>,
     pub(super) local: Option<String>,
     pub(super) runtime: PathBuf,
-    /// the main CLI's: the site dirs Bead::Isolate takes off /Users/miyagawa/.plenv/versions/5.34.1/lib/perl5/site_perl/5.34.1/darwin-2level /Users/miyagawa/.plenv/versions/5.34.1/lib/perl5/site_perl/5.34.1 /Users/miyagawa/.plenv/versions/5.34.1/lib/perl5/5.34.1/darwin-2level /Users/miyagawa/.plenv/versions/5.34.1/lib/perl5/5.34.1; None: Carmel::Setup
+    /// the main CLI's: the site dirs Bead::Isolate takes off @INC; None: Carmel::Setup
     pub(super) hide_inc: Option<Vec<String>>,
     /// the cpanfile's `requires 'perl'` env.json recorded, when env.json is current for the
     /// cpanfile (Some(None): it has none); None: the cpanfile is evaluated to pick the perl
@@ -279,7 +279,7 @@ impl Runner {
         Some((perl.parent()?.to_path_buf(), version, shim.parent()?.to_path_buf()))
     }
 
-    /// Switches for a perl bead starts itself, put before the command's own (PER-145): perl
+    /// Switches for a perl bead starts itself, put before the command's own: perl
     /// runs PERL5OPT's -M after the command line's, so `perl -MFoo` would load Foo from
     /// site_perl before Bead::Isolate hid it. Under taint (-T or -t, on the command line or
     /// the script's #! line) perl ignores PERL5OPT and PERL5LIB, so the project's libs come

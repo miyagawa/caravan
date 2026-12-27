@@ -34,7 +34,7 @@ impl App {
 
     /// `bead diff [REF | OLD NEW] [--no-changes]`: what changed in cpanfile.snapshot since
     /// git's HEAD (or REF, or between two snapshot files), and for each upgraded or
-    /// downgraded dist, what its changelog adds (PER-76).
+    /// downgraded dist, what its changelog adds.
     pub(super) fn cmd_diff(&self, args: &[String]) -> Result<()> {
         let mut no_changes = false;
         // --code: the code diff of the upgraded dists (Some(empty): all of them), Carmel #86
@@ -189,12 +189,12 @@ impl App {
 
     /// A snapshot dist's archive: from the download cache, else downloaded into `tmp`.
     pub(super) fn dist_archive(&self, pathname: &str, provides: &[String], tmp: &Path) -> Result<PathBuf> {
-        // the dist's own mirrors' copies only (PER-176)
+        // the dist's own mirrors' copies only
         if let Some(p) = self.archive_mirrors_for(pathname, Some(provides)).iter().filter_map(|m| crate::engine::mirror_archive(&cache_dir(), m, pathname)).find(|p| p.is_file()) {
             return Ok(p);
         }
-        // from the mirrors a build fetches it from: the indexes in order, the default last
-        // (PER-239), or a front end's mirrors
+        // from the mirrors a build fetches it from: the indexes in order, the default last,
+        // or a front end's mirrors
         let dest = tmp.join(pathname);
         std::fs::create_dir_all(dest.parent().unwrap())?;
         let mut tried = vec![];

@@ -46,8 +46,8 @@ impl App {
             }
         }
         let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), true)?.paths();
-        // pin them: the snapshot gains the test requirements' dists, which installs then keep
-        // (PER-75), so the next run tests against the same set
+        // pin them: the snapshot gains the test requirements' dists, which installs then keep,
+        // so the next run tests against the same set
         if !self.frozen.get() {
             let repo = self.repo();
             let mut all: Vec<&Artifact> = main.iter().filter_map(|p| repo.by_path(p)).collect();

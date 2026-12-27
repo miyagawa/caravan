@@ -7,11 +7,10 @@ impl App {
         PathBuf::from(format!("{}.sha256", self.snapshot_path().display()))
     }
 
-    /// cpanfile.snapshot.sha256: the archive hash of every dist in the snapshot, so that the
-    /// same bytes get installed everywhere. A artifact built from other bytes than the
-    /// lock says is refused. Kept beside the snapshot (Carton's parser rejects unknown keys).
-    /// The hashes to lock for these artifacts; an error if one was built from other bytes
-    /// than the lock says.
+    /// The hashes cpanfile.snapshot.sha256 locks for these artifacts: the archive hash of
+    /// every dist in the snapshot, so that the same bytes get installed everywhere; an error
+    /// if an artifact was built from other bytes than the lock says. The file is kept beside
+    /// the snapshot, as Carton's parser rejects unknown keys in it.
     pub(super) fn locked_hashes(&self, artifacts: &[&Artifact]) -> Result<BTreeMap<String, String>> {
         let path = self.integrity_path();
         if !integrity_enabled() {
@@ -46,7 +45,7 @@ impl App {
     /// is the one the install resolved, cpanfile.snapshot as it is (--frozen doesn't change it).
     pub(super) fn check_integrity_only(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
         if integrity_enabled() {
-            // more than one index (PER-239): an archive could come from either, and only its
+            // more than one index: an archive could come from either, and only its
             // hash says it's the one the snapshot was made with
             let indexes = self.index_set().is_some_and(|s| s.has_others());
             // nothing to check the archives against: say so, a CI run counts on it
@@ -79,7 +78,7 @@ impl App {
     /// --frozen: an artifact of a dist the snapshot locks must be built from the snapshot's
     /// archive. Its hash is locked by that pathname, so a build of another author's dist of
     /// the same name and version would have nothing to be checked against: refused when the
-    /// lock has a hash for the snapshot's archive (PER-147).
+    /// lock has a hash for the snapshot's archive.
     pub(super) fn check_locked_paths(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
         let Some(snapshot) = snapshot else { return Ok(()) };
         let lock = read_integrity(&self.integrity_path())?;
@@ -142,9 +141,9 @@ pub(super) fn integrity_enabled() -> bool {
     std::env::var_os("BEAD_NO_INTEGRITY").is_none_or(|v| v.is_empty() || v == "0")
 }
 
-/// sha256 of a CPAN archive in the download cache (any mirror's), if it's there
-/// `<sha256>  <pathname>` lines. No file is no lock; any other read error, or a line that
-/// isn't one of those, is an error rather than a lock that checks nothing (PER-116).
+/// cpanfile.snapshot.sha256's `<sha256>  <pathname>` lines, as pathname => hash. No file is
+/// no lock; any other read error, or a line that isn't one of those, is an error rather
+/// than a lock that checks nothing.
 pub(super) fn read_integrity(path: &Path) -> Result<HashMap<String, String>> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,

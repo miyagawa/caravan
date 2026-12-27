@@ -1,4 +1,4 @@
-//! bead.toml (PER-144): a project's committed defaults for the main CLI's options, next to its
+//! bead.toml: a project's committed defaults for the main CLI's options, next to its
 //! cpanfile, so a team shares them without wrapper scripts or environment variables.
 //!
 //! ```toml
@@ -39,9 +39,9 @@
 //! Only these keys: any other is an error naming the file and line, so a typo never turns a
 //! policy off. What would weaken integrity or the audit (`no-integrity`, turning the audit
 //! off, `force`) and hooks or commands are refused; `[[audit.ignore]]` acknowledges one
-//! advisory by id, with a reason (required) and an optional `until` date (PER-241), and
-//! has no variable or flag. `[[index]]` and `[sources]` are the project's package indexes
-//! and the modules pinned to one (PER-239, `crate::indexes`): an index URL can't carry a
+//! advisory by id, with a reason (required) and an optional `until` date, and has no
+//! variable or flag. `[[index]]` and `[sources]` are the project's package indexes
+//! and the modules pinned to one (`crate::indexes`): an index URL can't carry a
 //! login (~/.netrc has it), a query or a fragment. Each key has a BEAD_ variable (`ENV`), and
 //! the command line wins over it where a flag exists, which wins over the file; each setting
 //! is taken on its own, and a higher layer's list replaces the file's. A `cooldown-exempt`
@@ -49,8 +49,8 @@
 //! main CLI's commands in the project read it, and only the bead.toml next to its cpanfile
 //! (no parent directories); a bead.toml alone doesn't make a project. `distroprefs` paths
 //! are relative to its directory. The compatibility front ends (cpanm, cpm, carton,
-//! carmel), scripts' and tools' environments ignore it, and the new variables
-//! (BEAD_FEATURES, BEAD_TEST) with it.
+//! carmel), scripts' and tools' environments ignore it, and BEAD_FEATURES and BEAD_TEST
+//! with it.
 
 use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};

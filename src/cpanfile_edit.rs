@@ -10,7 +10,7 @@ use anyhow::{bail, Result};
 pub struct Spec {
     pub module: String,
     pub version: Option<String>,
-    /// where it comes from, if not CPAN's index: `url`, `dist`, `git`, `ref` (PER-82)
+    /// where it comes from, if not CPAN's index: `url`, `dist`, `git`, `ref`
     pub opts: Vec<(String, String)>,
     /// replacing a declaration: only its version changes, the rest of it is kept as written
     /// (`bead audit --fix --force` widening a range keeps `mirror => ...`)
@@ -882,7 +882,7 @@ mod tests {
         assert_eq!(remove(cf, "Nope").unwrap_err(), "Nope isn't in cpanfile");
     }
 
-    /// B12: what isn't one plain statement is refused, naming its line
+    /// What isn't one plain statement is refused, naming its line
     #[test]
     fn refused() {
         let e = add_err("requires 'A';\nrequires 'X', '0.014' if $^O ne 'MSWin32';\n", "X>=0.016");
@@ -898,7 +898,6 @@ mod tests {
         ed(text, &[("runtime", s)], &[]).unwrap_err()
     }
 
-    /// B30
     #[test]
     fn add_arguments() {
         let e = parse_spec("Try::Tiny@0.30@2").unwrap_err().to_string();
@@ -908,7 +907,6 @@ mod tests {
         assert_eq!(classify_with("vendor-dir", |_| true), Some(Source::Url("vendor-dir".into())));
     }
 
-    /// B21
     #[test]
     fn absolute_paths_in_a_block() {
         let dir = std::path::Path::new("/s/dir");
@@ -919,7 +917,7 @@ mod tests {
         );
     }
 
-    /// D7: the edit evaluated against what it was meant to do
+    /// The edit evaluated against what it was meant to do
     #[test]
     fn verified_edits() {
         let perl = crate::perl::which("perl").unwrap();

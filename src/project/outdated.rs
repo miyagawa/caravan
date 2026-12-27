@@ -7,15 +7,15 @@ impl App {
     /// requirement on one of the dist's packages (the cpanfile's, or another dist's) that its
     /// version there doesn't meet, or the cooldown
     pub(super) fn outdated_rows(&self, snapshot: &Snapshot) -> Result<Vec<Outdated>> {
-        // mirror-only: the cooldown's dates only for a public CPAN mirror's releases (PER-155)
+        // mirror-only: the cooldown's dates only for a public CPAN mirror's releases
         let _ = self.sources();
         let lookups = self.lookups();
-        // a front end's mirror; the main CLI asks each module's own index below (PER-239)
+        // a front end's mirror; the main CLI asks each module's own index below
         if self.index_set().is_none() {
             lookups.latest_index().ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
         }
         let cpanfile = self.requirements()?;
-        // each dist's latest from the index that owns its main package (PER-239), and that
+        // each dist's latest from the index that owns its main package, and that
         // index, whether it's public CPAN's (dated by MetaCPAN)
         let mut owners = vec![];
         for d in snapshot.dists.iter().filter(|d| !d.pathname.is_empty()) {
@@ -40,7 +40,7 @@ impl App {
                 Some((d, pkg, found, index, public))
             })
             .collect();
-        // the cooldown's release dates, from MetaCPAN in a request or two, not one each (PER-171)
+        // the cooldown's release dates, from MetaCPAN in a request or two, not one each
         let dated: Vec<String> = newer
             .iter()
             .filter(|(_, pkg, f, _, public)| *public && self.ctx.settings.cooldown().applies(pkg, Some(&crate::cooldown::dist_name(&f.distfile))))
@@ -65,7 +65,7 @@ impl App {
                     }
                 }
             }
-            // within the cooldown (PER-91): an update won't take it yet
+            // within the cooldown: an update won't take it yet
             let mut by_cooldown = false;
             if self.ctx.settings.cooldown().applies(&pkg, Some(&latest.dist)) {
                 let cool = self.ctx.settings.cooldown().human();
@@ -74,7 +74,7 @@ impl App {
                         blockers.push(format!("the cooldown ({} old; cooldown {cool})", crate::cooldown::age(date)));
                         by_cooldown = true;
                     }
-                    // not dated on public CPAN: too new (PER-202)
+                    // not dated on public CPAN: too new
                     None if public => {
                         blockers.push(format!("the cooldown ({}; cooldown {cool})", crate::cooldown::unknown_date()));
                         by_cooldown = true;
@@ -87,9 +87,9 @@ impl App {
         Ok(rows)
     }
 
-    /// `bead list --outdated` (PER-77): the snapshot's CPAN dists with a newer release, and
+    /// `bead list --outdated`: the snapshot's CPAN dists with a newer release, and
     /// whether `bead update` takes it or what keeps it out; with the advisories that affect
-    /// the pinned version, and whether the newer release fixes them (PER-115). Exits 1 when
+    /// the pinned version, and whether the newer release fixes them. Exits 1 when
     /// any is out of date, for CI.
     pub(super) fn cmd_list_outdated(&self, dev: bool) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first\n"))?;
@@ -132,13 +132,13 @@ impl App {
         std::process::exit(1);
     }
 
-    /// `bead list --outdated --dev` (PER-223): the snapshot's CPAN dists whose newest
+    /// `bead list --outdated --dev`: the snapshot's CPAN dists whose newest
     /// developer release on MetaCPAN is newer than both the pinned version and the newest
     /// stable release (`rows`'s, or the pinned one). Informational: the cooldown doesn't
     /// keep one out, but one within it says so, as `rows` do.
     pub(super) fn dev_rows(&self, snapshot: &Snapshot, rows: &[Outdated]) -> Vec<DevRow> {
         // the main CLI: not a dist pinned to an index or owned by one other than public CPAN,
-        // whose releases are that index's alone (PER-239)
+        // whose releases are that index's alone
         let public = |d: &SnapshotDist| {
             let Some(set) = self.index_set() else { return true };
             let Some(pkg) = self.owner_package(d) else { return true };
@@ -177,8 +177,8 @@ impl App {
         out
     }
 
-    /// After `bead update` (PER-115): the advisories it fixed, and the ones still open, each
-    /// with what would take the release that fixes them (the cooldown stays; PER-91)
+    /// After `bead update`: the advisories it fixed, and the ones still open, each
+    /// with what would take the release that fixes them (the cooldown stays)
     pub(super) fn report_advisories(&self, data: &crate::audit::Data, before: &Snapshot) {
         let Ok(Some(after)) = self.snapshot() else { return };
         let (old, _) = crate::audit::affected(data, before);
@@ -214,13 +214,13 @@ impl App {
         }
     }
 
-    /// The advisory data with the project's bead.toml acknowledgements (PER-241): what every
+    /// The advisory data with the project's bead.toml acknowledgements: what every
     /// command that reports advisories reads
     pub(super) fn advisory_data(&self, fetch: crate::audit::Fetch) -> Result<crate::audit::Data> {
         crate::audit::load_data(&cache_dir(), fetch, self.ctx.toml())
     }
 
-    /// `bead audit [--json] [--offline]` (PER-95): exits 1 when a dist is affected
+    /// `bead audit [--json] [--offline]`: exits 1 when a dist is affected
     pub(super) fn cmd_audit(&self, args: &[String]) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first\n"))?;
         if args.iter().any(|a| a == "--fix") {
@@ -236,7 +236,7 @@ impl App {
         Ok(())
     }
 
-    /// `bead audit --fix [--force]` (PER-118): `bead update` for the affected dists whose
+    /// `bead audit --fix [--force]`: `bead update` for the affected dists whose
     /// newer release fixes their advisories, as `npm audit fix` does. One the cpanfile caps
     /// below the fix is `bead add 'Foo>=FIXED'` with --force, else a hint; one the cooldown
     /// holds back gets the --cooldown-exempt hint; one another dist caps, or with no fixed
@@ -321,7 +321,6 @@ impl App {
     }
 }
 
-/// The package `bead update` takes a snapshot dist by: the one named after the dist, or its first
 impl App {
     /// The package whose index a snapshot dist's releases come from: one of its packages the
     /// main CLI pins to an index (that index has the dist's releases, whichever package names
@@ -332,6 +331,7 @@ impl App {
     }
 }
 
+/// The package `bead update` takes a snapshot dist by: the one named after the dist, or its first
 fn main_package(d: &SnapshotDist) -> Option<String> {
     let main = d.info().dist.replace('-', "::");
     if d.provides.contains_key(&main) { Some(main) } else { d.provides.keys().next().cloned() }
@@ -433,7 +433,7 @@ pub(super) fn advisories_then(data: &crate::audit::Data, dist: &str, current: &s
     format!("{} {} {current}; {then}", crate::audit::count(now), if now.len() == 1 { "affects" } else { "affect" })
 }
 
-/// bead diff (PER-115): the advisories each change fixes or brings in, by CVE (or CPANSA id
+/// bead diff: the advisories each change fixes or brings in, by CVE (or CPANSA id
 /// when there's none yet): "Plack 1.0030 -> 1.0057 fixes 4 advisories (...): CVE-...".
 pub(super) fn advisory_changes(data: &crate::audit::Data, changes: &[SnapshotChange]) -> Vec<String> {
     let names = |advs: &[&crate::audit::Advisory]| {

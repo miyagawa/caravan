@@ -79,7 +79,7 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     }
     let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
     let app = App::new(verbose, ctx, Front::Main);
-    // one install at a time per project; `bead run` waits on it too (PER-136). Every
+    // one install at a time per project; `bead run` waits on it too. Every
     // command that writes the snapshot takes it: test-deps pins its dists there, and
     // audit --fix updates
     let writes_snapshot = matches!(cmd.as_str(), "install" | "update" | "reinstall" | "add" | "remove" | "test-deps") || cmd == "audit" && args.iter().any(|a| a == "--fix");

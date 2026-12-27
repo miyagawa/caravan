@@ -1,4 +1,4 @@
-//! Whether a project's install in `.bead/` matches what it was made from (PER-136): `bead run`
+//! Whether a project's install in `.bead/` matches what it was made from: `bead run`
 //! installs first when it doesn't; `bead exec` only says so. `.bead/env.json` records the
 //! inputs (the cpanfile's and cpanfile.snapshot's sha256), the perl, the builds on @INC and
 //! the feature selection; nothing else is kept. Installs take `.bead/lock`, so concurrent

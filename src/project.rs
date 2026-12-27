@@ -54,7 +54,7 @@ fn capitalize(s: &str) -> String {
 }
 
 /// Written into a rolled-out lib: the artifacts in it, each with when it was built
-/// (`store::artifact_stamp`: a build made again at the same path is another one, PER-150).
+/// (`store::artifact_stamp`: a build made again at the same path is another one).
 /// A rollout that would write the same list leaves the lib alone; the file also marks the
 /// lib as made by a rollout.
 const ROLLOUT_MARK: &str = ".bead-rollout";
@@ -316,7 +316,7 @@ fn local_main_module(path: &Path) -> Option<String> {
     (crate::module_name::is_package(&m) && (meta.provides.is_empty() || meta.provides.contains_key(&m))).then_some(m)
 }
 
-/// `.bead/Bead/Setup.pm` (PER-51): `perl -I.bead -MBead::Setup script.pl`, or `use Bead::Setup;`
+/// `.bead/Bead/Setup.pm`: `perl -I.bead -MBead::Setup script.pl`, or `use Bead::Setup;`
 /// with `-I.bead`, gives a perl the project's modules as `bead exec` does, with no bead and no
 /// JSON parser at run time: the artifact repository's directories first on @INC, site_perl taken off.
 fn setup_pm_text(inc: &[String], hide: &[&str], version: &str) -> String {
@@ -357,7 +357,7 @@ my %seen;\n\
     )
 }
 
-/// What an install writes into the project (PER-154), staged until nothing else can fail:
+/// What an install writes into the project, staged until nothing else can fail:
 /// a failed install leaves cpanfile.snapshot, its .sha256 and env.json as they were, and
 /// `publish` writes every file before it renames any. The order is the rename order:
 /// cpanfile.snapshot.sha256, cpanfile.snapshot, then Bead/Setup.pm and env.json, which
@@ -497,8 +497,6 @@ fn cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-// ---- environment ------------------------------------------------------------------
-
 /// The engine a project's resolve builds with, and its staging lib: made when a walk first
 /// finds something to build, and asked again for what later walks find
 struct Builder {
@@ -524,7 +522,7 @@ struct App {
     /// install --frozen: everything must come from cpanfile.snapshot
     frozen: std::cell::Cell<bool>,
     /// `install`: a requirement new to the snapshot resolves to CPAN's latest (Carmel #65);
-    /// `update` pins and reuses as before
+    /// `update` pins and reuses builds
     prefer_latest: std::cell::Cell<bool>,
     /// build.log of the last build that failed
     build_failure: std::cell::RefCell<Option<PathBuf>>,
@@ -535,11 +533,11 @@ struct App {
     /// the last build's dists that stopped because a dependency failed (Engine::bailed)
     bailed: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// the last build's modules whose archive or repository couldn't be fetched, and why;
-    /// and those no source could be asked about, with the network errors (PER-164)
+    /// and those no source could be asked about, with the network errors
     fetch_failed: std::cell::RefCell<BTreeMap<String, String>>,
     unreachable: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// the last build's modules no release of which, in the range asked, runs on the
-    /// cpanfile's requires 'perl': module => (range, the lowest perl one needs) (PER-35)
+    /// cpanfile's requires 'perl': module => (range, the lowest perl one needs)
     perl_refused: std::cell::RefCell<BTreeMap<String, (String, String)>>,
     /// the Picker asked what's latest (`App::lookups`), and the mirrors' indexes it shares
     /// with each resolve's Picker
@@ -554,7 +552,7 @@ struct App {
     /// moves on (the pinned module has no version), and pinned to the same index for the run
     update_pins: std::cell::RefCell<BTreeMap<String, crate::indexes::Index>>,
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
-    /// its next run resolves them afresh (PER-75)
+    /// its next run resolves them afresh
     full_update: std::cell::Cell<bool>,
     perl: OnceLock<Perl>,
     repo: std::cell::RefCell<Option<std::rc::Rc<Repository>>>,
@@ -569,7 +567,7 @@ struct App {
     /// when the command started, and how many dists it built: the summary's
     started: std::time::Instant,
     built: std::rc::Rc<std::cell::Cell<usize>>,
-    /// the commit each cpanfile git source builds (PER-237), shared with the Pickers: the
+    /// the commit each cpanfile git source builds, shared with the Pickers: the
     /// snapshot's, a full commit ID the ref is, what `git ls-remote` said the ref names
     /// (`resolve_git_pins`), or what a clone found
     git_revs: crate::resolve::picker::GitRevs,
@@ -681,7 +679,7 @@ impl App {
                     return Err(format!("{}: {}\n", path.display(), crate::cpanfile::NOT_A_FILE));
                 }
                 let mut cf = CpanFile::load(&path, Some(&self.perl().path)).map_err(|e| e.to_string())?;
-                // a relative file: mirror is relative to the cpanfile's real path (Carmel #91, PER-189)
+                // a relative file: mirror is relative to the cpanfile's real path (Carmel #91)
                 cf.absolute_mirrors(&path).map_err(|e| e.to_string())?;
                 Ok(cf)
             })
@@ -766,7 +764,7 @@ impl App {
     }
 
     /// `requirements`, leaving out the given phases and features. Kept apart, so a cpanfile
-    /// `feature 'test'` is not the test phase (PER-189); `carton install --without` names
+    /// `feature 'test'` is not the test phase; `carton install --without` names
     /// both in one list, as Carton does (`runtime_set`).
     fn requirements_without(&self, phases: &[&str], features: &[String]) -> Result<Requirements> {
         let cf = self.cpanfile()?;
@@ -797,7 +795,7 @@ impl App {
     }
 
     /// With `requires 'perl'`, the modules core in every perl from that one up, each at its
-    /// lowest version among them (PER-47); None without one.
+    /// lowest version among them; None without one.
     fn core_floor(&self) -> Option<crate::perl::CoreList> {
         let m = self.min_perl()?;
         Some(crate::perl::CoreList::load_for(self.perl(), Some(&format!("{}+", m.canonical())))).filter(|c| c.known)
@@ -806,7 +804,7 @@ impl App {
     /// The core modules and their versions ("" for undef) the snapshot can leave out: this
     /// perl's, or when the cpanfile has `requires 'perl'`, those core in every perl from that
     /// version up, each at its lowest version among them, so the snapshot installs on all of
-    /// them (PER-47; the main CLI only). Not a deprecated one: it leaves core in a later
+    /// them (the main CLI only). Not a deprecated one: it leaves core in a later
     /// perl, so the snapshot pins it. The engine counts core by the same rule
     /// (`perl::core_count`, with the same list as its floor, or self-contained on this perl's).
     /// Cached per perl.
@@ -818,7 +816,7 @@ impl App {
 
     fn resolver<'a>(&'a self, repo: &'a Repository, snapshot: Option<&'a Snapshot>) -> Resolver<'a> {
         // cpanfile `dist`, `url` and `git` options pin a module to builds from there, whatever
-        // else satisfies it (PER-90)
+        // else satisfies it
         let pins = self
             .cpanfile()
             .ok()
@@ -864,7 +862,7 @@ impl App {
     }
 
     /// The commit a cpanfile git source builds, as far as it's known without asking its
-    /// repository (PER-237): already worked out this run, the ref when it's a full commit
+    /// repository: already worked out this run, the ref when it's a full commit
     /// ID, or the snapshot's commit when it was recorded for this URL and ref (not when
     /// `bead update` asks again)
     fn git_rev_known(&self, module: &str, url: &str, git_ref: Option<&str>) -> Option<String> {
@@ -1006,7 +1004,7 @@ impl App {
         (!errors.is_empty()).then_some(errors)
     }
 
-    /// The main CLI: where `module` was looked for, for "isn't there" messages (PER-239): the
+    /// The main CLI: where `module` was looked for, for "isn't there" messages: the
     /// index it's pinned to, the default that replaces public CPAN, or CPAN after the indexes
     fn looked_in(&self, module: &str) -> String {
         let Some(set) = self.index_set() else { return "CPAN".to_string() };
@@ -1031,7 +1029,7 @@ impl App {
     }
 
     /// The main CLI: the index other than public CPAN that lists `module`, which owns it at
-    /// every version (PER-239), as a message names it
+    /// every version, as a message names it
     fn owning_index(&self, module: &str) -> Option<String> {
         let set = self.index_set()?;
         let o = self.lookups().latest_checked(module).ok()??;
@@ -1040,9 +1038,9 @@ impl App {
         (o.pinned || (!o.public && !last)).then(|| set.shown(&o.url))
     }
 
-    /// What the run may contact (PER-155): `bead install --cached` is offline; the main
-    /// CLI's default index, when it isn't public CPAN, replaces public CPAN's services
-    /// (PER-239); a front end's mirror-only (Carmel's cpanfile mirror, Carton's
+    /// What the run may contact: `bead install --cached` is offline; the main
+    /// CLI's default index, when it isn't public CPAN, replaces public CPAN's services;
+    /// a front end's mirror-only (Carmel's cpanfile mirror, Carton's
     /// PERL_CARTON_MIRROR and --cached) keeps to its mirrors. Made the process-wide mode,
     /// which the cooldown's and the perl ceiling's lookups go by.
     fn sources(&self) -> crate::sources::Sources {
@@ -1062,11 +1060,11 @@ impl App {
         s
     }
 
-    /// The main CLI's package indexes (PER-239, `crate::indexes`): the command line's, the
+    /// The main CLI's package indexes (`crate::indexes`): the command line's, the
     /// environment's, then the project's (its cpanfile's `mirror` lines, its bead.toml's
     /// `[[index]]`, and the modules pinned to one). None for a front end, whose mirrors are
     /// its own (`mirror`), and for the main CLI with no index configured, or with --cached
-    /// (vendor/cache, offline): those take the mirrors' path as they always did. One that's
+    /// (vendor/cache, offline): those take the mirrors' path. One that's
     /// wrong (a module pinned to two indexes) ends the command, as a bad cooldown does.
     pub(super) fn index_set(&self) -> Option<&crate::indexes::IndexSet> {
         if !self.front.is_main() {
@@ -1196,8 +1194,8 @@ impl App {
     /// The download cache's copies of a dist's archive, from the mirrors a build would have
     /// fetched it from, in that order: the `mirror` of a cpanfile `dist` pin to it, else the
     /// project's. Only those mirrors' namespaces: another mirror's archive at the same PAUSE
-    /// path (another team's DarkPAN, a host-wide namespace from before PER-149) isn't this
-    /// dist's (PER-176)
+    /// path (another team's DarkPAN, an older bead's host-wide namespace) isn't this
+    /// dist's
     fn cached_archives(&self, pathname: &str) -> Vec<PathBuf> {
         self.archive_mirrors(pathname).iter().filter_map(|m| crate::engine::mirror_archive(&cache_dir(), m, pathname)).filter(|p| p.is_file()).collect()
     }
@@ -1292,7 +1290,7 @@ impl App {
         let lib = tmp.join("perl5");
 
         let po = &self.ctx.opts;
-        // the main CLI's indexes (PER-239), or a front end's mirrors
+        // the main CLI's indexes, or a front end's mirrors
         let indexes = self.index_set().cloned().map(|mut set| {
             for (m, i) in self.update_pins.borrow().iter() {
                 set.pins.entry(m.clone()).or_insert_with(|| i.clone());
@@ -1359,7 +1357,7 @@ impl App {
 
     /// The Picker of a resolve: the walk asks it for builds, and the engine that builds
     /// what's missing, for releases (`builder`). `perl_ceiling`: releases that need a newer
-    /// perl than the cpanfile's `requires 'perl'` are passed over (PER-35): the release's
+    /// perl than the cpanfile's `requires 'perl'` are passed over: the release's
     /// META says which perl it needs; MetaCPAN, which perl the older ones need. Not with
     /// --cached (offline, vendor/cache has what it has) or --frozen (the snapshot decides):
     /// the check after the build still stands
@@ -1397,7 +1395,7 @@ impl App {
             engine.set_core_floor(c);
         }
         if integrity_enabled() {
-            // --frozen from more than one index (PER-239): an archive is checked before its
+            // --frozen from more than one index: an archive is checked before its
             // Makefile.PL runs, so one without its hash never gets that far
             if self.frozen.get() && self.front.is_main() && self.index_set().is_some_and(|s| s.has_others()) {
                 if !self.integrity_path().exists() {
@@ -1421,7 +1419,7 @@ impl App {
 
     /// What to build for `reqs`, the requirements a walk found no build for: each by its
     /// module's name. The engine takes a cpanfile `url` (Carmel #72, #96), `dist` or `git`
-    /// from the module's options, with the `mirror` and build options (PER-166), and the
+    /// from the module's options, with the `mirror` and build options, and the
     /// release of a module the snapshot pins from the Picker (`Picker::pin_releases`).
     fn targets(&self, reqs: &Requirements) -> Vec<crate::engine::Target> {
         let mut targets = vec![];
@@ -1465,9 +1463,9 @@ impl App {
         Ok(self.run_builder(&mut b, self.targets(reqs)))
     }
 
-    /// The perl releases that need a newer one are passed over for, as they're picked
-    /// (PER-35): the main CLI, the cpanfile's `requires 'perl'`; `bead carmel` and
-    /// `bead carton`, the perl in use (PER-134), where Carmel and Carton would build the
+    /// The perl releases that need a newer one are passed over for, as they're picked:
+    /// the main CLI, the cpanfile's `requires 'perl'`; `bead carmel` and
+    /// `bead carton`, the perl in use, where Carmel and Carton would build the
     /// newest and fail. Not with --frozen (the snapshot decides) or --cached (offline:
     /// vendor/cache has what it has)
     fn perl_ceiling(&self) -> Option<Version> {
@@ -1492,7 +1490,7 @@ impl App {
         if let Some(hint) = crate::module_name::source_as_name_hint(module) {
             return format!("error: {hint}");
         }
-        // its archive or repository didn't download: that's why, not its build (PER-164)
+        // its archive or repository didn't download: that's why, not its build
         if let Some(why) = self.fetch_failed.borrow().get(module) {
             let src = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone())));
             let from = src.map(|s| format!(" (from {})", crate::log::redact_uri(&s))).unwrap_or_default();
@@ -1529,7 +1527,7 @@ impl App {
         }
         let req = Requirement::parse(req).unwrap_or_default();
         // the main CLI's --frozen: the snapshot says which release it is; no index is asked
-        // to explain it (PER-239)
+        // to explain it
         if self.frozen.get() && self.index_set().is_some() {
             let Some(name) = self.snapshot().ok().flatten().and_then(|s| s.find_module(module).map(|d| d.name.clone())) else {
                 return format!("error: {module} isn't in cpanfile.snapshot, and --frozen installs only what it pins\n");
@@ -1555,7 +1553,7 @@ impl App {
             // a mirror that couldn't be reached isn't "not on CPAN"
             None if let Some(errors) = self.lookup_failure(module) => {
                 let list: String = errors.iter().map(|e| format!("  {e}\n")).collect();
-                // the main CLI: an index that can't be read fails the lookup (PER-239)
+                // the main CLI: an index that can't be read fails the lookup
                 let why = if self.index_set().is_some() { "an index it may be on can't be read" } else { "no source could be reached" };
                 format!("error: {module} couldn't be looked up: {why}\n{list}")
             }
@@ -1569,7 +1567,7 @@ impl App {
                 if req.accepts_str(&v) || req.is_any() {
                     let path = crate::dist::expand_pause_path(&f.distfile);
                     let name = crate::dist::DistnameInfo::new(&path).distvname;
-                    // too new, or not dated though on public CPAN (PER-202)
+                    // too new, or not dated though on public CPAN
                     let held = |date: Option<u64>| date.map_or(public, |d| self.ctx.settings.cooldown().too_new(d));
                     if self.ctx.settings.cooldown().applies(module, Some(&crate::cooldown::dist_name(&f.distfile)))
                         && held(crate::cooldown::release_date(&self.http, &cache_dir(), &path, public))
@@ -1631,7 +1629,7 @@ impl App {
     }
 
     /// The main CLI: `module` wasn't built because no release in the range asked
-    /// runs on the cpanfile's requires 'perl' (PER-35)
+    /// runs on the cpanfile's requires 'perl'
     fn explain_perl_refused(&self, module: &str) -> Option<String> {
         let refused = self.perl_refused.borrow();
         let (range, lowest) = refused.get(module)?;
@@ -1720,7 +1718,7 @@ impl App {
         let toml = if save_indexes { self.saved_indexes()? } else { None };
         let res = self.edit_and_install_with(&path, old, &text, toml);
         if res.is_err() {
-            // a source that didn't download isn't about the name (PER-164)
+            // a source that didn't download isn't about the name
             let fetch = |m: &str| self.fetch_failed.borrow().contains_key(m) || self.unreachable.borrow().contains_key(m);
             for (m, src) in guessed.iter().filter(|(m, _)| !fetch(m)) {
                 eprintln!("! {m} was guessed from {src}'s name; if the dist's main module is another, name it: bead add Its::Module={src}");
@@ -1745,7 +1743,7 @@ impl App {
         if errors.is_empty() { Ok(()) } else { Err(anyhow!("{errors}")) }
     }
 
-    /// The cpanfile line for a `bead add` SOURCE (PER-82), and whether its module name is a
+    /// The cpanfile line for a `bead add` SOURCE, and whether its module name is a
     /// guess from a file or repo name (rather than named, or read from the dist's META).
     fn source_spec(cpanfile: &Path, named: Option<String>, src: &str, source: crate::cpanfile_edit::Source, git_ref: Option<&str>) -> Result<(crate::cpanfile_edit::Spec, bool)> {
         use crate::cpanfile_edit::Source;
@@ -1851,7 +1849,7 @@ impl App {
     }
 
     /// `bead add -i URL`: the bead.toml that saves the command line's indexes as `[[index]]`
-    /// entries, as uv's `add --index` does (PER-239): its path, the bytes it had (None: no
+    /// entries, as uv's `add --index` does: its path, the bytes it had (None: no
     /// file) and its new text. None when it has them all.
     fn saved_indexes(&self) -> Result<Option<SavedToml>> {
         let urls = crate::indexes::cli_list();
@@ -1896,7 +1894,7 @@ impl App {
             None => new.as_bytes().to_vec(),
         };
         // what can exit or fail outside the install's Result is settled before the edit, so
-        // a failure never leaves the edited cpanfile behind (PER-116)
+        // a failure never leaves the edited cpanfile behind
         let _ = self.ctx.settings.cooldown().secs();
         if self.perl.get().is_none() {
             let _ = self.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
@@ -1980,7 +1978,7 @@ impl App {
     }
 
     fn update_or_install(&self, snapshot: Option<&Snapshot>, args: &[String]) -> Result<()> {
-        // an update asks the git sources it updates for their ref's commit again (PER-237)
+        // an update asks the git sources it updates for their ref's commit again
         if snapshot.is_some() {
             *self.git_refresh.borrow_mut() = if args.is_empty() {
                 GitRefresh::All
@@ -1996,7 +1994,7 @@ impl App {
                 GitRefresh::Named(names)
             };
         }
-        // the mode in effect before any lookup, the perl ceiling's prefetch included (PER-155)
+        // the mode in effect before any lookup, the perl ceiling's prefetch included
         let _ = self.sources();
         let mut requirements = self.requirements()?;
 
@@ -2025,7 +2023,7 @@ impl App {
                 // no release it allows is known to run on the perl ceiling: the requirement
                 // stays as asked, and the engine or the check after the build says why
                 let unfit = matches!(found, Err(crate::resolve::picker::Unfit::Perl));
-                // mirror-only or --cached: CPAN wasn't asked, so it's not "on CPAN" (PER-155)
+                // mirror-only or --cached: CPAN wasn't asked, so it's not "on CPAN"
                 let sources = self.sources();
                 let place = match (self.index_set().is_some(), self.mirror().filter(|_| sources.mode != crate::sources::Mode::Normal)) {
                     (true, _) => match self.owning_index(module) {
@@ -2053,7 +2051,7 @@ impl App {
                 return Ok(());
             }
             let pinned = snapshot.and_then(|s| s.find_module(module));
-            // the index the module is pinned to (PER-239): it owns the module's release, so a
+            // the index the module is pinned to: it owns the module's release, so a
             // package of that release is looked up there too, in a full update as well
             let pin = self.index_set().and_then(|set| set.pin(module)).cloned();
             let pin_url = pin.as_ref().map(|i| i.url.clone());
@@ -2157,7 +2155,7 @@ impl App {
                             missing.borrow_mut().map.remove(pkg);
                         }
                         // a package the dist provides that's pinned to an index: that index has
-                        // its releases, whichever package names them (PER-239)
+                        // its releases, whichever package names them
                         let pinned = self.index_set().and_then(|set| a.provides().keys().find(|p| set.pin(p).is_some()).cloned());
                         checks.push(pinned.unwrap_or_else(|| a.package().to_string()));
                     },
@@ -2166,9 +2164,9 @@ impl App {
                 Ok((checks, missing.into_inner()))
             };
             let (mut checks, mut missing) = walk(&requirements)?;
-            // a artifact repository without the snapshot's builds (a fresh machine, another perl) stops the walk
-            // at the cpanfile's own requirements, and the update left every other dist where the
-            // snapshot had it: build the snapshot first, then walk the whole tree
+            // an artifact repository without the snapshot's builds (a fresh machine, another perl) stops the walk
+            // at the cpanfile's own requirements, and the update would leave every other dist where the
+            // snapshot has it: build the snapshot first, then walk the whole tree
             if let Some(s) = snapshot
                 && missing.map.keys().any(|m| s.find_module(m).is_some())
             {
@@ -2178,7 +2176,7 @@ impl App {
             // bead and carton: on the first install, a requirement core satisfies stays with core,
             // as it does on an install with a snapshot (Carton #125), rather than going to CPAN's
             // latest when that's newer than this perl's core; Carmel takes the latest. bead's
-            // update (PER-182) keeps on core what was on core before it: a requirement the
+            // update keeps on core what was on core before it: a requirement the
             // snapshot doesn't pin. One pinned from CPAN keeps updating, and naming it
             // (`bead update Time::Local`) takes CPAN's release.
             let keep_core = match snapshot {
@@ -2197,13 +2195,13 @@ impl App {
             }
             checks.extend(missing.map.keys().cloned());
             // which perl each release needs, from MetaCPAN in a request or two, not one
-            // each; or, under a cooldown, when each was released, asked all at once (PER-171)
+            // each; or, under a cooldown, when each was released, asked all at once
             let ceiling = self.perl_ceiling().is_some();
             if ceiling || self.ctx.settings.cooldown().active() {
                 let lookups = self.lookups();
                 let wanted = |m: &str, f: &crate::index::Found| ceiling || self.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)));
                 let paths: std::collections::BTreeSet<String> = match self.index_set() {
-                    // the main CLI's indexes: each module's latest, from the index that has it (PER-239)
+                    // the main CLI's indexes: each module's latest, from the index that has it
                     Some(_) => checks.iter().filter_map(|m| lookups.latest(m).map(|(f, _)| f).filter(|f| wanted(m, f))).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect(),
                     // the mirrors: the first index that loads, for them all
                     None => {
@@ -2228,7 +2226,7 @@ impl App {
 
     fn update_dependencies(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<()> {
         // a lib the rollout would refuse to replace stops it before the build and before the
-        // snapshot, checksums and env.json are written (PER-148)
+        // snapshot, checksums and env.json are written
         let local = std::path::absolute("local")?;
         if let Some(dir) = self.carton.as_ref().map(|c| &c.install_path).or(self.ctx.rollout_local.then_some(&local)) {
             self.check_rollout_owner(dir)?;
@@ -2243,7 +2241,7 @@ impl App {
         if self.front.is_main() && self.ctx.pure_perl().on {
             crate::store::warn_compiled(&arts, self.perl().cfg("dlext"));
         }
-        // the snapshot, its .sha256 and env.json are written once local/ is (PER-154)
+        // the snapshot, its .sha256 and env.json are written once local/ is
         let mut publication = Publication::default();
         if self.carton.is_some() {
             // carton: no .carmel/; the snapshot (unless deploying) and local/
@@ -2279,12 +2277,12 @@ impl App {
             note_dev_releases(&graph, |name| !had.contains(name));
         }
         // the main CLI's summary, said once the rollout into local/ and the snapshot
-        // are done, so a failed rollout doesn't follow "Installed N dists" (PER-206)
+        // are done, so a failed rollout doesn't follow "Installed N dists"
         let mut summary = None;
         if self.front.is_main() {
-            // after the snapshot: env.json records its hash (PER-136)
+            // after the snapshot: env.json records its hash
             self.stage_env(&runtime, &mut publication)?;
-            // what the snapshot now holds (test pins kept, PER-75); --frozen leaves it as it
+            // what the snapshot now holds (test pins kept); --frozen leaves it as it
             // was, so there's no change to list (a dist the cpanfile dropped just isn't installed)
             let changes = if self.frozen.get() {
                 vec![]
@@ -2396,8 +2394,8 @@ impl App {
         }
         let mirror = self.mirror();
         // what keeps out the releases that need a newer perl than the cpanfile's requires
-        // 'perl', added as the walks find them (PER-35), and the modules they narrow
-        // and, for `bead run --with` in a project, the project's versions, which it keeps
+        // 'perl', added as the walks find them (`deferred`: the modules they narrow), and,
+        // for `bead run --with` in a project, the project's versions, which it keeps
         let mut constraints: Vec<Constraint> = self.ctx.locked.as_ref().map(|l| l.constraints()).unwrap_or_default();
         let mut deferred: HashSet<String> = HashSet::new();
         let mut builder: Option<Builder> = None;
@@ -2444,7 +2442,7 @@ impl App {
                 continue;
             }
             if missing.map.is_empty() {
-                // Carmel's; Carton never printed them
+                // Carmel prints them; Carton doesn't
                 if self.is_carmel() {
                     for l in &using {
                         println!("{l}");
@@ -2651,9 +2649,7 @@ impl App {
         self.cmd_install(&[])
     }
 
-    // ---- outputs --------------------------------------------------------------------
-
-    /// PER-35: a release in this pass that needs a newer perl than the cpanfile's
+    /// A release in this pass that needs a newer perl than the cpanfile's
     /// `requires 'perl'` allows gets a constraint below it on each module it was picked for,
     /// so the next pass picks an older release. Not for a module the cpanfile pins (`dist`,
     /// `url`, `git`) or asks for at a version only that release has (`== 3.24`): those stay,
@@ -2695,6 +2691,8 @@ impl App {
         Ok(added)
     }
 
+    // ---- outputs --------------------------------------------------------------------
+
     /// Write the snapshot of `artifacts` and its .sha256 (`stage_snapshot`), now
     fn save_snapshot(&self, artifacts: &[&Artifact]) -> Result<()> {
         let mut publication = Publication::default();
@@ -2706,7 +2704,7 @@ impl App {
     /// its .sha256, staged in `publication`; the snapshot, for what changed
     fn stage_snapshot(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<Snapshot> {
         check_one_release_each(artifacts, self.core(), self.front)?;
-        // a release that needs a newer perl than the cpanfile allows breaks the snapshot there (PER-47)
+        // a release that needs a newer perl than the cpanfile allows breaks the snapshot there
         if let Some(min) = self.min_perl() {
             let too_new: Vec<String> = too_new_for_perl(artifacts, &min)
                 .into_iter()
@@ -2737,7 +2735,7 @@ impl App {
         Ok(snap)
     }
 
-    /// What the snapshot records for a build from git (PER-237): its repository (credentials
+    /// What the snapshot records for a build from git: its repository (credentials
     /// masked), the ref the cpanfile asks for it at, and the commit. None for a build an
     /// older bead made, which didn't record its commit.
     fn snapshot_git_source(&self, a: &Artifact) -> Option<crate::snapshot::GitSource> {
@@ -2753,7 +2751,7 @@ impl App {
     }
 
     /// The old snapshot's dists that `bead test-deps` pinned for the dependencies' test
-    /// suites (PER-75): an install doesn't resolve test requirements, so they'd drop out.
+    /// suites: an install doesn't resolve test requirements, so they'd drop out.
     /// Kept while a dist in the snapshot still asks for them (a test requirement of a built
     /// dist, or any requirement of a kept one) and they still satisfy it; a full `bead update`
     /// lets them go. Returns the kept dists' pathnames, for the .sha256.
@@ -2776,7 +2774,7 @@ impl App {
         keep_reached(candidates, wants, snap)
     }
 
-    /// The old snapshot's entries that another OS or perl needs (PER-47): a dist's prereqs can
+    /// The old snapshot's entries that another OS or perl needs: a dist's prereqs can
     /// depend on them (dynamic_config: File::HomeDir needs Mac::SystemDirectory on macOS only),
     /// so this machine doesn't reach them, and writing only what it resolved would drop them.
     /// Kept are the old entries reached through the requirements the old snapshot recorded for
@@ -2787,7 +2785,7 @@ impl App {
     /// Install plans from each build's own MYMETA, so the union adds nothing there. An edge
     /// this machine has too (the same requirement, from the same dist or the cpanfile) keeps
     /// nothing: this run resolved it, and an old entry it left out is one that's now on core
-    /// (PER-190: `bead update Time::Local@1.30` drops the 1.31 pin). Returns the kept pathnames.
+    /// (`bead update Time::Local@1.30` drops the 1.31 pin). Returns the kept pathnames.
     fn keep_other_platform_pins(&self, snap: &mut Snapshot) -> Vec<String> {
         if !self.front.is_main() {
             return vec![];
@@ -2859,12 +2857,12 @@ impl App {
         let perl = self.perl();
         let hide = perl.hidden_inc(self.core().keys());
         let hide: Vec<&str> = hide.iter().map(String::as_str).collect();
-        // and the perl it was built for: exec warns when it would run another (PER-81)
-        // and the cpanfile's `requires 'perl'` (null: none), so exec and run pick the same perl
-        // without evaluating the cpanfile while env.json's inputs match
+        // the perl it was built for (exec warns when it would run another), and the cpanfile's
+        // `requires 'perl'` (null: none), so exec and run pick the same perl without
+        // evaluating the cpanfile while env.json's inputs match
         let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname, "requires": self.cpanfile()?.requires_perl()});
         let (features, features_from) = self.selected_features_from()?;
-        // what it was installed from, so `bead run` knows when to install again (PER-136):
+        // what it was installed from, so `bead run` knows when to install again:
         // the snapshot this install publishes, or the one there (--frozen)
         let inputs = crate::project_state::inputs_with(&self.ctx, publication.get(&self.snapshot_path()));
         // pure-Perl builds or not: `bead run` installs again when what's inherited changes,
@@ -2950,7 +2948,7 @@ impl App {
         let dir = PathBuf::from(".carmel");
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("MySetup.pm"), pm)?;
-        // the same, for the main CLI's exec/env (no perl start needed)
+        // the same as JSON, for `bead carmel exec` and `env` (no perl start needed)
         let json = serde_json::json!({"inc": inc, "path": path, "base": base});
         std::fs::write(dir.join("MySetup.json"), json.to_string())?;
         Ok(())
@@ -2993,7 +2991,7 @@ impl App {
         Ok(())
     }
 
-    /// `bead tree [Module]`, `bead tree --invert Module` (PER-78)
+    /// `bead tree [Module]`, `bead tree --invert Module`
     fn cmd_tree_args(&self, args: &[String]) -> Result<()> {
         let invert = args.iter().any(|a| a == "-i" || a == "--invert");
         let module = args.iter().find(|a| !a.starts_with('-')).cloned();
@@ -3092,7 +3090,7 @@ impl App {
     }
 
     /// `rollout`: into local/, as Carmel's does (Carton's install path under carton). It
-    /// takes no directory: a project's copy only goes there (PER-207).
+    /// takes no directory: a project's copy only goes there.
     fn cmd_rollout_args(&self, args: &[String]) -> Result<()> {
         if !args.is_empty() {
             bail!("Usage: carmel rollout\n(it copies into local/. To install modules into another directory: bead lib install -L DIR MODULE)\n");
@@ -3184,7 +3182,7 @@ impl App {
                 }
             }
         }
-        // a lib the rollout put nothing in isn't marked done (PER-193): the next install
+        // a lib the rollout put nothing in isn't marked done: the next install
         // would keep it
         if done.iter().all(|(_, files)| files.is_empty()) && arts.iter().any(|p| crate::store::Manifest::installs_files(p)) {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -3250,8 +3248,8 @@ impl App {
             }
             None => {
                 let g = self.graph()?;
-                // a dist from a url or git has no PAUSE path to copy or index (PER-116:
-                // "<empty> not found in ..."): it's left out, and still needs its source
+                // a dist from a url or git has no PAUSE path to copy or index: it's left
+                // out, and still needs its source
                 for (a, _) in g.artifacts() {
                     if a.pathname().is_empty() && !unpackaged.contains(&a.distname()) {
                         unpackaged.push(a.distname());
@@ -3266,7 +3264,6 @@ impl App {
         let locked = if integrity_enabled() { read_integrity(&self.integrity_path())? } else { HashMap::new() };
         // each mirror caches into its own directory: the dist's mirrors' are looked through
         // in order, and when the lock has the archive's hash, the copy that matches it
-        // (PER-116, PER-176)
         let mut done = HashSet::new();
         let mut copies = vec![];
         for (_, (_, pathname)) in sorted_ci(&pkgs) {
@@ -3438,7 +3435,7 @@ pub(crate) fn strip_illegal(e: &str) -> String {
 pub(crate) fn snapshot_index(path: &Path) -> Result<crate::index::PackagesIndex> {
     let s = Snapshot::load(path)?;
     // a package two dists provide goes to the first, as cpm's `$snapshot->find` does; one
-    // with no pathname (a url or git dist) isn't indexed, as the 02packages text left it out
+    // with no pathname (a url or git dist) isn't indexed: a 02packages line needs a path
     Ok(crate::index::PackagesIndex::from_entries(
         snapshot_packages(&s, true).into_iter().filter(|(_, (_, path))| !path.is_empty()).map(|(p, (v, path))| (p, v.filter(|v| !v.is_empty()).unwrap_or_else(|| "undef".into()), path)),
     ))
@@ -3477,7 +3474,7 @@ pub fn project_cpanfile() -> Option<PathBuf> {
 }
 
 /// A lib a rollout may replace, checked in rollout_into for every caller (Carton's --path
-/// included, PER-116) and before a command writes its lock files: missing, empty (empty
+/// included) and before a command writes its lock files: missing, empty (empty
 /// directories only), or made by a rollout (`.bead-rollout`, or `.carmel` from Carmel or an
 /// older bead), or a Perl lib an installer made (what Carton and cpanm -L leave, so a
 /// project's local/ from Carton or cpanm is taken over): in lib/, bin/, man/ and share/,
@@ -3678,7 +3675,7 @@ pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
 
 /// A cpanfile as `bead add`/`remove` edit it: its bytes, and their text. A cpanfile is Perl
 /// source, so it needn't be UTF-8; one that isn't is read as Latin-1, which gives every byte
-/// back unchanged (PER-116: reading it as "no cpanfile" replaced it).
+/// back unchanged.
 struct CpanfileText {
     bytes: Vec<u8>,
     text: String,

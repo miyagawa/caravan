@@ -103,8 +103,8 @@ impl Snapshot {
             self.reindex();
             return;
         }
-        // a new dist goes last: only its own packages need indexing (reindexing every time
-        // made save_snapshot quadratic, PER-66); earlier dists keep the packages they provide
+        // a new dist goes last: only its own packages need indexing (a full reindex per add
+        // is quadratic over a snapshot); earlier dists keep the packages they provide
         let i = self.dists.len();
         for p in dist.provides.keys() {
             self.index.entry(p.clone()).or_insert(i);
@@ -222,8 +222,8 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                     // Carton writes `pathname: ` with its trailing space when there's no
                     // pathname; an editor that strips trailing whitespace leaves `pathname:`
                     if let Some(p) = line.strip_prefix("    pathname: ").or_else(|| (line == "    pathname:").then_some("")) {
-                        // it names the archive in the download cache and on the mirror
-                        // (PER-200); a dist from git or a URL has none
+                        // it names the archive in the download cache and on the mirror;
+                        // a dist from git or a URL has none
                         let d = cur.as_mut().unwrap();
                         if p.starts_with("git+") {
                             match GitSource::parse(p) {
@@ -311,7 +311,7 @@ DISTRIBUTIONS
       ExtUtils::MakeMaker 0
 ";
 
-    /// PER-200: a pathname that isn't a PAUSE path is an error naming the dist; none is fine
+    /// A pathname that isn't a PAUSE path is an error naming the dist; none is fine
     #[test]
     fn bad_pathname_refused() {
         let e = parse(&SAMPLE.replace("E/ET/ETHER/Try-Tiny-0.30.tar.gz", "E/ET/ETHER/../../../../evil.tar.gz")).unwrap_err().to_string();
@@ -370,7 +370,7 @@ DISTRIBUTIONS
         assert_eq!(p.emit(), out);
     }
 
-    /// PER-237: a git dist's commit is in its pathname line, which Carton reads as any text
+    /// A git dist's commit is in its pathname line, which Carton reads as any text
     #[test]
     fn git_source_round_trip() {
         let rev = "3f2a9c1e0b5d4a6f7e8c9d0a1b2c3d4e5f6a7b8c";

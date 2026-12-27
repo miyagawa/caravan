@@ -1,8 +1,8 @@
 //! cpanfile (Module::CPANfile) loading.
 //!
 //! cpanfile is Perl code, so perl evaluates it, through a small shim that implements the
-//! DSL with core modules only (PER-101: there was a Rust parser for the declarative form;
-//! the cpanfile is read once per command, so perl's ~14ms isn't worth a second parser).
+//! DSL with core modules only: the cpanfile is read once per command, so perl's ~14ms isn't
+//! worth a parser in Rust for the declarative form.
 
 use crate::meta::{Feature, Prereqs};
 use anyhow::{anyhow, bail, Result};
@@ -19,9 +19,9 @@ pub struct ModuleOptions {
     pub git_ref: Option<String>,
     /// `dev => 1`: dev (TRIAL) releases count when looking it up
     pub dev: bool,
-    /// `configure_args => 'LIBS=...'`: added to its Makefile.PL / Build.PL (PER-73)
+    /// `configure_args => 'LIBS=...'`: added to its Makefile.PL / Build.PL
     pub configure_args: Option<String>,
-    /// `env => { NAME => 'value' }`: set for each of its build steps (PER-73)
+    /// `env => { NAME => 'value' }`: set for each of its build steps
     pub env: BTreeMap<String, String>,
 }
 
@@ -56,7 +56,7 @@ pub struct CpanFile {
 }
 
 impl CpanFile {
-    /// A cpanfile is Perl, so perl evaluates it (PER-101): `perl`, else the perl in PATH,
+    /// A cpanfile is Perl, so perl evaluates it: `perl`, else the perl in PATH,
     /// through a shim that implements Module::CPANfile's DSL with core modules only.
     /// Evaluated once per process for each cpanfile and perl (`LOADED`): perl selection,
     /// the install and exec all read the same one.
@@ -168,10 +168,6 @@ impl CpanFile {
     }
 }
 
-/// A cpanfile that isn't a regular file (`--cpanfile <(curl ...)`, a pipe), as cpm and
-/// cpanm read one: what it holds is read once, evaluated from a copy in the temp directory,
-/// and kept for the rest of the run, as a pipe can't be read again. Its local `url`s and
-/// `file:` mirrors are relative to the working directory, as it has no directory of its own.
 /// A cpanfile's evaluation that died, as an error naming the file. In the main CLI, a
 /// `require 'URI';` perl couldn't load (a typo for `requires`) is said as one, not with
 /// perl's @INC
@@ -209,6 +205,10 @@ fn require_typo(name: &str, file: &str, text: &str, msg: &str) -> Option<String>
     (quoted == missing && crate::module_name::is_package(quoted)).then(|| format!("{name} line {n}: `{stmt}`: did you mean `requires`?"))
 }
 
+/// A cpanfile that isn't a regular file (`--cpanfile <(curl ...)`, a pipe), as cpm and
+/// cpanm read one: what it holds is read once, evaluated from a copy in the temp directory,
+/// and kept for the rest of the run, as a pipe can't be read again. Its local `url`s and
+/// `file:` mirrors are relative to the working directory, as it has no directory of its own.
 fn load_stream(path: &Path, perl: &Path) -> Result<CpanFile> {
     static STREAMS: std::sync::Mutex<Vec<(PathBuf, PathBuf, CpanFile)>> = std::sync::Mutex::new(Vec::new());
     let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
@@ -644,7 +644,7 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
         assert!(rt(0).contains_key("Try::Tiny") && rt(1).contains_key("Try::Tiny"));
     }
 
-    /// read as Module::CPANfile reads it (B7)
+    /// read as Module::CPANfile reads it
     #[test]
     fn as_module_cpanfile_reads_it() {
         let rt = |cf: &CpanFile| cf.prereqs.get("runtime", "requires").map(|r| r.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
