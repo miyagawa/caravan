@@ -740,6 +740,12 @@ pub fn older_release_for_perl(cooldown: Option<&Policy>, http: &Http, cache_dir:
     older_release_where(http, cache_dir, package, range, below, &ok)
 }
 
+/// Whether any release of `package` fits `range` (a bare version is a minimum), by MetaDB's
+/// history; None when that can't be had
+pub fn any_release_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<bool> {
+    history_in_range(http, package, range).map(|c| !c.is_empty())
+}
+
 /// Every release of `package` that fits `range` (a bare version is a minimum), newest first,
 /// from MetaDB's history: (version, as written, pathname). None when the history can't be had.
 fn history_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<Vec<(crate::version::Version, String, String)>> {

@@ -19,8 +19,14 @@ subtest 'a pin the cpanfile rules out' => sub {
     $app->write_cpanfile("requires 'Test::Fatal';\nrequires 'Try::Tiny', '0.31';\n");
     $app->cmd($bead, "install", "--frozen");
     is $app->exit_code, 1;
-    like $app->stderr, qr/cpanfile\.snapshot pins Try-Tiny-0\.30, and the cpanfile needs Try::Tiny >= 0\.31/;
+    like $app->stderr, qr/cpanfile\.snapshot pins Try-Tiny-0\.30, and the cpanfile needs Try::Tiny >= 0\.31, so it can't be installed with --frozen\. Run `bead install` without --frozen/;
     is $file->('cpanfile.snapshot')->slurp, $snap, "the snapshot is left alone";
+    # a range no release satisfies: installing without --frozen wouldn't help
+    $app->write_cpanfile("requires 'Test::Fatal';\nrequires 'Try::Tiny', '>= 99';\n");
+    $app->cmd($bead, "install", "--frozen");
+    is $app->exit_code, 1;
+    like $app->stderr, qr/^error: cpanfile\.snapshot pins Try-Tiny-0\.30, and the cpanfile needs Try::Tiny >= 99, which no release of Try::Tiny satisfies: change the requirement$/m, "says no release satisfies it" or diag $app->stderr;
+    unlike $app->stderr, qr/without --frozen/, "and doesn't suggest dropping --frozen";
 };
 
 subtest 'a new requirement' => sub {

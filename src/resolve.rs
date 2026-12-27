@@ -724,7 +724,19 @@ impl<'a> Resolver<'a> {
                     let pinned = d.provides.get(module).cloned().flatten().filter(|v| !v.is_empty()).unwrap_or_else(|| "0".into());
                     let fails = work.why(module).into_iter().find(|l| !crate::engine::satisfy_version(&pinned, &l.req));
                     let msg = match fails {
-                        Some(l) => format!("cpanfile.snapshot pins {}, and {} needs {module} {}", d.name, l.by(), show_req(&l.req)),
+                        Some(l) => {
+                            // a range no release fits: installing without --frozen can't help
+                            // either (None: CPAN's history couldn't be had, and it may)
+                            if crate::cooldown::any_release_in_range(&crate::http::Http::new(), module, Some(&l.req)) == Some(false) {
+                                bail!(
+                                    "cpanfile.snapshot pins {}, and {} needs {module} {}, which no release of {module} satisfies: change the requirement\n",
+                                    d.name,
+                                    l.by(),
+                                    show_req(&l.req)
+                                );
+                            }
+                            format!("cpanfile.snapshot pins {}, and {} needs {module} {}", d.name, l.by(), show_req(&l.req))
+                        }
                         None => format!("cpanfile.snapshot pins {}, which isn't the build the cpanfile asks for", d.name),
                     };
                     bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it.\n");

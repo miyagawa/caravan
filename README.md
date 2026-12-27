@@ -386,7 +386,8 @@ fatpack file script.pl > script.packed.pl
 | Put a CPAN command on your PATH | `bead tool install App::Ack` |
 
 `--frozen` leaves the snapshot unchanged and fails if it's missing or can't
-satisfy the cpanfile. `--cached` uses only `vendor/cache` for CPAN archives
+satisfy the cpanfile. The error says to install without `--frozen` when a
+release would satisfy the cpanfile, and says when no release on CPAN does. `--cached` uses only `vendor/cache` for CPAN archives
 and still allows snapshot updates. Combine them to install the recorded
 versions without CPAN access.
 
@@ -1315,7 +1316,7 @@ if ($^O eq 'darwin') { requires 'Mac::FSEvents' }
 `bead install --frozen` on Linux then stops and says what's missing:
 
 ```
-error: Linux::Inotify2 (required by the cpanfile) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot.
+error: Linux::Inotify2 (required by the cpanfile) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot
 ```
 
 Run `bead install` once on Linux, with the same cpanfile, and commit what it
