@@ -433,8 +433,9 @@ fn split_run_args(args: &mut Vec<String>) -> Option<Vec<String>> {
 
 /// Carmel's options, taken out of `args` from anywhere (Getopt::Long pass_through, permute):
 /// whether --verbose is on, and the command -h or --version stands for. `levels`: the main
-/// CLI's -q and -vv are taken too
-fn take_options(args: &mut Vec<String>, levels: bool) -> (bool, Option<&'static str>) {
+/// CLI's -q and -vv are taken too. `version`: --version is one of them (Carmel's; a main CLI
+/// command has no such option, and says so)
+fn take_options(args: &mut Vec<String>, levels: bool, version: bool) -> (bool, Option<&'static str>) {
     let (mut verbose, mut cmd_override) = (false, None);
     args.retain(|a| match a.as_str() {
         "-q" | "--quiet" if levels => false,
@@ -446,7 +447,7 @@ fn take_options(args: &mut Vec<String>, levels: bool) -> (bool, Option<&'static 
             cmd_override = Some("help");
             false
         }
-        "--version" => {
+        "--version" if version => {
             cmd_override = Some("version");
             false
         }

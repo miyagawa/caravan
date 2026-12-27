@@ -67,7 +67,7 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     let run_args = split_run_args(&mut args);
     // the commands' own options, and -q and -vv (set_main_cli_verbosity read them)
     let levels = args.first().is_none_or(|c| takes_verbosity(c));
-    let (verbose, cmd_override) = take_options(&mut args, levels);
+    let (verbose, cmd_override) = take_options(&mut args, levels, false);
     if cmd_override == Some("help")
         && let Some(text) = args.first().map(|c| crate::help::render(&[c.as_str()], true)).filter(|t| !t.is_empty())
     {

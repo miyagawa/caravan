@@ -14,7 +14,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         };
     }
     let run_args = split_run_args(&mut args);
-    let (verbose, cmd_override) = take_options(&mut args, false);
+    let (verbose, cmd_override) = take_options(&mut args, false, true);
     if let Some(c) = cmd_override {
         args.insert(0, c.to_string());
     }
