@@ -30,8 +30,8 @@ pub struct Settings {
 
 /// Carton exits 255 on errors.
 fn fail(e: impl std::fmt::Display) -> ExitCode {
-    // messages shared with Carmel name its commands
-    let msg = e.to_string().replace("`carmel ", "`carton ").replace("carmel install --frozen", "carton install --deployment");
+    // messages shared with Carmel name its commands, and its option for Carton's --deployment
+    let msg = e.to_string().replace("`carmel ", "`carton ").replace("--frozen", "--deployment");
     if msg.ends_with('\n') {
         eprint!("{msg}");
     } else {
