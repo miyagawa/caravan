@@ -255,7 +255,8 @@ pub fn distname_info(file: &str) -> (String, String) {
     // the regex: ^((?:UNIT)+)(.*)$. Once a UNIT matches, the rest (more units, or .*) always
     // succeeds, so perl never backtracks into an earlier unit: take each unit's first match
     let mut end = 0;
-    while let Some(e) = unit(b, end) {
+    let ends = token_ends(b);
+    while let Some(e) = unit(b, end, &ends) {
         end = e;
     }
     if end == 0 {
@@ -325,57 +326,51 @@ fn last_dash_digit(s: &str, from: usize) -> Option<usize> {
 /// One UNIT of distname_info's regex, from `pos`; where perl's backtracking first finds
 /// it ending:
 ///   [-+.]* (?:[A-Za-z0-9]+|(?<=\D)_|_(?=\D))* (?:[A-Za-z](?=[^A-Za-z]|$)|\d(?=-)) (?<![._-][vV])
-fn unit(b: &[u8], pos: usize) -> Option<usize> {
+/// `ends` is `token_ends(b)`.
+fn unit(b: &[u8], pos: usize, ends: &[Option<usize>]) -> Option<usize> {
     let mut a_end = pos;
     while a_end < b.len() && matches!(b[a_end], b'-' | b'+' | b'.') {
         a_end += 1;
     }
     // [-+.]* is greedy: the longest run first, then shorter
-    for a in (pos..=a_end).rev() {
-        let mut failed = vec![false; b.len() + 1];
-        if let Some(e) = tokens(b, a, &mut failed) {
-            return Some(e);
-        }
-    }
-    None
+    (pos..=a_end).rev().find_map(|a| ends[a])
 }
 
-/// The token loop (greedy *) then the terminator; `failed` remembers positions already
-/// tried (the terminator only depends on where it starts), which keeps this linear.
-fn tokens(b: &[u8], pos: usize, failed: &mut [bool]) -> Option<usize> {
-    if failed[pos] {
-        return None;
-    }
-    // one more token first (greedy), longest alnum run first
-    let mut run = pos;
-    while run < b.len() && b[run].is_ascii_alphanumeric() {
-        run += 1;
-    }
-    for e in (pos + 1..=run).rev() {
-        if let Some(r) = tokens(b, e, failed) {
-            return Some(r);
+/// For each position, where the token loop (greedy *) then the terminator first end when
+/// they start there. Worked out from the end of the name back, since a position's answer
+/// only depends on later ones: linear, and no deeper for a long name.
+fn token_ends(b: &[u8]) -> Vec<Option<usize>> {
+    let n = b.len();
+    let alnum = |i: usize| i < n && b[i].is_ascii_alphanumeric();
+    let mut ends: Vec<Option<usize>> = vec![None; n + 1];
+    // for a position in a run of alphanumerics: the first end among the positions after
+    // it up to the run's end, the furthest first (one more token, the longest first)
+    let mut later: Option<usize> = None;
+    for pos in (0..n).rev() {
+        let mut r = None;
+        if alnum(pos) {
+            later = if alnum(pos + 1) { later.or(ends[pos + 1]) } else { ends[pos + 1] };
+            r = later;
         }
-    }
-    if pos < b.len() && b[pos] == b'_' {
-        let after_nondigit = pos > 0 && !b[pos - 1].is_ascii_digit();
-        let before_nondigit = pos + 1 == b.len() || !b[pos + 1].is_ascii_digit();
-        if (after_nondigit || before_nondigit)
-            && let Some(r) = tokens(b, pos + 1, failed)
-        {
-            return Some(r);
+        if r.is_none() && b[pos] == b'_' {
+            let after_nondigit = pos > 0 && !b[pos - 1].is_ascii_digit();
+            let before_nondigit = pos + 1 == n || !b[pos + 1].is_ascii_digit();
+            if after_nondigit || before_nondigit {
+                r = ends[pos + 1];
+            }
         }
-    }
-    // no more tokens: the terminator, then the lookbehind
-    if pos < b.len() {
-        let c = b[pos];
-        let term = (c.is_ascii_alphabetic() && (pos + 1 == b.len() || !b[pos + 1].is_ascii_alphabetic())) || (c.is_ascii_digit() && b.get(pos + 1) == Some(&b'-'));
-        let e = pos + 1;
-        if term && !(e >= 2 && matches!(b[e - 1], b'v' | b'V') && matches!(b[e - 2], b'.' | b'_' | b'-')) {
-            return Some(e);
+        // no more tokens: the terminator, then the lookbehind
+        if r.is_none() {
+            let c = b[pos];
+            let term = (c.is_ascii_alphabetic() && (pos + 1 == n || !b[pos + 1].is_ascii_alphabetic())) || (c.is_ascii_digit() && b.get(pos + 1) == Some(&b'-'));
+            let e = pos + 1;
+            if term && !(e >= 2 && matches!(b[e - 1], b'v' | b'V') && matches!(b[e - 2], b'.' | b'_' | b'-')) {
+                r = Some(e);
+            }
         }
+        ends[pos] = r;
     }
-    failed[pos] = true;
-    None
+    ends
 }
 
 #[cfg(test)]
