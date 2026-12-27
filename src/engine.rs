@@ -608,7 +608,7 @@ impl Engine {
         let log = if opts.cpanm_log { log.in_blocks() } else { log };
         let latest = home.join("latest-build");
         let _ = std::fs::remove_file(&latest);
-        let _ = crate::platform::symlink(&base, &latest);
+        let _ = crate::platform::symlink_dir(&base, &latest);
         let final_log = home.join("build.log");
         let _ = std::fs::remove_file(&final_log);
         let _ = crate::platform::symlink(&log_path, &final_log);
@@ -708,7 +708,7 @@ impl Engine {
             if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
                 let _ = std::fs::remove_file(&link);
             }
-            if crate::platform::symlink(rel, &link).is_ok() {
+            if crate::platform::symlink_dir(rel, &link).is_ok() {
                 return name.to_string_lossy().into_owned();
             }
         }

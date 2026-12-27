@@ -754,7 +754,7 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     // the build dir is disposable: move it (same filesystem under BEAD_HOME) and leave a
     // symlink behind so the work dir still shows it; copy across filesystems
     if !copy && crate::platform::rename(build_dir, &tmp).is_ok() {
-        let _ = crate::platform::symlink(&dest, build_dir);
+        let _ = crate::platform::symlink_dir(&dest, build_dir);
     } else {
         copy_tree(build_dir, &tmp)?;
     }
@@ -810,7 +810,7 @@ impl BuildLock {
                     _ => return Err(e),
                 }
             }
-            if crate::platform::same_file(&file, path) {
+            if crate::platform::same_file(&file, path)? {
                 return Ok(Some(BuildLock { _file: file, path: path.to_path_buf(), name: name.to_string() }));
             }
         }
@@ -2096,7 +2096,8 @@ mod import_tests {
         assert!(BuildLock::take(&path, "Foo-1", false).unwrap().is_none());
         let (p, name) = held.release();
         assert_eq!((p.as_path(), name.as_str()), (path.as_path(), "Foo-1"));
-        assert!(!path.exists(), "the holder removes the file as it lets go");
+        // (Windows can't remove an open file for the next holder to make anew: it stays)
+        assert!(cfg!(windows) || !path.exists(), "the holder removes the file as it lets go");
         // a waiter that locked the removed file takes the new one
         let first = BuildLock::take(&path, "Foo-1", false).unwrap().expect("free");
         let waiter = std::thread::spawn({
@@ -2106,7 +2107,9 @@ mod import_tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         drop(first);
         assert!(waiter.join().unwrap());
-        assert!(!path.exists());
+        assert!(cfg!(windows) || !path.exists());
+        // and it's free again once the waiter's is dropped
+        assert!(BuildLock::take(&path, "Foo-1", false).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&t);
     }
 }

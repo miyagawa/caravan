@@ -50,24 +50,25 @@ pub fn shell(script: impl AsRef<OsStr>) -> Command {
     c
 }
 
-/// Have `cmd` start in a process group of its own, so everything it starts can be stopped
-/// with it (and the terminal's Ctrl-C doesn't reach it)
-pub fn own_group(cmd: &mut Command) {
-    cmd.process_group(0);
-}
-
-/// A started command and what it starts: its process group when it has its own
-/// (`own_group`), the command alone when it runs in bead's
+/// A started command and what it starts: its process group when it has its own, the
+/// command alone when it runs in bead's
 pub struct Group {
     pid: i32,
     own: bool,
 }
 
-impl Group {
-    pub fn of(child: &Child, own: bool) -> Group {
-        Group { pid: child.id() as i32, own }
+/// Start `cmd`; with `own`, in a process group of its own, so everything it starts can be
+/// stopped with it (and the terminal's Ctrl-C doesn't reach it)
+pub fn spawn_grouped(cmd: &mut Command, own: bool) -> std::io::Result<(Child, Group)> {
+    if own {
+        cmd.process_group(0);
     }
+    let child = cmd.spawn()?;
+    let pid = child.id() as i32;
+    Ok((child, Group { pid, own }))
+}
 
+impl Group {
     /// What `stop_group` takes
     pub fn id(&self) -> isize {
         self.pid as isize
@@ -306,11 +307,11 @@ pub fn remove_locked(path: &Path) {
 // ---- files
 
 /// Whether the open file `f` is still the one at `path`
-pub fn same_file(f: &File, path: &Path) -> bool {
-    match (f.metadata(), std::fs::metadata(path)) {
+pub fn same_file(f: &File, path: &Path) -> std::io::Result<bool> {
+    Ok(match (f.metadata(), std::fs::metadata(path)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,
-    }
+    })
 }
 
 /// What tells the file at `path` from every other (following links): device and inode
@@ -348,6 +349,11 @@ pub fn writable(p: &Path) -> bool {
 }
 
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// `symlink`, for a target that is, or will be, a directory (Windows has to be told)
+pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
@@ -407,7 +413,7 @@ unsafe impl Send for Mmap {}
 unsafe impl Sync for Mmap {}
 
 impl Mmap {
-    pub fn open(path: &Path) -> std::io::Result<Mmap> {
+    pub fn open(path: &Path) -> anyhow::Result<Mmap> {
         let f = File::open(path)?;
         let len = f.metadata()?.len() as usize;
         if len == 0 {
@@ -416,8 +422,7 @@ impl Mmap {
         // SAFETY: a fresh private read-only mapping of an open file of `len` bytes.
         let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0) };
         if ptr == libc::MAP_FAILED {
-            let e = std::io::Error::last_os_error();
-            return Err(std::io::Error::new(e.kind(), format!("mmap {}: {e}", path.display())));
+            anyhow::bail!("mmap {}: {}", path.display(), std::io::Error::last_os_error());
         }
         Ok(Mmap { ptr: ptr as *const u8, len })
     }

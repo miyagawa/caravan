@@ -9,9 +9,11 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, SetHandleInformation};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, SetHandleInformation};
 use windows_sys::Win32::Storage::FileSystem as wfs;
+use windows_sys::Win32::System::Diagnostics::ToolHelp as th;
 use windows_sys::Win32::System::{Console as con, JobObjects as job, Threading as thr};
 
 /// What separates the entries of PATH and PERL5LIB
@@ -64,30 +66,38 @@ unsafe impl Send for Job {}
 unsafe impl Sync for Job {}
 
 impl Job {
-    fn new() -> Option<Job> {
+    fn new() -> std::io::Result<Job> {
         // SAFETY: the limits are a zeroed struct with one flag set, read during the call
         unsafe {
             let h = job::CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if h.is_null() {
-                return None;
+                return Err(std::io::Error::last_os_error());
             }
+            let job = Job(h);
             let mut info: job::JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = job::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            job::SetInformationJobObject(h, job::JobObjectExtendedLimitInformation, (&raw const info).cast(), std::mem::size_of_val(&info) as u32);
-            Some(Job(h))
+            if job::SetInformationJobObject(h, job::JobObjectExtendedLimitInformation, (&raw const info).cast(), std::mem::size_of_val(&info) as u32) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(job)
         }
     }
 
-    /// Put `child` (and what it starts from now on) in the job. What it started before
-    /// this call isn't in it: there's no way to start a std `Command` suspended.
-    fn assign(&self, child: &Child) {
+    /// Put a process (and what it starts from now on) in the job
+    fn assign(&self, process: HANDLE) -> std::io::Result<()> {
         // SAFETY: both handles are open
-        unsafe { job::AssignProcessToJobObject(self.0, child.as_raw_handle()) };
+        if unsafe { job::AssignProcessToJobObject(self.0, process) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 
-    fn terminate(&self) {
+    fn terminate(&self) -> std::io::Result<()> {
         // SAFETY: the handle is open
-        unsafe { job::TerminateJobObject(self.0, 1) };
+        if unsafe { job::TerminateJobObject(self.0, 1) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
@@ -96,6 +106,83 @@ impl Drop for Job {
         // SAFETY: closed once
         unsafe { CloseHandle(self.0) };
     }
+}
+
+/// A handle of bead's own on a process it started, to end it when there's no job to end
+struct Process(HANDLE);
+
+// SAFETY: a process handle may be used from any thread
+unsafe impl Send for Process {}
+unsafe impl Sync for Process {}
+
+impl Process {
+    fn of(child: &Child) -> std::io::Result<Process> {
+        let mut h: HANDLE = std::ptr::null_mut();
+        // SAFETY: the child's handle is open; the copy is written to a local
+        let ok = unsafe { DuplicateHandle(thr::GetCurrentProcess(), child.as_raw_handle(), thr::GetCurrentProcess(), &mut h, 0, 0, DUPLICATE_SAME_ACCESS) };
+        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(Process(h)) }
+    }
+
+    fn kill(&self) {
+        // SAFETY: the handle is open; a process that's gone is an error, ignored
+        unsafe { thr::TerminateProcess(self.0, 1) };
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // SAFETY: closed once
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Let a process started suspended run: resume its one thread, found among the system's
+/// (std's `Child` doesn't give the thread's handle)
+fn resume(pid: u32) -> std::io::Result<()> {
+    // SAFETY: the snapshot and the thread handle are checked, and closed once; the entry
+    // is a local with its size set
+    unsafe {
+        let snap = th::CreateToolhelp32Snapshot(th::TH32CS_SNAPTHREAD, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut entry: th::THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<th::THREADENTRY32>() as u32;
+        let mut resumed = Err(std::io::Error::other(format!("process {pid} has no thread to resume")));
+        let mut more = th::Thread32First(snap, &mut entry);
+        while more != 0 {
+            if entry.th32OwnerProcessID == pid {
+                let t = thr::OpenThread(thr::THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                resumed = if t.is_null() {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    let r = thr::ResumeThread(t);
+                    let e = std::io::Error::last_os_error();
+                    CloseHandle(t);
+                    if r == u32::MAX { Err(e) } else { Ok(()) }
+                };
+                break;
+            }
+            more = th::Thread32Next(snap, &mut entry);
+        }
+        CloseHandle(snap);
+        resumed
+    }
+}
+
+/// Start `cmd` in a new job: suspended, so nothing it starts can be outside the job, put in
+/// the job, then let run. Without a job (it can't be made, or joined: bead is itself in
+/// one that doesn't allow another) the command still runs, and is ended alone.
+fn spawn_in_job(cmd: &mut Command) -> std::io::Result<(Child, Option<Job>)> {
+    cmd.creation_flags(thr::CREATE_SUSPENDED);
+    let mut child = cmd.spawn()?;
+    let job = Job::new().and_then(|j| j.assign(child.as_raw_handle()).map(|()| j)).ok();
+    if let Err(e) = resume(child.id()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
+    Ok((child, job))
 }
 
 /// Set while `exec` waits for its command: Ctrl-C is the command's to handle
@@ -174,14 +261,11 @@ fn resolved(cmd: &Command) -> Option<Command> {
 /// when the command couldn't be started, with why.
 pub fn exec(cmd: &mut Command) -> std::io::Error {
     let mut found = resolved(cmd);
-    let mut child = match found.as_mut().unwrap_or(cmd).spawn() {
+    // the job lives until bead exits: the command ends with bead if bead is killed
+    let (mut child, _job) = match spawn_in_job(found.as_mut().unwrap_or(cmd)) {
         Ok(c) => c,
         Err(e) => return e,
     };
-    let job = Job::new();
-    if let Some(j) = &job {
-        j.assign(&child);
-    }
     EXEC_WAITING.store(true, Ordering::SeqCst);
     set_ctrl_handler();
     match child.wait() {
@@ -205,43 +289,74 @@ pub fn shell(script: impl AsRef<OsStr>) -> Command {
     c
 }
 
-/// Nothing to set before the start: the command stays in bead's console, so Ctrl-C
-/// reaches it, and `Group::of` puts it in a job
-pub fn own_group(_cmd: &mut Command) {}
+/// What ends a started command: its job, else the command alone
+struct Running {
+    job: Option<Job>,
+    process: Option<Process>,
+}
+
+impl Running {
+    fn stop(&self) {
+        let stopped = self.job.as_ref().is_some_and(|j| j.terminate().is_ok());
+        if !stopped && let Some(p) = &self.process {
+            p.kill();
+        }
+    }
+}
+
+/// The commands running now, by `Group::id`. The interrupt handler ends them under this
+/// lock, and a `Group` leaves under it, so the handler never uses a handle that's closed.
+static GROUPS: Mutex<Vec<(isize, Arc<Running>)>> = Mutex::new(Vec::new());
+static NEXT_GROUP: AtomicIsize = AtomicIsize::new(1);
+
+fn groups() -> std::sync::MutexGuard<'static, Vec<(isize, Arc<Running>)>> {
+    GROUPS.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A started command and what it starts: a job object
-pub struct Group(Option<Job>);
+pub struct Group {
+    id: isize,
+    running: Arc<Running>,
+}
+
+/// Start `cmd` as a group of its own. It stays in bead's console, so Ctrl-C reaches it
+/// (`_own` is Unix's choice of a process group).
+pub fn spawn_grouped(cmd: &mut Command, _own: bool) -> std::io::Result<(Child, Group)> {
+    let (child, job) = spawn_in_job(cmd)?;
+    let running = Arc::new(Running { job, process: Process::of(&child).ok() });
+    let id = NEXT_GROUP.fetch_add(1, Ordering::SeqCst);
+    groups().push((id, running.clone()));
+    Ok((child, Group { id, running }))
+}
 
 impl Group {
-    pub fn of(child: &Child, _own: bool) -> Group {
-        let job = Job::new();
-        if let Some(j) = &job {
-            j.assign(child);
-        }
-        Group(job)
-    }
-
     /// What `stop_group` takes
     pub fn id(&self) -> isize {
-        self.0.as_ref().map_or(0, |j| j.0 as isize)
+        self.id
     }
 
     /// Stop it: there's no asking here
     pub fn terminate(&self) {
-        if let Some(j) = &self.0 {
-            j.terminate();
-        }
+        self.running.stop();
     }
 
     pub fn kill(&self) {
-        self.terminate();
+        self.running.stop();
     }
 }
 
-/// From the interrupt handler: stop the job of a `Group::id`
+impl Drop for Group {
+    fn drop(&mut self) {
+        groups().retain(|(id, _)| *id != self.id);
+    }
+}
+
+/// From the interrupt handler: stop the group of a `Group::id`, if it's still running
 pub fn stop_group(id: isize) {
-    // SAFETY: a job handle `Group` holds open while its id is registered
-    unsafe { job::TerminateJobObject(id as HANDLE, 1) };
+    let groups = groups();
+    if let Some((_, running)) = groups.iter().find(|(i, _)| *i == id) {
+        running.stop();
+    }
 }
 
 /// Is a process with this pid running (or one we may not ask about)?
@@ -362,13 +477,13 @@ pub fn funlock(f: &File) {
 }
 
 /// The file to lock for the directory `dir`. A directory can't be locked here, and
-/// nothing is to be made in it, so it's a file named for the directory's path, under the
-/// temp directory.
+/// nothing is to be made in it, so it's a file named for the directory's path, under
+/// bead's home, which every bead of this user shares.
 pub fn open_dir_lock(dir: &Path) -> std::io::Result<File> {
     use sha2::{Digest, Sha256};
     let real = std::fs::canonicalize(dir)?;
     let key: String = Sha256::digest(real.to_string_lossy().to_lowercase().as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
-    let locks = std::env::temp_dir().join("bead-locks");
+    let locks = crate::bead_home().join("locks");
     std::fs::create_dir_all(&locks)?;
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{key}.lock")))
 }
@@ -385,31 +500,38 @@ pub fn remove_locked(_path: &Path) {}
 
 // ---- files
 
-fn handle_id(f: &File) -> Option<(u64, u64)> {
+fn handle_id(f: &File) -> std::io::Result<(u64, u64)> {
     // SAFETY: the information is read into a zeroed local
     unsafe {
         let mut info: wfs::BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
         if wfs::GetFileInformationByHandle(f.as_raw_handle(), &mut info) == 0 {
-            return None;
+            return Err(std::io::Error::last_os_error());
         }
-        Some((u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+        Ok((u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
     }
 }
 
-/// Whether the open file `f` is still the one at `path`
-pub fn same_file(f: &File, path: &Path) -> bool {
-    match (handle_id(f), file_id(path)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
+fn path_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_FLAG_BACKUP_SEMANTICS: a directory opens too; no access asked for
+    let f = std::fs::OpenOptions::new().access_mode(0).custom_flags(wfs::FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+    handle_id(&f)
+}
+
+/// Whether the open file `f` is still the one at `path`: not when there's none there; an
+/// error when the filesystem can't say (a caller that tries again would never stop)
+pub fn same_file(f: &File, path: &Path) -> std::io::Result<bool> {
+    let ours = handle_id(f)?;
+    match path_id(path) {
+        Ok(theirs) => Ok(ours == theirs),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
 /// What tells the file at `path` from every other (following links): volume and file index
 pub fn file_id(path: &Path) -> Option<(u64, u64)> {
-    use std::os::windows::fs::OpenOptionsExt;
-    // FILE_FLAG_BACKUP_SEMANTICS: a directory opens too; no access asked for
-    let f = std::fs::OpenOptions::new().access_mode(0).custom_flags(wfs::FILE_FLAG_BACKUP_SEMANTICS).open(path).ok()?;
-    handle_id(&f)
+    path_id(path).ok()
 }
 
 /// Modification time: seconds since the epoch, and nanoseconds
@@ -448,28 +570,45 @@ pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
 pub fn writable(p: &Path) -> bool {
     if p.is_dir() {
         let probe = p.join(format!(".bead-probe.{}", std::process::id()));
-        let ok = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
-        let _ = std::fs::remove_file(&probe);
-        return ok;
+        let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
+        if made {
+            let _ = std::fs::remove_file(&probe);
+        }
+        return made;
     }
     std::fs::OpenOptions::new().append(true).open(p).is_ok()
 }
 
-/// A link at `link` to `target`. A symbolic link when Windows lets this user make one
-/// (Developer Mode, or an elevated shell); else what needs no privilege: a junction to a
-/// directory, a hard link to a file or, across volumes, a copy.
+/// A link at `link` to the directory `target` (which needn't be there yet). A symbolic
+/// link when Windows lets this user make one (Developer Mode, or an elevated shell); else
+/// a junction, which needs no privilege.
+pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
+    let (target, link) = (target.as_ref(), link.as_ref());
+    std::os::windows::fs::symlink_dir(target, link).or_else(|_| junction::create(std::path::absolute(link.parent().unwrap_or(Path::new("")).join(target))?, link))
+}
+
+/// A link at `link` to `target`, a directory's (`symlink_dir`) when that's what is there
+/// now. To a file: a symbolic link when allowed, else what needs no privilege: a hard
+/// link or, where there can't be one (another volume, a filesystem without them), a copy.
+/// Nothing that's at `link` already is replaced.
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
     let (target, link) = (target.as_ref(), link.as_ref());
     let full = link.parent().unwrap_or(Path::new("")).join(target);
     if full.is_dir() {
-        std::os::windows::fs::symlink_dir(target, link).or_else(|_| junction::create(std::path::absolute(&full)?, link))
-    } else {
-        std::os::windows::fs::symlink_file(target, link).or_else(|e| {
-            if !full.is_file() {
-                return Err(e);
-            }
-            std::fs::hard_link(&full, link).or_else(|_| std::fs::copy(&full, link).map(|_| ()))
-        })
+        return symlink_dir(target, link);
+    }
+    let Err(e) = std::os::windows::fs::symlink_file(target, link) else { return Ok(()) };
+    if e.kind() == std::io::ErrorKind::AlreadyExists || !full.is_file() {
+        return Err(e);
+    }
+    match std::fs::hard_link(&full, link) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            let mut from = File::open(&full)?;
+            let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(link)?;
+            std::io::copy(&mut from, &mut to).map(|_| ())
+        }
     }
 }
 
@@ -497,8 +636,8 @@ pub fn clone_file(from: &Path, to: &Path) -> std::io::Result<()> {
 pub struct Mmap(Vec<u8>);
 
 impl Mmap {
-    pub fn open(path: &Path) -> std::io::Result<Mmap> {
-        std::fs::read(path).map(Mmap)
+    pub fn open(path: &Path) -> anyhow::Result<Mmap> {
+        Ok(Mmap(std::fs::read(path)?))
     }
 
     pub fn as_bytes(&self) -> &[u8] {

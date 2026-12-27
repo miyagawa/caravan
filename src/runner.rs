@@ -406,7 +406,6 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     let foreground = spec.interactive || spec.stdin;
     if !foreground {
         cmd.stdin(Stdio::null());
-        platform::own_group(&mut cmd);
     }
 
     // capture stdout and stderr through one pipe (order preserved), read by a thread, not
@@ -432,9 +431,9 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
         readers.push((r2, Some(true)));
     }
 
-    let spawned = cmd.spawn();
+    let spawned = platform::spawn_grouped(&mut cmd, !foreground);
     drop(cmd); // closes our copies of the pipe's write end
-    let mut child = match spawned {
+    let (mut child, group) = match spawned {
         Ok(c) => c,
         Err(e) => {
             log.log(&format!("! Couldn't run {:?}: {}\n", spec.argv, e));
@@ -480,7 +479,6 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
         }
         out_rx
     });
-    let group = platform::Group::of(&child, !foreground);
     let slot = register(group.id());
     // wait for it (no polling); a watchdog kills the process group on timeout
     let timed_out = std::sync::atomic::AtomicBool::new(false);
