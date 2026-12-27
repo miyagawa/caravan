@@ -267,12 +267,14 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                         if prop == "provides" {
                             d.provides.insert(m.to_string(), if v == "undef" { None } else { Some(v.to_string()) });
                         } else {
-                            let merged = match d.requirements.get(m) {
-                                Some(old) => crate::requirements::merge_strings(old, v),
-                                // Carton reads it through CMR: `>= 0, != 1` is `!= 1`
-                                None => crate::requirements::Requirement::parse(v).map(|r| r.as_string()).unwrap_or_else(|_| v.to_string()),
-                            };
-                            d.requirements.insert(m.to_string(), merged);
+                            // Carton reads it through CMR: `>= 0, != 1` is `!= 1`, and a
+                            // requirement nothing can meet (one line's, or two lines for
+                            // one module together) dies
+                            let mut req = crate::requirements::Requirement::parse(d.requirements.get(m).map_or("0", String::as_str)).unwrap_or_default();
+                            if let Err(e) = req.add_string(v) {
+                                bail!("Could not parse snapshot file: {}'s requirement on {m} ({v}): {e}", d.name);
+                            }
+                            d.requirements.insert(m.to_string(), req.as_string());
                         }
                     } else if indent(line) <= 4 && !line.trim().is_empty() {
                         st = St::DistMeta;
