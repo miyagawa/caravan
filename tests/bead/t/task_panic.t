@@ -38,4 +38,14 @@ isnt $app->exit_code, 0, "a panicking task fails the install";
 isnt $app->exit_code, 142, "and the task waiting on it doesn't hang";
 like $app->stderr, qr/bead panicked/, "the failure says so" or diag $app->stderr;
 
+# a panic outside a step (in what's done between them) loses its task: the run ends with
+# an error rather than waiting for it
+{
+    local $ENV{BEAD_TEST_PANIC_DONE} = "./plain";
+    $app->cmd(@limit, $bead, "cpanm", "-n", "-L", "lib3", "./plain", "./plain");
+}
+isnt $app->exit_code, 0, "a panic between a task's steps fails the install";
+isnt $app->exit_code, 142, "and the run doesn't hang";
+like $app->stderr, qr/Installing \.\/plain failed: bead panicked between its steps/, "the failure says so" or diag $app->stderr;
+
 done_testing;

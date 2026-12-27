@@ -63,6 +63,10 @@ struct Queues {
     /// tasks started and not done
     live: usize,
     stop: bool,
+    /// a worker panicked between steps, and its task couldn't be failed for it (it was done
+    /// already, or failing it panicked): what it said. The count of live tasks may never
+    /// reach zero, so `drain` ends here
+    broken: Option<String>,
     /// waiting task -> how many of the tasks it waits for are left, and its next step
     parked: HashMap<TaskId, (usize, Box<Work>, Cont)>,
     /// task -> the tasks waiting for it
@@ -153,12 +157,13 @@ impl Sched {
         Extra(self, n)
     }
 
-    /// Wait until every task is done
-    fn drain(&self) {
+    /// Wait until every task is done, or a worker panicked between steps: then what it said
+    fn drain(&self) -> Option<String> {
         let mut q = self.lock();
-        while q.live > 0 {
+        while q.live > 0 && q.broken.is_none() {
             q = self.cv.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        q.broken.take()
     }
 }
 
@@ -195,7 +200,9 @@ impl Engine {
         // them either way
         let _stop = StopWorkers(&self.sched);
         let out = run();
-        self.sched.drain();
+        if let Some(said) = self.sched.drain() {
+            panic!("bead panicked between a task's steps ({said}). This is a bug in bead.");
+        }
         crate::trace::mark(|| format!("workers: peak {} of {workers} busy", self.sched.lock().peak));
         out
     }
@@ -239,7 +246,14 @@ impl Engine {
                 q.busy += 1;
                 q.peak = q.peak.max(q.busy);
             }
-            match run {
+            // a step's own panic fails its task (run_step_of). One in the bookkeeping around
+            // it would lose the task, and the run would wait for it for good: the task is
+            // failed here, as for a step's
+            let (id, module) = match &run {
+                Run::Plain(w, _) | Run::Io(w, _) => (w.id, w.module.clone()),
+                Run::Cpu(item) => (item.work.id, item.work.module.clone()),
+            };
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match run {
                 Run::Plain(w, c) => self.run_chain(w, c),
                 Run::Io(w, c) => {
                     self.run_chain(w, c);
@@ -256,8 +270,24 @@ impl Engine {
                         self.dispatch(next);
                     }
                 }
+            }));
+            if let Err(p) = ran {
+                let said = panic_message(&*p).to_string();
+                let lost = !self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done.contains_key(&id);
+                let failed = lost
+                    && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        Job::new(&self.log).fail(&format!("Installing {module} failed: bead panicked between its steps ({said}). This is a bug in bead."), true);
+                        self.task_done(id, DepOutcome::Failed);
+                    }))
+                    .is_ok();
+                // its outcome was recorded, or can't be: the count of tasks may be off
+                if !failed {
+                    self.sched.lock().broken.get_or_insert(said);
+                }
             }
-            self.sched.lock().busy -= 1;
+            let mut q = self.sched.lock();
+            q.busy -= 1;
+            drop(q);
             self.sched.cv.notify_all();
         }
     }
@@ -305,6 +335,10 @@ impl Engine {
         loop {
             next = match next {
                 Next::Done(work, outcome) => {
+                    // a test hook: a bug between a task's steps (tests/bead/t/task_panic.t)
+                    if std::env::var_os("BEAD_TEST_PANIC_DONE").is_some_and(|m| m.to_str() == Some(work.module.as_str())) {
+                        panic!("BEAD_TEST_PANIC_DONE {}", work.module);
+                    }
                     let id = work.id;
                     // its build lock goes before its waiters do
                     drop(work);
