@@ -21,11 +21,18 @@
 //!
 //! [exec]
 //! keep-perl5lib = true
+//!
+//! [[audit.ignore]]
+//! id = "CPANSA-Foo-2024-01"
+//! reason = "patched in our Foo 1.201"
+//! until = "2027-06-30"
 //! ```
 //!
 //! Only these keys: any other is an error naming the file and line, so a typo never turns a
-//! policy off. What would weaken integrity or the audit (`no-integrity`, audit settings,
-//! `force`) and hooks or commands are refused. Each key has a BEAD_ variable (`ENV`), and
+//! policy off. What would weaken integrity or the audit (`no-integrity`, turning the audit
+//! off, `force`) and hooks or commands are refused; `[[audit.ignore]]` acknowledges one
+//! advisory by id, with a reason (required) and an optional `until` date (PER-241), and
+//! has no variable or flag. Each key has a BEAD_ variable (`ENV`), and
 //! the command line wins over it where a flag exists, which wins over the file; each setting
 //! is taken on its own, and a higher layer's list replaces the file's. A `cooldown-exempt`
 //! entry is one module or dist name: one with a comma or whitespace is an error. Only the
@@ -71,6 +78,19 @@ pub struct Config {
     pub retries: Option<Setting<u32>>,
     pub perl_download: Option<Setting<bool>>,
     pub keep_perl5lib: Option<Setting<bool>>,
+    /// `[[audit.ignore]]`: the advisories the project acknowledges, in file order
+    pub audit_ignore: Vec<AuditIgnore>,
+}
+
+/// An `[[audit.ignore]]` entry: one advisory id the audit doesn't report, and why
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuditIgnore {
+    pub id: String,
+    pub reason: String,
+    /// "YYYY-MM-DD": from this date on (UTC) the advisory reports again
+    pub until: Option<String>,
+    /// the entry's line (its `id`'s)
+    pub line: usize,
 }
 
 impl Config {
@@ -116,11 +136,15 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
     ("exec", &[("keep-perl5lib", "BEAD_KEEP_PERL5LIB")]),
 ];
 
+/// The keys an `[[audit.ignore]]` entry takes
+const IGNORE_KEYS: &[&str] = &["id", "reason", "until"];
+
 /// What a table takes, for an unknown key's message
 fn takes(table: Option<&str>) -> String {
     match table.and_then(|t| ENV.iter().find(|(n, _)| *n == t)) {
         Some((t, keys)) => format!("; [{t}] takes {}", keys.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")),
-        None => format!("; bead.toml takes {}", ENV.iter().map(|(t, _)| format!("[{t}]")).collect::<Vec<_>>().join(", ")),
+        None if table == Some("audit") => "; [audit] takes ignore ([[audit.ignore]] entries)".to_string(),
+        None => format!("; bead.toml takes {}, [[audit.ignore]]", ENV.iter().map(|(t, _)| format!("[{t}]")).collect::<Vec<_>>().join(", ")),
     }
 }
 
@@ -135,7 +159,9 @@ fn not_taken(table: Option<&str>, key: &str) -> String {
     match (table, key) {
         (_, "no-integrity" | "integrity" | "no-verify") => "bead.toml can't turn off integrity checks".to_string(),
         (_, "force") => "bead.toml can't make failed tests install (use -f on the command line)".to_string(),
-        (Some("audit"), _) | (None, "audit" | "no-audit") => "bead.toml can't change or suppress the audit".to_string(),
+        (Some("audit"), "disable" | "off" | "skip" | "enable" | "enabled" | "fail-on") | (None, "no-audit") => {
+            "bead.toml can't turn off the audit: [[audit.ignore]] acknowledges one advisory, with a reason".to_string()
+        }
         (_, "hooks" | "hook" | "commands" | "command" | "scripts" | "script" | "run" | "exec") => "bead.toml runs no hooks or commands".to_string(),
         (_, "mirror" | "mirrors") => format!("unknown key `{name}`: the cpanfile's `mirror` sets the project's mirror{hint}"),
         (_, "perl") | (Some("perl"), "version" | "pin") => format!("unknown key `{name}`: .perl-version pins the perl, and the cpanfile's `requires 'perl'` sets the minimum{hint}"),
@@ -177,6 +203,96 @@ fn bad_exempt(v: &DeValue) -> Option<(usize, String)> {
     })
 }
 
+/// A calendar date as "YYYY-MM-DD", from a TOML date (`2027-06-30`) or a string
+fn date(v: &DeValue) -> Option<String> {
+    let s = match v {
+        DeValue::Datetime(d) if d.time.is_none() && d.offset.is_none() => d.date?.to_string(),
+        DeValue::String(s) => s.to_string(),
+        _ => return None,
+    };
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !s.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
+        return None;
+    }
+    let (y, m, d): (u32, u32, u32) = (s[..4].parse().ok()?, s[5..7].parse().ok()?, s[8..].parse().ok()?);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    (1..=days).contains(&d).then_some(s)
+}
+
+/// `[audit]`: `ignore`, a list of `[[audit.ignore]]` entries, each an advisory id and a
+/// reason, with an optional `until` date; an id twice is an error
+fn audit_table(text: &str, t: &DeTable, out: &mut Vec<AuditIgnore>, errors: &mut Vec<(usize, String)>) {
+    for (k, v) in t.iter() {
+        let kline = line_of(text, k.span().start);
+        let key = k.get_ref().as_ref();
+        if key != "ignore" {
+            errors.push((kline, not_taken(Some("audit"), key)));
+            continue;
+        }
+        let entries = match v.get_ref() {
+            DeValue::Array(a) if a.iter().all(|e| matches!(e.get_ref(), DeValue::Table(_))) => a,
+            other => {
+                errors.push((kline, format!("audit.ignore must be a list of [[audit.ignore]] tables, each with an id and a reason, not {}", kind(other))));
+                continue;
+            }
+        };
+        for e in entries.iter() {
+            let DeValue::Table(e) = e.get_ref() else { continue };
+            let mut line = line_of(text, e.iter().next().map_or(v.span().start, |(k, _)| k.span().start));
+            let (mut id, mut reason, mut until) = (None, None, None);
+            let mut bad = vec![];
+            for (k, v) in e.iter() {
+                let l = line_of(text, k.span().start);
+                let val = v.get_ref();
+                match k.get_ref().as_ref() {
+                    "id" => match val {
+                        DeValue::String(s) if !s.trim().is_empty() && !s.contains(char::is_whitespace) => {
+                            id = Some(s.to_string());
+                            line = l;
+                        }
+                        _ => bad.push((l, format!("audit.ignore id must be an advisory id such as \"CPANSA-Foo-2024-01\", not {}", if let DeValue::String(s) = val { format!("{:?}", s.as_ref()) } else { kind(val).to_string() }))),
+                    },
+                    "reason" => match val {
+                        DeValue::String(s) => reason = Some((l, s.trim().to_string())),
+                        _ => bad.push((l, format!("audit.ignore reason must be a string, not {}", kind(val)))),
+                    },
+                    "until" => match date(val) {
+                        Some(d) => until = Some(d),
+                        None => bad.push((l, format!("audit.ignore until must be a date such as 2027-06-30, not {}", if let DeValue::String(s) = val { format!("{:?}", s.as_ref()) } else { kind(val).to_string() }))),
+                    },
+                    other => bad.push((l, format!("unknown key `audit.ignore.{other}`; [[audit.ignore]] takes {}", IGNORE_KEYS.join(", ")))),
+                }
+            }
+            let name = id.as_deref().map_or(String::new(), |i| format!(" {i}"));
+            if id.is_none() && !bad.iter().any(|(_, m): &(usize, String)| m.starts_with("audit.ignore id ")) {
+                bad.push((line, "audit.ignore entry has no id: give the advisory's id, such as id = \"CPANSA-Foo-2024-01\"".to_string()));
+            }
+            match &reason {
+                Some((_, r)) if !r.is_empty() => {}
+                Some((l, _)) => bad.push((*l, format!("audit.ignore entry{name}: reason is empty: say why the advisory doesn't apply"))),
+                None => bad.push((line, format!("audit.ignore entry{name} has no reason: say why the advisory doesn't apply, as reason = \"...\""))),
+            }
+            if let Some(i) = &id
+                && let Some(first) = out.iter().find(|x| x.id == *i)
+            {
+                bad.push((line, format!("audit.ignore entry {i}: already acknowledged on line {}", first.line)));
+            }
+            if bad.is_empty() {
+                out.push(AuditIgnore { id: id.unwrap_or_default(), reason: reason.map(|(_, r)| r).unwrap_or_default(), until, line });
+            } else {
+                errors.extend(bad);
+            }
+        }
+    }
+}
+
 /// Parse bead.toml's text; errors are `path:line: message`, one per line
 pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
     let at = |line: usize| format!("{}:{line}", path.display());
@@ -191,6 +307,13 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
     for (k, v) in root.get_ref().iter() {
         let kline = line_of(text, k.span().start);
         let table = k.get_ref().as_ref();
+        if table == "audit" {
+            match v.get_ref() {
+                DeValue::Table(t) => audit_table(text, t, &mut c.audit_ignore, &mut errors),
+                other => errors.push((kline, format!("audit must be a table ([[audit.ignore]] entries), not {}", kind(other)))),
+            }
+            continue;
+        }
         let known = ENV.iter().any(|(t, _)| *t == table);
         let t = match v.get_ref() {
             DeValue::Table(t) if known => t,
@@ -405,7 +528,7 @@ mod tests {
         let e = p("[exec]\nkeep-perl5lib = true\nnope = 1\n").unwrap_err();
         assert_eq!(e, "/p/bead.toml:3: unknown key `exec.nope`; [exec] takes keep-perl5lib");
         let e = p("[build]\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:1: unknown key `build`; bead.toml takes [install], [perl], [exec]");
+        assert_eq!(e, "/p/bead.toml:1: unknown key `build`; bead.toml takes [install], [perl], [exec], [[audit.ignore]]");
         let e = p("[install]\nprefs = [\"x\"]\n").unwrap_err();
         assert!(e.contains("unknown key `install.prefs`: vendor/prefs holds the project's distroprefs, and install.distroprefs names more directories"), "{e}");
         let e = p("[install]\nno-integrity = true\n").unwrap_err();
@@ -413,7 +536,11 @@ mod tests {
         let e = p("\n[install]\nforce = true\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:3: bead.toml can't make failed tests install"), "{e}");
         let e = p("[audit]\nignore = [\"CVE-1\"]\n").unwrap_err();
-        assert!(e.starts_with("/p/bead.toml:1: bead.toml can't change or suppress the audit"), "{e}");
+        assert!(e.starts_with("/p/bead.toml:2: audit.ignore must be a list of [[audit.ignore]] tables"), "{e}");
+        let e = p("[audit]\ndisable = true\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: bead.toml can't turn off the audit"), "{e}");
+        let e = p("no-audit = true\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:1: bead.toml can't turn off the audit"), "{e}");
         let e = p("[install]\ntest = true\n[hooks]\npre-install = \"rm -rf /\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:3: bead.toml runs no hooks or commands"), "{e}");
         let e = p("[install]\nmirror = \"http://x\"\n").unwrap_err();
@@ -425,6 +552,39 @@ mod tests {
         // every error, in line order
         let e = p("[install]\nzzz = 1\naaa = 2\n").unwrap_err();
         assert_eq!(e.lines().map(|l| l.split(": ").next().unwrap()).collect::<Vec<_>>(), ["/p/bead.toml:2", "/p/bead.toml:3"]);
+    }
+
+    #[test]
+    fn audit_ignore() {
+        let c = p("[install]\ntest = true\n\n[[audit.ignore]]\nid = \"CPANSA-Foo-2024-01\"\nreason = \"patched in our Foo 1.201\"\nuntil = \"2027-06-30\"\n\n[[audit.ignore]]\nreason = \" not used \"\nid = \"CVE-2025-1\"\nuntil = 2028-02-29\n").unwrap();
+        assert_eq!(
+            c.audit_ignore,
+            vec![
+                AuditIgnore { id: "CPANSA-Foo-2024-01".into(), reason: "patched in our Foo 1.201".into(), until: Some("2027-06-30".into()), line: 5 },
+                AuditIgnore { id: "CVE-2025-1".into(), reason: "not used".into(), until: Some("2028-02-29".into()), line: 11 },
+            ]
+        );
+        assert_eq!(p("[[audit.ignore]]\nid = \"X\"\nreason = \"r\"\n").unwrap().audit_ignore[0].until, None);
+        let e = p("[[audit.ignore]]\nid = \"X\"\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:2: audit.ignore entry X has no reason: say why the advisory doesn't apply, as reason = \"...\"");
+        let e = p("[[audit.ignore]]\nid = \"X\"\nreason = \"  \"\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:3: audit.ignore entry X: reason is empty: say why the advisory doesn't apply");
+        let e = p("[[audit.ignore]]\nreason = \"r\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: audit.ignore entry has no id"), "{e}");
+        let e = p("[[audit.ignore]]\nid = \"X\"\nreason = \"r\"\nexpires = \"2027-01-01\"\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:4: unknown key `audit.ignore.expires`; [[audit.ignore]] takes id, reason, until");
+        for bad in ["\"2027-02-30\"", "\"2027-6-30\"", "\"tomorrow\"", "2027-06-30T00:00:00Z", "20270630"] {
+            let e = p(&format!("[[audit.ignore]]\nid = \"X\"\nreason = \"r\"\nuntil = {bad}\n")).unwrap_err();
+            assert!(e.starts_with("/p/bead.toml:4: audit.ignore until must be a date such as 2027-06-30, not "), "{bad}: {e}");
+        }
+        let e = p("[[audit.ignore]]\nid = \"X\"\nreason = \"r\"\n[[audit.ignore]]\nid = \"X\"\nreason = \"again\"\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:5: audit.ignore entry X: already acknowledged on line 2");
+        let e = p("[[audit.ignore]]\nid = \"\"\nreason = \"r\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: audit.ignore id must be an advisory id"), "{e}");
+        let e = p("[audit]\nfoo = 1\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:2: unknown key `audit.foo`; [audit] takes ignore ([[audit.ignore]] entries)");
+        let e = p("audit = 1\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:1: audit must be a table"), "{e}");
     }
 
     #[test]

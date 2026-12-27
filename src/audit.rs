@@ -25,6 +25,14 @@
 //! reads as `==V`, as MetaCPAN reads it. Unlike CPAN::Audit, the snapshot's version itself
 //! is checked, not the releases the data lists, so a release newer than the data is still
 //! caught by an open range.
+//!
+//! A project's bead.toml acknowledges single advisories (`[[audit.ignore]]`, PER-241): an
+//! entry's id isn't reported for any dist, by `bead audit`, `--fix` or the checks other
+//! commands make, and doesn't count toward `bead audit`'s exit status; `bead audit` says
+//! how many it hid, and `--json` lists them. An entry's `until` date is UTC, and its
+//! acknowledgement ends as that date starts: from then on the advisory reports again,
+//! saying the acknowledgement expired. An entry whose id affects no snapshot dist is
+//! warned about (once both feeds were read), not an error.
 
 use crate::version::{is_lax, Version};
 use anyhow::{anyhow, Result};
@@ -290,6 +298,18 @@ impl std::fmt::Display for Missing {
 
 impl std::error::Error for Missing {}
 
+/// An advisory a project's bead.toml acknowledges (`[[audit.ignore]]`)
+#[derive(Clone, Debug)]
+pub struct Ack {
+    pub id: String,
+    pub reason: String,
+    /// "YYYY-MM-DD" (UTC): reported again from this date on
+    pub until: Option<String>,
+    /// `path:line` of the entry
+    pub at: String,
+}
+
+#[derive(Default)]
 pub struct Data {
     pub advisories: BTreeMap<String, Vec<Advisory>>,
     /// the release file's date, and the newest advisory in the live feed
@@ -297,9 +317,40 @@ pub struct Data {
     pub live_newest: Option<String>,
     /// with Fetch::CachedOnly: the feeds that aren't cached yet
     pub missing: Vec<String>,
+    /// a feed couldn't be read: stale acknowledgements aren't warned about
+    pub partial: bool,
+    /// the project's bead.toml acknowledgements
+    pub acks: Vec<Ack>,
+    /// "YYYY-MM-DD", UTC: what `until` is compared with
+    pub today: String,
 }
 
-pub fn load_data(cache: &Path, fetch: Fetch) -> Result<Data> {
+/// Today's date in UTC, "YYYY-MM-DD"
+pub fn today_utc() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    // civil from days (Howard Hinnant)
+    let z = (secs / 86400) as i64 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The advisory data, with the acknowledgements of the project's bead.toml (`toml`): every
+/// command that reports advisories gets them here
+pub fn load_data(cache: &Path, fetch: Fetch, toml: Option<&crate::bead_toml::Config>) -> Result<Data> {
+    let mut data = load_feeds(cache, fetch)?;
+    data.acks = toml.map(|c| c.audit_ignore.iter().map(|i| Ack { id: i.id.clone(), reason: i.reason.clone(), until: i.until.clone(), at: c.at(i.line) }).collect()).unwrap_or_default();
+    data.today = today_utc();
+    Ok(data)
+}
+
+fn load_feeds(cache: &Path, fetch: Fetch) -> Result<Data> {
     // --cached is offline: the copies cached before (PER-155). Mirror-only fetches them, as
     // the feeds are fetched whole and send no package names
     let fetch = if crate::sources::allowed(crate::sources::Service::Cpansa) { fetch } else { Fetch::CachedOnly };
@@ -327,6 +378,7 @@ pub fn load_data(cache: &Path, fetch: Fetch) -> Result<Data> {
         }
         eprintln!("! {e:#}: checking with the other source only");
     }
+    let partial = rel.is_err() || live.is_err();
     let release_date = rel.as_ref().ok().and_then(|v| opt(&v["meta"]["date"]));
     let release = rel.as_ref().map(from_release).unwrap_or_default();
     let live = live.as_ref().map(from_live).unwrap_or_default();
@@ -335,7 +387,7 @@ pub fn load_data(cache: &Path, fetch: Fetch) -> Result<Data> {
     for a in merge(release, live) {
         advisories.entry(a.dist.clone()).or_default().push(a);
     }
-    Ok(Data { advisories, release_date, live_newest, missing })
+    Ok(Data { advisories, release_date, live_newest, missing, partial, ..Data::default() })
 }
 
 fn dists(n: usize) -> String {
@@ -362,12 +414,76 @@ pub struct Hit<'a> {
 }
 
 impl Data {
-    /// The advisories affecting `version` of `dist`, most severe first
+    /// The advisories affecting `version` of `dist` that bead.toml doesn't acknowledge, most
+    /// severe first
     pub fn affecting(&self, dist: &str, version: &str) -> Vec<&Advisory> {
+        let mut found = self.affecting_all(dist, version);
+        found.retain(|a| self.acknowledged(&a.id).is_none());
+        found
+    }
+
+    /// Every advisory affecting `version` of `dist`, acknowledged or not
+    fn affecting_all(&self, dist: &str, version: &str) -> Vec<&Advisory> {
         let mut found: Vec<&Advisory> = self.advisories.get(dist).into_iter().flatten().filter(|a| a.affects(version)).collect();
         found.sort_by(|a, b| severity_rank(a.severity.as_deref()).cmp(&severity_rank(b.severity.as_deref())).then(b.reported.cmp(&a.reported)).then(a.id.cmp(&b.id)));
         found
     }
+
+    /// bead.toml's acknowledgement of advisory `id`, while in effect (before its `until`)
+    pub fn acknowledged(&self, id: &str) -> Option<&Ack> {
+        self.acks.iter().find(|a| a.id == id && a.until.as_ref().is_none_or(|u| self.today < *u))
+    }
+
+    /// bead.toml's acknowledgement of advisory `id`, once its `until` has come
+    pub fn expired(&self, id: &str) -> Option<&Ack> {
+        self.acks.iter().find(|a| a.id == id && a.until.as_ref().is_some_and(|u| self.today >= *u))
+    }
+}
+
+/// A snapshot dist's advisory that bead.toml acknowledges
+pub struct Acked<'a> {
+    pub dist: String,
+    pub version: String,
+    pub pathname: String,
+    pub advisory: &'a Advisory,
+    pub ack: &'a Ack,
+}
+
+/// The snapshot's advisories bead.toml acknowledges, and the acknowledgements whose id
+/// affects no snapshot dist (none when a feed couldn't be read: the id may be in it)
+pub fn acknowledged<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) -> (Vec<Acked<'a>>, Vec<&'a Ack>) {
+    let mut acked = vec![];
+    let mut seen: HashSet<&str> = HashSet::new();
+    for d in &snapshot.dists {
+        let (dist, version) = dist_version(d);
+        if dist.is_empty() || data.acks.is_empty() {
+            continue;
+        }
+        for a in data.affecting_all(&dist, &version) {
+            if data.acks.iter().any(|k| k.id == a.id) {
+                seen.insert(a.id.as_str());
+            }
+            if let Some(ack) = data.acknowledged(&a.id) {
+                acked.push(Acked { dist: dist.clone(), version: version.clone(), pathname: d.pathname.clone(), advisory: a, ack });
+            }
+        }
+    }
+    let stale = if data.partial { vec![] } else { data.acks.iter().filter(|k| !seen.contains(k.id.as_str())).collect() };
+    (acked, stale)
+}
+
+/// `bead audit`'s line for the advisories bead.toml hid, and a warning for each stale entry
+pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot) -> Option<String> {
+    let (acked, stale) = acknowledged(data, snapshot);
+    for k in stale {
+        eprintln!("! {}: audit.ignore {} matches no advisory affecting cpanfile.snapshot; the entry can go", k.at, k.id);
+    }
+    if acked.is_empty() {
+        return None;
+    }
+    let n = acked.len();
+    let ids: Vec<String> = acked.iter().map(|a| format!("{} ({} {})", a.advisory.id, a.dist, a.version)).collect();
+    Some(format!("{n} advisor{} acknowledged in bead.toml: {}", if n == 1 { "y" } else { "ies" }, ids.join(", ")))
 }
 
 /// A snapshot dist's name and version (`SnapshotDist::info`)
@@ -408,17 +524,28 @@ pub fn count(advisories: &[&Advisory]) -> String {
 }
 
 /// `bead audit [--json] [--offline]`: Ok(true) when a dist is affected
-pub fn run(snapshot: &crate::snapshot::Snapshot, cache: &Path, json_out: bool, offline: bool) -> Result<bool> {
-    let data = load_data(cache, if offline { Fetch::CachedOnly } else { Fetch::Refresh })?;
+pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, json_out: bool) -> Result<bool> {
     for m in &data.missing {
         eprintln!("! {m}: checking with the other source only");
     }
-    let (hits, checked) = affected(&data, snapshot);
+    let (hits, checked) = affected(data, snapshot);
     let hits: Vec<(String, String, String, Vec<&Advisory>)> = hits.into_iter().map(|h| (h.dist, h.version, h.pathname, h.advisories)).collect();
     let sources = json!({"release_file": data.release_date, "live_feed_newest": data.live_newest});
     if json_out {
-        let dists: Vec<Value> = hits.iter().map(|(dist, ver, path, adv)| json!({"dist": dist, "version": ver, "pathname": path, "advisories": adv.iter().map(|a| a.to_json()).collect::<Vec<_>>()})).collect();
-        println!("{}", serde_json::to_string_pretty(&json!({"checked": checked, "affected": dists, "sources": sources}))?);
+        let adv_json = |a: &Advisory| {
+            let mut v = a.to_json();
+            if let Some(k) = data.expired(&a.id) {
+                v["acknowledgement_expired"] = json!(k.until);
+            }
+            v
+        };
+        let dists: Vec<Value> = hits.iter().map(|(dist, ver, path, adv)| json!({"dist": dist, "version": ver, "pathname": path, "advisories": adv.iter().map(|a| adv_json(a)).collect::<Vec<_>>()})).collect();
+        let (acked, stale) = acknowledged(data, snapshot);
+        for k in stale {
+            eprintln!("! {}: audit.ignore {} matches no advisory affecting cpanfile.snapshot; the entry can go", k.at, k.id);
+        }
+        let acked: Vec<Value> = acked.iter().map(|a| json!({"id": a.advisory.id, "dist": a.dist, "version": a.version, "pathname": a.pathname, "reason": a.ack.reason, "until": a.ack.until})).collect();
+        println!("{}", serde_json::to_string_pretty(&json!({"checked": checked, "affected": dists, "acknowledged": acked, "sources": sources}))?);
         return Ok(!hits.is_empty());
     }
     for (dist, ver, _, adv) in &hits {
@@ -436,13 +563,20 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, cache: &Path, json_out: bool, o
             if let Some(r) = a.references.first() {
                 println!("    {r}");
             }
+            if let Some(k) = data.expired(&a.id) {
+                println!("    its acknowledgement in bead.toml expired on {}", k.until.as_deref().unwrap_or_default());
+            }
         }
     }
     let n: usize = hits.iter().map(|h| h.3.len()).sum();
+    let acked = acknowledged_report(data, snapshot);
     if hits.is_empty() {
-        println!("No known advisories for the {}", dists(checked));
+        println!("No {} advisories for the {}", if acked.is_some() { "open" } else { "known" }, dists(checked));
     } else {
         println!("{n} advisor{} for {} of the {}", if n == 1 { "y" } else { "ies" }, hits.len(), dists(checked));
+    }
+    if let Some(l) = acked {
+        println!("{l}");
     }
     let mut src = vec![];
     if let Some(d) = &data.release_date {
@@ -568,5 +702,36 @@ mod tests {
         assert_eq!(m[0].fixed, vec![">=1.5".to_string()]);
         assert!(m[1].fixed.is_empty());
         assert!(m[1].affects("2.0"));
+    }
+
+    #[test]
+    fn acknowledgements() {
+        let adv = |id: &str| Advisory {
+            id: id.into(),
+            dist: "Foo".into(),
+            cves: vec![],
+            severity: None,
+            description: String::new(),
+            reported: None,
+            affected: vec!["<2".into()],
+            fixed: vec![],
+            references: vec![],
+            source: "release",
+        };
+        let ack = |id: &str, until: Option<&str>| Ack { id: id.into(), reason: "r".into(), until: until.map(String::from), at: "bead.toml:1".into() };
+        let data = Data {
+            advisories: [("Foo".to_string(), vec![adv("A"), adv("B"), adv("C")])].into_iter().collect(),
+            acks: vec![ack("A", None), ack("B", Some("2027-06-30")), ack("C", Some("2027-06-29"))],
+            today: "2027-06-29".into(),
+            ..Data::default()
+        };
+        // C's until is today: it reports again as the day starts
+        let ids: Vec<&str> = data.affecting("Foo", "1.0").iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["C"]);
+        assert!(data.acknowledged("B").is_some() && data.acknowledged("C").is_none());
+        assert_eq!(data.expired("C").and_then(|k| k.until.as_deref()), Some("2027-06-29"));
+        assert!(data.expired("A").is_none() && data.expired("B").is_none());
+        let t = today_utc();
+        assert!(t.len() == 10 && t.as_str() > "2026-01-01", "{t}");
     }
 }

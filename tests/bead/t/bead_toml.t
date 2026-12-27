@@ -1,7 +1,8 @@
 # bead: bead.toml (PER-144), a project's committed defaults for the main CLI's settings:
 # [install] cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable,
 # show-logs; [perl] download; [exec] keep-perl5lib. Any other key is an error naming the
-# file and line; integrity, audit, force and hooks are refused. The command line, then the
+# file and line; integrity, turning the audit off, force and hooks are refused
+# ([[audit.ignore]] acknowledges one advisory: t/audit_ignore.t). The command line, then the
 # environment (a BEAD_ variable for each key), win over it, each key on its own, and a
 # higher layer's list replaces a lower one's (an empty one clears it). BEAD_TRACE says where
 # each setting came from. Only the bead.toml next to the project's cpanfile counts, only for
@@ -104,7 +105,8 @@ subtest 'unknown and refused keys' => sub {
     $fails->("[install]\ntest = true\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries$}m, "an unknown key");
     $fails->("[install]\nno-integrity = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off integrity checks}, "no-integrity");
     $fails->("[install]\ntest = true\nforce = true\n", qr{\S+/bead\.toml:3: bead\.toml can't make failed tests install}, "force");
-    $fails->("[audit]\nignore = [\"CVE-2020-1\"]\n", qr{\S+/bead\.toml:1: bead\.toml can't change or suppress the audit}, "audit suppression");
+    $fails->("[audit]\ndisable = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off the audit}, "audit suppression");
+    $fails->("[audit]\nignore = [\"CVE-2020-1\"]\n", qr{\S+/bead\.toml:2: audit\.ignore must be a list of \[\[audit\.ignore\]\] tables}, "audit.ignore needs entries with a reason");
     $fails->("[hooks]\npre-install = \"make\"\n", qr{\S+/bead\.toml:1: bead\.toml runs no hooks or commands}, "hooks");
     $fails->("[perl]\ndownload = true\nversion = \"5.40\"\n", qr{^error: \S+/bead\.toml:3: unknown key `perl\.version`: \.perl-version pins the perl.*; \[perl\] takes download$}m, "an unknown key in [perl]");
     $fails->("[exec]\nkeep-perl5lib = \"yes\"\n", qr{\S+/bead\.toml:2: exec\.keep-perl5lib must be true or false, not a string}, "a bad value in [exec]");

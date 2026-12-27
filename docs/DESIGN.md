@@ -1344,6 +1344,21 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   release, or whose advisories no release fixes (affected range open above, no fixed
   range), get one line between them, `! N dists have advisories with no fixed release yet`,
   as they'd show on every run; `bead audit` lists each.
+- Acknowledged advisories (PER-241): bead.toml's `[[audit.ignore]]` entries (`id`, `reason`
+  required, `until` optional), one advisory id each, whichever dist it's on. Every command
+  that reports advisories reads them through one place, `App::advisory_data`
+  (`audit::load_data` with the project's bead.toml), and `Data::affecting` leaves the
+  acknowledged ones out, so `bead audit`, `--fix` (no update for them, no exit 1), update's
+  report, list --outdated and diff agree. `bead audit` says how many it left out
+  (`N advisories acknowledged in bead.toml: ID (Dist Ver), ...`); `--json` lists them in
+  `acknowledged` (id, dist, version, pathname, reason, until) and marks an advisory whose
+  acknowledgement expired with `acknowledgement_expired`. `until` is a UTC date, and the
+  acknowledgement ends as that day starts (`today >= until` reports it again, with `its
+  acknowledgement in bead.toml expired on DATE`): a day early rather than a day late. An
+  entry whose id affects no snapshot dist warns (`path:line`), unless a feed couldn't be read
+  (the id may be in it). bead.toml only, committed and reviewed: no variable or flag, as with
+  the other audit and integrity switches. The other checks stay quiet about what they left
+  out; `bead audit` lists it.
 - `bead list --outdated --dev` (PER-223, Carton #296): the snapshot's CPAN dists' newest
   developer releases (MetaCPAN maturity "developer": TRIAL and underscore versions), which
   02packages never lists, from MetaCPAN's release search (`cooldown::dev_releases`): one
@@ -1484,9 +1499,12 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   allowlist (`bead_toml::ENV`): `[install]` `cooldown`, `cooldown-exempt`, `features`,
   `test`, `mirror-only`, `distroprefs`, `disable`, `show-logs`, `configure-timeout`,
   `build-timeout`, `test-timeout`, `retries`; `[perl]` `download`;
-  `[exec]` `keep-perl5lib`. Any other key is an error with `path:line` naming what its
-  table takes, and the ones that would weaken integrity or the audit (`no-integrity`,
-  `[audit]`, `force`) or run commands (hooks, `exec = "..."`) say they're refused.
+  `[exec]` `keep-perl5lib`; `[[audit.ignore]]` (no variable; see Acknowledged advisories).
+  Any other key is an error with `path:line` naming what its table takes, and the ones that
+  would weaken integrity or the audit (`no-integrity`, `no-audit`, `[audit]` `disable`,
+  `force`) or run commands (hooks, `exec = "..."`) say they're refused. An `[[audit.ignore]]`
+  entry without an id or a reason, with an unknown key, a `until` that isn't a calendar
+  date (`2027-06-30`, a TOML date or a string), or an id given twice is an error too.
   `distroprefs` paths resolve from the file's directory, made absolute when parsed.
   Precedence: command line > environment > bead.toml > default (`bead_toml::pick`, which
   traces the winner), a higher layer's list replacing a lower one's (`--no-features`,

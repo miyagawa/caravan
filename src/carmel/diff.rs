@@ -67,7 +67,7 @@ impl App {
             println!("{}", c.summary());
         }
         // the cache only, and nothing said when there's none (BEAD_NO_AUDIT=1: no section)
-        if let Some(data) = crate::audit::passive_enabled().then(|| crate::audit::load_data(&cache_dir(), crate::audit::Fetch::CachedOnly).ok()).flatten() {
+        if let Some(data) = crate::audit::passive_enabled().then(|| self.advisory_data(crate::audit::Fetch::CachedOnly).ok()).flatten() {
             let lines = advisory_changes(&data, &changes);
             if !lines.is_empty() {
                 println!();

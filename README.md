@@ -444,11 +444,18 @@ download = false                   # never download a missing perl
 
 [exec]
 keep-perl5lib = true               # bead exec and bead run keep the shell's PERL5LIB
+
+[[audit.ignore]]                   # acknowledge one security advisory
+id = "CPANSA-Foo-2024-01"
+reason = "patched in our Foo 1.201"
+until = "2027-06-30"               # optional: reported again from this date on
 ```
 
 These keys are all it takes. Any other key is an error that names the file
 and line, so a typo can't switch a setting off. bead.toml can't turn off integrity
-checks or the security audit, force failed tests to install, or run commands. The
+checks or the security audit, force failed tests to install, or run commands;
+[`[[audit.ignore]]`](#acknowledge-an-advisory) acknowledges one advisory at a time,
+and has no environment variable or command-line option. The
 cpanfile keeps the requirements and mirrors, `.perl-version` the perl.
 `distroprefs` paths are relative to the bead.toml's directory.
 
@@ -624,6 +631,31 @@ remaining issues. If the cpanfile alone blocks a fix, `bead audit --fix --force`
 can **change the cpanfile** to allow it. A requirement from another distribution
 or a [release cooldown](#wait-before-taking-new-releases) can still block the
 update. The command exits with status 1 if any advisories remain open.
+
+#### Acknowledge an advisory
+
+When an advisory doesn't apply to the project (the dist is patched on your own
+repository, or the project doesn't use the affected code), acknowledge it in
+[bead.toml](#share-project-settings-in-beadtoml), one entry per advisory id:
+
+```toml
+[[audit.ignore]]
+id = "CPANSA-Foo-2024-01"
+reason = "patched in our Foo 1.201"
+until = "2027-06-30"
+```
+
+`bead audit`, `bead audit --fix`, and the checks in `bead update`,
+`bead list --outdated` and `bead diff` then leave that advisory out, for whichever
+dist it's on; other advisories for the same dist still show. An acknowledged
+advisory doesn't make `bead audit` exit 1, and `--fix` doesn't update for it.
+`bead audit` says how many it left out (`1 advisory acknowledged in bead.toml: ...`),
+and `--json` lists them under `acknowledged`, with their reason and `until`.
+
+`reason` is required. `until` is optional, a date (UTC): from the start of that
+day the advisory is reported again, with a note that its acknowledgement
+expired. An entry whose id affects nothing in the snapshot gets a warning, so
+stale entries can be removed.
 
 ### Wait before taking new releases
 

@@ -207,6 +207,7 @@ It shows which requirements or release dates prevent an update.
 It exits with status 1 if any issues remain. --fix ignores --json and --offline.
 bead update and bead list --outdated check them too, and bead diff reads the cached copy.
 Set BEAD_NO_AUDIT=1 to turn those checks off. bead audit still runs.
+An [[audit.ignore]] entry in bead.toml (id, reason, until) acknowledges one advisory.
 
   bead audit --fix           Apply fixes and report what still needs attention
 

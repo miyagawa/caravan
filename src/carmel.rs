@@ -1978,7 +1978,7 @@ impl App {
         self.full_update.set(args.is_empty());
         self.update_or_install(Some(&snapshot), args)?;
         if is_main_cli() && crate::audit::passive_enabled() {
-            match crate::audit::load_data(&cache_dir(), crate::audit::Fetch::Refresh) {
+            match self.advisory_data(crate::audit::Fetch::Refresh) {
                 Ok(data) => self.report_advisories(&data, &snapshot),
                 Err(e) => eprintln!("! Can't check advisories: {e:#}"),
             }
@@ -3743,8 +3743,7 @@ mod tests {
         let data = crate::audit::Data {
             advisories: [("Plack".to_string(), vec![adv("A", "<1.0034", None), adv("B", "<=1.0053", Some("critical")), adv("C", ">0", Some("high"))])].into_iter().collect(),
             release_date: None,
-            live_newest: None,
-            missing: vec![],
+            ..Default::default()
         };
         let now = data.affecting("Plack", "1.0030");
         assert_eq!(advisories_then(&data, "Plack", "1.0030", &now, "1.0057"), "3 advisories (1 critical, 1 high, 1 unrated) affect 1.0030; 1.0057 fixes 2 of them");

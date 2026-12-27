@@ -88,7 +88,7 @@ impl App {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
         let rows = self.outdated_rows(&snapshot)?;
         let devs = if dev { self.dev_rows(&snapshot, &rows) } else { vec![] };
-        let data = if crate::audit::passive_enabled() { crate::audit::load_data(&cache_dir(), crate::audit::Fetch::Refresh).map_err(|e| eprintln!("! Can't check advisories: {e:#}")).ok() } else { None };
+        let data = if crate::audit::passive_enabled() { self.advisory_data(crate::audit::Fetch::Refresh).map_err(|e| eprintln!("! Can't check advisories: {e:#}")).ok() } else { None };
         // the dists with only a newer developer release get a line of their own, in the
         // snapshot's order with the rest
         let only_dev = |d: &DevRow| !rows.iter().any(|r| r.dist == d.dist);
@@ -200,6 +200,12 @@ impl App {
         }
     }
 
+    /// The advisory data with the project's bead.toml acknowledgements (PER-241): what every
+    /// command that reports advisories reads
+    pub(super) fn advisory_data(&self, fetch: crate::audit::Fetch) -> Result<crate::audit::Data> {
+        crate::audit::load_data(&cache_dir(), fetch, self.ctx.toml())
+    }
+
     /// `bead audit [--json] [--offline]` (PER-95): exits 1 when a dist is affected
     pub(super) fn cmd_audit(&self, args: &[String]) -> Result<()> {
         let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first.\n"))?;
@@ -208,7 +214,8 @@ impl App {
         }
         let json = args.iter().any(|a| a == "--json");
         let offline = args.iter().any(|a| a == "--offline");
-        if crate::audit::run(&snapshot, &cache_dir(), json, offline)? {
+        let data = self.advisory_data(if offline { crate::audit::Fetch::CachedOnly } else { crate::audit::Fetch::Refresh })?;
+        if crate::audit::run(&snapshot, &data, json)? {
             std::io::Write::flush(&mut std::io::stdout())?;
             std::process::exit(1);
         }
@@ -221,11 +228,19 @@ impl App {
     /// holds back gets the --cooldown-exempt hint; one another dist caps, or with no fixed
     /// release, is reported. Exits 1 while any advisory stays open.
     pub(super) fn cmd_audit_fix(&self, snapshot: &Snapshot, force: bool) -> Result<()> {
-        let data = crate::audit::load_data(&cache_dir(), crate::audit::Fetch::Refresh)?;
+        let data = self.advisory_data(crate::audit::Fetch::Refresh)?;
         let (hits, _) = crate::audit::affected(&data, snapshot);
+        // what bead.toml acknowledges is no reason to update
+        let acked = crate::audit::acknowledged_report(&data, snapshot);
         if hits.is_empty() {
-            println!("No dist in cpanfile.snapshot is affected by a known advisory");
+            println!("No dist in cpanfile.snapshot is affected by a{} advisory", if acked.is_some() { "n open" } else { " known" });
+            if let Some(l) = acked {
+                println!("{l}");
+            }
             return Ok(());
+        }
+        if let Some(l) = &acked {
+            println!("{l}");
         }
         let rows = self.outdated_rows(snapshot)?;
         let (mut update, mut add) = (vec![], vec![]);
