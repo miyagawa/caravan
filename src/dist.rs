@@ -92,7 +92,7 @@ impl Dist {
 
 /// `path` (from an index, a snapshot, MetaDB or MetaCPAN, or a cpanfile's `dist`) as a
 /// PAUSE path, expanded: "AUTHOR/Foo-1.0.tar.gz" or "A/AU/AUTHOR/Foo-1.0.tar.gz", relative,
-/// with no empty, `.` or `..` component and no backslash or NUL. Such a path is joined to
+/// with no empty, `.` or `..` component and no backslash, NUL or other control character. Such a path is joined to
 /// the download cache, the work directory and `--save-dists`, and to a mirror's URL: one
 /// that isn't could name any file there. The error says what's wrong with it.
 pub fn check_pause_path(path: &str) -> Result<String, String> {
@@ -102,6 +102,9 @@ pub fn check_pause_path(path: &str) -> Result<String, String> {
     }
     if path.contains(['\\', '\0']) {
         return bad("it has a backslash or a NUL");
+    }
+    if path.contains(|c: char| c.is_control()) {
+        return bad("it has a control character");
     }
     if path.starts_with('/') {
         return bad("it's absolute");
@@ -437,6 +440,10 @@ mod tests {
             assert!(check_pause_path(bad).is_err(), "{bad:?}");
         }
         assert!(check_pause_path("../x/Foo.tar.gz").unwrap_err().contains("\"../x/Foo.tar.gz\""));
+        // a snapshot's `pathname: ...\r\r` kept a CR, and lost another each time it was written
+        for p in ["A/AA/AAA/Foo-1.0.tar.gz\r", "AAA/Foo\t-1.0.tar.gz", "AAA/Foo-1.0\u{1}.tar.gz", "AAA/Foo\u{85}.tar.gz"] {
+            assert!(check_pause_path(p).unwrap_err().contains("control character"), "{p:?}");
+        }
         for c in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
             assert!(!safe_component(c), "{c:?}");
         }
