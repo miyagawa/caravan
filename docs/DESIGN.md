@@ -1322,6 +1322,16 @@ upgrades go to site, which Bead::Isolate hides.
     it installs the project.
   - `bead install`, carmel and carton use the pin and download it if it's missing. The cpanm
     interface ignores pins, and its plenv shim resolution is unchanged.
+  - With no pinned perl, the main CLI's `exec` and `run` (`Runner::plenv_bin`) resolve a
+    plenv shim that is `perl` on PATH (`perl::resolve_plenv_shim`: PLENV_VERSION, then
+    .perl-version/.plenv-version from PLENV_DIR or the cwd up, then $PLENV_ROOT/version) and
+    put that perl's bin dir in the command's PATH where a pinned perl's goes: after the
+    project's bin dirs, ahead of the shell's PATH and so of the shim. `perl` then runs without
+    the shim's bash and `plenv exec` (~37ms a run), and so do the command's own `perl`,
+    `prove` and `perldoc`. A choice that doesn't resolve ("system", a version plenv lacks)
+    leaves PATH alone and the shim runs. Only the command's environment changes, not
+    `env`/`export` output. `BEAD_DISABLE=plenv-shim` (or bead.toml's install.disable) turns
+    it off; carmel exec and carton exec still run the shim, as the tools they mimic do.
   - `--perl` takes a version as well as a path.
   - A pinned perl (`.perl-version`, `BEAD_PERL`) or a `--perl` one must satisfy the cpanfile's
     `requires 'perl'`: `Perl::find` fails otherwise, for every front end but cpanm's, naming R

@@ -1156,6 +1156,15 @@ version, running plain `perl` through plenv fails here. Use `bead run` or
 `bead exec`, or install that version in plenv too (`plenv install 5.44.0`). bead
 doesn't add its own perls to plenv.
 
+Without a pin, when `perl` on `PATH` is plenv's shim, `bead run` and
+`bead exec` run the perl plenv would pick (`PLENV_VERSION`, then
+`.perl-version` or `.plenv-version`, then plenv's global version) without
+going through the shim, which costs about 40ms a run. The command's `PATH`
+has that perl's `bin` directory ahead of the shims, as `plenv exec` sets it,
+so a script that runs `perl` or `prove` gets the same perl. When plenv
+doesn't have the version, or it's `system`, the shim runs as before.
+`BEAD_DISABLE=plenv-shim` always runs the shim.
+
 `bead perl find` without a version checks `BEAD_PERL`, then the nearest
 `.perl-version`. It fails if neither is set. You can also ask for a version
 directly with `bead perl find 5.44`. `find` never downloads: for a version
@@ -1718,6 +1727,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `par-unpack` | Write several files at once while unpacking a tar archive. |
 | `par-rollout` | Copy several builds into the install directory at once. |
 | `distroprefs` | Apply your [CPAN.pm distroprefs](#cpanpm-distroprefs). cpanm doesn't read them. |
+| `plenv-shim` | Have `bead run` and `bead exec` run the perl a plenv shim on `PATH` would pick, without the shim. |
 
 ### Environment variables
 
