@@ -1030,7 +1030,7 @@ CHECKSUMS signature check was CVE-2020-16154.
 
 "Parity" means: for the same inputs, bead installs the same set of dists at the same
 versions, into the same paths, with the same exit status, as cpanm 1.7907 (and Carmel 0.9.2 / cpm 1.0 for their commands), and the features behave
-the same. Output and logs are not part of parity. Intentional differences are listed in the README ("Compatibility commands").
+the same. Output and logs are not part of parity. Intentional differences are listed in the README ("Front ends for cpanm, cpm, Carton, and Carmel") and the front ends' help pages.
 
 A front end has its tool's commands and options, and an unknown one fails as the tool
 says, with its exit status (`bead carmel test-deps`: "Can't find command 'test-deps'", exit
@@ -1041,7 +1041,7 @@ lacks:
 
 | Front end | Addition | Why |
 | --- | --- | --- |
-| all four | `--cooldown TIME`, `--cooldown-exempt Foo,Bar` | the same release-age limit as the main CLI, wherever bead picks versions (README "Wait before taking new releases"); listed in each front end's help page |
+| all four | `--cooldown TIME`, `--cooldown-exempt Foo,Bar` | the same release-age limit as the main CLI, wherever bead picks versions (README "Release cooldown"); listed in each front end's help page |
 | carmel | `install --frozen` | install exactly what cpanfile.snapshot pins, failing rather than change it (Carmel #57) |
 | carton | `--cpanfile FILE` on `update`, `list`, `tree`, `show` and `bundle` | Carton takes it for install and check only; a project with another cpanfile needs the rest to read the same one |
 | cpm | `--perl PERL` (a path or a version) | install for another perl than the one bead runs with, as the main CLI's `--perl` |
@@ -1941,7 +1941,7 @@ pod2usage(1); `carton help UNKNOWN` says "No documentation found").
 
 `BEAD_DISABLE` (bead.toml `install.disable`) takes `all` or a comma-separated list of
 names, to narrow down a build that fails with bead but not with cpanm:
-`BEAD_DISABLE=static,make-j` disables direct file copies and parallel make. The README
+`BEAD_DISABLE=static,make-j` disables direct file copies and parallel make. bead-env(7)
 documents `all`, `distroprefs` and `plenv-shim`; the others:
 
 | Name | What bead normally does |
@@ -1958,7 +1958,7 @@ documents `all`, `distroprefs` and `plenv-shim`; the others:
 | `quiet-cc` | Suppress a repeated clang warning triggered by Perl headers. |
 | `par-unpack` | Write several files at once while unpacking a tar archive. |
 | `par-rollout` | Copy several builds into the install directory at once. |
-| `distroprefs` | Apply your [CPAN.pm distroprefs](../README.md#cpanpm-distroprefs). cpanm doesn't read them. |
+| `distroprefs` | Apply your CPAN.pm distroprefs (README "Git, URL, and local sources"). cpanm doesn't read them. |
 | `plenv-shim` | Have `bead run` and `bead exec` run the perl a plenv shim on `PATH` would pick, without the shim. |
 
 ### Tracing and events
