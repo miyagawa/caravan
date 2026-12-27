@@ -66,6 +66,7 @@ One crate, flat modules in `src/`:
 
 ```
 main.rs            the main CLI (clap) and the cpanm/cpm/carmel/carton front ends by argv[0]
+front.rs           Front: which command line a run speaks for, and its wording
 options.rs         cpanm's command line, parsed into Options
 engine.rs          the installer: resolve, fetch, unpack, configure, build, test, import
 engine/sched.rs    its scheduler: tasks on a fixed pool of worker threads
@@ -88,8 +89,10 @@ cpanfile.rs        cpanfile evaluation through perl (the shim)
 cpanfile_edit.rs   bead add / remove's edits
 cpmfile.rs         cpm.yml
 snapshot.rs        cpanfile.snapshot
-carmel.rs          bead's project commands, and bead carmel
-carton.rs          bead carton
+project.rs         a project's operations (App): resolve, build, snapshot, rollout, list, tree, package
+project/main_cli.rs  the main CLI's project commands on them: options, the lock, errors, exit codes
+carmel.rs          bead carmel: Carmel's command line on them
+carton.rs          bead carton: Carton's
 cpm.rs             bead cpm
 libs.rs            bead lib
 tool.rs            bead tool
@@ -104,6 +107,31 @@ event.rs, log.rs   events and their renderers, build.log
 sync.rs, atomic.rs, trace.rs   concurrency helpers, atomic writes, BEAD_TRACE
 runtime/           Perl modules bead installs for exec and builds (Bead::Isolate, Carmel::Setup, ...)
 ```
+
+### Front ends and what's below them
+
+`front::Front` (Main, Cpanm, Cpm, Carmel, Carton) says which command line a run speaks
+for. `main.rs` works it out from argv once and each command line hands it down; nothing
+below asks a global which one is running.
+
+| layer | modules | what it knows of the front end |
+|---|---|---|
+| command lines | `main.rs` (the main CLI, cpanm), `cpm.rs`, `carmel.rs`, `carton.rs`, `project/main_cli.rs` | everything that is one tool's: arguments, defaults, messages of its own, the exit-code mapping (each has its own `die` or `fail`) |
+| project operations | `project.rs` and `project/*.rs` (`App`, the exec `Runner`) | an `App` holds its `Front` and asks it where the tools differ: wording (`prog()`, `Front::full_stop`), and conventions (`.bead/env.json` or `.carmel/MySetup.pm`, the perl ceiling, bead.toml's indexes) |
+| resolver | `resolve.rs` | `Resolver::front`, for the wording of its errors |
+| engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | nothing by name: `options::Options` carries policy as named fields (`ui`, `no_summary`, `store_install`, `strict_pins_no_dev`, `fetch_failures_explained`) and `Options::front` for one shared error's full stop. It reports through events and decides no exit code |
+
+`carmel.rs` and `carton.rs` are child modules of `project.rs` (`#[path]`), as
+`project/main_cli.rs` is, so that they reach `App`'s private operations; each starts an
+`App` with its `Front` and runs its commands. `project::command` is the table of Carmel's
+commands, which the main CLI's commands of the same name fall through to.
+
+Two things still read the process's front end (`front::process`, set once from argv
+before any work) rather than a value handed to them: `perls.rs`'s progress lines for a perl
+download, and `cpanfile.rs`'s hint for a `require` typo. The renderer for cpm
+(`event::cpm::mode`) and the main CLI's output level (`event::verbosity`) are process-wide
+settings of the same kind. docs/reviews/2026-12-27-engine-cli-coupling.md has the map this
+came from and what was left alone.
 
 ### Crates
 
@@ -521,7 +549,7 @@ The renderers (`event.rs`):
   terminal writes, and a run shorter than that never shows the line. Warnings and errors
   (failures' `! msg`, always-diags such as cooldown skips) print above the line, as
   `Plain` prints them. `Sink::finish`, called at the end of `Engine::execute`, clears the
-  line before anything else prints (the failure summary, carmel.rs's summary);
+  line before anything else prints (the failure summary, project.rs's summary);
   `event::above_line` clears it for the few direct prints, and the signal handler
   (`runner::forward_signal`) clears it with a plain write(2) before the process dies.
 - `Cpm` (`event/cpm.rs`): the cpm front end, as App::cpm 1.1.7 prints, all on stderr.
@@ -551,7 +579,7 @@ The renderers (`event.rs`):
 The main CLI sets `event::Verbosity` once (Quiet, Normal, Steps, Raw from -q, none,
 -v, -vv); the front ends leave it unset, which is how `print_failures` tells them apart.
 `event::sink` and `report` take an `event::Ui` (MainCli or Compat) for whose renderers to
-use; the engine picks the main CLI's when `Options::ui` is `MainCli` (carmel.rs and `bead
+use; the engine picks the main CLI's when `Options::ui` is `MainCli` (project.rs and `bead
 lib install` set it); `Options::verbose` (-vv, or a front end's -v) makes the
 runner stream each command's output, stdout to stdout and stderr to stderr, while it
 still goes into build.log, as cpanm tees it there. build.log keeps the first 1 MiB and
@@ -572,7 +600,7 @@ pass (a 5xx or 429, a transport error, a body cut short; `http::Fail::Retry`) is
 bead.toml `install.retries`, then 2 (cpanminus #380). The engine, the Picker and the Carmel
 App build their `Http` from their install's settings; other callers' `Http::new` reads the
 environment's. A timeout's message is always
-shown by the main CLI, which otherwise prints only the step's failure. A timeout sends SIGTERM to the command's process group, then SIGKILL. carmel.rs sets `Options::store_install`
+shown by the main CLI, which otherwise prints only the step's failure. A timeout sends SIGTERM to the command's process group, then SIGKILL. project.rs sets `Options::store_install`
 for the main CLI, so a build into the artifact repository is `Done::Built` and a
 reused one `Done::Prebuilt { into_lib: false }`; the Carmel and Carton front ends keep
 cpanm's `Successfully installed` for them, as the tools printed. The main CLI's progress and
@@ -634,11 +662,12 @@ errors get each command's full usage line (`main::cli_command` sets it), not one
 from the mistyped argument's neighbours. The main CLI's progress lines are plain (`Downloading
 perl 5.44.0.1 ...`, `Installing App::Ack as a tool ...`, a failed step's `Building Foo-1.0
 failed. The end of its build log:`); cpanm's `---> ` starts them in the front ends only
-(`main::progress_prefix`, set by the command or the name bead runs as). Warnings and a step's failure inside a run (`! Configure
+(`Front::progress_prefix`, by the command or the name bead runs as). Warnings and a step's failure inside a run (`! Configure
 failed for Foo-1.0`) keep `! `; a usage line (`Usage: bead remove MODULE...`) and help
 text have none. `bead lib install` ends a failed run with `error: couldn't install Foo`
 after the steps' lines. The front ends (`bead cpanm`, `carton`, `carmel`, `cpm` and their
-shims) keep their tools' wording: `carmel::die` prefixes only when `is_main_cli()` holds, and
+shims) keep their tools' wording: each command line has its own `die` (`project::main_cli`'s
+prefixes, `carmel`'s and `carton`'s don't), and
 `install_with`'s errors say `! ` for cpm's -g and -L. A dist that doesn't build is cpanm's
 "Installing Foo failed. See build.log for details. Retry with --force to force install it."
 in the front ends; the main CLI (`engine::failure_message`) drops the --force for a configure
@@ -933,7 +962,7 @@ CPAN.pm's build recipes (`distroprefs.rs`). bead reads every `*.yml` under the p
 committed `vendor/prefs`, then under the directories BEAD_DISTROPREFS lists (per-user
 recipes such as `~/.cpan/prefs` only when named there, so a project builds the same on
 every machine), sorted by path, each YAML document a recipe. Only the project's own
-engine reads its `vendor/prefs` (`Options::prefs_project`, set by carmel.rs to the
+engine reads its `vendor/prefs` (`Options::prefs_project`, set by project.rs to the
 directory of the cpanfile it found, walking up from a subdirectory as Carton and Carmel do;
 a script's or tool's environment has none): `bead lib`, cpanm and cpm in a
 project's directory don't, and `distroprefs::for_project` keeps one loaded set per project; the first whose `match` fits a CPAN release
@@ -1743,7 +1772,7 @@ line before it says what it removed, so that goes on a line of its own.
   other commands that rewrite the snapshot (test-deps, audit --fix) take `.bead/lock`
   (flock; a second run waits, then finds the project installed). An install publishes its
   state once nothing else can fail, after the builds and the rollout (PER-154,
-  `carmel::Publication`): cpanfile.snapshot.sha256, cpanfile.snapshot, Bead/Setup.pm and
+  `project::Publication`): cpanfile.snapshot.sha256, cpanfile.snapshot, Bead/Setup.pm and
   env.json are each written to a temp file beside it first, then renamed into place in that
   order (`atomic::publish`). A failed install, or one that can't write one of them, leaves
   all of them as they were; env.json, which records the snapshot's hash, is last, so a run

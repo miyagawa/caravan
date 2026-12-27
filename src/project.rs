@@ -1,8 +1,16 @@
-//! `bead carmel`: a port of Carmel (CPAN Artifact Repository Manager).
+//! A project's operations: what `bead install`, `add`, `update`, `list`, `tree`, `package`
+//! and the rest do, for the main CLI, `bead carmel` and `bead carton` alike. A port of
+//! Carmel (CPAN Artifact Repository Manager) at its core.
 //!
 //! Distributions are built into the artifact repository and never installed; a project's
-//! cpanfile + cpanfile.snapshot select artifacts, `.carmel/MySetup.pm` records them, and
-//! `exec` puts their blib directories into @INC (via Carmel::Setup) at runtime.
+//! cpanfile + cpanfile.snapshot select artifacts, `.bead/env.json` (the main CLI) or
+//! `.carmel/MySetup.pm` (Carmel) records them, and `exec` puts their blib directories into
+//! @INC at runtime.
+//!
+//! [`App`] holds a command's state and its [`Front`], which says whose wording and
+//! conventions apply. Each command line is its own module on top of it: [`main_cli`],
+//! [`carmel`] and [`carton`] parse their arguments, word their errors and map their exit
+//! codes.
 
 use crate::cpanfile::CpanFile;
 use crate::front::Front;
@@ -19,13 +27,18 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
+#[path = "carmel.rs"]
+pub mod carmel;
 #[path = "carton.rs"]
 pub mod carton;
 mod diff;
 mod exec;
 mod integrity;
+mod main_cli;
 mod outdated;
 mod test_deps;
+
+pub use main_cli::{check_add_args, run_from_main_cli, set_main_cli_verbosity};
 
 use diff::*;
 use exec::*;
@@ -167,43 +180,6 @@ pub(crate) fn recorded_features(env: &serde_json::Value) -> (Vec<String>, bool) 
     (list, explicit)
 }
 
-/// project::main for the main CLI's commands
-pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
-    // what reads the installed project reads the builds it was installed with
-    ctx.as_installed = args.first().is_some_and(|c| matches!(c.as_str(), "list" | "tree" | "show" | "info" | "find" | "look" | "rollout" | "package" | "test-deps"));
-    match args.first() {
-        Some(c) if takes_verbosity(c) => set_main_cli_verbosity(&args[1..]),
-        // `bead run` installs what's missing first: quietly, as it does
-        _ => crate::event::set_verbosity(crate::event::Verbosity::Normal),
-    }
-    // BEAD_TRACE: the commands that install say how they install, and why, up front
-    if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "reinstall" | "audit")) {
-        let _ = ctx.tests_on();
-        let _ = (ctx.distroprefs(), ctx.show_logs());
-    }
-    main_with(ctx, args, Front::Main)
-}
-
-/// The commands that take bead's -q, -v and -vv (the others' arguments are their own)
-fn takes_verbosity(cmd: &str) -> bool {
-    matches!(cmd, "install" | "add" | "remove" | "update" | "reinstall" | "test-deps")
-}
-
-/// The main CLI's -q, -v and -vv in one of its commands' arguments (before any `--`), as its
-/// output level ([`crate::event::Verbosity`]); unset, the default
-pub fn set_main_cli_verbosity(args: &[String]) {
-    let (mut quiet, mut verbose) = (false, 0u8);
-    for a in args.iter().take_while(|a| *a != "--") {
-        match a.as_str() {
-            "-q" | "--quiet" => quiet = true,
-            "-v" | "--verbose" => verbose += 1,
-            "-vv" => verbose += 2,
-            _ => {}
-        }
-    }
-    crate::event::set_verbosity(crate::event::Verbosity::from_flags(quiet, verbose));
-}
-
 /// bead tree's lines: a dist per line, indented under the one that requires it, with the
 /// phase of a requirement that isn't needed at run time (`[build]`, `[configure]`, `[test]`)
 fn print_tree(g: &crate::resolve::ResolvedGraph, starts: &[usize]) {
@@ -321,23 +297,6 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
         }
     }
     Ok(AddArgs { phase, specs, guessed })
-}
-
-/// `bead add`'s arguments checked before it starts a project for them, so that a bad one
-/// leaves nothing behind; Err is the exit code, its message printed
-pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
-    // bead add's: its errors are the main CLI's
-    let die = |e| die(e, Front::Main);
-    let args: Vec<String> = args.iter().filter(|a| !matches!(a.as_str(), "-v" | "-vv" | "-q" | "--quiet" | "--verbose" | "--no-verbose" | "--noverbose")).cloned().collect();
-    let a = parse_add(&args, &cwd().join("cpanfile")).map_err(die)?;
-    // a name no index has starts no project either; looked up as the project to be started
-    // here would: with its bead.toml (its indexes, a default that replaces CPAN)
-    let root = cwd();
-    let toml = crate::bead_toml::load(&root).map_err(|e| {
-        crate::print_error(&e);
-        ExitCode::from(2)
-    })?;
-    App::new(false, Ctx::project_at(&root, None, toml), Front::Main).check_add_names(&a.specs).map_err(die)
 }
 
 /// A local dist's main module, from its META (a directory, or an archive unpacked into a
@@ -461,34 +420,25 @@ fn dist_changes(old: &[(String, Option<String>)], new: &[(String, Option<String>
     by_name.into_values().collect()
 }
 
-pub fn main(args: Vec<String>) -> ExitCode {
-    main_with(Ctx::default(), args, Front::Carmel)
-}
-
-/// A command, for the project `ctx` names (the current directory's, for the front ends)
-fn main_with(ctx: Ctx, mut args: Vec<String>, front: Front) -> ExitCode {
-    let die = |e| die(e, front);
-    let mut verbose = false;
-    if args.first().map(|a| a.as_str()) == Some("exec") {
-        return match Runner::new(&ctx, front).and_then(|r| r.execute(&args[1..])) {
-            Ok(code) => ExitCode::from(code),
-            Err(e) => die(e),
-        };
-    }
-    // `run [OPTIONS] [--] COMMAND ARGS...`: what follows the command is its own (`run perl
-    // --version`), as with exec, so carmel's options are only read before it or before `--`
-    // (`run --help` and `run -v perl x` are still carmel's)
-    let run_args = args.iter().position(|a| !a.starts_with('-')).filter(|&i| args[i] == "run").and_then(|i| {
+/// `run [OPTIONS] [--] COMMAND ARGS...`: what follows the command is its own (`run perl
+/// --version`), as with exec, so the options are only read before it or before `--` (`run
+/// --help` and `run -v perl x` are still the front end's). Takes the command and what
+/// follows it off `args`.
+fn split_run_args(args: &mut Vec<String>) -> Option<Vec<String>> {
+    args.iter().position(|a| !a.starts_with('-')).filter(|&i| args[i] == "run").and_then(|i| {
         let start = i + 1 + args[i + 1..].iter().position(|a| a == "--" || !a.starts_with('-'))?;
         Some(args.split_off(start))
-    });
-    // Getopt::Long pass_through, permute: these are taken from anywhere; the main CLI's commands
-    // also take -q and -vv (set_main_cli_verbosity read them)
-    let mut cmd_override = None;
-    let accepts_main_cli_verbosity = front.is_main() && args.first().is_none_or(|c| takes_verbosity(c));
+    })
+}
+
+/// Carmel's options, taken out of `args` from anywhere (Getopt::Long pass_through, permute):
+/// whether --verbose is on, and the command -h or --version stands for. `levels`: the main
+/// CLI's -q and -vv are taken too
+fn take_options(args: &mut Vec<String>, levels: bool) -> (bool, Option<&'static str>) {
+    let (mut verbose, mut cmd_override) = (false, None);
     args.retain(|a| match a.as_str() {
-        "-q" | "--quiet" if accepts_main_cli_verbosity => false,
-        "-vv" if accepts_main_cli_verbosity => {
+        "-q" | "--quiet" if levels => false,
+        "-vv" if levels => {
             verbose = true;
             false
         }
@@ -510,121 +460,34 @@ fn main_with(ctx: Ctx, mut args: Vec<String>, front: Front) -> ExitCode {
         }
         _ => true,
     });
-    if cmd_override == Some("help")
-        && front.is_main()
-        && let Some(text) = args.first().map(|c| crate::help::render(&[c.as_str()], true)).filter(|t| !t.is_empty())
-    {
-        print!("{text}");
-        return ExitCode::SUCCESS;
-    }
-    if let Some(c) = cmd_override {
-        args.insert(0, c.to_string());
-    }
-    let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
-    let app = App::new(verbose, ctx, front);
-    // one install at a time per project; `bead run` waits on it too (PER-136). Every
-    // command that writes the snapshot takes it: test-deps pins its dists there, and
-    // audit --fix updates
-    let writes_snapshot = match cmd.as_str() {
-        "install" | "update" | "reinstall" => true,
-        // the main CLI's commands: unknown to Carmel, which says so first
-        "add" | "remove" | "test-deps" => front.is_main(),
-        "audit" => args.iter().any(|a| a == "--fix"),
-        _ => false,
-    };
-    // bead add's arguments and names, before the lock: a bad one leaves nothing behind, not
-    // even .bead/lock
-    if front.is_main() && cmd == "add"
-        && let Err(e) = app.check_add(&args)
-    {
-        return die(e);
-    }
-    let _lock = if front.is_main() && writes_snapshot {
-        match crate::project_state::lock(&app.ctx) {
-            Ok(l) => Some(l),
-            Err(e) => return die(anyhow!("{}: {e}\n", app.ctx.in_root(PROJECT_STATE_DIR).join("lock").display())),
-        }
-    } else {
-        None
-    };
-    // a recipe file that doesn't parse: stop, rather than build without its recipes
-    if writes_snapshot && let Err(e) = crate::distroprefs::for_project(app.prefs_root().as_deref(), Some(app.ctx.distroprefs()), &app.ctx.settings).check() {
-        return die(anyhow!("{e}\n"));
-    }
+    (verbose, cmd_override)
+}
 
-    if cmd == "run" {
-        let args = run_args.unwrap_or(args);
-        return match Runner::new(&app.ctx, front).and_then(|r| r.run(&args)) {
-            Ok(code) => ExitCode::from(code),
-            // Carmel runs it outside its try: its die exits 255
-            Err(e) if !front.is_main() => {
-                let _ = die(e);
-                ExitCode::from(255)
-            }
-            Err(e) => die(e),
-        };
-    }
-
-    let res = match cmd.as_str() {
-        "help" => return app.cmd_help(),
+/// One of Carmel's commands, which the main CLI's of the same name run too; None: it has
+/// no such command
+fn command(app: &App, cmd: &str, args: &[String]) -> Option<Result<()>> {
+    Some(match cmd {
         "version" => app.cmd_version(),
-        "install" => app.cmd_install(&args),
-        "update" => app.cmd_update(&args),
+        "install" => app.cmd_install(args),
+        "update" => app.cmd_update(args),
         "pin" => Err(anyhow!("carmel pin is deprecated. Use `carmel update {}` instead\n", args.join(" "))),
-        "inject" => app.cmd_inject(&args),
-        "reinstall" => app.cmd_reinstall(&args),
-        "list" if front.is_main() && args.iter().any(|a| a == "--outdated") => app.cmd_list_outdated(args.iter().any(|a| a == "--dev")),
-        "audit" if front.is_main() => app.cmd_audit(&args),
+        "inject" => app.cmd_inject(args),
+        "reinstall" => app.cmd_reinstall(args),
         "list" => app.cmd_list(),
-        "tree" if front.is_main() => app.cmd_tree_args(&args),
         // Carmel's tree takes no arguments, and ignores any
         "tree" => app.cmd_tree(),
         "show" | "info" => app.cmd_show(args.first().map(|s| s.as_str())),
         "find" => app.cmd_find(args.first().map(|s| s.as_str()), args.get(1).map(|s| s.as_str())),
         "look" => app.cmd_look(args.first().map(|s| s.as_str())),
-        "env" => Runner::new(&app.ctx, front).map(|r| r.print_env(false)),
-        "export" => Runner::new(&app.ctx, front).map(|r| r.print_env(true)),
-        "rollout" => app.cmd_rollout_args(&args),
-        // the main CLI's: Carmel has none
-        "add" if front.is_main() => app.cmd_add(&args),
-        "remove" if front.is_main() => app.cmd_remove(&args),
+        "env" => Runner::new(&app.ctx, app.front).map(|r| r.print_env(false)),
+        "export" => Runner::new(&app.ctx, app.front).map(|r| r.print_env(true)),
+        "rollout" => app.cmd_rollout_args(args),
         "package" => app.cmd_package(),
         "index" => app.cmd_index(),
-        "diff" if front.is_main() => app.cmd_diff(&args),
         "diff" => app.cmd_diff_carmel(),
-        // the main CLI's: Carmel has none
-        "test-deps" if front.is_main() => app.cmd_test_deps(&args),
-        "difftool" => app.cmd_difftool(&args),
-        other => {
-            // Carmel dies before its try: exit 255
-            eprintln!("Can't find command '{other}': run `carmel help` to see the list of commands.");
-            return ExitCode::from(255);
-        }
-    };
-    match res {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => die(e),
-    }
-}
-
-fn die(e: anyhow::Error, front: Front) -> ExitCode {
-    // the main CLI's usage errors, as clap's: exit 2
-    if front.is_main()
-        && let Some(u) = e.downcast_ref::<crate::UsageError>()
-    {
-        return u.print();
-    }
-    let msg = e.to_string();
-    // the main CLI: one `error: ` before it; Carmel's, its own wording
-    if front.is_main() && !msg.trim().is_empty() {
-        crate::print_error(&msg);
-    } else if msg.ends_with('\n') {
-        eprint!("{msg}");
-    } else {
-        eprintln!("{msg}");
-    }
-    // Carmel's run catches a command's die, warns and exits 1, as the main CLI does
-    ExitCode::from(1)
+        "difftool" => app.cmd_difftool(args),
+        _ => return None,
+    })
 }
 
 use crate::{cache_dir, bead_home};
@@ -3101,10 +2964,14 @@ impl App {
         Ok(())
     }
 
-    /// The front end's page; exit 1, as Carmel's pod2usage(1)
-    fn cmd_help(&self) -> ExitCode {
+    /// The front end's page
+    fn cmd_help(&self) {
         print!("{}", crate::help::front_end_help("carmel"));
-        ExitCode::from(if self.front.is_main() { 0 } else { 1 })
+    }
+
+    /// A recipe file (distroprefs) that doesn't parse is an error
+    fn check_prefs(&self) -> Result<()> {
+        crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings).check().map_err(|e| anyhow!("{e}\n"))
     }
 
     fn cmd_version(&self) -> Result<()> {

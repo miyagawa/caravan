@@ -1840,7 +1840,7 @@ fn real_main() -> ExitCode {
     auto(prog != "cpanm");
     match prog.as_str() {
         "cpanm" => return cpanm_main(&argv[1..]),
-        "carmel" => return project::main(argv[1..].to_vec()),
+        "carmel" => return project::carmel::main(argv[1..].to_vec()),
         "carton" => return project::carton::main(argv[1..].to_vec()),
         "cpm" => return cpm::main(&argv[1..]),
         _ => {}
@@ -2035,7 +2035,7 @@ fn real_main() -> ExitCode {
             }
         },
         Command::Cpanm { args } => cpanm_main(&args),
-        Command::Carmel { args } => project::main(args),
+        Command::Carmel { args } => project::carmel::main(args),
         Command::Carton { args } => project::carton::main(args),
         Command::Cpm { args } => cpm::main(&args),
         Command::Generate { args } => help::generate_main(&args),
