@@ -1362,10 +1362,12 @@ surface and files and fixes the rest.
   as Carton did.
 - Dropped: `fatpack`, `exec -Ilib cmd` (use `exec perl -Ilib`), and `perldoc`-based help.
 - One `local/` belongs to one command line. The main CLI owns the `local/` it installs
-  into: after `bead carton install`, which installs the develop requirements too, a plain
-  `bead install` removes every module it didn't resolve itself, the develop ones included
-  (develop is opt-in there). Mixing the main CLI and the Carton front end on one `local/`
-  isn't supported.
+  into: a plain `bead install` resolves and builds the develop requirements, but rolls
+  out only the runtime ones and their closure (`App::deploy_set`; `--with-develop` and
+  `--with-test` add those phases), and removes what it didn't roll out. So after
+  `bead carton install`, which puts the develop requirements into `local/` too, a plain
+  `bead install` takes them out again. Mixing the main CLI and the Carton front end on
+  one `local/` isn't supported.
 
 Fixed in the shared resolver along the way (Carmel benefits too):
 - A cpanfile `dist => 'AUTHOR/Dist-1.0.tar.gz'` pins the module to that distribution,
