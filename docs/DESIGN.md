@@ -157,11 +157,11 @@ bead runs on macOS and Linux. It compiles for Windows (`x86_64-pc-windows-gnu` a
 
 | Unix | Windows |
 |---|---|
-| `flock(2)` on a file or a directory | `LockFileEx` through std's `File::lock`; a directory's lock is a file under `%TEMP%\bead-locks`, named for the directory's path. The lock ends with the process, so a child that outlives bead doesn't keep it |
-| `exec` (`bead exec`, `bead run`, `carton exec`) | spawn, wait, exit with the command's whole exit code. bead ignores Ctrl-C meanwhile (the console sends it to the command too). The program is looked up through `PATHEXT` (`prove` is `prove.bat`). A kill-on-close job object ends the command if bead is killed |
-| a build step's process group, `SIGTERM` then `SIGKILL` on a timeout | a job object, terminated. The step is put in the job right after it starts, so a process it started before that isn't in it |
+| `flock(2)` on a file or a directory | `LockFileEx` through std's `File::lock`; a directory's lock is `BEAD_HOME\locks\<sha256 of its canonical path>.lock`, which every bead of the user shares. A build lock's file stays when it's released (an open file can't be removed for the next holder to make anew). The lock ends with the process, so a child that outlives bead doesn't keep it |
+| `exec` (`bead exec`, `bead run`, `carton exec`) | spawn, wait, exit with the command's whole exit code. bead ignores Ctrl-C meanwhile (the console sends it to the command too). The program is looked up through `PATHEXT` (`prove` is `prove.bat`). A kill-on-close job object ends the command if bead is killed (started as a build step is, below) |
+| a build step's process group, `SIGTERM` then `SIGKILL` on a timeout | a job object, terminated. The step is started suspended, put in the job, then resumed, so everything it starts is in it. When the job can't be made or joined, the step alone is terminated. The interrupt handler and a finishing step share a lock, so it never ends a job whose handle is closed |
 | `SIGINT` / `SIGTERM` / `SIGHUP` handler, then death by that signal | a console control handler (its own thread), then the default handler ends bead |
-| symlinks | a symlink where the user may make one (Developer Mode), else a junction for a directory, a hard link or a copy for a file |
+| symlinks | a symlink where the user may make one (Developer Mode), else a junction for a directory (`platform::symlink_dir`, for a target that isn't there yet), a hard link for a file, or a copy where there can't be one. Nothing already at the link's path is replaced |
 | `rename` | the same, tried again for about 10s while another process (a virus scanner) holds the file; not when the target is a directory |
 | `renamex_np` / `renameat2` exchange | unsupported; callers fall back to two renames |
 | `mmap` of the package index | the file is read (a mapped file can't be replaced) |
@@ -170,6 +170,10 @@ bead runs on macOS and Linux. It compiles for Windows (`x86_64-pc-windows-gnu` a
 | `/bin/sh -c` | `cmd.exe /D /S /C` |
 | `$HOME` | set from `%USERPROFILE%` at startup when unset, for bead and what it starts |
 
+- **Decided for Windows.**
+  - `BEAD_HOME` defaults to `%USERPROFILE%\.bead`, as on Unix: short, which matters for the 260-character path limit during builds.
+  - The perl is the one on `PATH` (usually Strawberry Perl, whose `gmake` and `gcc` bead finds through `%Config`). `bead perl install` from Strawberry's portable zips comes later. ActiveState, Cygwin and MSYS perls are out of scope.
+  - The main CLI comes first. The front ends' parity with their tools' own Windows behaviour (`.bat` wrappers, `%USERPROFILE%\.cpanm`, `dmake` / `nmake` perls, `cmd.exe` quoting) comes later.
 - **Archives.** On Windows an entry is left out, with a warning, when a path component has a reserved character (`< > : " | ? *`, a control character), is a device's name (`CON`, `NUL.txt`, `COM1`) or ends in a dot or a space, or when it differs from an earlier file only in case.
 - **Static install is off on Windows.** It would have to write a `.bat` wrapper for each script, as `pl2bat` does; every dist is built with its `Makefile.PL` / `Build.PL` there, whose toolchain does that.
 - **Not on Windows yet, and said so:** `bead perl install` (no prebuilt perls; use Strawberry Perl), `bead tool install` / `upgrade` (launchers are shell scripts), `--sudo`.
