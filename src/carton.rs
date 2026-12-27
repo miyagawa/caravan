@@ -371,8 +371,8 @@ fn exec(mut args: Vec<String>, verbose: bool) -> ExitCode {
         Ok(p) if !p.is_empty() => format!("{}:{}", dirs.join(":"), p),
         _ => dirs.join(":"),
     };
-    let mut cmd = std::process::Command::new(&args[0]);
-    cmd.args(&args[1..]).env("PERL5LIB", format!("{}/lib/perl5", base.display())).env("PATH", &path);
+    let mut cmd = std::process::Command::new(crate::arg_to_os(&args[0]));
+    cmd.args(args[1..].iter().map(|a| crate::arg_to_os(a))).env("PERL5LIB", format!("{}/lib/perl5", base.display())).env("PATH", &path);
     use std::os::unix::process::CommandExt;
     let err = cmd.exec();
     eprintln!("carton exec: {}: {}", args[0], err);

@@ -713,7 +713,7 @@ impl Engine {
     fn run_header(&self) -> String {
         let o = &self.opts;
         let quote = |a: String| if a.is_empty() || a.contains(|c: char| c.is_whitespace() || "'\"$\\".contains(c)) { format!("'{}'", a.replace('\'', "'\\''")) } else { a };
-        let mut argv = std::env::args();
+        let mut argv = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
         let cmd: Vec<String> = argv.next().map(|a| Path::new(&a).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or(a)).into_iter().chain(argv).map(|a| quote(crate::log::strip_userinfo(&a))).collect();
         let mut h = format!("Command line: {}\n", cmd.join(" "));
         h.push_str(&format!("Perl: {}\n", self.perl.path.display()));

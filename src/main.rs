@@ -1293,11 +1293,52 @@ fn main() -> ExitCode {
     code
 }
 
+/// Set when an argument wasn't UTF-8, and `args_from_os` stood in for its other bytes
+static ARGS_ESCAPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A byte 0x80..=0xFF that isn't part of a UTF-8 sequence is this private-use character plus
+/// the byte, in the arguments bead works on
+const RAW_BYTE_BASE: u32 = 0xF700;
+
+/// The command line as strings. An argument that isn't UTF-8 (a file name in Latin-1) keeps
+/// its valid parts, and each other byte becomes a private-use character that `arg_to_os`
+/// turns back, so the command `bead run` and `bead exec` start gets the bytes bead was given.
+fn args_from_os(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
+    use std::os::unix::ffi::OsStringExt;
+    args.map(|a| {
+        a.into_string().unwrap_or_else(|a| {
+            ARGS_ESCAPED.store(true, std::sync::atomic::Ordering::Relaxed);
+            let mut s = String::new();
+            for chunk in a.into_vec().utf8_chunks() {
+                s.push_str(chunk.valid());
+                s.extend(chunk.invalid().iter().filter_map(|&b| char::from_u32(RAW_BYTE_BASE + u32::from(b))));
+            }
+            s
+        })
+    })
+    .collect()
+}
+
+/// An argument for a command bead starts, with the bytes `args_from_os` stood in for
+pub(crate) fn arg_to_os(arg: &str) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    if !ARGS_ESCAPED.load(std::sync::atomic::Ordering::Relaxed) {
+        return arg.into();
+    }
+    let mut bytes = Vec::with_capacity(arg.len());
+    for c in arg.chars() {
+        match u8::try_from((c as u32).wrapping_sub(RAW_BYTE_BASE)) {
+            Ok(b) if b >= 0x80 => bytes.push(b),
+            _ => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    std::ffi::OsString::from_vec(bytes)
+}
+
 fn real_main() -> ExitCode {
     trace::mark(|| "main".into());
     indexes::remember_cwd();
     runner::install_signal_handlers();
-    let argv: Vec<String> = std::env::args().collect();
+    let argv = args_from_os(std::env::args_os());
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
     // `bead -q install`: the output level goes with the command, as `bead install -q`
     let argv = if front_end_prog(&prog) { argv } else { hoist_verbosity(argv) };

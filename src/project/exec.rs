@@ -246,14 +246,14 @@ impl Runner {
         // perl's exec/system with a single string goes through the shell if it has metachars
         let mut c = if rest.is_empty() && prog.contains(|c: char| c.is_whitespace() || "$&*(){}[]'\";\\|?<>~`\n".contains(c)) {
             let mut c = std::process::Command::new("/bin/sh");
-            c.arg("-c").arg(prog);
+            c.arg("-c").arg(crate::arg_to_os(prog));
             c
         } else {
-            let mut c = std::process::Command::new(prog);
+            let mut c = std::process::Command::new(crate::arg_to_os(prog));
             if self.hide_inc.is_some() && is_perl(prog) {
                 c.args(self.isolate_switches(rest));
             }
-            c.args(rest);
+            c.args(rest.iter().map(|a| crate::arg_to_os(a)));
             c
         };
         for (k, v) in self.env_for(true) {
