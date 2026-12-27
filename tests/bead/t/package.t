@@ -53,4 +53,29 @@ isnt $stale->exit_code, 0, "a stale vendor/cache fails";
 is $stale->stderr, "error: vendor/cache has no $tt_name, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add it.\n", "... once, naming the missing release";
 ok !glob($stale->dir->child(".state/bead-home/builds/*/*/Hash-MultiValue-*")->stringify), "... before building anything";
 
+# a snapshot entry the cpanfile no longer needs: its archive isn't asked for
+my $obsolete = cli(clean => 1);
+for my $f (qw(cpanfile.snapshot cpanfile.snapshot.sha256)) {
+    $app->dir->child($f)->copy($obsolete->dir->child($f));
+}
+system("cp", "-R", $app->dir->child("vendor")->stringify, $obsolete->dir->stringify) == 0 or die;
+$obsolete->write_cpanfile("requires 'Hash::MultiValue';\n");
+unlink glob($obsolete->dir->child("vendor/cache/authors/id/*/*/*/Try-Tiny-*.tar.gz")->stringify) or die;
+$obsolete->cmd($bead, "install", "--cached");
+is $obsolete->exit_code, 0, "an entry nothing requires isn't needed from vendor/cache" or diag $obsolete->stderr;
+
+# a build the install can't take (made with other build options) doesn't stand in for the
+# archive: the check says it's missing before anything builds
+my $opts = cli(clean => 1);
+for my $f (qw(cpanfile cpanfile.snapshot cpanfile.snapshot.sha256)) {
+    $app->dir->child($f)->copy($opts->dir->child($f));
+}
+system("cp", "-R", $app->dir->child("vendor")->stringify, $opts->dir->stringify) == 0 or die;
+$opts->cmd_ok($bead, "install", "--cached");
+$opts->write_cpanfile("requires 'Hash::MultiValue';\nrequires 'Try::Tiny', configure_args => 'BEAD_TEST=1';\n");
+unlink glob($opts->dir->child("vendor/cache/authors/id/*/*/*/Try-Tiny-*.tar.gz")->stringify) or die;
+$opts->cmd($bead, "install", "--cached");
+isnt $opts->exit_code, 0;
+is $opts->stderr, "error: vendor/cache has no $tt_name, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add it.\n", "a build with other options isn't the snapshot's" or diag $opts->stderr;
+
 done_testing;

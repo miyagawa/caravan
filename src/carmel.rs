@@ -2736,7 +2736,7 @@ impl App {
     fn resolve_and_build(&self, mut root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<ResolvedGraph> {
         self.resolve_git_pins()?;
         if !test_deps {
-            self.check_vendor_cache(snapshot)?;
+            self.check_vendor_cache(snapshot, &root)?;
         }
         let mirror = self.mirror();
         // what keeps out the releases that need a newer perl than the cpanfile's requires
@@ -2895,23 +2895,45 @@ impl App {
         }
     }
 
-    /// The main CLI's --cached: every CPAN release the snapshot pins that isn't built must be
-    /// in vendor/cache, or nothing is built, and the error lists each one missing, rather
-    /// than a failed fetch and a cascade of dists that couldn't be built for it
-    fn check_vendor_cache(&self, snapshot: Option<&Snapshot>) -> Result<()> {
+    /// The main CLI's --cached: every CPAN release the snapshot pins for this install's
+    /// requirements (`root`, and what those pins require in turn; core's own left out, as the
+    /// resolver leaves them) that has no build the resolver would take must be in
+    /// vendor/cache, or nothing is built, and the error lists each one missing, rather than a
+    /// failed fetch and a cascade of dists that couldn't be built for it. An entry nothing
+    /// requires any more isn't needed.
+    fn check_vendor_cache(&self, snapshot: Option<&Snapshot>, root: &Requirements) -> Result<()> {
         let (true, true, Some(s)) = (self.ctx.cached, is_main_cli(), snapshot) else { return Ok(()) };
         let Some(base) = std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(|d| d.join("vendor/cache/authors/id"))) else { return Ok(()) };
         let repo = self.repo();
-        let gone: Vec<&str> = s
-            .dists
-            .iter()
+        let r = self.resolver(&repo, Some(s));
+        // the pins reachable from the requirements
+        let mut todo: Vec<(String, String)> = root.map.iter().map(|(m, v)| (m.clone(), v.clone())).collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut needed: Vec<&SnapshotDist> = vec![];
+        while let Some((m, v)) = todo.pop() {
+            let Some(d) = s.find_module(&m) else { continue };
+            if m == "perl" || !r.should_handle(&m, &v, Some(d)) || !seen.insert(d.name.as_str()) {
+                continue;
+            }
+            needed.push(d);
+            todo.extend(d.requirements.iter().map(|(m, v)| (m.clone(), v.clone())));
+        }
+        // a build the Snapshot source would take: of this release, with the project's build
+        // options and distroprefs, from the cpanfile's source for it
+        let built = |d: &SnapshotDist| {
+            let pin = d.provides.keys().find_map(|m| r.pins.get(m));
+            repo.by_distname(&d.name).any(|a| r.usable(a, pin) && same_pause_path(a.pathname(), &d.pathname))
+        };
+        let mut gone: Vec<&str> = needed
+            .into_iter()
             .filter(|d| d.git.is_none() && crate::dist::check_pause_path(&d.pathname).is_ok())
-            .filter(|d| repo.find_dist(&d.name).is_none() && !base.join(crate::dist::expand_pause_path(&d.pathname)).is_file())
+            .filter(|d| !built(d) && !base.join(crate::dist::expand_pause_path(&d.pathname)).is_file())
             .map(|d| d.name.as_str())
             .collect();
         if gone.is_empty() {
             return Ok(());
         }
+        gone.sort();
         let them = if gone.len() == 1 { "it" } else { "them" };
         bail!("vendor/cache has no {}, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add {them}.\n", gone.join(", "));
     }

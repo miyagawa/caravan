@@ -273,7 +273,8 @@ bead exec -- plackup app.psgi
 
 Or `bead install --frozen --cached --local` for a `local/` copy from those archives.
 Before it builds anything, `--cached` checks that `vendor/cache` has every CPAN
-release the snapshot pins and bead hasn't built yet; if some are missing (the
+release the snapshot pins for the cpanfile's requirements that bead hasn't built
+yet (with the cpanfile's build options); if some are missing (the
 snapshot changed after `bead package`), it fails listing them. Run
 `bead package` again.
 
