@@ -286,55 +286,174 @@ satisfy the cpanfile. `--cached` uses only `vendor/cache` for CPAN archives
 and still allows snapshot updates. Combine them to install the recorded
 versions without CPAN access.
 
+### Package indexes
+
+bead finds a module's release in package indexes: CPAN-style mirrors with a
+`modules/02packages.details.txt.gz`. The default index is public CPAN. A
+project can add its own, asked before the default, in its cpanfile (each
+top-level `mirror` line, in order):
+
+```perl
+mirror 'https://pan.corp.example/';
+requires 'Corp::Util';
+requires 'Plack';
+```
+
+or in [bead.toml](#share-project-settings-in-beadtoml):
+
+```toml
+[[index]]
+name = "corp"
+url = "https://pan.corp.example/"
+```
+
+The first index whose 02packages lists a module owns it, at every version.
+When the version you need isn't there, bead fails, naming that index, rather
+than taking the module from a later index or CPAN, so a patched copy on the
+company's index can't be replaced by CPAN's newer release, and nobody can
+shadow a private module by uploading the same name to CPAN:
+
+```
+error: no release of Corp::Util on the index corp (https://pan.corp.example) satisfies >= 1.3 (it has 1.2): that index lists Corp::Util, so no later index or CPAN is asked for it
+```
+
+An index that lists nothing for a module passes it on to the next. One that
+can't be read fails the run, since it might have listed the module.
+
+#### Replace public CPAN
+
+A default index replaces public CPAN and every service bead would ask about
+CPAN releases: www.cpan.org's 02packages and archives, cpanmetadb, MetaCPAN
+and the authors' CHECKSUMS files. Point it at a company proxy of all of CPAN:
+
+```toml
+[[index]]
+name = "cpan-proxy"
+url = "https://cpan.corp.example/"
+default = true
+```
+
+Under it there's no release history to search, so a range the index's own
+release doesn't satisfy fails, naming the index (a snapshot's pinned version
+still installs, and `dist => 'AUTHOR/Foo-1.0.tar.gz'` pins an exact archive).
+Developer releases aren't looked for. The cooldown treats its releases as a
+DarkPAN's: they have no known date, so they aren't held back.
+
+Three things still go to their own services: the security advisories
+(`bead audit` and the checks after an install, whose feeds send no package
+names), `bead perl install`, and `git` and `url` requirements.
+
+With an index of your own ahead of public CPAN, a module the index doesn't
+list is looked up on cpanmetadb and MetaCPAN, so its name leaves the
+machine. To keep private names private, make the company index the default.
+
+#### On the command line and in CI
+
+`-i URL` (`--index`, repeatable) adds an index ahead of the default, and
+`--default-index URL` replaces public CPAN, for `bead install`, `add`, `update`,
+`remove`, `list`, `audit`, `test-deps`, `package`, `diff`, `bead lib install`
+and `bead tool install`:
+
+```sh
+bead lib install -i https://pan.corp.example/ Corp::Util                  # pan.corp, then CPAN
+bead lib install --default-index https://cpan.corp.example/ Corp::Util    # cpan.corp only
+bead add -i https://pan.corp.example/ Corp::Util
+```
+
+`bead add -i` also writes the index to bead.toml as an `[[index]]` named after
+its host, ahead of bead.toml's other indexes, and takes it back with the
+cpanfile if the add fails. A cpanfile's `mirror` lines come before bead.toml's
+indexes, so where both list a module, the cpanfile's wins.
+
+The environment has them too, for several commands at once:
+
+```sh
+export BEAD_DEFAULT_INDEX=https://cpan.corp.example/
+bead install --frozen
+bead tool install Perl::Critic
+bead lib install -L extlib Devel::Cover
+```
+
+`BEAD_INDEX` is a comma-separated list. Indexes from the command line, the
+environment and the project make one list, in that order; the default is the
+nearest one's. So developers can resolve against public CPAN and commit the
+snapshot, and CI can take the same pinned versions through a proxy with
+`--default-index`. `--frozen` resolves nothing, so it fetches only archives
+from the default, never its 02packages: a proxy that serves just `authors/id`
+is enough.
+
+#### Downloads
+
+A release found on a private index downloads from that index only. One found
+on public CPAN downloads from www.cpan.org, then cpan.metacpan.org, then
+BackPAN, so a release purged from CPAN still installs. A snapshot's release,
+whose index isn't recorded, is tried on the indexes in order, the default last.
+With any index besides the default, `--frozen` needs a
+[`cpanfile.snapshot.sha256`](#check-archive-integrity) with every archive's
+hash, and fails without one: two indexes may serve different files at the
+same path, and only the hash says which one the snapshot was made with.
+
+The download cache keeps each index's archives apart, under their PAUSE path
+(`A/AU/AUTHOR/Foo-1.0.tar.gz`). An index that changes the file at a path it
+has served isn't fetched again, so give a rebuilt release a new version.
+
+#### One module from one index
+
+A module can be pinned to one index, which is then the only one asked for it.
+In the cpanfile:
+
+```perl
+requires 'Corp::Util', mirror => 'https://pan.corp.example/';
+```
+
+or in bead.toml, where `explicit = true` keeps the index for the modules
+pinned to it:
+
+```toml
+[[index]]
+name = "corp"
+url = "https://pan.corp.example/"
+explicit = true
+
+[sources]
+"Corp::Util" = { index = "corp" }
+```
+
+#### Checks
+
+bead.toml's indexes are checked before anything runs, and each error names the
+file and line: two entries with one name, more than one default, a `[sources]`
+entry naming no `[[index]]`, and a url with a login, a query or a fragment.
+bead.toml is shared, so its logins go in `~/.netrc` (below). A login on the
+command line or in the environment is used and never written to a file.
+
+`BEAD_MIRROR`, `BEAD_MIRROR_ONLY`, bead.toml's `install.mirror-only` and
+`bead lib install --mirror` are gone; set, each is an error naming what
+replaces it. The front ends keep their own options: `bead cpanm --mirror`,
+`--mirror-only` and `-M`, `bead cpm --mirror` and `--resolver`,
+`PERL_CARTON_MIRROR` for `bead carton` (that mirror, then CPAN's 02packages and
+BackPAN), and Carmel's first cpanfile `mirror`. They don't read `BEAD_INDEX`,
+`BEAD_DEFAULT_INDEX` or bead.toml.
+
 ### What bead contacts
 
-The project's mirror is the cpanfile's `mirror` line (the first one, if there
-are several):
-
-```perl
-mirror 'https://darkpan.example.com/';
-```
-
-A module's own `mirror` option, without a `dist`, sends bead to that mirror's
-index for it first, and then to the usual lookups below:
-
-```perl
-requires 'Try::Tiny', mirror => 'https://darkpan.example.com/';
-```
-
-By default bead asks the project's mirror first and then public CPAN:
-CPAN's index, cpanmetadb and MetaCPAN. When the mirror can't be reached, bead
-says so once and looks modules up on CPAN. Each download still tries the mirror
-first, so the install is slower until the mirror is back. A release cpanmetadb
-or MetaCPAN finds on BackPAN or MetaCPAN's CDN also downloads from the mirrors
-first, and from that host only when they don't have it, so a DarkPAN's copy of
-an older release wins. Under a cooldown or a
-`requires 'perl'`, it also asks MetaCPAN for release dates and the perl
-version each release needs. Two modes narrow this:
-
-| Service | Default | `BEAD_MIRROR_ONLY=1` | `--cached` |
+| Service | Default | A default index | `--cached` |
 |---|---|---|---|
-| The project's mirror | yes | yes | no (`vendor/cache` or the download cache) |
-| CPAN's index and archives | yes | no | no |
-| cpanmetadb, MetaCPAN | yes | only for release data, and only when the mirror is public CPAN | no |
+| The project's indexes | yes | yes | no (`vendor/cache` or the download cache) |
+| CPAN's index and archives | yes | no (the default index's) | no |
+| cpanmetadb, MetaCPAN | yes | no | no |
 | Advisory feeds (`bead audit`) | yes | yes | cached copy only |
 | GitHub (perl downloads) | yes | yes | no |
 
-With `BEAD_MIRROR_ONLY=1`, or `mirror-only = true` in
-[bead.toml](#share-project-settings-in-beadtoml), a DarkPAN's package and release names never
-leave the machine. This holds for `install`, `add`, `update`,
-`list --outdated` and `diff`. Under a cooldown, releases from a DarkPAN have
-no known date, so they aren't held back. The advisory feeds send no package
-names, so `bead audit` still fetches them. When a lookup stops at the mirror,
-bead says so instead of reporting that the module isn't on CPAN:
+Under a cooldown or a `requires 'perl'`, bead also asks MetaCPAN for release
+dates and the perl version each release needs, for public CPAN's releases.
+This holds for `install`, `add`, `update`, `list --outdated` and `diff`.
+`bead install --cached` and `bead package --cached` contact nothing at all.
 
-```
-Can't find Foo::Bar (== 2.0) on the mirror https://darkpan.example.com/, and mirror-only is set: CPAN wasn't asked
-```
-
-A mirror that wants a login can have it in its url
-(`https://user:password@darkpan.example.com/`), or in `~/.netrc` (or the file
-`NETRC` names), as curl reads it, so the password stays out of the cpanfile:
+An index that wants a login can have it in its url
+(`https://user:password@darkpan.example.com/`) on the command line or in the
+environment, or in `~/.netrc` (or the file `NETRC` names), as curl reads it, so
+the password stays out of the cpanfile and bead.toml:
 
 ```
 machine darkpan.example.com
@@ -342,7 +461,7 @@ machine darkpan.example.com
   password s3cret
 ```
 
-bead sends the first `machine` entry for the mirror's host as Basic auth, when
+bead sends the first `machine` entry for the index's host as Basic auth, when
 the url has no password of its own (with a user in the url, that user's
 entry). Unlike curl, it never uses a `default` entry, which would send that
 password to CPAN, cpanmetadb, MetaCPAN and GitHub too. A `.netrc` that others
@@ -351,12 +470,6 @@ netrc skip one, and bead says so. Over plain http the password is sent too
 (a DarkPAN on a private network), and bead says so once per host. A redirect
 keeps the login only to the same host over https. The password isn't written
 to build.log or shown in any message.
-
-`BEAD_MIRROR_ONLY` without a `mirror` line in the cpanfile changes nothing.
-`BEAD_MIRROR` replaces public CPAN's index and archives with another mirror's,
-such as a company's CPAN mirror, for every command (see
-[Environment variables](#environment-variables)).
-`bead install --cached` and `bead package --cached` contact nothing at all.
 
 ### Check archive integrity
 
@@ -430,7 +543,6 @@ cooldown = "3d"                    # as --cooldown 3d
 cooldown-exempt = ["My::Internal"] # as --cooldown-exempt My::Internal (a module or dist)
 features = ["postgres"]            # as --feature postgres
 test = true                        # as --test
-mirror-only = true                 # use only the cpanfile's mirror
 distroprefs = ["etc/prefs"]        # more distroprefs after vendor/prefs
 disable = ["make-j"]               # turn off build shortcuts
 show-logs = true                   # as --show-logs
@@ -438,6 +550,15 @@ configure-timeout = 300            # seconds a configure step may go without out
 build-timeout = 3600               # the same for the build (0: no limit)
 test-timeout = 1800                # and for the tests
 retries = 2                        # tries again after a 5xx, a timeout or a reset
+
+[[index]]                          # a package index asked before public CPAN
+name = "corp"
+url = "https://pan.corp.example/"
+# default = true                   # replaces public CPAN instead
+# explicit = true                  # only for the modules [sources] pins to it
+
+[sources]                          # a module from one index alone
+"Corp::Util" = { index = "corp" }
 
 [perl]
 download = false                   # never download a missing perl
@@ -456,7 +577,8 @@ and line, so a typo can't switch a setting off. bead.toml can't turn off integri
 checks or the security audit, force failed tests to install, or run commands;
 [`[[audit.ignore]]`](#acknowledge-an-advisory) acknowledges one advisory at a time,
 and has no environment variable or command-line option. The
-cpanfile keeps the requirements and mirrors, `.perl-version` the perl.
+cpanfile keeps the requirements (and can list indexes as `mirror` lines),
+`.perl-version` the perl. See [Package indexes](#package-indexes).
 `distroprefs` paths are relative to the bead.toml's directory.
 
 Each key has an environment variable, and the command-line option, where there
@@ -468,7 +590,7 @@ is one, wins over it:
 | `install.cooldown-exempt` | `BEAD_COOLDOWN_EXEMPT` | `--cooldown-exempt` |
 | `install.features` | `BEAD_FEATURES` | `--feature`, `--all-features`, `--no-features` |
 | `install.test` | `BEAD_TEST` | `--test`, `--no-test` |
-| `install.mirror-only` | `BEAD_MIRROR_ONLY` | |
+| `[[index]]` | `BEAD_INDEX`, `BEAD_DEFAULT_INDEX` | `-i`/`--index`, `--default-index` |
 | `install.distroprefs` | `BEAD_DISTROPREFS` | |
 | `install.disable` | `BEAD_DISABLE` | |
 | `install.show-logs` | `BEAD_SHOW_LOGS` | `--show-logs`, `--no-show-logs` |
@@ -487,7 +609,9 @@ cooldown that skips Foo, and `BEAD_COOLDOWN=7d` keeps bead.toml's
 `cooldown-exempt`. A list replaces the lower levels' list rather than adding to
 it, and an empty one clears it: `BEAD_FEATURES=` (empty) selects no features
 whatever bead.toml says. A switch set to `0` in the environment turns bead.toml's
-off, so `BEAD_MIRROR_ONLY=0` overrides `mirror-only = true`. On `bead install`,
+off, so `BEAD_SHOW_LOGS=0` overrides `show-logs = true`. Indexes are the
+exception: the command line's, the environment's and bead.toml's join one
+list, in that order (see [Package indexes](#package-indexes)). On `bead install`,
 `--feature`, `--all-features` and `--no-features` replace bead.toml's features.
 `--test` and `--no-test` override its `test` on `bead install`, `update`, `remove`
 and `run` (for the install a run makes first); `bead add` takes `--no-test`, since
@@ -578,8 +702,8 @@ the newest stable release, with the `bead update Foo@VERSION` that takes it.
 A dependency whose stable release is current shows only with `--dev`. A
 developer release doesn't change the exit status, so CI doesn't fail because
 a TRIAL is out. The cooldown doesn't hide one, but one within it says so.
-Under `--mirror-only` with a DarkPAN, `--dev` says it can't check, as
-MetaCPAN isn't asked.
+Under a default index that replaces public CPAN, `--dev` says it can't check,
+as MetaCPAN isn't asked.
 
 `bead update Plack` installs the newest Plack the cpanfile allows and updates
 the snapshot. It moves the whole distribution, even for a module with no
@@ -680,8 +804,9 @@ isn't held back. A CPAN release whose date can't be checked at all (neither
 MetaCPAN nor www.cpan.org answers) counts as too new: a fresh upload reaches
 the mirrors before MetaCPAN lists it. bead takes the newest
 older release with a known date instead, and says so, or fails naming the
-cooldown when there's none. Releases from a DarkPAN mirror aren't on MetaCPAN,
-so bead uses them as they are; the limit only skips one with a known date.
+cooldown when there's none. Releases from a DarkPAN, or from a default index
+that replaces public CPAN, aren't dated, so bead uses them as they are; the
+limit only skips one with a known date.
 Only a fixed list of hosts counts as public CPAN: www.cpan.org, cpan.org,
 cpan.perl.org, backpan.perl.org, cpan.cpantesters.org and the metacpan.org
 hosts. A regional CPAN mirror, or any other mirror, is treated like a DarkPAN
@@ -1465,13 +1590,13 @@ and parallel make. Here are the other shortcuts you can turn off.
 |---|---|
 | `BEAD_HOME` | bead's home directory for builds, perls, script environments and caches. Defaults to `~/.bead`. A relative path is taken against the directory bead starts in; empty is unset. |
 | `BEAD_CACHE_DIR` | Downloads and indexes. Defaults to `$BEAD_HOME/cache`. Relative and empty as for `BEAD_HOME`. |
-| `BEAD_MIRROR_ONLY` | Set to `1` to use only the project's mirror (the cpanfile's `mirror` line): no fallback to public CPAN, and no package lookups on cpanmetadb or MetaCPAN. `0` turns bead.toml's `mirror-only` off. See [What bead contacts](#what-bead-contacts). bead.toml: `install.mirror-only`. |
-| `BEAD_MIRROR` | The mirror to use in place of public CPAN's, a URL or a directory, for every command: `bead cpanm`, `bead cpm`, `bead lib install` and `bead tool install` when no `--mirror` is given, and a project's fallback after the cpanfile's `mirror` line (its only mirror without one). `--mirror` and the cpanfile's `mirror` win over it. Package lookups on cpanmetadb and MetaCPAN still happen, as with `--mirror`; add `--mirror-only` (or `BEAD_MIRROR_ONLY=1` in a project with a `mirror` line) to keep to the mirror. Environment only. |
+| `BEAD_INDEX` | Package indexes to ask before the default, comma-separated URLs or directories, after `-i` and before the project's. Empty is the same as unset. The main CLI only. See [Package indexes](#package-indexes). bead.toml: `[[index]]`. |
+| `BEAD_DEFAULT_INDEX` | The index that replaces public CPAN, a URL or a directory, unless `--default-index` names one. With it, no package or release name goes to www.cpan.org, cpanmetadb or MetaCPAN. The main CLI only. bead.toml: `[[index]]` with `default = true`. |
 | `BEAD_PERL` | Choose a perl by version or path. |
 | `BEAD_NO_PERL_DOWNLOAD` | Set to `1` to never download a perl automatically: a missing perl, or a `requires 'perl'` no installed perl meets, is an error instead, and bead doesn't contact GitHub for the list of perls. `bead perl install` still works. `0` overrides bead.toml. bead.toml: `perl.download = false`. |
 | `https_proxy` / `http_proxy` / `all_proxy` | The proxy for https:// urls, for http:// ones, and for both when the first two are unset, as `http://[user:password@]host:port` or `host:port`, or a SOCKS proxy: `socks5://[user:password@]host:port` (`socks5h://` and `socks://` are the same; the proxy looks the host name up), `socks4://` (bead looks the host up) or `socks4a://`. The SOCKS port defaults to 1080. Upper case (`HTTPS_PROXY`) works too; lower case takes precedence. Git uses its own settings, which read the same variables. |
 | `no_proxy` | Comma-separated hosts reached without the proxy: a name also covers its subdomains (`example.com`, `.example.com`), an IP or CIDR block (`10.0.0.0/8`) the addresses in it, `host:port` that port only, and `*` every host. |
-| `NETRC` | The `.netrc` file to read mirror logins from, in place of `~/.netrc`. See [What bead contacts](#what-bead-contacts). |
+| `NETRC` | The `.netrc` file to read index and mirror logins from, in place of `~/.netrc`. See [What bead contacts](#what-bead-contacts). |
 | `SSL_CERT_FILE` | A PEM file of CA certificates (a company's, a TLS-inspecting proxy's) to trust besides bead's built-in roots. With it (or `SSL_CERT_DIR`) set, bead doesn't read the system's certificate store. A file bead can't read is reported and ignored. |
 | `SSL_CERT_DIR` | Directories of PEM files of CA certificates, colon-separated (an OpenSSL `-CApath` directory works), trusted as `SSL_CERT_FILE`'s are. |
 | `BEAD_GITHUB_TOKEN` | A GitHub token for GitHub's API, which bead queries for the list of prebuilt perls. Useful when CI hits GitHub's rate limit for unauthenticated requests (in GitHub Actions: `BEAD_GITHUB_TOKEN: ${{ github.token }}`). bead sends it only to api.github.com, and never sends `GITHUB_TOKEN` or `GH_TOKEN` from the environment. Environment only. |
@@ -1489,7 +1614,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `PERL_CARMEL_CPANFILE` | The cpanfile project commands use, as `--cpanfile` names it. A relative path is from the current directory. |
 | `PERL_CARTON_CPANFILE` | `bead carton` only: the cpanfile, as its `--cpanfile` names it. |
 | `PERL_CARTON_PATH` | `bead carton` only: where `install` puts the modules, as its `--path` names it. Defaults to `local/` next to the cpanfile. |
-| `PERL_CARTON_MIRROR` | `bead carton` only: the mirror to install from, a URL or a directory. CPAN is the fallback. |
+| `PERL_CARTON_MIRROR` | `bead carton` only: the mirror to install from, a URL or a directory. CPAN's 02packages and BackPAN are the fallback; cpanmetadb and MetaCPAN aren't asked. |
 | `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out; `0` overrides bead.toml. bead.toml: `exec.keep-perl5lib`. |
 | `BEAD_TOOL_BIN_DIR` | Where `bead tool install` puts launchers. Defaults to `$BEAD_HOME/bin` when `BEAD_HOME` is set, else `$XDG_BIN_HOME`, else `~/.local/bin`. |
 | `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. It also prints each [bead.toml setting](#share-project-settings-in-beadtoml) in effect and where it came from (the command line, the environment, bead.toml's line, or the default). |

@@ -276,7 +276,7 @@ Each step keeps the four suites green on its own.
    | question | asked by | answered by |
    |---|---|---|
    | the index that is the "latest" floor (Carmel #65) | the walk's Artifacts source (`Resolver.latest`, now a flag), `bead list --outdated` | `Picker::latest_index`: the first mirror's 02packages |
-   | a module's latest release, and whether it's public CPAN's | `explain_missing`, `newest` | `Picker::latest`: the first `Lookup::Index` source that has it |
+   | a module's latest release, and whether it's public CPAN's | `explain_missing`, `newest`, `bead list --outdated` | `Picker::latest`: the first `Lookup::Index` source that has it (the main CLI: the index that owns it, `Picker::latest_checked`) |
    | the newest release that fits a requirement | `bead update`'s floor, an install without a snapshot | `Picker::newest` |
 
    `Picker::newest` takes the mirrors' latest when it fits (which is what the history
@@ -292,6 +292,20 @@ Each step keeps the four suites green on its own.
    is said through the caller (`say`), in the front end's words; a task says it to its
    `Job`. `Unfit` says why there's none (not found, cooldown, perl), which replaces the
    App's `perl_unfit` flag.
+
+   **Package indexes (PER-239).** The main CLI hands the Picker an `IndexSet` (its
+   `plan`), and the lookups become `[Pins] + Owner(index)… + Owner(default)` when the
+   default replaces public CPAN, or `[Pins] + Owner(index)… + MetaDB + MetaCPAN +
+   Index(CPAN)` when it's public. `Lookup::Owner` is `Lookup::Preferred` made strict: an
+   index that lists the module answers for it, a fit or a failure naming the index
+   ("that index lists X, so no later index or CPAN is asked for it"); one that can't be
+   read stops the search too (`Tally.broken`), since it might have listed the module.
+   A pinned module (`mirror =>`, `[sources]`) is searched on its index alone, from the
+   `Deferred` source, and a snapshot pin's `origin.mirror` no longer chooses where it's
+   looked up. `Picker::latest_checked` and `newest` follow the same owner, so the front
+   end's questions agree with the walk: under a private owner there's no history
+   (`newest` fails when its release doesn't fit), and the cooldown passes its undated
+   releases.
 
    The App keeps one Picker for these questions (`App::lookups`), and every Picker it
    makes shares one map of loaded indexes (`Picker::share_indexes`): the walk, the update

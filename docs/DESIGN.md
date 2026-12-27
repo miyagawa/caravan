@@ -1005,19 +1005,54 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   `--deployment`), #12 (exec warns when cpanfile is newer than MySetup), #72/#96 (cpanfile
   dist/url options, local paths relative to the cpanfile).
 - Decided (user, 2026-12-23):
-  - #55: a cpanfile `mirror` is searched first, CPAN is the fallback, so pins work.
-    `BEAD_MIRROR_ONLY=1` keeps DarkPAN-only.
-- `BEAD_MIRROR` (PER-230, cpm PR #205's PERL_CPM_MIRROR): the default mirror, in place of
-  the built-in CPAN one (`options::default_mirror`), for every command: the front ends'
-  and `bead lib`'s default when no `--mirror` is given, and a project's fallback after its
-  cpanfile `mirror` (or its only mirror without one). bead.toml has no mirror key (the
-  cpanfile holds the project's), so the order is `--mirror` / cpanfile `mirror` >
-  `BEAD_MIRROR` > CPAN. It only moves where indexes and archives come from: cpanmetadb and
-  MetaCPAN lookups go on as with `--mirror`, unless mirror-only is on.
+  - #55: a cpanfile `mirror` is searched first, CPAN is the fallback, so pins work. The
+    main CLI now reads it as a package index (PER-239, below).
+- Package indexes (PER-239, `indexes.rs`), the main CLI's model in place of "the mirror"
+  (and of `BEAD_MIRROR`, `BEAD_MIRROR_ONLY`, bead.toml's `install.mirror-only` and
+  `bead lib install --mirror`, which are now errors naming their replacement). An `Index`
+  (`IndexId` its name; the parsed 02packages stays `PackagesIndex`) comes from one of three
+  layers: the command line (`-i`/`--index`, `--default-index`, taken out of the arguments
+  before parsing as `--cooldown` is, `main::take_indexes`), the environment (`BEAD_INDEX`,
+  a comma list, and `BEAD_DEFAULT_INDEX`) and the project (each top-level cpanfile `mirror`
+  line in order, then bead.toml's `[[index]]` entries). `IndexSet::merge` joins the layers'
+  lists in that order, deduped by URL, and takes the nearest layer's default; with none, the
+  first public CPAN mirror listed (a cpanfile `mirror 'https://cpan.metacpan.org'`) is where
+  CPAN is read from. A pin (`requires 'X', mirror => URL` without `dist`/`url`/`git`, or
+  bead.toml's `[sources]`) sends a module to one index alone; an `explicit = true` index is
+  asked only for its pins. bead.toml is checked when read, with `path:line`: duplicate
+  names, two defaults, a `[sources]` entry naming no `[[index]]`, a url with a login, query
+  or fragment (logins go in .netrc; a login from a flag or the environment is used, never
+  written). `bead add -i URL` saves the index as an `[[index]]` named by its host, before
+  bead.toml's others, and restores both files together on failure.
+
+  Resolution (the Picker's `plan`, `Lookup::Owner`): the indexes in order, the default
+  last, and the first whose 02packages lists a module owns it at every version
+  (cpanminus #703, the `Lookup::Preferred` shape made strict): a version it can't satisfy
+  fails naming it, with no fall-through. An index that can't be read fails the lookup
+  (`Tally.broken`, `Unfit::Unreachable`); only a healthy index without the module passes it
+  on. A public default keeps cpanmetadb and MetaCPAN after the indexes (history, dev
+  releases); a default that isn't public CPAN (`IndexSet::replaces_cpan`) is the only
+  service (`Sources::for_indexes`: mirror-only with `default_index`), so no history, no dev
+  lookups, no CHECKSUMS dates: its releases are a DarkPAN's to the cooldown. Advisories,
+  `bead perl install` and git/url requirements are outside the model. With a private index
+  ahead of public CPAN, a name it doesn't list still reaches cpanmetadb and MetaCPAN, which
+  is accepted and documented. Downloads (`IndexSet::archive_urls`): a private index's
+  release from it alone; public CPAN's from www.cpan.org, cpan.metacpan.org, BackPAN; a
+  snapshot's (index unknown) from the indexes in order, the default last. With any index
+  but the default, `--frozen` requires cpanfile.snapshot.sha256 and an entry for every
+  archive. The download cache stays keyed by mirror namespace and PAUSE path
+  (`cache_namespace`; a host root is named by its host only over https without a login, so
+  http and https never share). One classifier, `indexes::public_cpan`, replaces the
+  engine's, the cooldown's and the Picker's. The front ends keep their flags: cpanm
+  `--mirror`/`--mirror-only`/`-M`/`--cascade-search`, cpm `--mirror`/`--mirror-only`/
+  `--resolver`, Carton's `PERL_CARTON_MIRROR` (that mirror, then CPAN's 02packages and
+  BackPAN, no database lookups), Carmel's first cpanfile `mirror` as `-M`; they don't read
+  `BEAD_INDEX`, `BEAD_DEFAULT_INDEX` or bead.toml.
 - Sources (`sources.rs`, PER-155): one policy says which services each mode may contact,
-  and every lookup goes through it. The modes are normal, mirror-only (`BEAD_MIRROR_ONLY`,
-  `--mirror-only`, Carton's `--cached`) and offline (`bead install --cached`, whose mirror
-  is vendor/cache, and `bead package --cached`, which copies from the download cache).
+  and every lookup goes through it. The modes are normal, mirror-only (a default index that
+  replaces public CPAN, the front ends' `--mirror-only`, Carton's `--cached`) and offline
+  (`bead install --cached`, whose index is vendor/cache, and `bead package --cached`, which
+  copies from the download cache).
 
   | service | normal | mirror-only | offline |
   |---|---|---|---|
@@ -1028,7 +1063,8 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   | CPANSA feeds | yes | yes | cached copy only |
   | GitHub API (relocatable perls) | yes | yes | no |
 
-  Mirror-only with no project mirror is normal. The engine's lookups (`Picker::sources`, and
+  A front end's mirror-only with no mirror stays mirror-only (it used to turn normal,
+  which let a DarkPAN's names reach the metadata services). The engine's lookups (`Picker::sources`, and
   the dev-release MetaCPAN lookup) ask `Service::MetaDB`/`MetaCPAN`, so `--mirror-only`
   means what it means in cpanm. The App's lookups are the Picker's, so the same policy:
   `Picker::newest`'s CPAN-index fallback and its cpanmetadb/MetaCPAN history (sources a
@@ -1041,8 +1077,8 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   anyway, so `cpanm --mirror-only --cooldown` still dates releases. A DarkPAN's releases go
   undated, which the cooldown takes as "not public CPAN's, use it" (PER-202). The CPANSA
   fetch is allowed under mirror-only because it downloads the whole feed and names no
-  package. Offline reads the cached copy. A refused lookup says why: "on the mirror M, and
-  mirror-only is set: CPAN wasn't asked", not "not on CPAN".
+  package. Offline reads the cached copy. A refused lookup says why: "on the index M, which
+  replaces public CPAN", not "not on CPAN".
   - #60: the artifact repository is `builds/<perl>-<arch>/<PAUSEID>/<Dist-Version>` (see
     "Artifact repository" for the `-pp` and `@<key>` variants).
   - #65: in `install`, a requirement that's not in the snapshot resolves to CPAN's latest,
@@ -1517,8 +1553,9 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   make a project, and no parent directory's is merged. TOML (the `toml` crate, parser only),
   not YAML: YAML's implicit typing turns `5.40` into a number and `no` into false. A strict
   allowlist (`bead_toml::ENV`): `[install]` `cooldown`, `cooldown-exempt`, `features`,
-  `test`, `mirror-only`, `distroprefs`, `disable`, `show-logs`, `configure-timeout`,
-  `build-timeout`, `test-timeout`, `retries`; `[perl]` `download`;
+  `test`, `distroprefs`, `disable`, `show-logs`, `configure-timeout`,
+  `build-timeout`, `test-timeout`, `retries`; `[[index]]` and `[sources]` (package
+  indexes, PER-239); `[perl]` `download`;
   `[exec]` `keep-perl5lib`; `[[audit.ignore]]` (no variable; see Acknowledged advisories).
   Any other key is an error with `path:line` naming what its table takes, and the ones that
   would weaken integrity or the audit (`no-integrity`, `no-audit`, `[audit]` `disable`,
@@ -1530,14 +1567,15 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   traces the winner), a higher layer's list replacing a lower one's (`--no-features`,
   `--no-test` clear the file's), the order npm uses (flags > `npm_config_*` > a project's
   `.npmrc`). Every key has a BEAD_ variable: the existing ones (`BEAD_COOLDOWN`,
-  `BEAD_COOLDOWN_EXEMPT`, `BEAD_MIRROR_ONLY`, `BEAD_DISTROPREFS`, `BEAD_DISABLE`,
+  `BEAD_COOLDOWN_EXEMPT`, `BEAD_DISTROPREFS`, `BEAD_DISABLE`,
   `BEAD_SHOW_LOGS`, `BEAD_NO_PERL_DOWNLOAD`, `BEAD_KEEP_PERL5LIB`), the timeouts'
   (`BEAD_CONFIGURE_TIMEOUT`, `BEAD_BUILD_TIMEOUT`, `BEAD_TEST_TIMEOUT`), `BEAD_RETRIES`, and `BEAD_FEATURES`
   (comma list, set but empty clears) and `BEAD_TEST` (1/0), which only the main CLI's
   project commands read, as bead.toml. A switch reads as `bead_toml::env_bool`: unset or
-  empty says nothing, `0` is off (so `BEAD_MIRROR_ONLY=0` overrides `mirror-only = true`;
-  it used to mean on), anything else on. The settings live on the `Ctx` (`tests_on`,
-  `inherited_features`, `mirror_only`, `distroprefs`, `show_logs`, `keep_perl5lib`, each
+  empty says nothing, `0` is off (so `BEAD_SHOW_LOGS=0` overrides `show-logs = true`),
+  anything else on. Indexes are the exception to "a higher layer replaces": the layers'
+  lists join (see Package indexes). The settings live on the `Ctx` (`tests_on`,
+  `inherited_features`, `distroprefs`, `show_logs`, `keep_perl5lib`, each
   worked out once), so the front ends' and scripts' environments, whose `Ctx::toml` is
   None, see only the variables, as before; `Ctx::project_at` gives every main CLI project
   a Config, empty when there's no file. Four are read below the install, where no `Ctx`
@@ -1573,7 +1611,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   in a layer a higher one overrides is never looked at, and bead.toml keeps `cooldown` as
   written for that. `BEAD_COOLDOWN=` (set but empty) is unset; `BEAD_COOLDOWN=0` is the
   way to turn bead.toml's off. Under a cooldown, a release found on public CPAN (MetaDB,
-  MetaCPAN, a public mirror's index; `cooldown::public_cpan`) whose date MetaCPAN doesn't
+  MetaCPAN, a public mirror's index; `indexes::public_cpan`) whose date MetaCPAN doesn't
   give counts as too new (PER-202): a fresh upload is in 02packages and on the mirrors
   before MetaCPAN's API has it. Before that, a release MetaCPAN gives no date (never indexed:
   a broken or very old upload, a name CPAN::DistnameInfo reads differently; or MetaCPAN
@@ -1591,7 +1629,7 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   nothing is cached for it. Only when the file can't be read (www.cpan.org unreachable, a
   404, not a CHECKSUMS file) does the release count as too new. A release from a DarkPAN mirror, which MetaCPAN never dates, is
   used as before, and its author's CHECKSUMS aren't asked for. Public CPAN is a
-  fixed host list (`engine::public_cpan_host`): a regional or any other mirror is treated
+  fixed host list (`indexes::public_cpan_host`): a regional or any other mirror is treated
   like a DarkPAN for unknown dates, so an upload whose date isn't known yet passes the
   cooldown there (a dated one is still held back); telling regional mirrors from DarkPANs
   isn't attempted. An exemption entry matches the package name, or the dist name of the
