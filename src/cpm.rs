@@ -489,6 +489,10 @@ const OPTIONS: &[(&[&str], Takes)] = {
     ]
 };
 
+/// `getopt`'s result: the options with their values, the other arguments, and whether an
+/// option was refused
+type Parsed = (Vec<(String, Option<String>)>, Vec<String>, bool);
+
 /// `args` read as Getopt::Long reads them for cpm (`no_auto_abbrev no_ignore_case bundling`):
 /// long options take `--name value` or `--name=value` (`+name` is `--name`, and a one-letter
 /// name is a long one too: `--g`, `--w=4`), one-letter options bundle after one dash with a
@@ -498,7 +502,7 @@ const OPTIONS: &[(&[&str], Takes)] = {
 /// name, with its value (a number as perl reads it: `+3` and `1_2` are 3 and 12); then the
 /// other arguments; then whether an option was refused, each said on stderr as Getopt::Long
 /// does.
-fn getopt(args: &[String]) -> (Vec<(String, Option<String>)>, Vec<String>, bool) {
+fn getopt(args: &[String]) -> Parsed {
     let find = |name: &str| OPTIONS.iter().find(|(names, _)| names.contains(&name));
     let canonical = |names: &[&str]| format!("--{}", names.iter().find(|n| n.len() > 1).unwrap_or(&names[0]));
     // Getopt::Long's integer: `[-+]?_*[0-9][0-9_]*`; how many bytes of `s` are one

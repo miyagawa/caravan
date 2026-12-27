@@ -363,6 +363,12 @@ impl State {
     }
 }
 
+/// A git checkout's key: its repository URL, ref and commit
+type GitKey = (String, Option<String>, Option<String>);
+
+/// A git checkout's clone, made once a run, or why it failed
+type GitClone = Arc<OnceLock<Result<Dist, String>>>;
+
 pub struct Engine {
     /// can this perl build XS? (probed once per perl, in the background)
     cc_ok: std::sync::Arc<OnceLock<Option<PathBuf>>>,
@@ -410,7 +416,7 @@ pub struct Engine {
     rejected: Mutex<HashMap<PathBuf, String>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     /// checkout directory -> its clone (`git_clone`), or why it failed
-    git_clones: Mutex<HashMap<(String, Option<String>, Option<String>), Arc<OnceLock<Result<Dist, String>>>>>,
+    git_clones: Mutex<HashMap<GitKey, GitClone>>,
     fetch_sem: Arc<Semaphore>,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
     /// system, and the one a build is waiting on comes out last
