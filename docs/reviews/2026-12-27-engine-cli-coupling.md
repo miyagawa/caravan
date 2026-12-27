@@ -164,3 +164,48 @@ Not worth doing, or not now:
 - **The remaining globals** (`VERBOSITY`, `cpm::MODE`, `AUTO_INSTALL`, the argv
   pre-parsers'). Each is set once before any work starts and is a setting, not an
   identity; `Ctx` and `Settings` are where they'd go, one at a time.
+
+## What was done
+
+| | before | after |
+|---|---:|---:|
+| reads of a "which CLI" global (`is_main_cli()`, `in_front_end()`, `crate::full_stop()`, `crate::progress_prefix()`) | 108 | 7 (`front::process()`: 6 in `perls.rs`, 1 in `cpanfile.rs`) |
+| of those in the engine, resolver and store | 8 | 0 |
+| mutable process-wide flags that say which CLI runs | 2 (`MAIN_CLI`, `FRONT_END`) | 0 (one value set once from argv, `front::process`) |
+| checks of an explicit `Front` handed down | 0 | 57 (49 in `project.rs`, 4 in `project/*.rs`, 3 in `resolve.rs`, 1 in `main.rs`) |
+| dispatch and exit-status checks in the shared dispatcher | 18 | 0 (one dispatcher per command line) |
+| `carmel.rs` | 4,067 lines: three things | 67: Carmel's command line (`project.rs` 3,918; `project/main_cli.rs` 151) |
+| `main.rs` | 2,455 lines | 1,933 (`cpanm.rs` 71, `lib_install.rs` 449) |
+| prints in the engine, picker, index, http, store | 17 | 12 (5 through `event::warn`; the rest are cpanm commands' data, and warnings printed before a run starts) |
+
+- `front::Front` replaces the two flags; `App`, the exec `Runner` and the `Resolver`
+  hold one. The engine takes `Options::fetch_failures_explained` and words its one shared
+  error by `Options::ui`: it has no notion of a front end.
+- `carmel.rs` became `project.rs` (the operations), `carmel.rs` (Carmel's command line)
+  and `project/main_cli.rs` (the main CLI's). `cpanm.rs` and `lib_install.rs` came out of
+  `main.rs`. Each command line has its own `die`/`fail` and exit codes.
+- `Front::prog`, `Front::progress_prefix`, `App::progress` and `event::warn` each replace
+  a pattern that was written out at every call site.
+
+## What's left
+
+- **`App`'s 49 checks of `front.is_main()`.** About 30 are the main CLI's project model
+  against Carmel's (`.bead/env.json` and the lock, bead.toml's indexes and features, the
+  cpanfile's perl as the ceiling, the pins kept for tests and other platforms); the rest
+  are wording. They're explicit now, but still spread through `update_dependencies`,
+  `resolve_and_build` and `cmd_package`. The next step is a model per front end that
+  `App` asks named questions of (or two implementations of the steps that differ), and
+  moving the remaining front-end sentences out to the command lines as typed errors.
+- **`front::process()` in `perls.rs` and `cpanfile.rs`.** Handing a `Front` to them means
+  a parameter through `Perl::find_in` and `CpanFile::load` and all their callers.
+- **`store.rs` asks `event::cpm::mode()`** for `WARN ` or `! ` in the file-clash warning;
+  the mark would be a parameter of `rollout_all` and `warn_clashes`.
+- **The main CLI still hands the project layer a `Vec<String>`**, and `project::command`
+  parses Carmel's arguments for both.
+- **`carton.rs`'s `fail` rewrites `` `carmel `` to `` `carton `` in messages** written by
+  `App`; `Front::prog` at those sites would say it directly.
+- **`lib_install::install_with` branches on `lib_dest`** (bead lib install or cpm) about a dozen
+  times, the same shape `App` has.
+- **Plain `eprintln!` warnings below the command lines** (`http.rs`'s SSL_CERT_FILE,
+  `netrc.rs`, `pmfile.rs`, two in `engine.rs`): through `event::warn` they'd be written
+  above the status line instead of across it, which changes what a terminal shows.
