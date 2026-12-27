@@ -314,7 +314,7 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
         crate::print_error(msg);
         ExitCode::from(code)
     };
-    let mut cpanfile = format!("# bead tool's environment for {spec} (PER-140)\n");
+    let mut cpanfile = format!("# bead tool's environment for {spec}\n");
     for s in std::iter::once(spec).chain(with.iter().map(String::as_str)) {
         cpanfile.push_str(&crate::script::with_line(s).map_err(|e| fail(format!("error: {}", e.replace("--with ", "")), 2))?);
     }

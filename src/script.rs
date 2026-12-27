@@ -181,7 +181,7 @@ fn install_for(ctx: &Ctx, perl: Option<PathBuf>, empty: bool) -> ExitCode {
 /// Run `r` in a script environment: the target's block and `--with` modules, installed
 /// when the environment is new (or `--refresh`), then run as `bead exec` does.
 pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
-    let mut cpanfile = String::from("# bead run's environment for a script (PER-72)\n");
+    let mut cpanfile = String::from("# bead run's environment for a script\n");
     if let Some(b) = &block {
         // its relative urls and mirrors are next to the script, not in the environment's
         // directory; made absolute, they name the environment too
@@ -295,7 +295,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
         return fail(format!("error: {} doesn't record the project's perl: run `bead install{}` again", p.env_json().display(), p.flag()), 1);
     };
     let root = project.root();
-    let mut cpanfile = format!("# bead run --with on {} (PER-139): the project's cpanfile, then the extras\n", p.cpanfile.display());
+    let mut cpanfile = format!("# bead run --with on {}: the project's cpanfile, then the extras\n", p.cpanfile.display());
     cpanfile.push_str(&crate::cpanfile_edit::absolute_paths(&cpanfile_text, &root));
     if !cpanfile.ends_with('\n') {
         cpanfile.push('\n');
@@ -682,7 +682,7 @@ mod tests {
         assert!(!wanted(&none, None, true), "in a project, a plain run is the project's");
         assert!(wanted(&none, None, false), "outside one, a script gets its own (core only)");
         assert!(wanted(&none, Some(""), true), "a block wins over the project, as in uv");
-        assert!(!wanted(&RunArgs { with: v(&["X"]), ..Default::default() }, None, true), "in a project, --with adds to the project (PER-139)");
+        assert!(!wanted(&RunArgs { with: v(&["X"]), ..Default::default() }, None, true), "in a project, --with adds to the project");
         assert!(wanted(&RunArgs { with: v(&["X"]), ..Default::default() }, Some(""), true), "--with adds to a block, which stays self-contained");
         assert!(wanted(&RunArgs { with: v(&["X"]), ..Default::default() }, None, false));
         assert!(wanted(&RunArgs { script: true, ..Default::default() }, None, true));
