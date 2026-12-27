@@ -249,6 +249,10 @@ pub fn parse_date(s: &str) -> Option<u64> {
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
     let mut t = time.trim_end_matches('Z').split(':').map(|x| x.split('.').next().unwrap_or("0").parse::<i64>().ok());
     let (hh, mm, ss) = (t.next().flatten().unwrap_or(0), t.next().flatten().unwrap_or(0), t.next().flatten().unwrap_or(0));
+    // a date: nothing else has a time to give (and the arithmetic below stays in range)
+    if !((0..=9999).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&day) && (0..24).contains(&hh) && (0..60).contains(&mm) && (0..=60).contains(&ss)) {
+        return None;
+    }
     // days from civil (Howard Hinnant)
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -818,6 +822,15 @@ mod tests {
         assert_eq!(parse_date("1970-01-01T00:00:00"), Some(0));
         assert_eq!(parse_date("2024-08-16T22:25:06"), Some(1723847106));
         assert_eq!(parse_date("2000-03-01T00:00:00Z"), Some(951868800));
+    }
+
+    /// A date whose numbers aren't a date's is no date (a huge year overflowed the arithmetic)
+    #[test]
+    fn date_out_of_range() {
+        for d in ["9223372036854775807-01-01", "23222222222222024-02-29T12:30:56Z", "2024-13-01", "2024-00-10", "2024-01-32", "2024-01-01T24:00:00", "2024-01-01T00:99:00"] {
+            assert_eq!(parse_date(d), None, "{d}");
+        }
+        assert_eq!(parse_date("9999-12-31T23:59:60"), Some(253402300800));
     }
 
     #[test]
