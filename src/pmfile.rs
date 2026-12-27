@@ -1,7 +1,7 @@
-//! Package and version extraction from .pm files, like Parse::PMFile (PAUSE's indexer),
-//! for `provides` when META has none. Simple `$VERSION = '1.23'` lines are read
-//! directly; anything else is evaluated by perl through ExtUtils::MakeMaker's
-//! parse_version (core).
+//! Packages and versions read from .pm files. `provides` for a dist whose META has none
+//! comes from Parse::PMFile (PAUSE's indexer), run in the dist's perl. A module's
+//! `$VERSION` is read as Module::Metadata reads it when it's a simple
+//! `$VERSION = '1.23'` line; anything else is left to perl (`StaticVersion::Dynamic`).
 
 use crate::meta::Meta;
 use std::collections::BTreeMap;
@@ -429,7 +429,7 @@ mod static_version_tests {
         assert_eq!(check(rcs, "Foo"), Found(Some("2.04".into())));
         // a BOM and CRLF line endings (Module::Find 0.09, Carton #265)
         assert_eq!(check("\u{feff}package Foo;\r\nour $VERSION = '0.09';\r\n1;\r\n", "Foo"), Found(Some("0.09".into())));
-        // Module::Metadata's rules (the PER-112 audit's cases)
+        // Module::Metadata's rules
         assert_eq!(check("{ package Foo;\nour $VERSION = '1.5';\n", "Foo"), Found(Some("1.5".into())));
         assert_eq!(check(";package Foo;\nour $VERSION = '1.5';\n", "Foo"), Found(Some("1.5".into())));
         assert_eq!(check("package Foo;\nwarn 1 if $VERSION >= 2;\nour $VERSION = '3';\n", "Foo"), Found(Some("3".into())));

@@ -32,8 +32,8 @@ struct Item {
 /// of a module serves every requirer (installs into the artifact repository, as Carmel and
 /// cpm do; cpanm resolves each requirement where it's met and keeps none of this). A
 /// requirement that rules out a pick makes it `stale`, and the module is picked again
-/// (PER-117; the walk queues the cpanfile's requirements again, with what ruled it out
-/// carried over). Not SAT: there's no search over alternatives, and requirements that can't
+/// (the walk queues the cpanfile's requirements again, with what ruled it out carried
+/// over). Not SAT: there's no search over alternatives, and requirements that can't
 /// all hold are an error with who asked.
 #[derive(Default)]
 pub(crate) struct Worklist {
@@ -234,7 +234,7 @@ pub(crate) enum Pin {
     /// `url => ...`: what the build was made from (a URL, or an absolute path)
     Url(String),
     /// `git => URL, ref => REF`, and the commit it's built from when that's known (the
-    /// snapshot's, or what the ref names now: PER-237)
+    /// snapshot's, or what the ref names now)
     Git(String, Option<String>, Option<String>),
 }
 
@@ -254,9 +254,9 @@ impl Pin {
     pub(crate) fn matches(&self, a: &Artifact) -> bool {
         match self {
             Pin::Dist(d, path) => &a.distname() == d && path.as_ref().is_none_or(|p| same_pause_path(a.pathname(), p)),
-            // a directory's build only while the directory is as it was built (PER-150)
-            // a url under a mirror's authors/id/ names a PAUSE release: its build from any
-            // mirror is the same archive (the snapshot's sha256 lock still checks the bytes)
+            // a directory's build only while the directory is as it was built. A url under a
+            // mirror's authors/id/ names a PAUSE release: its build from any mirror is the
+            // same archive (the snapshot's sha256 lock still checks the bytes)
             Pin::Url(u) => (a.built_from(u) || u.split_once("authors/id/").is_some_and(|(_, path)| !a.pathname().is_empty() && same_pause_path(a.pathname(), path))) && a.source_unchanged(),
             // the build of that commit, from whichever ref; with no commit known (an
             // abbreviated commit ID, a repository that couldn't be asked) a build of the ref
@@ -280,32 +280,32 @@ pub(crate) struct Resolver<'a> {
     pub(crate) pins: HashMap<String, Pin>,
     /// module -> the cpanfile's build options for it (configure_args, env): a dist
     /// providing it is used only as a build made with those, and a build made with options
-    /// only where they're asked for (PER-73)
+    /// only where they're asked for
     pub(crate) build_opts: Vec<(String, crate::cpanfile::ModuleOptions)>,
     /// the perl the builds are for: what distroprefs match on
     pub(crate) perl: &'a Perl,
     /// the project's distroprefs, as its builds were made with (Engine::pref)
     pub(crate) prefs: &'static crate::distroprefs::Prefs,
     /// install --frozen: every module comes from the snapshot, never from whatever else is
-    /// in the artifact repository (a new requirement already built for another project got in)
+    /// in the artifact repository (where a new requirement already built for another project would get in)
     pub(crate) frozen: bool,
     /// the artifacts the engine built or reused so far in this run: its pick for a module is
     /// the answer, before any other source is asked (it looked at the mirrors, the release
     /// dates and the perl each release needs)
     pub(crate) picked: Option<&'a HashSet<PathBuf>>,
     /// modules whose release the engine picks, whatever the artifact repository has: one
-    /// narrowed to keep out a release that needs a newer perl (PER-35), so the newest that
+    /// narrowed to keep out a release that needs a newer perl, so the newest that
     /// fits is looked for on CPAN
     pub(crate) deferred: HashSet<String>,
     /// module -> the snapshot's dist for it, where the walk found that dist isn't built:
     /// the release the engine is told to build
     pub(crate) unbuilt_pins: std::cell::RefCell<HashMap<String, crate::index::Found>>,
-    /// requirements that narrow a module without asking for it (PER-35)
+    /// requirements that narrow a module without asking for it
     pub(crate) constraints: Vec<Constraint>,
     /// the sources, in order, and the perl ceiling: an artifact that needs a newer perl
-    /// isn't taken for a module nothing pins (PER-35)
+    /// isn't taken for a module nothing pins
     pub(crate) picker: &'a Picker,
-    /// what the walk chose (PER-83): the commands that show the project read it
+    /// what the walk chose: the commands that show the project read it
     pub(crate) graph: std::cell::RefCell<GraphRec>,
     /// who asks for a cpanfile requirement, where it isn't the cpanfile: `bead run --with`'s
     /// extras, in the cpanfile of the environment it adds to a project
@@ -314,7 +314,7 @@ pub(crate) struct Resolver<'a> {
 
 /// A requirement on a module that nothing asked for, which narrows it wherever it's asked
 /// for: `< 3.24` when HTML-Tagset-3.24 needs a newer perl than the cpanfile's
-/// `requires 'perl'` allows (PER-35). The resolver and the engine both merge it in.
+/// `requires 'perl'` allows. The resolver and the engine both merge it in.
 #[derive(Clone, Debug)]
 pub(crate) struct Constraint {
     pub(crate) module: String,
@@ -468,7 +468,7 @@ impl GraphRec {
     }
 }
 
-/// The resolved project: what tree, show, list and the rest print (PER-83)
+/// The resolved project: what tree, show, list and the rest print
 pub(crate) struct ResolvedGraph {
     pub(crate) repo: std::rc::Rc<Repository>,
     pub(crate) rec: GraphRec,
@@ -544,8 +544,7 @@ impl ResolvedGraph {
     /// build requires) stay in the artifact repository and the snapshot.
     ///
     /// A requirement the walk left to core still reaches the project's build of the module
-    /// when there is one (another dist needed a newer release than core's), as the closure
-    /// over META did before it read the graph.
+    /// when there is one (another dist needed a newer release than core's).
     pub(crate) fn runtime_closure(&self, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
         let rec = &self.rec;
         let mut by_pkg: Option<HashMap<&str, usize>> = None;
@@ -747,7 +746,7 @@ impl<'a> Resolver<'a> {
                     bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it\n");
                 }
                 if self.front.is_main() {
-                    // a dist's prereqs can depend on the OS or perl (dynamic_config) (PER-47)
+                    // a dist's prereqs can depend on the OS or perl (dynamic_config)
                     let hint = if by == "the cpanfile" { "" } else { ". If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds" };
                     bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot{hint}\n");
                 }
@@ -842,7 +841,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// The build was made with the cpanfile's options for what it provides, or with none
-    /// when the cpanfile has none for it (PER-73), and with the distroprefs document that
+    /// when the cpanfile has none for it, and with the distroprefs document that
     /// applies to its release, or with none when none does: the key the engine gives it
     pub(crate) fn build_ok(&self, a: &Artifact) -> bool {
         let opts = self.build_opts.iter().find(|(m, _)| a.provides().contains_key(m) || m.replace("::", "-") == a.package().replace("::", "-")).map(|(_, o)| o);
@@ -852,8 +851,8 @@ impl<'a> Resolver<'a> {
 
     /// The cpanfile's pin for a module: its own, or else that of a pinned build that provides
     /// it, so another package of a pinned dist (XML::SAX::DocumentLocator, with XML::SAX
-    /// pinned to a repo) comes from that build, not from another release of the dist (PER-122)
-    /// A `dist` pin's builds are found by their directory name (PER-162): only a `url` or
+    /// pinned to a repo) comes from that build, not from another release of the dist.
+    /// A `dist` pin's builds are found by their directory name: only a `url` or
     /// `git` pin needs the package index, which reads every artifact in the repository.
     pub(crate) fn pin_for(&self, module: &str) -> Option<&Pin> {
         self.pins.get(module).or_else(|| {
@@ -869,11 +868,11 @@ impl<'a> Resolver<'a> {
         // pinned elsewhere: the snapshot's dist counts only if its build is from there
         match self.pin_for(module) {
             Some(Pin::Dist(dv, path)) if dv != &d.name || path.as_ref().is_some_and(|p| !same_pause_path(&d.pathname, p)) => return None,
-            // --frozen has only the snapshot to go by: a dist it has no PAUSE path for is
-            // taken as the pin's, built or not, so a new artifact repository builds it from
-            // there, and only a build of the snapshot's name and version counts (PER-150)
             // the snapshot's commit isn't the one the project builds now (`bead update` of it)
             Some(Pin::Git(_, _, Some(c))) if d.git.as_ref().is_some_and(|g| &g.rev != c) => return None,
+            // --frozen has only the snapshot to go by: a dist it has no PAUSE path for is
+            // taken as the pin's, built or not, so a new artifact repository builds it from
+            // there, and only a build of the snapshot's name and version counts
             Some(Pin::Url(_) | Pin::Git(..)) if self.frozen && d.pathname.is_empty() => {}
             Some(p @ (Pin::Url(_) | Pin::Git(..))) if self.repo.find_dist_where(module, &d.name, |a| p.matches(a)).is_none() => return None,
             _ => {}
@@ -1214,7 +1213,7 @@ mod resolver_tests {
         assert_eq!(run(&resolver(&f, &repo, None, &core0), &[("Tiny", "0.01")]).unwrap().0, vec!["Tiny-0.078"]);
     }
 
-    /// The one core rule (PER-35): a deprecated core module counts as missing, as the engine
+    /// The one core rule: a deprecated core module counts as missing, as the engine
     /// counts it, so the project provides it and the snapshot pins it
     #[test]
     fn deprecated_core_is_missing() {
@@ -1365,7 +1364,7 @@ mod resolver_tests {
     }
 
     /// A cpanfile `dist` pin picks that build over a newer one, and another package of the
-    /// pinned dist comes from the same build (PER-122)
+    /// pinned dist comes from the same build
     #[test]
     fn cpanfile_pin() {
         let f = Fixture::new("pin");
@@ -1382,7 +1381,7 @@ mod resolver_tests {
     }
 
     /// A `dist` pin naming the author keeps it; the snapshot's pathname is compared in full,
-    /// whether written short or not (PER-147)
+    /// whether written short or not
     #[test]
     fn dist_pin_keeps_the_author() {
         assert!(matches!(Pin::dist("BETA/Foo-1.0.tar.gz"), Pin::Dist(d, Some(p)) if d == "Foo-1.0" && p == "B/BE/BETA/Foo-1.0.tar.gz"));

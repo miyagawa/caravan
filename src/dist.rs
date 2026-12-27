@@ -25,10 +25,10 @@ pub struct Dist {
     pub version: String,
     /// sha256 of the downloaded archive
     pub sha256: Option<String>,
-    /// a git checkout's repository and the ref asked for (recorded in install.json, PER-90)
+    /// a git checkout's repository and the ref asked for (recorded in install.json)
     pub git: Option<String>,
     pub git_ref: Option<String>,
-    /// the commit checked out (PER-237): the build is keyed by it
+    /// the commit checked out: the build is keyed by it
     pub git_rev: Option<String>,
     /// found among the pinned versions (the snapshot): what the lock says, never cooled down
     pub pinned: bool,
@@ -94,7 +94,7 @@ impl Dist {
 /// PAUSE path, expanded: "AUTHOR/Foo-1.0.tar.gz" or "A/AU/AUTHOR/Foo-1.0.tar.gz", relative,
 /// with no empty, `.` or `..` component and no backslash or NUL. Such a path is joined to
 /// the download cache, the work directory and `--save-dists`, and to a mirror's URL: one
-/// that isn't could name any file there (PER-200). The error says what's wrong with it.
+/// that isn't could name any file there. The error says what's wrong with it.
 pub fn check_pause_path(path: &str) -> Result<String, String> {
     let bad = |why: &str| Err(format!("Invalid PAUSE path {path:?}: {why}"));
     if path.is_empty() {
@@ -171,7 +171,7 @@ pub fn expand_pause_path(path: &str) -> String {
     let p = path.trim_start_matches('/');
     let first = p.split('/').next().unwrap_or("");
     if first.len() >= 2 && first.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-') && !(first.len() == 1) {
-        // already "M/MI/..."? only if first component is one letter
+        // (a path that's "M/MI/..." already starts with one letter, and is left as it is)
         format!("{}/{}/{}", &first[..1], &first[..2], p)
     } else {
         p.to_string()
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(expand_pause_path("M/MI/MIYAGAWA/Plack-1.0.tar.gz"), "M/MI/MIYAGAWA/Plack-1.0.tar.gz");
     }
 
-    /// PER-200: a path from an index or a snapshot that could name a file outside the
+    /// A path from an index or a snapshot that could name a file outside the
     /// download cache, the work directory or the mirror is refused
     #[test]
     fn pause_paths_checked() {

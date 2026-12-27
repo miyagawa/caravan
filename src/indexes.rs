@@ -1,4 +1,4 @@
-//! Package indexes (PER-239): where the main CLI looks modules up and downloads them from.
+//! Package indexes: where the main CLI looks modules up and downloads them from.
 //! A CPAN repository is an index: bead reads its `modules/02packages.details.txt.gz`
 //! (`crate::index::PackagesIndex`) and fetches archives from its `authors/id/`.
 //!
@@ -24,7 +24,7 @@
 //!
 //! The compatibility front ends don't read these: their own flags (cpanm's `--mirror`,
 //! cpm's `--resolver`, PERL_CARTON_MIRROR) are mapped onto the mirrors and the source policy
-//! (`crate::sources`) as before.
+//! (`crate::sources`).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;

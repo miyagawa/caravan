@@ -258,7 +258,7 @@ fn clean_requirement(r: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct Feature {
     pub name: String,
-    #[allow(dead_code)] // for the UI (feature prompts, `bead info`)
+    #[allow(dead_code)]
     pub description: String,
     pub prereqs: Prereqs,
 }
@@ -328,7 +328,7 @@ impl Meta {
             _ => true,
         });
         // Menlo and cpm test `$x && $x == 1`: JSON true, 1.0 and "1.0" opt in too, and 1.5
-        // doesn't (PER-116: `as i64` truncated it to 1)
+        // doesn't
         let int = |f: f64| if f == 1.0 { 1 } else if f.fract() == 0.0 { f as i64 } else { 0 };
         m.x_static_install = v.get("x_static_install").and_then(|x| match x {
             Value::Number(n) => n.as_f64().map(int),

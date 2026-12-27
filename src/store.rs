@@ -1,5 +1,5 @@
 //! The artifact repository (Carmel/cpm style): each distribution is built once into
-//! `<BEAD_HOME>/builds/<perl version>-<archname>/<Dist-Version>/` (the build directory,
+//! `<BEAD_HOME>/builds/<perl version>-<archname>/<PAUSEID>/<Dist-Version>/` (the build directory,
 //! with `blib/` and `blib/meta/{install.json,MYMETA.json}`). Projects resolve against the
 //! artifacts and load modules straight from their blib directories, or roll them out into
 //! a lib.
@@ -44,9 +44,9 @@ pub struct Artifact {
     target: Option<String>,
     git: Option<String>,
     git_ref: Option<String>,
-    /// the commit it was built from (PER-237); none in an older bead's build
+    /// the commit it was built from; none in an older bead's build
     git_rev: Option<String>,
-    /// made with a cpanfile's build options (configure_args, env): their key (PER-73)
+    /// made with a cpanfile's build options (configure_args, env): their key
     build_key: Option<String>,
     /// what a build that's no PAUSE release was made from (`engine::source_key`)
     source: Option<String>,
@@ -237,7 +237,7 @@ impl Artifact {
         self.git.as_deref().map(|g| (g, self.git_ref.as_deref()))
     }
 
-    /// a git build's commit (PER-237)
+    /// a git build's commit
     pub fn git_rev(&self) -> Option<&str> {
         self.git_rev.as_deref()
     }
@@ -448,7 +448,7 @@ fn stale_staging_at(dir: &Path, now: i64) -> bool {
     old && !pid_alive(pid)
 }
 
-/// All artifacts in a artifact repository directory. Loading only lists the directories; an artifact's
+/// All artifacts in an artifact repository directory. Loading only lists the directories; an artifact's
 /// install.json is read when it's asked for, and the package index is built the first
 /// time a lookup by package needs it, so resolving a pinned snapshot reads only the
 /// pinned artifacts however big the artifact repository is.
@@ -523,7 +523,7 @@ impl Repository {
     }
 
     /// Read the artifacts of these dists (by directory name) on several threads, so the
-    /// resolver finds them parsed: a project's snapshot names them all up front (PER-66).
+    /// resolver finds them parsed: a project's snapshot names them all up front.
     pub fn preload(&self, distnames: &[&str]) {
         let ix: Vec<usize> = distnames.iter().filter_map(|n| self.by_name.get(*n)).flatten().copied().collect();
         if ix.len() < 16 {
@@ -586,8 +586,8 @@ impl Repository {
 
     /// The artifacts of `distname` (a Dist-Version, as a snapshot names it): its directory
     /// name under each owner (PAUSE id, `_`, or `ID@KEY` for a build with options), so only
-    /// they are read, not the rest of the artifact repository (PER-66). An artifact's
-    /// distname is its directory name, so no other artifact can have it (PER-162).
+    /// they are read, not the rest of the artifact repository. An artifact's
+    /// distname is its directory name, so no other artifact can have it.
     pub fn by_distname(&self, distname: &str) -> impl Iterator<Item = &Artifact> {
         self.by_name.get(distname).into_iter().flatten().filter_map(|&i| self.get(i))
     }
@@ -627,7 +627,7 @@ fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
 
 /// Where a distribution's artifact lives: <builds>/<PAUSEID>/<Dist-Version>.
 /// An error when `cpanid` or `distvname` isn't one safe path component: they come from an
-/// index or a dist's META, and must not name a directory outside the repository (PER-200).
+/// index or a dist's META, and must not name a directory outside the repository.
 pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> Result<PathBuf> {
     let owner = if cpanid.is_empty() { "_" } else { cpanid };
     for c in [owner, distvname] {
@@ -1003,8 +1003,8 @@ for my $job (@{ $req->{jobs} }) {
 }
 "#;
 
-/// Install artifacts' blib directories into `layout` with the perl's own ExtUtils::Install
-/// (PER-98): the dist's INSTALL.SKIP, blib/lib going to the arch dir when blib/arch has files,
+/// Install artifacts' blib directories into `layout` with the perl's own ExtUtils::Install:
+/// the dist's INSTALL.SKIP, blib/lib going to the arch dir when blib/arch has files,
 /// modes and mtimes are all ExtUtils::Install's. Then links into the artifact repository in XS modules are
 /// rewritten (relink_macho / relink_elf). Returns each artifact's installed files, in order.
 ///
@@ -1082,7 +1082,7 @@ pub fn rollout_all(perl: &Path, jobs: &[Rollout], layout: &Layout, settings: &cr
         .into_iter()
         .zip(jobs.iter().zip(&manifests))
         .map(|(r, (job, manifest))| match r.unwrap_or_else(|| Err(anyhow!("not installed"))) {
-            // an install that silently did nothing (a cwd gone, PER-187) mustn't pass
+            // an install that silently did nothing (a cwd gone) mustn't pass
             Ok(files) if !job.meta_only => match missing_files(&job.dir, manifest, layout).as_slice() {
                 [] => Ok(files),
                 [first, rest @ ..] => Err(anyhow!(
@@ -1122,7 +1122,7 @@ fn missing_files(dir: &Path, manifest: &Manifest, layout: &Layout) -> Vec<PathBu
 
 /// After an artifact's files went into `layout` (by rollout, or the dist's own `make
 /// install`): libtool archives and the install names / RUNPATHs of XS modules that name the
-/// artifact repository name the lib instead (PER-97).
+/// artifact repository name the lib instead.
 pub fn relink_installed(dir: &Path, layout: &Layout, files: &[PathBuf]) {
     let manifest = Manifest::read(dir).unwrap_or_else(|| Manifest::scan(dir));
     relink(dir, &manifest, layout, files);
@@ -1134,7 +1134,7 @@ fn relink(dir: &Path, manifest: &Manifest, layout: &Layout, files: &[PathBuf]) {
     }
     let Some(store) = dir.parent().and_then(Path::parent).and_then(Path::parent) else { return };
     let to_dir = blib_targets(manifest, layout);
-    // libtool archives: artifact paths in them become the lib's, as cpanm's are (PER-97)
+    // libtool archives: artifact paths in them become the lib's, as cpanm's are
     for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "la")) {
         rewrite_la(f, &|p: &str| {
             let rest = Path::new(p).strip_prefix(store).ok()?;
@@ -1312,9 +1312,6 @@ fn dist_name(dir: &Path) -> String {
     dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Say which files more than one of the artifacts in `dirs` installs (Carton #293: an Alt::
-/// dist and the dist it replaces), once per file, with whose copy is used: the first one's
-/// (a rollout, as on @INC), or the last one's (`last`: one `make install` after another).
 /// The compiled extensions in an artifact's blib/arch (`auto/Foo/Foo.bundle`): files ending
 /// in the perl's `dlext` (or .so, .bundle and .dll when it has none), as blib/arch paths
 pub fn compiled_objects(a: &Artifact, dlext: &str) -> Vec<String> {
@@ -1337,7 +1334,7 @@ pub fn dist_of(a: &Artifact) -> String {
     }
 }
 
-/// A pure-Perl install's check (PER-245): the lines saying which of its builds, built now or
+/// A pure-Perl install's check: the lines saying which of its builds, built now or
 /// reused, compiled XS anyway (one per dist, with its extensions). They install as they are.
 pub fn compiled_lines(arts: &[&Artifact], dlext: &str) -> Vec<String> {
     let mut bad: Vec<(String, Vec<String>)> = arts.iter().map(|a| (dist_of(a), compiled_objects(a, dlext))).filter(|(_, o)| !o.is_empty()).collect();
@@ -1357,6 +1354,9 @@ pub fn warn_compiled(arts: &[&Artifact], dlext: &str) {
     print_clashes(&compiled_lines(arts, dlext).concat());
 }
 
+/// Say which files more than one of the artifacts in `dirs` installs (Carton #293: an Alt::
+/// dist and the dist it replaces), once per file, with whose copy is used: the first one's
+/// (a rollout, as on @INC), or the last one's (`last`: one `make install` after another).
 pub fn warn_clashes(dirs: &[&Path], manifests: &[Manifest], last: bool) {
     let mut text = String::new();
     for (file, w) in file_clashes(manifests, |i| dirs[i].join("INSTALL.SKIP").exists()) {
@@ -1653,7 +1653,7 @@ fn trim_slash(p: &str) -> String {
 /// of its shared libraries, and the libraries linked against them load them from there; its
 /// .la files, and on Linux the RUNPATH of an XS module linked against an Alien library (Tickit.so
 /// against libtickit), also name the dependencies' work dirs. Nothing is there later, so the
-/// next link fails, or the module doesn't load (PER-97, PER-113). Point them into the artifact repository: a
+/// next link fails, or the module doesn't load. Point them into the artifact repository: a
 /// path under `staging_arch` to this artifact's blib/arch when it has it, else to the closure
 /// artifact that has it; a dir that resolves into an artifact (a work dir left as a symlink to
 /// the artifact repository) to where it resolves. An ELF RUNPATH entry is rewritten in place, so it gets the
@@ -1730,7 +1730,7 @@ fn rolled_out(p: &str, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>, d
 /// Linux's side of relink_macho: an ELF's DT_RUNPATH / DT_RPATH entries into the artifact repository become
 /// `$ORIGIN`-relative ones into the layout, written in place (padded with NULs) when they fit,
 /// which they do unless the rollout is deeper than the artifact repository. An entry is into the artifact repository when
-/// it's a artifact repository path, a `$ORIGIN`-relative one (fix_staging_paths writes those), resolved from
+/// it's an artifact repository path, a `$ORIGIN`-relative one (fix_staging_paths writes those), resolved from
 /// `src`, the file's own place in the artifact repository, or a work dir that resolves into the artifact repository.
 fn relink_elf(file: &Path, src: Option<&Path>, store: &Path, to_dir: &dyn Fn(&str) -> Option<PathBuf>) {
     let Some(dir) = file.parent() else { return };
@@ -1978,7 +1978,7 @@ mod elf_tests {
     }
 
     /// An XS module linked against an Alien library names the Alien's work dir (a symlink into
-    /// the artifact repository) in its RUNPATH (PER-113): import makes it `$ORIGIN`-relative into the artifact repository,
+    /// the artifact repository) in its RUNPATH: import makes it `$ORIGIN`-relative into the artifact repository,
     /// and rollout makes that relative into the layout.
     #[test]
     fn runpath_through_a_work_dir() {
@@ -2126,7 +2126,7 @@ mod import_tests {
         let _ = std::fs::remove_dir_all(&t);
     }
 
-    /// PER-200: a cpanid or distvname from an index or a META names one directory in the
+    /// A cpanid or distvname from an index or a META names one directory in the
     /// repository, never one outside it
     #[test]
     fn artifact_dir_components() {

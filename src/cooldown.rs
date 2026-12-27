@@ -1,4 +1,4 @@
-//! The cooldown (PER-91): when bead picks a new version from CPAN, it skips releases
+//! The cooldown: when bead picks a new version from CPAN, it skips releases
 //! uploaded less than N ago and takes the newest older one that fits, so a compromised or
 //! broken upload has time to be caught first. Set with `--cooldown 7d`, BEAD_COOLDOWN or
 //! a project's bead.toml (see `resolve` for how they combine).
@@ -7,15 +7,15 @@
 //! Last-Modified: a re-copied BackPAN served 2025 for releases from 2014-2021.
 //! When MetaCPAN gives a public CPAN release no date (it never indexed it, its name reads
 //! differently there, or it can't be reached), the author directory's CHECKSUMS on
-//! www.cpan.org is asked next (PER-238): PAUSE writes each file's upload day (UTC) there,
+//! www.cpan.org is asked next: PAUSE writes each file's upload day (UTC) there,
 //! taken as that day's last second so a release never looks older than it is. PAUSE lists
 //! an upload there the moment it's made, so a release missing from a file bead could read
 //! isn't new (deleted from CPAN, on BackPAN only, which serves no CHECKSUMS): not held back.
-//! A public CPAN release whose date can't be checked at all counts as too new (PER-202): a fresh
+//! A public CPAN release whose date can't be checked at all counts as too new: a fresh
 //! upload is on the mirrors and in 02packages before MetaCPAN's API has it, and that's the
 //! upload a cooldown is for. A DarkPAN's releases aren't on MetaCPAN or CPAN, so the
 //! cooldown doesn't hold them back for that, and their authors' CHECKSUMS aren't asked for.
-//! The same answer says which perl a release requires, which the perl ceiling (PER-35)
+//! The same answer says which perl a release requires, which the perl ceiling
 //! reads to pass over releases that need a newer perl than the cpanfile's `requires 'perl'`;
 //! `older_release_where` serves both.
 
@@ -210,7 +210,8 @@ pub fn unknown_date() -> &'static str {
     }
 }
 
-/// Whether to say that `module`'s release was held back for an unknown date: once a run
+/// The modules whose release was said to be held back for an unknown date: each is said
+/// once a run (`first_mention`)
 static MENTIONED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 pub fn first_mention(module: &str) -> bool {
@@ -286,7 +287,7 @@ fn metacpan_get(http: &Http, url: &str) -> Option<String> {
     if METACPAN_DOWN.load(Ordering::Relaxed) {
         return None;
     }
-    // mirror-only with a DarkPAN, or --cached: its release names stay off MetaCPAN (PER-155)
+    // mirror-only with a DarkPAN, or --cached: its release names stay off MetaCPAN
     if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
         return None;
     }
@@ -320,8 +321,9 @@ fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Foun
 /// Older releases are downloaded from here: it serves BackPAN's files too
 const METACPAN_FILES: &str = "https://cpan.metacpan.org";
 
-/// The date cache. A date from MetaCPAN never changes. (Not "release-dates": that one
-/// held tarballs' Last-Modified, which a re-copied BackPAN puts years after the upload.)
+/// The date cache. A date from MetaCPAN never changes. Its directory isn't "release-dates":
+/// a cache of that name holds tarballs' Last-Modified, which a re-copied BackPAN puts years
+/// after the upload.
 fn cache_file(cache_dir: &Path, pathname: &str) -> std::path::PathBuf {
     cache_dir.join("release-dates-metacpan").join(pathname.replace('/', "%"))
 }
@@ -334,7 +336,7 @@ fn remember(cache_dir: &Path, pathname: &str, t: u64) {
     let _ = crate::atomic::write_atomic(&file, t.to_string(), false);
 }
 
-/// The perl cache (PER-35): a release's `requires 'perl'`, "" for none. It never changes
+/// The perl cache: a release's `requires 'perl'`, "" for none. It never changes
 /// either; filled by the same MetaCPAN answer as the date.
 fn perl_cache_file(cache_dir: &Path, pathname: &str) -> std::path::PathBuf {
     cache_dir.join("release-perl-metacpan").join(pathname.replace('/', "%"))
@@ -362,7 +364,7 @@ fn fetch_release(http: &Http, cache_dir: &Path, pathname: &str) -> Option<(u64, 
 }
 
 /// What `release_date` answers, for many releases (A/AU/AUTHOR/Dist-1.0.tar.gz) at once:
-/// each asked of MetaCPAN's release API, up to 8 at a time (PER-171), rather than one after
+/// each asked of MetaCPAN's release API, up to 8 at a time, rather than one after
 /// another. Not `prefetch`'s one search: the CDN in front of MetaCPAN caches a release's
 /// answer (~20ms once anyone asked) but never a search's (~200ms, every time). MetaCPAN is
 /// asked only where the source policy allows release data (`metacpan_get`).
@@ -394,7 +396,7 @@ fn store_release(cache_dir: &Path, pathname: &str, r: &serde_json::Value) -> Opt
 
 /// Ask MetaCPAN once, for many releases (A/AU/AUTHOR/Dist-1.0.tar.gz), for what
 /// `release_perl` and `release_date` answer, so that checking a whole tree is a request or
-/// two rather than one per release, those at once (PER-171). What it doesn't answer is
+/// two rather than one per release, those at once. What it doesn't answer is
 /// asked one by one later. MetaCPAN is asked only where the source policy allows release
 /// data (`metacpan_get`).
 pub fn prefetch(http: &Http, cache_dir: &Path, pathnames: &[String]) {
@@ -503,13 +505,13 @@ pub fn release_date(http: &Http, cache_dir: &Path, pathname: &str, public: bool)
     fetch_release(http, cache_dir, pathname).map(|(t, _)| t).or_else(|| public.then(|| checksums_date(http, cache_dir, pathname)).flatten())
 }
 
-/// Each author directory's CHECKSUMS asked for this run (A/AU/AUTHOR, or a subdirectory of
-/// it): its files' upload dates, empty when it couldn't be had. One cell a directory, so
-/// releases dated at once (the Picker's workers) wait for one request rather than each
-/// making its own.
+/// A CHECKSUMS file's upload dates, by file name
 type Dates = std::collections::HashMap<String, u64>;
 /// a directory's CHECKSUMS, read once: None when it couldn't be
 type DirCell = std::sync::Arc<OnceLock<Option<Dates>>>;
+/// Each author directory's CHECKSUMS asked for this run (A/AU/AUTHOR, or a subdirectory of
+/// it). One cell a directory, so releases dated at once (the Picker's workers) wait for one
+/// request rather than each making its own.
 static CHECKSUMS: std::sync::Mutex<Option<std::collections::HashMap<String, DirCell>>> = std::sync::Mutex::new(None);
 
 /// www.cpan.org couldn't be reached: not asked again this run
@@ -698,7 +700,7 @@ pub fn older_release(policy: &Policy, http: &Http, cache_dir: &Path, package: &s
 }
 
 /// The newest release of `package` that fits `range`, is below `below` and that `ok` takes
-/// (given its pathname): the cooldown's date, the perl a release needs (PER-35). The 12
+/// (given its pathname): the cooldown's date, the perl a release needs. The 12
 /// newest candidates are tried.
 pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str, ok: &dyn Fn(&str) -> bool) -> Option<Found> {
     let below_v = crate::version::Version::parse(below).unwrap_or_else(crate::version::Version::zero);
@@ -731,7 +733,7 @@ pub fn older_release_where(http: &Http, cache_dir: &Path, package: &str, range: 
 
 /// The newest release of `package` that fits `range`, is below `below` (a release that
 /// needs a newer perl than `min`), runs on `min` by MetaCPAN, and is older than `cooldown`
-/// (Some when it applies to `package`, `Policy::applies`) (PER-35); None when none is known to
+/// (Some when it applies to `package`, `Policy::applies`); None when none is known to
 pub fn older_release_for_perl(cooldown: Option<&Policy>, http: &Http, cache_dir: &Path, package: &str, range: Option<&str>, below: &str, min: &crate::version::Version) -> Option<Found> {
     let ok = |f: &str| {
         release_perl(http, cache_dir, f).is_some_and(|p| p.is_empty() || !crate::engine::perl_too_new(&p, min))
@@ -780,7 +782,7 @@ fn history_in_range(http: &Http, package: &str, range: Option<&str>) -> Option<V
 
 /// The lowest perl any release of `package` within `range` requires, by MetaCPAN (one
 /// batched query for them all): "" when one requires none. None when it can't be told: no
-/// history, a release MetaCPAN doesn't know, or MetaCPAN can't be reached (PER-35)
+/// history, a release MetaCPAN doesn't know, or MetaCPAN can't be reached
 pub fn lowest_perl_in_range(http: &Http, cache_dir: &Path, package: &str, range: Option<&str>) -> Option<String> {
     use crate::version::Version;
     let cands = history_in_range(http, package, range).filter(|c| !c.is_empty())?;

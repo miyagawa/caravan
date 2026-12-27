@@ -2,8 +2,8 @@
 //! apart where the readers differ: what they accept is what their source has always accepted.
 
 /// A package name as Perl takes one: `Foo`, `Foo::Bar_2`, `Encode::JP::2022_JP`. Only the
-/// first part can't start with a digit (PER-116: Encode::JP::2022_JP was dropped from an
-/// artifact's provides). What a snapshot's provides, `bead add` and `--with` take.
+/// first part can't start with a digit. What a snapshot's provides, `bead add` and `--with`
+/// take.
 pub fn is_package(s: &str) -> bool {
     !s.is_empty() && !s.starts_with(|c: char| c.is_ascii_digit()) && s.split("::").all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }

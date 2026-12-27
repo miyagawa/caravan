@@ -99,7 +99,7 @@ impl PackagesIndex {
     }
 
     /// A line whose path is a valid PAUSE path: the main CLI's indexes need one to count
-    /// as an index (PER-239); one of broken lines alone is a corrupt download
+    /// as an index; one of broken lines alone is a corrupt download
     pub fn has_release(&self) -> bool {
         self.any_path(|p| !p.is_empty() && crate::dist::check_pause_path(p).is_ok())
     }
@@ -187,7 +187,7 @@ impl PackagesIndex {
     }
 
     /// `lookup`, where a broken line is an error rather than absence: the main CLI's
-    /// indexes own what they list (PER-239), so a broken entry mustn't let a later index
+    /// indexes own what they list, so a broken entry mustn't let a later index
     /// answer for the package
     pub fn lookup_checked(&self, package: &str) -> Result<Option<Found>, String> {
         let (_, p) = match &self.sorted {
@@ -214,7 +214,7 @@ impl PackagesIndex {
             Some(t) => t.find(package)?,
             None => self.map.get(package).map(|(v, p)| (v.as_str(), p.as_str()))?,
         };
-        // a line without a version or a path: as if it weren't there, as it always was
+        // a line without a version or a path: as if it weren't there
         if p.is_empty() {
             return None;
         }
@@ -492,7 +492,7 @@ impl Drop for Mmap {
 mod table_tests {
     use super::*;
 
-    /// PER-200: a line whose path isn't a PAUSE path is skipped, the index's other lines kept
+    /// A line whose path isn't a PAUSE path is skipped, the index's other lines kept
     #[test]
     fn bad_paths_skipped() {
         let text = "File: 02packages.details.txt\n\nGood 1 A/AU/AUTHOR/Good-1.tar.gz\nUp 1 ../../../evil/Up-1.tar.gz\nDeep 1 A/AU/AUTHOR/../../../../../../evil/Deep-1.tar.gz\nAbs 1 /tmp/evil/Abs-1.tar.gz\n";

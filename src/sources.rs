@@ -1,6 +1,6 @@
-//! Which services a run may contact, by mode (PER-155). The run's own indexes are always
+//! Which services a run may contact, by mode. The run's own indexes are always
 //! fine; the public services aren't, when an index replaces public CPAN (the main CLI's
-//! default index, PER-239; a front end's mirror-only: cpanm's `--mirror-only` and `-M`,
+//! default index; a front end's mirror-only: cpanm's `--mirror-only` and `-M`,
 //! cpm's, Carton's PERL_CARTON_MIRROR, Carmel's cpanfile mirror), so a DarkPAN's package
 //! names stay off them, or under `--cached` (offline: vendor/cache has what it has).
 //!
@@ -18,7 +18,7 @@
 //! release needs, a module's release history) for mirrors that are all public CPAN, whose
 //! names are public anyway: the cooldown still dates their releases. Never for a DarkPAN.
 //! Finding a release stays on the indexes in every case, as the engine's lookups do
-//! (`Engine::lookups`).
+//! (`Picker::lookups`).
 //!
 //! The mode in effect is process-wide (`restrict`, `current`): the cooldown's and the perl
 //! ceiling's MetaCPAN requests deep down consult it. It only ever gets stricter.
@@ -74,7 +74,7 @@ impl Sources {
         Sources { mode, public_mirror: !mirrors.is_empty() && mirrors.iter().all(|m| crate::indexes::public_cpan(m)), default_index: false }
     }
 
-    /// The main CLI's (PER-239): mirror-only when a default index replaces public CPAN, which
+    /// The main CLI's: mirror-only when a default index replaces public CPAN, which
     /// is then never asked; normal otherwise (a private index's names may reach cpanmetadb
     /// and MetaCPAN, for history and dates)
     pub fn for_indexes(set: &crate::indexes::IndexSet) -> Sources {
@@ -152,8 +152,8 @@ mod tests {
         assert_eq!(all.map(|s| public.allows(s)), [false, false, false, true, true, true]);
         let offline = Sources::new(Mode::Offline, Some("file:///p/vendor/cache"));
         assert_eq!(all.map(|s| offline.allows(s)), [false; 6]);
-        // mirror-only with no mirror keeps to nothing public (it used to turn into normal,
-        // which let a DarkPAN's names out)
+        // mirror-only with no mirror keeps to nothing public: as normal, it would let a
+        // DarkPAN's names out
         assert_eq!(Sources::new(Mode::MirrorOnly, None).mode, Mode::MirrorOnly);
         assert_eq!(all.map(|s| Sources::new(Mode::MirrorOnly, None).allows(s)), [false, false, false, false, true, true]);
         // the main CLI's: a default index that isn't public CPAN replaces its services

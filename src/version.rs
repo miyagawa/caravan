@@ -13,7 +13,7 @@ pub struct Version {
 impl Version {
     /// Parse a version string the way version->parse does, leniently: leading/trailing
     /// spaces are ignored, "undef" or "" is 0, and trailing garbage after a valid prefix is
-    /// dropped (as version.pm does for e.g. "1.23-TRIAL" in lax mode).
+    /// dropped ("1.23-TRIAL" is 1.23, where version.pm dies: `is_lax` is its check).
     pub fn parse(s: &str) -> Option<Version> {
         let orig = s.trim();
         let mut s = orig;
