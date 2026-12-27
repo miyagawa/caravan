@@ -1638,6 +1638,7 @@ impl App {
             // past them, the mirrors, unless frozen
             mirror_index: has_snapshot.then(|| "cpanfile.snapshot".to_string()),
             strict_pins_no_dev: is_main_cli(),
+            offline: self.ctx.cached || self.ctx.package_cached,
             // Carton passes cpanm --cascade-search outside --deployment, snapshot or not: a
             // mirror's release that doesn't fit lets CPAN's be asked
             cascade_search: (has_snapshot || self.carton.is_some()) && !self.frozen.get(),

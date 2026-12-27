@@ -34,6 +34,7 @@ sub serve {
             while (my $l = <$c>) { last if $l =~ /^\r?\n$/ }
             my($path) = $req =~ m{^\w+ /(\S*)};
             $seen->append("/$path\n");
+            $path =~ s/[?#].*//s;
             my $f = Path::Tiny::path("$root/$path");
             if ($path !~ /\.\./ && (!$opt{only} || $path =~ $opt{only}) && -f $f) {
                 my $body = $f->slurp_raw;
@@ -713,6 +714,37 @@ subtest "a URL's query is masked in what a failed download says, and in build.lo
     my @logs = grep length, split /\n/, `find '@{[ $app->dir->child('.state') ]}' -name build.log -type f`;
     ok @logs, "a build.log";
     unlike Path::Tiny::path($_)->slurp, qr/QSECRET/, "nor $_" for @logs;
+};
+
+subtest "a URL's query stays out of a successful download's file name" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Corp', url => '$corp/authors/id/B/BE/BEADTEST/Bead-Test-Corp-1.0.tar.gz?token=QSECRET';\n");
+    $app->cmd($bead, "install");
+    is $app->exit_code, 0, "installed" or diag $app->stderr;
+    unlike $app->stderr . $app->stdout, qr/QSECRET/, "no query in the output" or diag $app->stderr;
+    my @logs = grep length, split /\n/, `find '@{[ $app->dir->child('.state') ]}' -name build.log -type f`;
+    ok @logs, "a build.log";
+    for (@logs) {
+        my $log = Path::Tiny::path($_)->slurp;
+        unlike $log, qr/QSECRET/, "nor $_";
+        like $log, qr/Unpacking Bead-Test-Corp-1\.0\.tar\.gz$/m, "Unpacking the file by its name" if $log =~ /Unpacking/;
+    }
+};
+
+subtest "--cached contacts nothing, not even a module's own mirror" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Corp', mirror => '$corp/';\n");
+    $app->cmd_ok($bead, "install");
+    $app->cmd_ok($bead, "package");
+    my $remote = cli(clean => 1);
+    $app->dir->child($_)->copy($remote->dir->child($_)) for grep -e $app->dir->child($_), qw(cpanfile cpanfile.snapshot cpanfile.snapshot.sha256);
+    system("cp", "-R", $app->dir->child("vendor")->stringify, $remote->dir->stringify) == 0 or die;
+    $asked->($corp_seen, 1);
+    $net_seen->spew("");
+    $remote->cmd(@offline, $bead, "install", "--frozen", "--cached");
+    is $remote->exit_code, 0, "installed from vendor/cache" or diag $remote->stderr;
+    is_deeply $asked->($corp_seen), [], "the module's mirror wasn't asked";
+    is_deeply $public->(), [], "nor anything else" or diag @{$public->()};
 };
 
 done_testing;

@@ -51,6 +51,9 @@ pub struct Options {
     /// the main CLI's: a strict `mirror_index` (the snapshot, past cascade) rules out
     /// development releases too, with indexes configured or not (PER-239)
     pub strict_pins_no_dev: bool,
+    /// `--cached`: vendor/cache (`mirrors`) and nothing else, a cpanfile `mirror =>` not
+    /// even (PER-155)
+    pub offline: bool,
     pub cpanmetadb: String,
     pub cascade_search: bool,
     /// Build into (and reuse prebuilt artifacts from) this artifact repository directory.
@@ -158,6 +161,7 @@ impl Default for Options {
             mirror_only: false,
             indexes: None,
             strict_pins_no_dev: false,
+            offline: false,
             mirror_index: None,
             cpanmetadb: "https://cpanmetadb.plackperl.org/v1.0/".into(),
             cascade_search: false,

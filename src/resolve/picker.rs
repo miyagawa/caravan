@@ -323,11 +323,13 @@ impl Picker {
         // what the run may contact (PER-155)
         let services = match &plan {
             Some(p) => crate::sources::Sources::for_indexes(p),
+            None if opts.offline => crate::sources::Sources::new(crate::sources::Mode::Offline, mirrors.first().map(String::as_str)),
             None => crate::sources::Sources::for_mirrors(if opts.mirror_only { crate::sources::Mode::MirrorOnly } else { crate::sources::Mode::Normal }, &mirrors.iter().map(String::as_str).collect::<Vec<_>>()),
         };
         let cpan_index = match &plan {
             Some(p) => (!p.replaces_cpan()).then(|| p.default_url().to_string()),
-            None => mirrors.first().filter(|m| crate::indexes::public_cpan(m)).cloned(),
+            // a front end's or the unconfigured main CLI's: CPAN's own three hosts, as always
+            None => mirrors.first().filter(|m| is_cpan_mirror(m)).cloned(),
         };
         Picker {
             cascade: opts.cascade_search,
@@ -725,7 +727,7 @@ impl Picker {
                         job.emit(&Event::Resolving { module, via: Via::Pins("cpanfile.snapshot") });
                         // from the module's own `mirror`, if the cpanfile gives it one (the
                         // main CLI's pins: `cpan_module_from`)
-                        let mut d = self.cpan_module_from(&found, origin.and_then(|o| o.mirror).filter(|_| self.plan.is_none()).map(|m| m.trim_end_matches('/')));
+                        let mut d = self.cpan_module_from(&found, origin.and_then(|o| o.mirror).filter(|_| self.plan.is_none() && self.services.mode != crate::sources::Mode::Offline).map(|m| m.trim_end_matches('/')));
                         d.pinned = true;
                         return dist(Some(d), tally);
                     }
@@ -737,7 +739,7 @@ impl Picker {
                     }
                     if let Some(url) = o.url {
                         let d = if let Some(i) = url.find("authors/id/") {
-                            cpan_dist(job, &format!("{module}'s url"), &url[i + "authors/id/".len()..], Some(url.to_string()), &self.mirrors)
+                            cpan_dist(job, &format!("{module}'s url"), url_path(&url[i + "authors/id/".len()..]), Some(url.to_string()), &self.mirrors)
                         } else if let Some(d) = crate::http::file_url_path(url).and_then(Result::ok).filter(|p| p.is_dir()).and_then(|p| local_source(&p)) {
                             // a directory; an archive file is fetched by its url, as written
                             Some(d)
@@ -757,7 +759,8 @@ impl Picker {
                     if let Some(path) = o.dist {
                         // the main CLI's index pin ([sources]): the archive from that index alone
                         let pin = self.pin(module).map(|i| i.url.clone());
-                        let mirrors = match (o.mirror, &pin) {
+                        // --cached: vendor/cache alone, whatever the cpanfile's mirror
+                        let mirrors = match (o.mirror.filter(|_| self.services.mode != crate::sources::Mode::Offline), &pin) {
                             (Some(m), _) => vec![m.trim_end_matches('/').to_string()],
                             (None, Some(u)) => vec![u.clone()],
                             (None, None) => self.mirrors.clone(),
@@ -868,7 +871,7 @@ impl Picker {
         // URL
         if module.starts_with("http://") || module.starts_with("https://") || module.starts_with("ftp://") || module.starts_with("file:") {
             if let Some(i) = module.find("authors/id/") {
-                return dist(cpan_dist(job, module, &module[i + "authors/id/".len()..], Some(module.to_string()), &self.mirrors));
+                return dist(cpan_dist(job, module, url_path(&module[i + "authors/id/".len()..]), Some(module.to_string()), &self.mirrors));
             }
             let mut d = Dist::empty(crate::dist::Source::Cpan);
             d.uris = vec![module.to_string()];
@@ -1676,9 +1679,39 @@ fn with_version_range(v: Option<&str>) -> bool {
 }
 
 
+/// A url's path part without its query or fragment: the file it names (a `?token=` is
+/// no part of the release's PAUSE path, file name or snapshot entry)
+fn url_path(s: &str) -> &str {
+    s.split(['?', '#']).next().unwrap_or(s)
+}
+
+/// CPAN itself (www.cpan.org, cpan.metacpan.org), whose 02packages is what cpanmetadb serves;
+/// any other mirror may be a DarkPAN. The mirrors' shortcut; the main CLI's indexes go by
+/// the broader `indexes::public_cpan`
+fn is_cpan_mirror(url: &str) -> bool {
+    let host = url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or("").to_ascii_lowercase();
+    matches!(host.as_str(), "www.cpan.org" | "cpan.org" | "cpan.metacpan.org")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// without indexes, only CPAN's own hosts' 02packages stands in for cpanmetadb, the
+    /// lookahead's too: BackPAN's (or any other mirror's) isn't asked first
+    #[test]
+    fn the_mirrors_shortcut_is_cpans_three_hosts() {
+        assert!(is_cpan_mirror("https://www.cpan.org/"));
+        assert!(is_cpan_mirror("http://cpan.metacpan.org"));
+        assert!(!is_cpan_mirror("https://backpan.perl.org"));
+        assert!(!is_cpan_mirror("https://cpan.cpantesters.org"));
+        assert!(!is_cpan_mirror("https://darkpan.example.com/"));
+        assert!(!is_cpan_mirror("file:///srv/minicpan"));
+        let p = picker(|o| o.mirrors = vec!["https://backpan.perl.org".into()]);
+        assert_eq!(p.cpan_index, None);
+        let p = picker(|o| o.mirrors = vec!["https://cpan.metacpan.org".into()]);
+        assert_eq!(p.cpan_index.as_deref(), Some("https://cpan.metacpan.org"));
+    }
 
     fn picker(set: impl FnOnce(&mut Options)) -> Picker {
         let mut o = Options::default();

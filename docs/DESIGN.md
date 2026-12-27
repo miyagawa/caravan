@@ -1058,8 +1058,10 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   (`bead lib install`: www.cpan.org's) best effort, archives from cpan.metacpan.org then
   www.cpan.org, no owners, no early build checks, no strict index reading (an index of only
   bad paths still counts, as for the front ends; `PackagesIndex::has_release` is the
-  configured indexes' test); the project's check after the install is the one it always
-  was. A lookup service's answer (`cpan_module_from_service`) keeps the default's chain even
+  configured indexes' test; the 02packages shortcut for cpanmetadb is CPAN's own three hosts,
+  `is_cpan_mirror`, not the broader `public_cpan`); the project's check after the install is
+  the one it always was. Under --cached the Picker is Offline (`Options::offline`): no
+  cpanfile `mirror =>` or index pin is asked, vendor/cache alone. A lookup service's answer (`cpan_module_from_service`) keeps the default's chain even
   when an index in the list has the default's URL. A refusal is reported as one
   (`engine::REFUSED`), not as a failed download;
   `BEAD_NO_INTEGRITY=1` turns that off with the rest. A broken 02packages line for a module

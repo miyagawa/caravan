@@ -1942,7 +1942,9 @@ impl Engine {
 
     fn fetch_module_from(&self, job: &mut Job, dist: &mut Dist, uris: Vec<String>, causes: &mut Vec<String>) -> Option<PathBuf> {
         'uris: for uri in uris {
-            let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.clone() };
+            // a url's name without its query or fragment (a token there isn't the file's name,
+            // and would reach build.log's Unpacking line)
+            let fname = if !dist.filename.is_empty() { dist.filename.clone() } else { uri.split(['?', '#']).next().unwrap_or(&uri).to_string() };
             let name = fname.rsplit('/').next().unwrap_or(&fname).to_string();
             // a file: url's name as the file has it (`Foo%20Bar-1.0.tar.gz` is `Foo Bar-1.0.tar.gz`)
             let name = match crate::http::file_url_path(&fname).and_then(Result::ok) {
