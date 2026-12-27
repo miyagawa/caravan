@@ -645,6 +645,31 @@ impl Engine {
         Ok(e)
     }
 
+    /// How build.log's `Entering` line names an unpacked dist: its path; for `bead cpanm`,
+    /// as cpanm does, its directory's name in the work directory (`Foo-1.0`), which then
+    /// links to it, so `latest-build/Foo-1.0/MYMETA.json` is there for cpanm-reporter. A
+    /// directory outside the work directory (a local one) keeps its path, as in cpanm.
+    fn entering(&self, dir: &Path) -> String {
+        if self.opts.cpanm_log
+            && let Ok(rel) = dir.strip_prefix(&self.base)
+            && let Some(name) = dir.file_name()
+        {
+            let link = self.base.join(name);
+            if link.as_path() == dir {
+                return name.to_string_lossy().into_owned();
+            }
+            // a dist unpacked again (an older release, another archive of the same name):
+            // the name stands for the last one, as cpanm's directory would
+            if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
+                let _ = std::fs::remove_file(&link);
+            }
+            if std::os::unix::fs::symlink(rel, &link).is_ok() {
+                return name.to_string_lossy().into_owned();
+            }
+        }
+        dir.display().to_string()
+    }
+
     /// What build.log records of the run after its first lines (cpanminus #495): the command
     /// line, the perl, the mirrors, whether tests run, where modules go, and the environment
     /// variables that change any of it. No credentials: URLs lose their userinfo, and secrets'
@@ -1443,7 +1468,7 @@ impl Engine {
                 }
             }
         }
-        job.chat(&format!("Entering {}\n", dir.display()));
+        job.chat(&format!("Entering {}\n", self.entering(&dir)));
 
         // cpanm --look: a shell in the unpacked distribution
         if self.opts.cmd == Cmd::Look {
