@@ -50,7 +50,7 @@ subtest '--perl and --' => sub {
 
     $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, "--perl");
     isnt $app->exit_code, 0, "--perl needs a value";
-    like $app->stderr, qr/--perl needs a value/;
+    like $app->stderr, qr/^Option perl requires an argument$/m, "in Getopt::Long's words, as for cpm's own options";
 };
 
 subtest '.meta: two read-only files' => sub {
