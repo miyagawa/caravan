@@ -14,51 +14,13 @@ use std::process::ExitCode;
 #[derive(clap::Subcommand)]
 pub(crate) enum LibCommand {
     /// Install modules and their dependencies into a perl's site library or a local::lib
-    #[command(help_template = crate::COMMAND_HELP, after_help = "Without -l or -L, modules go into the site library of the perl: --perl, else $BEAD_PERL,
-else the perl on your PATH (not the project's .perl-version; a plenv shim on PATH still
-follows plenv's own .perl-version rules). The summary names the destination and the perl;
--v prints them first.
-
-  bead lib install Perl::Tidy               Use Perl::Tidy (and perltidy) from this perl
-  bead lib install -l ~/perl5 Plack         Install into the local::lib ~/perl5
-  bead lib install -L extlib Plack          Install Plack and all its non-core dependencies into extlib
-  bead lib install --perl 5.44 Plack        Install into a perl bead downloaded
-
-Modules already in DIR satisfy dependencies; -l also counts the perl's site library, -L
-only its core modules. Both only add to DIR. Installing a module again upgrades it to the
-newest release (within the cooldown), which can affect other programs using that perl or
-lib; --reinstall rebuilds it. Scripts go into the destination's bin directory.
-
-Builds are copied into DIR or the site library with ExtUtils::Install, as cpm does: a
-distribution's own `make install` doesn't run. --use-install-command runs each one's
-`make install` or `./Build install`, dependencies first, as cpanm does.
-
-The shell's PERL5LIB, PERL_MM_OPT, PERL_MB_OPT and PERL_LOCAL_LIB_ROOT are ignored, so
-an active local::lib is never used unless you name it with -l (PUREPERL_ONLY=1 in
-PERL_MM_OPT, or --pureperl-only in PERL_MB_OPT, counts as --pure-perl). If the site library
-isn't writable, bead refuses: use -l ~/perl5, or a perl of your own (bead perl install).
-
---pure-perl builds without compiled XS, for a lib you copy to a host with no compiler.
-A distribution that compiles XS anyway (it has no pure-Perl fallback) installs as it is,
-and bead names it in a warning.
-
-Other options
-
-  --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
-  -i, --index URL            Ask this package index before the default (repeatable)
-  --default-index URL        Use this package index in place of public CPAN")]
+    #[command(long_about = crate::help::LIB_INSTALL_LONG, after_long_help = crate::help::LIB_INSTALL_EXAMPLES)]
     Install(LibInstallArgs),
     /// List the distributions installed in a perl's site library or a local::lib
-    #[command(help_template = crate::COMMAND_HELP, after_help = "Only distributions installed there with a .packlist or an install record are listed, not
-perl's core modules or what other libraries on @INC hold.")]
+    #[command(long_about = crate::help::LIB_LIST_LONG)]
     List(LibWhere),
     /// Remove distributions from a perl's site library or a local::lib
-    #[command(help_template = crate::COMMAND_HELP, after_help = "Removes the files the distribution's .packlist lists, the .packlist and its install record.
-Dependencies stay: bead doesn't check what else uses the distribution, or remove what it needed.
-
-  bead lib uninstall --dry-run Plack   Show what would be removed
-  bead lib uninstall -l ~/perl5 Plack")]
+    #[command(long_about = crate::help::LIB_UNINSTALL_LONG, after_long_help = crate::help::LIB_UNINSTALL_EXAMPLES)]
     Uninstall {
         #[command(flatten)]
         at: LibWhere,
@@ -111,7 +73,7 @@ pub(crate) struct LibInstallArgs {
     #[arg(long)]
     with_recommends: bool,
     /// Also install suggested modules
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     with_suggests: bool,
     /// Enable an optional feature of the targets (repeat for more)
     #[arg(long = "feature", value_name = "NAME")]
@@ -120,13 +82,13 @@ pub(crate) struct LibInstallArgs {
     #[arg(long)]
     all_features: bool,
     /// Run each distribution's own `make install` / `./Build install`, as cpanm does, instead of copying its build
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     use_install_command: bool,
     /// Print the end of the build log on failure
-    #[arg(long, overrides_with = "no_show_logs")]
+    #[arg(long, overrides_with = "no_show_logs", hide_short_help = true)]
     show_logs: bool,
     /// Omit the build log on failure
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     no_show_logs: bool,
     /// Show each dist's steps; -vv also shows the build commands' output
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -137,6 +99,10 @@ pub(crate) struct LibInstallArgs {
     /// Build pure-Perl, without compiled XS where a dist can, for hosts without a compiler
     #[arg(long)]
     pure_perl: bool,
+    #[command(flatten)]
+    cooldown: crate::help::CooldownOpts,
+    #[command(flatten)]
+    index: crate::help::IndexOpts,
 }
 
 /// Where `bead lib` puts modules, and what besides that counts as installed

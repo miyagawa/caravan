@@ -1,0 +1,308 @@
+//! The settings bead reads from the environment and from bead.toml, in one table: rendered
+//! into bead-env(7) and bead-toml(5) (`bead generate man DIR`), and checked against the
+//! code by the tests below (every BEAD_ variable the code reads is here, and every one here
+//! is read; bead.toml's keys are bead_toml's).
+
+/// Who a setting is for
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    /// In bead-env(7) and bead-toml(5)
+    User,
+    /// For bead's own tests and debugging: docs/DESIGN.md has them, not the man pages
+    Internal,
+    /// Gone: bead says what replaces it when it's set
+    Removed,
+}
+
+pub(crate) struct Setting {
+    /// The environment variable, if it has one
+    pub env: Option<&'static str>,
+    /// The bead.toml key (`install.cooldown`, `index.url`), if it has one
+    pub toml: Option<&'static str>,
+    /// The command-line options that override it
+    pub flags: &'static str,
+    /// The value it has when nothing sets it
+    pub default: &'static str,
+    pub doc: &'static str,
+    pub kind: Kind,
+}
+
+const fn user(env: Option<&'static str>, toml: Option<&'static str>, flags: &'static str, default: &'static str, doc: &'static str) -> Setting {
+    Setting { env, toml, flags, default, doc, kind: Kind::User }
+}
+
+const fn internal(env: &'static str, doc: &'static str) -> Setting {
+    Setting { env: Some(env), toml: None, flags: "", default: "", doc, kind: Kind::Internal }
+}
+
+pub(crate) const SETTINGS: &[Setting] = &[
+    // where bead keeps things
+    user(Some("BEAD_HOME"), None, "", "~/.bead", "bead's home: builds, perls, script and tool environments, caches. A relative path is taken against the directory bead starts in; empty is unset."),
+    user(Some("BEAD_CACHE_DIR"), None, "", "$BEAD_HOME/cache", "Downloads and indexes. Relative and empty as for BEAD_HOME."),
+    user(Some("BEAD_TOOL_BIN_DIR"), None, "", "$BEAD_HOME/bin when BEAD_HOME is set, else $XDG_BIN_HOME, else ~/.local/bin", "Where bead tool install puts the tools' commands."),
+    // perl
+    user(Some("BEAD_PERL"), None, "--perl", ".perl-version, else the perl on PATH", "The perl to use, as a version (5.44) or a path."),
+    user(Some("BEAD_NO_PERL_DOWNLOAD"), Some("perl.download"), "", "downloads allowed", "BEAD_NO_PERL_DOWNLOAD=1 (download = false) never downloads a perl on its own: a missing perl, or a requires 'perl' no installed perl meets, is an error, and bead doesn't ask GitHub for the list of perls. bead perl install still works. BEAD_NO_PERL_DOWNLOAD=0 overrides bead.toml."),
+    user(Some("BEAD_GITHUB_TOKEN"), None, "", "none", "A GitHub token for GitHub's API, which bead asks for the list of ready-to-use perls: for CI that hits GitHub's limit for anonymous requests. bead sends it only to api.github.com, and never sends GITHUB_TOKEN or GH_TOKEN."),
+    // package indexes
+    user(Some("BEAD_INDEX"), Some("index.url"), "-i, --index", "none", "Package indexes to ask before the default: comma-separated URLs or directories in the environment, an [[index]] entry each in bead.toml. The command line's, the environment's and bead.toml's join one list, in that order. The main CLI only."),
+    user(Some("BEAD_DEFAULT_INDEX"), Some("index.default"), "--default-index", "public CPAN", "The index that replaces public CPAN (in bead.toml: an [[index]] with default = true). With it, no module or release name goes to cpanmetadb or MetaCPAN. The main CLI only."),
+    user(None, Some("index.name"), "", "", "An [[index]] entry's name, for [sources] to refer to."),
+    user(None, Some("index.explicit"), "", "false", "true: the index is asked only for the modules [sources] pins to it."),
+    user(None, Some("sources"), "", "", "Modules that come from one index alone: \"Corp::Util\" = { index = \"corp\" }."),
+    Setting { env: Some("BEAD_MIRROR"), toml: None, flags: "", default: "", doc: "Use BEAD_INDEX or BEAD_DEFAULT_INDEX.", kind: Kind::Removed },
+    Setting { env: Some("BEAD_MIRROR_ONLY"), toml: None, flags: "", default: "", doc: "Use BEAD_DEFAULT_INDEX.", kind: Kind::Removed },
+    // what to install
+    user(Some("BEAD_COOLDOWN"), Some("install.cooldown"), "--cooldown", "none", "Skip releases younger than this, such as 12h or 3d (up to 7d). 0 turns bead.toml's cooldown off; set but empty is the same as unset."),
+    user(Some("BEAD_COOLDOWN_EXEMPT"), Some("install.cooldown-exempt"), "--cooldown-exempt", "none", "Modules or distributions the cooldown doesn't hold back (comma-separated in the environment, a list in bead.toml). Empty exempts nothing."),
+    user(Some("BEAD_FEATURES"), Some("install.features"), "--feature, --all-features, --no-features", "none", "The cpanfile features to install (comma-separated in the environment). Empty selects none. The main CLI's project commands only."),
+    user(Some("BEAD_TEST"), Some("install.test"), "--test, --no-test", "off", "1 (true) runs the tests of what bead builds, 0 (false) doesn't. The main CLI's project commands only; bead add takes --no-test, since its --test names the test section."),
+    user(Some("BEAD_PURE_PERL"), Some("install.pure-perl"), "--pure-perl, --no-pure-perl", "off, unless PUREPERL_ONLY=1 is in PERL_MM_OPT", "1 (true) builds without compiled XS where a distribution can. It overrides PUREPERL_ONLY=1 in PERL_MM_OPT (or --pureperl-only in PERL_MB_OPT), which turns pure-Perl on when it's unset. The main CLI's project commands only."),
+    // building
+    user(Some("BEAD_DISTROPREFS"), Some("install.distroprefs"), "", "vendor/prefs only", "More directories of CPAN.pm distroprefs, read after the project's vendor/prefs: colon-separated in the environment (such as ~/.cpan/prefs), a list relative to bead.toml's directory in bead.toml."),
+    user(Some("BEAD_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, comma-separated: all turns them all off, distroprefs stops reading distroprefs, plenv-shim stops bead pointing plenv at the project's perl. Set but empty clears bead.toml's list. docs/DESIGN.md lists the other names."),
+    user(Some("BEAD_SHOW_LOGS"), Some("install.show-logs"), "--show-logs, --no-show-logs", "on when stderr isn't a terminal, and for the main CLI", "1 (true) shows the end of a failed build's log, 0 (false) hides it. bead cpanm shows it only when this is 1, and otherwise says where build.log is, as cpanm does."),
+    user(Some("BEAD_CONFIGURE_TIMEOUT"), Some("install.configure-timeout"), "--configure-timeout (front ends)", "300 (60 for the front ends)", "Seconds a configure step may go without output before bead stops it; 0 means no limit."),
+    user(Some("BEAD_BUILD_TIMEOUT"), Some("install.build-timeout"), "--build-timeout (front ends)", "3600", "Seconds a build step may go without output before bead stops it; 0 means no limit."),
+    user(Some("BEAD_TEST_TIMEOUT"), Some("install.test-timeout"), "--test-timeout (front ends)", "1800", "Seconds a test step may go without output before bead stops it; 0 means no limit."),
+    user(Some("BEAD_RETRIES"), Some("install.retries"), "", "2", "How many more times bead tries a download or index fetch that failed in a way that can pass (a 5xx or 429 answer, a timeout, a dropped connection). 0 never tries again."),
+    // checks
+    user(Some("BEAD_NO_INTEGRITY"), None, "", "checks on", "1 skips the archive checksum checks and updates. bead.toml can't turn them off."),
+    user(Some("BEAD_NO_AUDIT"), None, "", "checks on", "1 skips the security advisory checks of bead update, bead list --outdated and bead diff. bead audit still runs. bead.toml can't turn them off."),
+    user(None, Some("audit.ignore.id"), "", "", "An [[audit.ignore]] entry acknowledges one security advisory: its id."),
+    user(None, Some("audit.ignore.reason"), "", "", "Why the advisory doesn't apply (required)."),
+    user(None, Some("audit.ignore.until"), "", "no end", "A date (YYYY-MM-DD): from then on the advisory is reported again."),
+    // running
+    user(Some("BEAD_KEEP_PERL5LIB"), Some("exec.keep-perl5lib"), "", "off", "1 (true): bead exec and bead run keep the shell's PERL5LIB after the project's modules. 0 overrides bead.toml."),
+    // other programs' variables bead reads
+    user(Some("PERL_CARMEL_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "The cpanfile project commands use. A relative path is from the current directory."),
+    user(Some("PERL_CARTON_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "bead carton only: the cpanfile."),
+    user(Some("PERL_CARTON_PATH"), None, "--path", "local/ next to the cpanfile", "bead carton only: where install puts the modules."),
+    user(Some("PERL_CARTON_MIRROR"), None, "", "public CPAN", "bead carton only: the mirror to install from, a URL or a directory."),
+    user(Some("https_proxy"), None, "", "none", "The proxy for https:// URLs (HTTPS_PROXY works too; lower case wins): http://[user:password@]host:port, or a SOCKS proxy (socks5://, socks5h://, socks4://, socks4a://)."),
+    user(Some("http_proxy"), None, "", "none", "The proxy for http:// URLs (HTTP_PROXY works too)."),
+    user(Some("all_proxy"), None, "", "none", "The proxy for both when the other two are unset (ALL_PROXY works too)."),
+    user(Some("no_proxy"), None, "", "none", "Comma-separated hosts reached without the proxy: a name covers its subdomains, an IP or CIDR block (10.0.0.0/8) its addresses, host:port that port only, * every host."),
+    user(Some("NETRC"), None, "", "~/.netrc", "The .netrc file with logins for private indexes and mirrors."),
+    user(Some("SSL_CERT_FILE"), None, "", "the system's certificates", "A PEM file of CA certificates to trust besides bead's built-in ones (a company's, a TLS-inspecting proxy's). With it or SSL_CERT_DIR set, bead doesn't read the system's certificate store."),
+    user(Some("SSL_CERT_DIR"), None, "", "the system's certificates", "Directories of PEM CA certificates, colon-separated, trusted as SSL_CERT_FILE's are."),
+    // bead's own debugging and tests: docs/DESIGN.md
+    internal("BEAD_TRACE", "1 prints a timeline of each build on stderr, and each bead.toml setting in effect with where it came from."),
+    internal("BEAD_EVENTS", "json prints progress as one JSON object per line instead of the usual output; json:FILE also appends it to FILE."),
+    internal("BEAD_STATS", "Prints counters at exit."),
+    internal("BEAD_HIDE_INC", "Set by bead for the perls it runs: the @INC directories Bead::Isolate hides."),
+    internal("BEAD_SERIAL_ROOTS", "Test hook: resolves the roots one at a time."),
+    internal("BEAD_NO_SPLIT_DEPS", "Test hook: no split of a dist's dependencies into early and late ones."),
+    internal("BEAD_NO_CC_CACHE", "Test hook: no compiler probe cache."),
+    internal("BEAD_CHECKER_VERIFY", "Test hook: checks the module checker's answers against perl's."),
+    internal("BEAD_COOLDOWN_NOW", "Test hook: the time the cooldown counts from."),
+    internal("BEAD_AUDIT_FEED_URL", "Test hook: where the advisory feed comes from."),
+    internal("BEAD_AUDIT_RELEASE_URL", "Test hook: where the advisory release comes from."),
+    internal("BEAD_TEST_WEB", "Test hook: a directory of files standing in for MetaCPAN, cpanmetadb and CPAN."),
+    internal("BEAD_TEST_SITE_DIR", "Test hook: an install base standing in for every perl's site library."),
+    internal("BEAD_TEST_HOLD_RESOLVE", "Test hook: holds a module's lookup open."),
+    internal("BEAD_TEST_PANIC_INSTALL", "Test hook: a task that panics."),
+    internal("BEAD_TEST_02PACKAGES", "Test hook: a real 02packages file for a unit test."),
+    internal("BEAD_UNPACK_BENCH", "Test hook: a directory of archives for the unpack benchmark."),
+];
+
+/// The settings a man page shows
+fn shown() -> impl Iterator<Item = &'static Setting> {
+    SETTINGS.iter().filter(|s| s.kind == Kind::User)
+}
+
+fn page(title: &str, section: &str, name: &str, intro: &str, entries: Vec<(String, String)>, outro: &str) -> String {
+    use clap_mangen::roff::{bold, roman, Roff};
+    let mut r = Roff::new();
+    r.control("SH", ["NAME"]);
+    r.text([roman(name)]);
+    r.control("SH", ["DESCRIPTION"]);
+    crate::help::text_to_roff(&mut r, intro);
+    r.control("SH", [if section == "5" { "KEYS" } else { "VARIABLES" }]);
+    for (head, body) in entries {
+        r.control("TP", []);
+        r.text([bold(head)]);
+        r.text([roman(body)]);
+    }
+    crate::help::text_to_roff(&mut r, outro);
+    r.control("SH", ["SEE ALSO"]);
+    r.text([roman(if section == "5" { "bead(1), bead-env(7), bead-install(1)" } else { "bead(1), bead-toml(5)" })]);
+    crate::help::title_line(title, section) + &r.to_roff()
+}
+
+/// bead-env(7)
+pub(crate) fn env_page() -> String {
+    let entries = shown()
+        .filter_map(|s| {
+            let env = s.env?;
+            let mut body = s.doc.to_string();
+            if !s.default.is_empty() {
+                body.push_str(&format!(" Default: {}.", s.default));
+            }
+            if let Some(t) = s.toml {
+                body.push_str(&format!(" bead.toml: {t}."));
+            }
+            if !s.flags.is_empty() {
+                body.push_str(&format!(" Overridden by {}.", s.flags));
+            }
+            Some((env.to_string(), body))
+        })
+        .collect();
+    page(
+        "BEAD-ENV",
+        "7",
+        "bead-env - the environment variables bead reads",
+        "Each setting is taken on its own from the highest level that sets it: the
+command line, then the environment, then the project's bead.toml (see
+bead-toml(5)), then the default. A list replaces a lower level's list. A switch
+set to 0 in the environment turns bead.toml's off. Package indexes are the
+exception: all the levels' join one list.
+
+To use a setting across several commands, export it:
+
+  export BEAD_DEFAULT_INDEX=https://cpan.corp.example/
+  bead install --frozen
+  bead tool install Perl::Critic",
+        entries,
+        "",
+    )
+}
+
+/// bead-toml(5)
+pub(crate) fn toml_page() -> String {
+    let entries = shown()
+        .filter_map(|s| {
+            let key = s.toml?;
+            let mut body = s.doc.to_string();
+            if !s.default.is_empty() {
+                body.push_str(&format!(" Default: {}.", s.default));
+            }
+            if let Some(e) = s.env {
+                body.push_str(&format!(" Environment: {e}."));
+            }
+            if !s.flags.is_empty() {
+                body.push_str(&format!(" Command line: {}.", s.flags));
+            }
+            Some((key.to_string(), body))
+        })
+        .collect();
+    page(
+        "BEAD-TOML",
+        "5",
+        "bead-toml - a project's shared settings for the main CLI",
+        "A bead.toml next to the cpanfile gives everyone working on the project, and
+CI, the same defaults for the main CLI's settings. Commit it with the project.
+
+  [install]
+  cooldown = \"3d\"
+  cooldown-exempt = [\"My::Internal\"]
+  features = [\"postgres\"]
+  test = true
+  pure-perl = true
+
+  [[index]]
+  name = \"corp\"
+  url = \"https://pan.corp.example/\"
+
+  [sources]
+  \"Corp::Util\" = { index = \"corp\" }
+
+  [perl]
+  download = false
+
+  [exec]
+  keep-perl5lib = true
+
+  [[audit.ignore]]
+  id = \"CPANSA-Foo-2024-01\"
+  reason = \"patched in our Foo 1.201\"
+  until = \"2027-06-30\"
+
+Only these keys: any other is an error naming the file and line, so a typo
+can't switch a setting off. bead.toml can't turn off integrity checks or the
+security audit, or run commands. The cpanfile keeps the requirements, and
+.perl-version the perl.
+
+bead reads only the bead.toml next to the project's cpanfile (or next to
+--cpanfile FILE), never a parent directory's. Only the main CLI's project
+commands read it: the front ends (bead cpanm, cpm, carton, carmel), scripts'
+environments, bead lib and bead tool ignore it. The environment (bead-env(7))
+overrides it, and the command line overrides both.",
+        entries,
+        "",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// The quoted `"BEAD_..."` names in the sources, but this file's
+    fn code_vars() -> BTreeSet<String> {
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("reference.rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = vec![];
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let re = regex::Regex::new(r#""(BEAD_[A-Z0-9_]+)""#).unwrap();
+        let mut vars = BTreeSet::new();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            vars.extend(re.captures_iter(&text).map(|c| c[1].to_string()));
+        }
+        vars
+    }
+
+    #[test]
+    fn every_bead_variable_is_in_the_table_and_read_by_the_code() {
+        let table: BTreeSet<String> = SETTINGS.iter().filter_map(|s| s.env).filter(|e| e.starts_with("BEAD_")).map(String::from).collect();
+        let code = code_vars();
+        let missing: Vec<_> = code.difference(&table).collect();
+        assert!(missing.is_empty(), "read by the code but not in reference::SETTINGS: {missing:?}");
+        let unread: Vec<_> = table.difference(&code).collect();
+        assert!(unread.is_empty(), "in reference::SETTINGS but not read by the code: {unread:?}");
+    }
+
+    #[test]
+    fn the_readme_names_only_variables_in_the_table() {
+        let readme = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
+        let re = regex::Regex::new(r"\bBEAD_[A-Z0-9_]+\b").unwrap();
+        let table: BTreeSet<&str> = SETTINGS.iter().filter_map(|s| s.env).collect();
+        let unknown: BTreeSet<&str> = re.find_iter(&readme).map(|m| m.as_str()).filter(|v| !table.contains(v)).collect();
+        assert!(unknown.is_empty(), "README.md names variables bead doesn't read: {unknown:?}");
+    }
+
+    #[test]
+    fn bead_toml_keys_match_bead_toml() {
+        let mut code: BTreeSet<String> = BTreeSet::new();
+        for (table, keys) in crate::bead_toml::ENV {
+            for (key, env) in keys.iter() {
+                code.insert(format!("{table}.{key}"));
+                let s = SETTINGS.iter().find(|s| s.toml == Some(&format!("{table}.{key}"))).unwrap_or_else(|| panic!("{table}.{key} isn't in reference::SETTINGS"));
+                assert_eq!(s.env, Some(*env), "{table}.{key}'s variable");
+            }
+        }
+        code.extend(crate::bead_toml::INDEX_KEYS.iter().map(|k| format!("index.{k}")));
+        code.insert("sources".to_string());
+        code.extend(crate::bead_toml::IGNORE_KEYS.iter().map(|k| format!("audit.ignore.{k}")));
+        let table: BTreeSet<String> = SETTINGS.iter().filter_map(|s| s.toml).map(String::from).collect();
+        assert_eq!(table, code);
+    }
+
+    #[test]
+    fn pages_list_the_user_settings_only() {
+        let env = env_page();
+        assert!(env.contains("BEAD_COOLDOWN") && env.contains("SSL_CERT_FILE"));
+        assert!(!env.contains("BEAD_TEST_WEB") && !env.contains("BEAD_MIRROR"), "internal and removed ones stay out");
+        let toml = toml_page();
+        assert!(toml.contains("install.cooldown") && toml.contains("audit.ignore.until"));
+    }
+}

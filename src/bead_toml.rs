@@ -174,10 +174,10 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
 ];
 
 /// The keys an `[[audit.ignore]]` entry takes
-const IGNORE_KEYS: &[&str] = &["id", "reason", "until"];
+pub(crate) const IGNORE_KEYS: &[&str] = &["id", "reason", "until"];
 
 /// The keys an `[[index]]` entry takes
-const INDEX_KEYS: &[&str] = &["name", "url", "default", "explicit"];
+pub(crate) const INDEX_KEYS: &[&str] = &["name", "url", "default", "explicit"];
 
 /// What a table takes, for an unknown key's message
 fn takes(table: Option<&str>) -> String {

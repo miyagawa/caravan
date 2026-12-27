@@ -23,11 +23,20 @@ cargo build --release
 mkdir -p "$HOME/.local/bin"
 cp target/release/bead "$HOME/.local/bin/"
 export PATH="$HOME/.local/bin:$PATH"
+bead generate man "$HOME/.local/share/man"
 bead --version
 ```
 
 Cargo is the build tool that comes with Rust. The result is one executable.
-Keep its directory on your `PATH` in future shells.
+Keep its directory on your `PATH` in future shells. `bead generate man DIR`
+writes the man pages into `DIR/man1`, `man5` and `man7`; `man` finds
+`~/.local/share/man` through `~/.local/bin` on your `PATH`. Run it again after
+an upgrade.
+
+Every command has a short help (`bead add -h`) and a full one (`bead add
+--help`). `bead help add` opens the man page, `bead-add(1)`, when it's
+installed. `bead-toml(5)` lists the bead.toml keys and `bead-env(7)` the
+environment variables.
 
 bead itself needs no CPAN modules. To build distributions you'll still need
 perl, `make` and, for XS modules, a C compiler. bead can download perl for you.
@@ -221,8 +230,9 @@ test or develop requirements too (`carmel rollout` copies all three). `bead inst
 builds those either way, so `bead exec` still finds them. The flags aren't
 remembered: a later `bead install` copies the runtime requirements again, so
 pass them each time. bead replaces the modules in `local/` (`lib/perl5/`,
-and the scripts and man pages the dists installed) as a whole; files you add
-next to them are kept.
+and the scripts and man pages the dists installed) as a whole: files you add
+under `local/lib/perl5/` are lost, and files you add in `local/bin/`,
+`local/man/` or next to them are kept.
 
 ```sh
 bead install --frozen --local
@@ -750,10 +760,12 @@ a directory a project. Only the main CLI's project commands read it: `bead cpanm
 `bead lib` and `bead tool`. They also ignore `BEAD_FEATURES`, `BEAD_TEST`,
 and `BEAD_PURE_PERL`; the
 other variables apply to them as before. `bead init` doesn't write one.
+`man bead-toml` lists every key.
 
 ## Everyday tasks
 
-Run `bead help COMMAND` for options and examples. Project commands look for
+Run `bead help COMMAND` (or `man bead-COMMAND`) for every option and more
+examples. Project commands look for
 the nearest cpanfile in the current directory or its parents, stopping at the
 Git root. You can run a script from a subdirectory and keep the snapshot at
 the project root.
@@ -1488,84 +1500,105 @@ teammates and CI don't get them. To turn recipes off for one run, use
 
 ## Use bead with cpanm, cpm, Carton or Carmel
 
-### Install modules without a project
+`bead cpanm`, `bead cpm`, `bead carton` and `bead carmel` are the front ends:
+they take their tool's commands and options, so existing scripts keep working.
+You can also symlink `cpanm`, `cpm`, `carton` or `carmel` to the bead
+executable: run under that name, it is that front end. [`bead lib
+install`](#install-modules-outside-a-project) is the main CLI's way to install
+modules without a project.
+
+Each front end's `--help` (or `help`) is one short page: typical commands, what
+isn't supported, how it differs, and where its tool's documentation is. For
+everything else, read the tool's own documentation.
+
+In every front end, a bare word is a module name, even when a file of that
+name is in the current directory (cpanm and cpm take the file). Name a local
+archive as a path (`./foo`) or by its archive name (`Foo-1.0.tar.gz`). The
+`--cooldown TIME` and `--cooldown-exempt LIST` options work wherever a front end
+picks versions.
+
+### cpanm
 
 ```sh
 bead cpanm -nL mylib Plack
-bead cpm install -L mylib Plack
-bead cpm install -g Plack
+bead cpanm --installdeps .
+cpan-outdated -p | bead cpanm
 ```
 
-[`bead lib install`](#install-modules-outside-a-project) is the main CLI's command
-for this. These take cpanm's and cpm's options instead. The first two install
-into `mylib/`. `bead cpanm` runs the distribution's install step and `-n` skips
-tests. `bead cpm` reuses builds across projects and skips tests by default. Use
-`-g` for the perl's site library, or, as cpm does, for an active local::lib's
-install base (`INSTALL_BASE=` in `PERL_MM_OPT`, `--install_base` in
-`PERL_MB_OPT`). An unwritable site library is an error before anything builds,
-with no `~/perl5` fallback (that's cpanm's). `bead cpm install -g` uses the perl on `PATH` (or
-`--perl`, `BEAD_PERL`), not a project's pinned one.
+* Not supported: `--self-upgrade`. `--prompt`, `--lwp`, `--wget` and `--curl`
+  are accepted and do nothing.
+* bead's own: `-j N` builds in parallel, and `--perl` also takes a version that
+  bead has or downloads.
+* An unknown option is a warning, and the install goes on, as in cpanm.
+* The build log (`~/.cpanm/build.log`, or under `PERL_CPANM_HOME`) keeps each
+  distribution's lines together, the way cpanm-reporter reads cpanm's, even
+  when they build in parallel. Its first line names bead, so cpanm-reporter
+  0.22 can't send reports for a `bead cpanm` run yet.
+* `-U` also removes bead's install record, and removes files through sudo with
+  `-S`. When a file can't be removed, it fails and keeps the `.packlist`, so you
+  can run it again.
+* See [cpanm's documentation](https://metacpan.org/pod/cpanm) (`perldoc cpanm`).
 
-### Keep existing commands
+### cpm
+
+```sh
+bead cpm install -L mylib Plack
+bead cpm install -g Plack
+bead cpm install
+```
+
+* Only `cpm install` is supported, with cpm's options. Not supported: `--sudo`
+  and plugins. cpm.yml's `distribution_custom` is ignored with a warning: use
+  [distroprefs](#cpanpm-distroprefs).
+* bead's own: `--perl PERL` installs for another perl, a path or a version.
+* `-g` installs into the perl's site library, or, as cpm does, an active
+  local::lib's install base. An unwritable site library is an error before
+  anything builds. `-g` uses the perl on `PATH` (or `--perl`, `BEAD_PERL`), not a
+  project's pinned one.
+* `--target-perl VERSION` checks core modules and perl requirements for that
+  version; it doesn't switch perls. `--reinstall` installs the targets again
+  from the builds bead has.
+* When two modules need each other only at run time, cpm refuses them as a
+  circular dependency; `bead cpm` installs both.
+* See [cpm's documentation](https://metacpan.org/pod/App::cpm) (`perldoc App::cpm`).
+
+### Carton
 
 ```sh
 bead carton install
+bead carton install --deployment
 bead carton exec -- prove -lr t
-bead carmel install
-bead carmel exec -- prove -lr t
 ```
 
-You can also symlink `cpanm`, `cpm`, `carton` or `carmel` to the bead executable.
-Running it under that name selects the corresponding commands and options.
+* Not supported: `fatpack`, and `exec -Ilib` (use `carton exec perl -Ilib`).
+* bead's own: `--cpanfile FILE` works with `update`, `list`, `tree`, `show` and
+  `bundle` too.
+* An unknown option is an error (exit 255).
+* `carton install` copies builds into `local/` and writes cpanm's install
+  records, so real Carton can take over that `local/`. It skips `.packlist`
+  files and custom `make install` steps (XML::SAX's `ParserDetails.ini`, for
+  example: use `bead cpanm` for that step). It doesn't fill `local/cache`: use
+  `bead carton bundle` or `bead package`.
+* As in Carton, the dependencies' tests aren't run; `bead test-deps` runs them.
+* See [Carton's documentation](https://metacpan.org/pod/Carton) (`perldoc Carton`).
 
-* A bare word is a module name even when a file of that name is in the
-  current directory, in every command (cpanm and cpm take the file). Name a
-  local archive as a path (`./foo`) or by its archive name (`Foo-1.0.tar.gz`).
-* `bead cpanm` reads its targets from stdin when none are given and stdin isn't
-  a terminal, as cpanm does: `cpan-outdated -p | bead cpanm`.
-* `bead cpanm` writes its build log (`~/.cpanm/build.log`, or under
-  `PERL_CPANM_HOME`) the way cpanm-reporter reads cpanm's: each distribution's
-  lines together, in one block, even when they build in parallel, and
-  `latest-build/Foo-1.0/` has its `MYMETA.json`. The log's first line names bead,
-  not cpanm (`bead (bead) 0.1.0 on perl 5.040000 built for ...`), and
-  cpanm-reporter 0.22 stops there, so it can't send reports for a `bead cpanm`
-  run until it learns that line.
-* `bead cpanm -U` also removes the module's install record (`.meta/<dist>`),
-  so `bead lib list` stops listing it, and removes files through sudo with `-S`.
-  When a file can't be removed, it fails and keeps the `.packlist`, so you can
-  run it again.
-* `bead cpm` supports `cpm install` and common options. `--target-perl`
-  checks core modules and perl requirements for the given version. It
-  doesn't switch interpreters. Custom plugins and `--sudo` aren't supported.
-* `bead cpm install` reads `cpm.yml` as cpm does: `--cpmfile FILE`, or
-  `./cpm.yml` ahead of `./cpanfile` when no modules are given.
-* `bead cpm install -` reads the modules from stdin, as cpm does. `--reinstall`
-  installs the targets again from the builds bead has, as cpm does from its
-  prebuilt ones; `bead lib install --reinstall` builds them again.
-  `--experimental-config FILE` is read, but its `distribution_custom` settings are
-  ignored with a warning: use [distroprefs](#cpanpm-distroprefs) instead.
-* `bead cpm install --cpanfile <(curl -sL URL)` and `bead cpanm --installdeps
-  --cpanfile <(...) .` read a cpanfile from a pipe, as cpm and cpanm do. Its local
-  `file:` urls are relative to the working directory. A project command can't
-  take one, since the snapshot goes next to the cpanfile.
-* `bead carton install` and `bead install --local` copy builds into `local/`.
-  They write cpanm's install records (`.meta/<dist>/install.json`), which
-  Carton builds its snapshot from, so `carton install` can take over that
-  `local/`. They skip `.packlist` files (the lists of installed files used by
-  uninstallers) and custom `make install` steps. For example, XML::SAX writes its parser list,
-  `ParserDetails.ini`, during installation. Use `bead cpanm` to run that step.
-* An option a command doesn't know is an error (exit 1 for `bead cpanm`, 255
-  for `bead carton`). cpanm and Carton warn and carry on.
-* `bead carton install` and `bead carmel install` write
-  `cpanfile.snapshot.sha256` beside the snapshot, as `bead install` does.
-  Commit it along with the snapshot.
-* `bead carton install` doesn't fill `local/cache`, which Carton's
-  `carton bundle` copies archives from. Real `carton bundle` over that
-  `local/` writes a `vendor/cache` with no archives (and exits 0). Use
-  `bead carton bundle` or `bead package`, which download what they need.
-* `bead cpm` also copies builds and writes `.packlist` files. When two modules
-  need each other only at run time, cpm refuses to install them because of
-  the circular dependency. `bead cpm` installs both.
+### Carmel
+
+```sh
+bead carmel install
+bead carmel exec -- prove -lr t
+bead carmel rollout
+```
+
+* bead's own: `carmel install --frozen` installs exactly what the snapshot pins.
+* The builds are bead's, in `~/.bead/builds/`, not `~/.carmel`.
+* See [Carmel's documentation](https://metacpan.org/pod/Carmel) (`perldoc Carmel`).
+
+`bead carton install` and `bead carmel install` write
+`cpanfile.snapshot.sha256` beside the snapshot, as `bead install` does. Commit
+it with the snapshot. Both skip a release that needs a newer perl than the one
+running them, and use the newest release that runs, saying which one they
+skipped; Carmel and Carton take the newest and fail when it can't build.
 
 ### Move between bead, Carton and Carmel
 
@@ -1610,11 +1643,6 @@ A few differences matter when sharing a project.
   alone can't describe them.
 * Coming from cpm with only a cpanfile? `bead install` creates the snapshot
   and checksum file. `bead cpm install` keeps cpm's workflow.
-* `bead carmel` and `bead carton` skip a release that needs a newer perl than
-  the one running them and use the newest release that does run, printing
-  which release they skipped. Carmel and Carton pick the newest release and
-  fail when it can't build. When no release in the cpanfile's range runs on
-  that perl, the install fails before building anything.
 
 ## How bead works
 
@@ -1719,6 +1747,8 @@ shim. The other names turn off one build shortcut each, to narrow down a
 failure; [docs/DESIGN.md](docs/DESIGN.md#build-shortcuts-bead_disable) lists them.
 
 ### Environment variables
+
+`man bead-env` lists them all, with their defaults.
 
 | Variable | Effect |
 |---|---|

@@ -34,221 +34,6 @@ pub(crate) use exec::{other_perl, other_perl_given, runtime_lib};
 
 const DEFAULT_MIRROR: &str = "https://cpan.metacpan.org/";
 
-/// Help for the main CLI's commands, shared by `bead help CMD` and `bead CMD --help`.
-pub fn command_help(cmd: &str) -> Option<&'static str> {
-    Some(match cmd {
-        "add" => "Usage: bead add [OPTIONS] MODULE...
-
-Add requirements to the cpanfile, then run bead install to update cpanfile.snapshot.
-
-bead looks for the project's cpanfile here and in the directories above, up to the
-Git root. With none, it starts a project here when this directory is a Git root or
-empty (no entries but .git; dotfiles count), never in $HOME: it creates the cpanfile,
-adds local/ and .bead/ to .gitignore at a Git root, and removes what it created again if
-the add fails or is interrupted. Elsewhere, run bead init first.
-
-  bead add Plack               Require any version
-  bead add Try::Tiny@0.30      Require exactly 0.30
-  bead add 'Plack>=1.0,<2'     Require at least 1.0 and less than 2
-  bead add --test Test::Fatal  Add a test requirement
-
-By default bead writes a top-level runtime requirement. Adding a module again
-replaces its requirement in the same section. If installation fails, bead
-restores the original cpanfile.
-
-  --test, --develop          Write in the test or develop section (--dev also works)
-  --build, --configure       Write in the build or configure section
-  --phase NAME               For example, --phase test writes in on 'test' => sub { ... }
-  --ref REF                  Choose a Git branch, tag or commit
-  --no-test                  Don't run tests while installing, whatever bead.toml says
-                             (here --test names the test section; bead.toml's test = true
-                             turns tests on)
-  --pure-perl                Build pure-Perl only, without compiled XS where a dist can
-                             (kept until a plain bead install; see bead install --help)
-  --no-pure-perl             Build compiled XS as usual, whatever bead.toml says
-  --cooldown TIME            Skip releases younger than TIME (up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
-  -i, --index URL            Ask this package index before the default, and save it to
-                             bead.toml as an [[index]] (repeatable)
-  --default-index URL        Use this package index in place of public CPAN
-  --cpanfile FILE            Use FILE instead of the project's cpanfile
-  -q, --quiet                Print only errors
-  -v, --verbose              Show each dist's steps; -vv also the build commands' output
-
-Project installs use only runtime, test and develop requirements. A module
-listed only under build or configure stays out of the install and snapshot.
-
-You can give a source in place of a module. Use MODULE=SOURCE to specify the name.
-
-  bead add ./patches/Foo-1.0.tar.gz
-  bead add Foo=./my-foo
-  bead add AUTHOR/Foo-1.0.tar.gz   A CPAN release by PAUSE author ID and archive name
-  bead add https://example.org/Foo-1.0.tar.gz
-  bead add https://github.com/me/foo.git@v1
-",
-        "remove" | "rm" => "Usage: bead remove MODULE...
-
-  bead remove Plack Try::Tiny
-
-Remove the named modules' requires, recommends and suggests lines from all sections
-of the cpanfile.
-Reinstall the project and update cpanfile.snapshot. A module stays in the snapshot
-if another dependency needs it. If installation fails, bead restores the cpanfile.
-
-  --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
-  --pure-perl                Build pure-Perl only, without compiled XS where a dist can
-                             (kept until a plain bead install; see bead install --help)
-  --no-pure-perl             Build compiled XS as usual, whatever bead.toml says
-  --cooldown TIME            Skip releases younger than TIME (up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
-  -i, --index URL            Ask this package index before the default (repeatable)
-  --default-index URL        Use this package index in place of public CPAN
-  --cpanfile FILE            Use FILE instead of the project's cpanfile
-  -q, --quiet                Print only errors
-  -v, --verbose              Show each dist's steps; -vv also the build commands' output
-",
-        "update" => "Usage: bead update [OPTIONS] [MODULE...]
-
-  bead update           Update all dependencies
-  bead update Plack     Update Plack and any dependencies that need to change
-  bead diff             Review the changes since the last commit
-
-Install the newest versions the cpanfile allows and record them in cpanfile.snapshot.
-A module your perl's own copy satisfies stays with it; name the module to take
-the CPAN release. To change a requirement, use bead add 'Foo>=2'.
-
-  --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
-  --pure-perl                Build pure-Perl only, without compiled XS where a dist can
-                             (kept until a plain bead install; see bead install --help)
-  --no-pure-perl             Build compiled XS as usual, whatever bead.toml says
-  --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
-  -i, --index URL            Ask this package index before the default (repeatable)
-  --default-index URL        Use this package index in place of public CPAN
-  --cpanfile FILE            Use FILE instead of the project's cpanfile
-  -q, --quiet                Print only errors
-  -v, --verbose              Show each dist's steps; -vv also the build commands' output
-",
-        "diff" => "Usage: bead diff [REF | OLD NEW] [--no-changes] [--code[=MODULE,...]]
-
-  bead diff                  Compare cpanfile.snapshot with the last Git commit (HEAD)
-  bead diff v1.0             Compare it with the snapshot at a commit or tag
-  bead diff old.snapshot new.snapshot
-
-See which distributions changed, which advisories changed and what's new in
-each updated distribution's changelog.
-
-  --no-changes           Omit changelog entries
-  --code                 Show source changes between releases instead of the report
-  --code=Plack,URI       Limit the comparison to the distributions providing these modules
-  --cpanfile FILE        Compare FILE's snapshot (FILE.snapshot)
-",
-        "test-deps" => "Usage: bead test-deps [OPTIONS] [MODULE...]
-
-  bead test-deps                    Test all dependencies with a test suite
-  bead test-deps -j 2 Plack URI     Test just these distributions
-
-Run each suite with the project's versions of its dependencies. bead records any
-extra modules the tests need in cpanfile.snapshot. Running bead update without module names
-drops those test-only entries.
-
-  -j, --jobs N               Run N suites at once (default is CPU count)
-  --timeout SECONDS          Stop each suite after this long (default is 1800 seconds)
-  --cooldown TIME            Skip releases younger than TIME (up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
-  -i, --index URL            Ask this package index before the default (repeatable)
-  --default-index URL        Use this package index in place of public CPAN
-  --cpanfile FILE            Use FILE instead of the project's cpanfile
-",
-        "exec" => "Usage: bead exec [--cpanfile FILE] [--] COMMAND [ARGS...]
-
-  bead exec -- plackup app.psgi
-  bead exec -- prove -lr t
-
-Run a command with the project's perl and scripts on PATH and its modules on @INC,
-as the last bead install left them. bead exec never installs or goes online: run
-bead install first on a fresh checkout, or use bead run, which installs first.
-Use -- before the command to pass options such as --help to that command.
-
-  --cpanfile FILE  Run with FILE's install instead of the project's cpanfile's;
-                   each cpanfile keeps its own, and exec never uses another's
-",
-        "run" => "Usage: bead run [OPTIONS] SCRIPT|-e CODE|COMMAND [ARGS...]
-
-  bead run app.pl
-  bead run -MPlack -e 'print \"Plack $Plack::VERSION on perl $^V\\n\"'
-  bead run --with Try::Tiny script.pl
-
-In a project, bead run installs first when the project isn't installed or has
-changed since the last install: the cpanfile, cpanfile.snapshot, the perl or a
-build it uses. That install is bead install's, with the snapshot's versions and
-the features the last install chose (none at first), pure-Perl if the last install
-chose --pure-perl; with no snapshot yet, it writes one. A change to bead.toml's
-pure-perl or BEAD_PURE_PERL installs it again too. A line on stderr says why and what it installs before anything
-builds. Concurrent runs wait for one install.
-
-The project's perl runs .pl and .t files, files with a Perl #! line and switches
-such as -e and -MFoo. Other commands run as with bead exec. Put bead options
-before the script.
-
-A script can list its own modules in POD. Start each line at the left margin.
-
-  =for cpanfile
-  Try::Tiny>=0.30
-  perl>=5.036
-
-  =cut
-
-Use a blank line to end the list. For multiple paragraphs, use =begin cpanfile
-and =end cpanfile. You can also write ordinary cpanfile lines in the block.
-
-A POD list or --script gives the script its own set of modules, even in a
-project, and --with adds to that list. bead saves the snapshot under
-~/.bead/scripts/ and reuses those versions. Outside a project, a script with no
-requirements starts with just core modules.
-
-In a project, --with without a POD list or --script adds modules to the
-project's: the project's versions stay as cpanfile.snapshot pins them, and the
-run stops if a module needs a version the snapshot rules out. Nothing is
-written into the cpanfile or the snapshot.
-
-  --with MODULE  Include a module such as 'Plack>=1.0' (repeat for more)
-  --refresh      Check for newer versions of the script's modules
-  --frozen       Install only what cpanfile.snapshot pins; fail rather than
-                 write or change it (builds still run; it isn't offline)
-  --test, --no-test
-                 Run tests in the install a run makes first, or don't,
-                 whatever bead.toml says
-  --script       Treat the file as a Perl script, as in this first line
-                 #!/usr/bin/env -S bead run --script
-  --cpanfile FILE
-                 Run with FILE (and FILE.snapshot) instead of the project's
-                 cpanfile, installing it first as above
-  -q, -v, -vv    Less or more output from the install a run makes first
-",
-        "perl" => crate::perls::HELP,
-        _ => return None,
-    })
-}
-
-/// `carmel help add` and friends: the commands bead added to Carmel's, as the carmel front
-/// end takes them (the main CLI's help is `command_help`). Carmel's own commands
-/// (exec, run, diff, ...) are in `carmel help`.
-fn carmel_command_help(cmd: &str) -> Option<&'static str> {
-    Some(match cmd {
-        "update" => "Usage: carmel update [MODULE...]
-
-Updates the modules named (all of them, if none) in cpanfile.snapshot to the newest
-versions the cpanfile's ranges allow, then installs. To go past a range, change it in
-the cpanfile.
-
-  --cooldown TIME             Skip releases younger than TIME, up to 7d (bead's own)
-  --cooldown-exempt Foo,Bar   Allow newer releases of these modules or dists
-",
-        _ => return None,
-    })
-}
-
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
@@ -463,11 +248,7 @@ fn print_tree(g: &crate::resolve::ResolvedGraph, starts: &[usize]) {
 /// `bead add`, `remove` or `update`'s error for an option it doesn't take, with the option
 /// it most likely meant
 fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
-    let mut known = vec!["--test", "--no-test", "--pure-perl", "--no-pure-perl", "--cooldown", "--cooldown-exempt", "--index", "--default-index", "--cpanfile", "--quiet", "--verbose", "--help"];
-    if cmd == "add" {
-        known.extend(["--develop", "--dev", "--build", "--configure", "--phase", "--ref"]);
-    }
-    anyhow::Error::new(crate::UsageError::unexpected(opt, &known, command_help(cmd).unwrap_or_default()))
+    anyhow::Error::new(crate::help::unexpected(opt, &[cmd]))
 }
 
 /// A requirement as `bead add` says it changed: `any` for none (0), `>= 1.0` for a bare
@@ -492,8 +273,6 @@ pub(super) struct AddArgs {
     /// modules guessed from a SOURCE's name, with the SOURCE
     pub(super) guessed: Vec<(String, String)>,
 }
-
-const ADD_USAGE: &str = "Usage: bead add [--test|--develop|--dev|--build|--configure|--phase P] [--ref REF] Module[@version|>=range] | [Module=]SOURCE ...\n  SOURCE: ./Foo-1.0.tar.gz, ./dir, AUTHOR/Foo-1.0.tar.gz, https://.../Foo-1.0.tar.gz, https://github.com/me/foo.git[@ref]\n";
 
 /// Read `bead add`'s arguments (`cpanfile`: where relative SOURCE paths are written from).
 /// Everything that can be wrong with them is found here, before anything is written.
@@ -532,7 +311,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
     }
     let phase = phase.map(|(p, _)| p).unwrap_or_else(|| "runtime".into());
     if raw.is_empty() {
-        bail!(ADD_USAGE);
+        return Err(crate::help::missing("<MODULE>...", &["add"]).into());
     }
     if !matches!(phase.as_str(), "runtime" | "test" | "develop" | "build" | "configure") {
         return Err(crate::UsageError::invalid_value(&phase, "--phase <NAME>", "it's runtime, test, develop, build or configure").into());
@@ -756,9 +535,8 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         _ => true,
     });
     if cmd_override == Some("help")
-        && let Some(text) = args.first().and_then(|c| {
-            if is_main_cli() { command_help(c) } else { carmel_command_help(c) }
-        })
+        && is_main_cli()
+        && let Some(text) = args.first().map(|c| crate::help::render(&[c.as_str()], true)).filter(|t| !t.is_empty())
     {
         print!("{text}");
         return ExitCode::SUCCESS;
@@ -2191,7 +1969,7 @@ impl App {
             return Err(unknown_option("remove", o));
         }
         if args.is_empty() {
-            bail!("Usage: bead remove MODULE...\n");
+            return Err(crate::help::missing("<MODULE>...", &["remove"]).into());
         }
         let path = self.cpanfile_path();
         let old = read_cpanfile(&path)?.ok_or_else(|| anyhow!("Can't read {}: no such file\n", path.display()))?;
@@ -3332,10 +3110,9 @@ impl App {
         Ok(())
     }
 
-    /// The usage; for Carmel's front end, as its pod2usage(1), with exit 1
+    /// The front end's page; exit 1, as Carmel's pod2usage(1)
     fn cmd_help(&self) -> ExitCode {
-        println!("Carmel version v{} ({})\n", env!("CARGO_PKG_VERSION"), crate::NAME);
-        print!("{HELP}");
+        print!("{}", crate::help::front_end_help("carmel"));
         ExitCode::from(if is_main_cli() { 0 } else { 1 })
     }
 
@@ -4040,55 +3817,6 @@ fn packages_index(pkgs: &BTreeMap<String, (Option<String>, String)>, generator: 
 /// Carmel's `.carmel/MySetup.pm`.
 pub(crate) const PROJECT_STATE_DIR: &str = ".bead";
 
-const HELP: &str = "Usage:
-  # Run with a directory with cpanfile or cpanfile.snapshot
-  carmel install
-
-  # list all the modules to be loaded
-  carmel list
-
-  # list all the modules in a tree
-  carmel tree
-
-  # show a location where a module is installed
-  carmel show Plack
-
-  # update Plack to the latest
-  carmel update Plack
-
-  # update all the modules in the snapshot
-  carmel update
-
-  # pin modules to specific versions
-  carmel update DBI@1.633 Plack@1.0000
-
-  # show diffs for cpanfile.snapshot in a nice way
-  carmel diff
-
-  # Runs your perl script with modules from artifacts
-  carmel exec perl ...
-
-  # Requires all your modules in cpanfile in one shot
-  carmel exec perl -e 'use Carmel::Preload;'
-
-  # Roll out the currently selected modules into ./local
-  carmel rollout
-
-  # package modules tarballs and index into ./vendor/cache
-  carmel package
-
-  # use Carmel packages inside a script (without carmel exec)
-  perl -e 'use Carmel::Setup; ...'
-
-  # prints export PATH=... etc for shell scripting
-  carmel export
-
-  # find a module in a repository
-  carmel find DBI
-
-  # find a module matching the version query
-  carmel find Plack \">= 1.0000, < 1.1000\"
-";
 
 /// `bead debug find-build MODULE REQ`: the artifact repository path of the best matching artifact.
 pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {

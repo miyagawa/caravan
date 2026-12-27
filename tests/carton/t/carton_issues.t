@@ -75,13 +75,13 @@ subtest 'a git URL as the module name' => sub {
 };
 
 # Carton #243: help install says the dependencies' tests aren't run, and where to run them;
-# run is listed with exec
+# run is the same as exec
 subtest 'help' => sub {
     my $app = cli();
     $app->run_ok("help", "install");
     like $app->stdout, qr/the dependencies' tests aren't run\. To run them, use `bead test-deps`/;
     $app->run_ok("help");
-    like $app->stdout, qr/^  run +The same as exec$/m;
+    like $app->stdout, qr/\brun is\s+the same as exec\./;
 };
 
 sub snapshot_text { $_[0]->dir->child('cpanfile.snapshot')->slurp }

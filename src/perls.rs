@@ -740,43 +740,6 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-pub const HELP: &str = "Usage: bead perl <command>
-
-  list                    List perls from bead, plenv, perlbrew and PATH
-    -a, --available       Also list versions available for download
-  install [VERSION]       Download a ready-to-use perl into ~/.bead/perls
-                          (nothing to do if bead has a perl of that version)
-    -f, --reinstall       Download and install it again
-    --no-verify           Accept a change to a checksum recorded on first download
-                          A published checksum must still match
-  find [VERSION]          Print the path to the requested or pinned perl
-                          (never downloads)
-  pin VERSION             Write .perl-version here or at the project root
-  uninstall VERSION       Remove a perl installed by bead
-
-  bead perl install 5.44
-  bead perl pin 5.44
-  bead perl find
-  bead perl pin system    Use the perl on PATH
-
-With no version, install and find use BEAD_PERL first, then the nearest
-.perl-version. Without either, install downloads the latest release and find
-fails. pin downloads a missing version if needed. In a project, pin refuses a
-perl the cpanfile's requires 'perl' rules out.
-Downloads are available for macOS and Linux on x86_64 and arm64.
-
-plenv also reads .perl-version. If plenv lacks that version, plain perl through
-plenv fails here. Use bead run or bead exec, or install that version in plenv too.
-
-Project installs, bead cpm, bead carmel and bead carton use BEAD_PERL or
-.perl-version and can download a missing perl. That perl must meet the
-cpanfile's requires 'perl'. bead exec and bead run don't download: a pinned
-perl that isn't installed is an error. bead cpanm normally uses perl
-on PATH. Its --perl option takes a path or an already installed version.
-
-  bead cpanm --perl 5.44 -nL mylib Plack
-";
-
 /// What `bead perl list` says after a perl it lists that a command wouldn't simply pick: one
 /// bead refuses (older than MIN_PERL), or a release candidate, used only by its full name
 fn list_note(name: &str, version: &[u64]) -> Option<String> {
@@ -787,79 +750,12 @@ fn list_note(name: &str, version: &[u64]) -> Option<String> {
     is_prerelease(name).then(|| "release candidate: used only by its full name".to_string())
 }
 
-/// `bead perl COMMAND --help` and `bead help perl COMMAND`: the command's own help (the
-/// commands' other names too), None for one there's none of
-pub fn command_help(cmd: &str) -> Option<&'static str> {
-    Some(match cmd {
-        "list" | "ls" => "Usage: bead perl list [--available]
-
-List the perls bead knows: its own downloads, plenv's and perlbrew's, and the perl on
-PATH (system) with its version. * marks the pinned one.
-
-  -a, --available   Also list the versions available for download
-
-A perl older than 5.12 is marked too old: bead refuses it. A release candidate
-(5.36.0-RC2) is marked too: it's used only when a pin names it in full.
-
-Downloads have four-part versions, such as 5.44.0.1: perl 5.44.0, build 1 of the
-relocatable-perl package. bead perl install 5.44 downloads the newest build of the newest
-5.44, if bead has no 5.44 yet.
-",
-        "install" => "Usage: bead perl install [OPTIONS] [VERSION]
-
-Download a ready-to-use perl into ~/.bead/perls (relocatable-perl, macOS and Linux on
-x86_64 and arm64). Nothing to do if bead already has a perl of that version: for 5.44,
-any 5.44 it has.
-
-  -f, --reinstall   Download and install it again
-  --no-verify       Accept a change to a checksum recorded on first download
-                    (a published checksum must still match)
-
-  bead perl install 5.44       The newest 5.44 (its newest build, such as 5.44.0.1), if bead
-                               has no 5.44
-  bead perl install 5.42.2     That release
-  bead perl install            BEAD_PERL, else the nearest .perl-version, else the latest
-
-bead perl list --available lists the versions there are.
-",
-        "find" | "which" => "Usage: bead perl find [VERSION]
-
-Print the path to an installed perl: VERSION's, else BEAD_PERL's, else the one pinned in
-the nearest .perl-version. It never downloads, and fails if nothing is pinned.
-
-  bead perl find               The pinned perl
-  bead perl find 5.44          The newest installed 5.44
-",
-        "pin" => "Usage: bead perl pin VERSION
-
-Write VERSION to .perl-version at the project root, or here outside a project,
-downloading the perl if it isn't installed. In a project, a perl the cpanfile's
-requires 'perl' rules out is refused.
-
-  bead perl pin 5.44           Pin the newest 5.44, as its full version (5.44.0)
-  bead perl pin system         Use the perl on PATH
-  bead perl pin /opt/perl/bin/perl
-
-plenv reads .perl-version too: if plenv lacks that version, plain perl through plenv
-fails here. Use bead run or bead exec, or install that version in plenv too.
-",
-        "uninstall" | "remove" => "Usage: bead perl uninstall VERSION
-
-Remove a perl bead installed (plenv's and perlbrew's are theirs to remove), and name
-the tools that ran on it.
-
-  bead perl uninstall 5.42
-",
-        _ => return None,
-    })
-}
-
 /// `bead perl ...`
 pub fn main(args: &[String]) -> Result<()> {
     let (cmd, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("list", &[]));
     // `bead perl install --help` is a request for help: it never installs, pins or removes
     if rest.iter().any(|a| a == "-h" || a == "--help") {
-        print!("{}", command_help(cmd).unwrap_or(HELP));
+        let _ = crate::help::print_for(&["perl", cmd], rest);
         return Ok(());
     }
     let options: &[&str] = match cmd {
@@ -868,8 +764,7 @@ pub fn main(args: &[String]) -> Result<()> {
         _ => &[],
     };
     if let Some(o) = rest.iter().find(|a| a.starts_with('-') && !options.contains(&a.as_str())) {
-        let known: Vec<&str> = options.iter().copied().chain(["--help"]).collect();
-        return Err(crate::UsageError::unexpected(o, &known, command_help(cmd).unwrap_or(HELP)).into());
+        return Err(crate::help::unexpected(o, &["perl", cmd]).into());
     }
     let arg = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
     match cmd {
@@ -990,12 +885,10 @@ pub fn main(args: &[String]) -> Result<()> {
             Ok(())
         }
         "help" | "-h" | "--help" => {
-            print!("{HELP}");
+            let _ = crate::help::print(&["perl"], cmd != "-h");
             Ok(())
         }
-        c => {
-            Err(crate::UsageError::unrecognized_subcommand(c, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"], HELP).into())
-        }
+        c => Err(crate::UsageError::unrecognized_subcommand(c, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"], &crate::help::usage(&["perl"])).into()),
     }
 }
 

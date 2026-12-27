@@ -106,7 +106,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         },
         other => {
             eprintln!("Could not find command '{other}'\n");
-            print!("{USAGE}");
+            print!("{}", crate::help::front_end_help("carton"));
             ExitCode::from(255)
         }
     }
@@ -379,65 +379,13 @@ fn exec(mut args: Vec<String>, verbose: bool) -> ExitCode {
     ExitCode::from(127)
 }
 
+/// `carton help [COMMAND]`, `carton -h`, `carton CMD -h`: the front end's page, for every
+/// command Carton documents; another is Carton's "No documentation found"
 fn help(topic: Option<&str>) -> ExitCode {
-    let text = match topic {
-        None => USAGE,
-        Some("install") => HELP_INSTALL,
-        Some("update") => "carton update [module...]\n\nUpdate the dependencies to the latest versions the cpanfile allows (all of them,\nor the modules given), rewrite cpanfile.snapshot and local/.\n\n  --cpanfile F                use F and F.snapshot (bead's own)\n  --cooldown TIME             skip releases younger than TIME, up to 7d (bead's own)\n  --cooldown-exempt Foo,Bar   allow newer releases of these modules or dists\n",
-        Some("check") => "carton check [--cpanfile FILE]\n\nCheck that cpanfile.snapshot satisfies the cpanfile.\n",
-        Some("list") => "carton list [--distfile]\n\nList the distributions in cpanfile.snapshot.\n",
-        Some("tree") => "carton tree\n\nShow the dependency tree from cpanfile.snapshot.\n",
-        Some("show") => "carton show Module...\n\nShow the distribution in cpanfile.snapshot that provides each module.\n",
-        Some("exec") | Some("run") => "carton exec command [args...]\ncarton run command [args...]\n\nRun a command with local/lib/perl5 in PERL5LIB and local/bin in PATH.\n",
-        Some("bundle") => "carton bundle\n\nCopy the tarballs of the snapshot's distributions into vendor/cache, with an index,\nfor `carton install --cached`.\n",
-        Some("version") => "carton version\n\nPrint the version.\n",
-        Some(other) => {
-            eprintln!("No documentation found for {other}");
-            return ExitCode::from(1);
-        }
-    };
-    print!("{text}");
+    if let Some(other) = topic.filter(|t| !matches!(*t, "install" | "update" | "check" | "list" | "tree" | "show" | "exec" | "run" | "bundle" | "version" | "help")) {
+        eprintln!("No documentation found for {other}");
+        return ExitCode::from(1);
+    }
+    print!("{}", crate::help::front_end_help("carton"));
     ExitCode::SUCCESS
 }
-
-const USAGE: &str = "Carton - Perl module dependency manager (bead)
-
-Usage: carton <command>
-
-Commands:
-  install    Install the dependencies in cpanfile into local/
-  update     Update the dependencies
-  check      Check that the snapshot satisfies cpanfile
-  list       List the dependencies
-  tree       Show the dependency tree
-  show       Show the distribution of a module
-  exec       Run a command with local/ on PERL5LIB and PATH
-  run        The same as exec
-  bundle     Bundle the distributions into vendor/cache
-  version    Print the version
-  help       Show help for a command
-
-Run `carton help <command>` for details.
-";
-
-const HELP_INSTALL: &str = "carton install [--deployment] [--cached] [--without phase,feature] [--cpanfile FILE] [--path DIR]
-
-Install the dependencies in cpanfile into local/ (next to the cpanfile), building them
-into the artifact repository, and write cpanfile.snapshot.
-
-  --deployment   install exactly what cpanfile.snapshot says; fail if it's missing,
-                 never write it
-  --cached       install from vendor/cache only (see `carton bundle`)
-  --without X    leave the phases (develop, test) or features X out of local/
-                 (cpanfile.snapshot still pins everything)
-  --cpanfile F   use F and F.snapshot (also PERL_CARTON_CPANFILE)
-  --path DIR     install into DIR instead of local/ (also PERL_CARTON_PATH)
-  --cooldown TIME             skip releases younger than TIME, up to 7d (bead's own)
-  --cooldown-exempt Foo,Bar   allow newer releases of these modules or dists
-
-PERL_CARTON_MIRROR sets the mirror (a URL or a directory); CPAN's index and archives are
-the fallback. Modules are looked up in their 02packages only, not on cpanmetadb or MetaCPAN.
-
-As in Carton, the dependencies' tests aren't run. To run them, use `bead test-deps`
-in the project, or install with `bead install --test`.
-";

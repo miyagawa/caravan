@@ -10,14 +10,14 @@ my $bead = Bead::Test::bead_bin();
 subtest 'add, remove and update' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");
-    my %usage = (add => "bead add [OPTIONS] MODULE...", remove => "bead remove MODULE...", update => "bead update [OPTIONS] [MODULE...]");
+    my %usage = (add => "bead add [OPTIONS] <MODULE>...", remove => "bead remove [OPTIONS] <MODULE>...", update => "bead update [OPTIONS] [MODULE]...");
     for my $cmd ([qw(add --tset Foo)], [qw(remove --tset Try::Tiny)], [qw(update --tset)]) {
         $app->cmd($bead, @$cmd);
         is $app->exit_code, 2, "@$cmd fails as a usage error";
         is $app->stderr, "error: unexpected argument '--tset' found\n\n  tip: a similar argument exists: '--test'\n\nUsage: $usage{$cmd->[0]}\n\nFor more information, try '--help'.\n", "@$cmd: clap's form, with the guess";
     }
     $app->cmd($bead, "add", "--frobnicate", "Foo");
-    is $app->stderr, "error: unexpected argument '--frobnicate' found\n\nUsage: bead add [OPTIONS] MODULE...\n\nFor more information, try '--help'.\n", "no guess for what's near nothing";
+    is $app->stderr, "error: unexpected argument '--frobnicate' found\n\nUsage: bead add [OPTIONS] <MODULE>...\n\nFor more information, try '--help'.\n", "no guess for what's near nothing";
     $app->cmd($bead, "update", "--refernce");
     like $app->stderr, qr/^error: unexpected argument '--refernce' found\n\nUsage: /, "update takes no --ref";
     is $app->dir->child('cpanfile')->slurp, "requires 'Try::Tiny';\n", "the cpanfile is unchanged";
@@ -60,7 +60,7 @@ subtest "help after bead run's options" => sub {
     for my $args (["-q", "run", "--help"], ["run", "-v", "--help"]) {
         $app->cmd($bead, @$args);
         is $app->exit_code, 0, "bead @$args";
-        like $app->stdout, qr/^Usage: bead run /, "... prints bead run's help" or diag $app->stderr;
+        like $app->stdout, qr/^Usage: bead run /m, "... prints bead run's help" or diag $app->stderr;
     }
 };
 
@@ -86,10 +86,10 @@ subtest 'bead perl' => sub {
     my $app = cli();
     $app->cmd($bead, "perl", "lsit");
     is $app->exit_code, 2;
-    is $app->stderr, "error: unrecognized subcommand 'lsit'\n\n  tip: a similar subcommand exists: 'list'\n\nUsage: bead perl <command>\n\nFor more information, try '--help'.\n";
+    is $app->stderr, "error: unrecognized subcommand 'lsit'\n\n  tip: a similar subcommand exists: 'list'\n\nUsage: bead perl [COMMAND]\n\nFor more information, try '--help'.\n";
     $app->cmd($bead, "perl", "list", "--avialable");
     is $app->exit_code, 2;
-    is $app->stderr, "error: unexpected argument '--avialable' found\n\n  tip: a similar argument exists: '--available'\n\nUsage: bead perl list [--available]\n\nFor more information, try '--help'.\n";
+    is $app->stderr, "error: unexpected argument '--avialable' found\n\n  tip: a similar argument exists: '--available'\n\nUsage: bead perl list [OPTIONS]\n\nFor more information, try '--help'.\n";
 };
 
 subtest 'commands' => sub {

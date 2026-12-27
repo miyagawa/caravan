@@ -16,35 +16,6 @@ use crate::meta::Prereqs;
 use crate::options::KeepSatisfying;
 use crate::{InstallArgs, InstallExtra};
 
-const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-compatible install)
-       cpm install [options] -               the modules from stdin, one or more a line
-
-  -L, --local-lib-contained DIR   install into DIR (default: local)
-  -g, --global                    install into the perl's site library (or a local::lib's
-                                  install base, from PERL_MM_OPT / PERL_MB_OPT)
-      --perl PERL                 the perl to install for: a path or a version (bead's own)
-  -w, --workers N                 parallel jobs (default: CPU count)
-      --test / --no-test          run tests (default: no)
-      --cpmfile FILE              the cpm.yml to install from (default: cpm.yml)
-      --cpanfile FILE             the cpanfile to install from (default: cpanfile)
-      --final-install runtime|all  install the targets' runtime closure (default) or all built
-      --metafile FILE             or a META.json (default: a static META.json, Build.PL, Makefile.PL)
-      --snapshot FILE             versions to prefer (default: cpanfile.snapshot)
-  -r, --resolver SPEC             02packages[,URL], metadb, metacpan, snapshot
-      --mirror URL, --mirror-only, --dev, --reinstall, --pp, --man-pages
-      --top-level-phase P,...      configure,build,test,runtime,develop (default: all)
-      --top-level-relationship R,...  requires,recommends,suggests (default: requires)
-      --with-X / --without-X (deprecated), --feature NAME, --show-build-log-on-failure, -v
-      --progress auto|tty|plain   the terminal progress, or a line per dist (default: auto)
-      --color / --no-color        (default: when stdout is a terminal)
-      --configure-timeout/--build-timeout/--test-timeout SECS
-      --target-perl VERSION       resolve as if the perl were VERSION (its core modules, requires perl)
-      --experimental-config FILE  read, but its distribution_custom is ignored: use distroprefs
-      --cooldown TIME             skip releases younger than TIME, up to 7d (bead's own)
-      --cooldown-exempt Foo,Bar   allow newer releases of these modules or dists (bead's own)
-  Accepted and ignored: --home, --prebuilt, --retry, --show-progress, --exclude-vendor
-  Not supported: --sudo
-";
 
 pub fn main(argv: &[String]) -> ExitCode {
     match argv.first().map(String::as_str) {
@@ -54,7 +25,7 @@ pub fn main(argv: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("help" | "--help" | "-h") | None => {
-            print!("{HELP}");
+            print!("{}", crate::help::front_end_help("cpm"));
             ExitCode::SUCCESS
         }
         Some(c) => {
@@ -191,7 +162,7 @@ fn install(args: &[String]) -> ExitCode {
                 return ExitCode::from(2);
             }
             "-h" | "--help" => {
-                print!("{HELP}");
+                print!("{}", crate::help::front_end_help("cpm"));
                 return ExitCode::SUCCESS;
             }
             k if k.starts_with("--with-") || k.starts_with("--without-") => {

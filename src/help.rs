@@ -1,0 +1,1186 @@
+//! The main CLI's help, in one place: `bead CMD -h` (short), `bead CMD --help` and
+//! `bead help CMD` (long), and the man pages (`bead generate man DIR`) all come from the
+//! clap definitions here and in main.rs, libs.rs and tool.rs.
+//!
+//! Some commands parse their own arguments (add, remove, update, diff, test-deps, exec, run,
+//! perl): clap can't say what they take (bead run's script arguments, add's `--test` that
+//! names a section). Their clap commands take the arguments as they are, and the structs
+//! here describe them for the help and the man pages only (`command`).
+//!
+//! The front ends (cpanm, cpm, carton, carmel) have one short page each (`front_end_help`).
+
+#![allow(dead_code)]
+
+use clap::{Args, CommandFactory, Subcommand};
+use std::path::Path;
+use std::process::ExitCode;
+
+/// The commands of the main CLI that clap only passes arguments to, described here
+const OWN_PARSERS: &[&str] = &["add", "remove", "update", "diff", "test-deps", "exec", "run", "perl"];
+
+/// The front ends: no man pages, a short help page each
+pub(crate) const FRONT_ENDS: &[&str] = &["cpanm", "cpm", "carmel", "carton"];
+
+// `-i` / `--index` and `--default-index` (taken out of the arguments before clap parses
+// them: `take_indexes`)
+#[derive(Args, Default)]
+pub(crate) struct IndexOpts {
+    /// Ask this package index before the default (repeatable)
+    #[arg(short = 'i', long = "index", value_name = "URL", long_help = "Ask this package index before the default. Repeat it for more. A URL or a directory; a directory whose name starts with - goes as -i=DIR. BEAD_INDEX and bead.toml's [[index]] entries add more.")]
+    index: Vec<String>,
+    /// Use this package index in place of public CPAN
+    #[arg(long, value_name = "URL", hide_short_help = true, long_help = "Use this package index in place of public CPAN. With it, no module or release name goes to cpanmetadb or MetaCPAN.")]
+    default_index: Option<String>,
+}
+
+// `--cooldown` and `--cooldown-exempt` (taken out before clap parses: `take_cooldown`)
+#[derive(Args, Default)]
+pub(crate) struct CooldownOpts {
+    /// Skip releases younger than TIME, such as 12h or 3d (up to 7d)
+    #[arg(long, value_name = "TIME", long_help = "Skip releases younger than TIME, such as 12h or 3d (up to 7d). 0 turns a cooldown from BEAD_COOLDOWN or bead.toml off.")]
+    cooldown: Option<String>,
+    /// Allow newer releases of these modules or distributions
+    #[arg(long, value_name = "LIST", hide_short_help = true, long_help = "Allow newer releases of these modules or distributions, comma-separated (Foo,Bar), whatever the cooldown.")]
+    cooldown_exempt: Option<String>,
+}
+
+// `-q` and `-v` (`-vv`), for the commands that parse their own arguments
+#[derive(Args, Default)]
+pub(crate) struct OutputOpts {
+    /// Show each distribution's steps; -vv also the build output
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
+    /// Print only errors
+    #[arg(short, long)]
+    quiet: bool,
+}
+
+// `--test` and `--no-test` for the commands whose install they change
+#[derive(Args, Default)]
+struct TestOpts {
+    /// Run the tests of what this install builds
+    #[arg(long)]
+    test: bool,
+    /// Don't run tests, whatever bead.toml says
+    #[arg(long, hide_short_help = true)]
+    no_test: bool,
+}
+
+// `--pure-perl` and `--no-pure-perl`
+#[derive(Args, Default)]
+struct PurePerlOpts {
+    /// Build without compiled XS where a distribution can (kept until a plain bead install)
+    #[arg(long)]
+    pure_perl: bool,
+    /// Build compiled XS as usual, whatever bead.toml or BEAD_PURE_PERL say
+    #[arg(long, hide_short_help = true)]
+    no_pure_perl: bool,
+}
+
+#[derive(Args, Default)]
+struct CpanfileOpt {
+    /// Use FILE instead of the project's cpanfile
+    #[arg(long, value_name = "FILE")]
+    cpanfile: Option<String>,
+}
+
+#[derive(Args)]
+#[command(long_about = ADD_LONG, after_long_help = ADD_EXAMPLES)]
+struct AddHelp {
+    /// Write a test requirement
+    #[arg(long)]
+    test: bool,
+    /// Write a develop requirement
+    #[arg(long, visible_alias = "dev")]
+    develop: bool,
+    /// Write a build requirement
+    #[arg(long, hide_short_help = true)]
+    build: bool,
+    /// Write a configure requirement
+    #[arg(long, hide_short_help = true)]
+    configure: bool,
+    /// Write in this section: runtime, test, develop, build or configure
+    #[arg(long, value_name = "NAME", hide_short_help = true)]
+    phase: Option<String>,
+    /// For a Git repository: the branch, tag or commit
+    #[arg(long = "ref", value_name = "REF")]
+    git_ref: Option<String>,
+    /// Don't run tests while installing, whatever bead.toml says
+    #[arg(long, hide_short_help = true)]
+    no_test: bool,
+    #[command(flatten)]
+    pure_perl: PurePerlOpts,
+    #[command(flatten)]
+    cooldown: CooldownOpts,
+    /// Ask this package index before the default, and save it in bead.toml (repeatable)
+    #[arg(short = 'i', long = "index", value_name = "URL")]
+    index: Vec<String>,
+    /// Use this package index in place of public CPAN
+    #[arg(long, value_name = "URL", hide_short_help = true)]
+    default_index: Option<String>,
+    #[command(flatten)]
+    cpanfile: CpanfileOpt,
+    #[command(flatten)]
+    output: OutputOpts,
+    /// A module (Plack, Plack@1.0, 'Plack>=1.0,<2') or a source ([MODULE=]SOURCE)
+    #[arg(value_name = "MODULE", required = true)]
+    modules: Vec<String>,
+}
+
+#[derive(Args)]
+#[command(long_about = REMOVE_LONG, after_long_help = "Examples:\n  bead remove Plack Try::Tiny")]
+struct RemoveHelp {
+    #[command(flatten)]
+    test: TestOpts,
+    #[command(flatten)]
+    pure_perl: PurePerlOpts,
+    #[command(flatten)]
+    cooldown: CooldownOpts,
+    #[command(flatten)]
+    index: IndexOpts,
+    #[command(flatten)]
+    cpanfile: CpanfileOpt,
+    #[command(flatten)]
+    output: OutputOpts,
+    /// Modules to remove from the cpanfile
+    #[arg(value_name = "MODULE", required = true)]
+    modules: Vec<String>,
+}
+
+#[derive(Args)]
+#[command(long_about = UPDATE_LONG, after_long_help = UPDATE_EXAMPLES)]
+struct UpdateHelp {
+    #[command(flatten)]
+    test: TestOpts,
+    #[command(flatten)]
+    pure_perl: PurePerlOpts,
+    #[command(flatten)]
+    cooldown: CooldownOpts,
+    #[command(flatten)]
+    index: IndexOpts,
+    #[command(flatten)]
+    cpanfile: CpanfileOpt,
+    #[command(flatten)]
+    output: OutputOpts,
+    /// Modules to update (all of them if none)
+    #[arg(value_name = "MODULE")]
+    modules: Vec<String>,
+}
+
+#[derive(Args)]
+#[command(long_about = DIFF_LONG, after_long_help = DIFF_EXAMPLES, override_usage = "bead diff [OPTIONS] [REF | OLD NEW]")]
+struct DiffHelp {
+    /// Leave out the changelog entries
+    #[arg(long)]
+    no_changes: bool,
+    /// Show the source changes between releases instead (only these modules' with =LIST)
+    #[arg(long, value_name = "MODULE,...", num_args = 0..=1, require_equals = true)]
+    code: Option<String>,
+    /// Compare FILE's snapshot (FILE.snapshot)
+    #[arg(long, value_name = "FILE")]
+    cpanfile: Option<String>,
+    #[command(flatten)]
+    index: IndexOpts,
+    /// A Git commit or tag (default HEAD), or two snapshot files
+    #[arg(value_name = "REF")]
+    refs: Vec<String>,
+}
+
+#[derive(Args)]
+#[command(long_about = TEST_DEPS_LONG, after_long_help = TEST_DEPS_EXAMPLES)]
+struct TestDepsHelp {
+    /// Run N test suites at once (default: the CPU count)
+    #[arg(short, long, value_name = "N")]
+    jobs: Option<usize>,
+    /// Stop each suite after this long (default: 1800)
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u64>,
+    #[command(flatten)]
+    cooldown: CooldownOpts,
+    #[command(flatten)]
+    index: IndexOpts,
+    #[command(flatten)]
+    cpanfile: CpanfileOpt,
+    #[command(flatten)]
+    output: OutputOpts,
+    /// Test only the distributions with these modules
+    #[arg(value_name = "MODULE")]
+    modules: Vec<String>,
+}
+
+#[derive(Args)]
+#[command(long_about = EXEC_LONG, after_long_help = EXEC_EXAMPLES, override_usage = "bead exec [OPTIONS] [--] <COMMAND> [ARGS]...")]
+struct ExecHelp {
+    /// Run with FILE's install instead of the project cpanfile's
+    #[arg(long, value_name = "FILE")]
+    cpanfile: Option<String>,
+    /// The command and its arguments
+    #[arg(value_name = "COMMAND")]
+    command: Vec<String>,
+}
+
+#[derive(Args)]
+#[command(long_about = RUN_LONG, after_long_help = RUN_EXAMPLES, override_usage = "bead run [OPTIONS] <SCRIPT | -e CODE | COMMAND> [ARGS]...")]
+struct RunHelp {
+    /// Add a module, such as 'Plack>=1.0' (repeat for more)
+    #[arg(long, value_name = "MODULE")]
+    with: Vec<String>,
+    /// Check for newer versions of the script's modules
+    #[arg(long)]
+    refresh: bool,
+    /// Install only what cpanfile.snapshot pins; never write or change it
+    #[arg(long)]
+    frozen: bool,
+    /// Give the script its own modules, even in a project (for a #! line)
+    #[arg(long)]
+    script: bool,
+    #[command(flatten)]
+    test: TestOpts,
+    /// Run with FILE (and FILE.snapshot) instead of the project's cpanfile
+    #[arg(long, value_name = "FILE")]
+    cpanfile: Option<String>,
+    #[command(flatten)]
+    output: OutputOpts,
+    /// The script, perl switches or command, and their arguments
+    #[arg(value_name = "ARGS")]
+    args: Vec<String>,
+}
+
+#[derive(Subcommand)]
+enum PerlHelp {
+    /// List perls from bead, plenv, perlbrew and PATH
+    #[command(visible_alias = "ls", long_about = PERL_LIST_LONG)]
+    List {
+        /// Also list the versions available for download
+        #[arg(short, long)]
+        available: bool,
+    },
+    /// Download a ready-to-use perl into ~/.bead/perls
+    #[command(long_about = PERL_INSTALL_LONG, after_long_help = PERL_INSTALL_EXAMPLES)]
+    Install {
+        /// Download and install it again
+        #[arg(short = 'f', long)]
+        reinstall: bool,
+        /// Accept a change to a checksum recorded on first download
+        #[arg(long, long_help = "Accept a change to a checksum recorded on first download. A published checksum must still match.")]
+        no_verify: bool,
+        /// A version such as 5.44 or 5.42.2 (default: BEAD_PERL, .perl-version, else the latest)
+        version: Option<String>,
+    },
+    /// Print the path to the requested or pinned perl
+    #[command(visible_alias = "which", long_about = PERL_FIND_LONG, after_long_help = "Examples:\n  bead perl find               The pinned perl\n  bead perl find 5.44          The newest installed 5.44")]
+    Find {
+        /// A version such as 5.44 (default: BEAD_PERL, else .perl-version)
+        version: Option<String>,
+    },
+    /// Write .perl-version at the project root, or here
+    #[command(long_about = PERL_PIN_LONG, after_long_help = PERL_PIN_EXAMPLES)]
+    Pin {
+        /// A version, `system` for the perl on PATH, or a path to a perl
+        #[arg(required = true)]
+        version: String,
+    },
+    /// Remove a perl that bead installed
+    #[command(visible_alias = "remove", long_about = "Remove a perl bead installed, and name the tools that ran on it. plenv's and perlbrew's perls are theirs to remove.", after_long_help = "Examples:\n  bead perl uninstall 5.42")]
+    Uninstall {
+        /// The version to remove
+        #[arg(required = true)]
+        version: String,
+    },
+}
+
+/// The main CLI's clap command with the help of every command: what `-h`, `--help`,
+/// `bead help` and the man pages show
+pub(crate) fn command() -> clap::Command {
+    let mut cmd = crate::Cli::command();
+    // the commands keep their order when mut_subcommand moves one to the end
+    let names: Vec<String> = cmd.get_subcommands().map(|s| s.get_name().to_string()).collect();
+    for (i, n) in names.iter().enumerate() {
+        cmd = cmd.mut_subcommand(n, |sub| sub.display_order(i));
+    }
+    for name in OWN_PARSERS {
+        cmd = cmd.mut_subcommand(*name, |sub| {
+            // the arguments as they're passed on stay, out of sight
+            let sub = sub.mut_arg("args", |a| a.hide(true)).disable_help_flag(false);
+            match *name {
+                "add" => AddHelp::augment_args(sub),
+                "remove" => RemoveHelp::augment_args(sub),
+                "update" => UpdateHelp::augment_args(sub),
+                "diff" => DiffHelp::augment_args(sub),
+                "test-deps" => TestDepsHelp::augment_args(sub),
+                "exec" => ExecHelp::augment_args(sub),
+                "run" => RunHelp::augment_args(sub),
+                "perl" => PerlHelp::augment_subcommands(sub.long_about(PERL_LONG).after_long_help(PERL_EXAMPLES)),
+                _ => sub,
+            }
+        });
+    }
+    crate::fix_usage(cmd)
+}
+
+/// The command at `path` (`["lib", "install"]`; aliases too)
+fn find<'a>(cmd: &'a mut clap::Command, path: &[&str]) -> Option<&'a mut clap::Command> {
+    let mut c = cmd;
+    for p in path {
+        c = c.find_subcommand_mut(p)?;
+    }
+    Some(c)
+}
+
+/// The command's help: long for `--help` and `bead help`, short for `-h`
+pub(crate) fn render(path: &[&str], long: bool) -> String {
+    let mut cmd = command();
+    let Some(c) = find(&mut cmd, path) else { return String::new() };
+    if long { c.render_long_help().to_string() } else { c.render_help().to_string() }
+}
+
+/// Print a command's help: short for `-h`, long (`long`) for `--help`
+pub(crate) fn print(path: &[&str], long: bool) -> ExitCode {
+    print!("{}", render(path, long));
+    ExitCode::SUCCESS
+}
+
+/// Print the help that `args` ask for: long when they say --help, else short
+pub(crate) fn print_for(path: &[&str], args: &[String]) -> ExitCode {
+    print(path, args.iter().take_while(|a| *a != "--").any(|a| a == "--help"))
+}
+
+/// The command's usage line, as clap's errors show it: `Usage: bead add [OPTIONS] <MODULE>...`
+pub(crate) fn usage(path: &[&str]) -> String {
+    let mut cmd = command();
+    find(&mut cmd, path).map(|c| c.render_usage().to_string()).unwrap_or_default()
+}
+
+/// The command's option names (`--test`, `--dev`, ...), for a mistyped one's tip
+pub(crate) fn options(path: &[&str]) -> Vec<String> {
+    let mut cmd = command();
+    let Some(c) = find(&mut cmd, path) else { return vec![] };
+    let mut names = vec![];
+    for a in c.get_arguments().filter(|a| !a.is_hide_set()) {
+        names.extend(a.get_long().map(|l| format!("--{l}")));
+        names.extend(a.get_visible_aliases().into_iter().flatten().map(|l| format!("--{l}")));
+    }
+    names
+}
+
+/// A usage error for an option the command at `path` doesn't take
+pub(crate) fn unexpected(arg: &str, path: &[&str]) -> crate::UsageError {
+    let known = options(path);
+    crate::UsageError::unexpected(arg, &known.iter().map(String::as_str).collect::<Vec<_>>(), &usage(path))
+}
+
+/// A usage error for a command at `path` given none of the arguments it needs (`what`:
+/// as its usage names them, `<MODULE>...`)
+pub(crate) fn missing(what: &str, path: &[&str]) -> crate::UsageError {
+    crate::UsageError::missing_required(what, &usage(path))
+}
+
+/// The main CLI's commands that have a man page: (path, man page name)
+pub(crate) fn pages() -> Vec<(Vec<String>, String)> {
+    fn walk(cmd: &clap::Command, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, String)>) {
+        out.push((path.clone(), page_name(path)));
+        for sub in cmd.get_subcommands().filter(|s| has_page(s)) {
+            path.push(sub.get_name().to_string());
+            walk(sub, path, out);
+            path.pop();
+        }
+    }
+    let mut out = vec![];
+    walk(&command(), &mut vec![], &mut out);
+    out
+}
+
+/// `bead-lib-install` for `["lib", "install"]`
+fn page_name(path: &[String]) -> String {
+    std::iter::once(crate::NAME.to_string()).chain(path.iter().cloned()).collect::<Vec<_>>().join("-")
+}
+
+/// A command with a man page of its own: not a hidden one, a front end or `help`
+fn has_page(c: &clap::Command) -> bool {
+    !c.is_hide_set() && !FRONT_ENDS.contains(&c.get_name()) && c.get_name() != "help"
+}
+
+/// `bead help [CMD ...]`: the command's man page when it's installed and stdout is a
+/// terminal, as `git help` opens one; else its long help, as `bead CMD --help` prints it
+pub(crate) fn help_main(words: &[String]) -> ExitCode {
+    let mut cmd = command();
+    let mut path: Vec<String> = vec![];
+    let mut c = &mut cmd;
+    for w in words {
+        if c.get_subcommands().next().is_none() {
+            break;
+        }
+        let names: Vec<String> = c.get_subcommands().filter(|s| !s.is_hide_set()).map(|s| s.get_name().to_string()).collect();
+        let usage = c.render_usage().to_string();
+        let Some(sub) = c.find_subcommand_mut(w) else {
+            return crate::UsageError::unrecognized_subcommand(w, &names.iter().map(String::as_str).collect::<Vec<_>>(), &usage).print();
+        };
+        path.push(sub.get_name().to_string());
+        // a front end's help is its own short page
+        if FRONT_ENDS.contains(&sub.get_name()) {
+            print!("{}", front_end_help(sub.get_name()));
+            return ExitCode::SUCCESS;
+        }
+        c = sub;
+    }
+    let page = page_name(&path);
+    if std::io::IsTerminal::is_terminal(&std::io::stdout())
+        && man_installed(&page)
+        && let Ok(s) = std::process::Command::new("man").arg(&page).status()
+    {
+        return ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8);
+    }
+    let refs: Vec<&str> = path.iter().map(String::as_str).collect();
+    print(&refs, true)
+}
+
+/// `man` finds the page
+fn man_installed(page: &str) -> bool {
+    std::process::Command::new("man").args(["-w", page]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// `bead generate man DIR`: the man pages, into DIR/man1, DIR/man5 and DIR/man7
+pub(crate) fn generate_main(args: &[String]) -> ExitCode {
+    match args {
+        [what, dir] if what == "man" => match generate_man(Path::new(dir)) {
+            Ok(files) => {
+                for f in files {
+                    println!("{}", f.display());
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                crate::print_error(format!("can't write the man pages into {dir}: {e}"));
+                ExitCode::from(1)
+            }
+        },
+        _ => {
+            eprintln!("Usage: {} generate man DIR", crate::NAME);
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Write every man page under `dir` (man1/, man5/, man7/), returning their paths
+pub(crate) fn generate_man(dir: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut files = vec![];
+    for sec in ["man1", "man5", "man7"] {
+        std::fs::create_dir_all(dir.join(sec))?;
+    }
+    for (path, name) in pages() {
+        let f = dir.join("man1").join(format!("{name}.1"));
+        std::fs::write(&f, man_page(&path.iter().map(String::as_str).collect::<Vec<_>>()))?;
+        files.push(f);
+    }
+    for (f, text) in [(dir.join("man5").join(format!("{}-toml.5", crate::NAME)), crate::reference::toml_page()), (dir.join("man7").join(format!("{}-env.7", crate::NAME)), crate::reference::env_page())] {
+        std::fs::write(&f, text)?;
+        files.push(f);
+    }
+    Ok(files)
+}
+
+/// The man page of the command at `path`, in roff
+pub(crate) fn man_page(path: &[&str]) -> String {
+    use clap_mangen::roff::{bold, roman, Roff};
+    let mut root = command();
+    let version = root.get_version().unwrap_or_default().to_string();
+    let Some(c) = find(&mut root, path) else { return String::new() };
+    // an option -h leaves out keeps its help in the man page (clap_mangen shows only a
+    // long help for it)
+    let c = c.clone().mut_args(|a| match (a.is_hide_short_help_set(), a.get_long_help().is_none(), a.get_help().cloned()) {
+        (true, true, Some(h)) => a.long_help(h),
+        _ => a,
+    });
+    let name = page_name(&path.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let man = clap_mangen::Man::new(c.clone()).title(name.to_uppercase()).source(format!("{} {version}", crate::NAME)).manual("bead manual");
+    let mut out: Vec<u8> = title_line(&name.to_uppercase(), "1").into_bytes();
+    let mut roff = Roff::new();
+    roff.control("SH", ["NAME"]);
+    roff.text([roman(format!("{name} - {}", c.get_about().map(|a| a.to_string()).unwrap_or_default()))]);
+    out.extend(roff.to_roff().into_bytes());
+    let _ = man.render_synopsis_section(&mut out);
+    let mut roff = Roff::new();
+    roff.control("SH", ["DESCRIPTION"]);
+    text_to_roff(&mut roff, &c.get_long_about().or(c.get_about()).map(|a| a.to_string()).unwrap_or_default());
+    out.extend(roff.to_roff().into_bytes());
+    if c.get_arguments().any(|a| !a.is_hide_set()) {
+        let _ = man.render_options_section(&mut out);
+    }
+    let mut roff = Roff::new();
+    let mut subs: Vec<&clap::Command> = c.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "help").collect();
+    subs.sort_by_key(|s| s.get_display_order());
+    if !subs.is_empty() {
+        roff.control("SH", ["COMMANDS"]);
+        for s in &subs {
+            roff.control("TP", []);
+            if has_page(s) {
+                roff.text([bold(format!("{name}-{}", s.get_name())), roman("(1)")]);
+            } else {
+                roff.text([bold(format!("{} {}", crate::NAME, s.get_name()))]);
+            }
+            roff.text([roman(s.get_about().map(|a| a.to_string()).unwrap_or_default())]);
+        }
+    }
+    if let Some(after) = c.get_after_long_help() {
+        let after = after.to_string();
+        match after.strip_prefix("Examples:\n") {
+            Some(ex) => {
+                roff.control("SH", ["EXAMPLES"]);
+                text_to_roff(&mut roff, ex);
+            }
+            None => {
+                roff.control("SH", ["NOTES"]);
+                text_to_roff(&mut roff, &after);
+            }
+        }
+    }
+    roff.control("SH", ["SEE ALSO"]);
+    let mut see: Vec<String> = vec![];
+    if path.is_empty() {
+        let mut top: Vec<(usize, String)> = c.get_subcommands().filter(|s| has_page(s)).map(|s| (s.get_display_order(), format!("{}-{}(1)", crate::NAME, s.get_name()))).collect();
+        top.sort();
+        see.extend(top.into_iter().map(|(_, n)| n));
+    } else {
+        let parent: Vec<String> = path[..path.len() - 1].iter().map(|s| s.to_string()).collect();
+        see.push(format!("{}(1)", page_name(&parent)));
+    }
+    see.push(format!("{}-toml(5)", crate::NAME));
+    see.push(format!("{}-env(7)", crate::NAME));
+    roff.text([roman(see.join(", "))]);
+    out.extend(roff.to_roff().into_bytes());
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A man page's `.TH` line (after the definition of `\\*(Aq`), with an empty date (roff leaves an empty argument out, which
+/// would shift the source into the date's place)
+pub(crate) fn title_line(title: &str, section: &str) -> String {
+    // `\*(Aq`, the apostrophe roff writes, as groff and other roffs show it
+    let aq = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n";
+    format!("{aq}.TH {title} {section} \"\" \"{} {}\" \"bead manual\"\n", crate::NAME, env!("CARGO_PKG_VERSION"))
+}
+
+/// Help text as roff: paragraphs reflow, and indented lines (examples, lists) stay as written
+pub(crate) fn text_to_roff(roff: &mut clap_mangen::roff::Roff, text: &str) {
+    use clap_mangen::roff::roman;
+    fn flush(roff: &mut clap_mangen::roff::Roff, block: &mut Vec<String>) {
+        if block.is_empty() {
+            return;
+        }
+        roff.control("RS", ["4"]);
+        roff.control("nf", []);
+        for l in block.iter() {
+            roff.text([roman(l.as_str())]);
+        }
+        roff.control("fi", []);
+        roff.control("RE", []);
+        block.clear();
+    }
+    let mut block: Vec<String> = vec![];
+    for line in text.lines() {
+        if let Some(l) = line.strip_prefix("  ") {
+            block.push(l.to_string());
+        } else if line.trim().is_empty() {
+            flush(roff, &mut block);
+            roff.control("PP", []);
+        } else {
+            flush(roff, &mut block);
+            roff.text([roman(line)]);
+        }
+    }
+    flush(roff, &mut block);
+}
+
+/// A front end's help, wherever it prints one (`cpanm --help`, `cpm help`, `carton help
+/// install`, `carmel update --help`, `bead help carton`): what it is, a few typical commands,
+/// what it doesn't support and how it differs, and where the tool's own documentation is.
+/// The four pages are here, in one place.
+pub(crate) fn front_end_help(tool: &str) -> &'static str {
+    match tool {
+        "cpanm" => CPANM_HELP,
+        "cpm" => CPM_HELP,
+        "carton" => CARTON_HELP,
+        _ => CARMEL_HELP,
+    }
+}
+
+const CPANM_HELP: &str = "cpanm - bead's cpanm-compatible interface (bead cpanm, or bead run as cpanm)
+
+Usage: cpanm [options] Module [...]
+
+Typical commands:
+  cpanm Plack                  Install Plack into the perl's site library
+  cpanm -n Plack               The same, without running tests
+  cpanm -L extlib Plack        Plack and all its non-core dependencies, into extlib
+  cpanm --installdeps .        The dependencies of the distribution in this directory
+  cpanm -U Plack               Uninstall Plack
+
+Not supported: --self-upgrade. --prompt, --lwp, --wget and --curl are accepted
+and do nothing.
+
+Differences:
+  -j, --jobs N                 Build N distributions at once (bead's own)
+  --perl VERSION               A perl bead has or downloads, as well as a path (bead's own)
+  --cooldown TIME              Skip releases younger than TIME, up to 7d (bead's own)
+  --cooldown-exempt LIST       Allow newer releases of these modules (bead's own)
+  A bare word is a module name, even when a file of that name is here.
+  -U also removes bead's install record of the distribution.
+
+See the cpanm documentation for everything else: perldoc cpanm, or
+https://metacpan.org/pod/cpanm
+";
+
+const CPM_HELP: &str = "cpm - bead's cpm-compatible interface (bead cpm, or bead run as cpm)
+
+Usage: cpm install [options] [module ...]
+
+Typical commands:
+  cpm install                  The cpanfile's (or cpm.yml's) modules, into local/
+  cpm install -L extlib Plack  Plack and all its non-core dependencies, into extlib
+  cpm install -g Plack         Into the perl's site library
+  cpm install --test Plack     Run the tests too
+
+Not supported: --sudo and plugins. cpm.yml's distribution_custom is ignored:
+use distroprefs. --home, --prebuilt, --retry, --show-progress and
+--exclude-vendor are accepted and do nothing.
+
+Differences:
+  --perl PERL                  Install for another perl: a path or a version (bead's own)
+  --cooldown TIME              Skip releases younger than TIME, up to 7d (bead's own)
+  --cooldown-exempt LIST       Allow newer releases of these modules (bead's own)
+  --target-perl VERSION checks core modules and perl requirements for VERSION; it
+  doesn't switch perls. Two modules that need each other only at run time
+  install, where cpm refuses.
+
+See the cpm documentation for everything else: perldoc App::cpm, or
+https://metacpan.org/pod/App::cpm
+";
+
+const CARTON_HELP: &str = "Carton - Perl module dependency manager (bead's Carton-compatible interface)
+
+Usage: carton <command>
+
+Typical commands:
+  carton install               Install the dependencies in cpanfile into local/
+  carton install --deployment  Install exactly what cpanfile.snapshot pins
+  carton exec perl app.pl      Run a command with local/ on PERL5LIB and PATH
+  carton update Plack          Update Plack to the newest version the cpanfile allows
+  carton bundle                Copy the archives into vendor/cache, for install --cached
+
+Not supported: fatpack, and exec -Ilib (use carton exec perl -Ilib).
+
+Differences:
+  --cpanfile FILE              On update, list, tree, show and bundle too (bead's own)
+  --cooldown TIME              On install and update: skip releases younger than TIME,
+                               up to 7d (bead's own)
+  The builds are bead's, shared by all projects.
+  As in Carton, the dependencies' tests aren't run. To run them, use `bead test-deps`
+  in the project, or install with `bead install --test`.
+  update stays within the cpanfile's ranges. run is the same as exec.
+
+See the Carton documentation for everything else: perldoc Carton, or
+https://metacpan.org/pod/Carton
+";
+
+const CARMEL_HELP: &str = "carmel - bead's Carmel-compatible interface (bead carmel, or bead run as carmel)
+
+Usage: carmel <command>
+
+Typical commands:
+  carmel install               Build the cpanfile's modules and write cpanfile.snapshot
+  carmel exec perl app.pl      Run a command with the snapshot's modules
+  carmel update Plack          Update Plack to the newest release
+  carmel rollout               Copy the modules into local/
+  carmel diff                  Show the changes in cpanfile.snapshot
+
+Not supported: nothing of Carmel's is left out.
+
+Differences:
+  install --frozen             Install exactly what cpanfile.snapshot pins, failing
+                               rather than change it (bead's own)
+  --cooldown TIME              Skip releases younger than TIME, up to 7d (bead's own)
+  The builds are bead's (~/.bead/builds/), not ~/.carmel's. install also writes
+  cpanfile.snapshot.sha256. A release that needs a newer perl than the one running
+  is skipped for the newest one that runs.
+
+See the Carmel documentation for everything else: perldoc Carmel, or
+https://metacpan.org/pod/Carmel
+";
+
+// The long help: what `--help`, `bead help CMD` and the man pages say beyond the summary.
+// Plain English, short sentences. The `*_EXAMPLES` texts start with "Examples:" and become
+// the man page's EXAMPLES section.
+
+pub(crate) const BEAD_LONG: &str = "Install CPAN modules and manage Perl projects and perl versions.
+
+A project is a directory with a cpanfile. bead installs its modules at the
+versions in cpanfile.snapshot, and all projects share the builds in bead's
+build cache (~/.bead/builds/ by default). Project commands look for a cpanfile
+here or in a parent directory, up to the Git root; --cpanfile FILE names
+another.
+
+-q (quiet) and -v / -vv (verbose) go before or after the command: bead -q install.
+For existing scripts, you can symlink cpanm, cpm, carton or carmel to bead.
+
+Run bead help COMMAND, or man bead-COMMAND, for each command's options.";
+
+pub(crate) const BEAD_EXAMPLES: &str = "Examples:
+  bead add Plack                Start a project, install Plack and record its version
+  bead init --perl 5.44         Create a cpanfile and pin perl 5.44
+  bead run app.pl               Run a script with the project's perl and modules
+  bead exec -- plackup          Run a command with the same perl and modules
+  bead install                  Install the snapshot's versions after a checkout
+  bead update Plack             Get the newest Plack the cpanfile allows
+  bead tree --invert URI        See which modules require URI
+  bead install --frozen --local
+                                Deploy: put the snapshot's versions into local/
+  bead lib install Plack        Install Plack into the perl on PATH, without a project
+  bead tool install App::Ack    Put ack on your PATH, with modules of its own
+
+  bead add Perl::Tidy           Use Perl::Tidy in this project
+  bead lib install Perl::Tidy   `use Perl::Tidy` (and run perltidy) outside a project
+  bead tool install Perl::Tidy  Run perltidy anywhere, with modules of its own
+
+  bead perl install 5.44        Download a ready-to-use perl
+  bead cpanm -nL mylib Plack    Install with cpanm's options (bead cpm: cpm's)";
+
+pub(crate) const INIT_LONG: &str = "Create an empty cpanfile in the current directory.
+
+Without --perl, the project uses the perl on your PATH and no .perl-version is
+written. bead init leaves an existing .perl-version alone. At the Git root it
+adds .bead/ and local/ to .gitignore.
+
+bead add also starts a project, at a Git root or in an empty directory. Inside
+another project (a cpanfile above, up to the Git root), bead init refuses unless
+--force: the new cpanfile would hide that one from bead commands run here.";
+
+pub(crate) const INIT_EXAMPLES: &str = "Examples:
+  bead init
+  bead init --perl 5.44   Also pin perl 5.44 in .perl-version, downloading it if needed";
+
+pub(crate) const INSTALL_LONG: &str = "Install the modules in the cpanfile, at the versions in cpanfile.snapshot.
+
+bead keeps the versions that still fit the cpanfile and writes the snapshot when
+it needs to. Use bead add to add a module and bead update to get newer versions.
+Builds come from bead's build cache when they're there. Tests are off by
+default; bead test-deps tests what's installed.
+
+--frozen installs exactly the snapshot's versions, for CI and deploys. It never
+resolves or writes the snapshot. It fails if there's no snapshot, or if the
+cpanfile needs something the snapshot doesn't have.
+
+--local also copies the project's modules into local/, next to the cpanfile, so
+the app runs without bead (perl -Ilocal/lib/perl5). It copies the runtime
+requirements of the selected features and what they need at run time.
+--with-test and --with-develop add the test and develop requirements. They
+aren't remembered: a later bead install copies the runtime requirements again.
+Later installs keep local/ up to date.
+
+local/ is bead's. When its modules change, bead replaces local/lib/perl5 as a
+whole, so files you add there by hand are lost. Files you add in local/bin or
+local/man, and files next to lib/, bin/ and man/, are kept. bead takes over a
+local/ that cpanm -L or Carton filled, but refuses one with files no installer
+put there, such as your own lib/App.pm. To install modules into another
+directory, use bead lib install -L DIR.
+
+A cpanfile url to a local directory is built again when a file in it changes
+(touch one to force it), and one to an archive file when the file changes. An
+HTTPS archive is built once for each URL: give a changed archive a new URL. A
+Git source is built at the commit cpanfile.snapshot records, even after its
+branch moves on; bead update MODULE takes the branch's new commit.
+
+The snapshot covers all features. Only the ones you select go on @INC.
+
+--pure-perl builds every distribution without a C compiler, for a host with no
+compiler or a fatpacked script. A distribution that compiles XS anyway (it has
+no pure-Perl fallback) installs as it is, with a warning. bead add, update,
+remove and run keep the choice; a plain bead install goes back to bead.toml's
+pure-perl (or BEAD_PURE_PERL).
+
+A bead.toml next to the cpanfile can set defaults for features, tests, the
+cooldown and other settings (see bead-toml(5)). Environment variables override
+it (see bead-env(7)), and the command line overrides both.";
+
+pub(crate) const INSTALL_EXAMPLES: &str = "Examples:
+  bead install                              After a checkout
+  bead install --frozen                     In CI: exactly the snapshot's versions
+  bead install --frozen --local             Deploy: put them into local/
+  bead install --frozen --cached --local    The same, from bead package's archives";
+
+pub(crate) const ADD_LONG: &str = "Add requirements to the cpanfile, install them and update cpanfile.snapshot.
+
+By default bead writes a runtime requirement. Adding a module again replaces its
+requirement in the same section. If the install fails, bead puts the cpanfile
+back as it was. Project installs use only runtime, test and develop
+requirements: a module listed only under build or configure stays out of the
+install and the snapshot.
+
+Here --test names the test section. To run tests while installing, set test =
+true in bead.toml or BEAD_TEST=1; --no-test turns them off.
+
+With no project, bead add starts one here when this directory is a Git root or
+empty (dotfiles count; never in $HOME). It creates the cpanfile and, at a Git
+root, adds local/ and .bead/ to .gitignore. If the add fails, it removes what it
+created. Elsewhere, run bead init first.
+
+You can give a source in place of a module: a local archive or directory, a CPAN
+release by PAUSE author ID, an HTTPS archive or a Git repository. Write
+MODULE=SOURCE to name the module it provides.
+
+-i URL also saves the index in bead.toml as an [[index]], named after its host.";
+
+pub(crate) const ADD_EXAMPLES: &str = "Examples:
+  bead add Plack                       Require any version
+  bead add Try::Tiny@0.30              Require exactly 0.30
+  bead add 'Plack>=1.0,<2'             Require at least 1.0 and less than 2
+  bead add --test Test::Fatal          Add a test requirement
+  bead add ./patches/Foo-1.0.tar.gz    A local archive
+  bead add Foo=./my-foo                A local directory that provides Foo
+  bead add AUTHOR/Foo-1.0.tar.gz       A CPAN release by PAUSE author ID
+  bead add https://github.com/me/foo.git@v1";
+
+pub(crate) const REMOVE_LONG: &str = "Remove requirements from the cpanfile, reinstall the project and update cpanfile.snapshot.
+
+bead removes the modules' requires, recommends and suggests lines from every
+section of the cpanfile. A module stays in the snapshot if another dependency
+needs it. If the install fails, bead puts the cpanfile back as it was.";
+
+pub(crate) const UPDATE_LONG: &str = "Install the newest versions the cpanfile allows and record them in cpanfile.snapshot.
+
+With module names, bead updates those modules and the dependencies that need to
+change. A module your perl's own copy satisfies stays with it; name the module to
+take the CPAN release. A Git source takes its branch's new commit. To change a
+requirement, use bead add 'Foo>=2'.
+
+bead update also checks the new versions for security advisories (see bead audit).";
+
+pub(crate) const UPDATE_EXAMPLES: &str = "Examples:
+  bead update           Update all dependencies
+  bead update Plack     Update Plack and the dependencies that need to change
+  bead diff             Review the changes since the last commit";
+
+pub(crate) const DIFF_LONG: &str = "Compare cpanfile.snapshot with the last Git commit, or two snapshots, and read what changed.
+
+bead diff lists the distributions that changed, the security advisories that
+changed, and what's new in each updated distribution's changelog.";
+
+pub(crate) const DIFF_EXAMPLES: &str = "Examples:
+  bead diff                          Compare with the last Git commit (HEAD)
+  bead diff v1.0                     Compare with the snapshot at a commit or tag
+  bead diff old.snapshot new.snapshot
+  bead diff --code=Plack,URI         The source changes of these modules' distributions";
+
+pub(crate) const TEST_DEPS_LONG: &str = "Run the test suites of the project's dependencies.
+
+Each suite runs with the project's versions of its dependencies. bead records any
+extra modules the tests need in cpanfile.snapshot. bead update without module
+names drops those test-only entries.";
+
+pub(crate) const TEST_DEPS_EXAMPLES: &str = "Examples:
+  bead test-deps                    Test every dependency that has a test suite
+  bead test-deps -j 2 Plack URI     Test just these distributions";
+
+pub(crate) const LIST_LONG: &str = "List the project's distributions by main module and version.
+
+bead list --outdated shows newer releases, whether bead update can install them,
+and which requirement or release date holds one back. It exits with status 1 if
+a newer release is available. --dev adds newer developer releases, which don't
+change the exit status.";
+
+pub(crate) const AUDIT_LONG: &str = "Check cpanfile.snapshot for known security issues.
+
+bead checks the CPAN Security Group's advisories, downloading them again when
+they've changed. It exits with status 1 if any issues remain. --fix ignores
+--json and --offline; the index and cooldown options apply to --fix.
+
+bead update and bead list --outdated check advisories too, and bead diff reads
+the cached copy. Set BEAD_NO_AUDIT=1 to turn those checks off; bead audit still
+runs. An [[audit.ignore]] entry in bead.toml (id, reason, until) acknowledges one
+advisory (see bead-toml(5)).";
+
+pub(crate) const AUDIT_EXAMPLES: &str = "Examples:
+  bead audit
+  bead audit --fix           Install fixes and report what still needs attention";
+
+pub(crate) const TREE_LONG: &str = "Show which modules the project needs and what they depend on.
+
+The tree starts with the cpanfile's requirements and shows each distribution
+once. [configure], [build] or [test] marks one needed only to configure, build
+or test the one above it.";
+
+pub(crate) const TREE_EXAMPLES: &str = "Examples:
+  bead tree Plack         What does Plack need?
+  bead tree --invert URI  Why is URI in this project?";
+
+pub(crate) const SHOW_LONG: &str = "Show which distribution provides a module, its version and where bead built it.
+
+bead show reads cpanfile.snapshot and the build cache: it works on a fresh checkout
+too, before bead install.";
+
+pub(crate) const LIB_LONG: &str = "Manage CPAN modules outside a project, in a perl's site library or a local::lib.
+
+bead lib installs into the perl on your PATH (or --perl), or into a local::lib
+directory with -l or -L. bead.toml and a project's cpanfile don't apply.";
+
+pub(crate) const TOOL_LONG: &str = "Install CPAN commands on your PATH, each in an environment of its own.
+
+Each tool has its own modules, so tools never change each other's or a
+project's versions.";
+
+pub(crate) const PACKAGE_LONG: &str = "Copy the project's CPAN archives and an index into vendor/cache, to install without CPAN access.
+
+Run bead install first. Ship vendor/cache with the project, then run bead install
+--frozen --cached on the target machine. Provide local, URL and Git sources
+separately.";
+
+pub(crate) const EXEC_LONG: &str = "Run a command with the project's perl and modules.
+
+The project's perl and scripts are on PATH and its modules on @INC, as the last
+bead install left them. bead exec never installs or goes online: run bead
+install first on a fresh checkout, or use bead run, which installs first.
+
+Put -- before the command to pass it options such as --help. With --cpanfile,
+each cpanfile keeps its own install, and exec never uses another's.";
+
+pub(crate) const EXEC_EXAMPLES: &str = "Examples:
+  bead exec -- plackup app.psgi
+  bead exec -- prove -lr t";
+
+pub(crate) const RUN_LONG: &str = "Run a Perl script, a one-liner or a command, with the project's perl and modules.
+
+In a project, bead run installs first when the project isn't installed or has
+changed since the last install (the cpanfile, the snapshot, the perl, or a build
+it uses). It installs as bead install does, with the features and the
+--pure-perl choice of the last install, and says why on stderr. Concurrent runs
+wait for one install.
+
+The project's perl runs .pl and .t files, files with a Perl #! line, and switches
+such as -e and -MFoo. Other commands run as with bead exec. Put bead's options
+before the script.
+
+A script can list its own modules in POD, each line at the left margin:
+
+  =for cpanfile
+  Try::Tiny>=0.30
+  perl>=5.036
+
+  =cut
+
+A blank line ends the list. For several paragraphs, use =begin cpanfile and
+=end cpanfile. Ordinary cpanfile lines work in the block too.
+
+A POD list or --script gives the script its own set of modules, even in a
+project, and --with adds to it. bead saves its snapshot under ~/.bead/scripts/
+and reuses those versions. Outside a project, a script with no list starts with
+just the core modules.
+
+In a project, --with without a POD list adds modules to the project's: the
+project's versions stay as cpanfile.snapshot pins them. Nothing is written into
+the cpanfile or the snapshot.";
+
+pub(crate) const RUN_EXAMPLES: &str = "Examples:
+  bead run app.pl
+  bead run -MPlack -e 'print \"Plack $Plack::VERSION\\n\"'
+  bead run --with Try::Tiny script.pl
+  #!/usr/bin/env -S bead run --script      A script's first line";
+
+pub(crate) const PERL_LONG: &str = "List, download and choose perl versions.
+
+With no command, bead perl lists the perls. Downloads are ready-to-use perls
+(relocatable-perl) for macOS and Linux on x86_64 and arm64.
+
+With no version, install and find use BEAD_PERL, then the nearest
+.perl-version. Project installs, bead cpm, bead carmel and bead carton use the
+same perl, and download a missing one; it must meet the cpanfile's requires
+'perl'. bead exec and bead run don't download: a pinned perl that isn't
+installed is an error. bead cpanm uses the perl on PATH unless --perl names a
+path or an installed version.
+
+plenv also reads .perl-version. If plenv lacks that version, plain perl through
+plenv fails in the project: use bead run or bead exec, or install that version
+in plenv too.";
+
+pub(crate) const PERL_EXAMPLES: &str = "Examples:
+  bead perl install 5.44
+  bead perl pin 5.44
+  bead perl find
+  bead perl pin system    Use the perl on PATH";
+
+pub(crate) const PERL_LIST_LONG: &str = "List the perls bead knows: its own downloads, plenv's and perlbrew's, and the perl on PATH (system).
+
+* marks the pinned one. A perl older than 5.12 is marked too old: bead refuses
+it. A release candidate (5.36.0-RC2) is marked too: bead uses it only when a pin
+names it in full.
+
+Downloads have four-part versions, such as 5.44.0.1: perl 5.44.0, build 1 of the
+relocatable-perl package.";
+
+pub(crate) const PERL_INSTALL_LONG: &str = "Download a ready-to-use perl into ~/.bead/perls.
+
+There's nothing to do if bead already has a perl of that version: for 5.44, any
+5.44 it has. bead perl list --available lists the versions there are.";
+
+pub(crate) const PERL_INSTALL_EXAMPLES: &str = "Examples:
+  bead perl install 5.44       The newest 5.44, if bead has no 5.44
+  bead perl install 5.42.2     That release
+  bead perl install            BEAD_PERL, else the nearest .perl-version, else the latest";
+
+pub(crate) const PERL_FIND_LONG: &str = "Print the path to an installed perl: VERSION's, else BEAD_PERL's, else the one pinned in the nearest .perl-version.
+
+It never downloads, and fails if nothing is pinned.";
+
+pub(crate) const PERL_PIN_LONG: &str = "Write VERSION to .perl-version at the project root, or here outside a project.
+
+bead downloads the perl if it isn't installed. In a project, it refuses a perl
+the cpanfile's requires 'perl' rules out.";
+
+pub(crate) const PERL_PIN_EXAMPLES: &str = "Examples:
+  bead perl pin 5.44           Pin the newest 5.44, as its full version (5.44.0)
+  bead perl pin system         Use the perl on PATH
+  bead perl pin /opt/perl/bin/perl";
+
+pub(crate) const LIB_INSTALL_LONG: &str = "Install modules and their dependencies into a perl's site library or a local::lib.
+
+Without -l or -L, modules go into the site library of the perl: --perl, else
+BEAD_PERL, else the perl on your PATH (not a project's .perl-version). If the
+site library isn't writable, bead refuses: use -l ~/perl5, or a perl of your own
+(bead perl install).
+
+Modules already in DIR count as installed. -l also counts the perl's site
+library, -L only its core modules. Both only add to DIR. Installing a module
+again upgrades it to the newest release, which can affect other programs using
+that perl or lib; --reinstall rebuilds it. Scripts go into the destination's bin
+directory.
+
+bead copies the builds into place, as cpm does. --use-install-command runs each
+distribution's own make install or ./Build install instead, as cpanm does.
+
+The shell's PERL5LIB, PERL_MM_OPT, PERL_MB_OPT and PERL_LOCAL_LIB_ROOT are
+ignored, so an active local::lib is used only when you name it with -l.
+(PUREPERL_ONLY=1 in PERL_MM_OPT, or --pureperl-only in PERL_MB_OPT, counts as
+--pure-perl.)
+
+--pure-perl builds without compiled XS, for a lib you copy to a host with no
+compiler. A distribution that compiles XS anyway installs as it is, with a
+warning.";
+
+pub(crate) const LIB_INSTALL_EXAMPLES: &str = "Examples:
+  bead lib install Perl::Tidy               Use Perl::Tidy (and perltidy) from this perl
+  bead lib install -l ~/perl5 Plack         Install into the local::lib ~/perl5
+  bead lib install -L extlib Plack          Plack and all its non-core dependencies, in extlib
+  bead lib install --perl 5.44 Plack        Into a perl bead downloaded";
+
+pub(crate) const LIB_LIST_LONG: &str = "List the distributions installed in a perl's site library or a local::lib.
+
+Only distributions installed there with a .packlist (the list of files an
+install wrote) or a bead install record are listed: not perl's core modules, or
+what other libraries on @INC hold.";
+
+pub(crate) const LIB_UNINSTALL_LONG: &str = "Remove distributions from a perl's site library or a local::lib.
+
+bead removes the files the distribution's .packlist lists, the .packlist and its
+install record. Dependencies stay: bead doesn't check what else uses the
+distribution, or remove what it needed.";
+
+pub(crate) const LIB_UNINSTALL_EXAMPLES: &str = "Examples:
+  bead lib uninstall --dry-run Plack   Show what would be removed
+  bead lib uninstall -l ~/perl5 Plack";
+
+pub(crate) const TOOL_INSTALL_LONG: &str = "Install a distribution's commands on your PATH, in an environment of their own.
+
+The tool gets its own cpanfile and snapshot in ~/.bead/tools/<Dist>/, and a
+launcher in the bin directory for each command of the module's distribution
+(not its dependencies' commands). The launcher runs the tool on the perl it was
+installed with, with only its own modules: not the shell's PERL5LIB, site_perl,
+or a project's modules.
+
+The perl: --perl, else BEAD_PERL, else the perl on your PATH (never a project's
+.perl-version). The bin directory: BEAD_TOOL_BIN_DIR, else $BEAD_HOME/bin when
+BEAD_HOME is set, else $XDG_BIN_HOME, else ~/.local/bin. bead never replaces a
+file there that it didn't write for the same tool, unless --force.
+
+For a module without commands, use bead add Foo (a project), bead run --with Foo
+(a script) or bead lib install Foo (a perl's site library or a local::lib).";
+
+pub(crate) const TOOL_INSTALL_EXAMPLES: &str = "Examples:
+  bead tool install App::Ack                      ack
+  bead tool install Perl::Tidy                    perltidy
+  bead tool install --perl 5.44 Dist::Zilla       dzil, on a perl bead downloaded
+  bead tool install App::Sqitch --with DBD::Pg    sqitch, with a database driver
+  bead tool install --pure-perl App::cpm          cpm, with no compiled XS";
+
+pub(crate) const TOOL_UPGRADE_LONG: &str = "Install the newest releases the tools allow, and switch their commands over.
+
+Name a tool by its module (App::Ack), its distribution (ack) or one of its
+commands. bead builds the new environment before the commands switch to it, so a
+failed upgrade leaves the tool as it was. A tool stays on its perl unless --perl
+names another.";
+
+pub(crate) const TOOL_UPGRADE_EXAMPLES: &str = "Examples:
+  bead tool upgrade ack
+  bead tool upgrade --all
+  bead tool upgrade --all --perl 5.44   Move every tool to perl 5.44";
+
+#[cfg(test)]
+mod tests {
+    /// The most lines `bead CMD -h` may print, so it fits a terminal
+    const SHORT_HELP_LINES: usize = 25;
+    /// `bead -h`, which lists every command too
+    const TOP_HELP_LINES: usize = 35;
+
+    #[test]
+    fn every_command_has_short_help_that_fits() {
+        let mut long = vec![];
+        for (path, _) in super::pages().into_iter().filter(|(p, _)| !p.is_empty()) {
+            let p: Vec<&str> = path.iter().map(String::as_str).collect();
+            let short = super::render(&p, false);
+            assert!(short.contains("Usage: bead "), "{p:?}: {short}");
+            let n = short.lines().count();
+            if n > SHORT_HELP_LINES {
+                long.push(format!("bead {} -h: {n} lines", p.join(" ")));
+            }
+            let mut root = super::command();
+            assert!(super::find(&mut root, &p).unwrap().get_long_about().is_some(), "{p:?} has no long_about: --help would print the short help");
+            let full = super::render(&p, true);
+            assert!(full.len() >= short.len(), "{p:?}");
+        }
+        // bead -h lists the commands
+        let n = super::render(&[], false).lines().count();
+        if n > TOP_HELP_LINES {
+            long.push(format!("bead -h: {n} lines"));
+        }
+        assert!(long.is_empty(), "{long:#?}");
+    }
+
+    #[test]
+    fn every_command_has_a_man_page() {
+        let dir = std::env::temp_dir().join(format!("bead-man-{}", std::process::id()));
+        let files = super::generate_man(&dir).unwrap();
+        let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let root = super::command();
+        for cmd in root.get_subcommands().filter(|c| super::has_page(c)) {
+            assert!(names.contains(&format!("bead-{}.1", cmd.get_name())), "{}", cmd.get_name());
+            for sub in cmd.get_subcommands().filter(|c| super::has_page(c)) {
+                assert!(names.contains(&format!("bead-{}-{}.1", cmd.get_name(), sub.get_name())), "{} {}", cmd.get_name(), sub.get_name());
+            }
+        }
+        for want in ["bead.1", "bead-add.1", "bead-perl-install.1", "bead-lib-install.1", "bead-tool-upgrade.1", "bead-toml.5", "bead-env.7"] {
+            assert!(names.iter().any(|n| n == want), "{want}: {names:?}");
+        }
+        assert!(!names.iter().any(|n| ["cpanm", "cpm", "carmel", "carton", "debug", "generate", "help"].iter().any(|f| n.contains(f))), "{names:?}");
+        let add = std::fs::read_to_string(dir.join("man1/bead-add.1")).unwrap();
+        assert!(add.contains(".SH EXAMPLES") && add.contains("cooldown") && add.contains("SEE ALSO"), "{add}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn usage_and_options_of_own_parsers() {
+        assert_eq!(super::usage(&["add"]), "Usage: bead add [OPTIONS] <MODULE>...");
+        assert!(super::options(&["add"]).contains(&"--dev".to_string()));
+        assert!(super::options(&["test-deps"]).contains(&"--quiet".to_string()));
+        assert!(super::options(&["perl", "list"]).contains(&"--available".to_string()));
+        for c in [&["package"][..], &["diff"], &["tool", "install"], &["tool", "upgrade"], &["test-deps"]] {
+            assert!(super::render(c, true).contains("--index"), "{c:?}");
+        }
+        assert!(super::render(&["test-deps"], false).contains("--verbose"));
+    }
+}

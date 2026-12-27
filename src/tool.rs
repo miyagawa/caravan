@@ -17,30 +17,10 @@ use std::process::ExitCode;
 /// (unless --force)
 const MARKER: &str = "# bead-tool: ";
 
-const INSTALL_HELP: &str = "The tool gets its own cpanfile and snapshot in ~/.bead/tools/<Dist>/, built from the
-artifact repository, and a launcher in the bin directory for each command of the module's
-distribution (not its dependencies' commands). The launcher runs the tool on the perl it was
-installed with, with only its own modules: not the shell's PERL5LIB, site_perl, or a
-`bead exec` project's modules.
-
-  bead tool install App::Ack                      ack
-  bead tool install Perl::Tidy                    perltidy
-  bead tool install --perl 5.44 Dist::Zilla       dzil, on a perl bead downloaded
-  bead tool install App::Sqitch --with DBD::Pg    sqitch, with a database driver
-  bead tool install --pure-perl App::cpm          cpm, with no compiled XS
-
-The perl: --perl, else $BEAD_PERL, else the perl on your PATH (never a project's
-.perl-version). The bin directory: $BEAD_TOOL_BIN_DIR, else $BEAD_HOME/bin when BEAD_HOME
-is set, else $XDG_BIN_HOME, else ~/.local/bin. bead never replaces a file there that it
-didn't write for the same tool, unless --force.
-
-For a module without commands: bead add Foo (a project), bead run --with Foo (a script),
-or bead lib install Foo (a perl's site library or a local::lib).";
-
 #[derive(clap::Subcommand)]
 pub(crate) enum ToolCommand {
     /// Install a distribution's commands on your PATH, in an environment of their own
-    #[command(help_template = crate::COMMAND_HELP, after_help = INSTALL_HELP)]
+    #[command(long_about = crate::help::TOOL_INSTALL_LONG, after_long_help = crate::help::TOOL_INSTALL_EXAMPLES)]
     Install {
         /// The module whose distribution has the commands: App::Ack, Perl::Tidy, 'App::Ack>=3.7'
         #[arg(value_name = "MODULE")]
@@ -57,17 +37,14 @@ pub(crate) enum ToolCommand {
         /// Build pure-Perl, without compiled XS where a dist can (tool upgrade keeps it)
         #[arg(long)]
         pure_perl: bool,
+        #[command(flatten)]
+        index: crate::help::IndexOpts,
     },
     /// List the installed tools, their commands and perls
-    #[command(visible_alias = "ls", help_template = crate::COMMAND_HELP, after_help = "A tool whose perl is gone is flagged: bead tool upgrade --perl VERSION TOOL rebinds it.")]
+    #[command(visible_alias = "ls", long_about = "List the installed tools, their commands and perls.\n\nA tool whose perl is gone is flagged: bead tool upgrade --perl VERSION TOOL rebinds it.")]
     List,
     /// Install the newest releases the tools allow, and switch their commands over
-    #[command(help_template = crate::COMMAND_HELP, after_help = "A tool is named by its module (App::Ack), its distribution (ack) or one of its commands.
-The new environment is built before the commands switch to it; a failed upgrade leaves the
-tool as it was. A tool stays on its perl unless --perl names another.
-
-  bead tool upgrade --all
-  bead tool upgrade --all --perl 5.44   Move every tool to perl 5.44")]
+    #[command(long_about = crate::help::TOOL_UPGRADE_LONG, after_long_help = crate::help::TOOL_UPGRADE_EXAMPLES)]
     Upgrade {
         /// Upgrade every installed tool
         #[arg(long, conflicts_with = "tools")]
@@ -81,10 +58,11 @@ tool as it was. A tool stays on its perl unless --perl names another.
         /// Tools to upgrade: a module, a distribution or a command name
         #[arg(value_name = "TOOL", required_unless_present = "all")]
         tools: Vec<String>,
+        #[command(flatten)]
+        index: crate::help::IndexOpts,
     },
     /// Remove tools and their commands
-    #[command(help_template = crate::COMMAND_HELP, after_help = "Removes the tool's environment and the launchers bead wrote for it. Builds stay in the
-artifact repository for other projects and tools.")]
+    #[command(long_about = "Remove tools and their commands.\n\nbead removes the tool's environment and the launchers it wrote for it. Builds stay in\nbead's build cache for other projects and tools.")]
     Uninstall {
         /// Remove every installed tool
         #[arg(long, conflicts_with = "tools")]
@@ -104,9 +82,9 @@ pub(crate) fn main(cmd: ToolCommand) -> ExitCode {
     unsafe { std::env::remove_var("PERL_CARMEL_CPANFILE") };
     crate::project_state::ignore_named();
     match cmd {
-        ToolCommand::Install { module, with, perl, force, pure_perl } => install(&module, &with, perl.as_deref(), force, pure_perl),
+        ToolCommand::Install { module, with, perl, force, pure_perl, .. } => install(&module, &with, perl.as_deref(), force, pure_perl),
         ToolCommand::List => list(),
-        ToolCommand::Upgrade { all, perl, force, tools } => upgrade(all, perl.as_deref(), force, &tools),
+        ToolCommand::Upgrade { all, perl, force, tools, .. } => upgrade(all, perl.as_deref(), force, &tools),
         ToolCommand::Uninstall { all, force, tools } => uninstall(all, force, &tools),
     }
 }

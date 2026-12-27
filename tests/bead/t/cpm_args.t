@@ -160,10 +160,13 @@ subtest '--experimental-config' => sub {
     like $app->stderr, qr/invalid json file, bad\.json/;
 };
 
-subtest '--help lists snapshot for -r' => sub {
+subtest '--help: the short page, with bead\'s additions and cpm\'s documentation' => sub {
     my $app = cli(clean => 1);
     $app->cmd($bead, "cpm", "install", "--help");
-    like $app->stdout, qr/^\s+-r, --resolver SPEC .*\bsnapshot\b/m;
+    is $app->exit_code, 0;
+    like $app->stdout, qr/^Usage: cpm install /m;
+    like $app->stdout, qr/^  --perl PERL +Install for another perl/m;
+    like $app->stdout, qr{perldoc App::cpm, or\nhttps://metacpan.org/pod/App::cpm};
 };
 
 done_testing;

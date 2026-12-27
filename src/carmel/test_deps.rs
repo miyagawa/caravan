@@ -20,7 +20,7 @@ impl App {
             } else if let Some(v) = a.strip_prefix("-j") {
                 jobs = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
             } else if a.starts_with('-') {
-                return Err(anyhow::Error::new(crate::UsageError::unexpected(a, &["--jobs", "--timeout", "--cpanfile", "--quiet", "--verbose", "--help"], command_help("test-deps").unwrap_or_default())));
+                return Err(anyhow::Error::new(crate::help::unexpected(a, &["test-deps"])));
             } else {
                 only.push(a.clone());
             }

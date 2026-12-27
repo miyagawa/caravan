@@ -55,12 +55,13 @@ subtest "bead perl X --help prints help and does nothing else" => sub {
     for my $args (["install", "--help"], ["install", "-h"], ["install", "5.40", "--help"], ["list", "--help"], ["pin", "--help"], ["pin", "5.40", "-h"], ["find", "--help"], ["uninstall", "--help"]) {
         $app->cmd($bead, "perl", @$args);
         is $app->exit_code, 0, "bead perl @$args succeeds" or diag $app->stderr;
-        like $app->stdout, qr/^Usage: bead perl \Q$args->[0]\E\b/, "and prints that command's help";
+        like $app->stdout, qr/^Usage: bead perl \Q$args->[0]\E\b/m, "and prints that command's help";
     }
     $app->cmd_ok($bead, "help", "perl", "install");
     like $app->stdout, qr/^Usage: bead perl install \[OPTIONS\] \[VERSION\]$/m, "bead help perl install too";
     $app->cmd_ok($bead, "perl", "--help");
-    like $app->stdout, qr/^Usage: bead perl <command>/, "bead perl --help lists the commands";
+    like $app->stdout, qr/^Usage: bead perl \[COMMAND\]$/m, "bead perl --help lists the commands";
+    like $app->stdout, qr/^  install +Download a ready-to-use perl/m;
     ok !$app->dir->child(".state/bead-home/perls")->exists, "no perl is installed";
     ok !$app->dir->child(".state/cache/perls-releases.json")->exists, "nothing is fetched";
     ok !$app->dir->child(".perl-version")->exists, "nothing is pinned";

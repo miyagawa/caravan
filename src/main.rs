@@ -19,6 +19,7 @@ mod dist;
 mod distroprefs;
 mod engine;
 mod event;
+mod help;
 mod http;
 mod index;
 mod indexes;
@@ -32,6 +33,7 @@ mod perl;
 mod perls;
 mod pmfile;
 mod project_state;
+mod reference;
 mod requirements;
 mod resolve;
 mod runner;
@@ -60,58 +62,18 @@ pub const NAME: &str = env!("CARGO_BIN_NAME");
     name = NAME,
     version,
     about = "Install CPAN modules and manage Perl projects and perl versions",
-    after_help = "Start a project
-  bead add Plack              Install Plack and record exact versions in cpanfile.snapshot
-                              (in a new Git checkout or empty directory, creates the cpanfile)
-  bead init                   Create an empty cpanfile, or pin a perl with --perl
-  bead run app.pl             Run a script with the project's perl and modules
-  bead exec -- plackup        Run a command with the same perl and modules
-
-Work on an existing project
-  bead install                Install the versions in cpanfile.snapshot after a checkout
-  bead update Plack           Get the newest Plack the cpanfile allows
-  bead tree --invert URI      See which modules require URI
-  bead install --frozen --local
-                              Deploy: put the snapshot's versions into local/
-
-Work without a project
-  bead lib install Plack             Install Plack into the site library of the perl on PATH
-  bead lib install -l ~/perl5 Plack  Install into the local::lib ~/perl5
-  bead tool install App::Ack         Put ack on your PATH, in an environment of its own
-  bead perl install 5.44             Download a ready-to-use perl
-  bead cpanm -nL mylib Plack         Install with cpanm's options (bead cpm: cpm's)
-
-A module for a project, or for a perl
-  bead add Perl::Tidy                Use Perl::Tidy in this project
-  bead lib install Perl::Tidy        `use Perl::Tidy` (and run perltidy) outside a project
-  bead tool install Perl::Tidy       Run perltidy anywhere, with modules of its own
-
-Each built distribution is an artifact. Projects share these builds in the
-artifact repository, ~/.bead/builds/ by default.
-
-Run bead help COMMAND for details. -q (quiet) and -v / -vv (verbose) for install, add,
-remove, update, test-deps, run and lib install go before or after it: bead -q install. Project commands look for a cpanfile here or above;
---cpanfile FILE names another, with its own snapshot and install.
-For existing scripts, you can symlink cpanm, cpm, carton or carmel to bead."
+    long_about = help::BEAD_LONG,
+    after_long_help = help::BEAD_EXAMPLES
 )]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
-pub(crate) const COMMAND_HELP: &str = "{usage-heading} {usage}\n\n{about}\n\n{all-args}{after-help}";
-
 #[derive(Subcommand)]
 enum Command {
     /// Create a cpanfile in the current directory
-    #[command(help_template = COMMAND_HELP, after_help = "Without --perl, the project uses the perl on your PATH and no .perl-version is written.
-bead init leaves an existing .perl-version alone. At the Git root it adds .bead/ and local/
-to .gitignore. bead add also starts a project, at a Git root or in an empty directory.
-In a directory of another project (a cpanfile above, up to the Git root), it refuses
-unless --force: the new cpanfile would hide that one from bead commands run here.
-
-  bead init
-  bead init --perl 5.44   Also pin perl 5.44 in .perl-version, downloading it if needed")]
+    #[command(long_about = help::INIT_LONG, after_long_help = help::INIT_EXAMPLES)]
     Init {
         /// Pin a perl version in .perl-version, and download it if needed
         #[arg(long)]
@@ -121,57 +83,7 @@ unless --force: the new cpanfile would hide that one from bead commands run here
         force: bool,
     },
     /// Install the modules in the cpanfile using the versions in cpanfile.snapshot
-    #[command(help_template = COMMAND_HELP, after_help = "bead keeps versions that still fit the cpanfile and writes the snapshot as needed.
-Use bead add to add a module or bead update to get newer versions.
-
-  bead install --frozen                     Install from the snapshot in CI
-  bead install --frozen --local             Deploy: replace local/ with the snapshot's versions
-  bead install --frozen --cached --local    The same, with the archives from bead package
-
---frozen installs exactly the versions in cpanfile.snapshot and never resolves or writes
-it. It fails if there's no snapshot or the cpanfile needs something the snapshot doesn't
-have. Builds come from the artifact repository when they're there.
-
---local puts a local::lib copy of the project's modules into local/, next to the cpanfile:
-the runtime requirements of the selected features and what they need at run time.
---with-test and --with-develop add the test and develop requirements, which bead install
-builds either way, for bead exec. The two flags
-aren't remembered: a later bead install copies the runtime requirements again.
-
-bead replaces local/ as a whole when its modules change, one cpanm -L or Carton filled
-too: only a local/ with files no installer put there is refused. It's bead's:
-files you add there by hand are lost when it's replaced. A project has one local/, for one
-of its cpanfiles. To install modules into another directory, use bead lib install -L DIR.
-
-A cpanfile url to a local directory is built again when a file in it changes (touch one
-to force it), and one to an archive file when the file changes. An HTTPS archive and a git
-source are built once for each URL and ref: give a changed archive a new URL, and a git
-source the new commit ID as its ref.
-
-The snapshot covers all features. Only the ones you select go on @INC.
-Tests are off by default. Use bead test-deps to test previously built distributions.
-Later installs keep the project's local/ copy up to date.
-A bead.toml next to the cpanfile can set defaults for the features, tests, cooldown and
-other settings. Each has an environment variable (BEAD_FEATURES, BEAD_TEST, BEAD_COOLDOWN,
-...) that overrides it, and --feature, --all-features, --no-features, --test, --no-test
-and the cooldown options override both.
-
---pure-perl builds every distribution without a C compiler (PUREPERL_ONLY=1 for
-Makefile.PL, --pureperl-only for Build.PL), for a deployment with no compiler or a
-fatpacked script. Pure-Perl builds have an artifact repository of their own, so they
-never stand in for compiled ones. A distribution that compiles XS anyway (it has no
-pure-Perl fallback) installs as it is, and bead names it in a warning. bead add, update, remove and run keep the
-choice; a plain bead install goes back to bead.toml's pure-perl (or BEAD_PURE_PERL).
-PUREPERL_ONLY=1 in PERL_MM_OPT or --pureperl-only in PERL_MB_OPT is taken as --pure-perl,
-unless BEAD_PURE_PERL=0.
-
-Other options
-
-  --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
-  -i, --index URL            Ask this package index before the default (repeatable)
-  --default-index URL        Use this package index in place of public CPAN
-  --deployment               Same as --frozen")]
+    #[command(long_about = help::INSTALL_LONG, after_long_help = help::INSTALL_EXAMPLES)]
     Install(ProjectInstallArgs),
     /// Add requirements to the cpanfile and reinstall the project
     #[command(disable_help_flag = true)]
@@ -204,14 +116,7 @@ Other options
         args: Vec<String>,
     },
     /// List the project's distributions by main module and version
-    #[command(help_template = COMMAND_HELP, after_help = "bead list --outdated exits with status 1 if a newer release is available.
-It shows which requirements or release dates prevent an update.
---dev adds newer developer releases, which don't change the exit status.
-
-  --cooldown TIME            Check updates with a minimum release age (up to 7d)
-  --cooldown-exempt Foo,Bar  Ignore that limit for these modules
-  -i, --index URL            Ask this package index before the default (repeatable)
-  --default-index URL        Use this package index in place of public CPAN")]
+    #[command(long_about = help::LIST_LONG)]
     List {
         /// Show newer CPAN releases and whether bead update can install them
         #[arg(long)]
@@ -220,22 +125,14 @@ It shows which requirements or release dates prevent an update.
         #[arg(long, requires = "outdated")]
         dev: bool,
         #[command(flatten)]
+        cooldown: help::CooldownOpts,
+        #[command(flatten)]
+        index: help::IndexOpts,
+        #[command(flatten)]
         cf: CpanfileArg,
     },
     /// Check cpanfile.snapshot for known security issues
-    #[command(help_template = COMMAND_HELP, after_help = "bead checks the CPAN Security Group's advisories, downloading them again when they've changed.
-It exits with status 1 if any issues remain. --fix ignores --json and --offline.
-bead update and bead list --outdated check them too, and bead diff reads the cached copy.
-Set BEAD_NO_AUDIT=1 to turn those checks off. bead audit still runs.
-An [[audit.ignore]] entry in bead.toml (id, reason, until) acknowledges one advisory.
-
-  bead audit --fix           Apply fixes and report what still needs attention
-
-Other options for --fix
-  --cooldown TIME            Skip releases younger than TIME (up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
-  -i, --index URL            Ask this package index before the default (repeatable)
-  --default-index URL        Use this package index in place of public CPAN")]
+    #[command(long_about = help::AUDIT_LONG, after_long_help = help::AUDIT_EXAMPLES)]
     Audit {
         /// Print affected distributions and advisories as JSON
         #[arg(long)]
@@ -253,18 +150,17 @@ Other options for --fix
         #[arg(long = "test", requires = "fix", overrides_with = "no_test")]
         test: bool,
         /// With --fix, don't run tests, whatever bead.toml says
-        #[arg(long, requires = "fix")]
+        #[arg(long, requires = "fix", hide_short_help = true)]
         no_test: bool,
+        #[command(flatten)]
+        cooldown: help::CooldownOpts,
+        #[command(flatten)]
+        index: help::IndexOpts,
         #[command(flatten)]
         cf: CpanfileArg,
     },
     /// Show which modules the project needs and what they depend on
-    #[command(help_template = COMMAND_HELP, after_help = "  bead tree Plack         What does Plack need?
-  bead tree --invert URI  Why is URI in this project?
-
-The tree starts with the cpanfile's requirements and shows each distribution once.
-[configure], [build] or [test] marks one needed only to configure, build or test the
-one above it.")]
+    #[command(long_about = help::TREE_LONG, after_long_help = help::TREE_EXAMPLES)]
     Tree {
         /// Start at this module
         module: Option<String>,
@@ -275,7 +171,7 @@ one above it.")]
         cf: CpanfileArg,
     },
     /// Show which distribution provides a module, its version and where bead built it
-    #[command(help_template = COMMAND_HELP)]
+    #[command(long_about = help::SHOW_LONG)]
     Show {
         /// Module name, such as Plack::Request
         module: String,
@@ -283,15 +179,15 @@ one above it.")]
         cf: CpanfileArg,
     },
     /// Copy CPAN archives and an index into vendor/cache for use without CPAN access
-    #[command(help_template = COMMAND_HELP, after_help = "Run bead install first. Ship vendor/cache with the project, then run
-bead install --frozen --cached on the target machine.
-Provide any local, URL or Git sources separately.")]
+    #[command(long_about = help::PACKAGE_LONG)]
     Package {
         #[command(flatten)]
         cf: CpanfileArg,
         /// Copy only what the download cache has: download no missing archive
         #[arg(long)]
         cached: bool,
+        #[command(flatten)]
+        index: help::IndexOpts,
     },
     /// Run a command with the project's perl and modules
     #[command(disable_help_flag = true)]
@@ -306,13 +202,13 @@ Provide any local, URL or Git sources separately.")]
         args: Vec<String>,
     },
     /// Manage CPAN modules outside a project, in a perl's site library or a local::lib
-    #[command(subcommand_required = true, arg_required_else_help = true)]
+    #[command(subcommand_required = true, arg_required_else_help = true, long_about = help::LIB_LONG)]
     Lib {
         #[command(subcommand)]
         cmd: libs::LibCommand,
     },
     /// Install CPAN commands on your PATH, each in an environment of its own
-    #[command(subcommand_required = true, arg_required_else_help = true)]
+    #[command(subcommand_required = true, arg_required_else_help = true, long_about = help::TOOL_LONG)]
     Tool {
         #[command(subcommand)]
         cmd: tool::ToolCommand,
@@ -344,6 +240,12 @@ Provide any local, URL or Git sources separately.")]
     /// Carton-compatible interface: install into local/, cpanfile.snapshot, exec
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Carton {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Write the man pages: bead generate man DIR (into DIR/man1, man5 and man7)
+    #[command(hide = true)]
+    Generate {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -379,7 +281,7 @@ pub(crate) struct ProjectInstallArgs {
     #[arg(long = "test", short = 't', overrides_with = "no_test")]
     test: bool,
     /// Don't run tests, whatever bead.toml says
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     no_test: bool,
     /// Build this many distributions at once (default is CPU count)
     #[arg(short = 'j', long)]
@@ -388,10 +290,10 @@ pub(crate) struct ProjectInstallArgs {
     #[arg(short = 'f', long)]
     force: bool,
     /// Print the end of the build log on failure
-    #[arg(long, overrides_with = "no_show_logs")]
+    #[arg(long, overrides_with = "no_show_logs", hide_short_help = true)]
     show_logs: bool,
     /// Omit the build log on failure
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     no_show_logs: bool,
     /// Show each dist's steps; -vv also shows the build commands' output
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -406,20 +308,24 @@ pub(crate) struct ProjectInstallArgs {
     #[arg(long)]
     all_features: bool,
     /// Install no cpanfile features, whatever bead.toml says
-    #[arg(long, conflicts_with_all = ["features", "all_features"])]
+    #[arg(long, conflicts_with_all = ["features", "all_features"], hide_short_help = true)]
     no_features: bool,
     /// With --local, also copy the test requirements into local/
     #[arg(long)]
     with_test: bool,
     /// With --local, also copy the develop requirements into local/
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     with_develop: bool,
     /// Build pure-Perl, without compiled XS where a dist can, for hosts without a compiler
     #[arg(long, overrides_with = "no_pure_perl")]
     pure_perl: bool,
     /// Build compiled XS as usual, whatever bead.toml or BEAD_PURE_PERL say
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     no_pure_perl: bool,
+    #[command(flatten)]
+    cooldown: help::CooldownOpts,
+    #[command(flatten)]
+    index: help::IndexOpts,
     #[command(flatten)]
     cf: CpanfileArg,
 }
@@ -519,14 +425,23 @@ pub(crate) fn did_you_mean<'a>(word: &str, candidates: &[&'a str]) -> Option<&'a
     }
 }
 
-/// The main CLI's clap command, each subcommand's usage line fixed to its full form: clap's
-/// errors otherwise build it from the arguments given (`Usage: bead install --frozen` for a
-/// mistyped `--frozne`), which reads as if those were required
+/// The main CLI's clap command, as it parses the arguments (`help::command` has the help of
+/// the commands that parse their own)
 fn cli_command() -> clap::Command {
+    fix_usage(<Cli as clap::CommandFactory>::command())
+}
+
+/// `cmd` with each subcommand's usage line fixed to its full form: clap's errors otherwise
+/// build it from the arguments given (`Usage: bead install --frozen` for a mistyped
+/// `--frozne`), which reads as if those were required
+pub(crate) fn fix_usage(mut cmd: clap::Command) -> clap::Command {
     fn fix(mut cmd: clap::Command) -> clap::Command {
         let names: Vec<String> = cmd.get_subcommands().map(|s| s.get_name().to_string()).collect();
         for n in names {
             cmd = cmd.mut_subcommand(&n, |mut sub| {
+                if sub.get_overridden_usage().is_some() {
+                    return fix(sub);
+                }
                 let usage = sub.render_usage().to_string();
                 let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage).to_string();
                 fix(sub).override_usage(usage)
@@ -534,7 +449,6 @@ fn cli_command() -> clap::Command {
         }
         cmd
     }
-    let mut cmd = <Cli as clap::CommandFactory>::command();
     cmd.build();
     fix(cmd)
 }
@@ -571,6 +485,13 @@ impl UsageError {
     /// `value` isn't one `opt` takes (`why`: what it takes)
     pub(crate) fn invalid_value(value: &str, opt: &str, why: &str) -> UsageError {
         UsageError(format!("error: invalid value '{value}' for '{opt}': {why}\n\nFor more information, try '--help'.\n"))
+    }
+
+    /// The command whose usage line is `usage` was given none of the arguments it needs
+    /// (`what`: as the usage names them, `<MODULE>...`)
+    pub(crate) fn missing_required(what: &str, usage: &str) -> UsageError {
+        let usage = usage.lines().next().unwrap_or(usage);
+        UsageError(format!("error: the following required arguments were not provided:\n  {what}\n\n{usage}\n\nFor more information, try '--help'.\n"))
     }
 
     /// `word` isn't one of the `commands` of the command whose help starts with `usage`
@@ -663,7 +584,7 @@ fn cpanm_main(args: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some(options::Action::Help) => {
-            print!("{CPANM_HELP}");
+            print!("{}", help::front_end_help("cpanm"));
             return ExitCode::SUCCESS;
         }
         Some(options::Action::SelfUpgrade) => {
@@ -848,7 +769,7 @@ impl Started {
 /// take it back if the add fails
 fn add_main(args: Vec<String>, test: Option<bool>, pp: Option<bool>) -> ExitCode {
     // `bead add --test --help`: the help, wherever the option is, and nothing started
-    if args.iter().take_while(|a| *a != "--").any(|a| matches!(a.as_str(), "-h" | "--help" | "--version")) {
+    if args.iter().take_while(|a| *a != "--").any(|a| a == "--version") {
         return carmel::run_from_main_cli(Ctx::default(), std::iter::once("add".to_string()).chain(args).collect());
     }
     // local SOURCEs are where bead was started from; the add runs from the project's root
@@ -1271,9 +1192,9 @@ fn take_pure_perl(args: Vec<String>) -> (Vec<String>, Option<bool>) {
     (out, on)
 }
 
-fn print_help(cmd: &str) -> ExitCode {
-    print!("{}", carmel::command_help(cmd).unwrap_or_default());
-    ExitCode::SUCCESS
+/// `bead add --test --help`: -h or --help anywhere before `--`
+fn wants_help(args: &[String]) -> bool {
+    args.iter().take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help")
 }
 
 /// `bead install`: the project, Carmel-style (artifacts + snapshot), copied into local/ only with --local
@@ -1923,13 +1844,9 @@ fn real_main() -> ExitCode {
         "cpm" => return cpm::main(&argv[1..]),
         _ => {}
     }
-    // `bead help CMD` says what `bead CMD --help` does, for the commands with hand-written help
-    // (`bead help perl install`: that command's)
-    if argv.get(1).map(String::as_str) == Some("help")
-        && let Some(text) = argv.get(3).filter(|_| argv[2] == "perl").and_then(|c| perls::command_help(c)).or_else(|| argv.get(2).and_then(|c| carmel::command_help(c)))
-    {
-        print!("{text}");
-        return ExitCode::SUCCESS;
+    // `bead help CMD`: its man page, else what `bead CMD --help` says
+    if argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) != Some("rollout") {
+        return help::help_main(&argv[2..]);
     }
     let (argv, named) = match take_cpanfile(argv) {
         Ok(a) => a,
@@ -2003,8 +1920,8 @@ fn real_main() -> ExitCode {
             }
             carmel::run_from_main_cli(c, a)
         }),
-        Command::TestDeps { args } if is_help(&args) => print_help("test-deps"),
-        Command::Diff { args } if is_help(&args) => print_help("diff"),
+        Command::TestDeps { args } if is_help(&args) => help::print_for(&["test-deps"], &args),
+        Command::Diff { args } if is_help(&args) => help::print_for(&["diff"], &args),
         Command::TestDeps { args } => in_project("test-deps", true, |c| carmel::run_from_main_cli(c, std::iter::once("test-deps".to_string()).chain(args).collect())),
         Command::Diff { args } => {
             let two_files = args.iter().filter(|a| !a.starts_with('-')).count() == 2;
@@ -2025,9 +1942,9 @@ fn real_main() -> ExitCode {
             carmel::run_from_main_cli(c, a)
         }),
         Command::Show { module, .. } => in_project("show", true, |c| carmel::run_from_main_cli(c, vec!["show".into(), module])),
-        Command::Add { args } if is_help(&args) => carmel::run_from_main_cli(Ctx::default(), vec!["add".into(), "--help".into()]),
-        Command::Remove { args } if is_help(&args) => carmel::run_from_main_cli(Ctx::default(), vec!["remove".into(), "--help".into()]),
-        Command::Update { args } if is_help(&args) => carmel::run_from_main_cli(Ctx::default(), vec!["update".into(), "--help".into()]),
+        Command::Add { args } if wants_help(&args) => help::print_for(&["add"], &args),
+        Command::Remove { args } if wants_help(&args) => help::print_for(&["remove"], &args),
+        Command::Update { args } if wants_help(&args) => help::print_for(&["update"], &args),
         Command::Add { args } => {
             let (args, test) = take_test(args, false);
             let (args, pp) = take_pure_perl(args);
@@ -2043,8 +1960,8 @@ fn real_main() -> ExitCode {
             let (args, pp) = take_pure_perl(args);
             in_project("update", true, |c| carmel::run_from_main_cli(with_test(c, test, pp), std::iter::once("update".to_string()).chain(args).collect()))
         }
-        Command::Exec { args } if is_help(&args) => print_help("exec"),
-        Command::Run { args } if run_is_help(&args) => print_help("run"),
+        Command::Exec { args } if is_help(&args) => help::print_for(&["exec"], &args),
+        Command::Run { args } if run_is_help(&args) => help::print_for(&["run"], &args),
         Command::Exec { args } => in_project("exec", false, |c| carmel::run_from_main_cli(c, std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
         Command::Run { args } => {
             let r = match script::parse(args) {
@@ -2115,6 +2032,7 @@ fn real_main() -> ExitCode {
         Command::Carmel { args } => carmel::main(args),
         Command::Carton { args } => carmel::carton::main(args),
         Command::Cpm { args } => cpm::main(&args),
+        Command::Generate { args } => help::generate_main(&args),
         Command::Debug { args } => debug_main(&args),
     }
 }
@@ -2367,50 +2285,6 @@ fn debug_main(args: &[String]) -> ExitCode {
 
 const CPANM_USAGE: &str = "Usage: cpanm [options] Module [...]\n\nTry `cpanm --help` or `man cpanm` for more options.\n";
 
-const CPANM_HELP: &str = r#"Usage: cpanm [options] Module [...]
-
-Options:
-  -v,--verbose              Turns on chatty output
-  -q,--quiet                Turns off the most output
-  --interactive             Turns on interactive configure (required for Task:: modules)
-  -f,--force                force install
-  -n,--notest               Do not run unit tests
-  --test-only               Run tests only, do not install
-  -S,--sudo                 sudo to run install commands
-  --installdeps             Only install dependencies (build, test and runtime; not develop)
-  --showdeps                Only display direct dependencies
-  --reinstall               Reinstall the distribution even if you already have the latest version installed
-  --mirror                  Specify the base URL for the mirror (e.g. http://cpan.cpantesters.org/)
-  --mirror-only             Use the mirror's index file instead of the CPAN Meta DB
-  -M,--from                 Use only this mirror base URL and its index file
-  --prompt                  Prompt when configure/build/test fails
-  -l,--local-lib            Specify the install base to install modules
-  -L,--local-lib-contained  Specify the install base to install all non-core modules
-  --perl                    perl to install for: a path, or an installed perl's version (bead extension)
-  --self-contained          Install all non-core modules, even if they're already installed.
-  --auto-cleanup            Number of days that cpanm's work directories expire in. Defaults to 7
-  -j,--jobs                 Number of parallel build jobs (bead extension)
-
-Commands:
-  --self-upgrade            upgrades itself
-  --info                    Displays distribution info on CPAN
-  --look                    Opens the distribution with your SHELL
-  -U,--uninstall            Uninstalls the modules (EXPERIMENTAL)
-  -V,--version              Displays software version
-
-Examples:
-
-  cpanm Test::More                                          # install Test::More
-  cpanm MIYAGAWA/Plack-0.99_05.tar.gz                       # full distribution path
-  cpanm http://example.org/LDS/CGI.pm-3.20.tar.gz           # install from URL
-  cpanm ~/dists/MyCompany-Enterprise-1.00.tar.gz            # install from a local file
-  cpanm --interactive Task::Kensho                          # Configure interactively
-  cpanm .                                                   # install from local directory
-  cpanm --installdeps .                                     # install the build/test/runtime deps for the current directory
-  cpanm -L extlib Plack                                     # install Plack and all non-core deps into extlib
-  cpanm --mirror http://cpan.cpantesters.org/ DBI           # use the fast-syncing mirror
-  cpanm --from https://cpan.metacpan.org/ Plack             # use only the HTTPS mirror
-"#;
 
 /// `bead run X`: X goes to the project's perl when it's a perl switch (-e, -MFoo), a .pl or
 /// .t file, or a file starting with a perl #! (which may name another perl); otherwise it's a

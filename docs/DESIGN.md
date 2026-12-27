@@ -1041,9 +1041,8 @@ lacks:
 
 | Front end | Addition | Why |
 | --- | --- | --- |
-| all four | `--cooldown TIME`, `--cooldown-exempt Foo,Bar` | the same release-age limit as the main CLI, wherever bead picks versions (README "Wait before taking new releases"); shown in bead's own help texts (carmel update, carton install/update, cpm), not in cpanm's, which is cpanm's own |
+| all four | `--cooldown TIME`, `--cooldown-exempt Foo,Bar` | the same release-age limit as the main CLI, wherever bead picks versions (README "Wait before taking new releases"); listed in each front end's help page |
 | carmel | `install --frozen` | install exactly what cpanfile.snapshot pins, failing rather than change it (Carmel #57) |
-| carmel | `update --help` | a page for update, with its options; it exits 0, where Carmel's `--help` prints the usage and exits 1 |
 | carton | `--cpanfile FILE` on `update`, `list`, `tree`, `show` and `bundle` | Carton takes it for install and check only; a project with another cpanfile needs the rest to read the same one |
 | cpm | `--perl PERL` (a path or a version) | install for another perl than the one bead runs with, as the main CLI's `--perl` |
 | cpanm | `-j N`, `--jobs N` | parallel builds, bead's scheduler |
@@ -1912,6 +1911,30 @@ line before it says what it removed, so that goes on a line of its own.
   bead process, so `tool upgrade` with several tools runs a child bead for each; `tools/.lock`
   serialises changes.
 
+## Help and man pages
+
+The main CLI's help has one source: the clap definitions (main.rs, libs.rs, tool.rs, and
+help.rs for the commands that parse their own arguments: add, remove, update, diff,
+test-deps, exec, run, perl). `-h` prints the short help (`about`, one line an option;
+options marked `hide_short_help` are left out so it fits a terminal, at most 25 lines a
+command, checked by a unit test), `--help` and `bead help CMD` the long one (`long_about`,
+`long_help`, and `after_long_help`, which holds the examples). `bead help CMD` opens
+`man bead-CMD` instead when stdout is a terminal and `man -w` finds the page, as `git help`
+does. The commands that parse their own arguments have a clap command that takes them as
+they are, and a doc-only `Args` struct in help.rs that `help::command()` adds for the help,
+the man pages, their usage line in errors and the tip for a mistyped option.
+`bead generate man DIR` (hidden) writes bead(1), bead-CMD(1) for every command and
+subcommand of the main CLI, bead-toml(5) and bead-env(7), through clap_mangen and
+roff. The last two render reference.rs's table of settings (environment variable,
+bead.toml key, flags, default, description), which a unit test checks against the
+BEAD_ variables the code reads, bead_toml's keys, and the variables the README names.
+
+The front ends have no man pages: each has one short help page (help.rs
+`front_end_help`), with typical commands, what's unsupported, the differences, and a
+pointer to the tool's own documentation. It is what every help entry point of the front
+end prints, with the exit status the tool uses (Carmel's help exits 1, as its
+pod2usage(1); `carton help UNKNOWN` says "No documentation found").
+
 ## Details moved out of the README
 
 ### Build shortcuts (BEAD_DISABLE)
@@ -1945,6 +1968,9 @@ documents `all`, `distroprefs` and `plenv-shim`; the others:
 | `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; It also prints each bead.toml setting in effect and where it came from (the command line, the environment, bead.toml's line, or the default). |
 | `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
 
+
+The other internal variables (test hooks) are in reference.rs's `SETTINGS`, marked
+`Kind::Internal`.
 
 ### Limits
 
