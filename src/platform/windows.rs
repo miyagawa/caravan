@@ -45,6 +45,15 @@ pub fn init() {
     }
 }
 
+/// Run `main` on a stack as deep as bead expects: the main thread has 1 MB here, against
+/// Unix's 8, so it runs on a thread that has as much
+pub fn with_main_stack<T: Send>(main: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| match std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, main) {
+        Ok(h) => h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+        Err(e) => panic!("can't start the main thread: {e}"),
+    })
+}
+
 // ---- processes
 
 /// A job object: the processes in it end when it's closed (when bead ends, however it does)

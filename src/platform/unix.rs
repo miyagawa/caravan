@@ -31,6 +31,11 @@ pub fn init() {
     }
 }
 
+/// Run `main` on a stack as deep as bead expects: the main thread's, here
+pub fn with_main_stack<T: Send>(main: impl FnOnce() -> T + Send) -> T {
+    main()
+}
+
 // ---- processes
 
 /// Become `cmd`: only returns when it couldn't be started, with why

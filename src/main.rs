@@ -1284,7 +1284,7 @@ fn main() -> ExitCode {
     platform::init();
     absolute_home_vars();
     trace::start();
-    let code = real_main();
+    let code = platform::with_main_stack(real_main);
     trace::report();
     code
 }
