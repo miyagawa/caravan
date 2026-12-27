@@ -92,6 +92,7 @@ options.rs              Options: installer configuration and cpanm CLI option pa
 engine.rs               installer: resolve, fetch, unpack, configure, build, test, import, install
 engine/sched.rs         task scheduler on a fixed worker pool
 engine/lookahead.rs     I/O lookahead for fetching and unpacking declared META requires
+engine/makemaker.rs     reads a MakeMaker Makefile for the work bead can do in make's place
 engine/uninstall.rs     cpanm -U: packlist-based module removal
 resolve.rs              project resolver, requirement merge, ResolvedGraph and runtime closures
 resolve/picker.rs       Picker: ordered build/release sources, cooldown, perl ceiling, cascade search
@@ -226,6 +227,7 @@ Where bead does in Rust what a Perl library does for cpanm, Carton, Carmel or cp
 | `http.rs` (`file_url_path`, `encode_path`) | `URI` 5.34's `file:` decoding (`URI->new($url)->file`) and `URI::file->new($path)` encoding | Used for `cpanfile` URLs, mirrors, and downloads; `URI` is not core | Unit tests (expected values taken from URI 5.34) | Decodes `%XX`, leaves an invalid escape as written, rejects `%2F`/`%00`, strips `?query`/`#fragment`/`;params`. `file://localhost/x` is `/x`. Treats `file://rel` as relative to the `cpanfile`, where URI reads a host. Written URLs encode everything but ASCII letters, digits and `-._~!$&'()*+,=:@/` |
 | `cpmfile.rs` | `Module::cpmfile` 1.0 (`load`, `effective_requirements`) | Avoids requiring `YAML::PP` for `cpm.yml` | Unit tests, `tests/cpm/t/19_cpmfile.t`, `39_final_install.t` | Maps into the `cpanfile` model: known phases and relationships only, versions merged through `requirements.rs`, a module's later options replace earlier ones, first YAML document only. Scalars stay as written (`1.10` isn't read as 1.1); `dev: false` is false. Relative `file:` URLs resolve from `cpm.yml`'s directory |
 | `cooldown.rs` (`parse_checksums`) | PAUSE `CHECKSUMS` Perl hash literal (`mtime` extraction), which CPAN.pm evals in a Safe compartment | Avoids `eval`ing downloaded files in `perl` | Unit tests, `tests/bead/t/cooldown_checksums.t` | Parses quoted strings, barewords, numbers, and nested hashes only; any other syntax gives no dates. The PGP clear-signature wrapper is skipped, not verified |
+| `engine/makemaker.rs` | Two things `make` does for a Makefile `ExtUtils::MakeMaker` wrote: the `blib` directory rules (`mkdir -p`, `chmod $(PERM_DIR)`, `touch .exists`) and the `$(NOECHO) $(NOOP)` recipe lines | A dist's `make` otherwise starts some 30 processes for them, about a fifth of a cold install | Unit tests, `tests/bead/t/makemaker_shortcuts.t` (the same `blib` tree, file for file, with the shortcuts off) | Only for a Makefile that says exactly what MakeMaker writes: every `.exists` rule is MakeMaker's three lines with `CHMOD`, `TOUCH`, `NOECHO`, `DFSEP` and `PERM_DIR` at their defaults, all of them or none; `NOOP` is `$(TRUE)` and never part of a larger command, in sub-Makefiles too. Anything it can't read (a directive, a variable set twice, `+=`) leaves the Makefile to `make`, as do `make` arguments and `MAKEFLAGS`. `BEAD_DISABLE=mm-dirs,mm-noop` |
 | `index.rs` | `02packages` and MetaDB readers | Simple formats, hot path | Unit tests, integration suites | Compiles `02packages` to a sorted mmap'd text table |
 | `snapshot.rs` | `Carton::Snapshot` parser and emitter | Core lockfile format | Unit round-trips, `tests/carton`, `tests/carmel` | Follows `Carton::Snapshot::Emitter` ordering; normalizes requirements via `requirements.rs`, as Carton reads them through CMR |
 | `unpack.rs` | `Archive::Tar` / `tar`, `Archive::Zip` | No external `tar` needed; parallel extraction | Unit tests, suites, `tests/diff` | Sanitises paths (logging skipped entries); wraps rootless archives; `BEAD_DISABLE=par-unpack` |
@@ -465,6 +467,8 @@ resolve -> fetch -> unpack -> [configure requires] -> configure -> (read MYMETA)
 | `lookahead` | Fetch and unpack `META` `requires` on 8 I/O threads while builds run |
 | `cc-probe` | Cache the C compiler probe per perl and compiler |
 | `mm-shell` | Have MakeMaker create directories with `mkdir -p` instead of Perl |
+| `mm-dirs` | Make the `blib` directories and their `.exists` files before `make`, when the Makefile's rules for them are exactly MakeMaker's |
+| `mm-noop` | Pass `NOOP=` to `make`, when the Makefile only uses `$(NOOP)` as a recipe line of its own |
 | `quiet-cc` | Suppress repeated clang warnings from Perl headers |
 | `par-unpack` | Write tar entries in parallel |
 | `par-rollout` | Copy multiple builds into the target directory in parallel |

@@ -95,8 +95,8 @@ impl Settings {
         })
     }
 
-    /// BEAD_DISABLE=static,make-j,split-deps,cc-probe,par-rollout,config-first,mm-shell,quiet-cc,plenv-shim
-    /// (or all), or bead.toml's `disable`: turn off one of bead's departures from cpanm's
+    /// BEAD_DISABLE=static,make-j,split-deps,cc-probe,par-rollout,config-first,mm-shell,mm-dirs,
+    /// mm-noop,quiet-cc,plenv-shim (or all), or bead.toml's `disable`: turn off one of bead's departures from cpanm's
     /// build, to measure what it's worth
     pub fn disabled(&self, name: &str) -> bool {
         self.disable().iter().any(|s| s == name || s == "all")

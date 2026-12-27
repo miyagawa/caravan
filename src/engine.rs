@@ -30,6 +30,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod lookahead;
+mod makemaker;
 mod sched;
 mod uninstall;
 use sched::{Build, Cont, DepReq, DepWait, Next, ReqState, Work};
@@ -3621,6 +3622,7 @@ impl Engine {
     /// uses the machine. Not every Makefile is parallel-safe: a failed parallel make is
     /// retried serially.
     fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta, depth: usize) -> bool {
+        let macros = self.makemaker_macros(job, dir, depth);
         if self.opts.jobs > 1 && !self.opts.settings.disabled("make-j") {
             let quiet = self.quiet_cc_for(dir);
             // the step holds its own slot; the free ones go on top
@@ -3630,7 +3632,7 @@ impl Engine {
             // start in a busy moment shouldn't run serially after the others finish
             let j = (extra.1 + 1).max(4.min(self.opts.jobs));
             if j > 1 {
-                let ok = self.build_held(job, dir, meta, self.make_cmd(dir, Some(j)), depth, quiet);
+                let ok = self.build_held(job, dir, meta, self.make_cmd(&macros, Some(j)), depth, quiet);
                 drop(extra);
                 if ok {
                     return true;
@@ -3640,21 +3642,61 @@ impl Engine {
                 self.log.log("-> parallel make failed; retrying with plain make\n");
             }
         }
-        self.build(job, dir, meta, self.make_cmd(dir, None), depth)
+        self.build(job, dir, meta, self.make_cmd(&macros, None), depth)
     }
 
-    /// `make [-jN]`, and for a MakeMaker Makefile `MKPATH=mkdir -p`: EUMM's MKPATH is
-    /// `perl -MExtUtils::Command -e mkpath` (File::Path::mkpath, mode 0777 under the umask,
-    /// as mkdir -p), run once per blib directory, ~10 perl start-ups per dist.
-    /// A macro on make's command line reaches sub-makes too.
-    fn make_cmd(&self, dir: &Path, j: Option<usize>) -> Vec<String> {
+    /// The macros `make` gets for a Makefile MakeMaker wrote, each a shortcut that leaves the
+    /// same blib tree with fewer processes (a macro on make's command line reaches
+    /// sub-makes too):
+    ///   - `MKPATH=mkdir -p` (`mm-shell`): EUMM's MKPATH is `perl -MExtUtils::Command -e
+    ///     mkpath` (File::Path::mkpath, mode 0777 under the umask, as mkdir -p), run once per
+    ///     blib directory, ~10 perl start-ups per dist;
+    ///   - `NOOP=` (`mm-noop`), when `$(NOOP)` is only ever a recipe line of its own: make
+    ///     runs nothing for an empty recipe, where it ran `true` about ten times per dist.
+    ///
+    /// And with `mm-dirs` the blib directories are made here, before make, when the
+    /// Makefile's rules for them are exactly MakeMaker's: mkdir, chmod and touch for each
+    /// of eight directories otherwise. `engine/makemaker.rs` has the conditions. The last
+    /// two only for a make that's run as bead runs it: extra arguments or make's own
+    /// environment variables (a distroprefs' `make: args`, MAKEFLAGS) may set anything.
+    fn makemaker_macros(&self, job: &Job, dir: &Path, depth: usize) -> Vec<String> {
+        let off = |name: &str| self.opts.settings.disabled(name);
+        let mut macros = vec![];
+        if off("mm-shell") {
+            return macros;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join("Makefile")) else { return macros };
+        if !makemaker::is_makemaker(&text) {
+            return macros;
+        }
+        macros.push("MKPATH=mkdir -p".to_string());
+        let args = self.step_args(job, "make", if depth == 0 { self.opts.build_args.get("build") } else { None });
+        let pref_env = job.pref.as_ref().map(|a| a.env_for("make")).unwrap_or_default();
+        let make_env = ["MAKEFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MFLAGS", "MAKEOVERRIDES"].iter().any(|key| {
+            let set = |env: &[(String, String)]| env.iter().any(|(k, v)| k == key && !v.is_empty());
+            self.env_get(key).is_some_and(|v| !v.is_empty()) || set(&pref_env) || set(&job.build_env)
+        });
+        if args.is_some_and(|a| !a.is_empty()) || make_env {
+            return macros;
+        }
+        if !off("mm-dirs")
+            && let Some((mode, dirs)) = makemaker::blib_dirs(&text)
+        {
+            makemaker::make_blib_dirs(dir, mode, &dirs);
+        }
+        if !off("mm-noop") && makemaker::noop_is_own_line(&text) && makemaker::sub_makefiles_keep_noop(dir) {
+            macros.push("NOOP=".to_string());
+        }
+        macros
+    }
+
+    /// `make [-jN]` and its macros
+    fn make_cmd(&self, macros: &[String], j: Option<usize>) -> Vec<String> {
         let mut cmd = vec![self.make.clone()];
         if let Some(j) = j {
             cmd.push(format!("-j{j}"));
         }
-        if !self.opts.settings.disabled("mm-shell") && is_makemaker_makefile(dir) {
-            cmd.push("MKPATH=mkdir -p".into());
-        }
+        cmd.extend(macros.iter().cloned());
         cmd
     }
 
@@ -4192,14 +4234,6 @@ fn upgrade_toolchain(deps: &mut Vec<Dep>) {
             d.merge_with(&mut reqs);
         }
     }
-}
-
-/// Whether `dir`'s Makefile was written by ExtUtils::MakeMaker (its header says so).
-fn is_makemaker_makefile(dir: &Path) -> bool {
-    use std::io::Read;
-    let mut head = [0u8; 512];
-    let n = std::fs::File::open(dir.join("Makefile")).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
-    String::from_utf8_lossy(&head[..n]).contains("generated automatically by MakeMaker")
 }
 
 /// A new run's work directory: `<epoch>.<pid>`, as cpanm names it, or `<epoch>.<pid>.<n>`
