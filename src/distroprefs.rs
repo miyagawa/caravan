@@ -447,7 +447,10 @@ fn applied(d: &Doc) -> Applied {
                                 other => scalar(other).into_iter().collect(),
                             };
                             if !args.is_empty() {
-                                a.args.insert(phase, args.join(" "));
+                                // CPAN.pm's safe_quote: an argument with whitespace and no
+                                // quote of its own stays one word for the shell
+                                let quote = |s: &String| if s.contains(char::is_whitespace) && !s.contains(['\'', '"']) { format!("'{s}'") } else { s.clone() };
+                                a.args.insert(phase, args.iter().map(quote).collect::<Vec<_>>().join(" "));
                             }
                         }
                         "env" => {
@@ -790,7 +793,7 @@ mod tests {
     fn args_with_whitespace_are_quoted() {
         let (_d, p) = prefs_with(&[("x.yml", "---\nmatch:\n  distribution: 'Foo-'\npl:\n  args:\n    - 'OPTIMIZE=-O2 -g'\n    - \"LIBS='-L/x -ly'\"\n    - PLAIN=1\n")]);
         let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
-        assert_eq!(a.args_for("pl").map(String::as_str), Some("\"OPTIMIZE=-O2 -g\" LIBS='-L/x -ly' PLAIN=1"));
+        assert_eq!(a.args_for("pl").map(String::as_str), Some("'OPTIMIZE=-O2 -g' LIBS='-L/x -ly' PLAIN=1"));
     }
 
     #[test]
