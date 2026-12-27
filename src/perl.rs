@@ -27,6 +27,8 @@ const CONFIG_KEYS: &[&str] = &[
     "installprivlib", "installarchlib", "installvendorlib", "installvendorarch", "installvendorbin", "installvendorscript", "installvendorman1dir", "installvendorman3dir",
     // the vendor dirs as @INC has them, and Apple's Extras (its system perl's CPAN modules)
     "vendorarchexp", "extrasarch", "extraslib",
+    // a compiled extension's file name ends in it: a pure-Perl install checks for them
+    "dlext",
 ];
 
 /// The oldest target perl any command runs with. Before 5.12 @INC put core ahead of site, so

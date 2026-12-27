@@ -313,7 +313,8 @@ pub enum Event<'a> {
     Installed { n: usize, into: &'a str, kept: usize, perl: Option<&'a str> },
     /// a project's install: `dists` in the snapshot, `runtime` of them on @INC, `built` in this
     /// run, `secs` since bead started; `changes`: the snapshot's dists added, removed or changed
-    Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [Change] },
+    /// `pure_perl`: the main CLI's pure-Perl install, which the line says
+    Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [Change], pure_perl: bool },
     /// artifacts copied into the lib `into` (Carmel's rollout, Carton's and a project's local/):
     /// each dist and the files it wrote there (relative to `into`)
     RolledOut { into: &'a Path, dists: &'a [(String, Vec<std::path::PathBuf>)], lines: RolloutLines },
@@ -483,7 +484,7 @@ fn dists(n: usize, word: &str) -> String {
 /// A front end's event ([`report`]) on the terminal: the text, and whether it goes to stderr
 fn report_text(ev: &Event, verbose: bool) -> Option<(String, bool)> {
     Some(match ev {
-        Event::Summary { dists: n, built, secs, changes, .. } => (summary_text(*n, *built, *secs, changes), false),
+        Event::Summary { dists: n, built, secs, changes, .. } => (summary_text(*n, *built, *secs, changes, false), false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbose), false),
         Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint), true),
         _ => return None,
@@ -561,7 +562,7 @@ fn change_lines(changes: &[Change], all: bool) -> String {
 
 /// A run's summary, the same for the main CLI and the front ends: "Installed 3 dists in
 /// 1.20s (built 1, reused 2)" and the snapshot's changes
-fn summary_text(n: usize, built: usize, secs: f64, changes: &[Change]) -> String {
+fn summary_text(n: usize, built: usize, secs: f64, changes: &[Change], pure_perl: bool) -> String {
     let took = if secs < 1.0 { format!("{:.0}ms", secs * 1000.0) } else { format!("{secs:.2}s") };
     // a dist built twice (a second pass) isn't counted past the total
     let built = built.min(n);
@@ -570,7 +571,8 @@ fn summary_text(n: usize, built: usize, secs: f64, changes: &[Change]) -> String
         (b, 0) => format!("built {b}"),
         (b, r) => format!("built {b}, reused {r}"),
     };
-    let mut out = format!("Installed {} in {took} ({how})\n", dists(n, "dist"));
+    let pp = if pure_perl { ", pure-Perl" } else { "" };
+    let mut out = format!("Installed {} in {took} ({how}{pp})\n", dists(n, "dist"));
     out.push_str(&change_lines(changes, verbose_steps()));
     out
 }
@@ -590,8 +592,8 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
         }
         Event::Summary { .. } if NO_SUMMARY.load(std::sync::atomic::Ordering::Relaxed) => return None,
         // nothing built and nothing changed: no time, no "all reused"
-        Event::Summary { dists: n, built: 0, changes: [], .. } => (format!("Up to date ({})\n", dists(*n, "dist")), false),
-        Event::Summary { dists: n, built, secs, changes, .. } => (summary_text(*n, *built, *secs, changes), false),
+        Event::Summary { dists: n, built: 0, changes: [], pure_perl, .. } => (format!("Up to date ({}{})\n", dists(*n, "dist"), if *pure_perl { ", pure-Perl" } else { "" }), false),
+        Event::Summary { dists: n, built, secs, changes, pure_perl, .. } => (summary_text(*n, *built, *secs, changes, *pure_perl), false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbosity() == Some(Verbosity::Raw)), false),
         // how to narrow a build failure down: with -v
         Event::Failures { failures, tails, hint } => {
@@ -797,7 +799,7 @@ impl Json {
                 json!({"event": "message", "level": level, "text": text})
             }
             Event::Installed { n, into, kept, .. } => json!({"event": "installed", "count": n, "lib": into, "kept": kept}),
-            Event::Summary { dists, runtime, built, secs, changes } => {
+            Event::Summary { dists, runtime, built, secs, changes, pure_perl } => {
                 // an upgrade is the old version removed and the new one added
                 // a dist from git: "Foo 0.32 #COMMIT" (the full commit)
                 let entry = |name: &str, v: &Option<String>, commit: &Option<String>| -> Option<String> {
@@ -806,7 +808,7 @@ impl Json {
                 };
                 let added: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.new, &c.new_commit)).collect();
                 let removed: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.old, &c.old_commit)).collect();
-                json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": added, "removed": removed})
+                json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": added, "removed": removed, "pure_perl": pure_perl})
             }
             Event::RolledOut { into, dists, .. } => {
                 let dists: Vec<serde_json::Value> = dists.iter().map(|(d, files)| json!({"dist": d, "files": files.len()})).collect();
@@ -1243,7 +1245,7 @@ mod tests {
     #[test]
     fn summaries() {
         let summary = |dists, built, secs| {
-            let ev = Event::Summary { dists, runtime: 3, built, secs, changes: &[] };
+            let ev = Event::Summary { dists, runtime: 3, built, secs, changes: &[], pure_perl: false };
             main_cli_report_text(&ev).unwrap().0
         };
         assert_eq!(summary(131, 131, 4.02), "Installed 131 dists in 4.02s (built 131)\n");
@@ -1252,11 +1254,16 @@ mod tests {
         // a dist built twice (a second pass) isn't counted past the total
         assert_eq!(summary(2, 3, 1.0), "Installed 2 dists in 1.00s (built 2)\n");
         let changes = [change("Plack", None, Some("1.0057"), true), change("URI", Some("5.30"), Some("5.40"), false), change("Foo", Some("1.0"), None, false)];
-        let ev = Event::Summary { dists: 1, runtime: 1, built: 0, secs: 0.5, changes: &changes };
+        let ev = Event::Summary { dists: 1, runtime: 1, built: 0, secs: 0.5, changes: &changes, pure_perl: false };
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installed 1 dist in 500ms (all reused)\n + Plack 1.0057\n ~ URI 5.30 -> 5.40\n - Foo 1.0\n");
         // a no-op
-        let noop = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[] };
+        let noop = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: false };
         assert_eq!(main_cli_report_text(&noop).unwrap().0, "Up to date (35 dists)\n");
+        // a pure-Perl install says so (PER-245)
+        let pp = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: true };
+        assert_eq!(main_cli_report_text(&pp).unwrap().0, "Up to date (35 dists, pure-Perl)\n");
+        let pp = Event::Summary { dists: 36, runtime: 3, built: 7, secs: 1.1, changes: &[], pure_perl: true };
+        assert_eq!(main_cli_report_text(&pp).unwrap().0, "Installed 36 dists in 1.10s (built 7, reused 29, pure-Perl)\n");
         assert_eq!(report_text(&noop, false).unwrap().0, "Installed 35 dists in 39ms (all reused)\n", "the front ends keep theirs");
         let v = Json::value(0, &ev);
         assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
@@ -1274,7 +1281,7 @@ mod tests {
         assert_eq!(json.line(), " + Cpanel-JSON-XS 4.86 (feature json, not selected)");
         assert_eq!(Change { new: None, old: Some("4.86".into()), ..json }.line(), " - Cpanel-JSON-XS 4.86");
         let gits = [git("0.32", "0.32")];
-        let v = Json::value(0, &Event::Summary { dists: 1, runtime: 1, built: 1, secs: 0.5, changes: &gits });
+        let v = Json::value(0, &Event::Summary { dists: 1, runtime: 1, built: 1, secs: 0.5, changes: &gits, pure_perl: false });
         assert_eq!(v["added"], serde_json::json!([format!("Try-Tiny 0.32 #{c2}")]));
         assert_eq!(v["removed"], serde_json::json!([format!("Try-Tiny 0.32 #{c1}")]));
         // many: the cpanfile's own, and a count

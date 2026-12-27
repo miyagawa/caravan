@@ -34,8 +34,13 @@ distribution's own `make install` doesn't run. --use-install-command runs each o
 `make install` or `./Build install`, dependencies first, as cpanm does.
 
 The shell's PERL5LIB, PERL_MM_OPT, PERL_MB_OPT and PERL_LOCAL_LIB_ROOT are ignored, so
-an active local::lib is never used unless you name it with -l. If the site library isn't
-writable, bead refuses: use -l ~/perl5, or a perl of your own (bead perl install).
+an active local::lib is never used unless you name it with -l (PUREPERL_ONLY=1 in
+PERL_MM_OPT, or --pureperl-only in PERL_MB_OPT, counts as --pure-perl). If the site library
+isn't writable, bead refuses: use -l ~/perl5, or a perl of your own (bead perl install).
+
+--pure-perl builds without compiled XS, for a lib you copy to a host with no compiler.
+A distribution that compiles XS anyway (it has no pure-Perl fallback) installs as it is,
+and bead names it in a warning.
 
 Other options
 
@@ -129,6 +134,9 @@ pub(crate) struct LibInstallArgs {
     /// Print only errors
     #[arg(short, long)]
     quiet: bool,
+    /// Build pure-Perl, without compiled XS where a dist can, for hosts without a compiler
+    #[arg(long)]
+    pure_perl: bool,
 }
 
 /// Where `bead lib` puts modules, and what besides that counts as installed
@@ -185,6 +193,8 @@ impl Dest {
 struct ShellEnv {
     perl5lib: Option<String>,
     local_lib_root: Option<String>,
+    /// PUREPERL_ONLY=1 / --pureperl-only was in PERL_MM_OPT / PERL_MB_OPT: as --pure-perl
+    pure_perl: bool,
 }
 
 static SHELL: std::sync::OnceLock<ShellEnv> = std::sync::OnceLock::new();
@@ -194,7 +204,7 @@ static SHELL: std::sync::OnceLock<ShellEnv> = std::sync::OnceLock::new();
 /// another library (or install into one). Must run before any thread starts.
 fn isolate_env() {
     let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let _ = SHELL.set(ShellEnv { perl5lib: get("PERL5LIB"), local_lib_root: get("PERL_LOCAL_LIB_ROOT") });
+    let _ = SHELL.set(ShellEnv { perl5lib: get("PERL5LIB"), local_lib_root: get("PERL_LOCAL_LIB_ROOT"), pure_perl: crate::context::shell_pure_perl().is_some() });
     for k in ["PERL5LIB", "PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT"] {
         // SAFETY: `bead lib` calls this first, while bead has a single thread.
         unsafe { std::env::remove_var(k) };
@@ -280,7 +290,10 @@ fn install(a: LibInstallArgs) -> ExitCode {
     if let Some(s) = &indexes {
         s.trace();
     }
-    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, ..Default::default() })
+    // --pure-perl, or the shell's PUREPERL_ONLY=1 / --pureperl-only, which the builds don't
+    // see (isolate_env): pure-Perl builds, and a warning for one that compiled XS anyway
+    let pure_perl = a.pure_perl || shell().pure_perl;
+    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, pure_perl, pure_perl_check: pure_perl, ..Default::default() })
 }
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the

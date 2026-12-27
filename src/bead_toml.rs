@@ -14,6 +14,7 @@
 //! build-timeout = 3600
 //! test-timeout = 1800
 //! retries = 2
+//! pure-perl = true
 //!
 //! [perl]
 //! download = false
@@ -84,6 +85,8 @@ pub struct Config {
     pub test_timeout: Option<Setting<u64>>,
     /// how many more times a download that failed in a way that can pass is tried
     pub retries: Option<Setting<u32>>,
+    /// install pure-Perl builds (PUREPERL_ONLY=1 / --pureperl-only)
+    pub pure_perl: Option<Setting<bool>>,
     pub perl_download: Option<Setting<bool>>,
     pub keep_perl5lib: Option<Setting<bool>>,
     /// `[[audit.ignore]]`: the advisories the project acknowledges, in file order
@@ -163,6 +166,7 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
             ("build-timeout", "BEAD_BUILD_TIMEOUT"),
             ("test-timeout", "BEAD_TEST_TIMEOUT"),
             ("retries", "BEAD_RETRIES"),
+            ("pure-perl", "BEAD_PURE_PERL"),
         ],
     ),
     ("perl", &[("download", "BEAD_NO_PERL_DOWNLOAD")]),
@@ -509,6 +513,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                 },
                 ("install", "test") => flag(&mut c.test, &mut errors),
                 ("install", "show-logs") => flag(&mut c.show_logs, &mut errors),
+                ("install", "pure-perl") => flag(&mut c.pure_perl, &mut errors),
                 ("install", "configure-timeout" | "build-timeout" | "test-timeout") => match val {
                     DeValue::Integer(i) if let Ok(n) = u64::from_str_radix(i.as_str(), i.radix()) => {
                         let s = Some(Setting { value: n, line: kline });
@@ -616,6 +621,14 @@ mod tests {
     }
 
     #[test]
+    fn pure_perl_keys() {
+        let c = p("[install]\npure-perl = true\n").unwrap();
+        assert_eq!(c.pure_perl, Some(Setting { value: true, line: 2 }));
+        let e = p("[install]\npure-perl = \"yes\"\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:2: install.pure-perl must be true or false, not a string");
+    }
+
+    #[test]
     fn the_other_keys() {
         let c = p("[install]\ntest = true\ndistroprefs = [\"etc/prefs\", \"/abs\"]\ndisable = [\"make-j\"]\nshow-logs = false\n[perl]\ndownload = false\n[exec]\nkeep-perl5lib = true\n").unwrap();
         // relative to bead.toml's directory
@@ -630,7 +643,7 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 13);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 14);
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
         assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));
         assert_eq!(c.build_timeout.map(|s| s.value), Some(0));
@@ -657,7 +670,7 @@ mod tests {
     #[test]
     fn unknown_and_refused_keys() {
         let e = p("[install]\ntest = true\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries");
+        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, pure-perl");
         let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
         assert!(e.ends_with("; [perl] takes download"), "{e}");

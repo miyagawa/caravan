@@ -165,7 +165,8 @@ the default way of working:
   whole build tree. bead's records are in its `blib/meta/`: install.json (provides with
   versions, resolved requirements, source pathname, build flags) and MYMETA.json (converted
   from MYMETA.yml when the configure wrote only that; an older artifact without the copy is
-  read from its MYMETA.yml). `-pp` is a `--pureperl-only` build. `@<key>` is a build with
+  read from its MYMETA.yml). `-pp` is the pure-Perl repository (see "Pure-Perl builds"
+  below). `@<key>` is a build with
   cpanfile build options (`configure_args`, `env`) or a distroprefs recipe that changes the
   build, the hash `distroprefs::build_key` gives.
   There's no hash of the perl or the XS deps.
@@ -222,6 +223,43 @@ the default way of working:
   out.
 - The cpanm wrapper keeps real installs (`make install` into -L/-l/site), because that is
   what cpanm users expect. It can still take its builds from the artifact repository.
+
+### Pure-Perl builds (PER-245)
+
+A pure-Perl build (`PUREPERL_ONLY=1` in the PERL_MM_OPT bead sets, `--pureperl-only` in
+PERL_MB_OPT) of an XS dist with a fallback is another artifact than its compiled build with
+the same name and version, so pure-Perl builds live in `<perl-version>-<archname>-pp/`, laid
+out like the default repository. Nothing in install.json says which: the repository does,
+and whatever reads builds (the resolver, reuse, `bead list`/`show`/`tree`, the rollout into
+`local/`) reads the one the install's setting names (`App::builds_dir`), so the two never
+stand in for each other.
+
+- **The main CLI:** `--pure-perl` / `--no-pure-perl` on `install`, `add`, `update` and
+  `remove`, BEAD_PURE_PERL, bead.toml's `install.pure-perl`; the shell's PUREPERL_ONLY=1 /
+  --pureperl-only counts as `--pure-perl` below BEAD_PURE_PERL (so `BEAD_PURE_PERL=0` turns
+  it off) and above bead.toml (`Ctx::pure_perl`: CLI > env.json's explicit choice >
+  BEAD_PURE_PERL > shell > bead.toml > off). The summary says `pure-Perl`
+  (`Event::Summary::pure_perl`). A script's own environment follows only the shell. A choice
+  made on the command line is recorded in `.bead/env.json` (`pure_perl`, `pure_perl_from:
+  "explicit"`) and kept by add, update, remove, run and the read
+  commands, until a plain `bead install` chooses again (as an explicit feature selection
+  is). An inherited one follows its source: `project_state::check` reports
+  `Stale::PurePerl` when the shell, BEAD_PURE_PERL or bead.toml now says otherwise, so
+  `bead run` installs again and `bead exec` warns. The snapshot doesn't record it: it pins
+  the same releases either way. `bead run --with` builds its extras as the project's
+  env.json records, in an environment named by that too.
+- **The check:** after the resolve, every build of the install (built now or reused) is
+  checked for a compiled extension, a file in its blib/arch ending in the perl's `dlext`
+  (`store::warn_compiled`, from the manifest). A dist with no pure-Perl fallback compiles
+  anyway: it installs as it is, and a warning names it and its files, one line per dist
+  (not with -q). Its build stays in the `-pp` repository and is said again whenever it's
+  reused.
+- `bead lib install --pure-perl` (or the shell's variables, which `bead lib` otherwise
+  ignores) and `bead tool install --pure-perl` build into the `-pp` repository with the same
+  warning; tool.json records `pure_perl`, and `bead tool upgrade` keeps it.
+- **The compatibility front ends** keep their tools' behaviour, no warning: `bead cpanm --pp`
+  (real installs, no artifact repository), `bead cpm install --pp`, and the shell's
+  PUREPERL_ONLY=1 for cpm, Carmel and Carton, which build into the `-pp` repository.
 
 ## Performance plan
 
@@ -1618,7 +1656,8 @@ line before it says what it removed, so that goes on a line of its own.
   its `version` (`project_state::ENV_VERSION`, raised when what exec reads from it changes
   meaning: 2 when `hide_inc` took the vendor dirs off too; exec warns about an older one).
   When any differs, or there's no env.json, it runs `bead install` (output on stderr, the
-  snapshot's versions, the last feature selection: env.json's `features`), after one stderr
+  snapshot's versions, the last feature selection: env.json's `features`, and the pure-Perl
+  choice: see "Pure-Perl builds"), after one stderr
   line saying why, that it installs with the snapshot's versions or writes the snapshot, and
   the features, before anything builds. `bead run --frozen` is `install --frozen`: no
   snapshot, or a cpanfile the snapshot doesn't cover, fails; pinned versions still fetch and
@@ -1647,7 +1686,8 @@ line before it says what it removed, so that goes on a line of its own.
   not YAML: YAML's implicit typing turns `5.40` into a number and `no` into false. A strict
   allowlist (`bead_toml::ENV`): `[install]` `cooldown`, `cooldown-exempt`, `features`,
   `test`, `distroprefs`, `disable`, `show-logs`, `configure-timeout`,
-  `build-timeout`, `test-timeout`, `retries`; `[[index]]` and `[sources]` (package
+  `build-timeout`, `test-timeout`, `retries`, `pure-perl`;
+  `[[index]]` and `[sources]` (package
   indexes, PER-239); `[perl]` `download`;
   `[exec]` `keep-perl5lib`; `[[audit.ignore]]` (no variable; see Acknowledged advisories).
   Any other key is an error with `path:line` naming what its table takes, and the ones that
@@ -1663,12 +1703,12 @@ line before it says what it removed, so that goes on a line of its own.
   `BEAD_COOLDOWN_EXEMPT`, `BEAD_DISTROPREFS`, `BEAD_DISABLE`,
   `BEAD_SHOW_LOGS`, `BEAD_NO_PERL_DOWNLOAD`, `BEAD_KEEP_PERL5LIB`), the timeouts'
   (`BEAD_CONFIGURE_TIMEOUT`, `BEAD_BUILD_TIMEOUT`, `BEAD_TEST_TIMEOUT`), `BEAD_RETRIES`, and `BEAD_FEATURES`
-  (comma list, set but empty clears) and `BEAD_TEST` (1/0), which only the main CLI's
-  project commands read, as bead.toml. A switch reads as `bead_toml::env_bool`: unset or
+  (comma list, set but empty clears), `BEAD_TEST` (1/0) and `BEAD_PURE_PERL` (1/0), which only the main CLI's project commands read,
+  as bead.toml. A switch reads as `bead_toml::env_bool`: unset or
   empty says nothing, `0` is off (so `BEAD_SHOW_LOGS=0` overrides `show-logs = true`),
   anything else on. Indexes are the exception to "a higher layer replaces": the layers'
   lists join (see Package indexes). The settings live on the `Ctx` (`tests_on`,
-  `inherited_features`, `distroprefs`, `show_logs`, `keep_perl5lib`, each
+  `inherited_features`, `distroprefs`, `show_logs`, `keep_perl5lib`, `pure_perl`, each
   worked out once), so the front ends' and scripts' environments, whose `Ctx::toml` is
   None, see only the variables, as before; `Ctx::project_at` gives every main CLI project
   a Config, empty when there's no file. Four are read below the install, where no `Ctx`

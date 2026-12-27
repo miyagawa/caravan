@@ -560,10 +560,10 @@ impl Engine {
             opts.no_staging = true;
         }
         // bead sets PERL_MM_OPT/PERL_MB_OPT itself, so a pure-Perl request in the user's
-        // (PUREPERL_ONLY=1 / --pureperl-only) becomes --pp, which reaches every build
-        if std::env::var("PERL_MM_OPT").is_ok_and(|o| o.split_whitespace().any(|w| w == "PUREPERL_ONLY=1"))
-            || std::env::var("PERL_MB_OPT").is_ok_and(|o| o.split_whitespace().any(|w| w == "--pureperl-only"))
-        {
+        // (PUREPERL_ONLY=1 / --pureperl-only) becomes --pp, which reaches every build. A
+        // caller that names the artifact repository (a project's install) has chosen
+        // pure-Perl or not with it (`Ctx::pure_perl`): the two go together.
+        if opts.artifact_repo.is_none() && crate::context::shell_pure_perl().is_some() {
             opts.pure_perl = true;
         }
         if opts.store_install && opts.artifact_repo.is_none() {

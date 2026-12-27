@@ -269,7 +269,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
 /// snapshot rules out stops the run, naming both versions. It's built with the project's perl
 /// and distroprefs and its feature selection. Nothing goes into the project's files: the
 /// environment is a hidden one in `$BEAD_HOME/scripts/<hash>`, named by the project's
-/// cpanfile and snapshot, the extras, the features and the perl, so changing any of them
+/// cpanfile and snapshot, the extras, the features, the perl and pure-Perl builds or not, so changing any of them
 /// gets another one. `project` is entered and installed (`prepare_run`).
 pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     let p = project.project();
@@ -288,6 +288,8 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
         return fail(format!("error: the project isn't installed: run `bead install{}` first.", p.flag()), 1);
     };
     let (features, _) = crate::carmel::recorded_features(&env);
+    // pure-Perl builds, as the project's install has them: its extras too
+    let pure_perl = crate::context::recorded_pure_perl(&env);
     // the perl the project was installed for builds the extras too: their XS against its builds
     let Some(perl) = env["perl"]["path"].as_str().map(PathBuf::from) else {
         return fail(format!("error: {} doesn't record the project's perl: run `bead install{}` again.", p.env_json().display(), p.flag()), 1);
@@ -305,7 +307,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
             Err(e) => return fail(format!("error: {e}"), 2),
         }
     }
-    let dir = layer_dir(&cpanfile, &snapshot_bytes, &features, &env["perl"]);
+    let dir = layer_dir(&cpanfile, &snapshot_bytes, &features, &env["perl"], &pure_perl);
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return fail(format!("! {}: {e}", dir.display()), 1);
     }
@@ -333,6 +335,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     ctx.settings = project.settings.clone();
     ctx.opts.test = r.test;
     ctx.opts.features = crate::carmel::FeatureChoice::Explicit(features);
+    ctx.opts.pure_perl = Some(pure_perl.on);
     ctx.prefs_root = Some(root.clone());
     ctx.pin_root = Some(root.clone());
     let extras = r.with.iter().filter_map(|s| crate::cpanfile_edit::parse_spec(s).ok().map(|s| s.module)).collect();
@@ -364,11 +367,16 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
 
 /// The environment `--with` adds to a project: named by its cpanfile (the project's and the
 /// extras), the project's snapshot, the features and the perl (`env.json`'s record of it)
-fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_json::Value) -> PathBuf {
+fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_json::Value, pure_perl: &crate::context::PurePerl) -> PathBuf {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
     for part in [b"layer".as_slice(), cpanfile.as_bytes(), snapshot, features.join(",").as_bytes()] {
         h.update(part);
+        h.update(b"\0");
+    }
+    // a pure-Perl project's extras are another environment (a compiled one keeps its name)
+    if pure_perl.on {
+        h.update(b"pure-perl");
         h.update(b"\0");
     }
     for k in ["path", "version", "archname"] {

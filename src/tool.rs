@@ -27,6 +27,7 @@ installed with, with only its own modules: not the shell's PERL5LIB, site_perl, 
   bead tool install Perl::Tidy                    perltidy
   bead tool install --perl 5.44 Dist::Zilla       dzil, on a perl bead downloaded
   bead tool install App::Sqitch --with DBD::Pg    sqitch, with a database driver
+  bead tool install --pure-perl App::cpm          cpm, with no compiled XS
 
 The perl: --perl, else $BEAD_PERL, else the perl on your PATH (never a project's
 .perl-version). The bin directory: $BEAD_TOOL_BIN_DIR, else $BEAD_HOME/bin when BEAD_HOME
@@ -53,6 +54,9 @@ pub(crate) enum ToolCommand {
         /// Replace commands in the bin directory that bead didn't install for this tool, and reinstall it
         #[arg(long)]
         force: bool,
+        /// Build pure-Perl, without compiled XS where a dist can (tool upgrade keeps it)
+        #[arg(long)]
+        pure_perl: bool,
     },
     /// List the installed tools, their commands and perls
     #[command(visible_alias = "ls", help_template = crate::COMMAND_HELP, after_help = "A tool whose perl is gone is flagged: bead tool upgrade --perl VERSION TOOL rebinds it.")]
@@ -100,7 +104,7 @@ pub(crate) fn main(cmd: ToolCommand) -> ExitCode {
     unsafe { std::env::remove_var("PERL_CARMEL_CPANFILE") };
     crate::project_state::ignore_named();
     match cmd {
-        ToolCommand::Install { module, with, perl, force } => install(&module, &with, perl.as_deref(), force),
+        ToolCommand::Install { module, with, perl, force, pure_perl } => install(&module, &with, perl.as_deref(), force, pure_perl),
         ToolCommand::List => list(),
         ToolCommand::Upgrade { all, perl, force, tools } => upgrade(all, perl.as_deref(), force, &tools),
         ToolCommand::Uninstall { all, force, tools } => uninstall(all, force, &tools),
@@ -151,6 +155,10 @@ impl Tool {
     }
     fn with(&self) -> Vec<String> {
         strs(&self.j["with"])
+    }
+    /// installed with pure-Perl builds
+    fn pure_perl(&self) -> bool {
+        self.j["pure_perl"].as_bool().unwrap_or(false)
     }
     fn executables(&self) -> Vec<String> {
         strs(&self.j["executables"])
@@ -304,6 +312,8 @@ case ${{PERL5OPT-}} in *-MBead::Isolate*) PERL5OPT=${{PERL5OPT##*-MBead::Isolate
 /// A tool's environment, built in a staging directory
 struct Built {
     staging: PathBuf,
+    /// its builds are pure-Perl ones (as its env.json says)
+    pure_perl: bool,
     dist: String,
     version: String,
     module: String,
@@ -320,7 +330,8 @@ fn discard(staging: &Path) {
 /// Build `spec` with `with` for `perl` in `$BEAD_HOME/tools/.new-<pid>`. Err: the exit code,
 /// with what went wrong printed.
 /// `upgrading`: no header and no install summary, as `commit` says what came of it.
-fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool) -> Result<Built, ExitCode> {
+/// `pure_perl`: --pure-perl, or the tool's record (None: the shell's PUREPERL_ONLY=1 decides).
+fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: Option<bool>) -> Result<Built, ExitCode> {
     let fail = |msg: String, code: u8| {
         crate::print_error(msg);
         ExitCode::from(code)
@@ -345,7 +356,9 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool) -> Result<Bu
         } else {
             eprintln!("---> Installing {spec} as a tool, for perl {} ({perl_path})", perl.cfg("version"));
         }
-        let code = crate::script::install_quietly(crate::context::Ctx::env_at(&staging), vec!["install".into()]);
+        let mut ctx = crate::context::Ctx::env_at(&staging);
+        ctx.opts.pure_perl = pure_perl;
+        let code = crate::script::install_quietly(ctx, vec!["install".into()]);
         if code != ExitCode::SUCCESS {
             return Err(code);
         }
@@ -374,7 +387,7 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool) -> Result<Bu
                 2,
             ));
         }
-        Ok(Built { staging: staging.clone(), dist, version, module, executables })
+        Ok(Built { staging: staging.clone(), pure_perl: env["pure_perl"].as_bool().unwrap_or(false), dist, version, module, executables })
     })();
     if res.is_err() {
         discard(&staging);
@@ -417,6 +430,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
         "perl": {"path": perl.path.to_string_lossy(), "version": perl.cfg("version"), "archname": perl.archname},
         "executables": b.executables.keys().collect::<Vec<_>>(),
         "bin_dir": bin.to_string_lossy(),
+        "pure_perl": b.pure_perl,
     });
     // tool.json's "version" is the format's; the release is dist_version
     let res = (|| -> std::io::Result<()> {
@@ -515,13 +529,15 @@ fn lock() -> Result<crate::atomic::FileLock, ExitCode> {
     })
 }
 
-fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool) -> ExitCode {
+fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_perl: bool) -> ExitCode {
     let spec = normalize(spec);
     if let Err(e) = crate::script::with_line(&spec) {
         crate::print_error(e.replace("--with ", ""));
         return ExitCode::from(2);
     }
     let module = module_of(&spec).to_string();
+    // --pure-perl, else the shell's PUREPERL_ONLY=1 / --pureperl-only
+    let pp = pure_perl || crate::context::shell_pure_perl().is_some();
     let perl = match Perl::find_unpinned(perl) {
         Ok(p) => p,
         Err(e) => {
@@ -534,6 +550,7 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool) -> Exit
         && old.spec() == spec
         && old.with() == with
         && old.perl_path() == perl.path
+        && old.pure_perl() == pp
     {
         eprintln!("{} {} is already installed: {}", old.dist(), old.version(), old.executables().join(", "));
         eprintln!("  bead tool upgrade {}    get a newer release", old.dist());
@@ -547,7 +564,7 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool) -> Exit
         Ok(l) => l,
         Err(c) => return c,
     };
-    let b = match build(&spec, with, &perl, false) {
+    let b = match build(&spec, with, &perl, false, pure_perl.then_some(true)) {
         Ok(b) => b,
         Err(c) => return c,
     };
@@ -650,7 +667,8 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
         Err(c) => return c,
     };
     let (spec, with) = (t.spec().to_string(), t.with());
-    let b = match build(&spec, &with, &p, true) {
+    // as it was installed: pure-Perl or not
+    let b = match build(&spec, &with, &p, true, Some(t.pure_perl())) {
         Ok(b) => b,
         Err(c) => {
             eprintln!("! {} is unchanged", t.dist());

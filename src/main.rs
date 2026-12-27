@@ -155,6 +155,15 @@ other settings. Each has an environment variable (BEAD_FEATURES, BEAD_TEST, BEAD
 ...) that overrides it, and --feature, --all-features, --no-features, --test, --no-test
 and the cooldown options override both.
 
+--pure-perl builds every distribution without a C compiler (PUREPERL_ONLY=1 for
+Makefile.PL, --pureperl-only for Build.PL), for a deployment with no compiler or a
+fatpacked script. Pure-Perl builds have an artifact repository of their own, so they
+never stand in for compiled ones. A distribution that compiles XS anyway (it has no
+pure-Perl fallback) installs as it is, and bead names it in a warning. bead add, update, remove and run keep the
+choice; a plain bead install goes back to bead.toml's pure-perl (or BEAD_PURE_PERL).
+PUREPERL_ONLY=1 in PERL_MM_OPT or --pureperl-only in PERL_MB_OPT is taken as --pure-perl,
+unless BEAD_PURE_PERL=0.
+
 Other options
 
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
@@ -404,6 +413,12 @@ pub(crate) struct ProjectInstallArgs {
     /// With --local, also copy the develop requirements into local/
     #[arg(long)]
     with_develop: bool,
+    /// Build pure-Perl, without compiled XS where a dist can, for hosts without a compiler
+    #[arg(long, overrides_with = "no_pure_perl")]
+    pure_perl: bool,
+    /// Build compiled XS as usual, whatever bead.toml or BEAD_PURE_PERL say
+    #[arg(long)]
+    no_pure_perl: bool,
     #[command(flatten)]
     cf: CpanfileArg,
 }
@@ -762,7 +777,7 @@ impl Started {
 
 /// `bead add` outside a project: start one here when the directory allows it (PER-137), and
 /// take it back if the add fails
-fn add_main(args: Vec<String>, test: Option<bool>) -> ExitCode {
+fn add_main(args: Vec<String>, test: Option<bool>, pp: Option<bool>) -> ExitCode {
     // `bead add --test --help`: the help, wherever the option is, and nothing started
     if args.iter().take_while(|a| *a != "--").any(|a| matches!(a.as_str(), "-h" | "--help" | "--version")) {
         return carmel::run_from_main_cli(Ctx::default(), std::iter::once("add".to_string()).chain(args).collect());
@@ -788,7 +803,7 @@ fn add_main(args: Vec<String>, test: Option<bool>) -> ExitCode {
         None
     };
     let guard = started.as_ref().map(Started::on_signal);
-    let code = in_project("add", true, |c| carmel::run_from_main_cli(with_test(c, test), std::iter::once("add".to_string()).chain(args).collect()));
+    let code = in_project("add", true, |c| carmel::run_from_main_cli(with_test(c, test, pp), std::iter::once("add".to_string()).chain(args).collect()));
     drop(guard);
     if let Some(s) = started
         && code != ExitCode::SUCCESS
@@ -876,6 +891,9 @@ pub(crate) struct InstallExtra {
     pub reinstall_from_builds: bool,
     pub dev: bool,
     pub pure_perl: bool,
+    /// `bead lib install`'s pure-Perl check (PER-245): with `pure_perl`, a build that compiled
+    /// XS anyway is said in a warning. Off: cpm's --pp, which says nothing.
+    pub pure_perl_check: bool,
     pub man_pages: bool,
     pub configure_timeout: Option<u64>,
     pub build_timeout: Option<u64>,
@@ -1095,10 +1113,33 @@ fn take_test(args: Vec<String>, takes_test: bool) -> (Vec<String>, Option<bool>)
     (out, test)
 }
 
-/// A main CLI command that installs, with its test setting (`Ctx::tests_on`)
-fn with_test(mut ctx: Ctx, test: Option<bool>) -> Ctx {
+/// A main CLI command that installs, with its test setting (`Ctx::tests_on`) and its
+/// --pure-perl / --no-pure-perl (`Ctx::pure_perl`)
+fn with_test(mut ctx: Ctx, test: Option<bool>, pure_perl: Option<bool>) -> Ctx {
     ctx.opts.test = test;
+    ctx.opts.pure_perl = pure_perl;
     ctx
+}
+
+/// `--pure-perl` / `--no-pure-perl` for `bead add`, `update` and `remove`, taken out of the
+/// arguments as `take_test` does: the last one given (None: neither). Nothing after `--` is
+/// looked at.
+fn take_pure_perl(args: Vec<String>) -> (Vec<String>, Option<bool>) {
+    let mut on = None;
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--" => {
+                out.push(a);
+                out.extend(it.by_ref());
+            }
+            "--pure-perl" => on = Some(true),
+            "--no-pure-perl" => on = Some(false),
+            _ => out.push(a),
+        }
+    }
+    (out, on)
 }
 
 fn print_help(cmd: &str) -> ExitCode {
@@ -1162,7 +1203,14 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    ctx.opts = carmel::ProjectOpts { jobs: a.jobs, test, force: a.force, force_flag: true, show_logs, features, with_test: a.with_test, with_develop: a.with_develop };
+    let pure_perl = if a.pure_perl {
+        Some(true)
+    } else if a.no_pure_perl {
+        Some(false)
+    } else {
+        None
+    };
+    ctx.opts = carmel::ProjectOpts { jobs: a.jobs, test, force: a.force, force_flag: true, show_logs, features, with_test: a.with_test, with_develop: a.with_develop, pure_perl, choose_pure_perl: true };
     if a.force && !ctx.tests_on() {
         eprintln!("error: -f/--force installs a distribution whose tests fail, and tests are off: add --test (-t)");
         return ExitCode::from(2);
@@ -1486,6 +1534,11 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             }
         }
     }
+    // a pure-Perl `bead lib install`: a build that compiled XS anyway, built now or reused,
+    // is said, and installs as it is
+    if x.pure_perl && x.pure_perl_check {
+        store::warn_compiled(&loaded.iter().collect::<Vec<_>>(), engine.perl().cfg("dlext"));
+    }
     // what's installed is a closure of the run's graph: the targets and what they need at
     // run time. Configure/build-only (and misdeclared test) dependencies stay out; a
     // requirement no build of the run provides is satisfied elsewhere (core, or installed)
@@ -1743,7 +1796,7 @@ fn real_main() -> ExitCode {
             carmel::run_from_main_cli(c, a)
         }),
         Command::Audit { json, offline, fix, force, test, no_test, .. } => in_project("audit", true, |c| {
-            let c = with_test(c, if test { Some(true) } else if no_test { Some(false) } else { None });
+            let c = with_test(c, if test { Some(true) } else if no_test { Some(false) } else { None }, None);
             let mut a = vec!["audit".to_string()];
             if fix {
                 a.push("--fix".into());
@@ -1786,15 +1839,18 @@ fn real_main() -> ExitCode {
         Command::Update { args } if is_help(&args) => carmel::run_from_main_cli(Ctx::default(), vec!["update".into(), "--help".into()]),
         Command::Add { args } => {
             let (args, test) = take_test(args, false);
-            add_main(args, test)
+            let (args, pp) = take_pure_perl(args);
+            add_main(args, test, pp)
         }
         Command::Remove { args } => {
             let (args, test) = take_test(args, true);
-            in_project("remove", true, |c| carmel::run_from_main_cli(with_test(c, test), std::iter::once("remove".to_string()).chain(args).collect()))
+            let (args, pp) = take_pure_perl(args);
+            in_project("remove", true, |c| carmel::run_from_main_cli(with_test(c, test, pp), std::iter::once("remove".to_string()).chain(args).collect()))
         }
         Command::Update { args } => {
             let (args, test) = take_test(args, true);
-            in_project("update", true, |c| carmel::run_from_main_cli(with_test(c, test), std::iter::once("update".to_string()).chain(args).collect()))
+            let (args, pp) = take_pure_perl(args);
+            in_project("update", true, |c| carmel::run_from_main_cli(with_test(c, test, pp), std::iter::once("update".to_string()).chain(args).collect()))
         }
         Command::Exec { args } if is_help(&args) => print_help("exec"),
         Command::Run { args } if is_help(&args) => print_help("run"),
@@ -1831,7 +1887,7 @@ fn real_main() -> ExitCode {
                 return script::run(r, block);
             }
             let ctx = match enter_project("run", false) {
-                Ok(c) => with_test(c, r.test),
+                Ok(c) => with_test(c, r.test, None),
                 Err(code) => return code,
             };
             // a pinned perl that isn't installed fails before the install, as exec does
@@ -2244,6 +2300,15 @@ mod tests {
         assert_eq!(super::take_test(v(&["--", "--no-test"]), true), (v(&["--", "--no-test"]), None));
         // bead run's, among its own options, leave --cpanfile after them to bead
         assert_eq!(take(&["run", "--no-test", "--cpanfile", "c.dev", "x.pl"]).1, Some("c.dev".into()));
+    }
+
+    #[test]
+    fn pure_perl_options_taken_out() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::take_pure_perl(v(&["--pure-perl", "Plack"])), (v(&["Plack"]), Some(true)));
+        assert_eq!(super::take_pure_perl(v(&["--pure-perl", "--no-pure-perl"])), (v(&[]), Some(false)));
+        assert_eq!(super::take_pure_perl(v(&["Plack"])), (v(&["Plack"]), None));
+        assert_eq!(super::take_pure_perl(v(&["--", "--pure-perl"])), (v(&["--", "--pure-perl"]), None));
     }
 
     #[test]

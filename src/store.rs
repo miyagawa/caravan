@@ -1286,6 +1286,48 @@ fn dist_name(dir: &Path) -> String {
 /// Say which files more than one of the artifacts in `dirs` installs (Carton #293: an Alt::
 /// dist and the dist it replaces), once per file, with whose copy is used: the first one's
 /// (a rollout, as on @INC), or the last one's (`last`: one `make install` after another).
+/// The compiled extensions in an artifact's blib/arch (`auto/Foo/Foo.bundle`): files ending
+/// in the perl's `dlext` (or .so, .bundle and .dll when it has none), as blib/arch paths
+pub fn compiled_objects(a: &Artifact, dlext: &str) -> Vec<String> {
+    let exts: Vec<String> = if dlext.is_empty() { ["so", "bundle", "dll"].map(String::from).to_vec() } else { vec![dlext.to_string()] };
+    a.manifest().files("arch").iter().filter(|f| exts.iter().any(|e| f.rsplit_once('.').is_some_and(|(_, x)| x == e))).map(|f| format!("blib/arch/{f}")).collect()
+}
+
+/// An artifact's dist name without its version: `DBI`, `JSON-XS`
+pub fn dist_of(a: &Artifact) -> String {
+    if !a.pathname().is_empty() {
+        let d = crate::cooldown::dist_name(a.pathname());
+        if !d.is_empty() {
+            return d;
+        }
+    }
+    let n = a.distname();
+    match n.rsplit_once('-') {
+        Some((d, v)) if v.starts_with(|c: char| c.is_ascii_digit() || c == 'v') => d.to_string(),
+        _ => n,
+    }
+}
+
+/// A pure-Perl install's check (PER-245): the lines saying which of its builds, built now or
+/// reused, compiled XS anyway (one per dist, with its extensions). They install as they are.
+pub fn compiled_lines(arts: &[&Artifact], dlext: &str) -> Vec<String> {
+    let mut bad: Vec<(String, Vec<String>)> = arts.iter().map(|a| (dist_of(a), compiled_objects(a, dlext))).filter(|(_, o)| !o.is_empty()).collect();
+    bad.sort();
+    bad.dedup_by(|x, y| x.0 == y.0);
+    bad.iter()
+        .map(|(d, objs)| {
+            let shown: Vec<&str> = objs.iter().take(3).map(String::as_str).collect();
+            let more = if objs.len() > 3 { format!(" and {} more", objs.len() - 3) } else { String::new() };
+            format!("! {d} has no pure-Perl build: it compiled XS ({}{more})\n", shown.join(", "))
+        })
+        .collect()
+}
+
+/// Print `compiled_lines`, as warnings are (not with -q)
+pub fn warn_compiled(arts: &[&Artifact], dlext: &str) {
+    print_clashes(&compiled_lines(arts, dlext).concat());
+}
+
 pub fn warn_clashes(dirs: &[&Path], manifests: &[Manifest], last: bool) {
     let mut text = String::new();
     for (file, w) in file_clashes(manifests, |i| dirs[i].join("INSTALL.SKIP").exists()) {

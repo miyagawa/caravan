@@ -156,6 +156,9 @@ pub(crate) enum Stale {
     Build(String),
     /// the install inherited its features, and bead.toml now selects others
     Features,
+    /// the install inherited pure-Perl builds or compiled ones, and the shell, BEAD_PURE_PERL
+    /// or bead.toml now asks for the other (true: pure-Perl now; and what asks)
+    PurePerl(bool, &'static str),
 }
 
 impl Stale {
@@ -170,6 +173,9 @@ impl Stale {
             Stale::Perl(now, was) => format!("this is perl {now}, and the project was installed for perl {was}"),
             Stale::Build(p) => format!("a build it uses is gone ({p})"),
             Stale::Features => format!("{} changed since the last install", ctx.features_source()),
+            Stale::PurePerl(true, from) => format!("{} asks for pure-Perl builds, and the last install has compiled ones", crate::context::pure_perl_source(from)),
+            Stale::PurePerl(false, "default") => "the last install has pure-Perl builds, and nothing asks for them now".into(),
+            Stale::PurePerl(false, from) => format!("{} turns pure-Perl builds off since the last install", crate::context::pure_perl_source(from)),
         }
     }
 }
@@ -197,6 +203,14 @@ pub(crate) fn check(ctx: &Ctx, env: Option<&serde_json::Value>, perl: bool) -> O
     }
     if inherited_features_changed(ctx, env) {
         return Some(Stale::Features);
+    }
+    // a choice made on the command line stays; an inherited one follows what it came from
+    let pp = crate::context::recorded_pure_perl(env);
+    if pp.from != crate::context::PURE_PERL_EXPLICIT {
+        let (now, from) = ctx.inherited_pure_perl();
+        if now != pp.on {
+            return Some(Stale::PurePerl(now, from));
+        }
     }
     // the cpanfile is as installed, so its `requires 'perl'` is as env.json recorded it
     if perl && let Some((version, arch, p, _)) = crate::carmel::other_perl_given(ctx, &env["perl"], requires_in(env)) {
@@ -260,6 +274,8 @@ pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
             eprintln!("! {} is from an older bead, which left more of the system perl's dirs on @INC; run `bead install{flag}` (or `bead run{flag}`, which installs first) to update it.", p.env_json().strip_prefix(ctx.root()).map_or_else(|_| p.env_json(), Path::to_path_buf).display());
             return;
         }
+        Some(Stale::PurePerl(true, from)) => format!("{} asks for pure-Perl builds", crate::context::pure_perl_source(from)),
+        Some(Stale::PurePerl(false, _)) => "pure-Perl builds are no longer asked for".into(),
         _ => return,
     };
     let flag = p.flag();
@@ -293,9 +309,10 @@ pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
         _ => ctx.inherited_features().0,
     };
     let features = if features.is_empty() { "none".to_string() } else { features.join(", ") };
+    let pp = if ctx.pure_perl().on { ", pure-Perl" } else { "" };
     // before anything builds: CPAN builds run code
     eprintln!(
-        "bead run: {}; installing the project first, {} (features: {features})",
+        "bead run: {}; installing the project first, {} (features: {features}{pp})",
         stale.reason(ctx),
         if has_snapshot { format!("with {snap}'s versions") } else { format!("writing {snap}") }
     );

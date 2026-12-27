@@ -54,6 +54,63 @@ pub(crate) struct Ctx {
     pub(crate) distroprefs: OnceLock<Vec<PathBuf>>,
     pub(crate) show_logs: OnceLock<Option<bool>>,
     pub(crate) keep_perl5lib: OnceLock<bool>,
+    /// worked out once per install: whether it takes pure-Perl builds only
+    pub(crate) pure_perl: OnceLock<PurePerl>,
+}
+
+/// Whether an install takes pure-Perl builds (PUREPERL_ONLY=1 / --pureperl-only), from their
+/// artifact repository `<perl>-<arch>-pp` (`App::builds_dir`); a dist that compiles anyway
+/// is said (`store::warn_compiled`)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PurePerl {
+    pub(crate) on: bool,
+    /// where it came from, as env.json's `pure_perl_from` records it: PURE_PERL_EXPLICIT
+    /// (the command line, or kept from the install that chose it), "PERL_MM_OPT",
+    /// "PERL_MB_OPT", "BEAD_PURE_PERL", "bead.toml", or "default" (off)
+    pub(crate) from: &'static str,
+}
+
+/// env.json's `pure_perl_from` for a choice made on the command line: it stays until the
+/// next `bead install` chooses again, as an explicit feature selection does
+pub(crate) const PURE_PERL_EXPLICIT: &str = "explicit";
+
+/// The shell's pure-Perl request: PUREPERL_ONLY=1 in PERL_MM_OPT or --pureperl-only in
+/// PERL_MB_OPT (which bead replaces for its builds), named by the variable that has it
+pub(crate) fn shell_pure_perl() -> Option<&'static str> {
+    let has = |var: &str, word: &str| std::env::var(var).is_ok_and(|o| o.split_whitespace().any(|w| w == word));
+    if has("PERL_MM_OPT", "PUREPERL_ONLY=1") {
+        Some("PERL_MM_OPT")
+    } else if has("PERL_MB_OPT", "--pureperl-only") {
+        Some("PERL_MB_OPT")
+    } else {
+        None
+    }
+}
+
+/// What turned pure-Perl builds on or off, as a message names it
+pub(crate) fn pure_perl_source(from: &str) -> &'static str {
+    match from {
+        "PERL_MM_OPT" => "PERL_MM_OPT's PUREPERL_ONLY=1",
+        "PERL_MB_OPT" => "PERL_MB_OPT's --pureperl-only",
+        "BEAD_PURE_PERL" => "BEAD_PURE_PERL",
+        "bead.toml" => "bead.toml's pure-perl",
+        PURE_PERL_EXPLICIT => "--pure-perl",
+        _ => "the default",
+    }
+}
+
+/// What env.json records of the pure-Perl choice: on, and where it came from.
+/// An env.json from before it has compiled builds, by default.
+pub(crate) fn recorded_pure_perl(env: &serde_json::Value) -> PurePerl {
+    let from = match env["pure_perl_from"].as_str() {
+        Some(PURE_PERL_EXPLICIT) => PURE_PERL_EXPLICIT,
+        Some("PERL_MM_OPT") => "PERL_MM_OPT",
+        Some("PERL_MB_OPT") => "PERL_MB_OPT",
+        Some("BEAD_PURE_PERL") => "BEAD_PURE_PERL",
+        Some("bead.toml") => "bead.toml",
+        _ => "default",
+    };
+    PurePerl { on: env["pure_perl"].as_bool().unwrap_or(false), from }
 }
 
 /// The snapshot an environment layered on a project is held to (`Ctx::locked`)
@@ -185,6 +242,45 @@ impl Ctx {
             let cli = self.opts.show_logs.map(|b| (b, if b { "--show-logs" } else { "--no-show-logs" }.to_string()));
             crate::bead_toml::pick("install.show-logs", self.toml.is_some(), [some(cli), some(Self::env_bool("BEAD_SHOW_LOGS")), some(self.file(|c| &c.show_logs))], None, |v| v.map_or("auto".to_string(), |b| b.to_string()))
         })
+    }
+
+    /// Whether the install takes pure-Perl builds: --pure-perl / --no-pure-perl, else (but on `bead install`, which chooses again) what
+    /// the last install chose on the command line, else BEAD_PURE_PERL, else the shell's
+    /// PUREPERL_ONLY=1 / --pureperl-only, else bead.toml's `pure-perl`, else off.
+    /// BEAD_PURE_PERL and bead.toml are a main
+    /// CLI project's only; the shell's variables count for the front ends too.
+    pub(crate) fn pure_perl(&self) -> &PurePerl {
+        self.pure_perl.get_or_init(|| {
+            let kept = if self.opts.pure_perl.is_none() && !self.opts.choose_pure_perl && self.toml.is_some() {
+                crate::project_state::read_env(self).map(|e| recorded_pure_perl(&e)).filter(|r| r.from == PURE_PERL_EXPLICIT)
+            } else {
+                None
+            };
+            let cli = self.opts.pure_perl.map(|b| ((b, PURE_PERL_EXPLICIT), if b { "--pure-perl" } else { "--no-pure-perl" }.to_string()));
+            let keep = kept.as_ref().map(|k| ((k.on, PURE_PERL_EXPLICIT), "chosen by an earlier bead install, in env.json".to_string()));
+            let (on, from) = crate::bead_toml::pick("install.pure-perl", self.toml.is_some(), [cli, keep, self.inherited_pure_perl_layer()], (false, "default"), |(b, _)| b.to_string());
+            PurePerl { on, from }
+        })
+    }
+
+    /// The pure-Perl setting a project inherits, below the command line: BEAD_PURE_PERL, the
+    /// shell's PUREPERL_ONLY=1 / --pureperl-only, bead.toml's `pure-perl`
+    fn inherited_pure_perl_layer(&self) -> Option<((bool, &'static str), String)> {
+        // bead's own variable first: BEAD_PURE_PERL=0 turns the shell's PUREPERL_ONLY off
+        if self.toml.is_some()
+            && let Some(b) = crate::bead_toml::env_bool("BEAD_PURE_PERL")
+        {
+            return Some(((b, "BEAD_PURE_PERL"), "BEAD_PURE_PERL".to_string()));
+        }
+        if let Some(var) = shell_pure_perl() {
+            return Some(((true, var), var.to_string()));
+        }
+        self.file(|c| &c.pure_perl).map(|(b, at)| ((b, "bead.toml"), at))
+    }
+
+    /// What a project inherits now (`inherited_pure_perl_layer`): on or off, and from where
+    pub(crate) fn inherited_pure_perl(&self) -> (bool, &'static str) {
+        self.inherited_pure_perl_layer().map(|(v, _)| v).unwrap_or((false, "default"))
     }
 
     /// Whether bead exec and bead run keep the shell's PERL5LIB: BEAD_KEEP_PERL5LIB, else

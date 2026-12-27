@@ -63,6 +63,9 @@ restores the original cpanfile.
   --no-test                  Don't run tests while installing, whatever bead.toml says
                              (here --test names the test section; bead.toml's test = true
                              turns tests on)
+  --pure-perl                Build pure-Perl only, without compiled XS where a dist can
+                             (kept until a plain bead install; see bead install --help)
+  --no-pure-perl             Build compiled XS as usual, whatever bead.toml says
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
   -i, --index URL            Ask this package index before the default, and save it to
@@ -93,6 +96,9 @@ Reinstall the project and update cpanfile.snapshot. A module stays in the snapsh
 if another dependency needs it. If installation fails, bead restores the cpanfile.
 
   --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
+  --pure-perl                Build pure-Perl only, without compiled XS where a dist can
+                             (kept until a plain bead install; see bead install --help)
+  --no-pure-perl             Build compiled XS as usual, whatever bead.toml says
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
   -i, --index URL            Ask this package index before the default (repeatable)
@@ -112,6 +118,9 @@ A module your perl's own copy satisfies stays with it; name the module to take
 the CPAN release. To change a requirement, use bead add 'Foo>=2'.
 
   --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
+  --pure-perl                Build pure-Perl only, without compiled XS where a dist can
+                             (kept until a plain bead install; see bead install --help)
+  --no-pure-perl             Build compiled XS as usual, whatever bead.toml says
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
   -i, --index URL            Ask this package index before the default (repeatable)
@@ -173,8 +182,9 @@ Use -- before the command to pass options such as --help to that command.
 In a project, bead run installs first when the project isn't installed or has
 changed since the last install: the cpanfile, cpanfile.snapshot, the perl or a
 build it uses. That install is bead install's, with the snapshot's versions and
-the features the last install chose (none at first); with no snapshot yet, it
-writes one. A line on stderr says why and what it installs before anything
+the features the last install chose (none at first), pure-Perl if the last install
+chose --pure-perl; with no snapshot yet, it writes one. A change to bead.toml's
+pure-perl or BEAD_PURE_PERL installs it again too. A line on stderr says why and what it installs before anything
 builds. Concurrent runs wait for one install.
 
 The project's perl runs .pl and .t files, files with a Perl #! line and switches
@@ -354,6 +364,12 @@ pub struct ProjectOpts {
     /// requirements into local/, which otherwise gets the runtime ones only (`deploy_set`)
     pub with_test: bool,
     pub with_develop: bool,
+    /// --pure-perl / --no-pure-perl; None: what the last install chose on the command line
+    /// (unless `choose_pure_perl`), else the shell, BEAD_PURE_PERL or bead.toml (`Ctx::pure_perl`)
+    pub pure_perl: Option<bool>,
+    /// a plain `bead install`: the pure-Perl choice follows the shell, BEAD_PURE_PERL and
+    /// bead.toml again, not the last install's --pure-perl (as with its features)
+    pub choose_pure_perl: bool,
 }
 
 /// Which cpanfile features a main CLI command installs
@@ -982,9 +998,11 @@ impl App {
         format!("{}-{}", self.perl().cfg("version"), self.perl().archname)
     }
 
-    /// <BEAD_HOME>/builds/<perl version>-<archname>
+    /// <BEAD_HOME>/builds/<perl version>-<archname>, with `-pp` for pure-Perl builds: an XS
+    /// dist's pure-Perl build and its compiled one never stand in for each other
     fn builds_dir(&self) -> PathBuf {
-        bead_home().join("builds").join(self.perl_arch())
+        let pp = if self.ctx.pure_perl().on { "-pp" } else { "" };
+        bead_home().join("builds").join(format!("{}{pp}", self.perl_arch()))
     }
 
     fn repo(&self) -> std::rc::Rc<Repository> {
@@ -1676,6 +1694,9 @@ impl App {
             // mirror's release that doesn't fit lets CPAN's be asked
             cascade_search: (has_snapshot || self.carton.is_some()) && !self.frozen.get(),
             artifact_repo: Some(self.builds_dir()),
+            // with the artifact repository it goes with (the engine doesn't read the shell's
+            // PUREPERL_ONLY over it)
+            pure_perl: self.ctx.pure_perl().on,
             pin_configure_deps: true,
             rebuild,
             no_summary: is_main_cli(),
@@ -2585,6 +2606,11 @@ impl App {
         crate::trace::mark(|| "resolved".into());
         let repo = self.repo();
         let arts: Vec<&Artifact> = graph.paths().iter().filter_map(|p| repo.by_path(p)).collect();
+        // the main CLI's pure-Perl install: a build of it that compiled XS anyway, built now
+        // or reused, is said, and installs as it is
+        if is_main_cli() && self.ctx.pure_perl().on {
+            crate::store::warn_compiled(&arts, self.perl().cfg("dlext"));
+        }
         // the snapshot, its .sha256 and env.json are written once local/ is (PER-154)
         let mut publication = Publication::default();
         if self.carton.is_some() {
@@ -2673,7 +2699,7 @@ impl App {
         if let Some((dists, runtime, built, changes)) = summary {
             // the rollout's time counts
             let secs = self.started.elapsed().as_secs_f64();
-            self.report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes });
+            self.report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes, pure_perl: self.ctx.pure_perl().on });
         }
         self.report_copied();
         Ok(())
@@ -3213,7 +3239,10 @@ impl App {
         // what it was installed from, so `bead run` knows when to install again (PER-136):
         // the snapshot this install publishes, or the one there (--frozen)
         let inputs = crate::project_state::inputs_with(&self.ctx, publication.get(&self.snapshot_path()));
-        let json = serde_json::json!({"version": crate::project_state::ENV_VERSION, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "inputs": inputs});
+        // pure-Perl builds or not: `bead run` installs again when what's inherited changes,
+        // and a choice made on the command line is kept by the next add, update or run
+        let pp = self.ctx.pure_perl();
+        let json = serde_json::json!({"version": crate::project_state::ENV_VERSION, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "pure_perl": pp.on, "pure_perl_from": pp.from, "inputs": inputs});
         // this cpanfile's own: another's install leaves it alone
         let state = self.ctx.project().state;
         // env.json last: what `bead exec` reads, so the install is visible only when complete

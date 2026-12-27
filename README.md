@@ -287,6 +287,76 @@ cpanm -L local -M file://$PWD/vendor/cache --installdeps .
 
 With Carton, run `carton install --cached` instead.
 
+#### Deploy without a compiler (pure-Perl installs)
+
+A host with no C compiler, a `local/` you copy to another platform, or a script
+you fatpack needs modules without compiled XS. Many XS distributions have a
+pure-Perl fallback that `PUREPERL_ONLY=1` (Makefile.PL) or `--pureperl-only`
+(Build.PL) selects. `--pure-perl` builds every distribution that way:
+
+```sh
+bead install --pure-perl --frozen --local
+perl -Ilocal/lib/perl5 app.pl
+```
+
+Pure-Perl builds go into an artifact repository of their own,
+`~/.bead/builds/<perl>-<arch>-pp/`, so a pure-Perl build and a compiled one of
+the same release never stand in for each other. After each build, and for each
+build it reuses, bead checks for a compiled extension (a file ending in the
+perl's `dlext`, such as `.so` or `.bundle`, in its `blib/arch`). A distribution
+that compiled XS anyway, because it has no fallback, installs as it is, and bead
+names it, one line each:
+
+```
+! DBI has no pure-Perl build: it compiled XS (blib/arch/auto/DBI/DBI.bundle)
+```
+
+Those still need a compiler on the build machine, and a host with the same
+perl and platform to run on.
+
+`bead add`, `bead update`, `bead remove` and `bead run` keep the `--pure-perl`
+the last `bead install` chose, and `.bead/env.json` records it. A plain
+`bead install` goes back to the project's setting: commit it in bead.toml so
+everyone and CI install the same way.
+
+```toml
+[install]
+pure-perl = true
+```
+
+`BEAD_PURE_PERL=1` does the same from the environment, `BEAD_PURE_PERL=0` and
+`--no-pure-perl` turn it off. When the setting changes, `bead run` installs the
+project again, and `bead exec` says it's out of date. The cpanfile.snapshot
+doesn't change: it pins the same releases either way. The install's summary
+says when it's pure-Perl: `Installed 12 dists in 1.20s (built 3, reused 9, pure-Perl)`,
+or `Up to date (12 dists, pure-Perl)`.
+
+`PUREPERL_ONLY=1` in `PERL_MM_OPT`, or `--pureperl-only` in `PERL_MB_OPT`, counts
+as `--pure-perl` in the main CLI, with the same artifact repository and warning.
+`BEAD_PURE_PERL` wins over it, so `BEAD_PURE_PERL=0` turns it off, and bead.toml's
+`pure-perl` comes after it. In order: the command line, the last `bead install`'s
+`--pure-perl` or `--no-pure-perl` (for add, update, remove and run), `BEAD_PURE_PERL`,
+the shell's `PERL_MM_OPT` / `PERL_MB_OPT`, bead.toml. A script's own environment
+(`bead run --script`, or a script with its own module list) follows only the shell's
+`PUREPERL_ONLY=1`: it has no flag.
+`bead lib install --pure-perl` and `bead tool install --pure-perl` take it too, and
+`bead tool upgrade` keeps it. The compatibility front ends keep their tools'
+behaviour: `bead cpanm --pp` and `bead cpm install --pp` don't warn about compiled
+extensions, and their pure-Perl builds use the `-pp` artifact repository, as
+`bead carmel` and `bead carton` do with `PUREPERL_ONLY=1` in `PERL_MM_OPT`.
+
+To fatpack a script, copy the project's pure-Perl modules into App::FatPacker's
+`fatlib/` and pack the script with them. The copy's arch directory holds only
+bead's install records, so it's left out:
+
+```sh
+bead install --pure-perl --local
+rm -rf fatlib && cp -R local/lib/perl5 fatlib
+rm -rf "fatlib/$(bead exec perl -MConfig -e 'print $Config{archname}')"
+bead tool install App::FatPacker
+fatpack file script.pl > script.packed.pl
+```
+
 ## Which install command should I use?
 
 | Goal | Command |
@@ -295,6 +365,7 @@ With Carton, run `carton install --cached` instead.
 | Install in CI without changing the snapshot | `bead install --frozen` |
 | Get a copy in `local/lib/perl5` and `local/bin` | `bead install --local` |
 | Deploy the snapshot's versions into `local/` | `bead install --frozen --local` |
+| Deploy to a host without a C compiler | `bead install --pure-perl --frozen --local` |
 | Use the CPAN archives in `vendor/cache` | `bead install --cached` |
 | Use a module outside a project (copies builds, like cpm) | `bead lib install Plack` |
 | Install a module into a local::lib | `bead lib install -l ~/perl5 Plack` |
@@ -589,6 +660,7 @@ configure-timeout = 300            # seconds a configure step may go without out
 build-timeout = 3600               # the same for the build (0: no limit)
 test-timeout = 1800                # and for the tests
 retries = 2                        # tries again after a 5xx, a timeout or a reset
+pure-perl = true                   # as --pure-perl: no compiled XS where a dist can
 
 [[index]]                          # a package index asked before public CPAN
 name = "corp"
@@ -637,6 +709,7 @@ is one, wins over it:
 | `install.build-timeout` | `BEAD_BUILD_TIMEOUT` | |
 | `install.test-timeout` | `BEAD_TEST_TIMEOUT` | |
 | `install.retries` | `BEAD_RETRIES` | |
+| `install.pure-perl` | `BEAD_PURE_PERL` (then `PUREPERL_ONLY=1` in `PERL_MM_OPT`) | `--pure-perl`, `--no-pure-perl` |
 | `perl.download` | `BEAD_NO_PERL_DOWNLOAD` (`1` is `download = false`) | |
 | `exec.keep-perl5lib` | `BEAD_KEEP_PERL5LIB` | |
 
@@ -662,7 +735,8 @@ bead reads only the bead.toml next to the project's cpanfile (or the one next to
 `--cpanfile FILE`), never a parent directory's, and a bead.toml alone doesn't make
 a directory a project. Only the main CLI's project commands read it: `bead cpanm`,
 `bead cpm`, `bead carton` and `bead carmel` ignore it, as do script environments,
-`bead lib` and `bead tool`. They also ignore `BEAD_FEATURES` and `BEAD_TEST`; the
+`bead lib` and `bead tool`. They also ignore `BEAD_FEATURES`, `BEAD_TEST`,
+and `BEAD_PURE_PERL`; the
 other variables apply to them as before. `bead init` doesn't write one.
 
 ## Everyday tasks
@@ -1658,6 +1732,7 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_COOLDOWN_EXEMPT` | Exempt comma-separated module or distribution names from the cooldown. It replaces bead.toml's `cooldown-exempt`, and `--cooldown-exempt` replaces it. Set it empty to exempt nothing. bead.toml: `install.cooldown-exempt`. |
 | `BEAD_FEATURES` | The project's features, comma-separated, as bead.toml's `install.features` (which it replaces; set but empty selects none). `--feature`, `--all-features` and `--no-features` override it. Main CLI project commands only. |
 | `BEAD_TEST` | Set to `1` to run the tests of what bead builds, `0` not to, as bead.toml's `install.test`. `--test` and `--no-test` override it. Main CLI project commands only. |
+| `BEAD_PURE_PERL` | Set to `1` to build pure-Perl only (no compiled XS), `0` not to, as bead.toml's `install.pure-perl`. `--pure-perl` and `--no-pure-perl` override it, and it overrides `PUREPERL_ONLY=1` in `PERL_MM_OPT` (or `--pureperl-only` in `PERL_MB_OPT`), which turns pure-Perl on when it's unset. Main CLI project commands only. See [Deploy without a compiler](#deploy-without-a-compiler-pure-perl-installs). |
 | `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. Environment only: bead.toml can't turn the checks off. |
 | `BEAD_NO_AUDIT` | Set to `1` to skip the security advisory checks in `bead update`, `bead list --outdated` and `bead diff`. `bead audit` still runs. Environment only, as for `BEAD_NO_INTEGRITY`. |
 | `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. It replaces bead.toml's `install.distroprefs`. |
