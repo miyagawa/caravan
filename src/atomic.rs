@@ -155,8 +155,22 @@ impl FileLock {
     /// the lock while it works.
     pub fn take_dir(dir: &Path) -> std::io::Result<FileLock> {
         use std::os::fd::AsRawFd;
+        let lock = FileLock::lock_dir(dir)?;
+        let f = &lock.0;
+        // SAFETY: fcntl on an fd this File owns
+        unsafe {
+            let flags = libc::fcntl(f.as_raw_fd(), libc::F_GETFD);
+            libc::fcntl(f.as_raw_fd(), libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+        }
+        Ok(lock)
+    }
+
+    /// Wait for the lock on the directory `dir` itself, for this process alone: the
+    /// processes it starts don't inherit it
+    pub fn lock_dir(dir: &Path) -> std::io::Result<FileLock> {
+        use std::os::fd::AsRawFd;
         let f = std::fs::File::open(dir)?;
-        // SAFETY: flock and fcntl on an fd this File owns
+        // SAFETY: flock on an fd this File owns
         unsafe {
             while libc::flock(f.as_raw_fd(), libc::LOCK_EX) != 0 {
                 let e = std::io::Error::last_os_error();
@@ -164,8 +178,6 @@ impl FileLock {
                     return Err(e);
                 }
             }
-            let flags = libc::fcntl(f.as_raw_fd(), libc::F_GETFD);
-            libc::fcntl(f.as_raw_fd(), libc::F_SETFD, flags & !libc::FD_CLOEXEC);
         }
         Ok(FileLock(f))
     }

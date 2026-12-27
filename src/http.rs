@@ -320,8 +320,9 @@ enum Fail {
     Fatal(anyhow::Error),
 }
 
-/// The error of a fetch that failed in a way that can pass, every retry included: the
-/// server couldn't be reached, timed out, or answered 5xx or 429. Not a 4xx.
+/// The error of a fetch that got nothing usable from the server, every retry included: it
+/// couldn't be reached (directly or through the proxy), timed out, answered 5xx or 429, or
+/// sent a body that isn't what was asked for (`mirror_checked`). Not a 4xx.
 #[derive(Debug)]
 pub struct Unreachable(String);
 
@@ -450,7 +451,8 @@ impl Http {
     fn failed(e: ureq::Error, proxy: Option<&str>) -> Fail {
         let refused = matches!(&e, ureq::Error::Transport(t) if t.kind() == ureq::ErrorKind::ConnectionFailed);
         match (Fail::from(e), proxy) {
-            (Fail::Retry(e), Some(p)) if refused => Fail::Fatal(anyhow!("{e} (through the proxy {p})")),
+            // not worth another try, but the server wasn't reached: `Unreachable`
+            (Fail::Retry(e), Some(p)) if refused => Fail::Fatal(Unreachable(format!("{e} (through the proxy {p})")).into()),
             (Fail::Retry(e), Some(p)) => Fail::Retry(std::io::Error::other(format!("{e} (through the proxy {p})"))),
             (Fail::Fatal(e), Some(p)) => Fail::Fatal(e.context(format!("through the proxy {p}"))),
             (f, None) => f,
@@ -468,7 +470,7 @@ impl Http {
         }
         crate::trace::HTTP_REQUESTS.add(1);
         retrying(url, self.retries, || {
-            let (resp, proxy) = self.call(url, &[])?;
+            let (resp, proxy, _) = self.call(url, &[], None)?;
             match resp {
                 Ok(resp) => {
                     let mut buf = vec![];
@@ -485,11 +487,13 @@ impl Http {
     /// rate limit is 60 an hour per IP, which shared CI runners run out of). Only bead's
     /// own variable: a GITHUB_TOKEN or GH_TOKEN in the environment is never sent. It asks for
     /// gzip, except for a file that's compressed already (see `body`).
-    /// With `auth` false (a redirect to somewhere else) no login is sent.
-    fn request(&self, url: &str, auth: bool) -> Result<(ureq::Request, Option<&str>), Fail> {
+    /// With `auth` false (a redirect to somewhere else) no login is sent. `gzip`: whether
+    /// to ask for it, decided by the url the fetch started with, which is also what its
+    /// body is decoded by (`body`), wherever a redirect leads.
+    fn request(&self, url: &str, auth: bool, gzip: bool) -> Result<(ureq::Request, Option<&str>), Fail> {
         let (agent, proxy) = self.agent_for(url)?;
         let mut req = agent.get(url);
-        if !compressed_file(url) {
+        if gzip {
             req = req.set("Accept-Encoding", "gzip");
         }
         if !auth {
@@ -510,20 +514,33 @@ impl Http {
     /// the login (a .netrc entry, the url's own user and password) only when it stays on
     /// the url's scheme, host and port, or moves from http to https on the same host: a
     /// server on another port of the host is another server. The response, or ureq's error
-    /// for a 4xx or 5xx, and the proxy the last request went through.
-    fn call(&self, url: &str, headers: &[(&str, String)]) -> Result<(std::result::Result<ureq::Response, ureq::Error>, Option<&str>), Fail> {
+    /// for a 4xx or 5xx, the proxy the last request went through, and the url that answered.
+    ///
+    /// `headers` go to every request, or with `headers_for` (a url without its login,
+    /// `sans_login`) only to that url: a copy's validators are the server's that sent the
+    /// copy, and no other's. A redirect that names no place to go, and any other 3xx but a
+    /// 304, is an error: its body isn't the file.
+    #[allow(clippy::type_complexity)]
+    fn call(&self, url: &str, headers: &[(&str, String)], headers_for: Option<&str>) -> Result<(std::result::Result<ureq::Response, ureq::Error>, Option<&str>, String), Fail> {
         let mut at = url.to_string();
         for _ in 0..=5 {
-            let (mut req, proxy) = self.request(&at, at == url || same_server(url, &at))?;
-            for (k, v) in headers {
-                req = req.set(k, v);
+            let (mut req, proxy) = self.request(&at, at == url || same_server(url, &at), !compressed_file(url))?;
+            if headers_for.is_none_or(|u| u == sans_login(&at)) {
+                for (k, v) in headers {
+                    req = req.set(k, v);
+                }
             }
             let resp = match req.call() {
                 Ok(resp) if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) => resp,
-                r => return Ok((r, proxy)),
+                Ok(resp) if (300..400).contains(&resp.status()) && resp.status() != 304 => {
+                    return Err(Fail::Fatal(anyhow!("{} {}: not a response bead can follow", resp.status(), resp.status_text())));
+                }
+                r => return Ok((r, proxy, at)),
             };
             let from = url::Url::parse(&at).ok();
-            let Some(mut next) = resp.header("Location").and_then(|l| from?.join(l).ok()) else { return Ok((Ok(resp), proxy)) };
+            let Some(mut next) = resp.header("Location").and_then(|l| from?.join(l).ok()).filter(|n| matches!(n.scheme(), "http" | "https")) else {
+                return Err(Fail::Fatal(anyhow!("{} {} without a Location bead can follow", resp.status(), resp.status_text())));
+            };
             // the url's own login goes along where a login may
             match url::Url::parse(url) {
                 Ok(first) if same_server(url, next.as_str()) && next.username().is_empty() => {
@@ -611,7 +628,7 @@ impl Http {
             return Ok(true);
         }
         retrying(url, self.retries, || {
-            let (resp, proxy) = self.call(url, &[])?;
+            let (resp, proxy, _) = self.call(url, &[], None)?;
             match resp {
                 Ok(resp) => {
                     let mut f = std::fs::File::create(tmp).map_err(|e| Fail::Fatal(e.into()))?;
@@ -631,6 +648,19 @@ impl Http {
     /// (a private mirror synced with `rsync -t`) would never be fetched, and a server that
     /// compares If-Modified-Since exactly (nginx does) never matches it.
     pub fn mirror(&self, url: &str, dest: &Path) -> Result<bool> {
+        self.mirror_checked(url, dest, &|_| Ok(()))
+    }
+
+    /// `mirror`, with a look at what was downloaded before it replaces the copy: `check`
+    /// reads the new file where it's written and says why it's no good. A body that fails
+    /// it leaves the copy and its validators as they were, and is an `Unreachable` error:
+    /// the server answered, with something else (a login page, a file cut short).
+    ///
+    /// The validators are kept with the url that sent the copy (the last of a chain of
+    /// redirects) and go back to that url alone. The copy and its validators are replaced
+    /// together under a lock on their directory, so two refreshes at once don't leave one's
+    /// copy with the other's validators.
+    pub fn mirror_checked(&self, url: &str, dest: &Path, check: &dyn Fn(&Path) -> std::result::Result<(), String>) -> Result<bool> {
         if file_url_path(url).is_some() {
             forget_validators(dest);
             return self.download(url, dest);
@@ -641,7 +671,11 @@ impl Http {
         let have = dest.exists();
         let mut headers: Vec<(&str, String)> = vec![];
         let stored = if have { std::fs::read_to_string(validators_path(dest)).ok() } else { None };
-        if let Some((etag, modified)) = stored.as_deref().map(|s| s.split_once('\n').unwrap_or((s, ""))) {
+        let mut lines = stored.as_deref().unwrap_or_default().lines();
+        let (etag, modified, sent_by) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
+        // a file written before the url was kept: the url asked for
+        let sent_by = if sent_by.trim().is_empty() { sans_login(url) } else { sent_by.trim().to_string() };
+        if stored.is_some() {
             // what the server sent, as it was: a mismatched If-Modified-Since next to a
             // matching If-None-Match gets nginx's 200
             if !etag.trim().is_empty() {
@@ -654,7 +688,7 @@ impl Http {
         crate::trace::HTTP_REQUESTS.add(1);
         crate::trace::mark(|| format!("mirror {url}"));
         retrying(url, self.retries, || {
-            let (resp, proxy) = self.call(url, &headers)?;
+            let (resp, proxy, at) = self.call(url, &headers, Some(&sent_by))?;
             match resp {
                 // ureq turns only 4xx/5xx into errors: a 304 comes back as a response with an
                 // empty body, which must not replace the copy. The copy is as new as the
@@ -676,10 +710,15 @@ impl Http {
                         let _ = std::fs::remove_file(&tmp);
                         return Err(e);
                     }
+                    if let Err(why) = check(&tmp) {
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(Fail::Fatal(Unreachable(format!("{} sent something else: {why}", crate::log::redact_uri(&sans_login(&at)))).into()));
+                    }
+                    let _both = dest.parent().and_then(|d| crate::atomic::FileLock::lock_dir(d).ok());
                     std::fs::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
                     // the copy's validators: none (a server that sends neither) means the next
                     // request fetches it whole; one that can't be written, the same
-                    if etag.is_empty() && modified.is_empty() || crate::atomic::write_atomic(&validators_path(dest), format!("{etag}\n{modified}\n"), false).is_err() {
+                    if etag.is_empty() && modified.is_empty() || crate::atomic::write_atomic(&validators_path(dest), format!("{etag}\n{modified}\n{}\n", sans_login(&at)), false).is_err() {
                         forget_validators(dest);
                     }
                     Ok(true)
@@ -688,6 +727,19 @@ impl Http {
                 Err(e) => Err(Http::failed(e, proxy)),
             }
         })
+    }
+}
+
+/// `url` without a user and password: what a copy's validators are kept under, so no
+/// password is written next to it
+fn sans_login(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(mut u) => {
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.into()
+        }
+        Err(_) => url.to_string(),
     }
 }
 
@@ -1283,6 +1335,80 @@ mod tests {
         assert!(!same("https://h/a", "http://h/a"), "down to http");
         assert!(!same("http://h:8080/a", "https://h/a"));
         assert!(!same("http://h/a", "http://other/a"));
+    }
+
+    /// a redirect that names no place to go, or another 3xx, is an error and not the file:
+    /// the copy stays
+    #[test]
+    fn redirect_without_a_location_is_no_file() {
+        let nowhere = "HTTP/1.1 302 Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops".to_string();
+        let choices = "HTTP/1.1 300 Multiple Choices\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops".to_string();
+        let odd = "HTTP/1.1 302 Found\r\nLocation: ftp://elsewhere/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
+        let (port, server) = answering(vec![nowhere, choices, odd]);
+        let dir = std::env::temp_dir().join(format!("bead-http-noloc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("index");
+        std::fs::write(&dest, "good").unwrap();
+        let http = http_with(&[]);
+        for _ in 0..3 {
+            let e = http.mirror(&format!("http://127.0.0.1:{port}/index"), &dest).unwrap_err().to_string();
+            assert!(e.starts_with("30"), "{e}");
+            assert_eq!(std::fs::read_to_string(&dest).unwrap(), "good");
+        }
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// a copy's validators go back to the url that sent the copy, the end of the redirects,
+    /// and to no other; a body `check` turns down leaves the copy and its validators
+    #[test]
+    fn validators_stay_with_the_url_that_sent_them() {
+        let tagged = |body: &str, tag: &str| format!("HTTP/1.1 200 OK\r\nETag: \"{tag}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let not_modified = "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".to_string();
+        let (cdn, cdn_server) = answering(vec![tagged("one", "v1"), not_modified, tagged("<html>", "v2")]);
+        let moved = format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{cdn}/index\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let (port, server) = answering(vec![moved.clone(), moved.clone(), moved]);
+        let dir = std::env::temp_dir().join(format!("bead-http-sentby-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("index");
+        let http = http_with(&[]);
+        let url = format!("http://me:secret@127.0.0.1:{port}/index");
+        let no_html = |p: &std::path::Path| if std::fs::read_to_string(p).unwrap().starts_with('<') { Err("a web page".to_string()) } else { Ok(()) };
+        assert!(http.mirror_checked(&url, &dest, &no_html).unwrap());
+        let kept = std::fs::read_to_string(super::validators_path(&dest)).unwrap();
+        assert_eq!(kept, format!("\"v1\"\n\nhttp://localhost:{cdn}/index\n"));
+        assert!(http.mirror_checked(&url, &dest, &no_html).unwrap(), "a 304 from where the copy came");
+        let e = http.mirror_checked(&url, &dest, &no_html).unwrap_err();
+        assert!(e.downcast_ref::<super::Unreachable>().is_some(), "{e}");
+        assert!(e.to_string().contains("a web page") && !e.to_string().contains("secret"), "{e}");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "one", "the copy is kept");
+        assert_eq!(std::fs::read_to_string(super::validators_path(&dest)).unwrap(), kept, "with its validators");
+        let (first, last) = (server.join().unwrap(), cdn_server.join().unwrap());
+        assert!(first.iter().all(|r| !r.contains("if-none-match")), "nothing conditional to the url that redirects: {first:?}");
+        assert!(!last[0].contains("if-none-match") && last[1].contains("if-none-match: \"v1\"") && last[2].contains("if-none-match: \"v1\""), "{last:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// a compressed file's url asks for no encoding, and that holds where a redirect leads,
+    /// whose url may have no extension: the body is saved as it comes
+    #[test]
+    fn redirect_keeps_the_first_urls_encoding() {
+        let (cdn, cdn_server) = answering(vec![ok("tarball")]);
+        let moved = format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{cdn}/blob/1234\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let (port, server) = answering(vec![moved]);
+        assert_eq!(http_with(&[]).get(&format!("http://127.0.0.1:{port}/Foo-1.0.tar.gz")).unwrap().as_deref(), Some(&b"tarball"[..]));
+        server.join().unwrap();
+        assert!(!cdn_server.join().unwrap()[0].contains("accept-encoding"), "no gzip asked of the redirect's url");
+    }
+
+    /// a proxy that refuses the connection isn't tried again, and is `Unreachable`, as a
+    /// server that does is: a cached copy may stand in
+    #[test]
+    fn refused_proxy_is_unreachable() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let e = http_with(&[("http_proxy", &format!("127.0.0.1:{port}"))]).get("http://mirror.invalid/x").unwrap_err();
+        assert!(e.downcast_ref::<super::Unreachable>().is_some(), "{e}");
+        assert!(e.to_string().contains("through the proxy"), "{e}");
     }
 
     /// a .netrc others can read isn't used

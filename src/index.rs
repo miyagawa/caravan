@@ -259,7 +259,14 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
         if e.contains(&url) { anyhow::anyhow!(e) } else { anyhow::anyhow!("{url}: {}", e.trim()) }
     };
     if !fresh {
-        match http.mirror(&url, &local) {
+        // a download is read before it replaces the copy: a page that isn't an index (a
+        // login page, a file cut short) leaves the copy in use
+        let is_index = |new: &Path| match PackagesIndex::load_file(new) {
+            Ok(i) if !i.is_empty() => Ok(()),
+            Ok(_) => Err("it has no packages".to_string()),
+            Err(e) => Err(format!("it isn't a package index ({e})")),
+        };
+        match http.mirror_checked(&url, &local, &is_index) {
             Ok(true) => {}
             Ok(false) => anyhow::bail!("Cannot fetch {url}"),
             Err(e) if e.downcast_ref::<crate::http::Unreachable>().is_some() && local.is_file() => {
@@ -756,6 +763,33 @@ mod freshness_tests {
         let e = mirror_index(&http, &cache, &gone, Duration::ZERO, false).err().unwrap().to_string();
         assert!(e.starts_with("Cannot fetch"), "{e}");
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// a 200 that isn't an index doesn't replace the copy, which answers
+    #[test]
+    fn a_download_that_is_no_index_keeps_the_copy() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mirror = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let mut s = s.unwrap();
+                let _ = s.read(&mut [0u8; 4096]).unwrap();
+                let page = "<html>Please sign in</html>";
+                s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()).as_bytes()).unwrap();
+            }
+        });
+        let cache = cache_with_copy("page", &mirror);
+        let local = cache_path_for(&cache, &mirror).join("02packages.details.txt.gz");
+        let before = std::fs::read(&local).unwrap();
+        let idx = mirror_index(&Http::with_retries(0), &cache, &mirror, Duration::ZERO, false).unwrap();
+        assert!(idx.lookup("Old").is_some());
+        assert_eq!(std::fs::read(&local).unwrap(), before, "the copy is as it was");
+        let left: Vec<_> = std::fs::read_dir(local.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains(".tmp.")).collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&cache);
+        let e = mirror_index(&Http::with_retries(0), &cache, &mirror, Duration::ZERO, false).err().unwrap().to_string();
+        assert!(e.contains("sent something else"), "with no copy it's an error: {e}");
     }
 
     /// the copy is reused without a request within `max_age`, and always when offline

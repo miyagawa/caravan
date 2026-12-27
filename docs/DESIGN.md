@@ -368,7 +368,13 @@ and exits with a failure status if any suite fails.
   isn't fresh. When the check fails in a way that can pass (`http::Unreachable`: no
   connection, a timeout, a 5xx or 429, after the retries) and there is a copy, the copy is
   used and one warning a run names the index; a 404 or 410 is an error, since the index is
-  gone, and so is any failure with no copy. An Offline Picker (--cached) makes no request
+  gone, and so is any failure with no copy. A refused proxy counts as not reached. A download
+  is read before it replaces the copy (`Http::mirror_checked`): a 200 that isn't an index
+  (a login page, a file cut short) leaves the copy and its validators as they were, and is
+  taken as the server not reached. The validators are kept with the url that sent the copy,
+  the end of the redirects, without its login, and go back to that url alone; the copy and
+  its validators are replaced under a lock on their directory. A redirect with no Location
+  to follow, or another 3xx, is an error, never the file. An Offline Picker (--cached) makes no request
   for an index: the copy, or an error. The request sends back the ETag and Last-Modified the server gave for the copy (kept in
   `<file>.validators` next to it; with none, it's fetched whole), not the copy's download
   time, which would miss an index republished with an older mtime, as a private mirror
