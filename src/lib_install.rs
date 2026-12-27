@@ -123,8 +123,13 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     for spec in &a.resolver {
         match engine::Lookup::parse(spec, &default_mirror) {
             Ok(l) => resolvers.push(l),
+            // as cpm dies: the message alone, and perl's exit status
+            Err(crate::resolve::picker::BadResolver { msg, status: Some(status) }) => {
+                eprintln!("{msg}");
+                return ExitCode::from(status);
+            }
             Err(e) => {
-                eprintln!("! {e}");
+                eprintln!("! {}", e.msg);
                 return ExitCode::from(2);
             }
         }

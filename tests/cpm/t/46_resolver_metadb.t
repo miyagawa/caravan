@@ -108,15 +108,48 @@ subtest 'metadb,MIRROR' => sub () {
     isnt $r->exit, 0, "one argument is the mirror: the default MetaDB is asked";
     is $db_log->slurp . $mirror_log->slurp, "", "neither server was asked for anything";
 
-    # a module it knows is downloaded from the given mirror, which hasn't got it
-    $r = cpm_install "--no-default-resolvers", "--resolver", "metadb,$from", "common::sense";
-    like $mirror_log->slurp, qr{^/authors/id/M/ML/MLEHMANN/common-sense-\S+\.tar\.gz$}m, "the default MetaDB's answer is fetched from MIRROR";
+    $r = cpm_install "--no-default-resolvers", "--resolver", "metadb,0,$from", "Bead::Test::OnMetaDB";
+    isnt $r->exit, 0, "a URI of 0 is the default MetaDB too";
+    is $db_log->slurp . $mirror_log->slurp, "", "neither server was asked for anything";
 };
 
-subtest 'a mirror directory that does not exist' => sub () {
-    my $r = cpm_install "--resolver", "metadb,$uri,/no/such/mirror", "Bead::Test::OnMetaDB";
+subtest 'the mirror is the only place a release comes from' => sub () {
+    # the default MetaDB knows common::sense, and the given mirror hasn't got it: no other
+    # mirror stands in, not --mirror either
+    for my $args (["--resolver", "metadb,$from", "--mirror", "https://cpan.metacpan.org/"], ["--resolver", "metadb", "--mirror", $from]) {
+        $mirror_log->spew("");
+        my $r = cpm_install "--no-default-resolvers", @$args, "common::sense";
+        isnt $r->exit, 0, "@$args: the install fails";
+        ok !$r->installed_like(qr/^common-sense-/), "nothing is installed";
+        my @asked = $mirror_log->lines({ chomp => 1 });
+        ok @asked && !grep(!m{^/authors/id/M/ML/MLEHMANN/common-sense-[\d.]+\.tar\.gz$}, @asked), "the mirror was asked for the release, and for nothing else" or diag explain \@asked;
+    }
+};
+
+subtest 'why a lookup failed' => sub () {
+    my @resolver = ("--no-default-resolvers", "--resolver", "metadb,$uri,$from");
+    my $r = cpm_install @resolver, "Bead::Test::NotOnMetaDB";
     isnt $r->exit, 0;
-    like $r->err, qr{/no/such/mirror/: No such directory\.};
+    like $r->log, qr{MetaDB, 404 Not Found, \Q${uri}package/Bead::Test::NotOnMetaDB\E$}m, "no such package";
+
+    $r = cpm_install @resolver, "Bead::Test::OnMetaDB~<1.0";
+    isnt $r->exit, 0;
+    like $r->log, qr{MetaDB, found versions 1\.5,1\.4, but they do not satisfy < ?1\.0, \Q${uri}history/Bead::Test::OnMetaDB\E$}m, "no release in the range";
+
+    $r = cpm_install @resolver, "Bead::Test::OnMetaDB~2";
+    isnt $r->exit, 0;
+    like $r->log, qr{MetaDB, found version 1\.5, but it does not satisfy 2, \Q${uri}package/Bead::Test::OnMetaDB\E$}m, "the latest is too old";
+};
+
+subtest 'a mirror that is not a directory' => sub () {
+    my $r = cpm_install "--resolver", "metadb,$uri,/no/such/mirror", "Bead::Test::OnMetaDB";
+    is $r->exit >> 8, 2, "exit status: ENOENT, as perl's die gives it";
+    is $r->err, "/no/such/mirror/: No such directory.\n", "cpm's message, and nothing else";
+
+    my $file = Path::Tiny->tempfile;
+    $r = cpm_install "--resolver", "metadb,$file", "Bead::Test::OnMetaDB";
+    is $r->exit >> 8, 20, "a file: ENOTDIR";
+    is $r->err, "$file/: No such directory.\n";
 };
 
 done_testing;

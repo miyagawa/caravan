@@ -39,8 +39,8 @@ pub enum Lookup {
     Owner(String),
     /// CPAN MetaDB (version ranges; a plain lookup is answered from the first mirror's index)
     MetaDB,
-    /// cpm's `--resolver metadb,URI,MIRROR`: the CPAN MetaDB at `uri`, asked for every
-    /// lookup, and the mirror its answers are fetched from
+    /// cpm's `--resolver metadb[,URI,MIRROR]`: the CPAN MetaDB at `uri`, and the one
+    /// mirror its answers are fetched from
     MetaDBAt { uri: String, mirror: String },
     /// MetaCPAN (dev releases, version ranges)
     MetaCPAN,
@@ -55,7 +55,7 @@ pub enum Lookup {
 impl Lookup {
     /// cpm's `--resolver` syntax: `02packages[,URL]`, `02packages,FILE[,MIRROR]`,
     /// `metadb[,MIRROR]`, `metadb,URI,MIRROR`, `metacpan`.
-    pub fn parse(spec: &str, default_mirror: &str) -> Result<Lookup, String> {
+    pub fn parse(spec: &str, default_mirror: &str) -> Result<Lookup, BadResolver> {
         let mut parts = spec.splitn(3, ',');
         // cpm matches its own resolvers' names without regard to case
         let kind = parts.next().unwrap_or_default().to_ascii_lowercase();
@@ -78,28 +78,29 @@ impl Lookup {
                 let pins: Option<Vec<(String, String)>> = spec.split(',').skip(1).map(|p| p.split_once('@').map(|(m, v)| (m.to_string(), v.to_string()))).collect();
                 match pins {
                     Some(p) if !p.is_empty() => Ok(Lookup::Fixed(p)),
-                    _ => Err(format!("{spec}: use Fixed,Module@version[,...]")),
+                    _ => Err(BadResolver::usage(format!("{spec}: use Fixed,Module@version[,...]"))),
                 }
             }
             // cpm's arguments, as Perl's split gives them (no trailing empty ones): none is
-            // the default MetaDB and --mirror; one is the mirror; two or more, URI then mirror
+            // the default MetaDB and --mirror; one is the mirror; two or more, URI then
+            // mirror. A URI that's false to Perl ("", "0") is the default one.
             "metadb" => {
                 let mut args: Vec<&str> = spec.split(',').skip(1).collect();
                 while args.last().is_some_and(|a| a.is_empty()) {
                     args.pop();
                 }
                 let (uri, mirror) = match args[..] {
-                    [] => return Ok(Lookup::MetaDB),
+                    [] => ("", default_mirror),
                     [mirror] => ("", mirror),
                     [uri, mirror, ..] => (uri, mirror),
                 };
-                let uri = if uri.is_empty() { DEFAULT_CPANMETADB } else { uri };
+                let uri = if uri.is_empty() || uri == "0" { DEFAULT_CPANMETADB } else { uri };
                 Ok(Lookup::MetaDBAt { uri: uri.to_string(), mirror: normalize_mirror(mirror)? })
             }
             // cpm's snapshot resolver: the index bead cpm hands over (Picker::set_pins_index)
             "snapshot" => Ok(Lookup::Pins { name: "cpanfile.snapshot".into(), strict: false }),
             "metacpan" => Ok(Lookup::MetaCPAN),
-            other => Err(format!("unknown resolver '{other}': use 02packages[,URL], metadb or metacpan")),
+            other => Err(BadResolver::usage(format!("unknown resolver '{other}': use 02packages[,URL], metadb or metacpan"))),
         }
     }
 }
@@ -107,16 +108,38 @@ impl Lookup {
 /// cpm's MetaDB resolver's default `uri`
 const DEFAULT_CPANMETADB: &str = "https://cpanmetadb.plackperl.org/v1.0/";
 
+/// A `--resolver` that can't be used
+#[derive(Debug, PartialEq)]
+pub struct BadResolver {
+    pub msg: String,
+    /// where cpm dies with the message alone: the exit status perl gives it (the errno of
+    /// the call that failed, 255 without one)
+    pub status: Option<u8>,
+}
+
+impl BadResolver {
+    fn usage(msg: String) -> BadResolver {
+        BadResolver { msg, status: None }
+    }
+}
+
 /// cpm's `normalize_mirror`: an http(s) url as given; anything else a directory (with or
 /// without `file://`), which must exist, as its absolute `file://` url
-fn normalize_mirror(mirror: &str) -> Result<String, String> {
+fn normalize_mirror(mirror: &str) -> Result<String, BadResolver> {
     let mirror = mirror.trim_end_matches('/');
     if mirror.starts_with("http://") || mirror.starts_with("https://") {
         return Ok(mirror.to_string());
     }
     let dir = format!("{}/", mirror.strip_prefix("file://").unwrap_or(mirror));
-    if !Path::new(&dir).is_dir() {
-        return Err(format!("{dir}: No such directory."));
+    // perl's `-d`, whose errno is the status `die` exits with
+    let errno = match std::fs::metadata(&dir) {
+        Ok(m) if m.is_dir() => None,
+        Ok(_) => Some(0),
+        Err(e) => Some(e.raw_os_error().unwrap_or(0)),
+    };
+    if let Some(errno) = errno {
+        let status = u8::try_from(errno).ok().filter(|s| *s != 0).unwrap_or(255);
+        return Err(BadResolver { msg: format!("{dir}: No such directory."), status: Some(status) });
     }
     let abs = std::path::absolute(&dir).unwrap_or_else(|_| PathBuf::from(&dir));
     let url = crate::http::file_url(&abs);
@@ -1154,18 +1177,25 @@ impl Picker {
     /// comes last, so a DarkPAN's copy of the release wins (cpanminus #703); under
     /// mirror-only or offline it isn't used.
     pub(crate) fn cpan_module_from(&self, found: &Found, mirror: Option<&str>) -> Dist {
-        self.cpan_module_as(found, mirror, false)
+        self.cpan_module_as(found, mirror, false, false)
     }
 
     /// `cpan_module_from` for a lookup service's answer (cpanmetadb, MetaCPAN: `mirror` is
     /// the default they answer for): the default's archive chain and the host they name, even
     /// when an index in the list has the default's URL
     fn cpan_module_from_service(&self, found: &Found, mirror: Option<&str>) -> Dist {
-        self.cpan_module_as(found, mirror, true)
+        self.cpan_module_as(found, mirror, true, false)
     }
 
-    fn cpan_module_as(&self, found: &Found, mirror: Option<&str>, service: bool) -> Dist {
+    /// A dist that downloads from `mirror` and nowhere else: what cpm's metadb resolver
+    /// answers with (one uri, built from its own mirror)
+    fn cpan_module_only(&self, found: &Found, mirror: &str) -> Dist {
+        self.cpan_module_as(found, Some(mirror), false, true)
+    }
+
+    fn cpan_module_as(&self, found: &Found, mirror: Option<&str>, service: bool, only: bool) -> Dist {
         let (mut mirrors, public, exclusive) = match &self.plan {
+            _ if only => (mirror.map(str::to_string).into_iter().collect(), false, true),
             // the main CLI: a pinned module's archive from its index alone; one found
             // on a private index from that index; public CPAN's from its archive chain; one
             // whose index isn't known (a snapshot's pin) from the indexes in order
@@ -1322,26 +1352,57 @@ impl Picker {
         None
     }
 
-    /// cpm's `--resolver metadb,URI,MIRROR`: the MetaDB at `uri` is asked each time (its
-    /// data isn't a mirror's 02packages), and what it names is fetched from `mirror`, an
-    /// older release too (cpm builds every uri from the resolver's mirror)
+    /// cpm's `--resolver metadb[,URI,MIRROR]`: the MetaDB at `uri` is asked, and what it
+    /// names is fetched from `mirror` alone, an older release too (cpm builds every uri
+    /// from the resolver's mirror). A failure says what cpm's resolver says.
     fn search_cpanmetadb_at(&self, job: &mut Job, tally: &mut Tally, uri: &str, mirror: &str, module: &str, version: Option<&str>) -> Option<Dist> {
         let vs = version.unwrap_or("");
-        let shown = redact_uri(uri);
+        let ranged = with_version_range(version);
+        let base = format!("{}/", uri.trim_end_matches('/'));
         job.emit(&Event::Resolving { module, via: Via::MetaDB });
-        job.chat(&format!("Searching {module} ({vs}) on cpanmetadb {shown} ...\n"));
-        let found = {
-            let _g = self.gate.acquire();
-            let r = index::search_cpanmetadb(self.http(), uri, module, if with_version_range(version) { version } else { None }, self.metadb_newest_first);
-            self.asked(tally, r)
-        };
-        if let Some(mut f) = found {
-            f.download_uri = None;
-            if self.fitting(job, Some(f.clone()), version, None).is_some() {
-                return Some(self.cpan_module_from(&f, Some(mirror)));
+        // the default MetaDB serves CPAN's 02packages: the shortcut `search_cpanmetadb` takes
+        if base == DEFAULT_CPANMETADB
+            && !self.dev_release
+            && is_cpan_mirror(mirror)
+            && let Ok(idx) = self.index(mirror)
+        {
+            job.chat(&format!("Searching {module} ({vs}) on packages index ...\n"));
+            if let Some(found) = idx.lookup(module)
+                && (!ranged || satisfy_version(found.version.as_deref().unwrap_or(""), vs))
+            {
+                return self.fitting(job, Some(found.clone()), version, None).map(|_| self.cpan_module_only(&found, mirror));
             }
         }
-        job.fail(&format!("Finding {module} on cpanmetadb {shown} failed."), false);
+        job.chat(&redact_uri(&format!("Searching {module} ({vs}) on cpanmetadb {base} ...\n")));
+        let answer = {
+            let _g = self.gate.acquire();
+            match index::ask_cpanmetadb(self.http(), &base, module, if ranged { version } else { None }, self.metadb_newest_first) {
+                Ok(a) => {
+                    tally.answered = true;
+                    a
+                }
+                Err(e) => {
+                    let e = redact_uri(&e.to_string());
+                    self.note(&format!("! {e}\n"));
+                    tally.failed(&e);
+                    job.fail(&format!("MetaDB, {e}"), false);
+                    return None;
+                }
+            }
+        };
+        let why = match answer {
+            index::MetaDbAnswer::Found(mut f) => {
+                f.download_uri = None;
+                let v = f.version.clone().unwrap_or_default();
+                if satisfy_version(&v, version.unwrap_or("0")) {
+                    return Some(self.cpan_module_only(&f, mirror));
+                }
+                format!("found version {v}, but it does not satisfy {vs}, {base}package/{module}")
+            }
+            index::MetaDbAnswer::Missing(url) => format!("404 Not Found, {url}"),
+            index::MetaDbAnswer::Unsatisfied(versions, url) => format!("found versions {}, but they do not satisfy {vs}, {url}", versions.join(",")),
+        };
+        job.fail(&redact_uri(&format!("MetaDB, {why}")), false);
         None
     }
 
@@ -1834,8 +1895,9 @@ mod tests {
     fn metadb_resolver_arguments() {
         let at = |uri: &str, mirror: &str| Ok(Lookup::MetaDBAt { uri: uri.into(), mirror: mirror.into() });
         let parse = |spec: &str| Lookup::parse(spec, "https://cpan.metacpan.org/");
-        assert_eq!(parse("metadb"), Ok(Lookup::MetaDB));
-        assert_eq!(parse("MetaDB,"), Ok(Lookup::MetaDB), "Perl's split drops trailing empty fields");
+        assert_eq!(parse("metadb"), at(DEFAULT_CPANMETADB, "https://cpan.metacpan.org"), "--mirror, normalized");
+        assert_eq!(parse("MetaDB,"), at(DEFAULT_CPANMETADB, "https://cpan.metacpan.org"), "Perl's split drops trailing empty fields");
+        assert_eq!(parse("metadb,0,http://mirror.example"), at(DEFAULT_CPANMETADB, "http://mirror.example"), "a URI of 0 is false to Perl");
         assert_eq!(parse("metadb,http://mirror.example/"), at(DEFAULT_CPANMETADB, "http://mirror.example"));
         assert_eq!(parse("metadb,http://db.example/v1.0,http://mirror.example"), at("http://db.example/v1.0", "http://mirror.example"));
         assert_eq!(parse("metadb,,http://mirror.example"), at(DEFAULT_CPANMETADB, "http://mirror.example"), "an empty URI is the default");
@@ -1847,7 +1909,16 @@ mod tests {
         let url = crate::http::file_url(&real);
         assert_eq!(parse(&format!("metadb,{}", real.display())), at(DEFAULT_CPANMETADB, &url));
         assert_eq!(parse(&format!("metadb,http://db.example/,file://{}/", real.display())), at("http://db.example/", &url));
-        assert_eq!(parse("metadb,/no/such/dir"), Err("/no/such/dir/: No such directory.".into()));
+        assert_eq!(parse("metadb,/no/such/dir"), Err(BadResolver { msg: "/no/such/dir/: No such directory.".into(), status: Some(libc::ENOENT as u8) }));
+        let file = real.join("file");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(parse(&format!("metadb,{}", file.display())), Err(BadResolver { msg: format!("{}/: No such directory.", file.display()), status: Some(libc::ENOTDIR as u8) }));
+        std::fs::remove_file(&file).unwrap();
+        // --mirror as a directory, relative too: the resolver's mirror is its absolute url
+        assert_eq!(Lookup::parse("metadb", &real.display().to_string()), at(DEFAULT_CPANMETADB, &url));
+        let cwd = crate::http::file_url(&std::env::current_dir().unwrap());
+        assert_eq!(Lookup::parse("metadb", "."), at(DEFAULT_CPANMETADB, &cwd));
+        assert_eq!(Lookup::parse("metadb", "file://./"), at(DEFAULT_CPANMETADB, &cwd));
         std::fs::remove_dir(&dir).unwrap();
     }
 
