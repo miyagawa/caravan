@@ -112,6 +112,7 @@ dependencies = [
  "tar",
  "toml",
  "ureq",
+ "url",
  "webpki-roots 0.26.11",
  "yaml-rust2",
  "zip",

@@ -381,9 +381,8 @@ impl Http {
                 .timeout_connect(Duration::from_secs(30))
                 .timeout_read(Duration::from_secs(120))
                 .try_proxy_from_env(false)
-                // a redirect keeps the Authorization header (a .netrc login, the url's) only
-                // to the same host, over https; to another host, it goes
-                .redirect_auth_headers(ureq::RedirectAuthHeaders::SameHost)
+                // redirects are followed in `call`, which decides where a login may go
+                .redirects(0)
                 .tls_config(tls_config())
         };
         let first = |names: &[&'static str]| names.iter().find_map(|&k| env(k).filter(|v| !v.trim().is_empty()).map(|v| (k, v.trim().to_string())));
@@ -456,8 +455,8 @@ impl Http {
         }
         crate::trace::HTTP_REQUESTS.add(1);
         retrying(url, self.retries, || {
-            let (req, proxy) = self.request(url)?;
-            match req.call() {
+            let (resp, proxy) = self.call(url, &[])?;
+            match resp {
                 Ok(resp) => {
                     let mut buf = vec![];
                     body(url, resp).read_to_end(&mut buf).map_err(Fail::Retry)?;
@@ -473,11 +472,15 @@ impl Http {
     /// rate limit is 60 an hour per IP, which shared CI runners run out of). Only bead's
     /// own variable: a GITHUB_TOKEN or GH_TOKEN in the environment is never sent. It asks for
     /// gzip, except for a file that's compressed already (see `body`).
-    fn request(&self, url: &str) -> Result<(ureq::Request, Option<&str>), Fail> {
+    /// With `auth` false (a redirect to somewhere else) no login is sent.
+    fn request(&self, url: &str, auth: bool) -> Result<(ureq::Request, Option<&str>), Fail> {
         let (agent, proxy) = self.agent_for(url)?;
         let mut req = agent.get(url);
         if !compressed_file(url) {
             req = req.set("Accept-Encoding", "gzip");
+        }
+        if !auth {
+            return Ok((req, proxy));
         }
         if let Some(auth) = self.netrc_auth(url) {
             req = req.set("Authorization", &auth);
@@ -490,10 +493,45 @@ impl Http {
         Ok((req, proxy))
     }
 
+    /// Send a GET for `url` with `headers`, following up to five redirects. A redirect gets
+    /// the login (a .netrc entry, the url's own user and password) only when it stays on
+    /// the url's scheme, host and port, or moves from http to https on the same host: a
+    /// server on another port of the host is another server. The response, or ureq's error
+    /// for a 4xx or 5xx, and the proxy the last request went through.
+    fn call(&self, url: &str, headers: &[(&str, String)]) -> Result<(std::result::Result<ureq::Response, ureq::Error>, Option<&str>), Fail> {
+        let mut at = url.to_string();
+        for _ in 0..=5 {
+            let (mut req, proxy) = self.request(&at, at == url || same_server(url, &at))?;
+            for (k, v) in headers {
+                req = req.set(k, v);
+            }
+            let resp = match req.call() {
+                Ok(resp) if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) => resp,
+                r => return Ok((r, proxy)),
+            };
+            let from = url::Url::parse(&at).ok();
+            let Some(mut next) = resp.header("Location").and_then(|l| from?.join(l).ok()) else { return Ok((Ok(resp), proxy)) };
+            // the url's own login goes along where a login may
+            match url::Url::parse(url) {
+                Ok(first) if same_server(url, next.as_str()) && next.username().is_empty() => {
+                    let _ = next.set_username(first.username());
+                    let _ = next.set_password(first.password());
+                }
+                Ok(_) if !same_server(url, next.as_str()) => {
+                    let _ = next.set_username("");
+                    let _ = next.set_password(None);
+                }
+                _ => {}
+            }
+            at = next.into();
+        }
+        Err(Fail::Fatal(anyhow!("too many redirects")))
+    }
+
     /// `Authorization: Basic` for an http(s) url whose host has a login in .netrc, when the
     /// url has no password of its own (with a user, the entry for that user). Over plain
     /// http it's sent too, as curl sends it (a DarkPAN on a private network), and said once
-    /// per host. A redirect to another host doesn't carry it (`redirect_auth_headers`).
+    /// per host. A redirect to another server doesn't carry it (`call`).
     fn netrc_auth(&self, url: &str) -> Option<String> {
         let (scheme, rest) = url.split_once("://")?;
         let scheme = scheme.to_ascii_lowercase();
@@ -560,8 +598,8 @@ impl Http {
             return Ok(true);
         }
         retrying(url, self.retries, || {
-            let (req, proxy) = self.request(url)?;
-            match req.call() {
+            let (resp, proxy) = self.call(url, &[])?;
+            match resp {
                 Ok(resp) => {
                     let mut f = std::fs::File::create(tmp).map_err(|e| Fail::Fatal(e.into()))?;
                     std::io::copy(&mut body(url, resp), &mut f).map_err(Fail::Retry)?;
@@ -603,11 +641,8 @@ impl Http {
         crate::trace::HTTP_REQUESTS.add(1);
         crate::trace::mark(|| format!("mirror {url}"));
         retrying(url, self.retries, || {
-            let (mut req, proxy) = self.request(url)?;
-            for (k, v) in &headers {
-                req = req.set(k, v);
-            }
-            match req.call() {
+            let (resp, proxy) = self.call(url, &headers)?;
+            match resp {
                 // ureq turns only 4xx/5xx into errors: a 304 comes back as a response with an
                 // empty body, which must not replace the copy. The copy is as new as the
                 // server's: its validators say when that was last asked (`checked_at`), and
@@ -641,6 +676,14 @@ impl Http {
             }
         })
     }
+}
+
+/// Whether a redirect from `from` to `to` stays with the same server: the same scheme, host
+/// and port, or the host's https from its http, each on its default port
+fn same_server(from: &str, to: &str) -> bool {
+    let (Ok(a), Ok(b)) = (url::Url::parse(from), url::Url::parse(to)) else { return false };
+    a.host_str() == b.host_str()
+        && (a.scheme() == b.scheme() && a.port_or_known_default() == b.port_or_known_default() || a.scheme() == "http" && b.scheme() == "https" && a.port().is_none() && b.port().is_none())
 }
 
 /// A note on stderr, once a run for each `key`
@@ -1215,6 +1258,18 @@ mod tests {
         assert_eq!(auth(&reqs[3]), Some(b("dave", "").as_str()), "a user with no login there: the url's, as ureq sends it");
         assert_eq!(auth(&reqs[4]), Some(b("alice", "s3cret").as_str()));
         assert_eq!(auth(&elsewhere.join().unwrap()[0]), None, "not to the redirect's host, though .netrc has one for it");
+    }
+
+    #[test]
+    fn redirect_to_the_same_server() {
+        let same = super::same_server;
+        assert!(same("http://h:8080/a", "http://h:8080/b"));
+        assert!(same("https://h/a", "https://h:443/b"));
+        assert!(same("http://h/a", "https://h/a"), "the host's https");
+        assert!(!same("http://h:8080/a", "http://h:9090/a"), "another port");
+        assert!(!same("https://h/a", "http://h/a"), "down to http");
+        assert!(!same("http://h:8080/a", "https://h/a"));
+        assert!(!same("http://h/a", "http://other/a"));
     }
 
     /// a .netrc others can read isn't used

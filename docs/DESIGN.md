@@ -534,7 +534,9 @@ variable named like a secret (`TOKEN`, `KEY`, `PASSWORD`, ...) or whose value is
 letters-and-digits word is listed by name only.
 A mirror login from `.netrc` (`netrc.rs`, cpanminus #302) is only ever an
 Authorization header on the request (`Http::netrc_auth`), never part of a url, so no log or
-event line can carry it; ureq drops the header on a redirect to another host.
+event line can carry it. bead follows redirects itself (`Http::call`), and sends a login
+(this header, or the url's own user and password) on only when the redirect stays on the
+same scheme, host and port, or goes from the host's http to its https.
 The renderers (`event.rs`):
 
 - `Cpanm`: cpanm's lines, honoring each front end's -q/-v. The cpanm, Carmel and
