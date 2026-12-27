@@ -15,7 +15,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # The perls actions-setup-perl installs, from the same tarballs (src/versions/perl.json),
-# at the prefix they're built for. 5.34 is the test job's perl, 5.24 the perls job's.
+# at the prefix they're built for. 5.42 is the test job's perl, 5.24 the perls job's.
 RUN set -e; \
     get() { \
       v=$1 sum=$2; \
@@ -27,7 +27,7 @@ RUN set -e; \
       rm /tmp/perl.tar.zstd; \
       "/opt/hostedtoolcache/perl/$v/x64/bin/perl" -v >/dev/null; \
     }; \
-    get 5.34.3 b87d79c73a6b71d02789d9e3268592546b5bda6c4dd04472810d10fd80a02534; \
+    get 5.42.2 527eda904e0580325cfd84397fd551acb322009ee7ce083d52f0a49f1c241a86; \
     get 5.24.4 81be755facce3c145fe284046c8d8eb830887e53467e872d73d94cbd2043821d
 
 # actions-setup-perl puts its own fatpacked cpanm on PATH; tests/bin/setup-deps uses it

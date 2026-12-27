@@ -2,7 +2,7 @@
 # Run CI for one commit on a Docker host over ssh, in a fresh container.
 #   ci/run-remote [-o DIR] [-r] <commit>
 # Runs what .github/workflows/ci.yml runs: cargo build, clippy, cargo test, the scratch
-# perl, the five suites on perl 5.34, and the carmel, cpm and bead suites on perl 5.24.
+# perl, the five suites on perl 5.42, and the carmel, cpm and bead suites on perl 5.24.
 # Each step logs a "=== PASS name" or "=== FAIL name" line. The log streams here and is
 # saved, with a per-step summary and any build logs, under DIR (default
 # target/ci/<sha>-<time>). Exits 0 only if every step passed.
@@ -62,9 +62,9 @@ cat > "$tmp/steps.sh" <<'STEPS'
 #!/bin/bash
 set -u
 mkdir /home/ci/work && tar -xf /in/src.tar -C /home/ci/work && cd /home/ci/work || exit 1
-P534=/opt/hostedtoolcache/perl/5.34.3/x64/bin
+P542=/opt/hostedtoolcache/perl/5.42.2/x64/bin
 P524=/opt/hostedtoolcache/perl/5.24.4/x64/bin
-export PATH="$P534:$PATH"
+export PATH="$P542:$PATH"
 scratch=$(sed -n 's/^ *SCRATCH_PERL_VERSION: *"\([^"]*\)".*/\1/p' .github/workflows/ci.yml | head -1)
 scratch=${scratch:-5.36.0.1}
 summary=/out/summary.txt
@@ -113,11 +113,11 @@ if step "cargo build --release" cargo build --release; then
   step "cargo clippy --release -- -D warnings" cargo clippy --release -- -D warnings
   step "cargo test --release" cargo test --release
   step "tests/bin/build-scratch-perl $scratch" tests/bin/build-scratch-perl "$scratch"
-  if step "test deps (perl 5.34)" deps; then
-    step "prove cpanm (perl 5.34)" suite cpanm BEAD_TEST_REQUIRE_SCRATCH_PERL=1
-    for s in carmel carton cpm bead; do step "prove $s (perl 5.34)" suite "$s"; done
+  if step "test deps (perl 5.42)" deps; then
+    step "prove cpanm (perl 5.42)" suite cpanm BEAD_TEST_REQUIRE_SCRATCH_PERL=1
+    for s in carmel carton cpm bead; do step "prove $s (perl 5.42)" suite "$s"; done
   fi
-  export PATH="$P524:${PATH#"$P534:"}"
+  export PATH="$P524:${PATH#"$P542:"}"
   if step "test deps (perl 5.24)" deps; then
     for s in carmel cpm bead; do step "prove $s (perl 5.24)" suite "$s"; done
   fi

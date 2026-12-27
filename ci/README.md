@@ -13,7 +13,7 @@ BEAD_GITHUB_TOKEN=... ci/run-remote HEAD # pass a GitHub token to the tests, as 
 A run sends `git archive <commit>` to the host and runs, in order: `cargo build
 --release`, `cargo clippy --release -- -D warnings`, `cargo test --release`,
 `tests/bin/build-scratch-perl`, the five suites (`tests/bin/prove <suite> -- -j4 -r t`) on
-perl 5.34, then the carmel, cpm and bead suites on perl 5.24 with the same build (the
+perl 5.42, then the carmel, cpm and bead suites on perl 5.24 with the same build (the
 `perls` job; its `latest` perl isn't run). Every step prints `=== PASS <step>` or
 `=== FAIL <step>`. A failed build stops the run; any other failure doesn't. The output
 directory gets `ci.log`, `summary.txt` (status and seconds per step) and, when something

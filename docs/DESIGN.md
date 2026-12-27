@@ -1282,7 +1282,7 @@ Fixed in the shared resolver along the way (Carmel benefits too):
 `bead perl` manages perls the uv way: no shims, and front ends pick the perl directly.
 
 Minimum perl (PER-146). These rules cover the target perl, not bead, and apply to every
-command and front end alike. 5.24 and newer is supported; CI runs the five suites on 5.34 and the carmel, cpm and bead suites
+command and front end alike. 5.24 and newer is supported; CI runs the five suites on 5.42 and the carmel, cpm and bead suites
 on 5.24 and the newest perl (the `perls` job, with the `test` job's build). Following the
 toolchain's Lyon amendment, bead may require a perl that's been out ten years (5.26 from
 mid-2027); the minimum is raised deliberately, at most once a year. 5.12 to 5.22 is expected to
