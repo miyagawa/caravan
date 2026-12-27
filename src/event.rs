@@ -203,6 +203,8 @@ pub struct Change {
     /// the commit a dist from git was built from, before and after (PER-237)
     pub old_commit: Option<String>,
     pub new_commit: Option<String>,
+    /// pinned only for this cpanfile feature, which the install didn't select: not on @INC
+    pub feature: Option<String>,
 }
 
 impl Change {
@@ -220,7 +222,11 @@ impl Change {
             (None, None, _) => format!("   {}", self.name),
         };
         // a dist without a version (from a directory)
-        line.trim_end().to_string()
+        let line = line.trim_end().to_string();
+        match (&self.new, &self.feature) {
+            (Some(_), Some(f)) => format!("{line} (feature {f}, not selected)"),
+            _ => line,
+        }
     }
 }
 
@@ -1203,7 +1209,7 @@ mod tests {
     }
 
     fn change(name: &str, old: Option<&str>, new: Option<&str>, direct: bool) -> Change {
-        Change { name: name.into(), old: old.map(String::from), new: new.map(String::from), direct, old_commit: None, new_commit: None }
+        Change { name: name.into(), old: old.map(String::from), new: new.map(String::from), direct, old_commit: None, new_commit: None, feature: None }
     }
 
     #[test]
@@ -1235,6 +1241,10 @@ mod tests {
         assert_eq!(git("", "").line(), " ~ Try-Tiny: 3f2a9c1 -> 8b0e7d2");
         assert_eq!(Change { old_commit: None, ..git("0.32", "0.32") }.line(), " ~ Try-Tiny 0.32: git 8b0e7d2");
         assert_eq!(Change { old_commit: Some(c2.clone()), ..git("0.32", "0.33") }.line(), " ~ Try-Tiny 0.32 -> 0.33");
+        // pinned for a feature the install didn't select
+        let json = Change { feature: Some("json".into()), ..change("Cpanel-JSON-XS", None, Some("4.86"), false) };
+        assert_eq!(json.line(), " + Cpanel-JSON-XS 4.86 (feature json, not selected)");
+        assert_eq!(Change { new: None, old: Some("4.86".into()), ..json }.line(), " - Cpanel-JSON-XS 4.86");
         let gits = [git("0.32", "0.32")];
         let v = Json::value(0, &Event::Summary { dists: 1, runtime: 1, built: 1, secs: 0.5, changes: &gits });
         assert_eq!(v["added"], serde_json::json!([format!("Try-Tiny 0.32 #{c2}")]));

@@ -1,6 +1,7 @@
 # bead: a cpanfile feature named like a phase (`feature 'test'`) is not the test phase
 # (PER-189). Leaving the feature out keeps the test phase on @INC, and choosing the feature
-# puts its runtime requirements into local/ without --with-test.
+# puts its runtime requirements into local/ without --with-test. The install's summary marks
+# a dist pinned only for the feature it didn't choose.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -30,7 +31,11 @@ my $exec = sub {
 };
 
 $app->cmd_ok($bead, "install");
+my $said = $app->stderr;
 is $exec->(), "yes,yes,no", "the feature isn't chosen; the test phase is still on \@INC";
+like $said, qr/^ \+ Class-Accessor-Lite \S+ \(feature test, not selected\)$/m, "the summary says the feature's dist isn't on \@INC" or diag $said;
+like $said, qr/^ \+ Hash-MultiValue \S+$/m, "... and not a test phase one's";
+like $said, qr/^ \+ Try-Tiny \S+$/m;
 
 $app->cmd_ok($bead, "install", "--feature", "test", "--local");
 is $in->("local"), "runtime,feature", "--feature test: its requirements go into local/, the test phase doesn't";

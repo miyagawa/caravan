@@ -552,7 +552,9 @@ reused is every resolved dist not built in this run (already in the artifact rep
 for this project or another). The main CLI says `Up to date (36 dists)` instead when nothing
 was built and nothing changed (the front ends keep the count and time), and holds the
 rollout's `Copied N dists into DIR` back until after the summary (`App::report_copied`).
-`bead tool upgrade` builds a tool afresh, so every dist would be a `+` line: it hides the
+A change for a dist pinned only for a feature the install didn't select (in that feature's
+runtime closure, not in `runtime_set`) is marked `(feature json, not selected)`
+(`App::mark_unselected_features`). `bead tool upgrade` builds a tool afresh, so every dist would be a `+` line: it hides the
 summary (`event::hide_summary`) and says only what came of it (`Foo 1.0 is up to date`,
 `Upgraded Foo 1.0 -> 1.1`). A script environment with no modules (`bead run -e` outside a
 project) installs with -q. Up to 10 changes are listed; past that, the ones for the

@@ -684,7 +684,7 @@ fn dist_changes(old: &[(String, Option<String>)], new: &[(String, Option<String>
     for (d, is_old) in old.iter().filter(|d| !news.contains(d)).map(|d| (d, true)).chain(new.iter().filter(|d| !olds.contains(d)).map(|d| (d, false))) {
         let (dist, commit) = d;
         let (name, v) = split(dist);
-        let c = by_name.entry(name.clone()).or_insert_with(|| crate::event::Change { name, old: None, new: None, direct: false, old_commit: None, new_commit: None });
+        let c = by_name.entry(name.clone()).or_insert_with(|| crate::event::Change { name, old: None, new: None, direct: false, old_commit: None, new_commit: None, feature: None });
         let v = v.unwrap_or_default();
         if is_old {
             c.old = Some(v);
@@ -2625,7 +2625,9 @@ impl App {
                     .keys()
                     .flat_map(|m| [&before_snapshot, &after_snapshot].into_iter().flatten().filter_map(move |s| s.find_module(m).map(|d| d.name.clone())))
                     .collect();
-                dist_changes(&before, &after, &direct)
+                let mut changes = dist_changes(&before, &after, &direct);
+                self.mark_unselected_features(&graph, &mut changes)?;
+                changes
             };
             let built = self.built.get();
             summary = Some((arts.len(), runtime.len(), built, changes));
@@ -2659,6 +2661,30 @@ impl App {
             self.report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes });
         }
         self.report_copied();
+        Ok(())
+    }
+
+    /// The main CLI's install summary: a dist added or changed in the snapshot only for a
+    /// cpanfile feature the install didn't select (so not on @INC) says which, as
+    /// `+ Cpanel-JSON-XS 4.86 (feature json, not selected)`
+    fn mark_unselected_features(&self, graph: &ResolvedGraph, changes: &mut [crate::event::Change]) -> Result<()> {
+        let chosen = self.selected_features()?;
+        let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
+        if left_out.is_empty() || changes.is_empty() {
+            return Ok(());
+        }
+        let on_inc: HashSet<PathBuf> = self.runtime_set(graph)?.into_iter().collect();
+        for f in &left_out {
+            let others: Vec<String> = left_out.iter().filter(|n| *n != f).cloned().collect();
+            let reqs = self.requirements_without(&[], &others)?;
+            for p in graph.runtime_closure(|m| reqs.map.contains_key(m)).into_iter().filter(|p| !on_inc.contains(p)) {
+                let Some(file) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+                let (name, _) = split_distvname(&file);
+                if let Some(c) = changes.iter_mut().find(|c| c.name == name && c.new.is_some() && c.feature.is_none()) {
+                    c.feature = Some(f.clone());
+                }
+            }
+        }
         Ok(())
     }
 

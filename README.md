@@ -121,7 +121,9 @@ Installed 36 dists in 1.66s (built 7, reused 29)
 
 "Reused" counts distributions bead had already built, for this project or
 another. When nothing was built and the snapshot didn't change, the summary is
-just `Up to date (36 dists)`. With `--local`, `Copied 36 dists into local/`
+just `Up to date (36 dists)`. A dist the snapshot pins only for a cpanfile
+feature you didn't select isn't on `@INC`, and its line says so:
+` + Cpanel-JSON-XS 4.86 (feature json, not selected)`. With `--local`, `Copied 36 dists into local/`
 follows the summary. A short list of changes is printed whole; a long one lists the
 cpanfile's own requirements and counts the rest. A new version shows as
 ` ~ URI 5.30 -> 5.40`. A dist from Git that moved to another commit shows
