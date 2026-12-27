@@ -430,7 +430,15 @@ pub fn edit(path: &std::path::Path, text: &str, perl: &std::path::Path, adds: &[
 
 pub(crate) fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, Spec)], removes: &[String]) -> Result<String, String> {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let body: Vec<&str> = text.split_inclusive('\n').map(|l| l.trim_end_matches('\n').trim_end_matches('\r')).collect();
+    // each line and its own ending, which it keeps: one that ends the file without one gets
+    // the file's, and a CR that isn't a CRLF's is part of its line
+    let (body, ends): (Vec<&str>, Vec<&str>) = text
+        .split_inclusive('\n')
+        .map(|raw| match raw.strip_suffix('\n') {
+            Some(l) => l.strip_suffix('\r').map_or((l, "\n"), |l| (l, "\r\n")),
+            None => (raw, nl),
+        })
+        .unzip();
     let n = body.len();
     let refuse = |d: &Decl, why: &str| format!("{}:{}: bead can't edit {} there, {why}; change it by hand", d.file, d.line, d.module);
     // the line of the plain statement declaring d's module. perl gives the first statement
@@ -548,8 +556,14 @@ pub(crate) fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, 
         let plan = plans.get(&(i + 1));
         match plan {
             Some(p) if p.delete => {}
-            Some(Plan { replace: Some(r), .. }) => push(&mut out, r),
-            _ => push(&mut out, l),
+            Some(Plan { replace: Some(r), .. }) => {
+                out.push_str(r);
+                out.push_str(ends[i]);
+            }
+            _ => {
+                out.push_str(l);
+                out.push_str(ends[i]);
+            }
         }
         plan.into_iter().flat_map(|p| &p.after).for_each(|a| push(&mut out, a));
     }
@@ -826,6 +840,10 @@ mod tests {
         assert_eq!(add("requires \"A\", 1.0, dist => 'X/A-1.tar.gz'; # pinned\n", "A>=2", "runtime"), "requires 'A', '2'; # pinned\n");
         assert_eq!(add("requires 'A';\r\n", "B", "runtime"), "requires 'A';\r\nrequires 'B';\r\n");
         assert_eq!(add("# deps", "B", "runtime"), "# deps\nrequires 'B';\n");
+        // each line keeps its own ending: mixed ones, and CRs that aren't a CRLF's
+        assert_eq!(add("requires 'A';\n# x\r\nrequires 'C';\n", "B", "runtime"), "requires 'A';\n# x\r\nrequires 'C';\nrequires 'B';\r\n");
+        assert_eq!(add("# a\r\r\n# b\rc\n", "B", "runtime"), "# a\r\r\n# b\rc\nrequires 'B';\r\n");
+        assert_eq!(add("requires 'A';\r\n# x\n", "A>=2", "runtime"), "requires 'A', '2';\r\n# x\n");
         // `#` and `;` inside quotes
         let cf = "requires 'Foo', url => 'https://example.com/Foo-1.0.tar.gz#v1';\nrequires 'Bar', configure_args => \"CFLAGS=-D#X;\";\nrequires 'Baz'; # a comment\n";
         assert_eq!(remove(cf, "Foo").unwrap(), "requires 'Bar', configure_args => \"CFLAGS=-D#X;\";\nrequires 'Baz'; # a comment\n");
