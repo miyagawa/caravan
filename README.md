@@ -143,8 +143,7 @@ The commands that install (`install`, `add`, `remove`, `update`, `test-deps`,
 `bead -q install` is `bead install -q`.
 
 At every level, the run's build log (`~/.bead/work/*/build.log`, linked from
-`~/.bead/build.log`) has everything, including each command's output (the first
-1 MiB and the last 4 MiB of a command that prints more). It starts with what
+`~/.bead/build.log`) has everything, including each command's output. It starts with what
 the run used: the command line, the perl, the mirrors, whether tests ran,
 where modules went, and the environment variables that change those
 (`BEAD_*`, `PERL_CPANM_OPT` and the other front ends' variables, `PERL_MM_OPT`,
@@ -742,8 +741,7 @@ list, in that order (see [Package indexes](#package-indexes)). On `bead install`
 `--test` and `--no-test` override its `test` on `bead install`, `update`, `remove`
 and `run` (for the install a run makes first); `bead add` takes `--no-test`, since
 its `--test` writes in the test section. A CI that wants no project exemptions
-sets `BEAD_COOLDOWN_EXEMPT=` (empty). `BEAD_TRACE=1` prints each setting and where
-it came from.
+sets `BEAD_COOLDOWN_EXEMPT=` (empty).
 
 bead reads only the bead.toml next to the project's cpanfile (or the one next to
 `--cpanfile FILE`), never a parent directory's, and a bead.toml alone doesn't make
@@ -940,9 +938,7 @@ older release with a known date instead, and says so, or fails naming the
 cooldown when there's none. Releases from a DarkPAN, or from a default index
 that replaces public CPAN, aren't dated, so bead uses them as they are; the
 limit only skips one with a known date.
-Only a fixed list of hosts counts as public CPAN: www.cpan.org, cpan.org,
-cpan.perl.org, backpan.perl.org, cpan.cpantesters.org and the metacpan.org
-hosts. A regional CPAN mirror, or any other mirror, is treated like a DarkPAN
+A regional CPAN mirror, or any other mirror, is treated like a DarkPAN
 for unknown upload dates, so an upload whose date isn't known yet passes the
 cooldown there; one with a known date is still held back. The
 limit leaves existing snapshot versions, exact requests such as `== 0.30`, and
@@ -1165,21 +1161,8 @@ version, running plain `perl` through plenv fails here. Use `bead run` or
 doesn't add its own perls to plenv.
 
 Without a pin, when `perl` on `PATH` is plenv's shim, `bead run` and
-`bead exec` skip the shim, which costs about 40ms a run. bead picks the
-version as plenv does (`PLENV_VERSION`, then `.perl-version` or
-`.plenv-version` in `PLENV_DIR` or the current directory and up, then
-plenv's global version) and puts that version's `bin` directory in the
-command's `PATH` right before the shims, so the project's own `bin`
-directories and whatever comes before the shims in your `PATH` still come
-first. It also sets `PLENV_VERSION`, as `plenv exec` does. That's all bead
-does in place of `plenv exec`: it runs no plenv hooks. A script that runs
-`perl` or `prove` gets the same perl, and so does one that changes to another
-directory first: the version is the one picked where bead started.
-
-The shim runs as before when plenv would pick `system` or a version it
-doesn't have (or one named with an extra `perl-` prefix, which plenv warns
-about), when plenv has `exec` or `which` hooks, or when bead can't be sure of
-plenv's choice. To turn this off, use `BEAD_DISABLE=plenv-shim`.
+`bead exec` run the perl plenv would pick, without the shim, which saves
+about 40ms a run. To turn this off, use `BEAD_DISABLE=plenv-shim`.
 
 `bead perl find` without a version checks `BEAD_PERL`, then the nearest
 `.perl-version`. It fails if neither is set. You can also ask for a version
@@ -1572,8 +1555,7 @@ Running it under that name selects the corresponding commands and options.
   uninstallers) and custom `make install` steps. For example, XML::SAX writes its parser list,
   `ParserDetails.ini`, during installation. Use `bead cpanm` to run that step.
 * An option a command doesn't know is an error (exit 1 for `bead cpanm`, 255
-  for `bead carton`). cpanm and Carton warn and carry on; cpanm's maintainers
-  agreed that failing is better (cpanm #361, #604).
+  for `bead carton`). cpanm and Carton warn and carry on.
 * `bead carton install` and `bead carmel install` write
   `cpanfile.snapshot.sha256` beside the snapshot, as `bead install` does.
   Commit it along with the snapshot.
@@ -1667,13 +1649,7 @@ other projects.
 perl's core modules remain available. bead removes `site_perl`, where
 globally installed modules live, from `@INC`, and the vendor directories where
 an OS packages CPAN modules for its perl, such as macOS's
-`/System/Library/Perl/Extras`. A vendor directory stays when it holds a core
-module (its `.pm` or its compiled part) that no directory left on `@INC` has, as
-Fedora's does for the core modules it packages apart from perl; the rest of that
-directory then stays visible too. That holds for `-M` switches
-and taint-mode (`-T`) scripts when bead starts the perl. A perl your program
-starts itself, such as `$^X -MFoo`, can still load Foo from `site_perl` with
-its own `-M`, though a `require` in its code can't.
+`/System/Library/Perl/Extras`.
 The shell's `PERL5LIB`, such as a `~/perl5` local::lib, is left out for the
 same reason; set `BEAD_KEEP_PERL5LIB=1` to keep it after the project's
 modules. Programs the command starts, such as `prove` running tests, see the
@@ -1737,26 +1713,10 @@ BEAD_DISABLE=all bead install -j 1 -v
 The first command prints the end of the failed build's log. The second
 disables build shortcuts, runs one build at a time and prints the output.
 
-To narrow down the cause, set `BEAD_DISABLE` to one name or a comma-separated
-list. For example, `BEAD_DISABLE=static,make-j` disables direct file copies
-and parallel make. Here are the other shortcuts you can turn off.
-
-| Name | What bead normally does |
-|---|---|
-| `split-deps` | Start a build while modules needed only at run time are still installing. |
-| `config-first` | Give priority to modules needed to run `Makefile.PL` or `Build.PL`. |
-| `discover-first` | After those, give priority to running `Makefile.PL` or `Build.PL`, which finds more requirements. |
-| `xs-first` | After those, give priority to builds that compile C code, which take longest. |
-| `chain-first` | Among steps of the same kind, give priority to the one with the longest chain of unfinished distributions waiting on it. |
-| `static-early` | Start installing a distribution's requirements while it configures, when its META says they can't change (`dynamic_config: 0`). |
-| `lookahead` | Download and unpack the modules a distribution's META requires, and the ones they require, while other builds run. Nothing is built before it's needed. |
-| `cc-probe` | Reuse the C compiler check across XS builds for the same perl and compiler. |
-| `mm-shell` | Have MakeMaker create directories with `mkdir -p` instead of Perl. |
-| `quiet-cc` | Suppress a repeated clang warning triggered by Perl headers. |
-| `par-unpack` | Write several files at once while unpacking a tar archive. |
-| `par-rollout` | Copy several builds into the install directory at once. |
-| `distroprefs` | Apply your [CPAN.pm distroprefs](#cpanpm-distroprefs). cpanm doesn't read them. |
-| `plenv-shim` | Have `bead run` and `bead exec` run the perl a plenv shim on `PATH` would pick, without the shim. |
+`BEAD_DISABLE=distroprefs` stops bead reading [distroprefs](#cpanpm-distroprefs),
+and `BEAD_DISABLE=plenv-shim` has `bead run` and `bead exec` go through plenv's
+shim. The other names turn off one build shortcut each, to narrow down a
+failure; [docs/DESIGN.md](docs/DESIGN.md#build-shortcuts-bead_disable) lists them.
 
 ### Environment variables
 
@@ -1782,18 +1742,16 @@ and parallel make. Here are the other shortcuts you can turn off.
 | `BEAD_NO_INTEGRITY` | Set to `1` to skip archive checksum checks and updates. Environment only: bead.toml can't turn the checks off. |
 | `BEAD_NO_AUDIT` | Set to `1` to skip the security advisory checks in `bead update`, `bead list --outdated` and `bead diff`. `bead audit` still runs. Environment only, as for `BEAD_NO_INTEGRITY`. |
 | `BEAD_DISTROPREFS` | Also read [distroprefs](#cpanpm-distroprefs) from this directory, or a colon-separated list (such as `~/.cpan/prefs`), after the project's `vendor/prefs`. It replaces bead.toml's `install.distroprefs`. |
-| `BEAD_DISABLE` | Turn off build shortcuts listed above. Use comma-separated names or `all`; set but empty clears bead.toml's `install.disable`. |
+| `BEAD_DISABLE` | Turn off build shortcuts: `all`, `distroprefs`, `plenv-shim` or the names in [docs/DESIGN.md](docs/DESIGN.md#build-shortcuts-bead_disable), comma-separated; set but empty clears bead.toml's `install.disable`. |
 | `BEAD_SHOW_LOGS` | Set to `1` to show the end of a failed build's log or `0` to hide it, as `--show-logs` and `--no-show-logs` do. By default bead shows it when stderr isn't a terminal, and for the main CLI on a terminal. `bead cpanm` shows it only when this is `1`, and otherwise prints where build.log is, as cpanm does. bead.toml: `install.show-logs`. |
 | `BEAD_CONFIGURE_TIMEOUT` / `BEAD_BUILD_TIMEOUT` / `BEAD_TEST_TIMEOUT` | How many seconds a configure, build or test step may go without printing anything before bead stops it; `0` means no limit. The defaults are 300, 3600 and 1800; the cpanm, cpm, Carton and Carmel front ends use cpanm's 60 for configure. A step that keeps printing runs for up to three times as long, and at least an hour, so a hang that keeps printing still ends. They apply to every command, the cpanm, cpm, Carton and Carmel front ends included; there, `--configure-timeout`, `--build-timeout` and `--test-timeout` override them. bead.toml: `install.configure-timeout` and the others. |
-| `BEAD_RETRIES` | How many more times bead tries a download or index fetch that failed in a way that can pass: a 5xx or 429 answer, a timeout, a dropped or refused connection, a body cut short. It waits 1s, 3s, 9s, 27s and then 30s between tries. The default is `2`; `0` never tries again, so a dead mirror fails at once and the next mirror is tried. A 404 or other 4xx is never tried again, nor is a proxy that refuses the connection. It applies to every command, the front ends included. bead.toml: `install.retries`. |
+| `BEAD_RETRIES` | How many more times bead tries a download or index fetch that failed in a way that can pass: a 5xx or 429 answer, a timeout, a dropped or refused connection, a body cut short. The default is `2`; `0` never tries again, so a dead mirror fails at once and the next mirror is tried. A 404 or other 4xx is never tried again, nor is a proxy that refuses the connection. It applies to every command, the front ends included. bead.toml: `install.retries`. |
 | `PERL_CARMEL_CPANFILE` | The cpanfile project commands use, as `--cpanfile` names it. A relative path is from the current directory. |
 | `PERL_CARTON_CPANFILE` | `bead carton` only: the cpanfile, as its `--cpanfile` names it. |
 | `PERL_CARTON_PATH` | `bead carton` only: where `install` puts the modules, as its `--path` names it. Defaults to `local/` next to the cpanfile. |
 | `PERL_CARTON_MIRROR` | `bead carton` only: the mirror to install from, a URL or a directory. CPAN's 02packages and BackPAN are the fallback; cpanmetadb and MetaCPAN aren't asked. |
 | `BEAD_KEEP_PERL5LIB` | Set to `1` for `bead exec` and `bead run` to keep the shell's `PERL5LIB` after the project's modules. By default they leave it out; `0` overrides bead.toml. bead.toml: `exec.keep-perl5lib`. |
 | `BEAD_TOOL_BIN_DIR` | Where `bead tool install` puts launchers. Defaults to `$BEAD_HOME/bin` when `BEAD_HOME` is set, else `$XDG_BIN_HOME`, else `~/.local/bin`. |
-| `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; also each time the thread budget (`BEAD_MAX_THREADS`) was full, and the most threads used. It also prints each [bead.toml setting](#share-project-settings-in-beadtoml) in effect and where it came from (the command line, the environment, bead.toml's line, or the default). |
-| `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
 
 ## Working on bead
 

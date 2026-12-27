@@ -1911,3 +1911,79 @@ line before it says what it removed, so that goes on a line of its own.
   `App::Ack`. The process-wide project root and pin (OnceLocks) mean one environment per
   bead process, so `tool upgrade` with several tools runs a child bead for each; `tools/.lock`
   serialises changes.
+
+## Details moved out of the README
+
+### Build shortcuts (BEAD_DISABLE)
+
+`BEAD_DISABLE` (bead.toml `install.disable`) takes `all` or a comma-separated list of
+names, to narrow down a build that fails with bead but not with cpanm:
+`BEAD_DISABLE=static,make-j` disables direct file copies and parallel make. The README
+documents `all`, `distroprefs` and `plenv-shim`; the others:
+
+| Name | What bead normally does |
+|---|---|
+| `split-deps` | Start a build while modules needed only at run time are still installing. |
+| `config-first` | Give priority to modules needed to run `Makefile.PL` or `Build.PL`. |
+| `discover-first` | After those, give priority to running `Makefile.PL` or `Build.PL`, which finds more requirements. |
+| `xs-first` | After those, give priority to builds that compile C code, which take longest. |
+| `chain-first` | Among steps of the same kind, give priority to the one with the longest chain of unfinished distributions waiting on it. |
+| `static-early` | Start installing a distribution's requirements while it configures, when its META says they can't change (`dynamic_config: 0`). |
+| `lookahead` | Download and unpack the modules a distribution's META requires, and the ones they require, while other builds run. Nothing is built before it's needed. |
+| `cc-probe` | Reuse the C compiler check across XS builds for the same perl and compiler. |
+| `mm-shell` | Have MakeMaker create directories with `mkdir -p` instead of Perl. |
+| `quiet-cc` | Suppress a repeated clang warning triggered by Perl headers. |
+| `par-unpack` | Write several files at once while unpacking a tar archive. |
+| `par-rollout` | Copy several builds into the install directory at once. |
+| `distroprefs` | Apply your [CPAN.pm distroprefs](../README.md#cpanpm-distroprefs). cpanm doesn't read them. |
+| `plenv-shim` | Have `bead run` and `bead exec` run the perl a plenv shim on `PATH` would pick, without the shim. |
+
+### Tracing and events
+
+| Variable | Effect |
+|---|---|
+| `BEAD_TRACE` | Set to `1` to print a timeline of each build on stderr: when it was downloaded, unpacked, ready to configure and build, waiting for a free build slot (with the estimated time of the chain waiting on it), and done; It also prints each bead.toml setting in effect and where it came from (the command line, the environment, bead.toml's line, or the default). |
+| `BEAD_EVENTS` | Set to `json` to print bead's progress as one JSON object per line instead of the usual output, or `json:FILE` to also append it to FILE. For scripts and tests. |
+
+
+### Limits
+
+- The build log keeps the first 1 MiB and the last 4 MiB of a command that prints more.
+- `BEAD_RETRIES`: bead waits 1s, 3s, 9s, 27s and then 30s between tries.
+- Cooldown: only a fixed list of hosts counts as public CPAN for release dates:
+  www.cpan.org, cpan.org, cpan.perl.org, backpan.perl.org, cpan.cpantesters.org and the
+  metacpan.org hosts. Any other mirror is treated like a DarkPAN for unknown upload dates.
+- An unknown option fails `bead carton` (exit 255); cpanm's maintainers agreed that
+  failing is better (cpanm #361, #604), but `bead cpanm` warns and goes on, as cpanm does.
+
+### plenv shim
+
+Without a pin, when `perl` on `PATH` is plenv's shim, `bead run` and
+`bead exec` skip the shim, which costs about 40ms a run. bead picks the
+version as plenv does (`PLENV_VERSION`, then `.perl-version` or
+`.plenv-version` in `PLENV_DIR` or the current directory and up, then
+plenv's global version) and puts that version's `bin` directory in the
+command's `PATH` right before the shims, so the project's own `bin`
+directories and whatever comes before the shims in your `PATH` still come
+first. It also sets `PLENV_VERSION`, as `plenv exec` does. That's all bead
+does in place of `plenv exec`: it runs no plenv hooks. A script that runs
+`perl` or `prove` gets the same perl, and so does one that changes to another
+directory first: the version is the one picked where bead started.
+
+The shim runs as before when plenv would pick `system` or a version it
+doesn't have (or one named with an extra `perl-` prefix, which plenv warns
+about), when plenv has `exec` or `which` hooks, or when bead can't be sure of
+plenv's choice. To turn this off, use `BEAD_DISABLE=plenv-shim`.
+
+### What `bead exec` keeps off @INC
+
+perl's core modules remain available. bead removes `site_perl`, where
+globally installed modules live, from `@INC`, and the vendor directories where
+an OS packages CPAN modules for its perl, such as macOS's
+`/System/Library/Perl/Extras`. A vendor directory stays when it holds a core
+module (its `.pm` or its compiled part) that no directory left on `@INC` has, as
+Fedora's does for the core modules it packages apart from perl; the rest of that
+directory then stays visible too. That holds for `-M` switches
+and taint-mode (`-T`) scripts when bead starts the perl. A perl your program
+starts itself, such as `$^X -MFoo`, can still load Foo from `site_perl` with
+its own `-M`, though a `require` in its code can't.
