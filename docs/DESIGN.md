@@ -140,10 +140,39 @@ event/cpm.rs            App::cpm-compatible terminal renderer and tty progress d
 log.rs                  build.log writer, per-dist block buffering (cpanm-reporter), env redaction
 sync.rs                 priority semaphore and concurrency primitives
 atomic.rs               atomic file writes, multi-file publish, file and directory flocks
+platform.rs             what differs by OS, behind one API; Windows-invalid file names, retry
+platform/unix.rs        flock, process groups and signals, exec, symlinks, modes, mmap (all of libc)
+platform/windows.rs     LockFileEx, job objects, console control handler, spawn-and-wait, junctions
 trace.rs                BEAD_TRACE timeline and setting diagnostics
 runtime/                embedded Perl helpers: Bead::Isolate, Bead::HasCompiler, Carmel,
                         Carmel::Preload, Carmel::Runtime, Carmel::Setup, Parse::PMFile
 ```
+
+### Platforms
+
+bead runs on macOS and Linux. It compiles for Windows (`x86_64-pc-windows-gnu` and `-msvc`), and that port is not finished or tested: see the list below.
+
+- **System calls live in `platform/`.** No other module uses `libc`, `std::os::unix`, `std::os::windows` or a `cfg(unix)` / `cfg(windows)` of its own (a few older `cfg(unix)` blocks in `http.rs`, `netrc.rs` and `perl.rs` remain, and tests may be gated). A module calls `platform::flock`, `platform::exec`, `platform::symlink` and so on, and each OS's file implements them.
+- **`unix.rs` is the reference.** `windows.rs` gives each call its nearest equivalent, after uv:
+
+| Unix | Windows |
+|---|---|
+| `flock(2)` on a file or a directory | `LockFileEx` through std's `File::lock`; a directory's lock is a file under `%TEMP%\bead-locks`, named for the directory's path. The lock ends with the process, so a child that outlives bead doesn't keep it |
+| `exec` (`bead exec`, `bead run`, `carton exec`) | spawn, wait, exit with the command's whole exit code. bead ignores Ctrl-C meanwhile (the console sends it to the command too). The program is looked up through `PATHEXT` (`prove` is `prove.bat`). A kill-on-close job object ends the command if bead is killed |
+| a build step's process group, `SIGTERM` then `SIGKILL` on a timeout | a job object, terminated. The step is put in the job right after it starts, so a process it started before that isn't in it |
+| `SIGINT` / `SIGTERM` / `SIGHUP` handler, then death by that signal | a console control handler (its own thread), then the default handler ends bead |
+| symlinks | a symlink where the user may make one (Developer Mode), else a junction for a directory, a hard link or a copy for a file |
+| `rename` | the same, tried again for about 10s while another process (a virus scanner) holds the file; not when the target is a directory |
+| `renamex_np` / `renameat2` exchange | unsupported; callers fall back to two renames |
+| `mmap` of the package index | the file is read (a mapped file can't be replaced) |
+| mode bits | only the owner's write bit, as the read-only attribute |
+| `:` in `PATH`, `PERL5LIB`, `BEAD_HIDE_INC` | `;` |
+| `/bin/sh -c` | `cmd.exe /D /S /C` |
+| `$HOME` | set from `%USERPROFILE%` at startup when unset, for bead and what it starts |
+
+- **Archives.** On Windows an entry is left out, with a warning, when a path component has a reserved character (`< > : " | ? *`, a control character), is a device's name (`CON`, `NUL.txt`, `COM1`) or ends in a dot or a space, or when it differs from an earlier file only in case.
+- **Not on Windows yet, and said so:** `bead perl install` (no prebuilt perls; use Strawberry Perl), `bead tool install` / `upgrade` (launchers are shell scripts), `--sudo`.
+- **Not done, and not said:** paths handled as strings with `/` (absolute-path tests, `file://` URLs, `~`), `.bat` wrappers for installed scripts, `#!` handling, the plenv lookups, the test suites' harness.
 
 ### Front ends and layering
 
