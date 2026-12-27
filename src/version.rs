@@ -12,13 +12,17 @@ pub struct Version {
 
 impl Version {
     /// Parse a version string the way version->parse does, leniently: leading/trailing
-    /// spaces are ignored, "undef" or "" is 0, and trailing garbage after a valid prefix is
+    /// spaces are ignored, "undef" or "" is 0 ("undef" prints as 0 too), and trailing garbage after a valid prefix is
     /// dropped ("1.23-TRIAL" is 1.23, where version.pm dies: `is_lax` is its check).
     pub fn parse(s: &str) -> Option<Version> {
         let orig = s.trim();
         let mut s = orig;
-        if s.is_empty() || s == "undef" {
+        if s.is_empty() {
             return Some(Version { original: orig.to_string(), parts: vec![0] });
+        }
+        // version->new("undef") is 0, and prints as 0
+        if s == "undef" {
+            return Some(Version::zero());
         }
         let dotted_v = s.starts_with('v');
         if dotted_v {
@@ -243,6 +247,9 @@ mod tests {
         assert!(v("1.0") == v("1"));
         assert!(v("5.010001") == v("v5.10.1"));
         assert!(v("v3.2_1") == v("v3.21"));
+        // version->new("undef") stringifies as 0
+        assert_eq!(v("undef").to_string(), "0");
+        assert_eq!(v("undef").canonical(), "0");
         assert!(v("1.2.3_4") == v("v1.2.34"));
     }
 }

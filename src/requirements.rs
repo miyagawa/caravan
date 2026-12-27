@@ -318,6 +318,14 @@ mod tests {
         assert!(!Requirement::parse("> 2").unwrap().accepts_str("1.200"));
     }
 
+    /// `undef` in a list is version->new("undef"): 0, as CPAN::Meta::Requirements prints it
+    #[test]
+    fn undef_in_a_list_prints_as_zero() {
+        for (req, shown) in [("undef,", "0"), ("undef, 1", "1"), ("undef", "0"), (">= undef, < 2", "< 2"), ("== undef", "== 0")] {
+            assert_eq!(Requirement::parse(req).unwrap().as_string(), shown, "{req}");
+        }
+    }
+
     #[test]
     fn merge() {
         let mut r = Requirement::parse("1.0").unwrap();
