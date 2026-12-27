@@ -12,7 +12,7 @@ use Bead::Test::CLI 'carmel';
 my $bead = Bead::Test::bead_bin();
 
 my $app = cli(clean => 1);
-for my $d (["Slow-Steady", 'for (1..4) { print "probe $_\n"; sleep 1 }'], ["Slow-Silent", 'sleep 4'], ["Slow-Hush", 'sleep 4']) {
+for my $d (["Slow-Steady", 'for (1..12) { print "probe $_\n"; select undef, undef, undef, 0.25 }'], ["Slow-Silent", 'sleep 3'], ["Slow-Hush", 'sleep 3']) {
     my ($name, $code) = @$d;
     (my $mod = $name) =~ s/-/::/;
     (my $path = $name) =~ s{-}{/};
@@ -22,7 +22,7 @@ for my $d (["Slow-Steady", 'for (1..4) { print "probe $_\n"; sleep 1 }'], ["Slow
 }
 
 $app->cmd($bead, "cpanm", "--configure-timeout", 2, "-L", "lib", "./Slow-Steady-0.01");
-is $app->exit_code, 0, "a configure printing every second runs past a 2s timeout" or diag $app->stderr;
+is $app->exit_code, 0, "a configure printing every quarter second runs past a 2s timeout" or diag $app->stderr;
 
 $app->cmd($bead, "cpanm", "--configure-timeout", 2, "-L", "lib", "./Slow-Silent-0.01");
 isnt $app->exit_code, 0, "a silent configure is stopped";
