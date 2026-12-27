@@ -632,8 +632,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inherited_output_doesnt_wait() {
-        // a step that leaves nothing running isn't waited for after it ends, with -v or without
+    fn captured_output_doesnt_wait_after_exit() {
+        // a step's output is read through pipes, with -v or without: one that leaves
+        // nothing running isn't waited for after it ends
         let dir = std::env::temp_dir().join(format!("bead-runner-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for verbose in [false, true] {

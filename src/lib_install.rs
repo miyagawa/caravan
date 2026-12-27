@@ -20,8 +20,6 @@ pub(crate) struct InstallArgs {
     pub(crate) global: bool,
     /// Run each distribution's tests while installing (off by default; see `bead test-deps`)
     pub(crate) test: bool,
-    /// Don't run tests (the default; kept for compatibility)
-    pub(crate) no_test: bool,
     /// Number of parallel build jobs (default: CPU count)
     pub(crate) jobs: Option<usize>,
     /// Reinstall even if the module is already up to date
@@ -223,7 +221,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         store_install: true,
         self_contained,
         pod2man: false,
-        notest: a.no_test || !a.test,
+        notest: !a.test,
         force: a.force,
         // bead lib install takes -f too (cpm's front end prints cpm's own lines)
         force_flag: true,

@@ -258,7 +258,6 @@ fn clean_requirement(r: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct Feature {
     pub name: String,
-    #[allow(dead_code)]
     pub description: String,
     pub prereqs: Prereqs,
 }

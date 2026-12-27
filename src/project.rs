@@ -1422,11 +1422,9 @@ impl App {
                     );
                 }
                 engine.require_hashes();
-            }
-            // --frozen from more than one index: a cached build is checked before a build
-            // uses it, so its code doesn't run unless it's from the locked archive. Otherwise
-            // the project's check after the resolve compares the builds with the lock.
-            if self.frozen.get() && self.front.is_main() && self.index_set().is_some_and(|s| s.has_others()) {
+                // and a cached build is checked before a build uses it, so its code doesn't
+                // run unless it's from the locked archive. Otherwise the project's check
+                // after the resolve compares the builds with the lock.
                 engine.check_cached_builds();
             }
             engine.set_integrity(read_integrity(&self.integrity_path())?);

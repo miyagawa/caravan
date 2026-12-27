@@ -86,6 +86,8 @@ pub fn flush_blocks_on_signal() {
     let Ok(b) = blocks.try_lock() else { return };
     const CUT: &[u8] = b"-> (interrupted: the lines of a dist that wasn't done)\n";
     for buf in b.open.values().filter(|b| !b.is_empty()) {
+        // SAFETY: write(2), which is async-signal-safe, of buffers the held lock keeps
+        // alive, to the log's fd, open for the run
         unsafe {
             libc::write(*fd, buf.as_ptr().cast(), buf.len());
             libc::write(*fd, CUT.as_ptr().cast(), CUT.len());

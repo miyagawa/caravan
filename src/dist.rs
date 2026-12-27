@@ -170,7 +170,7 @@ pub fn contained(root: &Path, path: &Path) -> anyhow::Result<PathBuf> {
 pub fn expand_pause_path(path: &str) -> String {
     let p = path.trim_start_matches('/');
     let first = p.split('/').next().unwrap_or("");
-    if first.len() >= 2 && first.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-') && !(first.len() == 1) {
+    if first.len() >= 2 && first.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-') {
         // (a path that's "M/MI/..." already starts with one letter, and is left as it is)
         format!("{}/{}/{}", &first[..1], &first[..2], p)
     } else {
