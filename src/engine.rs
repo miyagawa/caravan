@@ -1575,6 +1575,15 @@ impl Engine {
     /// that's no PAUSE release (a URL, a file, a directory, a git repository) `source_owner`'s
     /// name for where it's from; with `@KEY` when it was made with build options, so it
     /// never stands in for a plain one
+    /// The owner directory of a PAUSE release's build (`store_owner` without a URL's
+    /// variant)
+    fn usual_owner(&self, dist: &Dist) -> String {
+        match crate::distroprefs::build_key(self.build_options(dist), self.pref(dist).as_deref()) {
+            Some(k) => format!("{}@{k}", dist.cpanid),
+            None => dist.cpanid.clone(),
+        }
+    }
+
     fn store_owner(&self, dist: &Dist, cpanid: &str) -> String {
         let owner = if cpanid.is_empty() { source_owner(dist) } else { cpanid.to_string() };
         let keyed = |owner: &str| match crate::distroprefs::build_key(self.build_options(dist), self.pref(dist).as_deref()) {
@@ -1582,18 +1591,29 @@ impl Engine {
             None => owner.to_string(),
         };
         let usual = keyed(&owner);
-        // a URL's archive that isn't the one the release's build there was made from: its
-        // own build, beside it
-        if !cpanid.is_empty()
-            && let Some(repo) = &self.opts.artifact_repo
-            && let Ok(dir) = crate::store::artifact_dir(repo, &usual, &dist.distvname)
-            && dir.join("blib/meta/install.json").is_file()
-            && let Some(Some(got)) = self.url_sha256(dist)
-            && crate::store::Artifact::load(&dir).is_ok_and(|a| a.sha256() != Some(got.as_str()))
-        {
-            return keyed(&format!("{owner}@url-{}", &got[..got.len().min(12)]));
+        match self.url_variant(dist, &usual).filter(|_| !cpanid.is_empty()) {
+            Some(got) => keyed(&format!("{owner}@url-{}", &got[..got.len().min(12)])),
+            None => usual,
         }
-        usual
+    }
+
+    /// A URL's archive that isn't the one the release's build (in `usual`) was made from:
+    /// its sha256. It gets its own build, beside the release's, which says so in its
+    /// install.json (`url_archive`): only that URL's archive is answered by it.
+    fn url_variant(&self, dist: &Dist, usual: &str) -> Option<String> {
+        let repo = self.opts.artifact_repo.as_ref()?;
+        let dir = crate::store::artifact_dir(repo, usual, &dist.distvname).ok()?;
+        if !dir.join("blib/meta/install.json").is_file() {
+            return None;
+        }
+        let got = self.url_sha256(dist)??;
+        crate::store::Artifact::load(&dir).is_ok_and(|a| a.sha256() != Some(got.as_str())).then_some(got)
+    }
+
+    /// The dist's URL, when it's named by one with a PAUSE path on a host that isn't
+    /// public CPAN (`Dist::from_url`)
+    fn named_url<'d>(&self, dist: &'d Dist) -> Option<&'d String> {
+        dist.uris.first().filter(|u| dist.from_url && dist.pathname.is_some() && cache_namespace(u) != "cpan")
     }
 
     /// For a dist named by a URL with a PAUSE path on a host that isn't public CPAN
@@ -1603,11 +1623,19 @@ impl Engine {
     /// made from these bytes. None: not such a dist. Some(None): the archive can't be had
     /// (the fetch step says why; a URL that failed isn't asked again here). Asked only
     /// where there's a build to compare with, so a dist that's built anyway is fetched by
-    /// its fetch step alone.
+    /// its fetch step alone. Once the dist is fetched, the hash is that archive's
+    /// (`Dist::sha256`). Offline (`--cached`) nothing is downloaded: the archive in
+    /// vendor/cache or the download cache is the one.
     fn url_sha256(&self, dist: &Dist) -> Option<Option<String>> {
-        let uri = dist.uris.first().filter(|u| dist.from_url && dist.pathname.is_some() && cache_namespace(u) != "cpan")?;
+        let uri = self.named_url(dist)?;
+        if let Some(h) = &dist.sha256 {
+            return Some(Some(h.clone()));
+        }
         if let Some(Ok(file)) = crate::http::file_url_path(uri) {
             return Some(archive_sha256(&file));
+        }
+        if offline() {
+            return Some(offline_archive(uri, dist.pathname.as_deref().unwrap_or_default()).and_then(|f| archive_sha256(&f)));
         }
         let Some(c) = self.cache_entry(dist, uri) else { return Some(None) };
         if !std::fs::metadata(&c).is_ok_and(|m| m.is_file() && m.len() > 0) {
@@ -2064,10 +2092,26 @@ impl Engine {
     // ---- fetch ------------------------------------------------------------------
 
     fn fetch_module(&self, job: &mut Job, dist: &mut Dist) -> Option<PathBuf> {
-        let uris = if dist.exclusive { dist.uris.clone() } else { with_cpan_fallback(&dist.uris) };
+        let mut uris = if dist.exclusive { dist.uris.clone() } else { with_cpan_fallback(&dist.uris) };
         // why each url failed, for the dist's error
         let mut causes: Vec<String> = vec![];
         let _ = take_refusal();
+        // --cached: a url's archive from vendor/cache or the download cache, never the host
+        if offline()
+            && let Some(uri) = self.named_url(dist).filter(|u| crate::http::file_url_path(u).is_none()).cloned()
+        {
+            let vendored = VENDOR_ARCHIVES.lock().unwrap().as_ref().map(|v| v.join("authors/id").join(crate::dist::expand_pause_path(dist.pathname.as_deref().unwrap_or_default()))).filter(|f| f.is_file());
+            match vendored {
+                Some(f) => uris = vec![crate::http::file_url(&f)],
+                None if self.cache_entry(dist, &uri).is_some_and(|c| std::fs::metadata(&c).is_ok_and(|m| m.is_file() && m.len() > 0)) => uris = vec![uri],
+                None => {
+                    let why = format!("{} isn't in vendor/cache or the download cache, and --cached installs from vendor/cache only", crate::log::redact_uri(&uri));
+                    job.fail(&why, true);
+                    fetch_failed(why);
+                    return None;
+                }
+            }
+        }
         let r = self.fetch_module_from(job, dist, uris, &mut causes);
         if r.is_none() {
             fetch_failed(causes.join("; "));
@@ -2287,6 +2331,8 @@ impl Engine {
     fn evict_cached(&self, dist: &Dist, uri: &str, name: &str) -> bool {
         let Some(c) = self.cache_entry(dist, uri) else { return false };
         let _ = std::fs::remove_file(&c);
+        // its hash was the bad copy's
+        archive_hashes().lock().unwrap().remove(&c);
         if let Ok(w) = self.work_path(name) {
             let _ = std::fs::remove_file(w);
         }
@@ -3359,6 +3405,10 @@ impl Engine {
         if self.opts.pod2man {
             json["man_pages"] = true.into();
         }
+        // another host's archive under a PAUSE release's name: only for that archive's url
+        if from_cpan && let Some(h) = self.url_variant(dist, &self.usual_owner(dist)) {
+            json["url_archive"] = h.into();
+        }
         // made with the cpanfile's build options: only a project asking for them uses it
         if let Some(o) = self.build_options(dist) {
             json["build_key"] = o.build_key().into();
@@ -4063,9 +4113,38 @@ fn access_w(p: &Path) -> bool {
 /// credentials included, which never appear in the name: http://host and https://host
 /// may serve different files under one path, so they don't share.
 /// The sha256 of an archive file; None when it can't be read. Kept for the run once read.
+fn archive_hashes() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static SEEN: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    SEEN.get_or_init(Default::default)
+}
+
+/// `bead install --cached`: the project's vendor/cache, whose archives stand in for the
+/// ones a `url` names (nothing is downloaded)
+static VENDOR_ARCHIVES: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(crate) fn set_vendor_archives(dir: PathBuf) {
+    *VENDOR_ARCHIVES.lock().unwrap() = Some(dir);
+}
+
+fn offline() -> bool {
+    crate::sources::current().mode == crate::sources::Mode::Offline
+}
+
+/// Offline, the archive that stands in for the one at `url` (not a file's), which has the
+/// PAUSE path `pathname`: vendor/cache's, else the download cache's
+fn offline_archive(url: &str, pathname: &str) -> Option<PathBuf> {
+    let path = crate::dist::expand_pause_path(pathname);
+    let vendored = VENDOR_ARCHIVES.lock().unwrap().as_ref().and_then(|v| {
+        let root = v.join("authors/id");
+        crate::dist::contained(&root, &root.join(&path)).ok()
+    });
+    let root = crate::cache_dir().join("dists");
+    let cached = crate::dist::contained(&root, &root.join(cache_namespace(url)).join(&path)).ok();
+    vendored.into_iter().chain(cached).find(|f| std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() > 0))
+}
+
 fn archive_sha256(file: &Path) -> Option<String> {
-    static SEEN: std::sync::OnceLock<Mutex<HashMap<PathBuf, String>>> = std::sync::OnceLock::new();
-    let seen = SEEN.get_or_init(Default::default);
+    let seen = archive_hashes();
     if let Some(h) = seen.lock().unwrap().get(file) {
         return Some(h.clone());
     }
@@ -4078,16 +4157,19 @@ fn archive_sha256(file: &Path) -> Option<String> {
 /// for the archive at `url`, which has that PAUSE path. On public CPAN it's the release.
 /// On any other host it is only when the download cache has the URL's archive and the
 /// build was made from the same bytes; else the engine fetches it and decides
-/// (`Engine::prebuilt`).
-pub(crate) fn url_archive_is(url: &str, pathname: &str, sha256: Option<&str>) -> bool {
+/// (`Engine::prebuilt`); offline, vendor/cache's archive or the download cache's is the
+/// URL's. `variant`: the build is another host's archive of that name (`url_archive` in
+/// its install.json), which is never public CPAN's release.
+pub(crate) fn url_archive_is(url: &str, pathname: &str, sha256: Option<&str>, variant: bool) -> bool {
     if url.contains("://") && cache_namespace(url) == "cpan" {
-        return true;
+        return !variant;
     }
     let file = match crate::http::file_url_path(url) {
         Some(Ok(f)) => Some(f),
         Some(Err(_)) => None,
         // a file's url as the pin has it (`local_url`): its path
         None if !url.contains("://") => Some(PathBuf::from(url)),
+        None if offline() => offline_archive(url, pathname),
         None => {
             let root = crate::cache_dir().join("dists");
             crate::dist::contained(&root, &root.join(cache_namespace(url)).join(crate::dist::expand_pause_path(pathname))).ok()

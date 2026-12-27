@@ -53,6 +53,9 @@ pub struct Artifact {
     /// a build from a directory: what was in it (`dir_fingerprint`)
     source_fingerprint: Option<String>,
     sha256: Option<String>,
+    /// the sha256 of a URL's archive it was built from, when that's another archive than
+    /// the PAUSE release of its name was built from (`Engine::url_variant`)
+    url_archive: Option<String>,
     /// package -> version (None: undef), without stale `Foo.pm` keys or invalid names
     provides: BTreeMap<String, Option<String>>,
     configure_requires: Vec<(String, String)>,
@@ -155,6 +158,7 @@ impl Artifact {
             source: s("source"),
             source_fingerprint: s("source_fingerprint"),
             sha256: s("sha256"),
+            url_archive: s("url_archive"),
             provides,
             configure_requires: install["configure_requires"].as_object().into_iter().flatten().map(|(m, v)| (m.clone(), v.as_str().unwrap_or("0").to_string())).collect(),
             meta: OnceLock::new(),
@@ -173,6 +177,10 @@ impl Artifact {
     /// sha256 of the archive it was built from (artifacts from before bead recorded it: None)
     pub fn sha256(&self) -> Option<&str> {
         self.sha256.as_deref()
+    }
+
+    pub fn url_archive(&self) -> Option<&str> {
+        self.url_archive.as_deref()
     }
 
     pub fn pathname(&self) -> &str {

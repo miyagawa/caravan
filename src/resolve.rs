@@ -248,18 +248,19 @@ impl Pin {
     /// Built from a git repo, a local path or a URL outside CPAN's authors/id, as a cpanfile
     /// `git` or `url` asked: not CPAN's release of that version
     pub(crate) fn from_elsewhere(a: &Artifact) -> bool {
-        a.pathname().is_empty() && (a.git().is_some() || a.has_source() || a.target().is_some_and(|t| t.contains('/')))
+        a.url_archive().is_some() || a.pathname().is_empty() && (a.git().is_some() || a.has_source() || a.target().is_some_and(|t| t.contains('/')))
     }
 
     pub(crate) fn matches(&self, a: &Artifact) -> bool {
         match self {
-            Pin::Dist(d, path) => &a.distname() == d && path.as_ref().is_none_or(|p| same_pause_path(a.pathname(), p)),
+            // never another host's archive of that name (a url's build)
+            Pin::Dist(d, path) => a.url_archive().is_none() && &a.distname() == d && path.as_ref().is_none_or(|p| same_pause_path(a.pathname(), p)),
             // a directory's build only while the directory is as it was built. A url under
             // public CPAN's authors/id/ names a PAUSE release: its build from any mirror is
             // the same archive. Another host may serve another archive under that name: a
             // build of the release only when it was made from the bytes at the url
             Pin::Url(u) => {
-                (a.built_from(u) || u.split_once("authors/id/").is_some_and(|(_, path)| !a.pathname().is_empty() && same_pause_path(a.pathname(), path) && crate::engine::url_archive_is(u, a.pathname(), a.sha256())))
+                (a.built_from(u) || u.split_once("authors/id/").is_some_and(|(_, path)| !a.pathname().is_empty() && same_pause_path(a.pathname(), path) && crate::engine::url_archive_is(u, a.pathname(), a.sha256(), a.url_archive().is_some())))
                     && a.source_unchanged()
             }
             // the build of that commit, from whichever ref; with no commit known (an

@@ -1065,6 +1065,7 @@ impl App {
     fn sources(&self) -> crate::sources::Sources {
         use crate::sources::{Mode, Sources};
         let s = if self.ctx.cached || self.ctx.package_cached {
+            crate::engine::set_vendor_archives(self.vendor_cache());
             Sources::new(Mode::Offline, None)
         } else if let Some(set) = self.index_set() {
             Sources::for_indexes(set)
