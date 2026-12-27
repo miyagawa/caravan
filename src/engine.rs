@@ -409,6 +409,8 @@ pub struct Engine {
     /// the builds `passes_lock` turned down, by directory, with their stamp then
     rejected: Mutex<HashMap<PathBuf, String>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
+    /// checkout directory -> its clone (`git_clone`), or why it failed
+    git_clones: Mutex<HashMap<PathBuf, Arc<OnceLock<Result<Dist, String>>>>>,
     fetch_sem: Arc<Semaphore>,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
     /// system, and the one a build is waiting on comes out last
@@ -626,6 +628,7 @@ impl Engine {
             check_cached: Default::default(),
             rejected: Default::default(),
             task_parents: Mutex::new(HashMap::new()),
+            git_clones: Mutex::new(HashMap::new()),
             fetch_sem: picker.gate.clone(),
             picker,
             // 1-3 measured the same; each unpack also writes with 4 threads (unpack::untar)
@@ -1855,12 +1858,43 @@ impl Engine {
     /// (the commit the project's snapshot records, or what the ref names now), that
     /// commit alone is fetched, or the whole repository when the host won't serve one commit,
     /// and checked out. The build is keyed by the commit it checked out (`source_key`).
+    ///
+    /// Each checkout of a repository has its own directory and is cloned once in a run: two
+    /// requirements on one (two packages of the dist) share the clone, and the build after it.
     fn git_clone(&self, job: &mut Job, url: &str, rev: Option<&str>, commit: Option<&str>) -> Option<Dist> {
         // the URL may have credentials: they're masked wherever it's shown, and not in the
         // directory's name, which the build's output shows
         let shown = mask_uri_passwords(url);
         let name = if shown == url { sanitize(url) } else { format!("{}-{}", sanitize(&shown).replace("_____", ""), crate::index::short_hash(url)) };
-        let dir = self.base.join(format!(".git-{name}"));
+        let at = match commit.or(rev) {
+            Some(w) if sanitize(w) == w => format!("+{w}"),
+            Some(w) => format!("+{}", crate::index::short_hash(w)),
+            None => String::new(),
+        };
+        let dir = self.base.join(format!(".git-{name}{at}"));
+        let cell = self.git_clones.lock().unwrap().entry(dir.clone()).or_default().clone();
+        // Err: why it failed, for each task that asks
+        let cloned = cell.get_or_init(|| self.git_clone_into(job, url, &shown, rev, commit, &dir).ok_or_else(|| take_fetch_error().unwrap_or_default()));
+        match cloned {
+            Ok(d) => {
+                let mut d = d.clone();
+                // what the ref names, for the project's next walk to find this build by
+                if let Some(h) = &d.git_rev {
+                    self.picker.learn_git_rev(url, rev, h);
+                }
+                d.git_ref = rev.map(str::to_string);
+                Some(d)
+            }
+            Err(e) => {
+                fetch_failed(e.clone());
+                None
+            }
+        }
+    }
+
+    /// The clone and checkout themselves, into `dir`
+    fn git_clone_into(&self, job: &mut Job, url: &str, shown: &str, rev: Option<&str>, commit: Option<&str>, dir: &Path) -> Option<Dist> {
+        let (shown, dir) = (shown.to_string(), dir.to_path_buf());
         let _ = std::fs::remove_dir_all(&dir);
         job.start(Step::Clone(shown.clone()));
         // Err: what git said went wrong, for the error
@@ -1941,10 +1975,6 @@ impl Engine {
                 return None;
             }
             job.ok("");
-        }
-        // what the ref names, for the project's next walk to find this build by
-        if let Some(h) = &head {
-            self.picker.learn_git_rev(url, rev, h);
         }
         let mut d = Dist::empty(Source::Local);
         d.dir = Some(dir);
