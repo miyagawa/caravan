@@ -8,7 +8,7 @@
 # means the command failed (its log is in $W/<tool>-<target>.log).
 #
 #   BEAD=path         the bead binary (default: target/release/bead)
-#   ORIG_LIB=dir      a local::lib with App::cpm, Carton and Carmel (as CI installs them);
+#   ORIG_LIB=dir      a local::lib with App::cpm, Carton and Carmel;
 #                     they're loaded with perl -I, so PERL5LIB stays empty for the builds.
 #                     Without it, cpm/carton/carmel come from PATH. cpanm is always from PATH.
 #   W=dir             where to work (default: bench/.tmp/compare, emptied first)

@@ -234,38 +234,3 @@ jobs:
           path: tests/.tmp/**/build.log
           if-no-files-found: ignore
           include-hidden-files: true
-
-  # bead against cpanm, cpm, Carton and Carmel, cold (empty store and download cache for
-  # every command); the table goes to the run's summary page. Informational:
-  # it doesn't fail the build.
-  # It runs only when CI is started by hand.
-  bench:
-    name: benchmark vs cpanm, cpm, Carton, Carmel
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: shogo82148/actions-setup-perl@v1
-        with:
-          perl-version: "5.42"
-      - uses: actions/cache@v4
-        with:
-          path: bench/.deps
-          key: bench-deps-${{ runner.os }}-v1
-      - name: the original tools, into their own local::lib
-        run: |
-          [ -x bench/.deps/bin/carmel ] || cpanm --notest --quiet -L bench/.deps App::cpm Carton Carmel
-      - run: cargo build --release
-      - name: bench/compare
-        run: |
-          ORIG_LIB=$PWD/bench/.deps bench/compare Plack Moose | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: logs of the benchmark's installs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bench-logs
-          path: bench/.tmp/compare/*.log
-          if-no-files-found: ignore
