@@ -38,4 +38,19 @@ $remote->cmd($bead, "install", "--cached");
 isnt $remote->exit_code, 0;
 like $remote->stderr, qr/^error: vendor\/cache has Try::Tiny \S+, which doesn't satisfy == 0\.31/m;
 
+# vendor/cache without an archive the snapshot pins (packaged before an update): one error,
+# naming each missing release, before anything is built
+my $stale = cli(clean => 1);
+for my $f (qw(cpanfile cpanfile.snapshot cpanfile.snapshot.sha256)) {
+    $app->dir->child($f)->copy($stale->dir->child($f));
+}
+system("cp", "-R", $app->dir->child("vendor")->stringify, $stale->dir->stringify) == 0 or die;
+my ($tt) = glob($stale->dir->child("vendor/cache/authors/id/*/*/*/Try-Tiny-*.tar.gz")->stringify);
+(my $tt_name = $tt) =~ s{.*/|\.tar\.gz$}{}g;
+unlink $tt or die;
+$stale->cmd($bead, "install", "--frozen", "--cached");
+isnt $stale->exit_code, 0, "a stale vendor/cache fails";
+is $stale->stderr, "error: vendor/cache has no $tt_name, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add it.\n", "... once, naming the missing release";
+ok !glob($stale->dir->child(".state/bead-home/builds/*/*/Hash-MultiValue-*")->stringify), "... before building anything";
+
 done_testing;

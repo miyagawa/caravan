@@ -2652,6 +2652,9 @@ impl App {
     /// floor, no Using lines).
     fn resolve_and_build(&self, mut root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<ResolvedGraph> {
         self.resolve_git_pins()?;
+        if !test_deps {
+            self.check_vendor_cache(snapshot)?;
+        }
         let mirror = self.mirror();
         // what keeps out the releases that need a newer perl than the cpanfile's requires
         // 'perl', added as the walks find them (PER-35), and the modules they narrow
@@ -2807,6 +2810,27 @@ impl App {
             b.engine.seed(&merged, graph.picks());
             picked = Some(self.run_builder(b, self.targets(&new)).into_iter().collect());
         }
+    }
+
+    /// The main CLI's --cached: every CPAN release the snapshot pins that isn't built must be
+    /// in vendor/cache, or nothing is built, and the error lists each one missing, rather
+    /// than a failed fetch and a cascade of dists that couldn't be built for it
+    fn check_vendor_cache(&self, snapshot: Option<&Snapshot>) -> Result<()> {
+        let (true, true, Some(s)) = (self.ctx.cached, is_main_cli(), snapshot) else { return Ok(()) };
+        let Some(base) = std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(|d| d.join("vendor/cache/authors/id"))) else { return Ok(()) };
+        let repo = self.repo();
+        let gone: Vec<&str> = s
+            .dists
+            .iter()
+            .filter(|d| d.git.is_none() && crate::dist::check_pause_path(&d.pathname).is_ok())
+            .filter(|d| repo.find_dist(&d.name).is_none() && !base.join(crate::dist::expand_pause_path(&d.pathname)).is_file())
+            .map(|d| d.name.as_str())
+            .collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let them = if gone.len() == 1 { "it" } else { "them" };
+        bail!("vendor/cache has no {}, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add {them}.\n", gone.join(", "));
     }
 
     fn cmd_inject(&self, args: &[String]) -> Result<()> {

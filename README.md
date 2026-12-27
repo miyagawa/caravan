@@ -266,6 +266,10 @@ bead exec -- plackup app.psgi
 ```
 
 Or `bead install --frozen --cached --local` for a `local/` copy from those archives.
+Before it builds anything, `--cached` checks that `vendor/cache` has every CPAN
+release the snapshot pins and bead hasn't built yet; if some are missing (the
+snapshot changed after `bead package`), it fails listing them. Run
+`bead package` again.
 
 If the host has neither bead nor CPAN access, or a distribution needs its own
 `make install` step, use the same `vendor/cache` with cpanm on the host.
