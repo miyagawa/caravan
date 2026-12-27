@@ -98,7 +98,11 @@ pub fn installed() -> Vec<Found> {
 /// exact name first, then the highest release matching the prefix, managed perls winning ties.
 /// A release candidate (5.36.0-RC2) is picked only by its name, never for 5.36 or 5.36.0.
 pub fn find_installed(spec: &str) -> Option<Found> {
-    let all = installed();
+    find_among(installed(), spec)
+}
+
+/// `find_installed`, among `all`
+fn find_among(all: Vec<Found>, spec: &str) -> Option<Found> {
     if let Some(f) = all.iter().find(|f| f.name == spec || f.name == format!("perl-{spec}")) {
         return Some(f.clone());
     }
@@ -879,7 +883,8 @@ pub fn main(args: &[String]) -> Result<()> {
         }
         "uninstall" | "remove" => {
             let spec = arg.ok_or_else(|| anyhow!("usage: bead perl uninstall VERSION"))?;
-            let f = find_installed(spec).filter(|f| f.source == "bead").ok_or_else(|| anyhow!("no bead-managed perl {spec}"))?;
+            // among bead's own: another manager's perl of the same version isn't in the way
+            let f = find_among(installed().into_iter().filter(|f| f.source == "bead").collect(), spec).ok_or_else(|| anyhow!("no bead-managed perl {spec}"))?;
             let dir = f.perl.parent().and_then(Path::parent).ok_or_else(|| anyhow!("bad perl path"))?;
             std::fs::remove_dir_all(dir)?;
             eprintln!("Removed perl {} ({})", f.name, dir.display());
