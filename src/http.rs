@@ -1240,7 +1240,7 @@ mod tests {
         let started = std::time::Instant::now();
         let e = http_with(&[("ALL_PROXY", "SOCKS5H://127.0.0.1:1")]).get("http://example.invalid/x").unwrap_err().to_string();
         assert!(e.contains("through the proxy ALL_PROXY=SOCKS5H://127.0.0.1:1"), "{e}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(1), "a refused SOCKS proxy isn't tried again: {:?}", started.elapsed());
+        assert!(started.elapsed() < once, "a refused SOCKS proxy isn't tried again: {:?}", started.elapsed());
     }
 
     #[test]

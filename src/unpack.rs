@@ -915,7 +915,8 @@ mod tests {
         ]);
         let (dir, w) = unpack_bytes(&tmp, "Foo-1.0.tar.gz", &gz(&t));
         if insensitive {
-            assert!(w.iter().any(|w| w.contains("Foo-1.0/a (a symlink, and another symlink of the same name)")), "{w:?}");
+            // Windows says why in other words: the link `A` to a directory is a junction there
+            assert!(w.iter().any(|w| w.contains("Foo-1.0/a (a symlink, and another symlink of the same name)") || w.contains("Foo-1.0/a (another file's name but for case")), "{w:?}");
             assert!(std::fs::symlink_metadata(dir.join("out")).is_err(), "out made: {w:?}");
         } else {
             assert_eq!(std::fs::read_link(dir.join("out")).unwrap(), Path::new("a/../../.."));

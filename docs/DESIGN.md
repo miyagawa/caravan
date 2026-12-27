@@ -470,7 +470,7 @@ resolve -> fetch -> unpack -> [configure requires] -> configure -> (read MYMETA)
 | `static-early` | Start build/runtime dependencies at unpack when `dynamic_config: 0` |
 | `lookahead` | Fetch and unpack `META` `requires` on 8 I/O threads while builds run |
 | `cc-probe` | Cache the C compiler probe per perl and compiler |
-| `mm-shell` | Have MakeMaker create directories with `mkdir -p` instead of Perl |
+| `mm-shell` | Have MakeMaker create directories with `mkdir -p` instead of Perl (Unix only, as are `mm-dirs` and `mm-noop`) |
 | `mm-dirs` | Make the `blib` directories and their `.exists` files before `make`, when the Makefile's rules for them are exactly MakeMaker's |
 | `mm-noop` | Pass `NOOP=` to `make`, when the Makefile only uses `$(NOOP)` as a recipe line of its own |
 | `quiet-cc` | Suppress repeated clang warnings from Perl headers |

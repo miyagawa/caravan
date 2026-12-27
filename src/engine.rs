@@ -3803,7 +3803,9 @@ impl Engine {
     fn makemaker_macros(&self, job: &Job, dir: &Path, depth: usize) -> Vec<String> {
         let off = |name: &str| self.opts.settings.disabled(name);
         let mut macros = vec![];
-        if off("mm-shell") {
+        // the shortcuts are Unix shell commands and modes; MakeMaker's Windows Makefile is
+        // left as it is
+        if !cfg!(unix) || off("mm-shell") {
             return macros;
         }
         let Ok(text) = std::fs::read_to_string(dir.join("Makefile")) else { return macros };
