@@ -10,7 +10,7 @@ unset PERL5LIB PERL5OPT PERL_LOCAL_LIB_ROOT
 fails=${TMPDIR:-/tmp}/bead-loadtest.$$
 : > $fails
 (cd $lib && find . -name '*.pm' -not -path './.meta/*' | sed -e 's|^\./||' -e "s|^$arch/||" | sort -u) |
-  xargs -P8 -I{} perl ${0:A:h}/require-one $lib/$arch $lib {} $fails < /dev/null
+  xargs -P8 -I{} perl ${0:A:h}/require-one $lib/$arch $lib {} $fails
 n=$(cd $lib && find . -name '*.pm' -not -path './.meta/*' | sed -e 's|^\./||' -e "s|^$arch/||" | sort -u | wc -l)
 sort $fails
 printf '%d of %d .pm files failed to load\n' $(wc -l < $fails) $n
