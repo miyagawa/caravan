@@ -615,7 +615,7 @@ fn migrate_flat(store: &Path, dir: &Path) -> Option<PathBuf> {
         return Some(dest);
     }
     std::fs::create_dir_all(dest.parent()?).ok()?;
-    std::fs::rename(dir, &dest).ok()?;
+    crate::platform::rename(dir, &dest).ok()?;
     Some(dest)
 }
 
@@ -753,14 +753,14 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     let _ = std::fs::remove_dir_all(&tmp);
     // the build dir is disposable: move it (same filesystem under BEAD_HOME) and leave a
     // symlink behind so the work dir still shows it; copy across filesystems
-    if !copy && std::fs::rename(build_dir, &tmp).is_ok() {
+    if !copy && crate::platform::rename(build_dir, &tmp).is_ok() {
         let _ = crate::platform::symlink(&dest, build_dir);
     } else {
         copy_tree(build_dir, &tmp)?;
     }
     Manifest::scan(&tmp).write(&tmp)?;
     // publish with one rename into a free name; a rebuild swaps atomically with the old one
-    if std::fs::rename(&tmp, &dest).is_err() {
+    if crate::platform::rename(&tmp, &dest).is_err() {
         if !replace && complete(&dest) {
             // published by another process since the check above
             let _ = std::fs::remove_dir_all(&tmp);
@@ -770,8 +770,8 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
             // tmp now holds the old artifact
         } else {
             let old = crate::atomic::temp_path(&dest);
-            std::fs::rename(&dest, &old)?;
-            std::fs::rename(&tmp, &dest)?;
+            crate::platform::rename(&dest, &old)?;
+            crate::platform::rename(&tmp, &dest)?;
             let _ = std::fs::remove_dir_all(&old);
         }
         let _ = std::fs::remove_dir_all(&tmp);
@@ -898,7 +898,8 @@ use File::Path ();
 use JSON::PP ();
 my $req = JSON::PP::decode_json(do { local $/; <STDIN> });
 my $json = JSON::PP->new->canonical;
-open my $null, ">", "/dev/null" or die "/dev/null: $!";
+my $devnull = $^O eq 'MSWin32' ? 'NUL' : '/dev/null';
+open my $null, ">", $devnull or die "$devnull: $!";
 $| = 1;
 for my $job (@{ $req->{jobs} }) {
     my %from_to = %{ $req->{map} };

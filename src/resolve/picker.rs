@@ -1909,10 +1909,10 @@ mod tests {
         let url = crate::http::file_url(&real);
         assert_eq!(parse(&format!("metadb,{}", real.display())), at(DEFAULT_CPANMETADB, &url));
         assert_eq!(parse(&format!("metadb,http://db.example/,file://{}/", real.display())), at("http://db.example/", &url));
-        assert_eq!(parse("metadb,/no/such/dir"), Err(BadResolver { msg: "/no/such/dir/: No such directory.".into(), status: Some(libc::ENOENT as u8) }));
+        assert_eq!(parse("metadb,/no/such/dir"), Err(BadResolver { msg: "/no/such/dir/: No such directory.".into(), status: Some(2) /* ENOENT */ }));
         let file = real.join("file");
         std::fs::write(&file, "").unwrap();
-        assert_eq!(parse(&format!("metadb,{}", file.display())), Err(BadResolver { msg: format!("{}/: No such directory.", file.display()), status: Some(libc::ENOTDIR as u8) }));
+        assert_eq!(parse(&format!("metadb,{}", file.display())), Err(BadResolver { msg: format!("{}/: No such directory.", file.display()), status: Some(20) /* ENOTDIR */ }));
         std::fs::remove_file(&file).unwrap();
         // --mirror as a directory, relative too: the resolver's mirror is its absolute url
         assert_eq!(Lookup::parse("metadb", &real.display().to_string()), at(DEFAULT_CPANMETADB, &url));

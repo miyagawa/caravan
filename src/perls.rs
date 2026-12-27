@@ -489,6 +489,7 @@ fn platform_asset() -> Result<String> {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
         "linux" => "linux",
+        "windows" => bail!("bead perl install isn't supported on Windows yet: there are no prebuilt perls for it. Install Strawberry Perl, and bead uses the perl on PATH (or --perl PATH)"),
         o => bail!("no prebuilt perls for {o}"),
     };
     let arch = match std::env::consts::ARCH {
@@ -642,10 +643,10 @@ fn publish_locked(dest: &Path, reinstall: bool, make: impl FnOnce(&Path) -> Resu
     // the old tree is moved aside, not removed in place, so `dest` is never half gone
     let old = tmp.join("old");
     if dest.exists() {
-        std::fs::rename(dest, &old)?;
+        crate::platform::rename(dest, &old)?;
     }
-    if let Err(e) = std::fs::rename(&unpacked, dest) {
-        let _ = std::fs::rename(&old, dest);
+    if let Err(e) = crate::platform::rename(&unpacked, dest) {
+        let _ = crate::platform::rename(&old, dest);
         return Err(e).with_context(|| format!("moving the new perl to {}", dest.display()));
     }
     let _ = std::fs::remove_dir_all(&tmp);
@@ -970,7 +971,7 @@ mod tests {
         assert_eq!(results.iter().filter(|r| **r).count(), 1);
         assert!(dest.join("bin/perl").is_file());
         // a reinstall replaces it; a failed one leaves it
-        let inode = |p: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap());
+        let inode = |p: &Path| crate::platform::file_id(p).unwrap().1;
         let before = inode(&dest.join("bin/perl"));
         assert!(publish_locked(&dest, true, make).unwrap());
         assert_ne!(inode(&dest.join("bin/perl")), before);

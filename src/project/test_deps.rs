@@ -116,7 +116,7 @@ impl App {
         }
 
         let perl = self.perl().path.clone();
-        let env_path = format!("{}{}", path.iter().map(|p| format!("{p}:")).collect::<String>(), std::env::var("PATH").unwrap_or_default());
+        let env_path = format!("{}{}", path.iter().map(|p| format!("{p}{}", crate::platform::PATH_SEP)).collect::<String>(), std::env::var("PATH").unwrap_or_default());
         // bead's own: site_perl off @INC, as `bead exec` has it, so a suite only loads what
         // the project resolved (and perl's core library)
         let isolate = {
@@ -128,9 +128,9 @@ impl App {
             // for a test that clears PERL5LIB
             let opt = if rt.contains(char::is_whitespace) { "-MBead::Isolate".to_string() } else { format!("-I{rt} -MBead::Isolate") };
             inc.insert(0, rt);
-            vec![("PERL5OPT".to_string(), opt), ("BEAD_HIDE_INC".to_string(), hide.join(":"))]
+            vec![("PERL5OPT".to_string(), opt), ("BEAD_HIDE_INC".to_string(), hide.join(crate::platform::PATH_SEP))]
         };
-        let perl5lib = inc.join(":");
+        let perl5lib = inc.join(crate::platform::PATH_SEP);
         let queue = std::sync::Mutex::new(targets.iter().map(|a| (a.distname(), a.path.clone())).collect::<Vec<_>>());
         let failed = std::sync::Mutex::new(vec![]);
         std::thread::scope(|s| {

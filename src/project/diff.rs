@@ -152,7 +152,7 @@ impl App {
                     let into = work.join(sub);
                     std::fs::create_dir_all(&into)?;
                     let root = crate::unpack::unpack(&file, &into, &self.ctx.settings)?;
-                    std::fs::rename(&root, work.join(&label))?;
+                    crate::platform::rename(&root, work.join(&label))?;
                     Ok(label)
                 };
                 let a = side(o, format!("{}-{}", c.dist, o.version), "a")?;

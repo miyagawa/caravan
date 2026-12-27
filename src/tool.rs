@@ -82,6 +82,11 @@ pub(crate) fn main(cmd: ToolCommand) -> ExitCode {
     unsafe { std::env::remove_var("PERL_CARMEL_CPANFILE") };
     crate::project_state::ignore_named();
     match cmd {
+        ToolCommand::Install { .. } | ToolCommand::Upgrade { .. } if crate::platform::unsupported("bead tool install").is_some() => {
+            // a tool's launcher is a shell script; Windows needs a .bat or an .exe one
+            crate::print_error(format!("{}. Use `bead lib install`, or a project and `bead exec`.", crate::platform::unsupported("bead tool install").unwrap_or_default()));
+            ExitCode::from(2)
+        }
         ToolCommand::Install { module, with, perl, force, pure_perl, .. } => install(&module, &with, perl.as_deref(), force, pure_perl),
         ToolCommand::List => list(),
         ToolCommand::Upgrade { all, perl, force, tools, .. } => upgrade(all, perl.as_deref(), force, &tools),
@@ -420,12 +425,12 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
         let old_dir = tools.join(format!(".old-{}", std::process::id()));
         let had = final_dir.exists();
         if had {
-            std::fs::rename(&final_dir, &old_dir)?;
+            crate::platform::rename(&final_dir, &old_dir)?;
         }
-        if let Err(e) = std::fs::rename(&b.staging, &final_dir) {
+        if let Err(e) = crate::platform::rename(&b.staging, &final_dir) {
             // put the old tool back
             if had {
-                let _ = std::fs::rename(&old_dir, &final_dir);
+                let _ = crate::platform::rename(&old_dir, &final_dir);
             }
             return Err(e);
         }
@@ -454,7 +459,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
             let tmp = bin.join(format!(".{exe}.bead-tool.{}", std::process::id()));
             std::fs::write(&tmp, launcher(&b.dist, &b.version, exe, &perl.path, &setup, script))?;
             crate::platform::set_mode(&tmp, 0o755)?;
-            std::fs::rename(&tmp, &target)?;
+            crate::platform::rename(&tmp, &target)?;
         }
         Ok(())
     })();

@@ -507,19 +507,11 @@ pub(crate) fn install_quietly(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     }
     use std::io::Write;
     let _ = std::io::stdout().flush();
-    // SAFETY: plain fd calls; fd 1 is restored before anything else writes to it
-    let saved = unsafe { libc::dup(1) };
-    if saved >= 0 {
-        unsafe { libc::dup2(2, 1) };
-    }
+    // stdout is restored before anything else writes to it
+    let to_stderr = crate::platform::StdoutToStderr::start();
     let code = crate::project::run_from_main_cli(ctx, args);
     let _ = std::io::stdout().flush();
-    if saved >= 0 {
-        unsafe {
-            libc::dup2(saved, 1);
-            libc::close(saved);
-        }
-    }
+    drop(to_stderr);
     if let Some(c) = cwd {
         let _ = std::env::set_current_dir(c);
     }

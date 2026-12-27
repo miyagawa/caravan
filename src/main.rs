@@ -1345,9 +1345,10 @@ fn unescape_arg(arg: &str) -> std::ffi::OsString {
     platform::os_from_bytes(bytes)
 }
 
-#[cfg(test)]
+// Unix only: an argument there is any bytes; on Windows one that isn't Unicode is rare
+// (an unpaired surrogate) and comes back as U+FFFD
+#[cfg(all(test, unix))]
 mod arg_bytes_tests {
-    use std::os::unix::ffi::OsStrExt;
 
     /// bytes that aren't UTF-8 come back as they were, next to characters of the range
     /// that stands in for them
@@ -1355,7 +1356,7 @@ mod arg_bytes_tests {
     fn arguments_round_trip() {
         for bytes in [&b"caf\xe9"[..], "\u{f7e9}".as_bytes(), b"\xe9\xef\x9f\xa9\xff", "\u{f700}\u{f780}x\u{f7ff}".as_bytes(), b"\xef\x9c\x80\x80", b"plain", b""] {
             let escaped = super::escape_arg(bytes);
-            assert_eq!(super::unescape_arg(&escaped).as_bytes(), bytes, "{bytes:?} as {escaped:?}");
+            assert_eq!(crate::platform::os_bytes(&super::unescape_arg(&escaped)), bytes, "{bytes:?} as {escaped:?}");
         }
     }
 }

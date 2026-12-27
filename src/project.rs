@@ -1287,7 +1287,7 @@ impl App {
                     );
                 }
             }
-            if let Err(e) = std::fs::rename(&tmp, &dest) {
+            if let Err(e) = crate::platform::rename(&tmp, &dest) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e.into());
             }
@@ -3099,7 +3099,7 @@ impl App {
 
     fn cmd_look(&self, module: Option<&str>) -> Result<()> {
         let module = module.ok_or_else(|| anyhow!("Usage: carmel look Module\n"))?;
-        let shell = std::env::var("SHELL").map_err(|_| anyhow!("Can't determine shell from SHELL variable\n"))?;
+        let shell = crate::platform::user_shell().ok_or_else(|| anyhow!("Can't determine shell from SHELL variable\n"))?;
         let dir = self.artifact_for(module)?;
         std::process::Command::new(shell).current_dir(dir).status()?;
         Ok(())
@@ -3640,7 +3640,7 @@ fn restore_entries(old: &Path, base: &Path) -> Result<()> {
         if let Some(d) = at.parent() {
             std::fs::create_dir_all(d)?;
         }
-        std::fs::rename(&from, &at).with_context(|| format!("moving {} to {}", from.display(), at.display()))?;
+        crate::platform::rename(&from, &at).with_context(|| format!("moving {} to {}", from.display(), at.display()))?;
     }
     Ok(())
 }
@@ -3658,12 +3658,12 @@ fn swap_rollout(base: &Path, tmp: &Path, old: &Path) -> Result<()> {
         std::fs::create_dir_all(base.join("lib"))?;
         for e in ROLLOUT_ENTRIES {
             if std::fs::symlink_metadata(base.join(e)).is_ok() {
-                std::fs::rename(base.join(e), old.join(e))?;
+                crate::platform::rename(base.join(e), old.join(e))?;
             }
         }
         for e in ROLLOUT_ENTRIES {
             if std::fs::symlink_metadata(tmp.join(e)).is_ok() {
-                std::fs::rename(tmp.join(e), base.join(e))?;
+                crate::platform::rename(tmp.join(e), base.join(e))?;
                 placed.push(e);
             }
         }
@@ -3672,7 +3672,7 @@ fn swap_rollout(base: &Path, tmp: &Path, old: &Path) -> Result<()> {
     if let Err(e) = res {
         // the old lib goes back rather than staying moved aside
         for p in placed {
-            let _ = std::fs::rename(base.join(p), tmp.join(p));
+            let _ = crate::platform::rename(base.join(p), tmp.join(p));
         }
         if let Err(back) = restore_entries(old, base) {
             bail!("Can't move the new lib into {}: {e}\nand can't put the old one back: {back:#}\nIts files are in {}; the next install puts them back.\n", base.display(), old.display());
@@ -3680,7 +3680,7 @@ fn swap_rollout(base: &Path, tmp: &Path, old: &Path) -> Result<()> {
         let _ = std::fs::remove_dir_all(old);
         bail!("Can't move the new lib into {}: {e}\n", base.display());
     }
-    if std::fs::rename(old, tmp.join(".old")).is_err() {
+    if crate::platform::rename(old, tmp.join(".old")).is_err() {
         let _ = std::fs::remove_dir_all(old);
     }
     Ok(())

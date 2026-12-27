@@ -606,7 +606,7 @@ impl Http {
         // the temp file goes whatever happens: a transfer cut short, a 404, a failed copy
         let got = self.download_to(url, &tmp).and_then(|found| {
             if found {
-                std::fs::rename(&tmp, dest)?;
+                crate::platform::rename(&tmp, dest)?;
             }
             Ok(found)
         });
@@ -715,7 +715,7 @@ impl Http {
                         return Err(Fail::Fatal(Unreachable(format!("{} sent something else: {why}", crate::log::redact_uri(&sans_login(&at)))).into()));
                     }
                     let _both = dest.parent().and_then(|d| crate::atomic::FileLock::lock_dir(d).ok());
-                    std::fs::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
+                    crate::platform::rename(&tmp, dest).map_err(|e| Fail::Fatal(e.into()))?;
                     // the copy's validators: none (a server that sends neither) means the next
                     // request fetches it whole; one that can't be written, the same
                     if etag.is_empty() && modified.is_empty() || crate::atomic::write_atomic(&validators_path(dest), format!("{etag}\n{modified}\n{}\n", sans_login(&at)), false).is_err() {
@@ -1285,6 +1285,7 @@ mod tests {
     }
 
     /// a request's Authorization header, lowercased
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn auth(req: &str) -> Option<&str> {
         req.lines().find_map(|l| l.strip_prefix("authorization: "))
     }

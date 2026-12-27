@@ -4,6 +4,7 @@ package Bead::Isolate;
 # modules live, and the vendor dirs, where an OS packages them, are taken off @INC so nothing
 # outside the snapshot can be loaded by accident.
 # bead puts the directories to hide in BEAD_HIDE_INC, so this needs no Config.pm.
-my %hide = map { $_ => 1 } split /:/, $ENV{BEAD_HIDE_INC} || '';
+my $sep = $^O eq 'MSWin32' ? ';' : ':';
+my %hide = map { $_ => 1 } split /$sep/, $ENV{BEAD_HIDE_INC} || '';
 @INC = grep { ref || !$hide{$_} } @INC;
 1;

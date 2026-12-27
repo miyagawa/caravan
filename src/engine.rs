@@ -527,7 +527,7 @@ fn lib_paths_fit(opts: &Options, home: &Path) -> Result<()> {
         libs.push((home.display().to_string(), "bead's home (BEAD_HOME)"));
     }
     match libs.into_iter().find(|(p, _)| p.contains(path_sep())) {
-        Some((p, what)) => anyhow::bail!("{p}: {what} can't have a ':' in its path, which PERL5LIB would split it at. Use a directory without one{stop}", stop = opts.ui.full_stop()),
+        Some((p, what)) => anyhow::bail!("{p}: {what} can't have a '{sep}' in its path, which PERL5LIB would split it at. Use a directory without one{stop}", sep = path_sep(), stop = opts.ui.full_stop()),
         None => Ok(()),
     }
 }
@@ -560,6 +560,9 @@ impl Engine {
         // cpanm's --verify checked archives against CHECKSUMS from the same mirror, which
         // can't catch a malicious mirror (and its CHECKSUMS signature check was CVE-2020-16154).
         // Accepted for compatibility; it checks nothing.
+        if opts.sudo && let Some(why) = crate::platform::unsupported("--sudo") {
+            anyhow::bail!("{why}: run bead from an elevated shell");
+        }
         if opts.verify {
             eprintln!("! --verify is ignored: CHECKSUMS come from the same mirror as the archives, so they can't detect a tampered mirror.");
             opts.verify = false;
@@ -1536,7 +1539,7 @@ impl Engine {
 
         // cpanm --look: a shell in the unpacked distribution
         if self.opts.cmd == Cmd::Look {
-            let Ok(shell) = std::env::var("SHELL") else {
+            let Some(shell) = crate::platform::user_shell() else {
                 job.fail("Can't look: SHELL isn't set", true);
                 return Next::Done(w, DepOutcome::Failed);
             };
@@ -2199,7 +2202,7 @@ impl Engine {
         }
         let tmp = crate::atomic::temp_path(&c);
         if std::fs::copy(file, &tmp).is_ok() {
-            let _ = std::fs::rename(&tmp, &c);
+            let _ = crate::platform::rename(&tmp, &c);
         }
         let _ = std::fs::remove_file(&tmp);
     }
@@ -3402,7 +3405,7 @@ impl Engine {
         // the target perl first in PATH, so `perl` in Makefiles and tests is the same perl
         if let Some(bin) = self.perl.path.parent() {
             let path = env.iter().rev().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).or_else(|| self.env_get("PATH")).unwrap_or_default();
-            env.push(("PATH".into(), format!("{}:{}", bin.display(), path)));
+            env.push(("PATH".into(), format!("{}{}{}", bin.display(), path_sep(), path)));
         }
         env.extend(extra_env);
         env.extend(job.build_env.iter().cloned());
@@ -3589,7 +3592,7 @@ impl Engine {
     fn with_has_compiler(&self, mut spec: Spec) -> Spec {
         let Some(Some(rt)) = self.cc_ok.get() else { return spec };
         let rt = rt.to_string_lossy();
-        if rt.contains(':') {
+        if rt.contains(path_sep()) {
             return spec;
         }
         let last = |env: &[(String, String)], key: &str| env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| std::env::var(key).ok()).unwrap_or_default();
@@ -3673,7 +3676,7 @@ impl Engine {
             let Some(prog) = words.next() else { return false };
             std::process::Command::new(prog)
                 .args(words)
-                .args(["-Werror", QUIET_CC_FLAG, "-fsyntax-only", "-x", "c", "/dev/null"])
+                .args(["-Werror", QUIET_CC_FLAG, "-fsyntax-only", "-x", "c", crate::platform::NULL_DEVICE])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -4279,7 +4282,7 @@ fn place_cached(c: &Path, dest: &Path) -> std::io::Result<()> {
     if std::fs::hard_link(c, &tmp).is_err() {
         std::fs::copy(c, &tmp)?;
     }
-    std::fs::rename(&tmp, dest)
+    crate::platform::rename(&tmp, dest)
 }
 
 #[cfg(test)]

@@ -193,7 +193,7 @@ fn pick_root(name: &str, dest: &Path, tops: &Tops) -> Result<PathBuf> {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
     for (n, _) in tops {
-        std::fs::rename(dest.join(n), tmp.join(n)).with_context(|| format!("moving {n} under {stem}"))?;
+        crate::platform::rename(dest.join(n), tmp.join(n)).with_context(|| format!("moving {n} under {stem}"))?;
     }
     let out = dest.join(stem);
     // left by an earlier unpack of the same archive
@@ -204,7 +204,7 @@ fn pick_root(name: &str, dest: &Path, tops: &Tops) -> Result<PathBuf> {
             std::fs::remove_file(&out)?;
         }
     }
-    std::fs::rename(&tmp, &out).with_context(|| format!("moving entries to {}", out.display()))?;
+    crate::platform::rename(&tmp, &out).with_context(|| format!("moving entries to {}", out.display()))?;
     Ok(out)
 }
 

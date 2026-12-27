@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// What separates PATH's and PERL5LIB's entries
+const SEP: &str = crate::platform::PATH_SEP;
+
 /// `bead exec`/`run`: say so when the perl they'd run (the pinned one, else PATH's) isn't the
 /// version and archname the project was installed for, whose builds are on @INC
 /// (Carton #98, #128, #213). Only a different path costs a (cached) perl probe.
@@ -159,19 +162,19 @@ impl Runner {
             // does; after the project's dirs when the shims' entry isn't found as spelled
             let bin = bin.display().to_string();
             let shell = std::env::var("PATH").unwrap_or_default();
-            let mut entries: Vec<&str> = shell.split(':').collect();
+            let mut entries: Vec<&str> = shell.split(SEP).collect();
             match entries.iter().position(|e| Path::new(e) == shims) {
                 Some(i) => {
                     entries.insert(i, &bin);
-                    shell_path = Some(entries.join(":"));
+                    shell_path = Some(entries.join(SEP));
                 }
                 None => path.push(bin.clone()),
             }
             plenv_version = Some(version);
         }
         let path_var = |path: Vec<String>| match &shell_path {
-            Some(shell) => path.into_iter().chain(std::iter::once(shell.clone())).collect::<Vec<_>>().join(":"),
-            None => join(":", "PATH", path),
+            Some(shell) => path.into_iter().chain(std::iter::once(shell.clone())).collect::<Vec<_>>().join(SEP),
+            None => join(SEP, "PATH", path),
         };
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
         // `bead exec perl -MPlack -e ...` needs the closure on @INC without it. The runtime
@@ -206,26 +209,26 @@ impl Runner {
             // doesn't declare load, as site_perl would: dropped unless kept (`Ctx::keep_perl5lib`)
             let keep = self.ctx.keep_perl5lib();
             let lib = if keep {
-                join(":", "PERL5LIB", lib)
+                join(SEP, "PERL5LIB", lib)
             } else {
                 if let Some(old) = std::env::var_os("PERL5LIB").filter(|v| !v.is_empty()) {
                     crate::trace::mark(|| format!("exec: dropped the shell's PERL5LIB={} (BEAD_KEEP_PERL5LIB=1 or bead.toml's exec.keep-perl5lib keeps it)", old.to_string_lossy()));
                 }
-                lib.join(":")
+                lib.join(SEP)
             };
             let mut env = vec![
                 ("PATH".into(), path_var(path)),
                 ("PERL5LIB".into(), lib),
                 // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
                 ("PERL5OPT".into(), opt("-MBead::Isolate")),
-                ("BEAD_HIDE_INC".into(), hide.join(":")),
+                ("BEAD_HIDE_INC".into(), hide.join(SEP)),
             ];
             env.extend(plenv_version.map(|v| ("PLENV_VERSION".to_string(), v)));
             return env;
         }
         vec![
-            ("PATH".into(), join(":", "PATH", path)),
-            ("PERL5LIB".into(), join(":", "PERL5LIB", lib)),
+            ("PATH".into(), join(SEP, "PATH", path)),
+            ("PERL5LIB".into(), join(SEP, "PERL5LIB", lib)),
             ("PERL5OPT".into(), opt("-MCarmel::Setup")),
             ("PERL_CARMEL_PATH".into(), self.base.clone()),
         ]
@@ -304,7 +307,7 @@ impl Runner {
             let env = self.env();
             let lib = env.iter().find(|(k, _)| k == "PERL5LIB").map(|(_, v)| v.as_str()).unwrap_or("");
             let rt = self.runtime.to_string_lossy();
-            out.extend(lib.split(':').filter(|d| !d.is_empty() && *d != rt).map(|d| format!("-I{d}")));
+            out.extend(lib.split(SEP).filter(|d| !d.is_empty() && *d != rt).map(|d| format!("-I{d}")));
         }
         out
     }
@@ -450,9 +453,9 @@ pub(super) const BEAD_RUNTIME: &[(&str, &str)] = &[("Bead/Isolate.pm", include_s
 /// BEAD_HOME with a colon in its path can't work there: refused, with what to do.
 pub(super) fn exec_runtime(name: &str, files: &[(&str, &str)], front: Front) -> Result<PathBuf> {
     let dir = runtime_lib(name, files)?;
-    if dir.to_string_lossy().contains(':') {
+    if dir.to_string_lossy().contains(SEP) {
         bail!(
-            "bead's runtime directory {} has a ':' in its path, and perl's PERL5LIB can't hold it (':' separates its entries){stop}\nSet BEAD_HOME to a directory without one.\n",
+            "bead's runtime directory {} has a '{SEP}' in its path, and perl's PERL5LIB can't hold it ('{SEP}' separates its entries){stop}\nSet BEAD_HOME to a directory without one.\n",
             dir.display(), stop = front.full_stop()
         );
     }
@@ -482,7 +485,7 @@ pub(crate) fn runtime_lib(name: &str, files: &[(&str, &str)]) -> Result<PathBuf>
     }
     let _ = std::fs::remove_dir_all(&dir); // a leftover without .complete
     std::fs::create_dir_all(dir.parent().unwrap())?;
-    if std::fs::rename(&tmp, &dir).is_err() {
+    if crate::platform::rename(&tmp, &dir).is_err() {
         let _ = std::fs::remove_dir_all(&tmp); // someone else won the race
     }
     Ok(dir)

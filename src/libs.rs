@@ -311,7 +311,7 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
             crate::event::say(&format!("  {note}; use --perl to choose another"));
         }
     }
-    if let Some(root) = shell().local_lib_root.as_deref().and_then(|r| r.split(':').find(|s| !s.is_empty()))
+    if let Some(root) = shell().local_lib_root.as_deref().and_then(|r| r.split(crate::platform::PATH_SEP).find(|s| !s.is_empty()))
         && dest.dir() != Some(Path::new(root))
     {
         eprintln!("! Your shell's local::lib {root} (PERL_LOCAL_LIB_ROOT) isn't used: bead lib installs into {where_}.");

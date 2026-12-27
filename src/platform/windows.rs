@@ -17,6 +17,9 @@ use windows_sys::Win32::System::{Console as con, JobObjects as job, Threading as
 /// What separates the entries of PATH and PERL5LIB
 pub const PATH_SEP: &str = ";";
 
+/// The file that takes anything and holds nothing
+pub const NULL_DEVICE: &str = "NUL";
+
 /// Whether two names that differ only in case are one file here
 pub const FOLDS_CASE: bool = true;
 
@@ -248,6 +251,17 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// Why `what` can't be done on this system, if it can't
+pub fn unsupported(what: &str) -> Option<String> {
+    Some(format!("{what} isn't supported on Windows yet"))
+}
+
+/// The user's shell, for the commands that start one: $SHELL where a Unix-like shell set
+/// it (Git Bash, MSYS2), else cmd.exe
+pub fn user_shell() -> Option<String> {
+    std::env::var("SHELL").ok().filter(|s| !s.is_empty()).or_else(|| std::env::var("COMSPEC").ok()).or_else(|| Some("cmd.exe".into()))
+}
+
 /// There's no root here; an elevated shell installs as the same user
 pub fn is_root() -> bool {
     false
@@ -454,7 +468,9 @@ pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Res
 /// search indexer): 10 times, 10ms apart at first and twice as long each time, about 10s
 /// in all, as uv does
 pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
-    super::retry(|| std::fs::rename(from.as_ref(), to.as_ref()), |e| super::held_open(e.kind(), e.raw_os_error()), std::thread::sleep)
+    // a directory is never replaced here, whoever holds what: that one isn't worth the wait
+    let (from, to) = (from.as_ref(), to.as_ref());
+    super::retry(|| std::fs::rename(from, to), |e| super::held_open(e.kind(), e.raw_os_error()) && !to.is_dir(), std::thread::sleep)
 }
 
 /// There's no atomic exchange of two paths here: the caller moves one aside
@@ -509,6 +525,28 @@ pub fn stdout_is_file_or_device() -> bool {
     // SAFETY: asks about a handle the process has
     let t = unsafe { wfs::GetFileType(con::GetStdHandle(con::STD_OUTPUT_HANDLE)) };
     t == wfs::FILE_TYPE_DISK || t == wfs::FILE_TYPE_CHAR
+}
+
+/// While this lives, what's written to stdout goes to stderr (std asks for the standard
+/// handle at each write)
+pub struct StdoutToStderr(HANDLE);
+
+impl StdoutToStderr {
+    pub fn start() -> StdoutToStderr {
+        // SAFETY: the process's own standard handles
+        unsafe {
+            let saved = con::GetStdHandle(con::STD_OUTPUT_HANDLE);
+            con::SetStdHandle(con::STD_OUTPUT_HANDLE, con::GetStdHandle(con::STD_ERROR_HANDLE));
+            StdoutToStderr(saved)
+        }
+    }
+}
+
+impl Drop for StdoutToStderr {
+    fn drop(&mut self) {
+        // SAFETY: the handle `start` saved
+        unsafe { con::SetStdHandle(con::STD_OUTPUT_HANDLE, self.0) };
+    }
 }
 
 // ---- strings

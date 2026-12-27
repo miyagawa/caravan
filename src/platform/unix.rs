@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// What separates the entries of PATH and PERL5LIB
 pub const PATH_SEP: &str = ":";
 
+/// The file that takes anything and holds nothing
+pub const NULL_DEVICE: &str = "/dev/null";
+
 /// Whether two names that differ only in case are one file here. (macOS's default
 /// filesystem folds case too, and bead has always let its archives' entries land as they
 /// do there.)
@@ -109,6 +112,16 @@ pub fn pid_alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     // SAFETY: signal 0 only checks that the process exists
     pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+/// Why `what` can't be done on this system, if it can't
+pub fn unsupported(_what: &str) -> Option<String> {
+    None
+}
+
+/// The user's shell, for the commands that start one: $SHELL
+pub fn user_shell() -> Option<String> {
+    std::env::var("SHELL").ok()
 }
 
 /// Whether bead runs as root
@@ -442,6 +455,32 @@ pub fn terminal_width() -> Option<usize> {
 pub fn stdout_is_file_or_device() -> bool {
     use std::os::unix::fs::FileTypeExt;
     std::fs::metadata("/dev/stdout").map(|m| m.file_type()).is_ok_and(|t| t.is_file() || t.is_char_device())
+}
+
+/// While this lives, what's written to stdout goes to stderr
+pub struct StdoutToStderr(libc::c_int);
+
+impl StdoutToStderr {
+    pub fn start() -> StdoutToStderr {
+        // SAFETY: plain fd calls; fd 1 is restored when this is dropped
+        let saved = unsafe { libc::dup(1) };
+        if saved >= 0 {
+            unsafe { libc::dup2(2, 1) };
+        }
+        StdoutToStderr(saved)
+    }
+}
+
+impl Drop for StdoutToStderr {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            // SAFETY: the fd `start` saved, closed once
+            unsafe {
+                libc::dup2(self.0, 1);
+                libc::close(self.0);
+            }
+        }
+    }
 }
 
 // ---- strings
