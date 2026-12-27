@@ -568,7 +568,7 @@ fn fetch_checksums(http: &Http, dir: &str) -> Option<Dates> {
 /// The file is a Perl hash literal (`$cksum = { 'Foo-1.0.tar.gz' => { 'mtime' =>
 /// '2019-05-06', ... }, ... };`), usually inside a PGP clear-signature, which is skipped:
 /// it's read here, never run. None for anything unreadable: then nothing is known.
-fn parse_checksums(text: &str) -> Option<Dates> {
+pub(crate) fn parse_checksums(text: &str) -> Option<Dates> {
     let mut dates = Dates::new();
     let start = text.find("$cksum")?;
     let mut p = PerlLit { s: &text.as_bytes()[start + "$cksum".len()..], i: 0 };

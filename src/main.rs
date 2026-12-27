@@ -5,6 +5,9 @@
 //!   bead cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
 //!   bead carmel / carton / cpm ...   Carmel / Carton / cpm-compatible wrappers (also by argv[0])
 
+// built as a library by fuzz/: `main` and what only it reaches aren't used there
+#![cfg_attr(fuzzing, allow(dead_code))]
+
 mod atomic;
 mod audit;
 mod bead_toml;
@@ -20,6 +23,8 @@ mod distroprefs;
 mod engine;
 mod event;
 mod front;
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod help;
 mod http;
 mod index;
@@ -59,7 +64,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// The program name, in one place so a rename is cheap (the Cargo package/binary name).
+#[cfg(not(fuzzing))]
 pub const NAME: &str = env!("CARGO_BIN_NAME");
+/// The fuzz crate builds this file as a library, which has no binary name
+#[cfg(fuzzing)]
+pub const NAME: &str = "bead";
 
 #[derive(Parser)]
 #[command(

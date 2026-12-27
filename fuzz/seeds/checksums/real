@@ -1,0 +1,82 @@
+0&&<<''; # this PGP-signed message is also valid perl
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+# CHECKSUMS file written on Thu Dec 24 23:53:53 2026 GMT by CPAN::Checksums (v2.14)
+$cksum = {
+  'Acme-DateTime-Duration-Numeric-0.01.meta' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => 'dd5ec39ee110021fb3601a759e7f6b96',
+    'mtime' => '2008-01-15',
+    'sha256' => 'a6159d77c3739b77d6d9bdc2e92897f57fd8d941e5f43001401e565615103409',
+    'size' => 347
+  },
+  'Acme-DateTime-Duration-Numeric-0.01.tar.gz' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => 'b4a6616b43ee6268294a8e940cbe6cd6',
+    'md5-ungz' => 'd60da8a395153a563f8a20849330c824',
+    'mtime' => '2008-01-15',
+    'sha256' => '7289c9fcaa6227ed5019e177d57d2e07d8551b17372c9f6cc1e0ee6202e8b38c',
+    'sha256-ungz' => 'e5fac21a6f8c9291668048593a5a1375f8128ad6834f56079e1d074a778e11e6',
+    'size' => 33537
+  },
+  'Acme-DateTime-Duration-Numeric-0.02.meta' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => 'da34cfd89827077a3b00b5f66812db9b',
+    'mtime' => '2008-01-16',
+    'sha256' => '14ff67f40578ab443a250a5ffa6f338442d91bcc24ec8cbe455f8841d47fcca8',
+    'size' => 385
+  },
+  'Acme-DateTime-Duration-Numeric-0.02.tar.gz' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => '38ee6ee8a41d11676a177e8ebfd284db',
+    'md5-ungz' => '22670897552122a402affe675119d652',
+    'mtime' => '2008-01-16',
+    'sha256' => '7186ad5b194fa5ff1604c1504fc4d283fc40050ddaedf18a49387163b9e98d11',
+    'sha256-ungz' => '06d0d404c8161f7b1452f54f181c18256b783588e8f2a246a3dd407eed9fcd17',
+    'size' => 33602
+  },
+  'Acme-DateTime-Duration-Numeric-0.03.meta' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => 'b3788ec1b01a4cd3d631be64c87c1709',
+    'mtime' => '2008-01-16',
+    'sha256' => '2743df45aecb66c1776123828786e3f3097c21d258b89d1e3f731897a6943ea5',
+    'size' => 385
+  },
+  'Acme-DateTime-Duration-Numeric-0.03.tar.gz' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => '15118abe04c74c8f5ffa862abb46af33',
+    'md5-ungz' => '06b186df4b1fba18fab5d4151e3266f9',
+    'mtime' => '2008-01-16',
+    'sha256' => '631f04146849b8fa51f3f60000de33adcf0d154f3a297945477525950d81210a',
+    'sha256-ungz' => '3fdcb49ce822fbb13ddc64c60181efa6c8784b48085814b1fde6154274626d22',
+    'size' => 33668
+  },
+  'Acme-Module-Authors-0.01.tar.gz' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => '68df8f10872edfc328b1a25679ea98ee',
+    'md5-ungz' => '5673a8dfd92662e8d04a806aff12639b',
+    'mtime' => '2002-11-20',
+    'sha256' => 'c1c5a16604e0dd8baaba5523d865c7a347d5ef086fb88501c8d7b446a5139ab3',
+    'sha256-ungz' => '18d55964e507c6e15774daf349aac3d25870bd0efc557803c34aaaf74de70133',
+    'size' => 1724
+  },
+  'Acme-Sneeze-0.01.meta' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => '663969bd3b47f890a9632fa1437956bb',
+    'mtime' => '2006-08-01',
+    'sha256' => '6ee434d8e3072a0526c83d303402ffa61e0807bdd75e0eaec4a0f49f817aa58a',
+    'size' => 383
+  },
+  'Acme-Sneeze-0.01.tar.gz' => {
+    'cpan_path' => 'M/MI/MIYAGAWA',
+    'md5' => '3d3469c811db4e08abfe76c93ece4d9a',
+    'md5-ungz' => 'a3f46ce9e2f80822efb47e800b4cee3d',
+    'mtime' => '2006-08-01',
+    'sha256' => 'cefdbcecf5697337cb4a61704e20e61ec8d929d552a69e26c8f66e3def27c01c',
+    'sha256-ungz' => '97be87d2bb1f9292d91ae1de1d2587d41e5832f50f81ab610808785db6725502',
+    'size' => 1896
+  }
+};
+
+1;

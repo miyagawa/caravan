@@ -1,0 +1,30 @@
+--- #YAML:1.0
+name: A
+version: 1.10
+requires:
+  perl: 5.008001
+  B: 0
+build_requires: {C: '1.0', D: ~}
+no_index:
+  directory: [t, inc]
+no_index:
+  package:
+    - X
+optional_features:
+  f:
+    description: d
+    requires:
+      E: 1
+meta-spec:
+  version: 1.4
+  url: http://module-build.sourceforge.net/META-spec-v1.4.html
+dynamic_config: 0
+provides:
+  A: {file: lib/A.pm, version: 1.10}
+&a anchor: *a
+? complex
+: |
+  block
+...
+---
+- seq

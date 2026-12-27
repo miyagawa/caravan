@@ -1,0 +1,11 @@
+﻿package Foo::Bar;
+
+=head1 X
+
+our $VERSION = 9;
+
+=cut
+
+our $VERSION = 0x10;
+our $VERSION = 1e3;
+__END__

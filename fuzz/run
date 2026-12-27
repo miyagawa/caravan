@@ -1,0 +1,13 @@
+#!/bin/sh
+# Run one fuzz target: fuzz/run TARGET [SECONDS] [libFuzzer options...]
+# The corpus grows in fuzz/corpus/TARGET (not committed), seeded from fuzz/seeds/TARGET;
+# what it finds goes to fuzz/artifacts/TARGET.
+set -e
+target=${1:?usage: fuzz/run TARGET [SECONDS] [libFuzzer options...]}
+secs=${2:-600}
+[ $# -gt 1 ] && shift
+shift
+cd "$(dirname "$0")/.."
+mkdir -p "fuzz/corpus/$target"
+exec cargo +nightly fuzz run "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" -- \
+    -max_total_time="$secs" -timeout=10 -rss_limit_mb=2048 -max_len=16384 "$@"

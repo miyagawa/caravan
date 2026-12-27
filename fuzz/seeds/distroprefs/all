@@ -1,0 +1,36 @@
+---
+comment: "all the keys"
+match:
+  distribution: '^MIYAGAWA/Plack-\d'
+  module: 'Plack'
+  perl: 'perl'
+  env:
+    not_HOME: '^$'
+  not_distribution: 'xyz'
+disabled: 0
+pl:
+  args:
+    - "--with x"
+    - INSTALLDIRS=site
+  env:
+    FOO: bar
+  expect: []
+make:
+  args: [-j4]
+test:
+  commandline: "echo skip"
+install:
+  env: {A: 1}
+patches:
+  - "a.patch"
+depends:
+  configure_requires:
+    A: 1.0
+  build_requires: {B: 0}
+  requires:
+    C: ~
+---
+match:
+  perlconfig:
+    archname: darwin
+reminder: x

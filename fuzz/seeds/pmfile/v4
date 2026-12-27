@@ -1,0 +1,2 @@
+package Foo::Bar;
+($VERSION) = q$Revision: 1.5 $ =~ /(\d+\.\d+)/;

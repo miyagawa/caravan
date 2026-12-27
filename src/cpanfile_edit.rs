@@ -367,14 +367,14 @@ struct On {
 
 /// The shim's `--lines` output: this OS's declarations and `on`s, and every OS's declarations
 #[derive(Debug, Default)]
-struct Lines {
+pub(crate) struct Lines {
     current: Vec<Decl>,
     ons: Vec<On>,
     all: Vec<Decl>,
 }
 
 impl Lines {
-    fn from_json(v: &serde_json::Value) -> Lines {
+    pub(crate) fn from_json(v: &serde_json::Value) -> Lines {
         let s = |x: &serde_json::Value, k: &str| x[k].as_str().unwrap_or("").to_string();
         let decls = |o: &serde_json::Value| -> Vec<Decl> {
             o["decls"]
@@ -428,7 +428,7 @@ pub fn edit(path: &std::path::Path, text: &str, perl: &std::path::Path, adds: &[
     edit_with(&path.display().to_string(), text, &lines, adds, removes)
 }
 
-fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, Spec)], removes: &[String]) -> Result<String, String> {
+pub(crate) fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, Spec)], removes: &[String]) -> Result<String, String> {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let body: Vec<&str> = text.split_inclusive('\n').map(|l| l.trim_end_matches('\n').trim_end_matches('\r')).collect();
     let n = body.len();

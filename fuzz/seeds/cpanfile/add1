@@ -1,0 +1,10 @@
+Plack>=1.0,<2
+requires 'Plack', '1.0';
+on test => sub {
+    requires 'Test::More', '0.98';
+};
+feature 'sqlite', 'SQLite' => sub {
+    recommends 'DBD::SQLite';
+};
+requires 'Foo', '1.0', url => './vendor/Foo-1.0.tar.gz';
+mirror 'file:darkpan';

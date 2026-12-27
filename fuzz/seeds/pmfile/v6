@@ -1,0 +1,4 @@
+package Foo::Bar v1.2.3;
+package main;
+our $VERSION = "2.0"; # x
+my $VERSION = .5;

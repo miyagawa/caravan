@@ -1,0 +1,9 @@
+File: 02packages.details.txt
+Line-Count: 5
+
+Foo::Bar  1.0  M/MI/MIYAGAWA/Foo-Bar-1.0.tar.gz
+Foo::Bar  2.0  M/MI/MIYAGAWA/Foo-Bar-2.0.tar.gz
+Broken
+Broken  1.0  A/AA/AAA/Broken-1.0.tar.gz
+Evil  undef  ../../../etc/passwd
+Short 1.0

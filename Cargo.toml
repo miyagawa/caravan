@@ -31,3 +31,7 @@ libc = "0.2.192"
 [target.'cfg(windows)'.dependencies]
 junction = "2"
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Security", "Win32_System_Diagnostics_ToolHelp"] }
+
+[lints.rust]
+# set by cargo-fuzz, which builds src/ as a library for the harnesses in fuzz/
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }

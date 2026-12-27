@@ -302,7 +302,12 @@ pub enum StaticVersion {
 
 pub fn static_version(path: &Path, package: &str) -> StaticVersion {
     let Ok(bytes) = std::fs::read(path) else { return StaticVersion::Dynamic };
-    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes));
+    static_version_in(&bytes, package)
+}
+
+/// [`static_version`], of a .pm file's bytes
+pub(crate) fn static_version_in(bytes: &[u8], package: &str) -> StaticVersion {
+    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes));
     let mut current = "main".to_string();
     let mut in_pod = false;
     // Module::Metadata's rules: lines split on \n only (a CRLF `__END__\r` isn't __END__),

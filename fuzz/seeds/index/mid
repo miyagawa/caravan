@@ -1,0 +1,49 @@
+File:         02packages.details.txt
+URL:          http://www.cpan.org/modules/02packages.details.txt
+Description:  Package names found in directory $CPAN/authors/id/
+Columns:      package name, version, path
+Intended-For: Automated fetch routines, namespace documentation.
+Written-By:   PAUSE version 1.005
+Line-Count:   277941
+Last-Updated: Sun, 27 Dec 2026 19:29:02 GMT
+
+Google::Ads::AdWords::v201109::UserListService::get 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::UserListService::getResponse 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::UserListService::mutate 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::UserListService::mutateResponse 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::UserListService::RequestHeader 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::UserListService::ResponseHeader 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::UserListService::UserListServiceInterfacePort 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::UserStatus 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::Vertical 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::Video  0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::VideoError 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::VideoError::Reason 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::VideoType 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::WebpageDescriptor 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109::WebpageDescriptorAttribute 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccessReason 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::Account 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountError 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountError::Reason 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountSelector 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountService::AccountServiceInterfacePort 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountService::ApiExceptionFault 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountService::get 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountService::getResponse 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountService::RequestHeader 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountService::ResponseHeader 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AccountUserListStatus 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::Ad   0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::Ad::ApprovalStatus 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::Address 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdError 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdError::Reason 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdExtension 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdExtensionError 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdExtensionError::Reason 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdExtensionOverride 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdExtensionOverride::ApprovalStatus 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdExtensionOverride::Status 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdExtensionOverrideError 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz
+Google::Ads::AdWords::v201109_1::AdExtensionOverrideError::Reason 0  D/DT/DTORRES/GOOGLE-ADWORDS-PERL-CLIENT-2.7.3.tar.gz

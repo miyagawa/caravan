@@ -32,6 +32,18 @@ pub enum Found<'a> {
 }
 
 impl Netrc {
+    /// A .netrc's text, as if read from a file only its owner can read
+    #[cfg(fuzzing)]
+    pub(crate) fn from_text(text: &str) -> Netrc {
+        Netrc { entries: parse(text), path: PathBuf::new(), refused: None }
+    }
+
+    /// The machines it has entries for
+    #[cfg(fuzzing)]
+    pub(crate) fn machines(&self) -> Vec<&str> {
+        self.entries.iter().map(|e| e.machine.as_str()).collect()
+    }
+
     /// The file `NETRC` names, else `$HOME/.netrc`; no file (or no HOME) is an empty one.
     /// A `NETRC` that can't be read is said once.
     pub fn load(env: &dyn Fn(&str) -> Option<String>) -> Netrc {

@@ -1,0 +1,12 @@
+machine cpan.example login me password secret
+machine other.example
+  login "a b"
+  password "p\"q\n"
+  account x
+# comment
+macdef init
+cd /pub
+bin
+
+default login anonymous password me@example
+machine third login u

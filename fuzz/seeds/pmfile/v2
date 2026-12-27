@@ -1,0 +1,2 @@
+package Foo::Bar;
+use version; our $VERSION = version->declare('v1.2.3');

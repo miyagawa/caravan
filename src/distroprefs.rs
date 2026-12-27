@@ -243,6 +243,12 @@ fn matcher(m: &serde_json::Map<String, Value>) -> Result<Matcher, String> {
 }
 
 impl Prefs {
+    /// Each document read into what bead does with it, whatever it matches
+    #[cfg(fuzzing)]
+    pub(crate) fn apply_all(&self) -> Vec<Applied> {
+        self.docs.iter().map(|d| applied(d)).collect()
+    }
+
     pub fn load(dirs: &[PathBuf]) -> Prefs {
         let mut docs = vec![];
         let mut warnings = vec![];

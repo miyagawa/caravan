@@ -1,0 +1,24 @@
+[install]
+cooldown = "3d"
+cooldown-exempt = ["My::Internal"]
+features = ["postgres"]
+test = true
+pure-perl = true
+
+[[index]]
+name = "corp"
+url = "https://pan.corp.example/"
+
+[sources]
+"Corp::Util" = { index = "corp" }
+
+[perl]
+download = false
+
+[exec]
+keep-perl5lib = true
+
+[[audit.ignore]]
+id = "CPANSA-Foo-2024-01"
+reason = "patched in our Foo 1.201"
+until = "2027-06-30"

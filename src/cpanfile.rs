@@ -417,7 +417,7 @@ fn run_shim_with(path: &Path, perl: &Path, os: &[&str], lines: bool) -> Result<s
     Ok(v)
 }
 
-fn from_json(v: &serde_json::Value) -> Result<CpanFile> {
+pub(crate) fn from_json(v: &serde_json::Value) -> Result<CpanFile> {
     let mut cf = CpanFile::default();
     let prereqs_from = |v: &serde_json::Value| -> Result<Prereqs> {
         let mut p = Prereqs::default();
