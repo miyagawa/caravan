@@ -35,7 +35,7 @@ system("cp", "$home/dp/authors/id/B/BE/BEAD/Bead_Bare-0.01.tar.gz", ".") == 0 or
 my $out = `$bead cpanm --info --from file://$home/dp Bead_Bare 2>&1`;
 like $out, qr{^BEAD/Bead_Bare-0\.01\.tar\.gz$}m, "bead cpanm: the module" or diag $out;
 
-$out = `BEAD_MIRROR_ONLY=1 $bead lib install --mirror file://$home/dp -L $home/l Bead_Bare 2>&1`;
+$out = `$bead lib install --default-index file://$home/dp -L $home/l Bead_Bare 2>&1`;
 is $?, 0, "bead lib install: the module" or diag $out;
 ok -f "$home/l/lib/perl5/Bead_Bare.pm";
 

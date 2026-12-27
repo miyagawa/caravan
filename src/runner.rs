@@ -30,13 +30,12 @@ pub struct Spec {
 const SLOTS: usize = 512;
 static RUNNING: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
 
-/// A file to put back as it was if a signal ends bead (`bead add`'s cpanfile): its path, the
-/// bytes it had (None: there was no file) and the message saying so, all made beforehand, as
-/// the handler may only make system calls
+/// Files to put back as they were if a signal ends bead (`bead add`'s cpanfile, and the
+/// bead.toml `bead add -i` writes): each one's path, the bytes it had (None: there was no
+/// file) and the message saying so, all made beforehand, as the handler may only make
+/// system calls
 struct Restore {
-    path: std::ffi::CString,
-    old: Option<Vec<u8>>,
-    msg: Vec<u8>,
+    files: Vec<(std::ffi::CString, Option<Vec<u8>>, Vec<u8>)>,
 }
 
 static RESTORE: std::sync::atomic::AtomicPtr<Restore> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
@@ -51,15 +50,19 @@ impl Drop for RestoreOnSignal {
     }
 }
 
-/// Restore `path` to `old` (remove it, if None) should a signal end bead before the guard
-/// is dropped
-pub fn restore_on_signal(path: &Path, old: Option<&[u8]>) -> RestoreOnSignal {
+/// Restore each path to its old bytes (remove it, if None) should a signal end bead before
+/// the guard is dropped
+pub fn restore_on_signal(files: &[(&Path, Option<&[u8]>)]) -> RestoreOnSignal {
     use std::os::unix::ffi::OsStrExt;
-    if let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
-        let msg = format!("\n! Restored {}\n", path.display()).into_bytes();
-        let r = Box::leak(Box::new(Restore { path: c, old: old.map(<[u8]>::to_vec), msg }));
-        RESTORE.store(r, AtomicOrdering::SeqCst);
-    }
+    let files = files
+        .iter()
+        .filter_map(|(path, old)| {
+            let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+            Some((c, old.map(<[u8]>::to_vec), format!("\n! Restored {}\n", path.display()).into_bytes()))
+        })
+        .collect();
+    let r = Box::leak(Box::new(Restore { files }));
+    RESTORE.store(r, AtomicOrdering::SeqCst);
     RestoreOnSignal(())
 }
 
@@ -70,28 +73,30 @@ fn restore_now() {
         return;
     }
     let r = unsafe { &*r };
-    unsafe {
-        match &r.old {
-            Some(bytes) => {
-                let fd = libc::open(r.path.as_ptr(), libc::O_WRONLY | libc::O_TRUNC);
-                if fd < 0 {
-                    return;
-                }
-                let mut done = 0;
-                while done < bytes.len() {
-                    let n = libc::write(fd, bytes[done..].as_ptr().cast(), bytes.len() - done);
-                    if n <= 0 {
-                        break;
+    for (path, old, msg) in &r.files {
+        unsafe {
+            match old {
+                Some(bytes) => {
+                    let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_TRUNC);
+                    if fd < 0 {
+                        continue;
                     }
-                    done += n as usize;
+                    let mut done = 0;
+                    while done < bytes.len() {
+                        let n = libc::write(fd, bytes[done..].as_ptr().cast(), bytes.len() - done);
+                        if n <= 0 {
+                            break;
+                        }
+                        done += n as usize;
+                    }
+                    libc::close(fd);
                 }
-                libc::close(fd);
+                None => {
+                    libc::unlink(path.as_ptr());
+                }
             }
-            None => {
-                libc::unlink(r.path.as_ptr());
-            }
+            libc::write(2, msg.as_ptr().cast(), msg.len());
         }
-        libc::write(2, r.msg.as_ptr().cast(), r.msg.len());
     }
 }
 

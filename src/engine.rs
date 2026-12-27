@@ -546,16 +546,19 @@ impl Engine {
             let pp = if opts.pure_perl { "-pp" } else { "" };
             opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}{pp}", perl.cfg("version"), perl.archname)));
         }
+        if let Some(set) = &opts.indexes {
+            opts.mirrors = set.download_mirrors();
+        }
         if opts.mirrors.is_empty() {
-            opts.mirrors.push(crate::options::default_mirror("https://www.cpan.org/"));
+            opts.mirrors.push("https://www.cpan.org/".into());
         }
         let mirrors: Vec<String> = opts.mirrors.iter().map(|m| crate::options::mirror_url(m)).collect();
         // what the run may contact (PER-155): the cooldown's and the perl ceiling's MetaCPAN
         // requests go by the process-wide mode, which this makes at least as strict
-        let sources = crate::sources::Sources::for_mirrors(
-            if opts.mirror_only { crate::sources::Mode::MirrorOnly } else { crate::sources::Mode::Normal },
-            &mirrors.iter().map(String::as_str).collect::<Vec<_>>(),
-        );
+        let sources = match &opts.indexes {
+            Some(set) => crate::sources::Sources::for_indexes(set),
+            None => crate::sources::Sources::for_mirrors(if opts.mirror_only { crate::sources::Mode::MirrorOnly } else { crate::sources::Mode::Normal }, &mirrors.iter().map(String::as_str).collect::<Vec<_>>()),
+        };
         crate::sources::restrict(&sources);
 
         // work directory and build.log, laid out like ~/.cpanm
@@ -3742,7 +3745,7 @@ fn cache_namespace(uri: &str) -> String {
         None => (None, authority),
     };
     let host = host.to_ascii_lowercase();
-    if public_cpan_host(&host) {
+    if crate::indexes::public_cpan_host(&host) {
         return "cpan".into();
     }
     let path = path.trim_matches('/');
@@ -3765,12 +3768,6 @@ pub(crate) fn mirror_archive(cache_dir: &Path, mirror: &str, pathname: &str) -> 
     }
     let root = cache_dir.join("dists");
     crate::dist::contained(&root, &root.join(cache_namespace(&format!("{mirror}/authors/id/{pathname}"))).join(pathname)).ok()
-}
-
-/// A host of the public CPAN mirror network (lowercase, no port)
-pub(crate) fn public_cpan_host(host: &str) -> bool {
-    const PUBLIC: &[&str] = &["www.cpan.org", "cpan.org", "cpan.metacpan.org", "backpan.perl.org", "cpan.cpantesters.org", "www.cpan.org.", "cpan.perl.org"];
-    PUBLIC.contains(&host) || host.ends_with(".metacpan.org")
 }
 
 /// Where a dist's archive goes in the work directory, and what keys its lookahead fetch:

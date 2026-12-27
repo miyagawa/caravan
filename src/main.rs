@@ -21,6 +21,7 @@ mod engine;
 mod event;
 mod http;
 mod index;
+mod indexes;
 mod libs;
 mod log;
 mod meta;
@@ -153,6 +154,8 @@ Other options
 
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
+  -i, --index URL            Ask this package index before the default (repeatable)
+  --default-index URL        Use this package index in place of public CPAN
   --deployment               Same as --frozen")]
     Install(ProjectInstallArgs),
     /// Add requirements to the cpanfile and reinstall the project
@@ -191,7 +194,9 @@ It shows which requirements or release dates prevent an update.
 --dev adds newer developer releases, which don't change the exit status.
 
   --cooldown TIME            Check updates with a minimum release age (up to 7d)
-  --cooldown-exempt Foo,Bar  Ignore that limit for these modules")]
+  --cooldown-exempt Foo,Bar  Ignore that limit for these modules
+  -i, --index URL            Ask this package index before the default (repeatable)
+  --default-index URL        Use this package index in place of public CPAN")]
     List {
         /// Show newer CPAN releases and whether bead update can install them
         #[arg(long)]
@@ -213,7 +218,9 @@ An [[audit.ignore]] entry in bead.toml (id, reason, until) acknowledges one advi
 
 Other options for --fix
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists")]
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
+  -i, --index URL            Ask this package index before the default (repeatable)
+  --default-index URL        Use this package index in place of public CPAN")]
     Audit {
         /// Print affected distributions and advisories as JSON
         #[arg(long)]
@@ -851,6 +858,9 @@ pub(crate) struct InstallExtra {
     pub use_install_command: bool,
     /// versions to prefer (cpm: cpanfile.snapshot), falling back to the usual lookups
     pub pins: Option<index::PackagesIndex>,
+    /// `bead lib install`'s package indexes (`-i`, `--default-index`, BEAD_INDEX,
+    /// BEAD_DEFAULT_INDEX: PER-239); None: cpm's mirrors
+    pub indexes: Option<indexes::IndexSet>,
     pub cascade: bool,
     /// cpm's --reinstall: the targets are installed again from the builds there are, not
     /// built again (`InstallArgs::reinstall` rebuilds them)
@@ -978,6 +988,56 @@ fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
             None => out.push(a),
         }
     }
+    Ok(out)
+}
+
+/// The main CLI commands that look modules up or download them, and take `-i` / `--index`
+/// and `--default-index` (PER-239): not the front ends (their own `--mirror`), and not
+/// `exec` and `run`, whose arguments are the command's
+fn takes_indexes(argv: &[String], prog: &str) -> bool {
+    if matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") {
+        return false;
+    }
+    match argv.get(1).map(String::as_str) {
+        Some("install" | "add" | "remove" | "rm" | "update" | "list" | "test-deps" | "audit" | "package" | "diff") => true,
+        Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade")),
+        _ => false,
+    }
+}
+
+/// `-i URL` / `--index URL` (repeatable) and `--default-index URL`, for the commands that
+/// take them (`takes_indexes`): taken out of the arguments before they're parsed, and set for
+/// the run (`indexes::set_cli`). Nothing after `--` is looked at.
+fn take_indexes(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
+    if !takes_indexes(&argv, prog) {
+        return Ok(argv);
+    }
+    let (mut list, mut default) = (vec![], None);
+    let mut out = Vec::with_capacity(argv.len());
+    let mut it = argv.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            out.push(a);
+            out.extend(it.by_ref());
+            break;
+        }
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
+            _ => (a.clone(), None),
+        };
+        let mut value = |what: &str| inline.clone().or_else(|| it.next()).filter(|v| !v.is_empty()).ok_or(format!("{what} needs an index URL (or a directory)"));
+        match name.as_str() {
+            "-i" | "--index" => list.push(value(&name)?),
+            "--default-index" => {
+                let v = value("--default-index")?;
+                if let Some(first) = default.replace(v.clone()) {
+                    return Err(log::mask_uri_passwords(&format!("--default-index is given twice ({first}, {v}): one index replaces public CPAN; add the others with --index")));
+                }
+            }
+            _ => out.push(a),
+        }
+    }
+    indexes::set_cli(list, default);
     Ok(out)
 }
 
@@ -1177,7 +1237,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     // Like `carmel rollout`: build everything into the artifact repository through a staging lib,
     // then install only the targets' runtime closure into the lib. Configure/build-only
     // dependencies (and test modules some dists misdeclare as build requires) stay out.
-    let default_mirror = a.mirror.first().cloned().unwrap_or_else(|| options::default_mirror("https://www.cpan.org/"));
+    let default_mirror = a.mirror.first().cloned().unwrap_or_else(|| "https://www.cpan.org/".to_string());
     let mut resolvers = vec![];
     for spec in &a.resolver {
         match engine::Lookup::parse(spec, &default_mirror) {
@@ -1269,6 +1329,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         jobs: a.jobs.map(|j| j.max(1)).unwrap_or_else(|| options::Options::default().jobs),
         mirrors: a.mirror,
         mirror_only: a.mirror_only,
+        indexes: x.indexes.take(),
         resolvers,
         install_types: rels.iter().map(|r| r.to_string()).collect(),
         features: a.features.iter().map(|f| (f.clone(), true)).chain(a.all_features.then(|| ("__all".to_string(), true))).collect(),
@@ -1530,6 +1591,22 @@ fn real_main() -> ExitCode {
         print_error(&e);
         return ExitCode::from(2);
     }
+    // BEAD_MIRROR and BEAD_MIRROR_ONLY: gone, said as such where they'd have counted (PER-239)
+    let front_end = |p: &str| matches!(p, "cpanm" | "cpm" | "carmel" | "carton");
+    let front_end = front_end(&prog) || argv.get(1).is_some_and(|c| front_end(c));
+    if (checks || front_end || argv.get(1).is_some_and(|c| matches!(c.as_str(), "package" | "diff")))
+        && let Err(e) = indexes::removed_settings(front_end)
+    {
+        print_error(&e);
+        return ExitCode::from(2);
+    }
+    let argv = match take_indexes(argv, &prog) {
+        Ok(a) => a,
+        Err(e) => {
+            print_error(&e);
+            return ExitCode::from(2);
+        }
+    };
     let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
     auto(prog != "cpanm");
     match prog.as_str() {

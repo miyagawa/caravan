@@ -46,11 +46,31 @@ impl App {
     /// is the one the install resolved, cpanfile.snapshot as it is (--frozen doesn't change it).
     pub(super) fn check_integrity_only(&self, artifacts: &[&Artifact], snapshot: Option<&Snapshot>) -> Result<()> {
         if integrity_enabled() {
+            // more than one index (PER-239): an archive could come from either, and only its
+            // hash says it's the one the snapshot was made with
+            let indexes = self.index_set().is_some_and(|s| s.has_others());
             // nothing to check the archives against: say so, a CI run counts on it
             if is_main_cli() && !self.integrity_path().exists() {
+                if indexes {
+                    bail!(
+                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it.\n",
+                        self.integrity_path().display()
+                    );
+                }
                 eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `bead install` without --frozen to write it, and commit it.");
             }
             self.check_locked_paths(artifacts, snapshot)?;
+            if indexes {
+                let lock = read_integrity(&self.integrity_path())?;
+                if let Some(a) = artifacts.iter().find(|a| !a.pathname().is_empty() && !lock.keys().any(|k| same_pause_path(k, a.pathname()))) {
+                    bail!(
+                        "{} has no hash for {} ({}), and with --frozen an install from more than one package index needs every archive's: run `bead install` without --frozen to write it, and commit it.\n",
+                        self.integrity_path().display(),
+                        a.pathname(),
+                        a.distname()
+                    );
+                }
+            }
             self.locked_hashes(artifacts)?;
         }
         Ok(())

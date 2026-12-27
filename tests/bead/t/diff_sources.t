@@ -1,6 +1,6 @@
 # bead: bead diff gets an archive the download cache doesn't have as installs do (PER-155):
-# from the project mirror, then CPAN; with BEAD_MIRROR_ONLY, from the mirror alone, and
-# it says why when the mirror lacks it
+# from the project's indexes, then CPAN; with a default index that replaces CPAN, from
+# that index alone, and it says why when the index lacks it (PER-239)
 use strict;
 use Test::More;
 use Bead::Test;
@@ -31,10 +31,10 @@ my $forget = sub { $dir->child('.state/cache/dists')->remove_tree({ safe => 0 })
 
 $forget->();
 $app->cmd_ok($bead, "diff");
-like $app->stdout, qr/^Try-Tiny 0\.30 -> 0\.31 \(Changes\):\n  0\.31 /m, "not on the mirror: from CPAN" or diag $app->stdout;
+like $app->stdout, qr/^Try-Tiny 0\.30 -> 0\.31 \(Changes\):\n  0\.31 /m, "not on the index: from CPAN" or diag $app->stdout;
 
 $forget->();
-$app->cmd("env", "BEAD_MIRROR_ONLY=1", $bead, "diff");
-like $app->stdout, qr{^Try-Tiny 0\.30 -> 0\.31: can't read the archives: E/ET/ETHER/Try-Tiny-0\.3[01]\.tar\.gz isn't on the project's mirror, and mirror-only is set: CPAN wasn't asked}m, "mirror-only: the mirror alone, and why" or diag $app->stdout;
+$app->cmd($bead, "diff", "--default-index", "file://$dark");
+like $app->stdout, qr{^Try-Tiny 0\.30 -> 0\.31: can't read the archives: \Qfile://$dark\E/authors/id/E/ET/ETHER/Try-Tiny-0\.3[01]\.tar\.gz: not found$}m, "the default index alone, and why" or diag $app->stdout;
 
 done_testing;

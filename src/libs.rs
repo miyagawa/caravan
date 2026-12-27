@@ -40,7 +40,9 @@ writable, bead refuses: use -l ~/perl5, or a perl of your own (bead perl install
 Other options
 
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
-  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists")]
+  --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
+  -i, --index URL            Ask this package index before the default (repeatable)
+  --default-index URL        Use this package index in place of public CPAN")]
     Install(LibInstallArgs),
     /// List the distributions installed in a perl's site library or a local::lib
     #[command(help_template = crate::COMMAND_HELP, after_help = "Only distributions installed there with a .packlist or an install record are listed, not
@@ -112,8 +114,8 @@ pub(crate) struct LibInstallArgs {
     /// Enable all optional features of the targets
     #[arg(long)]
     all_features: bool,
-    /// CPAN mirror URL (repeat for more)
-    #[arg(long, value_name = "URL")]
+    /// Gone: -i/--index URL and --default-index URL name the package indexes
+    #[arg(long, value_name = "URL", hide = true)]
     mirror: Vec<String>,
     /// Run each distribution's own `make install` / `./Build install`, as cpanm does, instead of copying its build
     #[arg(long)]
@@ -258,13 +260,16 @@ fn install(a: LibInstallArgs) -> ExitCode {
         (None, Some(d)) => Dest::Contained(absolute(d)),
         (None, None) => Dest::Site,
     };
+    if !a.mirror.is_empty() {
+        crate::print_error("bead lib install --mirror is gone: -i URL (--index) asks an index before public CPAN, and --default-index URL replaces public CPAN with it");
+        return ExitCode::from(2);
+    }
     let ia = crate::InstallArgs {
         targets: a.targets,
         test: a.test,
         jobs: a.jobs,
         reinstall: a.reinstall,
         force: a.force,
-        mirror: a.mirror,
         perl: a.perl,
         with_recommends: a.with_recommends,
         with_suggests: a.with_suggests,
@@ -277,7 +282,9 @@ fn install(a: LibInstallArgs) -> ExitCode {
         ..Default::default()
     };
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(a.quiet, a.verbose));
-    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, ..Default::default() })
+    let indexes = crate::indexes::outside_project();
+    indexes.trace();
+    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes: Some(indexes), ..Default::default() })
 }
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the

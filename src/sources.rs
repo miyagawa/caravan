@@ -1,22 +1,24 @@
-//! Which services a run may contact, by mode (PER-155). The project's own mirror is always
-//! fine; the public services aren't, under mirror-only (a DarkPAN's package names stay off
-//! them) or `--cached` (offline: vendor/cache has what it has).
+//! Which services a run may contact, by mode (PER-155). The run's own indexes are always
+//! fine; the public services aren't, when an index replaces public CPAN (the main CLI's
+//! default index, PER-239; a front end's mirror-only: cpanm's `--mirror-only` and `-M`,
+//! cpm's, Carton's PERL_CARTON_MIRROR, Carmel's cpanfile mirror), so a DarkPAN's package
+//! names stay off them, or under `--cached` (offline: vendor/cache has what it has).
 //!
 //! | service                                   | normal | mirror-only               | --cached          |
 //! |-------------------------------------------|--------|---------------------------|-------------------|
-//! | the project mirror (02packages, archives) | yes    | yes                       | vendor/cache only |
-//! | public CPAN's 02packages and archives     | yes    | no                        | no                |
-//! | cpanmetadb (lookups, release history)     | yes    | release data*             | no                |
-//! | MetaCPAN (lookups, release dates, perl)   | yes    | release data*             | no                |
+//! | the run's indexes (02packages, archives)  | yes    | yes                       | vendor/cache only |
+//! | public CPAN's 02packages and archives     | yes    | no*                       | no                |
+//! | cpanmetadb (lookups, release history)     | yes    | release data**            | no                |
+//! | MetaCPAN (lookups, release dates, perl)   | yes    | release data**            | no                |
 //! | the CPANSA advisory feeds                 | yes    | yes (sends no names)      | cached copy only  |
 //! | GitHub API (relocatable-perl releases)    | yes    | yes (sends no names)      | no                |
 //!
-//! *Release data (the cooldown's dates, the perl a release needs, a module's release
-//! history) for a mirror that is public CPAN itself, whose names are public anyway: the
-//! cooldown still dates its releases. Never for a DarkPAN. Finding a release stays on the
-//! mirror in every case, as the engine's lookups do (`Engine::lookups`).
-//!
-//! Mirror-only with no project mirror is normal mode: there's nothing to keep to.
+//! *Unless it's one of the mirrors (Carton's PERL_CARTON_MIRROR falls back to CPAN's
+//! 02packages, as real Carton does). **Release data (the cooldown's dates, the perl a
+//! release needs, a module's release history) for mirrors that are all public CPAN, whose
+//! names are public anyway: the cooldown still dates their releases. Never for a DarkPAN.
+//! Finding a release stays on the indexes in every case, as the engine's lookups do
+//! (`Engine::lookups`).
 //!
 //! The mode in effect is process-wide (`restrict`, `current`): the cooldown's and the perl
 //! ceiling's MetaCPAN requests deep down consult it. It only ever gets stricter.
@@ -27,7 +29,8 @@ use std::sync::Mutex;
 pub enum Mode {
     #[default]
     Normal,
-    /// the project mirror only: BEAD_MIRROR_ONLY=1, `--mirror-only`, Carton's `--cached`
+    /// the run's indexes only: the main CLI's default index in place of public CPAN, a
+    /// front end's `--mirror-only`, Carton's `--cached`
     MirrorOnly,
     /// `bead install --cached`: vendor/cache only, no network
     Offline,
@@ -53,8 +56,10 @@ pub enum Service {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     pub mode: Mode,
-    /// the project mirror is public CPAN (`cooldown::public_cpan`)
+    /// the mirrors are all public CPAN (`indexes::public_cpan`)
     public_mirror: bool,
+    /// the main CLI's default index replaces public CPAN (messages say so)
+    default_index: bool,
 }
 
 impl Sources {
@@ -63,13 +68,21 @@ impl Sources {
         Sources::for_mirrors(mode, &mirror.into_iter().collect::<Vec<_>>())
     }
 
-    /// `mode` with these mirrors (all public CPAN, or not)
+    /// `mode` with these mirrors (all public CPAN, or not). Mirror-only with none keeps to
+    /// none: nothing public is asked
     pub fn for_mirrors(mode: Mode, mirrors: &[&str]) -> Sources {
-        let mode = match mode {
-            Mode::MirrorOnly if mirrors.is_empty() => Mode::Normal,
-            m => m,
-        };
-        Sources { mode, public_mirror: !mirrors.is_empty() && mirrors.iter().all(|m| crate::cooldown::public_cpan(m)) }
+        Sources { mode, public_mirror: !mirrors.is_empty() && mirrors.iter().all(|m| crate::indexes::public_cpan(m)), default_index: false }
+    }
+
+    /// The main CLI's (PER-239): mirror-only when a default index replaces public CPAN, which
+    /// is then never asked; normal otherwise (a private index's names may reach cpanmetadb
+    /// and MetaCPAN, for history and dates)
+    pub fn for_indexes(set: &crate::indexes::IndexSet) -> Sources {
+        if set.replaces_cpan() {
+            Sources { mode: Mode::MirrorOnly, public_mirror: false, default_index: true }
+        } else {
+            Sources::default()
+        }
     }
 
     pub fn allows(&self, s: Service) -> bool {
@@ -85,13 +98,14 @@ impl Sources {
     pub fn why(&self) -> &'static str {
         match self.mode {
             Mode::Normal => "",
+            Mode::MirrorOnly if self.default_index => "the default index replaces public CPAN",
             Mode::MirrorOnly => "mirror-only is set",
             Mode::Offline => "--cached installs from vendor/cache only",
         }
     }
 }
 
-static CURRENT: Mutex<Sources> = Mutex::new(Sources { mode: Mode::Normal, public_mirror: false });
+static CURRENT: Mutex<Sources> = Mutex::new(Sources { mode: Mode::Normal, public_mirror: false, default_index: false });
 
 /// Make `s` the run's mode, unless the one in effect is already stricter
 pub fn restrict(s: &Sources) {
@@ -138,7 +152,20 @@ mod tests {
         assert_eq!(all.map(|s| public.allows(s)), [false, false, false, true, true, true]);
         let offline = Sources::new(Mode::Offline, Some("file:///p/vendor/cache"));
         assert_eq!(all.map(|s| offline.allows(s)), [false; 6]);
-        // mirror-only with no mirror has nothing to keep to
-        assert_eq!(Sources::new(Mode::MirrorOnly, None).mode, Mode::Normal);
+        // mirror-only with no mirror keeps to nothing public (it used to turn into normal,
+        // which let a DarkPAN's names out)
+        assert_eq!(Sources::new(Mode::MirrorOnly, None).mode, Mode::MirrorOnly);
+        assert_eq!(all.map(|s| Sources::new(Mode::MirrorOnly, None).allows(s)), [false, false, false, false, true, true]);
+        // the main CLI's: a default index that isn't public CPAN replaces its services
+        let mut set = crate::indexes::IndexSet::default();
+        assert_eq!(Sources::for_indexes(&set).mode, Mode::Normal);
+        set.list.push(crate::indexes::Index::new("https://pan.corp/", "--index"));
+        assert_eq!(Sources::for_indexes(&set).mode, Mode::Normal, "a private index with public CPAN as the default");
+        set.default = Some(crate::indexes::Index::new("https://cpan.corp/", "--default-index"));
+        let s = Sources::for_indexes(&set);
+        assert_eq!(all.map(|x| s.allows(x)), [false, false, false, false, true, true]);
+        assert_eq!(s.why(), "the default index replaces public CPAN");
+        set.default = Some(crate::indexes::Index::new("https://cpan.metacpan.org/", "--default-index"));
+        assert_eq!(Sources::for_indexes(&set).mode, Mode::Normal, "public CPAN as the default replaces nothing");
     }
 }

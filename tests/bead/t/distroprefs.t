@@ -246,7 +246,7 @@ CF
     local $ENV{BEAD_DISTROPREFS} = "";
     $dir->child('vendor/prefs/old.dd')->remove;
     my $lib = $dir->child('elsewhere');
-    for my $cmd ([ "lib", "install", "-L", "$lib/lib", "--mirror", "file://$mirror" ],
+    for my $cmd ([ "lib", "install", "-L", "$lib/lib", "-i", "file://$mirror" ],
                  [ "cpanm", "-L", "$lib/cpanm", "--mirror", "file://$mirror", "--mirror-only" ],
                  [ "cpm", "install", "-L", "$lib/cpm", "--resolver", "02packages,file://$mirror" ]) {
         $app->cmd($bead, @$cmd, "Bead::Test::PrefOff");

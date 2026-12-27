@@ -65,6 +65,9 @@ restores the original cpanfile.
                              turns tests on)
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
+  -i, --index URL            Ask this package index before the default, and save it to
+                             bead.toml as an [[index]] (repeatable)
+  --default-index URL        Use this package index in place of public CPAN
   --cpanfile FILE            Use FILE instead of the project's cpanfile
   -q, --quiet                Print only errors
   -v, --verbose              Show each dist's steps; -vv also the build commands' output
@@ -92,6 +95,8 @@ if another dependency needs it. If installation fails, bead restores the cpanfil
   --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
+  -i, --index URL            Ask this package index before the default (repeatable)
+  --default-index URL        Use this package index in place of public CPAN
   --cpanfile FILE            Use FILE instead of the project's cpanfile
   -q, --quiet                Print only errors
   -v, --verbose              Show each dist's steps; -vv also the build commands' output
@@ -109,6 +114,8 @@ the CPAN release. To change a requirement, use bead add 'Foo>=2'.
   --test, --no-test          Run tests while installing, or don't, whatever bead.toml says
   --cooldown TIME            Skip releases younger than TIME (for example 12h, up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
+  -i, --index URL            Ask this package index before the default (repeatable)
+  --default-index URL        Use this package index in place of public CPAN
   --cpanfile FILE            Use FILE instead of the project's cpanfile
   -q, --quiet                Print only errors
   -v, --verbose              Show each dist's steps; -vv also the build commands' output
@@ -140,6 +147,8 @@ drops those test-only entries.
   --timeout SECONDS          Stop each suite after this long (default is 1800 seconds)
   --cooldown TIME            Skip releases younger than TIME (up to 7d)
   --cooldown-exempt Foo,Bar  Allow newer releases of these modules or dists
+  -i, --index URL            Ask this package index before the default (repeatable)
+  --default-index URL        Use this package index in place of public CPAN
   --cpanfile FILE            Use FILE instead of the project's cpanfile
 ",
         "exec" => "Usage: bead exec [--cpanfile FILE] [--] COMMAND [ARGS...]
@@ -418,7 +427,7 @@ pub fn run_from_main_cli(ctx: Ctx, args: Vec<String>) -> ExitCode {
     // BEAD_TRACE: the commands that install say how they install, and why, up front
     if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "audit")) {
         let _ = ctx.tests_on();
-        let _ = (ctx.mirror_only(), ctx.distroprefs(), ctx.show_logs());
+        let _ = (ctx.distroprefs(), ctx.show_logs());
     }
     main_with(ctx, args)
 }
@@ -869,6 +878,8 @@ struct App {
     /// with each resolve's Picker
     lookups: OnceLock<std::sync::Arc<crate::resolve::Picker>>,
     indexes: crate::resolve::picker::Indexes,
+    /// the main CLI's package indexes (`index_set`), worked out once
+    index_set: OnceLock<std::result::Result<crate::indexes::IndexSet, String>>,
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh (PER-75)
     full_update: std::cell::Cell<bool>,
@@ -898,6 +909,9 @@ struct App {
     snapshot_git: OnceLock<Vec<SnapshotDist>>,
 }
 
+/// A bead.toml `bead add -i` writes: its path, the bytes it had (None: no file), its new text
+type SavedToml = (PathBuf, Option<Vec<u8>>, String);
+
 /// Which of the cpanfile's git sources `bead update` asks for their ref's commit again
 #[derive(Default)]
 enum GitRefresh {
@@ -917,7 +931,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1291,28 +1305,96 @@ impl App {
             return Some(e.clone());
         }
         let lookups = self.lookups();
-        let errors: Vec<String> = lookups.mirrors.iter().filter_map(|m| lookups.mirror_index(m).err()).collect();
+        let errors: Vec<String> = match self.index_set() {
+            // the indexes that would own it, not the archive hosts
+            Some(_) => lookups.latest_checked(module).err().into_iter().collect(),
+            None => lookups.mirrors.iter().filter_map(|m| lookups.mirror_index(m).err()).collect(),
+        };
         (!errors.is_empty()).then_some(errors)
     }
 
-    /// What the run may contact (PER-155): `bead install --cached` is offline;
-    /// BEAD_MIRROR_ONLY or bead.toml's `mirror-only` (and Carton's --cached) keeps to the
-    /// project mirror. Made the
-    /// process-wide mode, which the cooldown's and the perl ceiling's lookups go by.
+    /// The main CLI: where `module` was looked for, for "isn't there" messages (PER-239): the
+    /// index it's pinned to, the default that replaces public CPAN, or CPAN after the indexes
+    fn looked_in(&self, module: &str) -> String {
+        let Some(set) = self.index_set() else { return "CPAN".to_string() };
+        if let Some(pin) = set.pin(module).filter(|_| !self.ctx.cached) {
+            return format!("the index {} ({module} is pinned to it, so no other index is asked)", pin.shown());
+        }
+        let mut names: Vec<String> = set.searched().map(|i| i.shown()).collect();
+        if set.replaces_cpan() {
+            let default = set.default.as_ref().map(|d| d.shown()).unwrap_or_default();
+            return match names.len() {
+                0 => format!("the index {default}, which replaces public CPAN"),
+                _ => format!("the indexes {}, or {default}, which replaces public CPAN", names.join(", ")),
+            };
+        }
+        match names.len() {
+            0 => "CPAN".to_string(),
+            _ => {
+                names.push("CPAN".to_string());
+                format!("the indexes {}", names.join(", "))
+            }
+        }
+    }
+
+    /// The main CLI: the index other than public CPAN that lists `module`, which owns it at
+    /// every version (PER-239), as a message names it
+    fn owning_index(&self, module: &str) -> Option<String> {
+        let set = self.index_set()?;
+        let o = self.lookups().latest_checked(module).ok()??;
+        // the default that replaces public CPAN is asked last: nothing comes after it
+        let last = set.replaces_cpan() && o.url == set.default_url();
+        (o.pinned || (!o.public && !last)).then(|| set.shown(&o.url))
+    }
+
+    /// What the run may contact (PER-155): `bead install --cached` is offline; the main
+    /// CLI's default index, when it isn't public CPAN, replaces public CPAN's services
+    /// (PER-239); a front end's mirror-only (Carmel's cpanfile mirror, Carton's
+    /// PERL_CARTON_MIRROR and --cached) keeps to its mirrors. Made the process-wide mode,
+    /// which the cooldown's and the perl ceiling's lookups go by.
     fn sources(&self) -> crate::sources::Sources {
         use crate::sources::{Mode, Sources};
-        let mode = if self.ctx.cached || self.ctx.package_cached {
-            Mode::Offline
-        } else if self.ctx.mirror_only() || self.carton.as_ref().is_some_and(|c| c.mirror_only) {
-            Mode::MirrorOnly
+        let s = if self.ctx.cached || self.ctx.package_cached {
+            Sources::new(Mode::Offline, None)
+        } else if let Some(set) = self.index_set() {
+            Sources::for_indexes(set)
+        } else if self.mirror_only() {
+            // the mirrors say whether it keeps to public CPAN or a DarkPAN
+            let mirrors = self.front_end_mirrors(self.mirror().as_deref());
+            Sources::for_mirrors(Mode::MirrorOnly, &mirrors.iter().map(String::as_str).collect::<Vec<_>>())
         } else {
-            Mode::Normal
+            Sources::new(Mode::Normal, None)
         };
-        // the mirror says whether mirror-only keeps to public CPAN or a DarkPAN; not read
-        // otherwise (it loads the cpanfile)
-        let s = Sources::new(mode, if mode == Mode::MirrorOnly { self.mirror() } else { None }.as_deref());
         crate::sources::restrict(&s);
         s
+    }
+
+    /// The main CLI's package indexes (PER-239, `crate::indexes`): the command line's, the
+    /// environment's, then the project's (its cpanfile's `mirror` lines, its bead.toml's
+    /// `[[index]]`, and the modules pinned to one); with --cached, vendor/cache in place of
+    /// them all. None for a front end, whose mirrors are its own (`mirror`). One that's
+    /// wrong (a module pinned to two indexes) ends the command, as a bad cooldown does.
+    pub(super) fn index_set(&self) -> Option<&crate::indexes::IndexSet> {
+        if !is_main_cli() {
+            return None;
+        }
+        let r = self.index_set.get_or_init(|| {
+            if self.ctx.cached {
+                let cache = self.mirror().unwrap_or_default();
+                let default = crate::indexes::Index { id: crate::indexes::IndexId("vendor/cache".into()), url: crate::indexes::normalize(&cache), explicit: false, from: "--cached".into(), named: false };
+                return Ok(crate::indexes::IndexSet { default: Some(default), ..Default::default() });
+            }
+            let set = crate::indexes::for_run(self.cpanfile().ok().as_ref(), self.ctx.toml())?;
+            set.trace();
+            Ok(set)
+        });
+        match r {
+            Ok(set) => Some(set),
+            Err(e) => {
+                crate::print_error(e);
+                std::process::exit(2)
+            }
+        }
     }
 
     /// Resolve the cpanfile against the artifact repository. A missing artifact is an error (you need to
@@ -1396,20 +1478,26 @@ impl App {
         self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())
     }
 
-    /// The project mirror alone: mirror-only (`App::sources`), or `install --cached`, whose
-    /// mirror is vendor/cache
+    /// A front end's mirror alone: Carmel's cpanfile mirror, as cpanm's -M; Carton's
+    /// PERL_CARTON_MIRROR (with CPAN after it, `front_end_mirrors`) and --cached
     fn mirror_only(&self) -> bool {
-        self.ctx.cached || self.sources().mode == crate::sources::Mode::MirrorOnly
+        match &self.carton {
+            Some(c) => c.mirror_only,
+            None => !is_main_cli() && self.mirror().is_some(),
+        }
     }
 
-    /// The mirrors a build fetches from, in order: the project mirror first, then CPAN
-    /// (Carmel #55), or BEAD_MIRROR in its place; BEAD_MIRROR_ONLY=1 for DarkPAN-only
-    fn mirrors(mirror: Option<&str>, mirror_only: bool) -> Vec<String> {
-        let default = crate::options::default_mirror(DEFAULT_MIRROR);
+    /// The mirrors a front end's build fetches from, in order: Carmel's cpanfile mirror
+    /// alone (as `cpanm -M`); Carton's PERL_CARTON_MIRROR, then CPAN's 02packages and
+    /// archives (cpan.metacpan.org, which has BackPAN's too), as real Carton; Carton's
+    /// --cached, vendor/cache alone; Carton's cpanfile mirror, then CPAN; else CPAN. The main
+    /// CLI's are its indexes' (`IndexSet::download_mirrors`).
+    fn front_end_mirrors(&self, mirror: Option<&str>) -> Vec<String> {
         match mirror {
-            Some(m) if mirror_only => vec![m.to_string()],
-            Some(m) => vec![m.to_string(), default],
-            None => vec![default],
+            Some(m) if self.carton.as_ref().is_some_and(|c| c.cpan_fallback) => vec![m.to_string(), DEFAULT_MIRROR.to_string()],
+            Some(m) if self.mirror_only() => vec![m.to_string()],
+            Some(m) => vec![m.to_string(), DEFAULT_MIRROR.to_string()],
+            None => vec![DEFAULT_MIRROR.to_string()],
         }
     }
 
@@ -1428,9 +1516,15 @@ impl App {
         let pinned = self.cpanfile().ok().and_then(|cf| {
             cf.options.values().find(|o| o.dist.as_deref().and_then(|d| crate::dist::check_pause_path(d).ok()).as_deref() == Some(pathname)).and_then(|o| o.mirror.clone())
         });
-        match pinned {
-            Some(m) => vec![m],
-            None => Self::mirrors(self.mirror().as_deref(), self.mirror_only()),
+        if let Some(m) = pinned {
+            return vec![m];
+        }
+        let Some(set) = self.index_set() else { return self.front_end_mirrors(self.mirror().as_deref()) };
+        // a module the dist provides pinned to an index: that index's archive alone
+        let pin = self.snapshot().ok().flatten().and_then(|s| s.dists.iter().find(|d| crate::dist::expand_pause_path(&d.pathname) == crate::dist::expand_pause_path(pathname)).and_then(|d| d.provides.keys().find_map(|p| set.pin(p).map(|i| i.url.clone()))));
+        match pin {
+            Some(url) if !self.ctx.cached => vec![url],
+            _ => set.download_mirrors(),
         }
     }
 
@@ -1489,8 +1583,12 @@ impl App {
         let lib = tmp.join("perl5");
 
         let po = &self.ctx.opts;
-        let mirror_only = self.mirror_only();
-        let mirrors = Self::mirrors(mirror, mirror_only);
+        // the main CLI's indexes (PER-239), or a front end's mirrors
+        let indexes = self.index_set().cloned();
+        let (mirrors, mirror_only, mirror_first) = match &indexes {
+            Some(set) => (set.download_mirrors(), false, false),
+            None => (self.front_end_mirrors(mirror), mirror.is_some() && self.mirror_only(), mirror.is_some() && !self.mirror_only()),
+        };
         let defaults = crate::options::Options::default();
         let opts = crate::options::Options {
             quiet: !self.verbose,
@@ -1501,8 +1599,9 @@ impl App {
             // only core counts, as with Carmel's `cpanm --installdeps`
             keep_satisfying_targets: if po.force { crate::options::KeepSatisfying::No } else { crate::options::KeepSatisfying::All },
             quiet_satisfied_targets: true,
-            mirror_only: mirror.is_some() && mirror_only,
+            mirror_only,
             mirrors,
+            indexes,
             notest: !self.ctx.tests_on(),
             // a lib of its own, which the artifact never installs into: dependencies come
             // from the artifact repository, and its path is what fix_staging_paths rewrites
@@ -1523,7 +1622,7 @@ impl App {
             // the dists are built into the artifact repository, not installed: the main
             // CLI says so (Carmel and Carton print cpanm's "Successfully installed")
             store_install: is_main_cli(),
-            mirror_first: mirror.is_some() && !mirror_only,
+            mirror_first,
             // the project's own recipes (vendor/prefs); a script's or a tool's environment
             // has none
             prefs_project: self.prefs_root(),
@@ -1673,24 +1772,26 @@ impl App {
         let req = Requirement::parse(req).unwrap_or_default();
         // --cached and mirror-only: the mirror is the only source the Picker lists;
         // explaining must not go elsewhere
-        let latest = self.lookups().latest(module).map(|(f, _)| f);
+        let latest = self.lookups().latest(module);
         let sources = self.sources();
         match latest {
             None if self.ctx.cached => format!("error: {module} isn't in vendor/cache (bead install --cached)\n"),
             // a mirror that couldn't be reached isn't "not on CPAN"
             None if let Some(errors) = self.lookup_failure(module) => {
                 let list: String = errors.iter().map(|e| format!("  {e}\n")).collect();
-                format!("error: {module} couldn't be looked up: no source could be reached\n{list}")
+                // the main CLI: an index that can't be read fails the lookup (PER-239)
+                let why = if self.index_set().is_some() { "an index it may be on can't be read" } else { "no source could be reached" };
+                format!("error: {module} couldn't be looked up: {why}\n{list}")
             }
+            None if self.index_set().is_some() => format!("error: {module} isn't on {}\n", self.looked_in(module)),
             None if sources.mode != crate::sources::Mode::Normal => format!("error: {module} isn't on the project's mirror, and {}: CPAN wasn't asked\n", sources.why()),
             None => format!("error: {module} isn't on CPAN{}\n", if mirror.is_some() { " or the project's mirror" } else { "" }),
-            Some(f) => {
+            Some((f, public)) => {
                 let v = f.version.clone().filter(|v| v != "undef").unwrap_or_else(|| "0".into());
                 if req.accepts_str(&v) || req.is_any() {
                     let path = crate::dist::expand_pause_path(&f.distfile);
                     let name = crate::dist::DistnameInfo::new(&path).distvname;
                     // too new, or not dated though on public CPAN (PER-202)
-                    let public = mirror.is_none_or(crate::cooldown::public_cpan);
                     let held = |date: Option<u64>| date.map_or(public, |d| self.ctx.settings.cooldown().too_new(d));
                     if self.ctx.settings.cooldown().applies(module, Some(&crate::cooldown::dist_name(&f.distfile)))
                         && held(crate::cooldown::release_date(&self.http, &cache_dir(), &path, public))
@@ -1720,6 +1821,8 @@ impl App {
                         "error: vendor/cache has {module} {v}, which doesn't satisfy {} (run `bead package` where the project installs, to add the release it needs)\n",
                         show_req(&req.as_string())
                     )
+                } else if let Some(name) = self.owning_index(module) {
+                    format!("error: no release of {module} on the index {name} satisfies {} (it has {v}): that index lists {module}, so no later index or CPAN is asked for it\n", show_req(&req.as_string()))
                 } else {
                     format!("error: no release of {module} satisfies {} (the latest is {v})\n", show_req(&req.as_string()))
                 }
@@ -1813,7 +1916,8 @@ impl App {
             let them = if specs.len() == 1 { "it" } else { "them" };
             crate::event::say(&format!("A project install uses only runtime, test and develop requirements, so it doesn't install {them}: {phase} requirements are for a dist's own build"));
         }
-        let res = self.edit_and_install(&path, old, &text);
+        let toml = if is_main_cli() { self.saved_indexes()? } else { None };
+        let res = self.edit_and_install_with(&path, old, &text, toml);
         if res.is_err() {
             // a source that didn't download isn't about the name (PER-164)
             let fetch = |m: &str| self.fetch_failed.borrow().contains_key(m) || self.unreachable.borrow().contains_key(m);
@@ -1935,7 +2039,47 @@ impl App {
         Ok(self.perl())
     }
 
+    /// `bead add -i URL`: the bead.toml that saves the command line's indexes as `[[index]]`
+    /// entries, as uv's `add --index` does (PER-239): its path, the bytes it had (None: no
+    /// file) and its new text. None when it has them all.
+    fn saved_indexes(&self) -> Result<Option<SavedToml>> {
+        let urls = crate::indexes::cli_list();
+        let Some(config) = self.ctx.toml().filter(|_| !urls.is_empty()) else { return Ok(None) };
+        let path = config.path.clone();
+        let old = match std::fs::read(&path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => bail!("{}: {e}\n", path.display()),
+        };
+        let text = old.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
+        // the cpanfile as it is before the add (not kept: the install reads the edited one)
+        let cpanfile = self.cpanfile_path();
+        let cf = match cpanfile.is_file() {
+            true => {
+                let mut cf = CpanFile::load(&cpanfile, Some(&self.edit_perl()?.path))?;
+                cf.absolute_mirrors(&cpanfile)?;
+                Some(cf)
+            }
+            false => None,
+        };
+        let mirrors = cf.as_ref().map(|c| c.mirrors.clone()).unwrap_or_default();
+        let Some(new) = crate::indexes::toml_with_indexes(&text, &urls, config, &mirrors).map_err(|e| anyhow!("{e}\n"))? else { return Ok(None) };
+        crate::bead_toml::parse(&path, &new).map_err(|e| anyhow!("bead add -i would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
+        // bead.toml's indexes are asked after the cpanfile's mirror lines
+        if crate::indexes::for_run(cf.as_ref(), None).is_ok_and(|s| s.searched().any(|i| i.from == "cpanfile")) {
+            eprintln!("! {} lists its indexes after the cpanfile's mirror lines: where both have a module, the cpanfile's wins on the next run", path.display());
+        }
+        crate::event::say(&format!("Adding the index{} {} to {}", if urls.len() == 1 { "" } else { "es" }, urls.iter().map(|u| crate::log::mask_uri_passwords(u)).collect::<Vec<_>>().join(", "), path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+        Ok(Some((path, old, new)))
+    }
+
     fn edit_and_install(&self, path: &Path, old: Option<CpanfileText>, new: &str) -> Result<()> {
+        self.edit_and_install_with(path, old, new, None)
+    }
+
+    /// Write the cpanfile (and `toml`: bead.toml's path, old bytes, new text), then
+    /// install; both are put back as they were if either write or the install fails
+    fn edit_and_install_with(&self, path: &Path, old: Option<CpanfileText>, new: &str, toml: Option<SavedToml>) -> Result<()> {
         let bytes = match &old {
             Some(o) => o.encode(new).ok_or_else(|| anyhow!("{} isn't UTF-8, and the edit adds characters Latin-1 can't hold; not changing it\n", path.display()))?,
             None => new.as_bytes().to_vec(),
@@ -1947,18 +2091,40 @@ impl App {
             let _ = self.perl.set(Perl::find_in(None, Some(&self.ctx)).map_err(|e| anyhow!("{e:#}\n"))?);
         }
         // an interrupt is a failure too (the signal handler ends bead, so it restores)
-        let guard = crate::runner::restore_on_signal(path, old.as_ref().map(|o| o.bytes.as_slice()));
-        std::fs::write(path, &bytes)?;
-        CpanFile::forget(path);
-        let res = self.cmd_install(&[]);
-        drop(guard);
-        if res.is_err() {
+        let mut files: Vec<(&Path, Option<&[u8]>)> = vec![(path, old.as_ref().map(|o| o.bytes.as_slice()))];
+        if let Some((p, b, _)) = &toml {
+            files.push((p.as_path(), b.as_deref()));
+        }
+        let guard = crate::runner::restore_on_signal(&files);
+        let restore = |toml_written: bool| -> Result<()> {
             match &old {
                 Some(o) => std::fs::write(path, &o.bytes)?,
                 None => std::fs::remove_file(path)?,
             }
             CpanFile::forget(path);
             eprintln!("! Restored {}", path.display());
+            if toml_written && let Some((p, b, _)) = &toml {
+                match b {
+                    Some(b) => std::fs::write(p, b)?,
+                    None => std::fs::remove_file(p)?,
+                }
+                eprintln!("! Restored {}", p.display());
+            }
+            Ok(())
+        };
+        std::fs::write(path, &bytes)?;
+        CpanFile::forget(path);
+        if let Some((p, _, text)) = &toml
+            && let Err(e) = crate::atomic::write_atomic(p, text, false)
+        {
+            drop(guard);
+            restore(false)?;
+            bail!("{}: {e}\n", p.display());
+        }
+        let res = self.cmd_install(&[]);
+        drop(guard);
+        if res.is_err() {
+            restore(true)?;
         }
         res
     }
@@ -2031,13 +2197,20 @@ impl App {
             let Ok(found) = found else {
                 // no release it allows is known to run on the perl ceiling: the requirement
                 // stays as asked, and the engine or the check after the build says why
-                let unfit = found.is_err_and(|e| e == crate::resolve::picker::Unfit::Perl);
+                let unfit = matches!(found, Err(crate::resolve::picker::Unfit::Perl));
                 // mirror-only or --cached: CPAN wasn't asked, so it's not "on CPAN" (PER-155)
                 let sources = self.sources();
-                let place = match self.mirror().filter(|_| sources.mode != crate::sources::Mode::Normal) {
-                    Some(m) => format!("on the mirror {}, and {}: CPAN wasn't asked", crate::log::mask_uri_passwords(&m), sources.why()),
-                    None => "on CPAN".to_string(),
+                let place = match (self.index_set().is_some(), self.mirror().filter(|_| sources.mode != crate::sources::Mode::Normal)) {
+                    (true, _) => match self.owning_index(module) {
+                        Some(name) => format!("on the index {name}, which lists {module}, so no later index or CPAN is asked for it"),
+                        None => format!("on {}", self.looked_in(module)),
+                    },
+                    (false, Some(m)) => format!("on the mirror {}, and {}: CPAN wasn't asked", crate::log::mask_uri_passwords(&m), sources.why()),
+                    (false, None) => "on CPAN".to_string(),
                 };
+                if let Err(crate::resolve::picker::Unfit::Unreachable(e)) = &found {
+                    bail!("Can't look {module} up: {e}\n");
+                }
                 if let Some(v) = version {
                     bail!("Can't find {module} ({v}) {place}\n");
                 }
@@ -2169,10 +2342,10 @@ impl App {
             let ceiling = self.perl_ceiling().is_some();
             if ceiling || self.ctx.settings.cooldown().active() {
                 let lookups = self.lookups();
-                let index = lookups.mirrors.iter().find_map(|m| lookups.mirror_index(m).ok());
+                // each module's latest, from the index that has it (PER-239)
                 let paths: std::collections::BTreeSet<String> = checks
                     .iter()
-                    .filter_map(|m| index.as_ref()?.lookup(m).filter(|f| ceiling || self.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)))))
+                    .filter_map(|m| lookups.latest(m).map(|(f, _)| f).filter(|f| ceiling || self.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)))))
                     .map(|f| crate::dist::expand_pause_path(&f.distfile))
                     .collect();
                 let paths: Vec<String> = paths.into_iter().collect();

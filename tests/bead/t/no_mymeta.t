@@ -32,7 +32,7 @@ $nomy->child('Makefile.PL')->spew("use ExtUtils::MakeMaker; WriteMakefile(NAME =
 system("tar", "-C", $dir->child('build'), "-czf", $dir->child("NoMy-0.01.tar.gz"), "NoMy-0.01") == 0 or die;
 for my $v ([], ['-v']) {
     my $lib = File::Temp::tempdir(CLEANUP => 1);
-    $app->cmd_ok($bead, qw(lib install --reinstall -L), $lib, @$v, '--mirror', "file://$dir/darkpan", $dir->child("NoMy-0.01.tar.gz"));
+    $app->cmd_ok($bead, qw(lib install --reinstall -L), $lib, @$v, '-i', "file://$dir/darkpan", $dir->child("NoMy-0.01.tar.gz"));
     my @warned = $app->stderr =~ /^! NoMy-0\.01: No MYMETA file is found after configure/mg;
     is scalar(@warned), 1, "bead lib install @$v: the missing MYMETA is said once" or diag $app->stderr;
 }

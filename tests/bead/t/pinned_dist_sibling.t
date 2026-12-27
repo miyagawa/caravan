@@ -41,7 +41,7 @@ my @index = ([qw(Bead::Test::Pair 1 Bead-Test-Pair-1)], [qw(Bead::Test::Pair::Ex
 my $text = "File: 02packages.details.txt\nLine-Count: " . @index . "\n\n" . join '', map { sprintf("%-40s %s  %s\n", @$_[0, 1], "L/LO/LOCAL/$$_[2].tar.gz") } @index;
 $dir->child('darkpan/modules')->mkpath;
 gzip \$text => $dir->child('darkpan/modules/02packages.details.txt.gz')->stringify or die $GzipError;
-my @mirror = ('--mirror', "file://$dir/darkpan");
+my @mirror = ('-i', "file://$dir/darkpan");
 
 # the dists recorded in a lib's .meta
 sub dists {
@@ -61,7 +61,7 @@ is_deeply dists($lib), ['Bead-Test-Pair-1'], "bead lib install: one release of t
 is version_in($lib, 'Bead::Test::Pair::Util'), 1, "Pair::Util from Pair-1";
 
 $lib = File::Temp::tempdir(CLEANUP => 1);
-$app->cmd_ok("env", "-u", "CI", $bead, qw(cpm install -L), $lib, @mirror, 'Bead::Test::Pair@1', "$dir/darkpan/authors/id/L/LO/LOCAL/Bead-Test-PairUser-1.tar.gz");
+$app->cmd_ok("env", "-u", "CI", $bead, qw(cpm install -L), $lib, '--mirror', "file://$dir/darkpan", 'Bead::Test::Pair@1', "$dir/darkpan/authors/id/L/LO/LOCAL/Bead-Test-PairUser-1.tar.gz");
 is_deeply dists($lib), ['Bead-Test-Pair-1', 'Bead-Test-PairUser-1'], "bead cpm install: a dependency on Pair::Util gets Pair-1" or diag $app->stderr;
 is version_in($lib, 'Bead::Test::Pair::Util'), 1, "Pair::Util from Pair-1";
 

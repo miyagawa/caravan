@@ -1,5 +1,5 @@
 # bead: bead.toml (PER-144), a project's committed defaults for the main CLI's settings:
-# [install] cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable,
+# [install] cooldown, cooldown-exempt, features, test, distroprefs, disable,
 # show-logs; [perl] download; [exec] keep-perl5lib. Any other key is an error naming the
 # file and line; integrity, turning the audit off, force and hooks are refused
 # ([[audit.ignore]] acknowledges one advisory: t/audit_ignore.t). The command line, then the
@@ -102,7 +102,7 @@ subtest 'unknown and refused keys' => sub {
         like $app->stderr, $re, $name;
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$name: nothing installed";
     };
-    $fails->("[install]\ntest = true\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries$}m, "an unknown key");
+    $fails->("[install]\ntest = true\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries$}m, "an unknown key");
     $fails->("[install]\nno-integrity = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off integrity checks}, "no-integrity");
     $fails->("[install]\ntest = true\nforce = true\n", qr{\S+/bead\.toml:3: bead\.toml can't make failed tests install}, "force");
     $fails->("[audit]\ndisable = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off the audit}, "audit suppression");
@@ -218,7 +218,6 @@ subtest 'the other settings: bead.toml, the environment, the command line' => su
     $app->cmd_ok($bead, "install");
     $app->write_file('bead.toml', <<'TOML');
 [install]
-mirror-only = true
 disable = ["make-j"]
 show-logs = true
 
@@ -231,17 +230,14 @@ TOML
     local $ENV{BEAD_TRACE} = 1;
     $app->cmd_ok($bead, "install");
     my $err = $app->stderr;
-    like $setting->($err, 'mirror-only'), qr/^true \(\S+bead\.toml:2\)$/, "mirror-only";
-    like $setting->($err, 'disable'), qr/^\[make-j\] \(\S+bead\.toml:3\)$/, "disable";
-    like $setting->($err, 'show-logs'), qr/^true \(\S+bead\.toml:4\)$/, "show-logs";
-    like $traced->($err, 'perl.download'), qr/^false \(\S+bead\.toml:7\)$/, "perl.download";
+    like $setting->($err, 'disable'), qr/^\[make-j\] \(\S+bead\.toml:2\)$/, "disable";
+    like $setting->($err, 'show-logs'), qr/^true \(\S+bead\.toml:3\)$/, "show-logs";
+    like $traced->($err, 'perl.download'), qr/^false \(\S+bead\.toml:6\)$/, "perl.download";
     {
-        local $ENV{BEAD_MIRROR_ONLY} = 0;
         local $ENV{BEAD_DISABLE} = "";
         local $ENV{BEAD_SHOW_LOGS} = 0;
         $app->cmd_ok($bead, "install");
         $err = $app->stderr;
-        is $setting->($err, 'mirror-only'), "false (BEAD_MIRROR_ONLY)", "BEAD_MIRROR_ONLY=0 wins over bead.toml";
         is $setting->($err, 'disable'), "[] (BEAD_DISABLE)", "BEAD_DISABLE set empty clears its list";
         is $setting->($err, 'show-logs'), "false (BEAD_SHOW_LOGS)", "BEAD_SHOW_LOGS wins over bead.toml";
         $app->cmd_ok($bead, "install", "--show-logs");
@@ -255,7 +251,7 @@ TOML
     local $ENV{PERL5LIB} = "$lib";
     $app->cmd_ok($bead, "exec", "perl", "-e", $probe);
     is $app->stdout, "kept", "bead.toml keeps the shell's PERL5LIB";
-    like $traced->($app->stderr, 'exec.keep-perl5lib'), qr/^true \(\S+bead\.toml:10\)$/;
+    like $traced->($app->stderr, 'exec.keep-perl5lib'), qr/^true \(\S+bead\.toml:9\)$/;
     {
         local $ENV{BEAD_KEEP_PERL5LIB} = 0;
         $app->cmd_ok($bead, "exec", "perl", "-e", $probe);
@@ -267,13 +263,13 @@ TOML
     $app->write_file('.perl-version', "5.6.2\n");
     $app->cmd($bead, "install");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr/perl 5\.6\.2 isn't installed and \S+bead\.toml:7 sets perl\.download = false/, "and says where it's off";
+    like $app->stderr, qr/perl 5\.6\.2 isn't installed and \S+bead\.toml:6 sets perl\.download = false/, "and says where it's off";
     unlike $app->stderr, qr/installing it/, "without trying a download";
     $app->dir->child('.perl-version')->remove;
 
     # the front ends: none of it
     $app->cmd_ok($bead, "carton", "install");
-    is $traced->($app->stderr, 'install.mirror-only'), undef, "bead carton install doesn't trace bead.toml's settings";
+    is $traced->($app->stderr, 'install.show-logs'), undef, "bead carton install doesn't trace bead.toml's settings";
     is $traced->($app->stderr, 'install.disable'), undef;
 };
 

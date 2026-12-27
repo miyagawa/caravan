@@ -12,7 +12,6 @@ use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 
 my $bead = Bead::Test::bead_bin();
-$ENV{BEAD_MIRROR_ONLY} = 1;
 $ENV{$_} = "http://127.0.0.1:9" for qw(http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY);
 delete @ENV{qw(no_proxy NO_PROXY)};
 my $other = $^O eq 'MSWin32' ? 'linux' : 'MSWin32';
@@ -20,6 +19,8 @@ my $app = cli(clean => 1);
 my $dir = $app->dir;
 
 my $mirror = $dir->child('darkpan');
+# the darkpan is the default index: it replaces public CPAN
+$ENV{BEAD_DEFAULT_INDEX} = "file://$mirror";
 my $authors = $mirror->child('authors/id/L/LO/LOCAL');
 $authors->mkpath;
 my @rows;

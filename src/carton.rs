@@ -17,7 +17,11 @@ pub struct Settings {
     pub cpanfile: Option<PathBuf>,
     /// PERL_CARTON_MIRROR, or vendor/cache with --cached
     pub mirror: Option<String>,
+    /// the mirror's 02packages, not cpanmetadb or MetaCPAN: PERL_CARTON_MIRROR, --cached
     pub mirror_only: bool,
+    /// CPAN's 02packages and archives after the mirror: PERL_CARTON_MIRROR, as real Carton
+    /// passes cpanm its mirror and cpan.metacpan.org with --mirror-only
+    pub cpan_fallback: bool,
     /// --without: phases (develop, test) and feature names left out of local/
     pub without: Vec<String>,
     /// where `install` materializes: --path, PERL_CARTON_PATH, or <cpanfile dir>/local
@@ -154,7 +158,7 @@ fn carton_path(v: Option<String>) -> Option<String> {
 fn app(o: &Opts, verbose: bool) -> Result<App> {
     let mut app = App::new(verbose, crate::context::Ctx::default());
     let cpanfile = carton_path(o.cpanfile.clone()).or_else(|| carton_path(std::env::var("PERL_CARTON_CPANFILE").ok())).map(|p| std::path::absolute(&p).unwrap_or_else(|_| PathBuf::from(p)));
-    app.carton = Some(Settings { cpanfile, mirror: None, mirror_only: false, without: o.without.clone(), install_path: PathBuf::new() });
+    app.carton = Some(Settings { cpanfile, mirror: None, mirror_only: false, cpan_fallback: false, without: o.without.clone(), install_path: PathBuf::new() });
     let cpanfile = app.cpanfile_path();
     if cpanfile.exists() && !cpanfile.is_file() {
         bail!("Can't use cpanfile {}: {}\n", cpanfile.display(), crate::cpanfile::NOT_A_FILE);
@@ -167,8 +171,8 @@ fn app(o: &Opts, verbose: bool) -> Result<App> {
         Some(p) => std::path::absolute(p)?,
         None => root.join("local"),
     };
-    let (mirror, mirror_only) = if o.cached {
-        (Some(crate::http::file_url(&root.join("vendor/cache"))), true)
+    let (mirror, cpan_fallback) = if o.cached {
+        (Some(crate::http::file_url(&root.join("vendor/cache"))), false)
     } else {
         // a plain directory works too
         let m = std::env::var("PERL_CARTON_MIRROR").ok().filter(|m| !m.is_empty()).map(|m| {
@@ -178,12 +182,14 @@ fn app(o: &Opts, verbose: bool) -> Result<App> {
                 std::path::absolute(&m).map(|p| crate::http::file_url(&p)).unwrap_or(m)
             }
         });
-        (m, false)
+        let fallback = m.is_some();
+        (m, fallback)
     };
     let s = app.carton.as_mut().unwrap();
     s.install_path = install_path;
+    s.mirror_only = mirror.is_some();
     s.mirror = mirror;
-    s.mirror_only = mirror_only;
+    s.cpan_fallback = cpan_fallback;
     Ok(app)
 }
 
@@ -427,7 +433,8 @@ into the artifact repository, and write cpanfile.snapshot.
   --cpanfile F   use F and F.snapshot (also PERL_CARTON_CPANFILE)
   --path DIR     install into DIR instead of local/ (also PERL_CARTON_PATH)
 
-PERL_CARTON_MIRROR sets the mirror (a URL or a directory); CPAN is the fallback.
+PERL_CARTON_MIRROR sets the mirror (a URL or a directory); CPAN's index and archives are
+the fallback. Modules are looked up in their 02packages only, not on cpanmetadb or MetaCPAN.
 
 As in Carton, the dependencies' tests aren't run. To run them, use `bead test-deps`
 in the project, or install with `bead install --test`.

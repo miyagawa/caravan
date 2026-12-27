@@ -308,7 +308,7 @@ fn install(args: &[String]) -> ExitCode {
     }
     // cpm's default mirror, which keeps every release (a snapshot can pin deleted ones)
     if a.mirror.is_empty() {
-        a.mirror.push(crate::options::default_mirror("https://cpan.metacpan.org/"));
+        a.mirror.push("https://cpan.metacpan.org/".into());
     }
     crate::install_with(a, x)
 }

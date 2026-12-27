@@ -184,8 +184,8 @@ impl App {
         if let Some(p) = self.cached_archives(pathname).into_iter().next() {
             return Ok(p);
         }
-        // from the mirrors a build fetches it from: the project mirror, then CPAN (PER-155);
-        // mirror-only, the mirror alone
+        // from the mirrors a build fetches it from: the indexes in order, the default last
+        // (PER-239), or a front end's mirrors
         let dest = tmp.join(pathname);
         std::fs::create_dir_all(dest.parent().unwrap())?;
         let mut tried = vec![];
@@ -198,7 +198,7 @@ impl App {
             }
         }
         let sources = self.sources();
-        if self.mirror().is_some() && !sources.allows(crate::sources::Service::CpanIndex) {
+        if self.index_set().is_none() && self.mirror().is_some() && !sources.allows(crate::sources::Service::CpanIndex) {
             bail!("{pathname} isn't on the project's mirror, and {}: CPAN wasn't asked ({})", sources.why(), tried.join("; "));
         }
         bail!("{}", tried.join("; "))

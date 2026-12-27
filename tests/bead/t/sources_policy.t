@@ -1,7 +1,7 @@
-# bead: what a run may contact (PER-155). Mirror-only (BEAD_MIRROR_ONLY) keeps to the
-# project mirror: a DarkPAN's package and release names never reach cpanmetadb, MetaCPAN
-# or CPAN's index, for install, update, add or list --outdated, under a cooldown and a
-# requires 'perl' alike. The advisory feeds, which send no names, are still fetched.
+# bead: what a run may contact (PER-155). A default index that replaces public CPAN
+# (BEAD_DEFAULT_INDEX, PER-239) is the only package service: a DarkPAN's package and
+# release names never reach cpanmetadb, MetaCPAN or CPAN's index, for install, update, add
+# or list --outdated, under a cooldown and a requires 'perl' alike. The advisory feeds, which send no names, are still fetched.
 # `bead install --cached` contacts nothing. Each run goes through a recording proxy that
 # refuses everything: what it saw is what would have left the machine. `bead package
 # --cached` contacts nothing either.
@@ -71,10 +71,11 @@ my $run = sub {
 };
 
 my $app = cli(clean => 1);
-$app->write_cpanfile("mirror '$darkpan';\nrequires 'perl', '5.008001';\nrequires 'Bead::Test::Private';\n");
-my @mo = ("BEAD_MIRROR_ONLY=1", "BEAD_COOLDOWN=1d", $bead);
+$app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'Bead::Test::Private';\n");
+my @mo = ("BEAD_DEFAULT_INDEX=$darkpan", "BEAD_COOLDOWN=1d", $bead);
+(my $shown = $darkpan) =~ s{/$}{};
 
-subtest 'mirror-only' => sub {
+subtest 'the default index' => sub {
     my $public = $run->($app, @mo, "install");
     is $app->exit_code, 0, "install" or diag $app->stderr;
     is_deeply $public, [], "install: nothing public" or diag @$public;
@@ -84,25 +85,25 @@ subtest 'mirror-only' => sub {
     $app->dir->child('.state/cache/sources')->remove_tree({ safe => 0 });
 
     $public = $run->($app, @mo, "list", "--outdated");
-    like $app->stdout, qr/^Bead-Test-Private 1\.0 -> 2\.0 /m, "list --outdated: from the mirror" or diag $app->stdout, $app->stderr;
+    like $app->stdout, qr/^Bead-Test-Private 1\.0 -> 2\.0 /m, "list --outdated: from the index" or diag $app->stdout, $app->stderr;
     is_deeply $public, [], "list --outdated: nothing public" or diag @$public;
 
-    # the mirror's latest doesn't fit: not asked of cpanmetadb or MetaCPAN, and it says so
+    # the index's latest doesn't fit: not asked of cpanmetadb or MetaCPAN, and it says so
     $public = $run->($app, @mo, "update", 'Bead::Test::Private@3.0');
-    isnt $app->exit_code, 0, "update to a version the mirror lacks";
-    like $app->stderr, qr/^error: Can't find Bead::Test::Private \(== 3\.0\) on the mirror \Q$darkpan\E, and mirror-only is set: CPAN wasn't asked$/m, "says why" or diag $app->stderr;
+    isnt $app->exit_code, 0, "update to a version the index lacks";
+    like $app->stderr, qr/^error: Can't find Bead::Test::Private \(== 3\.0\) on the index \Q$shown\E, which replaces public CPAN$/m, "says why" or diag $app->stderr;
     is_deeply $public, [], "update: nothing public" or diag @$public;
 
     $public = $run->($app, @mo, "update");
     is $app->exit_code, 0, "update" or diag $app->stderr;
-    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Private-2\.0$/m, "to the mirror's latest (not dated: a DarkPAN's)";
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Private-2\.0$/m, "to the index's latest (not dated: a DarkPAN's)";
     is_deeply $public, [], "update: nothing public" or diag @$public;
 
     $public = $run->($app, @mo, "add", "Bead::Test::Missing");
-    isnt $app->exit_code, 0, "add a module the mirror lacks";
-    like $app->stderr, qr/Bead::Test::Missing isn't on the project's mirror, and mirror-only is set: CPAN wasn't asked/, "says why" or diag $app->stderr;
+    isnt $app->exit_code, 0, "add a module the index lacks";
+    like $app->stderr, qr/Bead::Test::Missing isn't on the index \Q$shown\E, which replaces public CPAN/, "says why" or diag $app->stderr;
     is_deeply $public, [], "add: nothing public" or diag @$public;
-    $app->write_cpanfile("mirror '$darkpan';\nrequires 'perl', '5.008001';\nrequires 'Bead::Test::Private';\n");
+    $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'Bead::Test::Private';\n");
 
     # the feeds name no packages: fetched (refused here), and nothing else
     $seen->spew("");
@@ -112,9 +113,9 @@ subtest 'mirror-only' => sub {
 };
 
 subtest '--cached' => sub {
-    $app->cmd_ok($bead, "package");
+    $app->cmd_ok("env", "BEAD_DEFAULT_INDEX=$darkpan", $bead, "package");
     ok -e $app->dir->child('vendor/cache/modules/02packages.details.txt.gz'), "vendor/cache";
-    my $public = $run->($app, $bead, "package", "--cached");
+    my $public = $run->($app, "BEAD_DEFAULT_INDEX=$darkpan", $bead, "package", "--cached");
     is $app->exit_code, 0, "package --cached" or diag $app->stderr;
     is_deeply $public, [], "package --cached: nothing public" or diag @$public;
     # a fresh machine, no snapshot: the release is looked up and dated (the cooldown) afresh

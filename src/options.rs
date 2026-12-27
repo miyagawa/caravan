@@ -44,6 +44,9 @@ pub struct Options {
     pub interactive: bool,
     pub mirrors: Vec<String>,
     pub mirror_only: bool,
+    /// the main CLI's package indexes (PER-239): its lookups, pins and download order, in
+    /// place of `mirrors`, `mirror_only` and `mirror_first`. None: a front end's.
+    pub indexes: Option<crate::indexes::IndexSet>,
     pub mirror_index: Option<String>,
     pub cpanmetadb: String,
     pub cascade_search: bool,
@@ -150,6 +153,7 @@ impl Default for Options {
             interactive: false,
             mirrors: vec![],
             mirror_only: false,
+            indexes: None,
             mirror_index: None,
             cpanmetadb: "https://cpanmetadb.plackperl.org/v1.0/".into(),
             cascade_search: false,
@@ -215,18 +219,6 @@ fn maybe_abs(p: &str) -> String {
 
 /// A mirror as cpanm's configure_mirrors takes it: a path from `/` is a file: URL, and a
 /// trailing `/` goes
-/// The mirror a run uses when nothing names one (PER-230, cpm PR #205): BEAD_MIRROR (a
-/// URL, or a directory, taken against the current one), else `builtin`, the command's own
-/// default (CPAN). It stands in for public CPAN: `--mirror` and a cpanfile's `mirror` go
-/// before it, and a project's mirror falls back to it. Set but empty is unset.
-pub fn default_mirror(builtin: &str) -> String {
-    match std::env::var("BEAD_MIRROR").ok().filter(|m| !m.is_empty()) {
-        Some(m) if m.contains("://") => m,
-        Some(m) => std::path::absolute(expand_tilde(&m)).map(|p| crate::http::file_url(&p)).unwrap_or(m),
-        None => builtin.to_string(),
-    }
-}
-
 pub fn mirror_url(m: &str) -> String {
     let m = m.trim_end_matches('/');
     if m.starts_with('/') { format!("file://{m}") } else { m.to_string() }

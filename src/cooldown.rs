@@ -201,24 +201,6 @@ pub fn dist_name(pathname: &str) -> String {
     crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(pathname)).dist
 }
 
-/// Whether `url` (a mirror, or a file on one) is public CPAN, whose releases MetaCPAN
-/// dates. A DarkPAN's aren't on MetaCPAN: the cooldown can't date them, and doesn't hold
-/// them back for that (PER-202). With BEAD_TEST_WEB, its cpan.metacpan.org stands in.
-pub fn public_cpan(url: &str) -> bool {
-    let url = match std::env::var_os("BEAD_TEST_WEB").filter(|d| !d.is_empty()) {
-        Some(dir) => match url.strip_prefix(&crate::http::file_url(Path::new(&dir))) {
-            Some(rest) => format!("https:/{rest}"),
-            None => url.to_string(),
-        },
-        None => url.to_string(),
-    };
-    let Some(rest) = url.split_once("://").map(|(_, r)| r) else { return false };
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
-    crate::engine::public_cpan_host(&host)
-}
-
 /// Why a release with no known date is held back, for messages
 pub fn unknown_date() -> &'static str {
     if METACPAN_DOWN.load(std::sync::atomic::Ordering::Relaxed) {
@@ -884,16 +866,6 @@ mod tests {
         assert_eq!(split("").unwrap(), Vec::<String>::new());
         assert_eq!(split(" , ").unwrap(), Vec::<String>::new());
         assert_eq!(split("Foo Bar").unwrap_err(), "'Foo Bar' isn't a module or dist name: separate names with commas (Foo,Bar)");
-    }
-
-    #[test]
-    fn public_cpan_mirrors() {
-        for m in ["https://cpan.metacpan.org/", "http://www.cpan.org/authors/id/A/AU/AUTHOR/Foo-1.0.tar.gz", "https://fastly.metacpan.org", "https://u:p@www.cpan.org:443/"] {
-            assert!(public_cpan(m), "{m}");
-        }
-        for m in ["https://darkpan.example.com/", "file:///srv/minicpan", "cpan.metacpan.org", "https://cpan.metacpan.org.example.com/"] {
-            assert!(!public_cpan(m), "{m}");
-        }
     }
 
     #[test]

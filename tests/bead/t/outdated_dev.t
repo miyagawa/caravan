@@ -55,21 +55,21 @@ subtest 'with newer stable releases' => sub {
     like $app->stdout, qr/^ +developer release 3\.0-TRIAL, within the cooldown \(\d+ hours old; cooldown 3d\); `bead update --cooldown-exempt Bead::Test::DevBoth Bead::Test::DevBoth\@3\.0` takes it$/m, "within the cooldown" or diag $app->stdout;
 };
 
-# a DarkPAN with mirror-only: MetaCPAN isn't asked
-subtest 'mirror-only DarkPAN' => sub {
+# a DarkPAN as the default index: MetaCPAN isn't asked
+subtest 'DarkPAN default index' => sub {
     my $dark = Bead::Test::Web->new;
     $dark->release('Bead-Test-DevOnly', '1.0');
     $dark->dev_release('Bead-Test-DevOnly', '1.1_01');
     (my $darkpan = $dark->mirror) =~ s{/cpan\.metacpan\.org$}{/darkpan};
     rename "$dark->{dir}/cpan.metacpan.org", "$dark->{dir}/darkpan" or die $!;
     local $ENV{BEAD_TEST_WEB} = $dark->dir;
-    local $ENV{BEAD_MIRROR_ONLY} = 1;
+    local $ENV{BEAD_DEFAULT_INDEX} = $darkpan;
     my $app = cli(clean => 1);
     $app->write_cpanfile("mirror '$darkpan';\nrequires 'Bead::Test::DevOnly';\n");
     $app->cmd_ok($bead, "install");
     $app->cmd($bead, "list", "--outdated", "--dev");
     is $app->exit_code, 0, "exit 0" or diag $app->stdout, $app->stderr;
-    like $app->stderr, qr/^! --dev can't check for developer releases: mirror-only is set/m, "says --dev can't check" or diag $app->stderr;
+    like $app->stderr, qr/^! --dev can't check for developer releases: the default index replaces public CPAN/m, "says --dev can't check" or diag $app->stderr;
     unlike $app->stdout, qr/1\.1_01/;
     like $app->stdout, qr/^Every dist in cpanfile\.snapshot is the latest release$/m;
 };

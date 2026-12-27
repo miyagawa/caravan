@@ -7,7 +7,6 @@
 //! cooldown-exempt = ["My::Internal"]
 //! features = ["postgres"]
 //! test = true
-//! mirror-only = true
 //! distroprefs = ["etc/prefs"]
 //! disable = ["make-j"]
 //! show-logs = true
@@ -26,13 +25,23 @@
 //! id = "CPANSA-Foo-2024-01"
 //! reason = "patched in our Foo 1.201"
 //! until = "2027-06-30"
+//!
+//! [[index]]
+//! name = "corp"
+//! url = "https://pan.corp/"
+//! # default = true   replaces public CPAN; explicit = true: only for [sources]
+//!
+//! [sources]
+//! "Corp::Util" = { index = "corp" }
 //! ```
 //!
 //! Only these keys: any other is an error naming the file and line, so a typo never turns a
 //! policy off. What would weaken integrity or the audit (`no-integrity`, turning the audit
 //! off, `force`) and hooks or commands are refused; `[[audit.ignore]]` acknowledges one
 //! advisory by id, with a reason (required) and an optional `until` date (PER-241), and
-//! has no variable or flag. Each key has a BEAD_ variable (`ENV`), and
+//! has no variable or flag. `[[index]]` and `[sources]` are the project's package indexes
+//! and the modules pinned to one (PER-239, `crate::indexes`): an index URL can't carry a
+//! login (~/.netrc has it), a query or a fragment. Each key has a BEAD_ variable (`ENV`), and
 //! the command line wins over it where a flag exists, which wins over the file; each setting
 //! is taken on its own, and a higher layer's list replaces the file's. A `cooldown-exempt`
 //! entry is one module or dist name: one with a comma or whitespace is an error. Only the
@@ -65,7 +74,6 @@ pub struct Config {
     pub cooldown_exempt: Option<Setting<Vec<String>>>,
     pub features: Option<Setting<Vec<String>>>,
     pub test: Option<Setting<bool>>,
-    pub mirror_only: Option<Setting<bool>>,
     /// absolute: relative to bead.toml's directory
     pub distroprefs: Option<Setting<Vec<PathBuf>>>,
     pub disable: Option<Setting<Vec<String>>>,
@@ -80,6 +88,32 @@ pub struct Config {
     pub keep_perl5lib: Option<Setting<bool>>,
     /// `[[audit.ignore]]`: the advisories the project acknowledges, in file order
     pub audit_ignore: Vec<AuditIgnore>,
+    /// `[[index]]`: the project's package indexes, in file order
+    pub indexes: Vec<IndexEntry>,
+    /// `[sources]`: modules pinned to one of them, in file order
+    pub sources: Vec<SourceEntry>,
+}
+
+/// An `[[index]]` entry
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndexEntry {
+    pub name: String,
+    /// as written; a path, absolute against bead.toml's directory, is a file: URL
+    pub url: String,
+    /// replaces public CPAN
+    pub default: bool,
+    /// asked only for the modules `[sources]` pins to it
+    pub explicit: bool,
+    /// the entry's line (its first key's)
+    pub line: usize,
+}
+
+/// A `[sources]` entry: `"Corp::Util" = { index = "corp" }`
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceEntry {
+    pub module: String,
+    pub index: String,
+    pub line: usize,
 }
 
 /// An `[[audit.ignore]]` entry: one advisory id the audit doesn't report, and why
@@ -122,7 +156,6 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
             ("cooldown-exempt", "BEAD_COOLDOWN_EXEMPT"),
             ("features", "BEAD_FEATURES"),
             ("test", "BEAD_TEST"),
-            ("mirror-only", "BEAD_MIRROR_ONLY"),
             ("distroprefs", "BEAD_DISTROPREFS"),
             ("disable", "BEAD_DISABLE"),
             ("show-logs", "BEAD_SHOW_LOGS"),
@@ -139,12 +172,15 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
 /// The keys an `[[audit.ignore]]` entry takes
 const IGNORE_KEYS: &[&str] = &["id", "reason", "until"];
 
+/// The keys an `[[index]]` entry takes
+const INDEX_KEYS: &[&str] = &["name", "url", "default", "explicit"];
+
 /// What a table takes, for an unknown key's message
 fn takes(table: Option<&str>) -> String {
     match table.and_then(|t| ENV.iter().find(|(n, _)| *n == t)) {
         Some((t, keys)) => format!("; [{t}] takes {}", keys.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")),
         None if table == Some("audit") => "; [audit] takes ignore ([[audit.ignore]] entries)".to_string(),
-        None => format!("; bead.toml takes {}, [[audit.ignore]]", ENV.iter().map(|(t, _)| format!("[{t}]")).collect::<Vec<_>>().join(", ")),
+        None => format!("; bead.toml takes {}, [[audit.ignore]], [[index]], [sources]", ENV.iter().map(|(t, _)| format!("[{t}]")).collect::<Vec<_>>().join(", ")),
     }
 }
 
@@ -163,7 +199,8 @@ fn not_taken(table: Option<&str>, key: &str) -> String {
             "bead.toml can't turn off the audit: [[audit.ignore]] acknowledges one advisory, with a reason".to_string()
         }
         (_, "hooks" | "hook" | "commands" | "command" | "scripts" | "script" | "run" | "exec") => "bead.toml runs no hooks or commands".to_string(),
-        (_, "mirror" | "mirrors") => format!("unknown key `{name}`: the cpanfile's `mirror` sets the project's mirror{hint}"),
+        (Some("install"), "mirror-only") => "install.mirror-only is gone: make the mirror the default index, an [[index]] with default = true, which replaces public CPAN".to_string(),
+        (_, "mirror" | "mirrors") => format!("unknown key `{name}`: [[index]] entries (or the cpanfile's `mirror` lines) set the project's package indexes{hint}"),
         (_, "perl") | (Some("perl"), "version" | "pin") => format!("unknown key `{name}`: .perl-version pins the perl, and the cpanfile's `requires 'perl'` sets the minimum{hint}"),
         (_, "prefs" | "distroprefs") => format!("unknown key `{name}`: vendor/prefs holds the project's distroprefs, and install.distroprefs names more directories{hint}"),
         _ => format!("unknown key `{name}`{hint}"),
@@ -293,6 +330,91 @@ fn audit_table(text: &str, t: &DeTable, out: &mut Vec<AuditIgnore>, errors: &mut
     }
 }
 
+/// `[[index]]`: each a name and a url, `default = true` (one at most) or `explicit = true`;
+/// a name twice is an error, and so is a url with a login, a query or a fragment
+fn index_entries(text: &str, dir: &Path, at: usize, entries: &[Spanned<DeValue>], out: &mut Vec<IndexEntry>, errors: &mut Vec<(usize, String)>) {
+    for e in entries {
+        let DeValue::Table(e) = e.get_ref() else { continue };
+        // its first key's line (the table iterates its keys sorted)
+        let line = line_of(text, e.iter().map(|(k, _)| k.span().start).min().unwrap_or(at));
+        let (mut name, mut url, mut default, mut explicit) = (None, None, false, false);
+        let mut bad = vec![];
+        for (k, v) in e.iter() {
+            let l = line_of(text, k.span().start);
+            let val = v.get_ref();
+            match (k.get_ref().as_ref(), val) {
+                ("name", DeValue::String(s)) if !s.trim().is_empty() && !s.contains(char::is_whitespace) => name = Some(s.to_string()),
+                ("name", _) => bad.push((l, format!("index name must be a name such as \"corp\", with no spaces, not {}", if let DeValue::String(s) = val { format!("{:?}", s.as_ref()) } else { kind(val).to_string() }))),
+                ("url", DeValue::String(s)) if !s.trim().is_empty() => match crate::indexes::bad_toml_url(s) {
+                    Some(why) => bad.push((l, format!("index url {}: it {why}", crate::log::mask_uri_passwords(s)))),
+                    // a directory: next to bead.toml, as distroprefs are
+                    None if !s.contains("://") && !s.starts_with("file:") => url = Some(crate::http::file_url(&dir.join(s.to_string()))),
+                    None if crate::http::file_url_path(s).is_some_and(|p| p.as_ref().is_ok_and(|p| p.is_relative())) => url = Some(crate::http::file_url(&dir.join(crate::http::file_url_path(s).unwrap().unwrap()))),
+                    None => url = Some(s.to_string()),
+                },
+                ("url", _) => bad.push((l, format!("index url must be a URL or a directory, not {}", kind(val)))),
+                ("default", DeValue::Boolean(b)) => default = *b,
+                ("explicit", DeValue::Boolean(b)) => explicit = *b,
+                (key @ ("default" | "explicit"), _) => bad.push((l, format!("index {key} must be true or false, not {}", kind(val)))),
+                (other, _) => bad.push((l, format!("unknown key `index.{other}`; [[index]] takes {}", INDEX_KEYS.join(", ")))),
+            }
+        }
+        let shown = name.as_deref().map_or(String::new(), |n| format!(" {n}"));
+        if name.is_none() && !bad.iter().any(|(_, m): &(usize, String)| m.starts_with("index name ")) {
+            bad.push((line, "index entry has no name: give it one, such as name = \"corp\" ([sources] and messages use it)".to_string()));
+        }
+        if url.is_none() && !bad.iter().any(|(_, m): &(usize, String)| m.starts_with("index url ")) {
+            bad.push((line, format!("index entry{shown} has no url: give the index's base URL, such as url = \"https://pan.corp/\"")));
+        }
+        if default && explicit {
+            bad.push((line, format!("index entry{shown} is both default and explicit: the default index is asked for every module")));
+        }
+        if let Some(n) = &name
+            && let Some(first) = out.iter().find(|x| x.name == *n)
+        {
+            bad.push((line, format!("index entry {n}: the name is already the index on line {}", first.line)));
+        }
+        if default && let Some(first) = out.iter().find(|x| x.default) {
+            bad.push((line, format!("index entry{shown}: {} on line {} is the default index already; one replaces public CPAN", first.name, first.line)));
+        }
+        if bad.is_empty() {
+            out.push(IndexEntry { name: name.unwrap_or_default(), url: url.unwrap_or_default(), default, explicit, line });
+        } else {
+            errors.extend(bad);
+        }
+    }
+}
+
+/// `[sources]`: a module and the index it comes from alone, `"Corp::Util" = { index = "corp" }`
+fn sources_table(text: &str, t: &DeTable, out: &mut Vec<SourceEntry>, errors: &mut Vec<(usize, String)>) {
+    for (k, v) in t.iter() {
+        let line = line_of(text, k.span().start);
+        let module = k.get_ref().to_string();
+        let index = match v.get_ref() {
+            DeValue::Table(e) => {
+                let mut index = None;
+                for (k2, v2) in e.iter() {
+                    match (k2.get_ref().as_ref(), v2.get_ref()) {
+                        ("index", DeValue::String(s)) => index = Some(s.to_string()),
+                        ("index", other) => errors.push((line_of(text, k2.span().start), format!("sources: {module}'s index must be an [[index]] name, not {}", kind(other)))),
+                        (other, _) => errors.push((line_of(text, k2.span().start), format!("unknown key `sources.{module}.{other}`; a [sources] entry takes index"))),
+                    }
+                }
+                index
+            }
+            other => {
+                errors.push((line, format!("sources: {module} must be a table naming its index, as {{ index = \"corp\" }}, not {}", kind(other))));
+                continue;
+            }
+        };
+        match index {
+            Some(index) => out.push(SourceEntry { module, index, line }),
+            None if !errors.iter().any(|(l, _)| *l == line) => errors.push((line, format!("sources: {module} names no index: give it one, as {{ index = \"corp\" }}"))),
+            None => {}
+        }
+    }
+}
+
 /// Parse bead.toml's text; errors are `path:line: message`, one per line
 pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
     let at = |line: usize| format!("{}:{line}", path.display());
@@ -311,6 +433,20 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
             match v.get_ref() {
                 DeValue::Table(t) => audit_table(text, t, &mut c.audit_ignore, &mut errors),
                 other => errors.push((kline, format!("audit must be a table ([[audit.ignore]] entries), not {}", kind(other)))),
+            }
+            continue;
+        }
+        if table == "index" {
+            match v.get_ref() {
+                DeValue::Array(a) if a.iter().all(|e| matches!(e.get_ref(), DeValue::Table(_))) => index_entries(text, dir, v.span().start, a, &mut c.indexes, &mut errors),
+                other => errors.push((kline, format!("index must be a list of [[index]] tables, each with a name and a url, not {}", kind(other)))),
+            }
+            continue;
+        }
+        if table == "sources" {
+            match v.get_ref() {
+                DeValue::Table(t) => sources_table(text, t, &mut c.sources, &mut errors),
+                other => errors.push((kline, format!("sources must be a table ([sources], as \"Corp::Util\" = {{ index = \"corp\" }}), not {}", kind(other)))),
             }
             continue;
         }
@@ -372,7 +508,6 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                     None => errors.push(bad("a list of directories, such as [\"etc/prefs\"]")),
                 },
                 ("install", "test") => flag(&mut c.test, &mut errors),
-                ("install", "mirror-only") => flag(&mut c.mirror_only, &mut errors),
                 ("install", "show-logs") => flag(&mut c.show_logs, &mut errors),
                 ("install", "configure-timeout" | "build-timeout" | "test-timeout") => match val {
                     DeValue::Integer(i) if let Ok(n) = u64::from_str_radix(i.as_str(), i.radix()) => {
@@ -393,6 +528,14 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                 ("exec", "keep-perl5lib") => flag(&mut c.keep_perl5lib, &mut errors),
                 _ => errors.push((kline, not_taken(Some(table), key))),
             }
+        }
+    }
+    // a [sources] entry names an [[index]] of this file
+    for src in &c.sources {
+        if !c.indexes.iter().any(|i| i.name == src.index) {
+            let names: Vec<&str> = c.indexes.iter().map(|i| i.name.as_str()).collect();
+            let have = if names.is_empty() { "there's no [[index]]".to_string() } else { format!("the [[index]] names are {}", names.join(", ")) };
+            errors.push((src.line, format!("sources: {} names the index {:?}, which isn't an [[index]] here ({have})", src.module, src.index)));
         }
     }
     if errors.is_empty() {
@@ -474,8 +617,7 @@ mod tests {
 
     #[test]
     fn the_other_keys() {
-        let c = p("[install]\nmirror-only = true\ndistroprefs = [\"etc/prefs\", \"/abs\"]\ndisable = [\"make-j\"]\nshow-logs = false\n[perl]\ndownload = false\n[exec]\nkeep-perl5lib = true\n").unwrap();
-        assert_eq!(c.mirror_only, Some(Setting { value: true, line: 2 }));
+        let c = p("[install]\ntest = true\ndistroprefs = [\"etc/prefs\", \"/abs\"]\ndisable = [\"make-j\"]\nshow-logs = false\n[perl]\ndownload = false\n[exec]\nkeep-perl5lib = true\n").unwrap();
         // relative to bead.toml's directory
         assert_eq!(c.distroprefs.clone().unwrap().value, vec![PathBuf::from("/p/etc/prefs"), PathBuf::from("/abs")]);
         assert_eq!(c.disable.clone().unwrap().value, vec!["make-j"]);
@@ -488,7 +630,7 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 14);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 13);
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
         assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));
         assert_eq!(c.build_timeout.map(|s| s.value), Some(0));
@@ -515,7 +657,7 @@ mod tests {
     #[test]
     fn unknown_and_refused_keys() {
         let e = p("[install]\ntest = true\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, mirror-only, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries");
+        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries");
         let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
         assert!(e.ends_with("; [perl] takes download"), "{e}");
@@ -528,7 +670,7 @@ mod tests {
         let e = p("[exec]\nkeep-perl5lib = true\nnope = 1\n").unwrap_err();
         assert_eq!(e, "/p/bead.toml:3: unknown key `exec.nope`; [exec] takes keep-perl5lib");
         let e = p("[build]\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:1: unknown key `build`; bead.toml takes [install], [perl], [exec], [[audit.ignore]]");
+        assert_eq!(e, "/p/bead.toml:1: unknown key `build`; bead.toml takes [install], [perl], [exec], [[audit.ignore]], [[index]], [sources]");
         let e = p("[install]\nprefs = [\"x\"]\n").unwrap_err();
         assert!(e.contains("unknown key `install.prefs`: vendor/prefs holds the project's distroprefs, and install.distroprefs names more directories"), "{e}");
         let e = p("[install]\nno-integrity = true\n").unwrap_err();
@@ -544,7 +686,10 @@ mod tests {
         let e = p("[install]\ntest = true\n[hooks]\npre-install = \"rm -rf /\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:3: bead.toml runs no hooks or commands"), "{e}");
         let e = p("[install]\nmirror = \"http://x\"\n").unwrap_err();
-        assert!(e.contains(":2: unknown key `install.mirror`: the cpanfile's `mirror`"), "{e}");
+        assert!(e.contains(":2: unknown key `install.mirror`: [[index]] entries"), "{e}");
+        // gone, and what replaces it
+        let e = p("[install]\nmirror-only = true\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:2: install.mirror-only is gone: make the mirror the default index, an [[index]] with default = true, which replaces public CPAN");
         let e = p("install = 3\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:1: install must be a table"), "{e}");
         let e = p("cooldown = \"3d\"\n").unwrap_err();
@@ -585,6 +730,41 @@ mod tests {
         assert_eq!(e, "/p/bead.toml:2: unknown key `audit.foo`; [audit] takes ignore ([[audit.ignore]] entries)");
         let e = p("audit = 1\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:1: audit must be a table"), "{e}");
+    }
+
+    #[test]
+    fn indexes_and_sources() {
+        let c = p("[[index]]\nname = \"corp\"\nurl = \"https://pan.corp/\"\n\n[[index]]\nname = \"proxy\"\nurl = \"https://cpan.corp/\"\ndefault = true\n\n[[index]]\nname = \"local\"\nurl = \"darkpan\"\nexplicit = true\n\n[sources]\n\"Corp::Util\" = { index = \"local\" }\n").unwrap();
+        assert_eq!(
+            c.indexes,
+            vec![
+                IndexEntry { name: "corp".into(), url: "https://pan.corp/".into(), default: false, explicit: false, line: 2 },
+                IndexEntry { name: "proxy".into(), url: "https://cpan.corp/".into(), default: true, explicit: false, line: 6 },
+                IndexEntry { name: "local".into(), url: "file:///p/darkpan".into(), default: false, explicit: true, line: 11 },
+            ]
+        );
+        assert_eq!(c.sources, vec![SourceEntry { module: "Corp::Util".into(), index: "local".into(), line: 16 }]);
+        let e = p("[[index]]\nname = \"a\"\nurl = \"https://a/\"\ndefault = true\n[[index]]\nname = \"a\"\nurl = \"https://b/\"\ndefault = true\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:6: index entry a: a on line 2 is the default index already; one replaces public CPAN\n/p/bead.toml:6: index entry a: the name is already the index on line 2");
+        let e = p("[[index]]\nname = \"a\"\nurl = \"https://alice:s3cret@a/\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:3: index url https://alice:*****@a/: it has a login in it: bead.toml is shared, so put the login in ~/.netrc"), "{e}");
+        assert!(!e.contains("s3cret"));
+        let e = p("[[index]]\nname = \"a\"\nurl = \"https://a/?token=x\"\n").unwrap_err();
+        assert!(e.contains(":3: index url https://a/?token=x: it has a query"), "{e}");
+        let e = p("[[index]]\nurl = \"https://a/\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: index entry has no name"), "{e}");
+        let e = p("[[index]]\nname = \"a\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: index entry a has no url"), "{e}");
+        let e = p("[[index]]\nname = \"a\"\nurl = \"https://a/\"\ndefault = true\nexplicit = true\n").unwrap_err();
+        assert!(e.contains("both default and explicit"), "{e}");
+        let e = p("[[index]]\nname = \"a\"\nurl = \"https://a/\"\npriority = 1\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:4: unknown key `index.priority`; [[index]] takes name, url, default, explicit");
+        let e = p("[[index]]\nname = \"a\"\nurl = \"https://a/\"\n[sources]\n\"Foo\" = { index = \"b\" }\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:5: sources: Foo names the index \"b\", which isn't an [[index]] here (the [[index]] names are a)");
+        let e = p("[sources]\nFoo = \"corp\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:2: sources: Foo must be a table naming its index"), "{e}");
+        let e = p("index = \"https://a/\"\n").unwrap_err();
+        assert!(e.starts_with("/p/bead.toml:1: index must be a list of [[index]] tables"), "{e}");
     }
 
     #[test]

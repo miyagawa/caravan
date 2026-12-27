@@ -50,8 +50,7 @@ pub(crate) struct Ctx {
     pub(crate) features: OnceLock<(Vec<String>, &'static str)>,
     /// worked out once per install: whether it runs the tests of what it builds
     pub(crate) tests_on: OnceLock<bool>,
-    /// worked out once each (`Ctx::mirror_only` and the rest), traced then
-    pub(crate) mirror_only: OnceLock<bool>,
+    /// worked out once each (`Ctx::distroprefs` and the rest), traced then
     pub(crate) distroprefs: OnceLock<Vec<PathBuf>>,
     pub(crate) show_logs: OnceLock<Option<bool>>,
     pub(crate) keep_perl5lib: OnceLock<bool>,
@@ -167,12 +166,6 @@ impl Ctx {
     /// What an inherited feature selection follows, as a message names it
     pub(crate) fn features_source(&self) -> String {
         if self.toml.is_some() && std::env::var_os("BEAD_FEATURES").is_some() { "BEAD_FEATURES".into() } else { format!("{}'s features", crate::bead_toml::NAME) }
-    }
-
-    /// Whether the install keeps to the project's mirror: BEAD_MIRROR_ONLY, else bead.toml's
-    /// `mirror-only`, else not
-    pub(crate) fn mirror_only(&self) -> bool {
-        *self.mirror_only.get_or_init(|| crate::bead_toml::pick("install.mirror-only", self.toml.is_some(), [Self::env_bool("BEAD_MIRROR_ONLY"), self.file(|c| &c.mirror_only)], false, bool::to_string))
     }
 
     /// The prefs directories read after the project's vendor/prefs: BEAD_DISTROPREFS (a colon

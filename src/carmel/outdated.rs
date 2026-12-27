@@ -9,20 +9,24 @@ impl App {
     pub(super) fn outdated_rows(&self, snapshot: &Snapshot) -> Result<Vec<Outdated>> {
         // mirror-only: the cooldown's dates only for a public CPAN mirror's releases (PER-155)
         let _ = self.sources();
-        let index = self.lookups().latest_index().ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
-        let public = self.mirror().is_none_or(|m| crate::cooldown::public_cpan(&m));
+        let lookups = self.lookups();
+        lookups.latest_index().ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
         let cpanfile = self.requirements()?;
-        // the snapshot's dists with a newer release: (dist, its main package, the latest's index entry)
-        let newer: Vec<(&SnapshotDist, String, crate::index::Found)> = snapshot
-            .dists
-            .iter()
-            .filter_map(|d| {
-                if d.pathname.is_empty() {
-                    return None; // from a url or git: no "latest" to compare with
-                }
+        // each dist's latest from the index that owns its main package (PER-239), and that
+        // index, whether it's public CPAN's (dated by MetaCPAN)
+        let mut owners = vec![];
+        for d in snapshot.dists.iter().filter(|d| !d.pathname.is_empty()) {
+            let Some(pkg) = main_package(d) else { continue };
+            let Some(o) = lookups.latest_checked(&pkg).map_err(|e| anyhow!("Can't look {pkg} up: {e}\n"))? else { continue };
+            let Ok(index) = lookups.index(&o.url) else { continue };
+            owners.push((d, pkg, o.found, index, o.public));
+        }
+        // the snapshot's dists with a newer release: (dist, its main package, the latest's
+        // index entry, its index, public)
+        let newer: Vec<_> = owners
+            .into_iter()
+            .filter_map(|(d, pkg, found, index, public)| {
                 let info = d.info();
-                let pkg = main_package(d)?;
-                let found = index.lookup(&pkg)?;
                 let latest = crate::dist::DistnameInfo::new(&found.distfile);
                 if latest.dist != info.dist || found.distfile.ends_with(&strip_pause_prefix(&d.pathname)) {
                     return None;
@@ -30,18 +34,18 @@ impl App {
                 if Version::parse(&latest.version).unwrap_or_else(Version::zero) <= Version::parse(&info.version).unwrap_or_else(Version::zero) {
                     return None;
                 }
-                Some((d, pkg, found))
+                Some((d, pkg, found, index, public))
             })
             .collect();
         // the cooldown's release dates, from MetaCPAN in a request or two, not one each (PER-171)
         let dated: Vec<String> = newer
             .iter()
-            .filter(|(_, pkg, f)| self.ctx.settings.cooldown().applies(pkg, Some(&crate::cooldown::dist_name(&f.distfile))))
-            .map(|(_, _, f)| crate::dist::expand_pause_path(&f.distfile))
+            .filter(|(_, pkg, f, _, public)| *public && self.ctx.settings.cooldown().applies(pkg, Some(&crate::cooldown::dist_name(&f.distfile))))
+            .map(|(_, _, f, _, _)| crate::dist::expand_pause_path(&f.distfile))
             .collect();
         crate::cooldown::prefetch_dates(&self.http, &cache_dir(), &dated);
         let mut rows = vec![];
-        for (d, pkg, found) in newer {
+        for (d, pkg, found, index, public) in newer {
             let info = d.info();
             let latest = crate::dist::DistnameInfo::new(&found.distfile);
             let mut blockers = vec![];

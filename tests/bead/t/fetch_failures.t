@@ -1,6 +1,7 @@
 # bead: a failure to fetch says why. An archive that doesn't download, or a repository that
 # doesn't clone, isn't "failed to build" and isn't about the module's guessed name; a 404 isn't
-# tried again; a mirror that can't be reached isn't "not on CPAN" (PER-164). Each error names
+# tried again; an index that can't be reached isn't "not on CPAN" (PER-164), and fails the
+# lookup: no later index or CPAN answers for it (PER-239). Each error names
 # the url once: an index's 401 says whose, a url target's error doesn't repeat it, and a
 # missing file: archive isn't an HTTP 404 (cpanminus #337, #575). A 503 is tried again as
 # many times as BEAD_RETRIES or bead.toml's install.retries say (cpanminus #380)
@@ -60,8 +61,8 @@ subtest 'a url that 404s: asked once, and the error says so' => sub {
 
 subtest 'an archive the mirror has lost' => sub {
     my $app = cli(clean => 1);
-    $app->write_cpanfile("mirror 'http://127.0.0.1:$port/';\nrequires 'Bead::Test::Gone';\n");
-    $app->cmd("env", "BEAD_MIRROR_ONLY=1", $bead, "install");
+    $app->write_cpanfile("requires 'Bead::Test::Gone';\n");
+    $app->cmd($bead, "install", "--default-index", "http://127.0.0.1:$port/");
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^error: Bead::Test::Gone couldn't be fetched: http://127\.0\.0\.1:$port/authors/id/L/LO/LOCAL/Bead-Test-Gone-1\.tar\.gz: not found \(HTTP 404\)$}m or diag $app->stderr;
     unlike $app->stderr, qr/failed to build/;
@@ -76,12 +77,12 @@ subtest 'a repository that does not clone' => sub {
     unlike $app->stderr, qr/failed to build|guessed from/;
 };
 
-subtest 'a mirror that is not there: not "not on CPAN"' => sub {
+subtest 'an index that is not there: not "not on CPAN"' => sub {
     my $app = cli(clean => 1);
-    $app->write_cpanfile("mirror 'http://127.0.0.1:1/';\nrequires 'Bead::Test::Gone';\n");
-    $app->cmd("env", "BEAD_MIRROR_ONLY=1", $bead, "install");
+    $app->write_cpanfile("requires 'Bead::Test::Gone';\n");
+    $app->cmd($bead, "install", "--default-index", "http://127.0.0.1:1/");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr{^error: Bead::Test::Gone couldn't be looked up: no source could be reached\n  http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: .*Connection}m or diag $app->stderr;
+    like $app->stderr, qr{^error: Can't look Bead::Test::Gone up: the index http://127\.0\.0\.1:1 can't be read: http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: .*Connection}m or diag $app->stderr;
     unlike $app->stderr, qr/isn't on|mirror-only is set/;
 
     # cpanm's front end says it at its default level too
@@ -91,23 +92,21 @@ subtest 'a mirror that is not there: not "not on CPAN"' => sub {
     like $app->stdout . $app->stderr, qr{^! Couldn't find module or a distribution Bead::Test::Gone$}m;
 };
 
-subtest 'a mirror that is not there, without mirror-only: said once, then CPAN' => sub {
+subtest 'an index ahead of CPAN that is not there: the lookup fails, CPAN is not asked' => sub {
     my $app = cli();
     $app->write_cpanfile("mirror 'http://127.0.0.1:1/';\nrequires 'Bead::Test::Gone';\n");
     $app->cmd($bead, "install");
-    isnt $app->exit_code, 0, "not on CPAN either";
-    my @warned = $app->stderr =~ m{^! Can't fetch the mirror's index: http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: .*Connection.*\n! Looking modules up on CPAN instead}mg;
-    is scalar(@warned), 1, "the mirror is named once" or diag $app->stderr;
-    $app->cmd($bead, "install", "-q");
-    unlike $app->stderr, qr/Can't fetch the mirror's index/, "-q: errors only";
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr{^error: Can't look Bead::Test::Gone up: the index http://127\.0\.0\.1:1 can't be read: }m, "names the index" or diag $app->stderr;
+    unlike $app->stderr, qr/Looking modules up on CPAN|isn't on CPAN/, "no fallback to CPAN";
 };
 
-subtest 'mirror-only with the mirror up: not a network error' => sub {
+subtest 'a default index that is up: not a network error' => sub {
     my $app = cli(clean => 1);
-    $app->write_cpanfile("mirror 'http://127.0.0.1:$port/';\nrequires 'Bead::Test::Elsewhere';\n");
-    $app->cmd("env", "BEAD_MIRROR_ONLY=1", $bead, "install");
+    $app->write_cpanfile("requires 'Bead::Test::Elsewhere';\n");
+    $app->cmd($bead, "install", "--default-index", "http://127.0.0.1:$port/");
     isnt $app->exit_code, 0;
-    is $app->stderr, "error: Bead::Test::Elsewhere isn't on the project's mirror, and mirror-only is set: CPAN wasn't asked\n";
+    is $app->stderr, "error: Bead::Test::Elsewhere isn't on the index http://127.0.0.1:$port, which replaces public CPAN\n";
 };
 
 subtest 'urls named once' => sub {
@@ -131,18 +130,18 @@ subtest 'urls named once' => sub {
 subtest 'a 503 is retried as BEAD_RETRIES and bead.toml say' => sub {
     my $asked = sub { scalar grep m{^GET /busy/}, $seen->lines };
     my $app = cli(clean => 1);
-    $app->write_cpanfile("mirror 'http://127.0.0.1:$port/busy/';\nrequires 'Bead::Test::Gone';\n");
+    $app->write_cpanfile("requires 'Bead::Test::Gone';\n");
     for ([0, 1], [1, 2]) {
         my ($retries, $want) = @$_;
         $seen->remove;
-        $app->cmd("env", "BEAD_MIRROR_ONLY=1", "BEAD_RETRIES=$retries", $bead, "install");
+        $app->cmd("env", "BEAD_DEFAULT_INDEX=http://127.0.0.1:$port/busy/", "BEAD_RETRIES=$retries", $bead, "install");
         isnt $app->exit_code, 0;
         like $app->stderr, qr{02packages\.details\.txt\.gz: 503 Service Unavailable}, "the 503 is the error" or diag $app->stderr;
         is $asked->(), $want, "BEAD_RETRIES=$retries: asked $want time(s)";
     }
     $app->dir->child('bead.toml')->spew("[install]\nretries = 0\n");
     $seen->remove;
-    $app->cmd("env", "BEAD_MIRROR_ONLY=1", $bead, "install");
+    $app->cmd("env", "BEAD_DEFAULT_INDEX=http://127.0.0.1:$port/busy/", $bead, "install");
     is $asked->(), 1, "bead.toml's retries = 0: asked once" or diag $app->stderr;
     $app->cmd("env", "BEAD_RETRIES=nope", $bead, "install");
     is $app->exit_code, 2, "a bad BEAD_RETRIES fails at startup";
