@@ -30,10 +30,10 @@ $app->cmd_ok($bead, "test-deps", "Cookie::Baker");
 unlike $app->stdout, qr/Pinned/, "a second run tests against the same set";
 
 # the output level, before or after the command: the suites still run
-for my $args (["test-deps", "-v", "Cookie::Baker"], ["-q", "test-deps", "Cookie::Baker"]) {
-    $app->cmd_ok($bead, @$args);
-    like $app->stdout, qr/^Testing Cookie-Baker-[\d.]+ \.\.\. OK/m, "bead @$args runs the suite" or diag $app->stdout, $app->stderr;
-}
+$app->cmd_ok($bead, "test-deps", "-v", "Cookie::Baker");
+like $app->stdout, qr/^Testing Cookie-Baker-[\d.]+ \.\.\. OK/m, "bead test-deps -v runs the suite" or diag $app->stdout, $app->stderr;
+$app->cmd_ok($bead, "-q", "test-deps", "Cookie::Baker");
+is $app->stdout, "", "bead -q test-deps runs it too, printing only failures" or diag $app->stderr;
 $app->cmd($bead, "test-deps", "-j", "bad");
 is $app->exit_code, 2, "a bad -j is a usage error";
 like $app->stderr, qr/^error: invalid value 'bad' for '--jobs <JOBS>'/;
