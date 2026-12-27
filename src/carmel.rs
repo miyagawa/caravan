@@ -498,6 +498,19 @@ fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
     anyhow::Error::new(crate::UsageError::unexpected(opt, &known, command_help(cmd).unwrap_or_default()))
 }
 
+/// A requirement as `bead add` says it changed: `any` for none (0), `>= 1.0` for a bare
+/// version, which means at least that one; a range as it is
+fn requirement_shown(req: &str) -> String {
+    let req = req.trim();
+    if req.is_empty() || req == "0" {
+        "any".into()
+    } else if req.chars().next().is_some_and(|c| c.is_ascii_digit() || c == 'v') {
+        format!(">= {req}")
+    } else {
+        req.to_string()
+    }
+}
+
 /// `bead add`'s arguments, read: the phase, and the requirements to write
 pub(super) struct AddArgs {
     pub(super) phase: String,
@@ -2065,10 +2078,15 @@ impl App {
         let text = crate::cpanfile_edit::edit(&path, old_text, &self.edit_perl()?.path, &adds, &[]).map_err(|e| anyhow!("{e}\n"))?;
         let changes: Vec<_> = specs.iter().map(|s| crate::cpanfile_edit::Change::Add { phase: phase.clone(), spec: s.clone() }).collect();
         self.verify_edit(&path, old.as_ref().map_or("", |o| o.text.as_str()), &text, &changes, "add")?;
+        // the main CLI: a module the section requires already is a change of its requirement
+        let before = if is_main_cli() && old.is_some() { CpanFile::load(&path, Some(&self.edit_perl()?.path)).ok() } else { None };
         for s in &specs {
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
             let from = s.opts.first().map(|(_, v)| format!(" from {}", crate::log::redact_uri(v))).unwrap_or_default();
-            if is_main_cli() {
+            let had = before.as_ref().and_then(|cf| cf.prereqs.get(&phase, "requires")?.get(&s.module).cloned());
+            if let Some(had) = had {
+                crate::event::say(&format!("Changing {}'s requirement: {} -> {}{from}", s.module, requirement_shown(&had), requirement_shown(s.version.as_deref().unwrap_or("0"))));
+            } else if is_main_cli() {
                 crate::event::say(&format!("Adding {}{v}{from} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
             } else {
                 println!("---> Adding {}{v}{from} to {}", s.module, path.display());
@@ -4132,6 +4150,15 @@ fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requirement_shown_as_bead_add_says_it() {
+        assert_eq!(requirement_shown("0"), "any");
+        assert_eq!(requirement_shown("1.0"), ">= 1.0");
+        assert_eq!(requirement_shown("v1.2.3"), ">= v1.2.3");
+        assert_eq!(requirement_shown(">= 1.0, < 2"), ">= 1.0, < 2");
+        assert_eq!(requirement_shown("== 0.30"), "== 0.30");
+    }
 
     #[test]
     fn dev_releases() {

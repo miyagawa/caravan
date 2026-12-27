@@ -772,7 +772,8 @@ bead remove DBD::SQLite
 Use `@VERSION` for an exact version and quote ranges containing `<` or `>`.
 `bead add` writes a runtime requirement by default. `--test` and `--develop`
 (`--dev`) choose sections such as `on 'test' => sub { ... }`. Adding a module
-again replaces its requirement in that section.
+again replaces its requirement in that section, and bead says how:
+`Changing Plack's requirement: any -> >= 1.0, < 2`.
 
 `--phase NAME` selects a section by name. Project installs use only runtime,
 test and develop. Requirements added with `--build` or `--configure` go in

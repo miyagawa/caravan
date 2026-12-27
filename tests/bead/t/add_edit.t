@@ -35,6 +35,21 @@ subtest 'a top-level add after a feature block is top-level' => sub {
     is $app->stdout, "1", "and loadable";
 };
 
+subtest 'an add that replaces a requirement says it changes it' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->cmd_ok($bead, "install");
+    $app->cmd_ok($bead, "add", "Try::Tiny>=0.1,<2");
+    like $app->stderr, qr/^Changing Try::Tiny's requirement: any -> >= 0\.1, < 2$/m, "the old requirement and the new one" or diag $app->stderr;
+    unlike $app->stderr, qr/Adding/;
+    $app->write_cpanfile("requires 'Try::Tiny', '0.1';\n");
+    $app->cmd_ok($bead, "add", "Try::Tiny");
+    like $app->stderr, qr/^Changing Try::Tiny's requirement: >= 0\.1 -> any$/m, "a bare version is a minimum" or diag $app->stderr;
+    # another section's requirement isn't this one's
+    $app->cmd_ok($bead, "add", "--test", "Try::Tiny");
+    like $app->stderr, qr/^Adding Try::Tiny to cpanfile$/m, "a new one in the test section is added" or diag $app->stderr;
+};
+
 subtest 'a line bead can\'t edit alone is refused, naming it' => sub {
     my $app = cli();
     dist($app, $_) for qw(Bead::Test::EdA Bead::Test::EdB);
