@@ -1187,6 +1187,13 @@ Running it under that name selects the corresponding commands and options.
   local archive as a path (`./foo`) or by its archive name (`Foo-1.0.tar.gz`).
 * `bead cpanm` reads its targets from stdin when none are given and stdin isn't
   a terminal, as cpanm does: `cpan-outdated -p | bead cpanm`.
+* `bead cpanm` writes its build log (`~/.cpanm/build.log`, or under
+  `PERL_CPANM_HOME`) the way cpanm-reporter reads cpanm's: each distribution's
+  lines together, in one block, even when they build in parallel, and
+  `latest-build/Foo-1.0/` has its `MYMETA.json`. The log's first line names bead,
+  not cpanm (`bead (bead) 0.1.0 on perl 5.040000 built for ...`), and
+  cpanm-reporter 0.22 stops there, so it can't send reports for a `bead cpanm`
+  run until it learns that line.
 * `bead cpanm -U` also removes the module's install record (`.meta/<dist>`),
   so `bead lib list` stops listing it, and removes files through sudo with `-S`.
   When a file can't be removed, it fails and keeps the `.packlist`, so you can

@@ -422,6 +422,23 @@ writes each event's text into build.log and hands it to a `Sink`, the renderer:
 
 `Step` is fetch, clone, checkout, configure or build (with or without tests). build.log
 always gets cpanm's text, whatever the renderer, so a log reads the same in every mode.
+`bead cpanm`'s build.log (`Options::cpanm_log`) is also laid out as cpanm-reporter reads
+cpanm's: one block of lines per dist, `Entering Foo-1.0`, and `latest-build/Foo-1.0/`. The
+logger holds each task's lines (`Logger::in_blocks`; the task is the thread's, set by
+engine.rs's `TaskScope` through `log::set_block`, and a step's `LogStream` keeps it for its
+reader threads) and writes them together when the task is done (`sched.rs`'s `task_done`,
+before its waiters wake), so a dist's dependencies' blocks come before its own and parallel
+builds don't interleave. Lines outside any task (the header, the run's end) go in at once,
+and so does a line of a task whose block is written already (a process its step left
+running). What's held when the run ends early goes in at `Logger::finish` or drop, and on
+SIGINT/SIGTERM/SIGHUP the signal handler writes it with write(2), if it can take the locks
+without waiting. The `Entering` line names the dist's directory, as cpanm's does, and the
+work directory links that name to it in its `.unpack-*` directory, so
+`latest-build/Foo-1.0/MYMETA.json` is there (a local directory keeps its path, as in
+cpanm). The first line stays bead's own (`bead (bead) 0.1.0 on perl 5.040000 built for
+...`): cpanm-reporter 0.22 accepts only cpanm's, and a report shouldn't claim cpanm.
+tests/bead/t/cpanm_reporter.t runs the reporter, with its header check patched, when the
+test deps have it.
 After cpanm's first lines it records the run's settings (`Engine::run_header`, cpanminus
 #495): the command line, perl, mirrors, tests, the lib, jobs, `disable`, and the
 environment variables that change a run (`log::env_for_log`). It never holds a

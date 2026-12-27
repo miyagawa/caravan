@@ -7,3 +7,7 @@ cpanm=${BEAD_TEST_SETUP_CPANM:-cpanm}
 "$cpanm" --notest --quiet -L "$here/.deps" \
   Capture::Tiny Path::Tiny File::pushd Test::Requires JSON local::lib Module::Metadata \
   CPAN::Mirror::Tiny HTTP::Tinyish CPAN::Meta::YAML
+# optional: tests/bead/t/cpanm_reporter.t runs cpanm-reporter on bead cpanm's build.log,
+# and is skipped without it (it needs LWP::Protocol::https, so OpenSSL)
+"$cpanm" --notest --quiet -L "$here/.deps" App::cpanminus::reporter ||
+  echo "App::cpanminus::reporter didn't install: tests/bead/t/cpanm_reporter.t will be skipped" >&2

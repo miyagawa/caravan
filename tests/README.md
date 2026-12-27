@@ -73,7 +73,10 @@ remain are to be rewritten the same way as each feature lands.
 - `lib/Bead/Test/Snapshot.pm` is a strict, independent cpanfile.snapshot reader, used
   in place of `Carton::Snapshot`.
 - The test suite's own deps go in `tests/.deps` (`tests/bin/setup-deps`). They are stripped from
-  PERL5LIB for the tool under test.
+  PERL5LIB for the tool under test. App::cpanminus::reporter is optional there (setup-deps tries
+  it last): without it, `tests/bead/t/cpanm_reporter.t` checks the build.log only. With it, the
+  test runs the reporter on that log, its reports written to files by the File transport,
+  never sent.
 
 ## Safety
 
