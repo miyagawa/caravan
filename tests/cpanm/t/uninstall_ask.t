@@ -5,7 +5,7 @@ use Test::More;
 use Bead::Test::Cpanm;
 
 my $lib = "$ENV{PERL_CPANM_HOME}/perl5";
-run_L './testdist/Foo';
+run_L './testdist/Foo-MakeMaker';
 my ($pm) = grep -f, "$lib/lib/perl5/Foo.pm", glob("$lib/lib/perl5/*/Foo.pm");
 ok $pm, "Foo is installed" or BAIL_OUT("no Foo.pm in $lib");
 
