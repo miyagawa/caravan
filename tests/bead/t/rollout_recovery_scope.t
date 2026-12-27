@@ -52,6 +52,11 @@ for my $f (sort keys %theirs) {
 symlink $elsewhere, $dir->child(".local.old-125") or die $!;
 # a rollout killed before it marked its directory: empty, with a rollout's name
 $dir->child(".local.tmp-126")->mkpath;
+# or between making its mark and writing it: nothing but an empty mark
+$dir->child(".local.$_")->mkpath, $dir->child(".local.$_/.bead-rollout-scratch")->spew("") for qw(tmp-127 old-128);
+# an empty mark beside files isn't a rollout's doing
+$dir->child(".local.tmp-129/lib")->mkpath;
+$dir->child(".local.tmp-129/.bead-rollout-scratch")->spew("");
 
 # what a swap that was killed leaves: the old entries, marked
 my $old = $dir->child(".local.old-999");
@@ -74,6 +79,8 @@ ok !-e $old, "and their directory is gone";
 ok -e $dir->child($_), "$theirs{$_}: left alone" for sort keys %theirs;
 ok -l $dir->child(".local.old-125"), "a link is left alone";
 ok !-e $dir->child(".local.tmp-126"), "an empty directory with a rollout's name is removed";
+ok !-e $dir->child(".local.$_"), "so is one holding only an empty mark ($_)" for qw(tmp-127 old-128);
+ok -e $dir->child(".local.tmp-129/lib"), "one with an empty mark and something else is left alone";
 ok !-e $local->child("bin/$_"), "nothing restored from them ($_)" for qw(theirs unmarked linked);
 ok -e $elsewhere->child("bin/linked"), "and the link's directory is untouched";
 
