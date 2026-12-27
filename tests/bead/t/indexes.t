@@ -425,4 +425,171 @@ subtest "bead diff fetches an old release from the index it's pinned to" => sub 
     ok +(grep /Bead-Test-Corp-1\.0\.tar\.gz$/, @{$asked->($corp_seen)}), "the old one from the corp index";
 };
 
+# a package index in a directory: its 02packages rows ([package, version, path])
+sub pan {
+    my($dir, @rows) = @_;
+    my $text = "File: 02packages.details.txt\nLine-Count: " . @rows . "\n\n" . join "", map sprintf("%-40s %s  %s\n", @$_), @rows;
+    $dir->child('modules')->mkpath;
+    gzip \$text => $dir->child('modules/02packages.details.txt.gz')->stringify or die $GzipError;
+}
+# an archive with these files, at a PAUSE path under $root
+sub tarball {
+    my($root, $path, %files) = @_;
+    my $tar = Archive::Tar->new;
+    $tar->add_data($_, $files{$_}) for sort keys %files;
+    my $f = Path::Tiny::path("$root/authors/id/$path");
+    $f->parent->mkpath;
+    $tar->write("$f", COMPRESS_GZIP) or die $tar->error;
+}
+my $snapshot_paths = sub { [ $_[0]->dir->child('cpanfile.snapshot')->slurp =~ /^    pathname: (\S+)$/mg ] };
+
+my $probe_ran = $sentinel_dir->child('probe');
+{
+    # Probe's module leaves a file behind when it's loaded; Loader's Makefile.PL loads it
+    my $root = "$corp_web->{dir}/cpan.metacpan.org";
+    my $probe = $corp_web->release('Bead-Test-Probe', '1.0');
+    tarball($root, $probe,
+        "Bead-Test-Probe-1.0/Makefile.PL" => qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "Bead::Test::Probe", VERSION => "1.0");\n},
+        "Bead-Test-Probe-1.0/lib/Bead/Test/Probe.pm" => qq{package Bead::Test::Probe;\nour \$VERSION = "1.0";\nopen my \$f, ">>", "$probe_ran"; close \$f;\n1;\n});
+    my $loader = $corp_web->release('Bead-Test-Loader', '1.0');
+    tarball($root, $loader,
+        "Bead-Test-Loader-1.0/META.json" => qq({"name":"Bead-Test-Loader","version":"1.0","abstract":"t","author":["t"],"license":["perl_5"],"dynamic_config":0,"release_status":"stable","meta-spec":{"version":2},"prereqs":{"configure":{"requires":{"Bead::Test::Probe":"0","ExtUtils::MakeMaker":"0"}}}}),
+        "Bead-Test-Loader-1.0/Makefile.PL" => qq{require Bead::Test::Probe;\nuse ExtUtils::MakeMaker; WriteMakefile(NAME => "Bead::Test::Loader", VERSION => "1.0", CONFIGURE_REQUIRES => { "Bead::Test::Probe" => 0 });\n},
+        "Bead-Test-Loader-1.0/lib/Bead/Test/Loader.pm" => qq{package Bead::Test::Loader;\nour \$VERSION = "1.0";\n1;\n});
+}
+
+subtest "--frozen checks a cached build against the lock before a build runs its code" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$corp/';\nrequires 'Bead::Test::Loader';\n");
+    $app->cmd_ok($bead, "install", "--default-index", $cpan);
+    ok -e $probe_ran, "Loader's Makefile.PL loaded Probe";
+    $probe_ran->remove;
+    # Probe stays built; Loader is built again, with Probe on its PERL5LIB
+    $app->dir->child('local')->remove_tree({ safe => 0 });
+    $_->remove_tree({ safe => 0 }) for grep $_->basename eq 'Bead-Test-Loader-1.0', map Path::Tiny::path($_), split /\n/, `find '@{[ $app->dir->child('.state') ]}' -type d -name 'Bead-Test-Loader-1.0'`;
+    my $lock = $app->dir->child('cpanfile.snapshot.sha256');
+    $lock->spew(join "", grep !/Bead-Test-Probe/, $lock->lines);
+    $app->cmd($bead, "install", "--frozen", "--default-index", $cpan);
+    isnt $app->exit_code, 0, "refused";
+    like $app->stderr, qr/Bead-Test-Probe-1\.0\.tar\.gz has no hash in cpanfile\.snapshot\.sha256/ or diag $app->stderr;
+    unlike $app->stderr, qr/couldn't be fetched/, "not called a failed download";
+    ok !-e $probe_ran, "Probe's cached build never ran";
+};
+
+subtest "a cached build by another PAUSE author doesn't stand in, at any version" => sub {
+    # another index has Shared 1.2 under OTHER: the same name and version, another archive
+    my $other_pan = Path::Tiny->tempdir;
+    my $mine = "B/BE/BEADTEST/Bead-Test-Shared-1.2.tar.gz";
+    Path::Tiny::path("$other_pan/authors/id/O/OT/OTHER")->mkpath;
+    Path::Tiny::path("$corp_web->{dir}/cpan.metacpan.org/authors/id/$mine")->copy("$other_pan/authors/id/O/OT/OTHER/Bead-Test-Shared-1.2.tar.gz");
+    pan($other_pan, ['Bead::Test::Shared', '1.2', 'O/OT/OTHER/Bead-Test-Shared-1.2.tar.gz']);
+    my $home = Path::Tiny->tempdir;
+    my $other = cli(clean => 1);
+    $other->write_cpanfile("mirror 'file://$other_pan';\nrequires 'Bead::Test::Shared';\n");
+    $other->cmd_ok("env", "BEAD_HOME=$home", $bead, "install", "--default-index", $cpan);
+    is_deeply $snapshot_paths->($other), ['O/OT/OTHER/Bead-Test-Shared-1.2.tar.gz'];
+    # here the corp index owns Shared: its own 1.2 is built, not OTHER's
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$corp/';\nrequires 'Bead::Test::Shared', '1.2';\n");
+    $asked->($corp_seen, 1);
+    $app->cmd_ok("env", "BEAD_HOME=$home", $bead, "install", "--default-index", $cpan);
+    is_deeply $snapshot_paths->($app), [$mine], "the owner's archive" or diag $app->dir->child('cpanfile.snapshot')->slurp;
+    ok +(grep m{/\Q$mine\E$}, @{$asked->($corp_seen)}), "downloaded from the corp index";
+};
+
+subtest "a cold --frozen install doesn't ask the indexes, even for dev => 1" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$corp/';\nrequires 'Bead::Test::Corp';\nrequires 'Bead::Test::Pinned';\n");
+    $app->cmd_ok($bead, "install", "--default-index", $cpan);
+    $web->dev_release('Bead-Test-Pinned', '2.0-TRIAL');
+    $app->write_cpanfile("mirror '$corp/';\nrequires 'Bead::Test::Corp';\nrequires 'Bead::Test::Pinned', dev => 1;\n");
+    $app->dir->child($_)->remove_tree({ safe => 0 }) for 'local', '.state';
+    $asked->($corp_seen, 1);
+    $app->cmd_ok($bead, "install", "--frozen", "--default-index", $cpan);
+    is $version->($app, 'Bead::Test::Pinned'), "1.0", "the snapshot's release, not the TRIAL";
+    is_deeply [grep m{/modules/}, @{$asked->($corp_seen)}], [], "no 02packages asked of the corp index";
+};
+
+subtest 'an index with no line that lists a release is no index' => sub {
+    my $bad = Path::Tiny->tempdir;
+    pan($bad);
+    $bad->child('modules/02packages.details.txt.gz')->remove;
+    my $text = "File: 02packages.details.txt\n\nBead::Test::Pinned 1.0\n";
+    gzip \$text => $bad->child('modules/02packages.details.txt.gz')->stringify or die $GzipError;
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror 'file://$bad';\nmirror '$cpan';\nrequires 'Bead::Test::Public';\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0, "a truncated index isn't passed over";
+    like $app->stderr, qr/has no packages/ or diag $app->stderr;
+};
+
+subtest 'list --outdated goes by the pinned package of a dist' => sub {
+    # Duo's dist has Duo and Duo::Helper; the corp index has it at 1.0, public CPAN at 2.0
+    my $duo_pan = Path::Tiny->tempdir;
+    my $path = 'B/BE/BEADTEST/Bead-Test-Duo-1.0.tar.gz';
+    tarball($duo_pan, $path,
+        "Bead-Test-Duo-1.0/Makefile.PL" => qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "Bead::Test::Duo", VERSION => "1.0");\n},
+        "Bead-Test-Duo-1.0/lib/Bead/Test/Duo.pm" => qq{package Bead::Test::Duo;\nour \$VERSION = "1.0";\n1;\n},
+        "Bead-Test-Duo-1.0/lib/Bead/Test/Duo/Helper.pm" => qq{package Bead::Test::Duo::Helper;\nour \$VERSION = "1.0";\n1;\n});
+    pan($duo_pan, ['Bead::Test::Duo', '1.0', $path], ['Bead::Test::Duo::Helper', '1.0', $path]);
+    $web->release('Bead-Test-Duo', '2.0');
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Duo::Helper', mirror => 'file://$duo_pan';\n");
+    $app->cmd_ok($bead, "install");
+    $app->cmd($bead, "list", "--outdated");
+    is $app->exit_code, 0, "public CPAN's Duo 2.0 isn't this dist's" or diag $app->stdout, $app->stderr;
+    unlike $app->stdout, qr/2\.0/;
+};
+
+subtest "a dist with [sources]' pin downloads from that index" => sub {
+    my $app = cli(clean => 1);
+    $app->write_file('bead.toml', qq{[[index]]\nname = "corp"\nurl = "$corp/"\nexplicit = true\n\n[sources]\n"Bead::Test::Corp" = { index = "corp" }\n});
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Corp', dist => 'BEADTEST/Bead-Test-Corp-1.0.tar.gz';\n");
+    $asked->($corp_seen, 1);
+    $app->cmd_ok($bead, "install");
+    is_deeply $tarballs->($asked->($corp_seen)), ['Bead-Test-Corp-1.0.tar.gz'], "from the corp index";
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Corp', dist => 'BEADTEST/Bead-Test-Corp-1.0.tar.gz', mirror => '$proxy/';\n");
+    $app->cmd($bead, "install");
+    is $app->exit_code, 2, "a dist's mirror elsewhere is a conflict";
+    like $app->stderr, qr/Bead::Test::Corp is pinned to two indexes/ or diag $app->stderr;
+};
+
+subtest 'the main CLI fails when public CPAN\'s index can\'t be read' => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Pinned';\n");
+    $app->cmd_ok($bead, "install", "--default-index", $cpan);
+    $app->cmd(@offline, $bead, "list", "--outdated");
+    isnt $app->exit_code, 0, "not every dist is the latest";
+    unlike $app->stdout, qr/is the latest/;
+    like $app->stderr, qr{the index CPAN can't be read: https://www\.cpan\.org/modules/} or diag $app->stderr;
+};
+
+subtest 'command line index options' => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Pinned';\n");
+    $app->cmd($bead, "install", "-i", "--frozen");
+    is $app->exit_code, 2, "-i doesn't take the next option";
+    like $app->stderr, qr/-i needs an index URL \(or a directory\), not the option --frozen/;
+    $app->cmd($bead, "install", "--default-index", "--", "x");
+    is $app->exit_code, 2, "nor --";
+    $app->cmd($bead, "install", "--default-index", "$proxy/?token=FAKE1", "--default-index", "$corp/?token=FAKE2");
+    is $app->exit_code, 2;
+    unlike $app->stderr, qr/FAKE/, "a query is masked" or diag $app->stderr;
+    for my $cmd (["lib", "install"], ["tool", "install"]) {
+        for my $flag ("--mirror", "--mirror-only") {
+            $app->cmd($bead, @$cmd, $flag, ($flag eq '--mirror' ? "$corp/" : ()), "Foo");
+            is $app->exit_code, 2, "@$cmd $flag";
+            like $app->stderr, qr/bead \Q@$cmd $flag\E is gone: -i URL \(--index\)/, "@$cmd $flag: what replaces it" or diag $app->stderr;
+        }
+    }
+    # a relative file:// index, from where bead runs
+    my $sub = $app->dir->child('sub');
+    $sub->mkpath;
+    system("cp", "-R", "$corp_web->{dir}/cpan.metacpan.org", "$sub/pan") == 0 or die;
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Corp';\n");
+    $app->cmd_in_dir('sub', $bead, "install", "-i=file://pan");
+    is $app->exit_code, 0, "-i=file://pan from sub/" or diag $app->stderr;
+};
+
+
 done_testing;

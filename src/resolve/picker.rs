@@ -477,9 +477,10 @@ impl Picker {
     /// index, a preferred project mirror, MetaDB/MetaCPAN, then each mirror's 02packages)
     pub(crate) fn sources(&self) -> &[Source] {
         self.sources.get_or_init(|| {
-            // the main CLI: a snapshot's pin before a developer release (PER-239)
+            // the main CLI: a snapshot's pin, the cpanfile's source and an index pin before a
+            // developer release (PER-239)
             let mut v = match self.plan {
-                Some(_) => vec![Source::Picked, Source::Snapshot, Source::Dev, Source::CpanfilePin, Source::Deferred, Source::Artifacts, Source::Target],
+                Some(_) => vec![Source::Picked, Source::Snapshot, Source::CpanfilePin, Source::Deferred, Source::Target, Source::Dev, Source::Artifacts],
                 None => vec![Source::Picked, Source::Dev, Source::Snapshot, Source::CpanfilePin, Source::Deferred, Source::Artifacts, Source::Target],
             };
             v.extend(self.lookups().into_iter().map(Source::Index));
@@ -541,9 +542,9 @@ impl Picker {
     pub(crate) fn build<'a>(&self, r: &Resolver<'a>, q: &Query<'_, 'a>) -> Option<&'a Artifact> {
         for src in self.sources() {
             match src {
-                Source::Dev => {}
+                Source::Dev | Source::Target => {}
                 // only releases from here on
-                Source::Target | Source::Index(_) => break,
+                Source::Index(_) => break,
                 src => {
                     if let Some(found) = self.build_from(src, r, q) {
                         return found;
@@ -606,14 +607,22 @@ impl Picker {
                 // task's lookup says why (PER-239). Pinned to an index without it, or owned by
                 // one other than public CPAN whose release doesn't fit: missing too, so no
                 // build from elsewhere (another project's CPAN release) stands in for it
-                if r.latest && self.plan.is_some() {
+                // A build of an owned module must be of the owner's release, by its PAUSE path
+                // (CORP/Foo-1.2, not OTHER/Foo-1.2): the one it lists when the latest is
+                // wanted, else one of the same PAUSE author's
+                let mut owner_path = None;
+                if self.plan.is_some() && (r.latest || self.pin(module).is_some() || self.plan.as_ref().is_some_and(|p| p.is_custom())) {
                     match self.latest_checked(module) {
                         Err(_) => return Some(None),
                         Ok(None) if self.pin(module).is_some() => return Some(None),
-                        Ok(Some(o)) if (o.pinned || !o.public) && !o.found.version.as_deref().filter(|v| *v != "undef").is_none_or(|v| root.accepts_module(module, v)) => return Some(None),
+                        Ok(Some(o)) if r.latest && (o.pinned || !o.public) && !o.found.version.as_deref().filter(|v| *v != "undef").is_none_or(|v| root.accepts_module(module, v)) => return Some(None),
+                        Ok(Some(o)) if o.pinned || !o.public => owner_path = Some(o.found.distfile),
                         _ => {}
                     }
                 }
+                let from_owner = |a: &Artifact| {
+                    owner_path.as_deref().is_none_or(|p| if r.latest { same_pause_path(a.pathname(), p) } else { crate::resolve::pause_author(a.pathname()).is_some_and(|x| Some(x) == crate::resolve::pause_author(p)) })
+                };
                 let owner = match r.latest.then(|| self.owner_index(module)).transpose() {
                     Ok(i) => i.flatten(),
                     Err(_) => return Some(None),
@@ -625,7 +634,7 @@ impl Picker {
                 });
                 let floor = latest.as_deref().and_then(Version::parse);
                 let pick = |floor: Option<&Version>, fits: &dyn Fn(&Artifact) -> bool| {
-                    repo.find_match(module, |a| ok(a) && accepts_all(root, a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
+                    repo.find_match(module, |a| ok(a) && from_owner(a) && accepts_all(root, a.provides()) && floor.is_none_or(|f| &a.version_for(module) == f) && fits(a))
                 };
                 // not a release that needs a newer perl than the cpanfile's (PER-35): a task
                 // would pass it over
@@ -674,13 +683,15 @@ impl Picker {
                     }
                 }
                 Source::Dev => {
-                    // the main CLI: only for a module public CPAN would answer for, not one
-                    // pinned to an index or owned by another (PER-239)
-                    let public = self.plan.is_none() || (self.pin(module).is_none() && self.latest_checked(module).is_ok_and(|o| o.is_none_or(|o| o.public)));
-                    if public
-                        && !self.dev_release
+                    let asked = !self.dev_release
                         && self.services.allows(Service::MetaCPAN)
-                        && (self.dev_modules.iter().any(|m| m == module) || self.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dev))
+                        && (self.dev_modules.iter().any(|m| m == module) || self.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dev));
+                    // the main CLI (PER-239): not over the snapshot's release (the pins'
+                    // lookup, which comes later, has it), and only for a module public CPAN
+                    // would answer for, not one pinned to an index or owned by another
+                    if asked
+                        && (self.plan.is_none()
+                            || (!self.snapshot_has(module, version) && self.pin(module).is_none() && self.latest_checked(module).is_ok_and(|o| o.is_none_or(|o| o.public))))
                         && let Some(d) = self.search_metacpan(job, &mut tally, module, version, true)
                     {
                         return dist(Some(d), tally);
@@ -729,11 +740,18 @@ impl Picker {
                         );
                     }
                     if let Some(path) = o.dist {
-                        let mirrors = match o.mirror {
-                            Some(m) => vec![m.trim_end_matches('/').to_string()],
-                            None => self.mirrors.clone(),
+                        // the main CLI's index pin ([sources]): the archive from that index alone
+                        let pin = self.pin(module).map(|i| i.url.clone());
+                        let mirrors = match (o.mirror, &pin) {
+                            (Some(m), _) => vec![m.trim_end_matches('/').to_string()],
+                            (None, Some(u)) => vec![u.clone()],
+                            (None, None) => self.mirrors.clone(),
                         };
-                        return dist(cpan_dist(job, &format!("{module}'s dist"), path, None, &mirrors), tally);
+                        let d = cpan_dist(job, &format!("{module}'s dist"), path, None, &mirrors).map(|mut d| {
+                            d.exclusive = pin.is_some();
+                            d
+                        });
+                        return dist(d, tally);
                     }
                     // `mirror` alone: that mirror's index first, then the usual lookups
                     // (cpanminus #607); for the main CLI, a pin (below)
@@ -785,6 +803,12 @@ impl Picker {
             }
         }
         Err(tally.miss())
+    }
+
+    /// Whether the snapshot's pins (`set_local_index`) have a release of `module` that fits
+    fn snapshot_has(&self, module: &str, version: Option<&str>) -> bool {
+        self.pins_name.lock().unwrap().is_some()
+            && self.pins_index.get().and_then(Option::as_ref).and_then(|i| i.lookup(module)).is_some_and(|f| satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0")))
     }
 
     /// `Source::Picked` for a task: the walk's pick for `module`, when it has one that fits
@@ -862,7 +886,8 @@ impl Picker {
             if let (Some(url), Source::Index(l)) = (&pinned, src)
                 && !matches!(l, Lookup::Pins { .. })
             {
-                let f = self.index(url).ok()?.lookup(module)?;
+                // a broken line: the task's lookup says so; nothing is fetched ahead
+                let f = self.index(url).ok()?.lookup_checked(module).ok()??;
                 return fits(&f).then(|| self.cpan_module_from(&f, Some(url)));
             }
             let Source::Index(lookup) = src else { continue };
@@ -884,7 +909,7 @@ impl Picker {
                 }
                 // the first index that lists it decides
                 Lookup::Owner(url) => {
-                    let Some(f) = self.index(url).ok()?.lookup(module) else { continue };
+                    let Some(f) = self.index(url).ok()?.lookup_checked(module).ok()? else { continue };
                     return fits(&f).then(|| self.cpan_module_from(&f, Some(url)));
                 }
                 Lookup::Index(mirror) => {
@@ -1044,10 +1069,9 @@ impl Picker {
             // the main CLI (PER-239): a pinned module's archive from its index alone; one found
             // on a private index from that index; public CPAN's from its archive chain; one
             // whose index isn't known (a snapshot's pin) from the indexes in order
-            Some(plan) => {
-                let from = self.pin(&found.package).map(|i| i.url.as_str()).or(mirror);
-                (plan.archive_urls(from), from.is_none_or(crate::indexes::public_cpan))
-            }
+            // pinned: that index alone, even on a public host (no archive chain, no CDN)
+            Some(_) if let Some(pin) = self.pin(&found.package) => (vec![pin.url.clone()], false),
+            Some(plan) => (plan.archive_urls(mirror), mirror.is_none_or(crate::indexes::public_cpan)),
             None => (mirror.map(str::to_string).into_iter().chain(self.mirrors.iter().filter(|x| Some(x.as_str()) != mirror).cloned()).collect::<Vec<_>>(), true),
         };
         if let Some(u) = &found.download_uri
@@ -1073,6 +1097,7 @@ impl Picker {
         {
             d.module_version = Some(v.clone());
         }
+        d.exclusive = self.pin(&found.package).is_some();
         d
     }
 
@@ -1263,6 +1288,14 @@ impl Picker {
         }
         for src in self.sources() {
             match src {
+                // the main CLI's public default: one that can't be read is an error, not a
+                // module nobody has (no "every dist is the latest")
+                Source::Index(Lookup::Index(mirror)) if self.plan.is_some() => {
+                    let i = self.mirror_index(mirror).map_err(|e| format!("the index {} can't be read: {}", name(mirror), crate::log::redact_uri(&e)))?;
+                    if let Some(f) = i.lookup_checked(module)? {
+                        return Ok(Some(owned(f, mirror, false)));
+                    }
+                }
                 Source::Index(Lookup::Index(mirror)) => {
                     if let Some(f) = self.mirror_index(mirror).ok().and_then(|i| i.lookup(module)) {
                         return Ok(Some(owned(f, mirror, false)));
@@ -1296,10 +1329,11 @@ impl Picker {
         Ok(self.index(&url).ok())
     }
 
-    /// Whether the main CLI takes `module` from an index that isn't public CPAN: no public
-    /// release stands in for it (an older one for the cooldown or the perl ceiling)
+    /// Whether the main CLI takes `module` from an index that isn't public CPAN, or from the
+    /// one it's pinned to, whatever its host: no release from elsewhere stands in for it (an
+    /// older one for the cooldown or the perl ceiling)
     fn privately_owned(&self, module: &str) -> bool {
-        self.plan.is_some() && self.latest_checked(module).is_ok_and(|o| o.is_some_and(|o| !o.public))
+        self.plan.is_some() && (self.pin(module).is_some() || self.latest_checked(module).is_ok_and(|o| o.is_some_and(|o| !o.public)))
     }
 
     /// The newest release with `module` that fits `version`, asked of the index sources with
@@ -1433,7 +1467,7 @@ impl Picker {
             None if !public => Cooled::Undated,
             // the main CLI: an older release of a private index's module isn't public CPAN's
             // to give (PER-239)
-            _ if self.plan.is_some() && !public => Cooled::Passed(date, None),
+            _ if self.plan.is_some() && (!public || self.pin(module).is_some()) => Cooled::Passed(date, None),
             _ => Cooled::Passed(date, crate::cooldown::older_release(self.cooldown_policy(), self.http(), &self.cache_dir, module, version, below)),
         }
     }
@@ -1580,6 +1614,23 @@ mod tests {
     /// looked up, cpanm's order by default
     /// The configured mirrors come before the host a lookup service names (cpanminus #703),
     /// which mirror-only never uses
+    /// The main CLI: a module pinned to an index on a public host downloads from that host
+    /// alone (PER-239): no archive chain, no lookup service's host, no CDN fallback
+    #[test]
+    fn a_pin_to_a_public_host_is_that_host_alone() {
+        let found = Found { package: "Foo".into(), version: Some("0.28".into()), distfile: "A/AU/AUTHOR/Foo-0.28.tar.gz".into(), download_uri: Some("https://backpan.perl.org/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz".into()) };
+        let p = picker(|o| {
+            let mut set = crate::indexes::IndexSet::default();
+            set.pins.insert("Foo".into(), crate::indexes::Index::new("https://cpan.metacpan.org", "cpanfile"));
+            o.indexes = Some(set);
+        });
+        let d = p.cpan_module_from(&found, None);
+        assert_eq!(d.uris, ["https://cpan.metacpan.org/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz"]);
+        assert!(d.exclusive, "the engine adds no www.cpan.org fallback");
+        let d = p.cpan_module_from(&Found { package: "Bar".into(), ..found.clone() }, None);
+        assert!(!d.exclusive && d.uris.len() > 1, "an unpinned module: the chain");
+    }
+
     #[test]
     fn download_uri_after_the_mirrors() {
         let dark = "https://darkpan.example";

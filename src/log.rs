@@ -412,40 +412,39 @@ pub fn redact_uri(s: &str) -> String {
     if !s.contains("://") {
         return s;
     }
-    let mut out = String::new();
-    let mut rest = s.as_str();
-    while let Some(i) = rest.find("://") {
-        // the URL runs to the next whitespace or quote
-        let end = rest[i..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ')' || c == '>').map_or(rest.len(), |e| i + e);
-        let start = rest[..i].rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-')).map_or(0, |p| p + 1);
-        out.push_str(&rest[..start]);
-        // "URL: error", "URL," and "URL." end before their punctuation
-        let end = start + rest[start..end].trim_end_matches([':', ',', '.', ';']).len();
-        let url = &rest[start..end];
-        let (head, frag) = match url.split_once('#') {
-            Some((h, _)) => (h, Some("*****")),
-            None => (url, None),
+    // word by word (a URL ends at whitespace): in one with a scheme, everything after its
+    // `?` and `#` is masked, but the query's keys
+    let mut out = String::with_capacity(s.len());
+    for word in s.split_inclusive(char::is_whitespace) {
+        let body = word.trim_end_matches(char::is_whitespace);
+        let space = &word[body.len()..];
+        let Some(cut) = body.find("://").and_then(|i| body[i..].find(['?', '#']).map(|j| i + j)) else {
+            out.push_str(word);
+            continue;
         };
-        match head.split_once('?') {
-            Some((base, q)) => {
-                out.push_str(base);
-                out.push('?');
-                let masked: Vec<String> = q.split('&').map(|kv| match kv.split_once('=') {
-                    Some((k, _)) => format!("{k}=*****"),
-                    None if kv.is_empty() => String::new(),
-                    None => "*****".to_string(),
-                }).collect();
-                out.push_str(&masked.join("&"));
-            }
-            None => out.push_str(head),
+        out.push_str(&body[..cut]);
+        let rest = &body[cut..];
+        let (query, frag) = match rest.strip_prefix('?') {
+            Some(q) => match q.split_once('#') {
+                Some((q, _)) => (Some(q), true),
+                None => (Some(q), false),
+            },
+            None => (None, true),
+        };
+        if let Some(q) = query {
+            out.push('?');
+            let masked: Vec<String> = q.split('&').map(|kv| match kv.split_once('=') {
+                Some((k, _)) => format!("{k}=*****"),
+                None if kv.is_empty() => String::new(),
+                None => "*****".to_string(),
+            }).collect();
+            out.push_str(&masked.join("&"));
         }
-        if let Some(f) = frag {
-            out.push('#');
-            out.push_str(f);
+        if frag {
+            out.push_str("#*****");
         }
-        rest = &rest[end..];
+        out.push_str(space);
     }
-    out.push_str(rest);
     out
 }
 
@@ -500,9 +499,14 @@ pub fn env_for_log(vars: impl Iterator<Item = (String, String)>) -> Vec<String> 
 mod tests {
     #[test]
     fn redact_uri_masks_queries() {
-        assert_eq!(super::redact_uri("get https://alice:pw@pan/x?token=s3cret&b=2#f: 404"), "get https://alice:*****@pan/x?token=*****&b=*****#*****: 404");
+        assert_eq!(super::redact_uri("get https://alice:pw@pan/x?token=s3cret&b=2#f 404"), "get https://alice:*****@pan/x?token=*****&b=*****#***** 404");
         assert_eq!(super::redact_uri("what? https://pan/x/ ok"), "what? https://pan/x/ ok");
         assert_eq!(super::redact_uri("no url?"), "no url?");
+        // the whole value, whatever it holds
+        assert_eq!(super::redact_uri("(https://pan/?auth=a)FAKE'x) y"), "(https://pan/?auth=***** y");
+        // not ASCII before the URL
+        assert_eq!(super::redact_uri("\u{3000}https://pan.example/?t=x"), "\u{3000}https://pan.example/?t=*****");
+        assert_eq!(super::redact_uri("名https://pan/?t=x"), "名https://pan/?t=*****");
     }
 
     use super::*;

@@ -107,6 +107,10 @@ thread_local! {
     static FETCH_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Leads a fetch error that is a refusal, not a failed download: the archive arrived but
+/// doesn't pass cpanfile.snapshot.sha256
+pub const REFUSED: &str = "refused: ";
+
 fn fetch_failed(e: String) {
     FETCH_ERROR.with(|f| *f.borrow_mut() = Some(mask_uri_passwords(&e)));
 }
@@ -1584,14 +1588,36 @@ impl Engine {
 
     fn prebuilt(&self, dist: &Dist) -> Option<PathBuf> {
         if let Some(dir) = &dist.prebuilt {
-            return Some(dir.clone());
+            return Some(dir.clone()).filter(|d| self.passes_lock(d));
         }
         let repo = self.opts.artifact_repo.as_ref()?;
         if !self.reuses_artifact(dist) {
             return None;
         }
         let dir = crate::store::artifact_dir(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname).ok()?;
-        dir.join("blib/meta/install.json").is_file().then_some(dir)
+        dir.join("blib/meta/install.json").is_file().then_some(dir).filter(|d| self.passes_lock(d))
+    }
+
+    /// Whether a build in the artifact repository may be used as it is, against
+    /// cpanfile.snapshot.sha256: built from the archive the lock hashes, or, with the hashes
+    /// required (--frozen, more than one index), from one it has a hash for. One that isn't is
+    /// built again from a download, which is checked, before a build that needs it can run
+    /// its code (on PERL5LIB). A build from no PAUSE release (git, a directory) isn't locked
+    /// by hash.
+    fn passes_lock(&self, dir: &Path) -> bool {
+        let Some(lock) = self.integrity.get() else { return true };
+        let required = self.require_hashes.load(std::sync::atomic::Ordering::Relaxed);
+        if lock.is_empty() && !required {
+            return true;
+        }
+        let Ok(a) = crate::store::Artifact::load(dir) else { return false };
+        if a.pathname().is_empty() {
+            return true;
+        }
+        match lock.get(&crate::dist::expand_pause_path(a.pathname())) {
+            Some(want) => a.sha256() == Some(want.as_str()),
+            None => !required,
+        }
     }
 
     /// The dist is built already (`dir`, in the artifact repository): install what it needs
@@ -1851,7 +1877,7 @@ impl Engine {
     // ---- fetch ------------------------------------------------------------------
 
     fn fetch_module(&self, job: &mut Job, dist: &mut Dist) -> Option<PathBuf> {
-        let uris = with_cpan_fallback(&dist.uris);
+        let uris = if dist.exclusive { dist.uris.clone() } else { with_cpan_fallback(&dist.uris) };
         // why each url failed, for the dist's error
         let mut causes: Vec<String> = vec![];
         let r = self.fetch_module_from(job, dist, uris, &mut causes);
@@ -1921,7 +1947,9 @@ impl Engine {
                             && self.require_hashes.load(std::sync::atomic::Ordering::Relaxed)
                             && !self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))
                         {
-                            job.fail(&format!("{name} has no hash in cpanfile.snapshot.sha256, and with --frozen an install from more than one package index needs every archive's: refusing to build it. Run `bead install` without --frozen to write it, and commit it"), true);
+                            let why = format!("{name} has no hash in cpanfile.snapshot.sha256, and with --frozen an install from more than one package index needs every archive's: refusing to build it. Run `bead install` without --frozen to write it, and commit it");
+                            job.fail(&why, true);
+                            causes.push(format!("{REFUSED}{why}"));
                             return None;
                         }
                         if let Some(p) = &dist.pathname
@@ -1933,14 +1961,18 @@ impl Engine {
                                 (refetched, ahead) = (true, None);
                                 continue;
                             }
-                            job.fail(&format!("{name} doesn't match cpanfile.snapshot.sha256 (expected {want}, got {got}). The archive changed since it was locked; refusing to install it"), true);
+                            let why = format!("{name} doesn't match cpanfile.snapshot.sha256 (expected {want}, got {got}). The archive changed since it was locked; refusing to install it");
+                            job.fail(&why, true);
+                            causes.push(format!("{REFUSED}{why}"));
                             return None;
                         }
                         dist.sha256 = Some(got);
                     }
                     // a locked archive that can't be hashed can't be checked: not installed (PER-116)
-                    Err(e) if dist.pathname.as_ref().is_some_and(|p| self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))) => {
-                        job.fail(&format!("Can't hash {name} to check it against cpanfile.snapshot.sha256: {e}; refusing to install it"), true);
+                    Err(e) if dist.pathname.as_ref().is_some_and(|p| self.require_hashes.load(std::sync::atomic::Ordering::Relaxed) || self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))) => {
+                        let why = format!("Can't hash {name} to check it against cpanfile.snapshot.sha256: {e}; refusing to install it");
+                        job.fail(&why, true);
+                        causes.push(format!("{REFUSED}{why}"));
                         return None;
                     }
                     Err(e) => self.log.log(&format!("! hashing {}: {e}\n", file.display())),

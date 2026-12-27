@@ -613,6 +613,8 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
             if force {
                 c.arg("--force");
             }
+            // the command line's indexes hold for each (PER-239)
+            c.args(crate::indexes::cli_args());
             c.arg(t.dist());
             match c.status() {
                 Ok(s) if s.success() => {}

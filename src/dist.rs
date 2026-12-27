@@ -35,6 +35,9 @@ pub struct Dist {
     /// the build of it the project's resolver picked in the artifact repository: used as it
     /// is, with nothing looked up or fetched
     pub prebuilt: Option<PathBuf>,
+    /// its `uris` are the only places its archive comes from (the main CLI's index pin): no
+    /// other host is tried for it
+    pub exclusive: bool,
     /// a cpanfile `url`'s dist: the url (a file's or a directory's as its real path), which
     /// its build records as what it was made from, for the resolver's `url` pin
     pub asked: Option<String>,
@@ -60,6 +63,7 @@ impl Dist {
             git_rev: None,
             pinned: false,
             prebuilt: None,
+            exclusive: false,
             asked: None,
         }
     }

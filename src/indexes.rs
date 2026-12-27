@@ -202,13 +202,20 @@ pub fn cli_list() -> Vec<String> {
     CLI.lock().unwrap().as_ref().map(|(l, _)| l.clone()).unwrap_or_default()
 }
 
+/// The command line's indexes as options again (`--index=URL`, `--default-index=URL`), in
+/// order and made absolute, for a bead process this one starts (`bead tool upgrade --all`)
+pub fn cli_args() -> Vec<String> {
+    let cli = CLI.lock().unwrap().clone().unwrap_or_default();
+    cli.0.iter().map(|u| format!("--index={}", url_or_dir(u))).chain(cli.1.map(|u| format!("--default-index={}", url_or_dir(&u)))).collect()
+}
+
 /// A URL or a directory as the command line or the environment gives it: a directory is
 /// taken against the working directory
 fn url_or_dir(s: &str) -> String {
     let base = INVOKED.get().cloned().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
     match crate::http::file_url_path(s) {
         // `file:pan`, relative: from where bead was run too
-        Some(Ok(p)) if p.is_relative() && !s.contains("://") => crate::http::file_url(&base.join(p)),
+        Some(Ok(p)) if p.is_relative() => crate::http::file_url(&base.join(p)),
         _ if s.contains("://") || s.starts_with("file:") => s.to_string(),
         _ => crate::http::file_url(&base.join(crate::options::expand_tilde(s))),
     }
@@ -264,6 +271,13 @@ fn project_layer(cpanfile: Option<&crate::cpanfile::CpanFile>, toml: Option<&cra
     }
     if let Some(cf) = cpanfile {
         for (m, o) in &cf.options {
+            // a dist with its own mirror, where [sources] pins the module elsewhere: which
+            // one the archive comes from isn't for bead to choose
+            if let (Some(_), Some(mirror), Some(other)) = (&o.dist, &o.mirror, pins.get(m))
+                && normalize(mirror) != other.url
+            {
+                return Err(format!("{m} is pinned to two indexes: the cpanfile's dist's mirror => {} and {} ({})", crate::log::redact_uri(mirror), other.shown(), other.from));
+            }
             // with a dist, url or git, `mirror` is where that archive is, not an index
             let Some(url) = o.mirror.as_deref().filter(|_| o.dist.is_none() && o.url.is_none() && o.git.is_none()) else { continue };
             let i = Index::new(url, "cpanfile");
@@ -358,7 +372,20 @@ pub fn toml_with_indexes(old: &str, urls: &[String], config: &crate::bead_toml::
         return Ok(None);
     }
     // before the first [[index]] header, at the start of its line; else at the end
-    let first = old.match_indices("[[index]]").map(|(i, _)| i).find(|&i| old[..i].ends_with('\n') || i == 0);
+    // a header line as TOML reads it: `[[index]]`, `  [[ index ]]`, `[["index"]]`
+    let header = |l: &str| {
+        let t: String = l.split('#').next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+        t == "[[index]]" || t == "[[\"index\"]]" || t == "[['index']]"
+    };
+    let mut at = 0;
+    let mut first = None;
+    for l in old.split_inclusive('\n') {
+        if header(l) {
+            first = Some(at);
+            break;
+        }
+        at += l.len();
+    }
     let text = match first {
         Some(i) => format!("{}{added}{}", &old[..i], &old[i..]),
         None if old.is_empty() => added.trim_end().to_string() + "\n",
@@ -511,6 +538,9 @@ mod tests {
         assert_eq!(parsed.indexes.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["pan.corp-2", "pan.corp"]);
         assert_eq!(toml_with_indexes(&new, &urls, &parsed, &[]).unwrap(), None, "there already");
         assert_eq!(toml_with_indexes("", &urls, &cfg(""), &["https://pan.corp".to_string()]).unwrap(), None, "the cpanfile has it");
+        let spaced = "[ install ]\ntest = true\n\n  [[ index ]]\nname = \"x\"\nurl = \"https://x/\"\n";
+        let new = toml_with_indexes(spaced, &urls, &cfg(spaced), &[]).unwrap().unwrap();
+        assert_eq!(cfg(&new).indexes.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["pan.corp", "x"], "before a spaced header too");
         assert_eq!(toml_with_indexes("[install]\ntest = true", &urls, &cfg(""), &[]).unwrap().unwrap(), "[install]\ntest = true\n\n[[index]]\nname = \"pan.corp\"\nurl = \"https://pan.corp/\"\n");
         let e = toml_with_indexes("", &["https://alice:s3cret@pan.corp/".to_string()], &cfg(""), &[]).unwrap_err();
         assert!(e.contains(".netrc") && !e.contains("s3cret"), "{e}");

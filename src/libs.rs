@@ -114,9 +114,6 @@ pub(crate) struct LibInstallArgs {
     /// Enable all optional features of the targets
     #[arg(long)]
     all_features: bool,
-    /// Gone: -i/--index URL and --default-index URL name the package indexes
-    #[arg(long, value_name = "URL", hide = true)]
-    mirror: Vec<String>,
     /// Run each distribution's own `make install` / `./Build install`, as cpanm does, instead of copying its build
     #[arg(long)]
     use_install_command: bool,
@@ -260,10 +257,6 @@ fn install(a: LibInstallArgs) -> ExitCode {
         (None, Some(d)) => Dest::Contained(absolute(d)),
         (None, None) => Dest::Site,
     };
-    if !a.mirror.is_empty() {
-        crate::print_error("bead lib install --mirror is gone: -i URL (--index) asks an index before public CPAN, and --default-index URL replaces public CPAN with it");
-        return ExitCode::from(2);
-    }
     let ia = crate::InstallArgs {
         targets: a.targets,
         test: a.test,

@@ -19,7 +19,7 @@ impl App {
         // index, whether it's public CPAN's (dated by MetaCPAN)
         let mut owners = vec![];
         for d in snapshot.dists.iter().filter(|d| !d.pathname.is_empty()) {
-            let Some(pkg) = main_package(d) else { continue };
+            let Some(pkg) = self.owner_package(d) else { continue };
             let Some(o) = lookups.latest_checked(&pkg).map_err(|e| anyhow!("Can't look {pkg} up: {e}\n"))? else { continue };
             let Ok(index) = lookups.index(&o.url) else { continue };
             owners.push((d, pkg, o.found, index, o.public));
@@ -141,7 +141,7 @@ impl App {
         // whose releases are that index's alone (PER-239)
         let public = |d: &SnapshotDist| {
             let Some(set) = self.index_set() else { return true };
-            let Some(pkg) = main_package(d) else { return true };
+            let Some(pkg) = self.owner_package(d) else { return true };
             set.pin(&pkg).is_none() && self.lookups().latest_checked(&pkg).is_ok_and(|o| o.is_none_or(|o| o.public))
         };
         let dists: Vec<&SnapshotDist> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty() && public(d)).collect();
@@ -281,25 +281,28 @@ impl App {
             // widening the cpanfile's range: bead add writes it, installs and rewrites the
             // snapshot; in each phase whose requirement keeps the fix out (runtime, if none does)
             let cf = self.cpanfile()?;
-            let mut by_phase: Vec<(String, Vec<String>)> = vec![];
+            let mut by_phase: Vec<(String, Vec<crate::cpanfile_edit::Spec>)> = vec![];
             for (pkg, latest) in &add {
                 // the phases whose own requirement (outside any feature) is what keeps it out
                 let mut phases: Vec<String> = cf.prereqs.map.iter().filter(|((_, rel), _)| rel == "requires").filter_map(|((p, _), m)| m.get(pkg).filter(|v| !crate::engine::satisfy_version(latest, v)).map(|_| p.clone())).collect();
                 if phases.is_empty() {
                     phases.push("runtime".into());
                 }
+                // the declaration keeps where it comes from (`mirror =>`, a pin to an index)
+                let opts = kept_options(pkg, cf.options.get(pkg.as_str()))?;
                 for p in phases {
-                    let spec = format!("{pkg}>={latest}");
+                    let mut spec = crate::cpanfile_edit::parse_spec(&format!("{pkg}>={latest}")).map_err(|e| anyhow!("{e:#}\n"))?;
+                    spec.opts = opts.clone();
                     match by_phase.iter_mut().find(|(q, _)| *q == p) {
-                        Some((_, specs)) if !specs.contains(&spec) => specs.push(spec),
+                        Some((_, specs)) if !specs.iter().any(|s| s.module == spec.module) => specs.push(spec),
                         Some(_) => {}
                         None => by_phase.push((p, vec![spec])),
                     }
                 }
             }
+            // not the command line's indexes into bead.toml: that's `bead add -i`'s to do
             for (phase, specs) in by_phase {
-                let args: Vec<String> = ["--phase".to_string(), phase].into_iter().chain(specs).collect();
-                self.again().cmd_add(&args)?;
+                self.again().add_specs(super::AddArgs { phase, specs, guessed: vec![] }, false)?;
             }
         }
         let app = self.again();
@@ -319,6 +322,34 @@ impl App {
 }
 
 /// The package `bead update` takes a snapshot dist by: the one named after the dist, or its first
+/// A declaration's options, as `bead audit --fix` writes them back when it widens its range
+fn kept_options(pkg: &str, o: Option<&crate::cpanfile::ModuleOptions>) -> Result<Vec<(String, String)>> {
+    let Some(o) = o else { return Ok(vec![]) };
+    if !o.env.is_empty() {
+        bail!("{pkg}'s requirement has env => {{ ... }}, which bead can't write back: widen its range in the cpanfile by hand\n");
+    }
+    let mut out = vec![];
+    for (k, v) in [("dist", &o.dist), ("mirror", &o.mirror), ("url", &o.url), ("git", &o.git), ("ref", &o.git_ref), ("configure_args", &o.configure_args)] {
+        if let Some(v) = v {
+            out.push((k.to_string(), v.clone()));
+        }
+    }
+    if o.dev {
+        out.push(("dev".into(), "1".into()));
+    }
+    Ok(out)
+}
+
+impl App {
+    /// The package whose index a snapshot dist's releases come from: one of its packages the
+    /// main CLI pins to an index (that index has the dist's releases, whichever package names
+    /// it), else its main package
+    fn owner_package(&self, d: &SnapshotDist) -> Option<String> {
+        let pinned = self.index_set().and_then(|set| d.provides.keys().find(|p| set.pin(p).is_some()).cloned());
+        pinned.or_else(|| main_package(d))
+    }
+}
+
 fn main_package(d: &SnapshotDist) -> Option<String> {
     let main = d.info().dist.replace('-', "::");
     if d.provides.contains_key(&main) { Some(main) } else { d.provides.keys().next().cloned() }

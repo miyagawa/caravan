@@ -481,11 +481,11 @@ fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
 }
 
 /// `bead add`'s arguments, read: the phase, and the requirements to write
-struct AddArgs {
-    phase: String,
-    specs: Vec<crate::cpanfile_edit::Spec>,
+pub(super) struct AddArgs {
+    pub(super) phase: String,
+    pub(super) specs: Vec<crate::cpanfile_edit::Spec>,
     /// modules guessed from a SOURCE's name, with the SOURCE
-    guessed: Vec<(String, String)>,
+    pub(super) guessed: Vec<(String, String)>,
 }
 
 const ADD_USAGE: &str = "Usage: bead add [--test|--develop|--dev|--build|--configure|--phase P] [--ref REF] Module[@version|>=range] | [Module=]SOURCE ...\n  SOURCE: ./Foo-1.0.tar.gz, ./dir, AUTHOR/Foo-1.0.tar.gz, https://.../Foo-1.0.tar.gz, https://github.com/me/foo.git[@ref]\n";
@@ -1297,6 +1297,12 @@ impl App {
         }
     }
 
+    /// `bead carton` with PERL_CARTON_MIRROR: CPAN is asked after that mirror, as Carton
+    /// passes both to cpanm (with --mirror-only)
+    fn carton_cpan_fallback(&self) -> bool {
+        self.carton.as_ref().is_some_and(|c| c.cpan_fallback)
+    }
+
     /// Why `module` couldn't be looked up, when it's the network: the engine reached no
     /// source for it, or an index to say what's latest didn't download. Not a source the
     /// run may not ask (mirror-only, --cached): that's not asked at all.
@@ -1620,7 +1626,9 @@ impl App {
             // the snapshot's pins are searched first (handed over in memory by `builder`);
             // past them, the mirrors, unless frozen
             mirror_index: has_snapshot.then(|| "cpanfile.snapshot".to_string()),
-            cascade_search: has_snapshot && !self.frozen.get(),
+            // Carton passes cpanm --cascade-search outside --deployment, snapshot or not: a
+            // mirror's release that doesn't fit lets CPAN's be asked
+            cascade_search: (has_snapshot || self.carton.is_some()) && !self.frozen.get(),
             artifact_repo: Some(self.builds_dir()),
             pin_configure_deps: true,
             rebuild,
@@ -1764,6 +1772,10 @@ impl App {
         if let Some(why) = self.fetch_failed.borrow().get(module) {
             let src = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone())));
             let from = src.map(|s| format!(" (from {})", crate::log::mask_uri_passwords(&s))).unwrap_or_default();
+            // it arrived, but cpanfile.snapshot.sha256 doesn't let it in
+            if let Some(why) = why.split("; ").find_map(|w| w.strip_prefix(crate::engine::REFUSED)) {
+                return format!("error: {module}{from} wasn't installed: {why}\n");
+            }
             let why = if why.is_empty() { String::new() } else { format!(": {why}") };
             return format!("error: {module}{from} couldn't be fetched{why}\n");
         }
@@ -1806,6 +1818,8 @@ impl App {
                 format!("error: {module} couldn't be looked up: {why}\n{list}")
             }
             None if self.index_set().is_some() => format!("error: {module} isn't on {}\n", self.looked_in(module)),
+            // Carton's PERL_CARTON_MIRROR: CPAN's index comes after it
+            None if self.carton_cpan_fallback() => format!("error: {module} isn't on the project's mirror or CPAN\n"),
             None if sources.mode != crate::sources::Mode::Normal => format!("error: {module} isn't on the project's mirror, and {}: CPAN wasn't asked\n", sources.why()),
             None => format!("error: {module} isn't on CPAN{}\n", if mirror.is_some() { " or the project's mirror" } else { "" }),
             Some((f, public)) => {
@@ -1918,7 +1932,17 @@ impl App {
     fn cmd_add(&self, args: &[String]) -> Result<()> {
         let path = self.cpanfile_path();
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
-        let AddArgs { phase, specs, guessed } = parse_add(args, &path)?;
+        let a = parse_add(args, &path)?;
+        // the command line's -i / --default-index go into bead.toml: `bead add`'s alone
+        self.add_specs(a, true)
+    }
+
+    /// `bead add`'s edit and install, for the specs given (`bead audit --fix` widens ranges
+    /// with it). `save_indexes`: the command line's indexes are saved to bead.toml.
+    pub(super) fn add_specs(&self, a: AddArgs, save_indexes: bool) -> Result<()> {
+        let path = self.cpanfile_path();
+        let path = if path.exists() { path } else { cwd().join("cpanfile") };
+        let AddArgs { phase, specs, guessed } = a;
         let old = read_cpanfile(&path)?;
         let old_text = old.as_ref().map_or("", |o| o.text.as_str());
         let adds: Vec<(String, crate::cpanfile_edit::Spec)> = specs.iter().map(|s| (phase.clone(), s.clone())).collect();
@@ -1938,7 +1962,7 @@ impl App {
             let them = if specs.len() == 1 { "it" } else { "them" };
             crate::event::say(&format!("A project install uses only runtime, test and develop requirements, so it doesn't install {them}: {phase} requirements are for a dist's own build"));
         }
-        let toml = if is_main_cli() { self.saved_indexes()? } else { None };
+        let toml = if is_main_cli() && save_indexes { self.saved_indexes()? } else { None };
         let res = self.edit_and_install_with(&path, old, &text, toml);
         if res.is_err() {
             // a source that didn't download isn't about the name (PER-164)
@@ -2245,6 +2269,7 @@ impl App {
                         Some(name) => format!("on the index {name}, which lists {module}, so no later index or CPAN is asked for it"),
                         None => format!("on {}", self.looked_in(module)),
                     },
+                    (false, Some(m)) if self.carton_cpan_fallback() => format!("on the mirror {} or CPAN", crate::log::mask_uri_passwords(&m)),
                     (false, Some(m)) => format!("on the mirror {}, and {}: CPAN wasn't asked", crate::log::mask_uri_passwords(&m), sources.why()),
                     (false, None) => "on CPAN".to_string(),
                 };

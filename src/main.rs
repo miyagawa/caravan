@@ -1013,6 +1013,9 @@ fn take_indexes(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
         return Ok(argv);
     }
     let (mut list, mut default) = (vec![], None);
+    // `bead lib install`, for the messages
+    let words = if argv.get(1).is_some_and(|c| c == "lib" || c == "tool") { 2 } else { 1 };
+    let argv_cmd = std::iter::once("bead").chain(argv.iter().skip(1).take(words).map(String::as_str)).collect::<Vec<_>>().join(" ");
     let mut out = Vec::with_capacity(argv.len());
     let mut it = argv.into_iter();
     while let Some(a) = it.next() {
@@ -1022,16 +1025,31 @@ fn take_indexes(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
             break;
         }
         let (name, inline) = match a.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
+            Some((n, v)) if n.starts_with("--") || n == "-i" => (n.to_string(), Some(v.to_string())),
             _ => (a.clone(), None),
         };
-        let mut value = |what: &str| inline.clone().or_else(|| it.next()).filter(|v| !v.is_empty()).ok_or(format!("{what} needs an index URL (or a directory)"));
+        let mut value = |what: &str| -> Result<String, String> {
+            let v = match &inline {
+                Some(v) => Some(v.clone()),
+                // `-i --frozen`: the next option isn't taken for the index
+                None => match it.next() {
+                    Some(v) if v.starts_with('-') => return Err(format!("{what} needs an index URL (or a directory), not the option {v}; a directory whose name starts with - goes as {what}=DIR")),
+                    v => v,
+                },
+            };
+            v.filter(|v| !v.is_empty()).ok_or(format!("{what} needs an index URL (or a directory)"))
+        };
         match name.as_str() {
+            // the main CLI's old mirror options: what replaces them (PER-239)
+            "--mirror" | "--mirror-only" => {
+                let cmd = argv_cmd.clone();
+                return Err(format!("{cmd} {name} is gone: -i URL (--index) asks an index before public CPAN, and --default-index URL replaces public CPAN with it"));
+            }
             "-i" | "--index" => list.push(value(&name)?),
             "--default-index" => {
                 let v = value("--default-index")?;
                 if let Some(first) = default.replace(v.clone()) {
-                    return Err(log::mask_uri_passwords(&format!("--default-index is given twice ({first}, {v}): one index replaces public CPAN; add the others with --index")));
+                    return Err(log::redact_uri(&format!("--default-index is given twice ({first}, {v}): one index replaces public CPAN; add the others with --index")));
                 }
             }
             _ => out.push(a),

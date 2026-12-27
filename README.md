@@ -355,7 +355,7 @@ machine. To keep private names private, make the company index the default.
 `-i URL` (`--index`, repeatable) adds an index ahead of the default, and
 `--default-index URL` replaces public CPAN, for `bead install`, `add`, `update`,
 `remove`, `list`, `audit`, `test-deps`, `package`, `diff`, `bead lib install`
-and `bead tool install`:
+and `bead tool install` (a directory whose name starts with `-` goes as `-i=DIR`):
 
 ```sh
 bead lib install -i https://pan.corp.example/ Corp::Util                  # pan.corp, then CPAN
@@ -388,7 +388,7 @@ is enough.
 #### Downloads
 
 A release found on an index you list, or one a module is pinned to, downloads
-from that index only. One found on the default, public CPAN, downloads from
+from that index only, even when it's a public CPAN host. One found on the default, public CPAN, downloads from
 www.cpan.org, then cpan.metacpan.org, then BackPAN, so a release purged from
 CPAN still installs. A snapshot's release,
 whose index isn't recorded, is tried on the indexes in order, the default last.
@@ -397,7 +397,7 @@ With any index besides the default, `--frozen` needs a
 hash, and fails without one: two indexes may serve different files at the
 same path, and only the hash says which one the snapshot was made with. An
 archive without its hash is refused as it's downloaded, before any of its code
-runs.
+runs, and so is a build of it that bead made earlier.
 
 The download cache keeps each index's archives apart, under their PAUSE path
 (`A/AU/AUTHOR/Foo-1.0.tar.gz`). An index that changes the file at a path it

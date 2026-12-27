@@ -1041,14 +1041,29 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   release from it alone; public CPAN's from www.cpan.org, cpan.metacpan.org, BackPAN; a
   snapshot's (index unknown) from the indexes in order, the default last. Only the default
   (built in, or named and public) gets the archive chain; a listed or pinned index, public
-  or not, serves its own. With any index but the default, `--frozen` requires
+  or not, serves its own, and a pinned release (`Dist::exclusive`, a `dist =>` under a
+  `[sources]` pin too) gets no lookup service's host and no www.cpan.org fallback either. With any index but the default, `--frozen` requires
   cpanfile.snapshot.sha256 and an entry for every archive, checked by the engine when the
-  archive is fetched (`Engine::require_hashes`), before any of its code runs;
+  archive is fetched (`Engine::require_hashes`), before any of its code runs; a build in
+  the artifact repository is checked the same way before a build that needs it gets it on
+  PERL5LIB (`Engine::passes_lock`: one that doesn't pass is built again from a checked
+  download); a refusal is reported as one (`engine::REFUSED`), not as a failed download;
   `BEAD_NO_INTEGRITY=1` turns that off with the rest. A broken 02packages line for a module
   (`PackagesIndex::lookup_checked`: no path, or not a PAUSE path) is an error on the index
-  that lists it, not absence. A pinned module, or one an index other than public CPAN owns,
-  takes no build from the artifact repository that its index's release doesn't account for,
-  no developer release from MetaCPAN and no older public release for the perl ceiling. Index
+  that lists it, not absence, in the lookahead too; an index with no usable line at all
+  (`PackagesIndex::is_empty`) is a failed download. A pinned module, or one an index other
+  than public CPAN owns, takes no build from the artifact repository by another PAUSE
+  author (the listed archive itself when the latest is wanted), no developer release from
+  MetaCPAN and no older release from elsewhere for the cooldown or the perl ceiling, the
+  pin to a public host included. A developer release is looked for only after the snapshot,
+  the cpanfile's own source and an index pin, and only when one was asked for. The public
+  default's 02packages that can't be read is an error for the main CLI's "latest" (`bead
+  list --outdated`, `bead update`), not "nothing newer"; a front end's mirror stays best
+  effort. `-i`/`--default-index` don't take an option as their value (`-i=DIR` for a
+  directory named like one); `bead lib install`/`bead tool install` `--mirror` and
+  `--mirror-only` are errors naming them; `bead tool upgrade --all` hands them to each
+  tool's upgrade. `bead audit --fix --force` widens a range keeping the declaration's
+  options (`mirror =>`, `dist =>`, ...) and saves no index to bead.toml. Index
   URLs in traces and diagnostics have their passwords and query values masked
   (`log::redact_uri`). The download cache stays keyed by mirror namespace and PAUSE path
   (`cache_namespace`; a host root is named by its host only over https without a login, so
@@ -1056,7 +1071,8 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   engine's, the cooldown's and the Picker's. The front ends keep their flags: cpanm
   `--mirror`/`--mirror-only`/`-M`/`--cascade-search`, cpm `--mirror`/`--mirror-only`/
   `--resolver`, Carton's `PERL_CARTON_MIRROR` (that mirror, then CPAN's 02packages and
-  BackPAN, no database lookups), Carmel's first cpanfile `mirror` as `-M`; they don't read
+  BackPAN, no database lookups, and cpanm's `--cascade-search` outside `--deployment`, as
+  Carton passes it: a mirror's release that doesn't fit lets CPAN's be asked), Carmel's first cpanfile `mirror` as `-M`; they don't read
   `BEAD_INDEX`, `BEAD_DEFAULT_INDEX` or bead.toml.
 - Sources (`sources.rs`, PER-155): one policy says which services each mode may contact,
   and every lookup goes through it. The modes are normal, mirror-only (a default index that

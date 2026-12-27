@@ -93,10 +93,12 @@ impl PackagesIndex {
         PackagesIndex::new(map, None)
     }
 
+    /// No line that lists a release: none at all, or only broken ones (no version or no
+    /// path), so the index can't be the one it should be (a truncated download)
     pub fn is_empty(&self) -> bool {
         match &self.sorted {
-            Some(t) => t.body >= t.map.len(),
-            None => self.map.is_empty(),
+            Some(t) => !t.map.as_bytes().get(t.body..).unwrap_or_default().split(|&b| b == b'\n').any(|l| l.split(|&b| b == b'\t').nth(2).is_some_and(|p| !p.is_empty())),
+            None => self.map.values().all(|(_, p)| p.is_empty()),
         }
     }
 
@@ -458,10 +460,6 @@ impl Mmap {
         Ok(Mmap { ptr: ptr as *const u8, len })
     }
 
-    fn len(&self) -> usize {
-        self.len
-    }
-
     fn as_bytes(&self) -> &[u8] {
         if self.len == 0 {
             return &[];
@@ -519,6 +517,25 @@ mod table_tests {
                 let b = parsed.lookup(pkg).map(|f| (f.version, f.distfile));
                 assert_eq!(a, b, "{pkg} round {round}");
             }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// an index whose lines are all broken (a truncated download) lists nothing: empty,
+    /// parsed or through the table, so it's fetched again rather than used
+    #[test]
+    fn only_broken_lines_is_empty() {
+        let text = "File: 02packages.details.txt\n\nFoo 1\nBar\n";
+        assert!(PackagesIndex::parse(text).is_empty());
+        assert!(!PackagesIndex::parse("File: x\n\nFoo 1\nBar 1 A/AU/AUTHOR/Bar-1.tar.gz\n").is_empty());
+        let dir = std::env::temp_dir().join(format!("bead-table-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gz = dir.join("02packages.details.txt.gz");
+        let mut enc = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut enc, text.as_bytes()).unwrap();
+        enc.finish().unwrap();
+        for round in 0..2 {
+            assert!(PackagesIndex::load_file(&gz).unwrap().is_empty(), "round {round}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
