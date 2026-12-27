@@ -30,8 +30,8 @@ pub struct Settings {
 
 /// Carton exits 255 on errors.
 fn fail(e: impl std::fmt::Display) -> ExitCode {
-    // messages shared with Carmel name its commands, and its option for Carton's --deployment
-    let msg = e.to_string().replace("`carmel ", "`carton ").replace("--frozen", "--deployment");
+    // messages shared with Carmel name its commands
+    let msg = e.to_string().replace("`carmel ", "`carton ");
     if msg.ends_with('\n') {
         eprint!("{msg}");
     } else {
@@ -172,7 +172,8 @@ fn app(o: &Opts, verbose: bool) -> Result<App> {
         None => root.join("local"),
     };
     let (mirror, cpan_fallback) = if o.cached {
-        (Some(crate::http::file_url(&root.join("vendor/cache"))), false)
+        // Carton::Environment's vendor_cache: next to the install path
+        (Some(crate::http::file_url(&install_path.parent().unwrap_or(&root).join("vendor/cache"))), false)
     } else {
         // a plain directory works too
         let m = std::env::var("PERL_CARTON_MIRROR").ok().filter(|m| !m.is_empty()).map(|m| {

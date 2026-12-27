@@ -746,14 +746,14 @@ impl<'a> Resolver<'a> {
                         }
                         None => format!("cpanfile.snapshot pins {}, which isn't the build the cpanfile asks for", d.name),
                     };
-                    bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it\n");
+                    bail!("{msg}, so it can't be installed with {flag}. Run `{} install` without {flag} to update the snapshot, and commit it\n", self.front.prog(), flag = self.front.frozen_flag());
                 }
                 if self.front.is_main() {
                     // a dist's prereqs can depend on the OS or perl (dynamic_config)
                     let hint = if by == "the cpanfile" { "" } else { ". If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds" };
                     bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot{hint}\n");
                 }
-                bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Install without --frozen to update the snapshot.\n");
+                bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with {flag}. Install without {flag} to update the snapshot.\n", flag = self.front.frozen_flag());
             }
             let q = Query { module, want: &want, dist, pin, root: &work.wanted };
             let Some(a) = self.picker.build(self, &q) else {

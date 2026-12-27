@@ -33,6 +33,12 @@ impl Front {
         }
     }
 
+    /// The option that installs only what the snapshot pins, as this command line names it:
+    /// Carton's is --deployment
+    pub(crate) fn frozen_flag(self) -> &'static str {
+        if self == Front::Carton { "--deployment" } else { "--frozen" }
+    }
+
     pub(crate) fn is_main(self) -> bool {
         self == Front::Main
     }

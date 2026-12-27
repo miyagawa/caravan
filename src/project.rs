@@ -912,12 +912,12 @@ impl App {
             if self.frozen.get() {
                 match &recorded {
                     Some(g) if !same_source => bail!(
-                        "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. --frozen builds only what the snapshot records: run `{} install` to update it{stop}\n",
+                        "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. {flag} builds only what the snapshot records: run `{} install` to update it{stop}\n",
                         g.url,
                         g.git_ref.as_deref().map(|r| format!(" '{r}'")).unwrap_or_default(),
                         crate::event::short_commit(&g.rev),
                         git_ref.map(|r| format!(" '{r}'")).unwrap_or_default(),
-                        self.prog(), stop = self.front.full_stop()
+                        self.prog(), stop = self.front.full_stop(), flag = self.front.frozen_flag()
                     ),
                     None if self.snapshot_unindexed(m).is_some() => eprintln!("! cpanfile.snapshot records no commit for {m} ({shown}), as an older bead wrote it: building the commit {what} names now. Run `{} install` to record it.", self.prog()),
                     _ => {}
@@ -958,6 +958,20 @@ impl App {
     /// Running as the carmel front end: neither carton's nor the main CLI
     fn is_carmel(&self) -> bool {
         self.front == Front::Carmel
+    }
+
+    /// The project's vendor/cache, where package (Carton's bundle) writes and
+    /// `install --cached` reads: next to the cpanfile for the main CLI, wherever the command
+    /// runs; next to the install path for Carton (Carton::Environment's vendor_cache, which
+    /// follows PERL_CARTON_PATH); in the working directory for Carmel, as its package writes
+    fn vendor_cache(&self) -> PathBuf {
+        if let Some(c) = &self.carton {
+            return c.install_path.parent().unwrap_or(Path::new(".")).join("vendor/cache");
+        }
+        if self.is_carmel() {
+            return cwd().join("vendor/cache");
+        }
+        std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(|d| d.join("vendor/cache"))).unwrap_or_else(|| cwd().join("vendor/cache"))
     }
 
     /// The command the user ran, for the commands an error suggests: `bead` for the main
@@ -1158,8 +1172,7 @@ impl App {
 
     fn mirror(&self) -> Option<String> {
         if self.ctx.cached {
-            let base = std::path::absolute(self.cpanfile_path()).ok()?.parent()?.to_path_buf();
-            return Some(crate::http::file_url(&base.join("vendor/cache")));
+            return Some(crate::http::file_url(&self.vendor_cache()));
         }
         if let Some(m) = self.carton.as_ref().and_then(|c| c.mirror.clone()) {
             return Some(m);
@@ -1656,7 +1669,7 @@ impl App {
             if self.front.is_main() {
                 bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot\n");
             }
-            bail!("{p} install --frozen needs cpanfile.snapshot. Run `{p} install` first.\n", p = self.prog());
+            bail!("{p} install {flag} needs cpanfile.snapshot. Run `{p} install` first.\n", p = self.prog(), flag = self.front.frozen_flag());
         }
         match snapshot {
             Some(s) => self.update_dependencies(self.requirements()?, Some(&s)),
@@ -2468,7 +2481,7 @@ impl App {
                     if self.front.is_main() {
                         bail!("{} not in cpanfile.snapshot, and --frozen installs only what it pins. Run `bead install` without --frozen to update the snapshot\n", new.join(", "));
                     }
-                    bail!("{} not in cpanfile.snapshot (install --frozen). Run `{} install` to update the snapshot.\n", new.join(", "), self.prog());
+                    bail!("{} not in cpanfile.snapshot (install {}). Run `{} install` to update the snapshot.\n", new.join(", "), self.front.frozen_flag(), self.prog());
                 }
             }
             if !test_deps && stalled && self.front.is_main() {
@@ -2569,7 +2582,7 @@ impl App {
     /// requires any more isn't needed.
     fn check_vendor_cache(&self, snapshot: Option<&Snapshot>, root: &Requirements) -> Result<()> {
         let (true, true, Some(s)) = (self.ctx.cached, self.front.is_main(), snapshot) else { return Ok(()) };
-        let Some(base) = std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(|d| d.join("vendor/cache/authors/id"))) else { return Ok(()) };
+        let base = self.vendor_cache().join("authors/id");
         let repo = self.repo();
         let r = self.resolver(&repo, Some(s));
         // the pins reachable from the requirements
@@ -3280,12 +3293,10 @@ impl App {
         };
         pkgs.retain(|_, (_, p)| !p.is_empty());
         let cache = cache_dir().join("dists");
-        // next to the cpanfile, where install --cached reads it (`mirror`), wherever the
-        // command was run from
-        let target = match std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-            Some(dir) if dir != cwd() => dir.join("vendor/cache"),
-            _ => PathBuf::from("vendor/cache"),
-        };
+        // where install --cached reads it (`mirror`); named as vendor/cache when it's the
+        // working directory's
+        let target = self.vendor_cache();
+        let target = if target == cwd().join("vendor/cache") { PathBuf::from("vendor/cache") } else { target };
         let locked = if integrity_enabled() { read_integrity(&self.integrity_path())? } else { HashMap::new() };
         // each mirror caches into its own directory: the dist's mirrors' are looked through
         // in order, and when the lock has the archive's hash, the copy that matches it
@@ -3342,7 +3353,7 @@ impl App {
             copies.push((pathname.clone(), source));
         }
         for (pathname, source) in &copies {
-            if !self.front.is_main() {
+            if self.is_carmel() {
                 println!("Copying {pathname}");
             }
             let dest = target.join("authors/id").join(pathname);
@@ -3356,7 +3367,7 @@ impl App {
         }
         let index_file = target.join("modules/02packages.details.txt.gz");
         std::fs::create_dir_all(index_file.parent().unwrap())?;
-        if !self.front.is_main() {
+        if self.is_carmel() {
             eprintln!("Writing {}", index_file.display());
         }
         // Carton::Index's generator names the tool that wrote it
@@ -3372,6 +3383,8 @@ impl App {
         if self.front.is_main() {
             println!("Packaged {} dists and their index into vendor/cache", copies.len());
             println!("Ship vendor/cache with the project (commit it, or copy it at deploy time); then `bead install --frozen --cached` installs from it, without CPAN");
+        } else if self.carton.is_some() {
+            println!("Complete! Modules were bundled into {}", self.vendor_cache().display());
         } else {
             println!("---> Complete! {} distributions are packaged in vendor/cache", copies.len());
         }

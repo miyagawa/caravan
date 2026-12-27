@@ -93,11 +93,11 @@ impl App {
             extra.sort();
             let more = if extra.len() > 1 { format!(" and {} more", extra.len() - 1) } else { String::new() };
             bail!(
-                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `{} install` without --frozen to write both again, or restore both from version control{stop}\n",
+                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `{} install` without {flag} to write both again, or restore both from version control{stop}\n",
                 self.integrity_path().display(),
                 extra[0],
                 self.snapshot_path().display(),
-                self.prog(), stop = self.front.full_stop()
+                self.prog(), stop = self.front.full_stop(), flag = self.front.frozen_flag()
             );
         }
         for a in artifacts {

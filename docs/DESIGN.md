@@ -1333,7 +1333,7 @@ surface and files and fixes the rest.
   whole cpanfile, including every feature, so a `--without` install never leaves it
   incomplete.
 - `--deployment` installs exactly what the snapshot says and never writes it.
-  `--cached` installs from vendor/cache only (`carton bundle` writes it).
+  `--cached` installs from vendor/cache only (`carton bundle` writes it). Where vendor/cache is goes by the command line (`App::vendor_cache`): next to the cpanfile for the main CLI, from any subdirectory; next to the install path for Carton (Carton::Environment's vendor_cache, so it follows PERL_CARTON_PATH), whose bundle ends with Carton's "Complete! Modules were bundled into DIR"; the working directory's for Carmel, as its package writes it. An error names the option as the command line has it (`Front::frozen_flag`: Carton's is --deployment).
 - PERL_CARTON_CPANFILE / `--cpanfile` select the cpanfile, and its snapshot is
   `<cpanfile>.snapshot`. Carton tests these and PERL_CARTON_PATH / `--path` for Perl
   truth, so an empty or `0` value means the default. PERL_CARTON_MIRROR takes a URL or a
