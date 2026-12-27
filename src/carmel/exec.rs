@@ -125,7 +125,8 @@ impl Runner {
     }
 
     /// `env`, for a command bead starts (`command`): with `past_shim`, the main CLI's PATH also
-    /// has the perl a plenv shim on PATH would run, ahead of the shim (`plenv_bin`)
+    /// has the perl a plenv shim on PATH would run, ahead of the shim, and PLENV_VERSION is
+    /// its version, as `plenv exec` exports it (`plenv_bin`)
     fn env_for(&self, past_shim: bool) -> Vec<(String, String)> {
         let join = |sep: &str, var: &str, mut list: Vec<String>| {
             if let Ok(v) = std::env::var(var)
@@ -144,10 +145,12 @@ impl Runner {
         };
         // the pinned perl's bin dir, after the artifacts' and ahead of the shell's PATH, so
         // `perl` is the one the artifacts were built with
+        let mut plenv_version = None;
         if let Some(bin) = crate::perls::pinned_bin_given(Some(&self.ctx), self.requires_perl.as_ref().map(|r| r.as_deref())) {
             path.push(bin.display().to_string());
-        } else if past_shim && let Some(bin) = self.plenv_bin() {
+        } else if past_shim && let Some((bin, version)) = self.plenv_bin() {
             path.push(bin.display().to_string());
+            plenv_version = Some(version);
         }
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
         // `bead exec perl -MPlack -e ...` needs the closure on @INC without it. The runtime
@@ -189,13 +192,15 @@ impl Runner {
                 }
                 lib.join(":")
             };
-            return vec![
+            let mut env = vec![
                 ("PATH".into(), join(":", "PATH", path)),
                 ("PERL5LIB".into(), lib),
                 // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
                 ("PERL5OPT".into(), opt("-MBead::Isolate")),
                 ("BEAD_HIDE_INC".into(), hide.join(":")),
             ];
+            env.extend(plenv_version.map(|v| ("PLENV_VERSION".to_string(), v)));
+            return env;
         }
         vec![
             ("PATH".into(), join(":", "PATH", path)),
@@ -240,19 +245,20 @@ impl Runner {
     }
 
     /// The main CLI's, with no pinned perl: when `perl` on PATH is a plenv shim, the bin
-    /// directory of the perl it would run, as plenv picks it. The command's PATH has it where
-    /// a pinned perl's goes, ahead of the shim (as `plenv exec` adds it), so `perl` (and
-    /// `prove`, and a script's own `perl`) runs without the shim's shell and `plenv exec`, about 40ms a run. None
-    /// when plenv's choice doesn't resolve ("system", a version plenv lacks): the shim runs
-    /// and says what it says. `BEAD_DISABLE=plenv-shim` keeps the shim.
-    fn plenv_bin(&self) -> Option<PathBuf> {
+    /// directory of the perl it would run and its version name, as plenv picks them
+    /// (`perl::plenv_choice`). The command's PATH has the directory where a pinned perl's
+    /// goes, ahead of the shim, so `perl` (and `prove`, and a script's own `perl`) runs
+    /// without the shim's shell and `plenv exec`, about 40ms a run. None when plenv's choice
+    /// doesn't resolve ("system", a version plenv lacks) or bead can't be sure of it: the
+    /// shim runs and decides. `BEAD_DISABLE=plenv-shim` keeps the shim.
+    fn plenv_bin(&self) -> Option<(PathBuf, String)> {
         if self.hide_inc.is_none() || self.ctx.settings.disabled("plenv-shim") {
             return None;
         }
         let shim = crate::perl::which("perl").filter(|p| crate::perl::is_plenv_shim(p))?;
-        let perl = crate::perl::resolve_plenv_shim(&shim)?;
+        let (perl, version) = crate::perl::plenv_choice(&shim)?;
         crate::trace::mark(|| format!("exec: {} for the plenv shim {}", perl.display(), shim.display()));
-        perl.parent().map(Path::to_path_buf)
+        Some((perl.parent()?.to_path_buf(), version))
     }
 
     /// Switches for a perl bead starts itself, put before the command's own (PER-145): perl

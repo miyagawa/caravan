@@ -713,55 +713,179 @@ impl Drop for TraceDone {
     }
 }
 
-/// If `path` is a plenv shim, the perl it would run (plenv-version-name's rules:
-/// PLENV_VERSION, then .perl-version / .plenv-version from PLENV_DIR or the current
-/// directory upward, then $PLENV_ROOT/{version,global,default}). None for "system", for
-/// a version that isn't installed, or when it's not a shim; the caller then runs the shim.
 pub(crate) fn is_plenv_shim(path: &Path) -> bool {
     path.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "shims") && path.parent().and_then(Path::parent).is_some_and(|r| r.join("versions").is_dir())
 }
 
+/// If `path` is a plenv shim, the perl it would run. None when it's not a shim, or plenv's
+/// choice is "system", a version plenv lacks, or anything bead can't be sure it picks as
+/// plenv would: the caller then runs the shim, which decides.
 pub fn resolve_plenv_shim(path: &Path) -> Option<PathBuf> {
+    plenv_choice(path).map(|(perl, _)| perl)
+}
+
+/// `resolve_plenv_shim`, with the version name plenv chose (what `plenv exec` exports as
+/// PLENV_VERSION). Follows plenv's own scripts:
+/// - the root is the one the shim sets (`export PLENV_ROOT="..."`, as `plenv rehash` writes
+///   it), which has to be the shims directory's parent;
+/// - no `exec` or `which` hooks (`plenv hooks`), which could change the choice;
+/// - plenv-version-name: PLENV_VERSION, else the first word of the version file, where
+///   empty means "system"; `versions/<name>` has to be a directory, else
+///   `versions/<name without perl->`; a name with a `/` isn't looked up;
+/// - plenv-version-file: .perl-version, then .plenv-version, in PLENV_DIR (made absolute as
+///   `cd` does: a PLENV_DIR that isn't a directory fails plenv) and its parents, then in the
+///   current directory (the shell's $PWD) and its parents, `/` itself not included; then
+///   $PLENV_ROOT/version, global or default;
+/// - plenv-which: `versions/<name>/bin/<command>`, executable.
+pub fn plenv_choice(path: &Path) -> Option<(PathBuf, String)> {
     let shims = path.parent()?;
     if shims.file_name()? != "shims" {
         return None;
     }
-    let root = std::env::var_os("PLENV_ROOT").map(PathBuf::from).unwrap_or_else(|| shims.parent().unwrap().to_path_buf());
-    if shims.parent()? != root || !root.join("versions").is_dir() {
+    let program = path.file_name()?.to_str()?;
+    // the root the shim runs plenv with: its own, whatever PLENV_ROOT says
+    let mut head = vec![0u8; 8192];
+    let n = std::io::Read::read(&mut std::fs::File::open(path).ok()?, &mut head).ok()?;
+    let text = std::str::from_utf8(&head[..n]).ok()?;
+    let root = text.lines().find_map(|l| l.trim().strip_prefix("export PLENV_ROOT=\"")?.strip_suffix('"').map(String::from))?;
+    let root = root.trim_end_matches('/').to_string();
+    if root.is_empty() || root.contains(['$', '`', '\\']) || !same_dir(Path::new(&root), shims.parent()?) || !Path::new(&root).join("versions").is_dir() {
         return None;
     }
-    let read = |f: &Path| -> Option<String> {
-        let text = std::fs::read_to_string(f).ok()?;
-        text.split_whitespace().next().map(String::from)
-    };
-    let local = |start: &Path| -> Option<PathBuf> {
-        start.ancestors().find_map(|d| {
-            [".perl-version", ".plenv-version"].iter().map(|n| d.join(n)).find(|f| f.exists())
-        })
-    };
+    if plenv_hooks(&root) {
+        return None;
+    }
     let version = match std::env::var("PLENV_VERSION") {
         Ok(v) if !v.is_empty() => v,
+        Err(std::env::VarError::NotUnicode(_)) => return None,
         _ => {
-            let dir = std::env::var_os("PLENV_DIR").map(PathBuf::from);
-            let cwd = std::env::current_dir().ok()?;
-            let file = dir
-                .as_deref()
-                .and_then(local)
-                .or_else(|| local(&cwd))
-                .or_else(|| ["version", "global", "default"].iter().map(|n| root.join(n)).find(|f| f.exists()))?;
-            read(&file)?
+            // a file that isn't there or has no word is "system"
+            let text = String::from_utf8(std::fs::read(plenv_version_file(&root)?).ok()?).ok()?;
+            text.split_whitespace().next()?.to_string()
         }
     };
-    if version == "system" {
+    if version == "system" || version.contains('/') || version == "." || version == ".." {
         return None;
     }
-    let name = path.file_name()?;
-    [version.as_str(), version.trim_start_matches("perl-")].iter().map(|v| root.join("versions").join(v).join("bin").join(name)).find(|p| p.is_file())
+    let versions = Path::new(&root).join("versions");
+    let name = if versions.join(&version).is_dir() {
+        version
+    } else {
+        let bare = version.strip_prefix("perl-").filter(|b| !b.is_empty() && *b != "." && *b != "..")?;
+        if !versions.join(bare).is_dir() {
+            return None;
+        }
+        bare.to_string()
+    };
+    let perl = versions.join(&name).join("bin").join(program);
+    is_executable(&perl).then_some((perl, name))
+}
+
+/// Whether plenv has `exec` or `which` hook scripts (PLENV_HOOK_PATH, as `plenv` sets it)
+fn plenv_hooks(root: &str) -> bool {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PLENV_HOOK_PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
+    dirs.extend([format!("{root}/plenv.d"), "/usr/local/etc/plenv.d".into(), "/etc/plenv.d".into(), "/usr/lib/plenv/hooks".into()].map(PathBuf::from));
+    if let Ok(plugins) = std::fs::read_dir(Path::new(root).join("plugins")) {
+        dirs.extend(plugins.flatten().map(|p| p.path().join("etc/plenv.d")));
+    }
+    dirs.iter().any(|d| {
+        ["exec", "which"].iter().any(|c| std::fs::read_dir(d.join(c)).is_ok_and(|mut e| e.any(|f| f.is_ok_and(|f| f.file_name().to_string_lossy().ends_with(".bash")))))
+    })
+}
+
+/// plenv-version-file: the file that names plenv's version (it may not exist: "system")
+fn plenv_version_file(root: &str) -> Option<PathBuf> {
+    let pwd = logical_pwd()?;
+    let dir = match std::env::var_os("PLENV_DIR").filter(|d| !d.is_empty()) {
+        None => pwd.clone(),
+        // `cd` would look a relative name up in CDPATH first
+        Some(d) if std::env::var_os("CDPATH").is_some_and(|c| !c.is_empty()) && Path::new(&d).is_relative() => return None,
+        Some(d) => {
+            // `cd "$PLENV_DIR"` then $PWD: the path made absolute and its . and .. taken
+            // out as words; unsure (a symlink before a ..) when that's not where cd goes
+            let joined = pwd.join(&d);
+            let lexical = lexical_normalize(&joined)?;
+            if !lexical.is_dir() || !same_dir(&lexical, &std::env::current_dir().ok()?.join(&d)) {
+                return None;
+            }
+            lexical
+        }
+    };
+    // `root="${root%/*}"` until it's empty: every ancestor but "/"
+    let local = |start: &Path| -> Option<PathBuf> {
+        start.ancestors().filter(|d| d.parent().is_some()).find_map(|d| [".perl-version", ".plenv-version"].iter().map(|n| d.join(n)).find(|f| f.exists()))
+    };
+    local(&dir).or_else(|| if dir == pwd { None } else { local(&pwd) }).or_else(|| {
+        let global = ["version", "global", "default"].iter().map(|n| Path::new(root).join(n)).find(|f| f.exists());
+        Some(global.unwrap_or_else(|| Path::new(root).join("version")))
+    })
+}
+
+/// The current directory as a shell sees it: $PWD when it's absolute, has no . or ..
+/// and is the current directory, else the physical one
+fn logical_pwd() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    let pwd = std::env::var_os("PWD").map(PathBuf::from).filter(|p| p.is_absolute() && p.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_))));
+    Some(match pwd {
+        Some(p) if same_dir(&p, &cwd) => p,
+        _ => cwd,
+    })
+}
+
+/// `p` without . and .. components, as words (no symlinks followed)
+fn lexical_normalize(p: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.parent().is_some() {
+                    out.pop();
+                }
+            }
+            Component::Prefix(_) => return None,
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        a.canonicalize().ok().is_some_and(|x| b.canonicalize().ok() == Some(x))
+    }
+}
+
+fn is_executable(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lexical_normalize_as_cd_does() {
+        let n = |p: &str| lexical_normalize(Path::new(p)).unwrap();
+        assert_eq!(n("/w/base/here/../o"), Path::new("/w/base/o"));
+        assert_eq!(n("/w/./a/../../b/"), Path::new("/b"));
+        assert_eq!(n("/../a"), Path::new("/a"));
+    }
 
     #[test]
     fn detect_refuses_what_isnt_perl() {

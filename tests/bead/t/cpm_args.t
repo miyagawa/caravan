@@ -77,10 +77,12 @@ subtest 'the cpanfile is read with the perl a plenv shim names' => sub {
     $root->child("versions")->mkpath;
     symlink Path::Tiny::path(Cwd::abs_path($^X))->parent->parent, $root->child("versions/main") or die $!;
     $root->child("version")->spew("main\n");
+    # `plenv rehash`'s shims name their root
     $root->child("shims")->mkpath;
     my $log = $root->child("shim.log");
     $root->child("shims/perl")->spew(<<"SH");
 #!/bin/sh
+export PLENV_ROOT="$root"
 echo "\$*" >> "$log"
 exec "\$PLENV_ROOT/versions/main/bin/perl" "\$@"
 SH
