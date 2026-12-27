@@ -2059,8 +2059,9 @@ impl App {
             return Ok(());
         }
         let mut errors = String::new();
-        for m in specs.iter().filter(|s| s.opts.is_empty()).map(|s| s.module.as_str()) {
-            if m == "perl" || self.lookups().latest(m).is_some() || self.core().contains_key(m) || self.lookup_failure(m).is_some() {
+        for s in specs.iter().filter(|s| s.opts.is_empty()) {
+            let m = s.module.as_str();
+            if m == "perl" || self.core().contains_key(m) || self.lookup_failure(m).is_some() || self.lookups().has_release(m, s.version.as_deref()) {
                 continue;
             }
             errors.push_str(&self.explain_missing(m, "0", self.mirror().as_deref()));

@@ -1336,6 +1336,36 @@ impl Picker {
         self.latest_checked(module).ok().flatten().map(|o| (o.found, o.public))
     }
 
+    /// `bead add`'s check before it edits the cpanfile: whether any source a task's lookup
+    /// asks has a release of `module` within `version` (None: any): the indexes (`latest`),
+    /// then the lookup services in the list (cpanmetadb, MetaCPAN), which know releases a
+    /// stale 02packages lacks and the older ones. Never stricter than the install: a source
+    /// that can't be read answers yes (the install says why). A module pinned to an index is
+    /// asked of that index alone, as the install asks it.
+    pub(crate) fn has_release(&self, module: &str, version: Option<&str>) -> bool {
+        match self.latest_checked(module) {
+            Ok(Some(_)) | Err(_) => return true,
+            Ok(None) if self.pin(module).is_some() => return false,
+            Ok(None) => {}
+        }
+        let ranged = with_version_range(version);
+        for src in self.sources() {
+            let r = {
+                let _g = self.gate.acquire();
+                match src {
+                    Source::Index(Lookup::MetaDB) => index::search_cpanmetadb(self.http(), &self.cpanmetadb, module, if ranged { version } else { None }, self.metadb_newest_first),
+                    Source::Index(Lookup::MetaCPAN) => index::search_metacpan(self.http(), module, version.filter(|v| !v.is_empty() && *v != "0"), self.dev_release),
+                    _ => continue,
+                }
+            };
+            match r {
+                Ok(Some(_)) | Err(_) => return true,
+                Ok(None) => {}
+            }
+        }
+        false
+    }
+
     /// `latest`, with the index it's from; an error when an index that would own the module
     /// (the main CLI's, or the one it's pinned to) can't be read, as no later one may answer
     /// for it (PER-239). A front end's mirror that can't be read is passed over.

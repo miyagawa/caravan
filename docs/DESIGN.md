@@ -1338,7 +1338,11 @@ root.
 
 `bead add` looks up each module it's given without a source before it edits the cpanfile
 (`App::check_add_names`, by an App of its own: the add's App reads the cpanfile after the
-edit), and before it starts a project. A name no index has fails the add with nothing
+edit), and before it starts a project, with that project's bead.toml. It asks what a
+task's lookup would (`Picker::has_release`): the indexes, then cpanmetadb and MetaCPAN
+unless an index replaces CPAN, for the version asked, so a release a stale 02packages
+lacks, or an older one only the history has, passes as the install would find it. A name
+no index has fails the add with nothing
 written. An index that can't be read isn't a miss: the install says so.
 
 `bead add` outside a project starts one (PER-137) when the current directory is a Git root
