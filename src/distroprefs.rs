@@ -784,6 +784,15 @@ mod tests {
         assert!(w.iter().any(|w| w.contains("re.yml[0]")), "{w:?}");
     }
 
+    /// an arg with whitespace and no quote of its own is quoted for the shell, as CPAN.pm's
+    /// safe_quote does, so it stays one argument; one that's quoted already is left alone
+    #[test]
+    fn args_with_whitespace_are_quoted() {
+        let (_d, p) = prefs_with(&[("x.yml", "---\nmatch:\n  distribution: 'Foo-'\npl:\n  args:\n    - 'OPTIMIZE=-O2 -g'\n    - \"LIBS='-L/x -ly'\"\n    - PLAIN=1\n")]);
+        let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
+        assert_eq!(a.args_for("pl").map(String::as_str), Some("\"OPTIMIZE=-O2 -g\" LIBS='-L/x -ly' PLAIN=1"));
+    }
+
     #[test]
     fn reads_actions() {
         let (_d, p) = prefs_with(&[(

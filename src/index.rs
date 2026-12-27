@@ -642,3 +642,46 @@ mod table_real_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod freshness_tests {
+    use super::*;
+
+    /// a cached index dated in the future (the clock was set back, a cache restored from
+    /// elsewhere) isn't taken for fresh until the clock catches up: the mirror is asked
+    #[test]
+    fn future_dated_copy_is_checked_again() {
+        use std::io::{Read, Write};
+        let gz = |text: &str| {
+            let mut enc = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+            enc.write_all(text.as_bytes()).unwrap();
+            enc.finish().unwrap()
+        };
+        let newer = gz("File: 02packages.details.txt\n\nOld 1 A/AU/AUTHOR/Old-1.tar.gz\nNew 1 A/AU/AUTHOR/New-1.tar.gz\n");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // not joined: it's asked once, or (the bug) never
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let mut s = s.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).unwrap();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", newer.len());
+                s.write_all(head.as_bytes()).unwrap();
+                s.write_all(&newer).unwrap();
+            }
+        });
+        let cache = std::env::temp_dir().join(format!("bead-index-future-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let mirror = format!("http://127.0.0.1:{port}");
+        let local = cache_path_for(&cache, &mirror).join("02packages.details.txt.gz");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, gz("File: 02packages.details.txt\n\nOld 1 A/AU/AUTHOR/Old-1.tar.gz\n")).unwrap();
+        let tomorrow = SystemTime::now() + Duration::from_secs(86400);
+        std::fs::File::options().write(true).open(&local).unwrap().set_modified(tomorrow).unwrap();
+        let idx = mirror_index(&Http::with_retries(0), &cache, &mirror, Duration::from_secs(3600)).unwrap();
+        let found = idx.lookup("New").is_some();
+        let _ = std::fs::remove_dir_all(&cache);
+        assert!(found, "the copy dated tomorrow was used without asking the mirror");
+    }
+}

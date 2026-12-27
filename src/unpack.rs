@@ -987,4 +987,22 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    /// a path that's in the archive twice is the later entry's, as tar leaves it, whichever
+    /// writer thread gets each copy
+    #[test]
+    fn duplicate_entry_last_wins() {
+        let tmp = tmpdir("dup");
+        let old = vec![b'o'; 2 << 20];
+        let paths: Vec<String> = (0..24).map(|i| format!("Foo-1.0/lib/F{i}.pm")).collect();
+        let mut ents: Vec<Ent> = vec![];
+        for p in &paths {
+            ents.push((p.as_str(), tar::EntryType::Regular, &old[..], None));
+            ents.push((p.as_str(), tar::EntryType::Regular, b"new", None));
+        }
+        let (dir, _) = unpack_bytes(&tmp, "Foo-1.0.tar.gz", &gz(&tar_bytes(&ents)));
+        let wrong: Vec<String> = (0..24).map(|i| format!("lib/F{i}.pm")).filter(|f| std::fs::read(dir.join(f)).unwrap() != b"new").collect();
+        assert!(wrong.is_empty(), "not the later entry's contents: {wrong:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

@@ -1313,6 +1313,23 @@ mod resolver_tests {
         assert!(err.contains("Bundle-1.0 has Tiny 0.5"), "{err}");
     }
 
+    /// The snapshot pins Foo-1.0 (Foo and Foo::Util 1.0), and a new requirement, Zed, needs
+    /// Foo::Util 2.0, with Foo-2.0 already built: Foo-2.0 serves both Foo and Foo::Util, not
+    /// Foo-1.0 for Foo and Foo-2.0 for Foo::Util
+    #[test]
+    fn sibling_package_requirement_replaces_the_snapshots_release() {
+        let f = Fixture::new("sibling-pin");
+        f.artifact("Foo-1.0", &[("Foo", "1.0"), ("Foo::Util", "1.0")], &[], &[]);
+        f.artifact("Foo-2.0", &[("Foo", "2.0"), ("Foo::Util", "2.0")], &[], &[]);
+        f.artifact("Zed-1.0", &[("Zed", "1.0")], &[("Foo::Util", "2.0")], &[]);
+        let repo = f.repo();
+        let core = HashMap::new();
+        let snap = snapshot(&[("Foo-1.0", &[("Foo", "1.0"), ("Foo::Util", "1.0")])]);
+        let (found, missing) = run(&resolver(&f, &repo, Some(&snap), &core), &[("Foo", "0"), ("Zed", "0")]).unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(found, vec!["Foo-2.0", "Zed-1.0"], "one release of Foo");
+    }
+
     /// The snapshot check: one release per dist, each meeting the others' requirements
     #[test]
     fn snapshot_invariant() {
