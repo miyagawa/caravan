@@ -57,7 +57,7 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     let _ = std::fs::remove_file(to);
     std::fs::copy(from, to)?;
-    // blib files are read-only in EUMM; keep them writable (the artifact repository copies them around)
+    // EUMM makes blib files read-only; these stay writable (the artifact repository copies them around)
     Ok(())
 }
 
@@ -127,7 +127,7 @@ fn install_script(from: &Path, to: &Path, startperl: &str) -> std::io::Result<()
 /// Module::Build::Tiny 0.053) does: lib's .pm and .pod files, script/ (subdirs kept, *.pod
 /// left to the man pages), share/ as the dist's share dir, module-share/ as module share
 /// dirs. A dist whose modules use AutoLoader has them copied by ExtUtils::Install's
-/// pm_to_blib, in perl, which autosplits them as cpm does (PER-110).
+/// pm_to_blib, in perl, which autosplits them as cpm does.
 pub fn build(dir: &Path, meta: &Meta, perl: &Path, startperl: &str) -> std::io::Result<()> {
     let blib = dir.join("blib");
     let mut lib = vec![];

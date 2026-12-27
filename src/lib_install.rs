@@ -6,12 +6,12 @@
 
 use crate::*;
 
-/// What `bead cpm install` (and cpm's other front ends) install modules with
+/// What `bead cpm install` and `bead lib install` install modules with
 #[derive(Default)]
 pub(crate) struct InstallArgs {
-    /// None: install the project (cpanfile -> artifacts + cpanfile.snapshot). With -L DIR or -g,
-    /// in a project or not: modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs,
-    /// tarballs or directories. This never changes a cpanfile: `bead add` does
+    /// What to install: modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs,
+    /// tarballs or directories (cpm's front end fills it from a cpanfile when none is
+    /// given). This never changes a cpanfile: `bead add` does
     pub(crate) targets: Vec<String>,
     /// Library directory to install into (self-contained, like cpanm -L); in a project, the
     /// project's modules are copied into it
@@ -68,7 +68,7 @@ pub(crate) struct InstallExtra {
     /// versions to prefer (cpm: cpanfile.snapshot), falling back to the usual lookups
     pub pins: Option<index::PackagesIndex>,
     /// `bead lib install`'s package indexes (`-i`, `--default-index`, BEAD_INDEX,
-    /// BEAD_DEFAULT_INDEX: PER-239); None: cpm's mirrors
+    /// BEAD_DEFAULT_INDEX); None: cpm's mirrors
     pub indexes: Option<indexes::IndexSet>,
     pub cascade: bool,
     /// cpm's --reinstall: the targets are installed again from the builds there are, not
@@ -76,7 +76,7 @@ pub(crate) struct InstallExtra {
     pub reinstall_from_builds: bool,
     pub dev: bool,
     pub pure_perl: bool,
-    /// `bead lib install`'s pure-Perl check (PER-245): with `pure_perl`, a build that compiled
+    /// `bead lib install`'s pure-Perl check: with `pure_perl`, a build that compiled
     /// XS anyway is said in a warning. Off: cpm's --pp, which says nothing.
     pub pure_perl_check: bool,
     pub man_pages: bool,
@@ -154,8 +154,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                 ExitCode::from(1)
             })
     };
-    // (layout, the lib that counts as installed, its name, self-contained, the layout's
-    // archname is only known once the engine has its perl)
+    // (layout, the lib that counts as installed, its name, self-contained, and whether the
+    // layout is made again once the engine has its perl, which knows the archname)
     let (layout, final_lib, where_, self_contained, rebase) = if let Some(dest) = &lib_dest {
         let perl = match find_perl(a.perl.as_deref()) {
             Ok(p) => p,
@@ -276,7 +276,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // against the perl the dists are for: --target-perl's, else this one (PER-116)
+    // against the perl the dists are for: --target-perl's, else this one
     if let Some(want) = &x.perl_req
         && !engine::satisfy_version(engine.requirement_perl_version(), want)
     {
@@ -421,7 +421,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             event::cpm::after_failure(&bead_home().join("build.log"), a.show_logs);
         }
     } else {
-        // the dists that went in, not those that were to (PER-205)
+        // the dists that went in, not those that were to
         if !installed.is_empty() {
             let version = lib_perl.as_ref().map(|p| p.cfg("version"));
             event::report(a.verbose, if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat }, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: version, pure_perl: x.pure_perl && x.pure_perl_check });

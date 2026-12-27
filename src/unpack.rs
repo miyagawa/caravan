@@ -273,7 +273,7 @@ fn write_file(j: &FileJob) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // as before: the header's mode, plus owner rw so builds can change the file
+        // the header's mode, plus owner rw so builds can change the file
         f.set_permissions(std::fs::Permissions::from_mode((j.mode & 0o777) | 0o600))?;
     }
     let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(j.mtime));
@@ -321,12 +321,13 @@ fn under_link(links: &HashMap<PathBuf, PathBuf>, rel: &Path) -> bool {
 }
 
 /// Regular files are written by a few threads (creating files is ~85% of unpacking:
-/// Moose's 1,135 entries decompress in 12ms and took 89ms to extract, 33ms this way);
+/// Moose's 1,135 entries decompress in 12ms and take 89ms to extract on one thread, 33ms
+/// this way);
 /// this thread decompresses and makes directories. Hard links, then symlinks, are made
 /// after all the files, so no entry is ever written through a symlink, and each symlink
 /// is checked against the tree they all made.
 /// The engine runs two unpacks at once: with all of a cold install's tarballs
-/// unpacking together (and 4 writers each), Dist::Zilla took 6.5s instead of 3.9s.
+/// unpacking together (and 4 writers each), Dist::Zilla takes 6.5s instead of 3.9s.
 fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) -> Result<Tops> {
     let writers = if par { 4 } else { 0 };
     let (tx, rx) = std::sync::mpsc::sync_channel::<FileJob>(64);
@@ -429,7 +430,7 @@ impl Untar<'_, '_> {
         // a file dated in the future is dated now: make would otherwise find Makefile.PL
         // newer than the Makefile it writes, and stop (cpanminus #578)
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(u64::MAX, |d| d.as_secs());
-        // directories made so far: a create_dir_all per entry is a stat per path component (PER-59)
+        // directories made so far: a create_dir_all per entry is a stat per path component
         let mut made: HashSet<PathBuf> = HashSet::new();
         for entry in ar.entries()? {
             let mut entry = entry?;
@@ -589,7 +590,7 @@ fn unzip(file: &Path, dest: &Path, warn: &mut Vec<String>) -> Result<Tops> {
 #[cfg(test)]
 mod tests {
     /// `BEAD_UNPACK_BENCH=DIR cargo test --release unpack_bench -- --ignored --nocapture`:
-    /// unpack every tarball under DIR and print the time (PER-59)
+    /// unpack every tarball under DIR and print the time
     #[test]
     #[ignore]
     fn unpack_bench() {

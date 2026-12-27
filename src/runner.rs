@@ -122,7 +122,7 @@ pub enum UndoStep {
     RemoveTree(PathBuf),
 }
 
-/// `UndoStep`s made ready for the handler: C paths, the name each is reported by
+/// An `UndoStep` made ready for the handler: its path as a C string
 enum Prepared {
     Unlink(std::ffi::CString),
     Write(std::ffi::CString, Vec<u8>),
@@ -136,7 +136,7 @@ struct Undo {
 static UNDO: std::sync::atomic::AtomicPtr<Undo> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 /// While this lives, a SIGINT/SIGTERM/SIGHUP takes back what `bead add` created to start a
-/// project (PER-189); a cpanfile restore registered meanwhile is then moot
+/// project; a cpanfile restore registered meanwhile is then moot
 pub struct UndoOnSignal(());
 
 impl Drop for UndoOnSignal {
@@ -245,8 +245,8 @@ extern "C" fn forward_signal(sig: libc::c_int) {
         }
     }
     // the status line off first, so what's taken back is said on lines of its own; with no
-    // status line, on a new line (the terminal's ^C may be at the end of the last one)
-    // a redraw or a message another thread was writing ends first: nothing lands after these
+    // status line, on a new line (the terminal's ^C may be at the end of the last one).
+    // A redraw or a message another thread was writing ends first: nothing lands after these
     crate::event::wait_for_writers_on_signal();
     let nl = !crate::event::clear_line_on_signal();
     // a project the add started goes as a whole, its cpanfile with it
@@ -452,10 +452,10 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     cmd.stdin(Stdio::null());
     cmd.process_group(0);
 
-    // capture stdout and stderr through one pipe (order preserved), read by a thread. A
-    // temp file was used before: builds writing their output to a file ran ~3x slower here
-    // (Moose's XS make: 1.5s vs 0.65s through a pipe).
-    // with -v (cpanm's) or -vv (the main CLI's), the output goes to the terminal as it comes, the
+    // capture stdout and stderr through one pipe (order preserved), read by a thread, not
+    // in a temp file: builds writing their output to a file run ~3x slower (Moose's XS
+    // make: 1.5s vs 0.65s through a pipe).
+    // With -v (cpanm's) or -vv (the main CLI's), the output goes to the terminal as it comes, the
     // command's stdout to stdout and its stderr to stderr, and into build.log too, as cpanm
     // tees it there
     let verbose = log.verbose;
@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn inherited_output_doesnt_wait() {
-        // PER-116: with -v the step's output isn't captured, and run() waited 2s for it anyway
+        // a step that leaves nothing running isn't waited for after it ends, with -v or without
         let dir = std::env::temp_dir().join(format!("bead-runner-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for verbose in [false, true] {
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(c.finish(), b"hello\n");
     }
 
-    /// PER-164: a step's output is in build.log as it arrives, not when its pipe closes, and
+    /// a step's output is in build.log as it arrives, not when its pipe closes, and
     /// what a process it left running prints after it's done goes in too
     #[test]
     fn output_streams_into_the_log() {

@@ -1,4 +1,4 @@
-//! The engine's scheduler (PER-133): a dist's install is a task, a chain of steps that each
+//! The engine's scheduler: a dist's install is a task, a chain of steps that each
 //! run to the next point where the task has to wait, and a fixed pool of worker threads
 //! runs the steps that are ready. A task that waits (for the dists it depends on, for a
 //! build slot, for another process's build lock) holds no thread: it's parked here with the
@@ -67,7 +67,7 @@ struct Queues {
     parked: HashMap<TaskId, (usize, Box<Work>, Cont)>,
     /// task -> the tasks waiting for it
     wakers: HashMap<TaskId, Vec<TaskId>>,
-    /// the most worker threads busy at once (BEAD_TRACE)
+    /// worker threads busy, and the most at once (BEAD_TRACE)
     busy: usize,
     peak: usize,
 }
@@ -261,7 +261,7 @@ impl Engine {
     }
 
     /// One step, as its task: None when it panicked (the task then failed: a bug that
-    /// panics fails its module, not the run, and the tasks waiting for it go on, PER-163)
+    /// panics fails its module, not the run, and the tasks waiting for it go on)
     fn run_step_of(&self, mut work: Box<Work>, cont: Cont) -> Option<Next> {
         let (id, module) = (work.id, work.module.clone());
         let _scope = TaskScope::enter(Some(id), work.urgent);
@@ -362,7 +362,7 @@ pub(super) struct Work {
     pub depth: usize,
     pub version: Option<String>,
     pub dep: Option<Dep>,
-    /// some dist needs it before it can configure: its steps take build slots first (PER-84)
+    /// some dist needs it before it can configure: its steps take build slots first
     pub urgent: bool,
     /// the output of its last failed command, for the step that reports it
     last_failure: Option<String>,
@@ -373,7 +373,7 @@ pub(super) struct Work {
     pub redirect: Option<DepReq>,
     /// the task that's building its dist
     pub waiting_on: Option<TaskId>,
-    /// the release picked for it; a few are tried when one needs a newer perl (PER-35)
+    /// the release picked for it; a few are tried when one needs a newer perl
     pub dist: Option<Dist>,
     pub use_ceiling: bool,
     pub tries: usize,
@@ -450,7 +450,7 @@ pub(super) struct DepReq {
 
 pub(super) enum ReqState {
     /// not asked yet. `waited`: it was, and waited for the task that had the module, while
-    /// this requirement narrowed what's wanted of it; so it's looked at again (PER-117)
+    /// this requirement narrowed what's wanted of it; so it's looked at again
     New { waited: bool },
     /// waiting for the task that installs it; `recheck`: then look again, as above
     Waiting { other: TaskId, recheck: bool },

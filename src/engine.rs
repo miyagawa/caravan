@@ -100,7 +100,7 @@ type TaskId = usize;
 
 thread_local! {
     /// The task this thread is installing, and whether it was asked for as a configure
-    /// dependency (or by one): its steps then take build slots before others (PER-84).
+    /// dependency (or by one): its steps then take build slots before others.
     static CUR_TASK: std::cell::Cell<Option<TaskId>> = const { std::cell::Cell::new(None) };
     static URGENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// why this thread's last download or clone failed (fetch_module, git_clone)
@@ -274,7 +274,7 @@ struct State {
     /// across the tree, and what each resolved to
     work: crate::resolve::Worklist,
     /// the task building each dist (unpacked so far), and how far it got: what a build
-    /// slot's rank adds up (PER-130)
+    /// slot's rank adds up
     builds: HashMap<TaskId, BuildNode>,
     /// this run's step times so far, ms: (sum, count) for configure, pure-Perl build, C build
     step_ms: [(u64, u64); 3],
@@ -309,7 +309,7 @@ impl State {
         configure + build
     }
 
-    /// The rank of a build slot for `task`'s next step (PER-130): the estimated time from
+    /// The rank of a build slot for `task`'s next step: the estimated time from
     /// that step's start to the end of the longest chain of unfinished tasks waiting on it,
     /// each adding the steps it has left. A step deep under a long chain (a dist under
     /// several that still configure and build, or under an XS build) goes first.
@@ -343,7 +343,8 @@ impl State {
         self.next_id
     }
 
-    /// Would `me` waiting on `other` close a cycle?
+    /// Whether `target` is reached from `from` along the waits: waiting the other way
+    /// would close a cycle
     fn reaches(&self, from: TaskId, target: TaskId) -> bool {
         let mut stack = vec![from];
         let mut seen = HashSet::new();
@@ -363,14 +364,14 @@ impl State {
 }
 
 pub struct Engine {
-    /// can this perl build XS? (probed once per perl, in the background; PER-54)
+    /// can this perl build XS? (probed once per perl, in the background)
     cc_ok: std::sync::Arc<OnceLock<Option<PathBuf>>>,
-    /// whether build steps mute clang's -Wcompound-token-split-by-macro (PER-55)
+    /// whether build steps mute clang's -Wcompound-token-split-by-macro
     cc_quiet: OnceLock<bool>,
     pub opts: Options,
     pub perl: Perl,
     checker: ModuleChecker,
-    /// --target-perl's perl (PER-41), as `$]`: requirements on perl are checked against it,
+    /// --target-perl's perl, as `$]`: requirements on perl are checked against it,
     /// and its core list is the one the Picker counts core by
     target_perl: Option<String>,
     /// which release each requirement is served by: the sources, in order, the cooldown
@@ -395,13 +396,13 @@ pub struct Engine {
     cv: Condvar,
     sched: sched::Sched,
     /// tasks some dist needs before it can configure, and so everything they need: their
-    /// steps take build slots first (PER-84)
+    /// steps take build slots first
     urgent: Mutex<HashSet<TaskId>>,
     /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
     scan_nodes: Mutex<Vec<ScanNode>>,
     integrity: OnceLock<HashMap<String, String>>,
     /// every CPAN archive must have its hash in `integrity`: one without is refused before
-    /// anything in it runs (`bead install --frozen` from more than one index, PER-239)
+    /// anything in it runs (`bead install --frozen` from more than one index)
     require_hashes: std::sync::atomic::AtomicBool,
     /// check a build in the artifact repository against the lock before using it (`passes_lock`)
     check_cached: std::sync::atomic::AtomicBool,
@@ -410,9 +411,9 @@ pub struct Engine {
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     fetch_sem: Arc<Semaphore>,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
-    /// system, and the one a build is waiting on comes out last (PER-58)
+    /// system, and the one a build is waiting on comes out last
     unpack_sem: Semaphore,
-    /// lookahead (PER-131): modules to fetch ahead, while execute() runs
+    /// lookahead: modules to fetch ahead, while execute() runs
     ahead: lookahead::AheadQueue,
     ahead_seen: Mutex<HashSet<String>>,
     /// work_name (AUTHOR/Foo-1.0.tar.gz) -> its lookahead fetch
@@ -423,8 +424,8 @@ pub struct Engine {
     bailed: Mutex<BTreeMap<String, Vec<String>>>,
     /// the modules and dists whose tests failed (the main CLI says so, not "failed to build")
     tests_failed: Mutex<HashSet<String>>,
-    /// modules no source could be asked about: every one failed with a network error
-    /// (PER-164): module => the errors
+    /// modules no source could be asked about (every one failed with a network error):
+    /// module => the errors
     unreachable: Mutex<BTreeMap<String, Vec<String>>>,
     /// modules whose archive couldn't be downloaded, or repository cloned: module => why
     fetch_failed: Mutex<BTreeMap<String, String>>,
@@ -464,7 +465,7 @@ fn compiles_c(dir: &Path) -> bool {
 /// Whether a configured dist's build step may run the C compiler: `compiles_c`, or its
 /// MakeMaker Makefile lists object files or subdirectories (which may build XS of their
 /// own), or it has a .xs under lib/ (Module::Build's place for them). A pure-Perl build
-/// then skips the compiler probe of `mute_token_split` (PER-171).
+/// then skips the compiler probe of `mute_token_split`.
 fn build_may_compile(dir: &Path) -> bool {
     fn xs_under(dir: &Path, depth: usize) -> bool {
         std::fs::read_dir(dir).is_ok_and(|rd| {
@@ -486,12 +487,12 @@ fn build_may_compile(dir: &Path) -> bool {
     compiles_c(dir) || makefile_lists() || xs_under(&dir.join("lib"), 6)
 }
 
-/// A dist's name in BEAD_TRACE lines: its build directory's, as the runner's `start`/`step` use
 /// What a caught panic said
 pub(crate) fn panic_message(p: &(dyn std::any::Any + Send)) -> &str {
     p.downcast_ref::<&str>().copied().or_else(|| p.downcast_ref::<String>().map(|s| s.as_str())).unwrap_or("no message")
 }
 
+/// A dist's name in BEAD_TRACE lines: its build directory's, as the runner's `start`/`step` use
 fn trace_name(dir: &Path) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -567,7 +568,7 @@ impl Engine {
             opts.pure_perl = true;
         }
         if opts.store_install && opts.artifact_repo.is_none() {
-            // pure-Perl builds of XS dists differ from the default ones: a artifact repository of their own
+            // pure-Perl builds of XS dists differ from the default ones: an artifact repository of their own
             let pp = if opts.pure_perl { "-pp" } else { "" };
             opts.artifact_repo = Some(paths.home.join("builds").join(format!("{}-{}{pp}", perl.cfg("version"), perl.archname)));
         }
@@ -578,7 +579,7 @@ impl Engine {
             opts.mirrors.push("https://www.cpan.org/".into());
         }
         let mirrors: Vec<String> = opts.mirrors.iter().map(|m| crate::options::mirror_url(m)).collect();
-        // what the run may contact (PER-155): the cooldown's and the perl ceiling's MetaCPAN
+        // what the run may contact: the cooldown's and the perl ceiling's MetaCPAN
         // requests go by the process-wide mode, which this makes at least as strict
         let sources = match &opts.indexes {
             Some(set) => crate::sources::Sources::for_indexes(set),
@@ -898,10 +899,9 @@ impl Engine {
 
     fn execute_roots(&self, targets: Vec<Target>) -> BuildReport {
         let targets: Vec<(String, Option<String>)> = targets.into_iter().map(|t| (t.spec, t.version)).collect();
-        // the targets' trees build in parallel, like dependencies do (they were one after
-        // another: a cpanfile's requires waited for each other); results in argument order
-        // every target's requirement is known before any lookup (Try::Tiny '< 0.30' in the
-        // cpanfile bounds Plack's Try::Tiny too)
+        // the targets' trees build in parallel, like dependencies do; results in argument
+        // order. Every target's requirement is known before any lookup (Try::Tiny '< 0.30'
+        // in the cpanfile bounds Plack's Try::Tiny too)
         if self.global_merge() {
             let mut st = self.state.lock().unwrap();
             for (m, v) in &targets {
@@ -1033,7 +1033,7 @@ impl Engine {
                         return None;
                     }
                     // this requirement narrowed what's wanted while `other` was still
-                    // resolving, so its pick may not fit: look again (PER-117)
+                    // resolving, so its pick may not fit: look again
                     true
                 }
                 ReqState::New { waited } => waited,
@@ -1282,7 +1282,7 @@ impl Engine {
         job.emit(&Event::Resolved { module, dist: &dist.distvname, pathname: dist.pathname.as_deref(), uri });
         // another package of a dist the cpanfile takes from git, a url or a dist path
         // (XML::SAX::DocumentLocator, with XML::SAX pinned to a repo): the pinned build, not
-        // CPAN's, which would be built too and shadow it in the snapshot (PER-122)
+        // CPAN's, which would be built too and shadow it in the snapshot
         if dist.source == crate::dist::Source::Cpan
             && dep.is_none_or(|d| d.git.is_none() && d.url.is_none() && d.dist.is_none())
             && let Some(pinned) = self.picker.cpanfile.get().and_then(|cf| {
@@ -1293,8 +1293,8 @@ impl Engine {
             w.redirect = Some(DepReq::new(&pinned, None, None));
             return self.redirect_poll(w);
         }
-        // a release that needs a newer perl than the cpanfile's requires 'perl' is passed over
-        // (PER-35), by what's known before it's fetched (the artifact's META when it's built,
+        // a release that needs a newer perl than the cpanfile's requires 'perl' is passed over,
+        // by what's known before it's fetched (the artifact's META when it's built,
         // else MetaCPAN's answer if it's cached), then by the archive's META. Each pass of
         // `release_step` is a release; a few, in case META lies
         w.use_ceiling = self.picker.ceiling_applies(&ask, &dist);
@@ -1365,7 +1365,7 @@ impl Engine {
             }
 
             // a dist with no CPAN name by what it's built from: two targets naming the same
-            // archive (a path and a file: url) build it once (PER-192)
+            // archive (a path and a file: url) build it once
             let key = if dist.distvname.is_empty() { source_key(&dist) } else { Some(dist.distvname.clone()) };
             if let Some(key) = key {
                 let mut st = self.state.lock().unwrap();
@@ -1545,8 +1545,8 @@ impl Engine {
 
     /// The cpanfile's build options (configure_args, env) for this dist, when it has any:
     /// set on the module the dist is resolved for, on its main module (DBD::mysql for
-    /// DBD-mysql), wherever it appears in the tree (PER-73), or on a module pinned to this
-    /// release by `dist` (PER-166)
+    /// DBD-mysql), wherever it appears in the tree, or on a module pinned to this
+    /// release by `dist`
     fn build_options(&self, dist: &Dist) -> Option<&crate::cpanfile::ModuleOptions> {
         let cf = self.picker.cpanfile.get()?;
         let pinned = |o: &crate::cpanfile::ModuleOptions| dist.pathname.is_some() && o.dist.as_deref().and_then(|d| crate::dist::check_pause_path(d).ok()) == dist.pathname;
@@ -1602,7 +1602,7 @@ impl Engine {
         !self.opts.rebuild && !dist.distvname.is_empty() && dist.source == Source::Cpan
     }
 
-    /// The dist's build lock (PER-193), for a CPAN release built into the artifact
+    /// The dist's build lock, for a CPAN release built into the artifact
     /// repository. Held while this job fetches, configures, builds and imports the dist,
     /// and let go while it waits for anything else (its dependencies), so two processes
     /// never wait on each other. Err with the dist's name when another process holds it:
@@ -1623,7 +1623,7 @@ impl Engine {
             Ok(Some(l)) => Ok(Some(l)),
             Ok(None) => Err(name.to_string()),
             Err(e) => {
-                // building without it is what bead did before: the first import still wins
+                // building without the lock is safe: the first import still wins
                 self.log.log(&format!("-> can't lock {}: {e}\n", path.display()));
                 Ok(None)
             }
@@ -1642,7 +1642,7 @@ impl Engine {
         dir.join("blib/meta/install.json").is_file().then_some(dir).filter(|d| self.passes_lock(d, dist))
     }
 
-    /// The main CLI with package indexes (PER-239): whether a build in the artifact
+    /// The main CLI with package indexes: whether a build in the artifact
     /// repository may be used as it is, against cpanfile.snapshot.sha256, before a build that
     /// needs it gets it on PERL5LIB. Built from the archive the lock hashes (one built before
     /// bead recorded hashes: by the archive in the download cache, as the project's check
@@ -1650,7 +1650,7 @@ impl Engine {
     /// index), from one it has a hash for. One that doesn't pass is built again from a
     /// download, which is checked, and that build replaces it (`import`). A build from no
     /// PAUSE release (git, a directory) isn't locked by hash. Without indexes, nothing is
-    /// checked here: the project's check after the install is the one it always was.
+    /// checked here: the project's check after the install does it.
     fn passes_lock(&self, dir: &Path, dist: &Dist) -> bool {
         if !self.check_cached.load(std::sync::atomic::Ordering::Relaxed) {
             return true;
@@ -1756,7 +1756,7 @@ impl Engine {
     }
 
     /// Count a module in perl's own lib as core only at `core`'s version: a project's core
-    /// floor (`requires 'perl'`, PER-47), the list its resolver goes by (`App::core`)
+    /// floor (`requires 'perl'`), the list its resolver goes by (`App::core`)
     pub fn set_core_floor(&mut self, core: crate::perl::CoreList) {
         self.picker.set_core(core);
     }
@@ -1786,13 +1786,13 @@ impl Engine {
         let _ = self.integrity.set(hashes);
     }
 
-    /// Refuse a CPAN archive `set_integrity`'s hashes don't list
     /// The main CLI with package indexes: builds in the artifact repository are checked
     /// against the lock before they're used (`passes_lock`)
     pub fn check_cached_builds(&self) {
         self.check_cached.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Refuse a CPAN archive `set_integrity`'s hashes don't list
     pub fn require_hashes(&self) {
         self.require_hashes.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1807,7 +1807,7 @@ impl Engine {
         self.tests_failed.lock().unwrap().clone()
     }
 
-    /// the modules no source could be asked about, with the network errors (PER-164)
+    /// the modules no source could be asked about, with the network errors
     pub fn unreachable(&self) -> BTreeMap<String, Vec<String>> {
         self.unreachable.lock().unwrap().clone()
     }
@@ -1850,7 +1850,7 @@ impl Engine {
 
     /// cpanm's git targets: a shallow clone (a full one to check out a ref) into the work
     /// directory, with its submodules, then built like a local directory. With `commit`
-    /// (the commit the project's snapshot records, or what the ref names now: PER-237), that
+    /// (the commit the project's snapshot records, or what the ref names now), that
     /// commit alone is fetched, or the whole repository when the host won't serve one commit,
     /// and checked out. The build is keyed by the commit it checked out (`source_key`).
     fn git_clone(&self, job: &mut Job, url: &str, rev: Option<&str>, commit: Option<&str>) -> Option<Dist> {
@@ -1994,7 +1994,7 @@ impl Engine {
             let mut ahead = self.fetched_ahead(dist, &uri, &work, level);
             // an archive that fails its hash or to unpack may be a bad copy in the download
             // cache (an error page saved as .tar.gz, a file cut short): it's taken out, and
-            // downloaded once more before the dist fails (PER-149)
+            // downloaded once more before the dist fails
             let mut refetched = false;
             let dir = loop {
                 job.start(Step::Fetch(crate::log::redact_uri(&uri)));
@@ -2049,7 +2049,7 @@ impl Engine {
                         }
                         dist.sha256 = Some(got);
                     }
-                    // a locked archive that can't be hashed can't be checked: not installed (PER-116)
+                    // a locked archive that can't be hashed can't be checked: not installed
                     Err(e) if dist.pathname.as_ref().is_some_and(|p| self.require_hashes.load(std::sync::atomic::Ordering::Relaxed) || self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))) => {
                         let why = format!("Can't hash {name} to check it against cpanfile.snapshot.sha256: {e}; refusing to install it");
                         job.fail(&why, true);
@@ -2132,8 +2132,8 @@ impl Engine {
 
     /// The download cache's copy of `uri`'s archive: PAUSE paths are immutable, so it's
     /// reused across runs. None for an archive that isn't cached (file:, no PAUSE path), or
-    /// whose path would leave the cache (PER-200: a PAUSE path is checked when it's made,
-    /// this is checked again before anything is read, written or deleted)
+    /// whose path would leave the cache (a PAUSE path is checked when it's made, and this
+    /// is checked again before anything is read, written or deleted)
     fn cache_entry(&self, dist: &Dist, uri: &str) -> Option<PathBuf> {
         let p = dist.pathname.as_ref().filter(|_| !uri.starts_with("file:"))?;
         let root = self.cache_dir.join("dists");
@@ -2190,7 +2190,7 @@ impl Engine {
     /// What the run has of a module without building it, and the version it counts at:
     /// the answer to "is it there already". What the run built isn't asked here: a build
     /// goes to the artifact repository or into the lib, and a module with a task is that
-    /// task's to answer (`install_dep`). Two things are read from disk, in @INC's order:
+    /// task's to answer (`req_poll`). Two things are read from disk, in @INC's order:
     ///
     /// - the lib the run installs into (cpanm's local::lib or site lib, `-L DIR`'s lib,
     ///   perl's whole @INC for an install that isn't self-contained). Other tools install
@@ -2523,7 +2523,7 @@ impl Engine {
     /// (`dynamic_config: 0`, so they're exactly what MYMETA will say) start at once: they
     /// configure and build while this dist does, and a long build deep in the tree
     /// (Net-SSLeay under LWP-Protocol-https) starts before the dists above it have
-    /// configured (PER-36). The dependency step then finds them done or in progress
+    /// configured. The dependency step then finds them done or in progress
     /// ("Already tried").
     fn build_start(&self, mut w: Box<Work>) -> Next {
         let (Some(dir), id, depth) = (w.dir.clone(), w.id, w.depth) else { return Next::Done(w, DepOutcome::Failed) };
@@ -2697,7 +2697,7 @@ impl Engine {
         let stuff = stuff.as_str();
         let job = &mut w.job;
         // provides, as cpanm does it: after configure, before the build generates files
-        // (a artifact needs them whatever its source: they're how it's found again)
+        // (an artifact needs them whatever its source: they're how it's found again)
         b.provides = if ((b.has_meta || b.has_skeleton) && dist.source == Source::Cpan) || self.opts.artifact_repo.is_some() { Some(self.provides_for(dir, &b.meta)) } else { None };
 
         let mut want_phases: Vec<&str> = if self.opts.notest && !self.deps_only(depth) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
@@ -2788,9 +2788,9 @@ impl Engine {
             self.scan_nodes.lock().unwrap().push((id, parent, name, dist.pathname.clone()));
         }
 
-        // a artifact without tests needs only its build requires to run make; the runtime
+        // an artifact without tests needs only its build requires to run make; the runtime
         // ones install alongside the build and must be done before the artifact is saved
-        // (PER-53: Moose's make waited ~400ms on Class::Load::XS's chain it doesn't use)
+        // (Moose's make would otherwise wait on Class::Load::XS's chain, which it doesn't use)
         let split = self.opts.no_staging
             && self.opts.notest
             && self.opts.jobs > 1
@@ -3117,9 +3117,8 @@ impl Engine {
     }
 
     /// cpanm's save_meta: blib/meta installed with ExtUtils::Install into
-    /// lib/perl5/$archname/.meta/$distvname, under sudo with --sudo (PER-103: bead wrote it
-    /// itself, and into a root-owned lib that failed without a word). A failure is logged, as
-    /// in cpanm, and doesn't fail the install.
+    /// lib/perl5/$archname/.meta/$distvname, under sudo with --sudo, so a root-owned lib takes it
+    /// too. A failure is logged, as in cpanm, and doesn't fail the install.
     fn install_meta(&self, job: &Job, dir: &Path, distvname: &str) {
         let dest = self.meta_root().join(distvname);
         let mut cmd = vec![self.perl.path.display().to_string(), "-MExtUtils::Install=install".into(), "-e".into(), "install({ 'blib/meta' => shift })".into(), dest.display().to_string()];
@@ -3162,7 +3161,7 @@ impl Engine {
     }
 
     /// Record the install (cpanm's .meta/<dist>/install.json in the lib, for CPAN dists)
-    /// and publish the build as an artifact when there's a artifact repository. Returns the artifact.
+    /// and publish the build as an artifact when there's an artifact repository. Returns the artifact.
     #[allow(clippy::too_many_arguments)]
     fn save_meta(
         &self,
@@ -3182,7 +3181,7 @@ impl Engine {
         }
         // a dist that's no PAUSE path (a URL, a file, a directory) and has no META is named
         // by its configure's MYMETA, as its build's lines are, not by a guess from its
-        // archive's name (PER-180: a VERSION_FROM that EUMM can't read is version 0). With
+        // archive's name (a VERSION_FROM that EUMM can't read is version 0). With
         // a META the archive's name stays (a patched Foo-1.0-patched.tar.gz) when it's the
         // dist's: a tag's archive (GitHub's v1.0.tar.gz) says nothing of what's in it
         let by_meta = dist.pathname.is_none() && !meta_name.is_empty() && (!dist.distvname.starts_with(meta_name) || !["META.json", "META.yml"].iter().any(|f| dir.join(f).is_file()));
@@ -3220,14 +3219,14 @@ impl Engine {
         let mut json = json;
         // what a build that's no PAUSE release was made from (its owner directory is named
         // by it), and for a directory what was in it (`dir_fingerprint`): the build is
-        // made again once that changes (PER-150)
+        // made again once that changes
         if dist.pathname.is_none() {
             json["source"] = source_key(dist).into();
             if let Some(d) = dist.dir.as_ref().filter(|_| dist.git.is_none()) {
                 json["source_fingerprint"] = crate::store::dir_fingerprint(d).into();
             }
         }
-        // where a git build came from: a cpanfile's git/ref picks builds by it (PER-90)
+        // where a git build came from: a cpanfile's git/ref picks builds by it
         if let Some(g) = &dist.git {
             json["git"] = g.clone().into();
             json["git_ref"] = dist.git_ref.clone().into();
@@ -3235,7 +3234,7 @@ impl Engine {
                 json["git_rev"] = c.clone().into();
             }
         }
-        // made with the cpanfile's build options: only a project asking for them uses it (PER-73)
+        // made with the cpanfile's build options: only a project asking for them uses it
         if let Some(o) = self.build_options(dist) {
             json["build_key"] = o.build_key().into();
             json["build_options"] = o.build_options_json();
@@ -3250,7 +3249,7 @@ impl Engine {
         std::fs::create_dir_all(&blib_meta).with_context(|| format!("creating {}", blib_meta.display()))?;
         std::fs::write(blib_meta.join("install.json"), json.to_string())?;
         save_mymeta(dir, &blib_meta)?;
-        // a artifact's lib is thrown away; rollout installs .meta from the artifact (PER-46)
+        // an artifact's lib is thrown away; rollout installs .meta from the artifact
         if from_cpan && self.opts.artifact_repo.is_none() {
             self.install_meta(job, dir, &distvname);
         }
@@ -3348,7 +3347,7 @@ impl Engine {
             let mut bins = vec![];
             for a in &job.closure {
                 // a pure-Perl build's blib/arch has only MakeMaker's .exists files: left off,
-                // each perl the step runs has one directory fewer to look through (PER-171)
+                // each perl the step runs has one directory fewer to look through
                 if self.arch_has_files(a) {
                     libs.push(a.join("blib/arch").display().to_string());
                 }
@@ -3405,8 +3404,8 @@ impl Engine {
         (self.slot_level(urgent, dir, step), rank)
     }
 
-    /// Who gets a free build slot first (PER-36): what some dist needs before it can
-    /// configure (PER-84); then configure steps, which find the rest of the tree, so a long
+    /// Who gets a free build slot first: what some dist needs before it can
+    /// configure; then configure steps, which find the rest of the tree, so a long
     /// build deep in it starts sooner; then builds that compile C, the longest steps; then
     /// the rest.
     fn slot_level(&self, urgent: bool, dir: &Path, step: StepKind) -> usize {
@@ -3440,7 +3439,6 @@ impl Engine {
         t.1 += 1;
     }
 
-    /// Run a configure or test command (the step that runs it holds a build slot)
     /// A step timed out: say why, and with the main CLI's output too, where the step's
     /// failure alone wouldn't tell a timeout from a failure (cpanm's front end keeps it to
     /// what -q hides, as cpanm does)
@@ -3448,6 +3446,7 @@ impl Engine {
         job.fail(&runner::timeout_message(secs), self.opts.ui == crate::event::Ui::MainCli);
     }
 
+    /// Run a configure or test command (the step that runs it holds a build slot)
     fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
         let t = if timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(timeout)) } else { None };
         runner::run(&self.log, spec, t)
@@ -3546,7 +3545,7 @@ impl Engine {
 
     /// A configure step's spec with Bead::HasCompiler loaded, once the probe found a compiler.
     /// Its runtime goes first on PERL5LIB, and as -I in PERL5OPT only when its path has no
-    /// whitespace: perl splits PERL5OPT on it, which broke every Makefile.PL there. A ':' in
+    /// whitespace: perl splits PERL5OPT on it, which would break every Makefile.PL there. A ':' in
     /// it (PERL5LIB's separator) leaves the step without it: it only saves time.
     fn with_has_compiler(&self, mut spec: Spec) -> Spec {
         let Some(Some(rt)) = self.cc_ok.get() else { return spec };
@@ -3604,7 +3603,7 @@ impl Engine {
 
     /// `make [-jN]`, and for a MakeMaker Makefile `MKPATH=mkdir -p`: EUMM's MKPATH is
     /// `perl -MExtUtils::Command -e mkpath` (File::Path::mkpath, mode 0777 under the umask,
-    /// as mkdir -p), run once per blib directory, ~10 perl start-ups per dist (PER-86).
+    /// as mkdir -p), run once per blib directory, ~10 perl start-ups per dist.
     /// A macro on make's command line reaches sub-makes too.
     fn make_cmd(&self, dir: &Path, j: Option<usize>) -> Vec<String> {
         let mut cmd = vec![self.make.clone()];
@@ -3621,9 +3620,10 @@ impl Engine {
     /// `#` keeps it silent), not to warn about compound tokens split by a macro. Perl's
     /// headers set it off (STMT_START/STMT_END as `({ ... })`, the hash macros), and clang
     /// takes a while to print them all: Moose's make, 851 warnings and a 1.6MB log, takes
-    /// ~0.58s -> ~0.46s at -j8, and each smaller XS dist's 10-40ms less (PER-55). Only for a compiler that takes the
-    /// flag without a word (an older clang would warn about an unknown option, and fail with
-    /// -Werror; gcc ignores the variable), and not over the user's own CCC_OVERRIDE_OPTIONS.
+    /// ~0.58s -> ~0.46s at -j8, and each smaller XS dist's 10-40ms less. Only for a compiler
+    /// that takes the flag without a word (an older clang would warn about an unknown
+    /// option, and fail with -Werror; gcc ignores the variable), and not over the user's own
+    /// CCC_OVERRIDE_OPTIONS.
     fn mute_token_split(&self) -> bool {
         *self.cc_quiet.get_or_init(|| {
             if self.opts.settings.disabled("quiet-cc") || std::env::var_os("CCC_OVERRIDE_OPTIONS").is_some() || self.opts.pure_perl {
@@ -3805,8 +3805,6 @@ impl Engine {
         if ok { Ok(true) } else { Err(format!("{} install failed. See {} for details.", if mb { "./Build" } else { "make" }, self.log.path.display())) }
     }
 
-    // ---- uninstall ----------------------------------------------------------------
-
 }
 
 /// What a dist without a CPAN name is built from, the same for a path and a `file:` url
@@ -3814,7 +3812,7 @@ impl Engine {
 /// its url
 fn source_key(dist: &Dist) -> Option<String> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string();
-    // by the commit checked out (PER-237): a branch's new commits are a new build, and two
+    // by the commit checked out: a branch's new commits are a new build, and two
     // refs naming one commit one build
     if let Some(g) = &dist.git {
         return Some(match &dist.git_rev {
@@ -3835,7 +3833,7 @@ fn source_key(dist: &Dist) -> Option<String> {
 
 /// A local cpanfile url as a path (CpanFile::load made it absolute): its real path, so two
 /// urls naming one file (through a symlinked directory) are one source, and pin the same
-/// artifact (PER-192). Another url as it is.
+/// artifact. Another url as it is.
 pub(crate) fn local_url(url: &str) -> String {
     match crate::http::file_url_path(url).and_then(Result::ok) {
         Some(p) => std::fs::canonicalize(&p).unwrap_or(p).display().to_string(),
@@ -3847,7 +3845,7 @@ pub(crate) fn local_url(url: &str) -> String {
 /// archive's directory in the work directory: `_` and a hash of what it's built from
 /// (`source_key`), so two sources whose archives or dists have the same name (GitHub's
 /// One/archive/v1.0.tar.gz and Two/archive/v1.0.tar.gz, two checkouts of a Foo-0.01) are two
-/// builds (PER-150). A release with a PAUSE path and no author (a flat DarkPAN) stays in
+/// builds. A release with a PAUSE path and no author (a flat DarkPAN) stays in
 /// `_`, where an older bead put all of these: what's there is still read.
 fn source_owner(dist: &Dist) -> String {
     match source_key(dist).filter(|_| dist.pathname.is_none()) {
@@ -3876,7 +3874,7 @@ fn access_w(p: &Path) -> bool {
 /// Tarballs from the public CPAN mirror network share one cache namespace (a PAUSE path
 /// names the same file on all of them). Any other mirror (a darkpan) gets its own, keyed by
 /// its whole base URL: two on one host (https://host/teamA, https://host/teamB) may each
-/// have a different A/AU/AUTHOR/Priv-1.0.tar.gz (PER-149). One at a host's root over https,
+/// have a different A/AU/AUTHOR/Priv-1.0.tar.gz. One at a host's root over https,
 /// without credentials, is named by its host; any other (another scheme, a path,
 /// credentials) is its host and path plus a hash of the whole base URL, scheme and
 /// credentials included, which never appear in the name: http://host and https://host
@@ -3916,8 +3914,8 @@ pub(crate) fn mirror_archive(cache_dir: &Path, mirror: &str, pathname: &str) -> 
 }
 
 /// Where a dist's archive goes in the work directory, and what keys its lookahead fetch:
-/// the author's directory and the file name, so two authors' Foo-1.0.tar.gz don't meet
-/// (PER-147): AUTHOR/Foo-1.0.tar.gz, a directory a file name without an author can't be.
+/// the author's directory and the file name, so two authors' Foo-1.0.tar.gz don't meet:
+/// AUTHOR/Foo-1.0.tar.gz, a directory a file name without an author can't be.
 /// An archive that's no PAUSE release goes by where it's from (`source_owner`), so two
 /// URLs' v1.0.tar.gz don't meet either.
 pub(super) fn work_name(dist: &Dist, name: &str) -> String {
@@ -4103,8 +4101,6 @@ fn is_makemaker_makefile(dir: &Path) -> bool {
     String::from_utf8_lossy(&head[..n]).contains("generated automatically by MakeMaker")
 }
 
-/// cpanm's --auto-cleanup: remove work directories (`<epoch>.<pid>`) older than `days`;
-/// 0 keeps them all
 /// A new run's work directory: `<epoch>.<pid>`, as cpanm names it, or `<epoch>.<pid>.<n>`
 /// when an earlier engine run of this process took that name in the same second
 fn new_work_dir(work: &Path, now: u64) -> std::io::Result<PathBuf> {
@@ -4121,6 +4117,8 @@ fn new_work_dir(work: &Path, now: u64) -> std::io::Result<PathBuf> {
     unreachable!()
 }
 
+/// cpanm's --auto-cleanup: remove work directories (`<epoch>.<pid>`) older than `days`;
+/// 0 keeps them all
 fn prune_work_dirs(work: &Path, days: u64) {
     if days == 0 {
         return;
@@ -4138,9 +4136,8 @@ fn prune_work_dirs(work: &Path, days: u64) {
     }
 }
 
-/// A file on cpan.metacpan.org is also tried on www.cpan.org, after: one CDN edge has
-/// served 404 for a single file it has (Test-Fatal-0.019, to GitHub's runners, on every
-/// try) while the other served it
+/// A file on cpan.metacpan.org is also tried on www.cpan.org, after: a CDN edge can keep
+/// serving 404 for a file the other host serves
 fn with_cpan_fallback(uris: &[String]) -> Vec<String> {
     let mut out = uris.to_vec();
     for u in uris {
@@ -4233,7 +4230,7 @@ mod tests {
         assert_eq!(source_owner(&git), source_owner(&other), "a git build by its repository, not its clone");
         other.git_ref = Some("v2".into());
         assert_ne!(source_owner(&git), source_owner(&other));
-        // PER-237: by the commit checked out, whichever ref named it
+        // by the commit checked out, whichever ref named it
         let c = "3f2a9c1e0b5d4a6f7e8c9d0a1b2c3d4e5f6a7b8c";
         git.git_rev = Some(c.into());
         other.git_rev = Some(c.into());
@@ -4311,7 +4308,7 @@ mod tests {
     }
 
     /// A configure that writes only MYMETA.yml: blib/meta gets it as MYMETA.json, and an
-    /// artifact without that copy is read from the YAML (PER-152).
+    /// artifact without that copy is read from the YAML.
     #[test]
     fn yaml_only_mymeta_is_saved_as_json() {
         let d = std::env::temp_dir().join(format!("bead-mymeta-yml-{}", std::process::id()));
@@ -4396,7 +4393,7 @@ mod tests {
     #[test]
     fn cache_namespace_keys_by_mirror() {
         let p = "/authors/id/A/AU/AUTHOR/Priv-1.0.tar.gz";
-        // the public mirrors share one namespace, as they always did
+        // the public mirrors share one namespace
         for m in ["https://www.cpan.org", "http://cpan.metacpan.org", "https://fastly.metacpan.org", "http://www.cpan.org/pub/CPAN", "https://backpan.perl.org"] {
             assert_eq!(cache_namespace(&format!("{m}{p}")), "cpan", "{m}");
         }

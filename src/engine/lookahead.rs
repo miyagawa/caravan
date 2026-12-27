@@ -1,11 +1,11 @@
-//! Lookahead (PER-131): when a dist is unpacked, the requirements its META declares are
-//! looked up in the index, downloaded and unpacked on a small pool of I/O threads, and so
-//! are theirs, while the builds run. Nothing is configured or built here: a dist is built
-//! only when a dependency step asks for it (PER-67 built guesses, which cost more than it
-//! saved), and that step's fetch then finds the archive unpacked, or waits for the unpack
-//! in progress. Only `requires` count, and only what resolves from an index already loaded
-//! (the snapshot's or the mirror's 02packages); anything else is left to the dist's own
-//! lookup. `BEAD_DISABLE=lookahead` turns it off.
+//! Lookahead: when a dist is unpacked, the requirements its META declares are looked up in
+//! the index, downloaded and unpacked on a small pool of I/O threads, and so are theirs,
+//! while the builds run. Nothing is configured or built here: a dist is built only when a
+//! dependency step asks for it (building guesses costs more than it saves), and that step's
+//! fetch then finds the archive unpacked, or waits for the unpack in progress. Only
+//! `requires` count, and only what resolves from an index already loaded (the snapshot's or
+//! the mirror's 02packages); anything else is left to the dist's own lookup.
+//! `BEAD_DISABLE=lookahead` turns it off.
 
 use super::*;
 
@@ -37,8 +37,8 @@ impl Engine {
                 loop {
                     let next = rx.lock().unwrap().recv();
                     let Ok((module, version)) = next else { break };
-                    // once the install is done the rest of the queue is dropped
-                    // a panic only costs this guess (the dist's own fetch reports it): the
+                    // once the install is done the rest of the queue is dropped.
+                    // A panic only costs this guess (the dist's own fetch reports it): the
                     // worker goes on, and the scope doesn't panic again when it ends
                     if self.ahead.lock().unwrap().is_some() {
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.look_ahead(&module, &version)));

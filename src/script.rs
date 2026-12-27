@@ -1,7 +1,7 @@
-//! `bead run` for scripts (PER-72), as `uv run` does with inline metadata: a script with a
+//! `bead run` for scripts, as `uv run` does with inline metadata: a script with a
 //! `=begin cpanfile` block, or run with `--with`, gets its own cached environment, a hidden
-//! project in `$BEAD_HOME/scripts/<hash>`, installed into the artifact repository and run with exec's
-//! isolation. Inside a project without either, `bead run` stays the project's.
+//! project in `$BEAD_HOME/scripts/<hash>`, installed into the artifact repository and run
+//! with exec's isolation. Inside a project without either, `bead run` stays the project's.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,7 +18,7 @@ pub struct RunArgs {
     /// `--script`: the target is a script file (the `#!/usr/bin/env -S bead run --script` form)
     pub script: bool,
     /// `--frozen`: a project's run installs only what cpanfile.snapshot pins, and fails
-    /// rather than write it (PER-136)
+    /// rather than write it
     pub frozen: bool,
     /// `--test` / `--no-test`: whether the install a run makes first runs tests (None:
     /// bead.toml's `test`, else off)
@@ -262,15 +262,15 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     crate::project::run_from_main_cli(ctx, args)
 }
 
-/// `bead run --with` in a project (PER-139): one environment of the project's modules and the
+/// `bead run --with` in a project: one environment of the project's modules and the
 /// extras. Its cpanfile is the project's with the `--with` lines added, its snapshot starts as
 /// the project's, and every version the project's snapshot pins is a hard pin, so the extras
 /// and what they need are added and nothing of the project's changes; a requirement the
 /// snapshot rules out stops the run, naming both versions. It's built with the project's perl
 /// and distroprefs and its feature selection. Nothing goes into the project's files: the
 /// environment is a hidden one in `$BEAD_HOME/scripts/<hash>`, named by the project's
-/// cpanfile and snapshot, the extras, the features, the perl and pure-Perl builds or not, so changing any of them
-/// gets another one. `project` is entered and installed (`prepare_run`).
+/// cpanfile and snapshot, the extras, the features, the perl and pure-Perl builds or not, so
+/// changing any of them gets another one. `project` is entered and installed (`prepare_run`).
 pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     let p = project.project();
     let fail = |msg: String, code: u8| {
@@ -366,7 +366,8 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
 }
 
 /// The environment `--with` adds to a project: named by its cpanfile (the project's and the
-/// extras), the project's snapshot, the features and the perl (`env.json`'s record of it)
+/// extras), the project's snapshot, the features, the perl (`env.json`'s record of it) and
+/// pure-Perl builds or not
 fn layer_dir(cpanfile: &str, snapshot: &[u8], features: &[String], perl: &serde_json::Value, pure_perl: &crate::context::PurePerl) -> PathBuf {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
@@ -614,7 +615,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// B13: a `#!/usr/bin/env -S bead run --script` file runs as perl's main program
+    /// a `#!/usr/bin/env -S bead run --script` file runs as perl's main program
     #[test]
     fn run_script_as_main() {
         let dir = std::env::temp_dir().join(format!("bead-run-script-{}", std::process::id()));
@@ -630,7 +631,7 @@ mod tests {
         assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
-    /// PER-139: what the environment --with adds to a project must keep
+    /// what the environment --with adds to a project must keep
     #[test]
     fn layer_checks() {
         use crate::snapshot::{Snapshot, SnapshotDist};
