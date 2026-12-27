@@ -97,7 +97,7 @@ pub(super) struct Extra<'a>(&'a Sched, pub usize);
 impl Drop for Extra<'_> {
     fn drop(&mut self) {
         if self.1 > 0 {
-            self.0.q.lock().unwrap().cpu_free += self.1;
+            self.0.lock().cpu_free += self.1;
             self.0.cv.notify_all();
         }
     }
@@ -162,6 +162,16 @@ impl Sched {
     }
 }
 
+/// Tells the workers to stop once they have nothing to run, when dropped
+struct StopWorkers<'a>(&'a Sched);
+
+impl Drop for StopWorkers<'_> {
+    fn drop(&mut self) {
+        self.0.lock().stop = true;
+        self.0.cv.notify_all();
+    }
+}
+
 impl Engine {
     /// Run `run` with the worker pool up: `jobs` build slots, and threads enough for them,
     /// the first steps and the bookkeeping between. Returns when `run` has, and every task
@@ -181,13 +191,12 @@ impl Engine {
                 spawned.expect("can't start a worker thread");
             }
         }
+        // the workers stop when this returns, and when `run` panics: the scope waits for
+        // them either way
+        let _stop = StopWorkers(&self.sched);
         let out = run();
         self.sched.drain();
-        let mut q = self.sched.lock();
-        q.stop = true;
-        crate::trace::mark(|| format!("workers: peak {} of {workers} busy", q.peak));
-        drop(q);
-        self.sched.cv.notify_all();
+        crate::trace::mark(|| format!("workers: peak {} of {workers} busy", self.sched.lock().peak));
         out
     }
 

@@ -3424,7 +3424,7 @@ impl Engine {
         let rank = if self.opts.settings.disabled("chain-first") {
             0
         } else {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let own = match (step, st.builds.get(&id)) {
                 (_, None) => 0,
                 (StepKind::Configure, _) => st.remaining_ms(id),
@@ -3432,7 +3432,7 @@ impl Engine {
             };
             st.chain_ms(id, own)
         };
-        let urgent = !self.opts.settings.disabled("config-first") && (urgent || self.urgent.lock().unwrap().contains(&id));
+        let urgent = !self.opts.settings.disabled("config-first") && (urgent || self.urgent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id));
         (self.slot_level(urgent, dir, step), rank)
     }
 
@@ -3454,7 +3454,7 @@ impl Engine {
     /// A step that held a build slot finished: record how far its dist got and how long it took
     fn step_done(&self, task: Option<TaskId>, step: StepKind, ms: u64) {
         let Some(task) = task else { return };
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(b) = st.builds.get_mut(&task) else { return };
         let kind = match step {
             StepKind::Configure => {
