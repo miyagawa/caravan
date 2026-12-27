@@ -1549,7 +1549,13 @@ line before it says what it removed, so that goes on a line of its own.
   checksums and `.bead/env.json` included; `bead lib install -L DIR Foo` adds to a lib
   and never replaces one. The new lib is built next to `local/` and its entries renamed
   into place (`swap_rollout`), with the old ones moved aside and put back if a rename
-  fails, so a failed rollout leaves `local/` as it was and nothing beside it.
+  fails, so a failed rollout leaves `local/` as it was and nothing beside it. The user's
+  own files in `bin/` and `man/` are hard-linked into the new lib, and stay in `local/`
+  until the swap. A rollout holds an flock on the directory that holds the lib (no lock
+  file is made; the front ends take it too), so two at once run one after the other, and
+  the second finds the first's mark. Under that lock, what a killed rollout left is
+  cleared first (`recover_rollouts`): its `.local.tmp-<pid>` is removed, and a
+  `.local.old-<pid>`, which means a swap that didn't finish, is put back.
 - `bead install --frozen --local` is the deploy step (`--deployment` is an alias, as in
   Carton). It never resolves or writes the snapshot, fails when there's none or
   the cpanfile needs something it doesn't pin, and builds whatever is missing from the

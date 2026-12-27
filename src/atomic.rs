@@ -131,6 +131,23 @@ impl FileLock {
         }
         Ok(FileLock(f))
     }
+
+    /// Wait for the lock on the directory `dir` itself: nothing is made in it. The processes
+    /// started while it's held inherit it, so one that outlives a killed bead still holds
+    /// the lock while it works.
+    pub fn take_dir(dir: &Path) -> std::io::Result<FileLock> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open(dir)?;
+        // SAFETY: flock and fcntl on an fd this File owns
+        unsafe {
+            if libc::flock(f.as_raw_fd(), libc::LOCK_EX) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let flags = libc::fcntl(f.as_raw_fd(), libc::F_GETFD);
+            libc::fcntl(f.as_raw_fd(), libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+        }
+        Ok(FileLock(f))
+    }
 }
 
 impl Drop for FileLock {

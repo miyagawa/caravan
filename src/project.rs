@@ -3137,15 +3137,20 @@ impl App {
         let meta = !self.is_carmel();
         let mark = rollout_mark(&self.perl().archname, arts, meta);
         let owner = self.check_rollout_owner(&base)?;
+        // build next to it and swap its entries in with renames, so local/ never has a
+        // half-written lib/perl5 (Carmel #67); next to the directory itself when local/ is a
+        // link, so the renames stay on its file system
+        let real = std::fs::canonicalize(&base).or_else(|_| std::path::absolute(&base)).unwrap_or_else(|_| base.clone());
+        // one rollout into a lib at a time, the front ends' too: the lock is on the
+        // directory that holds the lib, so it leaves no file. A file system that can't lock
+        // a directory goes without.
+        let _lock = real.parent().and_then(|d| crate::atomic::FileLock::take_dir(d).ok());
+        recover_rollouts(&real);
         if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
             return Ok(());
         }
         check_rollout_target(&base, self.front)?;
-        // build next to it and swap its entries in with renames, so local/ never has a
-        // half-written lib/perl5 (Carmel #67); next to the directory itself when local/ is a
-        // link, so the renames stay on its file system
-        let real = std::fs::canonicalize(&base).unwrap_or_else(|_| base.clone());
-        let tmp = real.with_file_name(format!(".local.tmp-{}", std::process::id()));
+        let tmp = rollout_scratch(&real, "tmp");
         let _ = std::fs::remove_dir_all(&tmp);
         let archname = self.perl().archname.clone();
         use crate::event::RolloutLines;
@@ -3201,17 +3206,26 @@ impl App {
             self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
         }
         // what's in bin/ and man/ that no artifact of the last rollout installed is kept
-        // (Carton #248): moved into the new lib unless the new one writes the same path
-        for rel in kept_files(&base) {
-            let to = tmp.join(&rel);
-            if std::fs::symlink_metadata(&to).is_err() {
-                if let Some(d) = to.parent() {
-                    std::fs::create_dir_all(d)?;
+        // (Carton #248): linked into the new lib unless the new one writes the same path.
+        // The files themselves stay in `base` until the swap, so a swap that fails or is
+        // interrupted leaves them there.
+        let swapped = (|| -> Result<()> {
+            for rel in kept_files(&base) {
+                let (from, to) = (base.join(&rel), tmp.join(&rel));
+                if std::fs::symlink_metadata(&to).is_err() {
+                    if let Some(d) = to.parent() {
+                        std::fs::create_dir_all(d)?;
+                    }
+                    if std::fs::hard_link(&from, &to).is_err() {
+                        match std::fs::read_link(&from) {
+                            Ok(target) => std::os::unix::fs::symlink(target, &to)?,
+                            Err(_) => drop(std::fs::copy(&from, &to)?),
+                        }
+                    }
                 }
-                std::fs::rename(base.join(&rel), &to)?;
             }
-        }
-        let swapped = swap_rollout(&base, &tmp);
+            swap_rollout(&base, &tmp, &rollout_scratch(&real, "old"))
+        })();
         let _ = std::fs::remove_dir_all(&tmp);
         swapped
     }
@@ -3509,11 +3523,46 @@ fn check_rollout_target(dir: &Path, front: Front) -> Result<()> {
 /// where it is. The mark goes last, so a lib half-swapped isn't taken for a finished one.
 const ROLLOUT_ENTRIES: [&str; 6] = ["lib/perl5", "bin", "man", ".carmel", ROLLOUT_OWNER, ROLLOUT_MARK];
 
+/// A directory next to the lib `real` for a rollout's work: `.local.tmp-<pid>` (the new lib)
+/// and `.local.old-<pid>` (the old entries, during the swap) for local/
+fn rollout_scratch(real: &Path, kind: &str) -> PathBuf {
+    let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    real.with_file_name(format!(".{name}.{kind}-{}", std::process::id()))
+}
+
+/// Clear what rollouts into `real` that were killed left next to it; the caller holds the
+/// lock, so none of it is a running rollout's. A new lib (`tmp`) is removed. Old entries
+/// (`old`) mean a swap that didn't finish: each goes back in place of what the swap had put
+/// there, so the lib is as it was before, the mark and the user's own files included.
+fn recover_rollouts(real: &Path) {
+    let (Some(dir), Some(name)) = (real.parent(), real.file_name()) else { return };
+    let name = name.to_string_lossy();
+    let (tmp, old) = (format!(".{name}.tmp-"), format!(".{name}.old-"));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with(&old) {
+            for entry in ROLLOUT_ENTRIES {
+                if std::fs::symlink_metadata(e.path().join(entry)).is_ok() {
+                    let at = real.join(entry);
+                    if std::fs::remove_dir_all(&at).is_err() {
+                        let _ = std::fs::remove_file(&at);
+                    }
+                    let _ = std::fs::rename(e.path().join(entry), at);
+                }
+            }
+        }
+        if n.starts_with(&old) || n.starts_with(&tmp) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// Swap the rollout's entries of `base` for the new lib's in `tmp`: the old ones are moved
-/// aside and put back if a rename fails, so a failed swap leaves `base` as it was.
-fn swap_rollout(base: &Path, tmp: &Path) -> Result<()> {
-    let old = tmp.with_file_name(format!(".local.old-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&old);
+/// aside into `old` and put back if a rename fails, so a failed swap leaves `base` as it
+/// was. Once the swap is done `old` moves into `tmp`, for the caller to remove with it: an
+/// `old` that's found later is a swap that didn't finish (recover_rollouts).
+fn swap_rollout(base: &Path, tmp: &Path, old: &Path) -> Result<()> {
+    let _ = std::fs::remove_dir_all(old);
     std::fs::create_dir_all(old.join("lib"))?;
     let mut moved: Vec<&str> = vec![];
     let mut placed: Vec<&str> = vec![];
@@ -3541,10 +3590,12 @@ fn swap_rollout(base: &Path, tmp: &Path) -> Result<()> {
         for m in moved {
             let _ = std::fs::rename(old.join(m), base.join(m));
         }
-        let _ = std::fs::remove_dir_all(&old);
+        let _ = std::fs::remove_dir_all(old);
         bail!("Can't move the new lib into {}: {e}\n", base.display());
     }
-    let _ = std::fs::remove_dir_all(&old);
+    if std::fs::rename(old, tmp.join(".old")).is_err() {
+        let _ = std::fs::remove_dir_all(old);
+    }
     Ok(())
 }
 
