@@ -2851,7 +2851,8 @@ impl Engine {
     }
 
     /// A dist that lists its own packages as prereqs (Bundle::CPAN does) can't have them
-    /// installed first: they're dropped, as cpanminus PR #503 does
+    /// installed first: they're dropped, as cpanminus PR #503 does, when the dist has the
+    /// package's own .pm file
     fn drop_own_packages(&self, job: &mut Job, dir: &Path, b: &Build, deps: &mut Vec<Dep>) {
         // a .pm file that could hold the package, before reading packages (a perl run)
         let files = || crate::pmfile::list_files(dir);
@@ -2870,7 +2871,17 @@ impl Engine {
                 self.provides_for(dir, &b.meta)
             }
         };
-        let mut mine: Vec<String> = deps.iter().filter(|d| d.module != "perl" && own.contains_key(&d.module)).map(|d| d.module.clone()).collect();
+        // its own: the package's .pm is in the dist (Foo/Bar.pm, or Bar.pm at the top). A
+        // package the dist declares in some other file (AppConfig-MyFile's MyFile.pm adds a
+        // method to `package AppConfig`) belongs to another dist, which is still needed
+        let is_own = |d: &Dep| {
+            own.get(&d.module).is_some_and(|p| {
+                let path = format!("{}.pm", d.module.replace("::", "/"));
+                let leaf = path.rsplit('/').next().unwrap_or(&path);
+                p.file == path || p.file.ends_with(&format!("/{path}")) || p.file == leaf
+            })
+        };
+        let mut mine: Vec<String> = deps.iter().filter(|d| d.module != "perl" && is_own(d)).map(|d| d.module.clone()).collect();
         if mine.is_empty() {
             return;
         }
