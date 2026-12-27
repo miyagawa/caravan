@@ -28,6 +28,12 @@ my $wrapper = sub {
 };
 $wrapper->($root->child("versions/$_/bin/perl"), $_) for qw(a b c);
 $wrapper->($root->child("versions/a/bin/prove"), "a-prove");
+# a command of plenv's perl's that the shell's PATH has ahead of the shims, too
+my $pre = Path::Tiny->tempdir;
+for ([$root->child("versions/a/bin/hello"), "plenv"], [$pre->child("hello"), "shell"]) {
+    $_->[0]->spew("#!/bin/sh\necho '$_->[1] hello'\n");
+    chmod 0755, $_->[0];
+}
 $root->child("versions/perl-c/bin")->mkpath;
 $root->child("version")->spew("a\n");
 my $shim = <<"SH";
@@ -57,7 +63,7 @@ $app->write_file("show.pl", $show);
 $app->dir->child("sub")->mkpath;
 $app->write_file("sub/show.pl", $show);
 
-my %plenv = (PLENV_ROOT => "$root", PATH => "$root/shims:$ENV{PATH}");
+my %plenv = (PLENV_ROOT => "$root", PATH => "$pre:$root/shims:$ENV{PATH}");
 my $with = sub {
     my ($env, @cmd) = @_;
     local @ENV{keys %plenv} = values %plenv;
@@ -91,7 +97,10 @@ my @path = split /:/, $app->stdout =~ s/\n\z//r;
 my ($art) = grep { $path[$_] !~ m{^\Q$root\E/} && -x "$path[$_]/prove" && $path[$_] =~ /\Q@{[$app->dir->basename]}\E|bead-home/ } 0..$#path;
 my ($ver) = grep { $path[$_] eq "$root/versions/a/bin" } 0..$#path;
 my ($shims) = grep { $path[$_] eq "$root/shims" } 0..$#path;
-ok defined $art && defined $ver && defined $shims && $art < $ver && $ver < $shims, "PATH: the project's bin, plenv's perl's, then the shims" or diag $app->stdout;
+my ($shell) = grep { $path[$_] eq "$pre" } 0..$#path;
+ok defined $art && defined $ver && defined $shims && defined $shell && $art < $shell && $shell < $ver && $ver == $shims - 1, "PATH: the project's bin, the shell's PATH up to the shims, plenv's perl's, then the shims" or diag $app->stdout;
+$with->({}, $bead, "exec", "hello");
+is $app->stdout, "shell hello\n", "a command ahead of the shims in the shell's PATH still wins";
 $with->({}, $bead, "exec", "prove");
 is $app->stdout, "project prove\n", "the project's prove, not plenv's";
 
@@ -106,7 +115,7 @@ is $ran->(), "a a a", "after a cd: the version picked where bead started, as ple
 $with->({ PLENV_VERSION => "b" }, $bead, "exec", "perl", "show.pl");
 is $ran->(), "b b b", "PLENV_VERSION";
 $with->({ PLENV_VERSION => "perl-b" }, $bead, "exec", "perl", "show.pl");
-is $ran->(), "b b b", "PLENV_VERSION with an extraneous perl- prefix";
+is $ran->(), "shim perl-b shims", "PLENV_VERSION with an extraneous perl- prefix: the shim, which warns about it";
 $app->write_file(".plenv-version", "b\n");
 $with->({}, $bead, "run", "show.pl");
 is $ran->(), "b b b", ".plenv-version";

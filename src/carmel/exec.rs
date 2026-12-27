@@ -125,7 +125,7 @@ impl Runner {
     }
 
     /// `env`, for a command bead starts (`command`): with `past_shim`, the main CLI's PATH also
-    /// has the perl a plenv shim on PATH would run, ahead of the shim, and PLENV_VERSION is
+    /// has the perl a plenv shim on PATH would run, right before the shims, and PLENV_VERSION is
     /// its version, as `plenv exec` exports it (`plenv_bin`)
     fn env_for(&self, past_shim: bool) -> Vec<(String, String)> {
         let join = |sep: &str, var: &str, mut list: Vec<String>| {
@@ -146,12 +146,28 @@ impl Runner {
         // the pinned perl's bin dir, after the artifacts' and ahead of the shell's PATH, so
         // `perl` is the one the artifacts were built with
         let mut plenv_version = None;
+        let mut shell_path = None;
         if let Some(bin) = crate::perls::pinned_bin_given(Some(&self.ctx), self.requires_perl.as_ref().map(|r| r.as_deref())) {
             path.push(bin.display().to_string());
-        } else if past_shim && let Some((bin, version)) = self.plenv_bin() {
-            path.push(bin.display().to_string());
+        } else if past_shim && let Some((bin, version, shims)) = self.plenv_bin() {
+            // right before the shims in the shell's PATH, so what came before them still
+            // does; after the project's dirs when the shims' entry isn't found as spelled
+            let bin = bin.display().to_string();
+            let shell = std::env::var("PATH").unwrap_or_default();
+            let mut entries: Vec<&str> = shell.split(':').collect();
+            match entries.iter().position(|e| Path::new(e) == shims) {
+                Some(i) => {
+                    entries.insert(i, &bin);
+                    shell_path = Some(entries.join(":"));
+                }
+                None => path.push(bin.clone()),
+            }
             plenv_version = Some(version);
         }
+        let path_var = |path: Vec<String>| match &shell_path {
+            Some(shell) => path.into_iter().chain(std::iter::once(shell.clone())).collect::<Vec<_>>().join(":"),
+            None => join(":", "PATH", path),
+        };
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
         // `bead exec perl -MPlack -e ...` needs the closure on @INC without it. The runtime
         // (Bead::Isolate, Carmel::Setup) comes first there: perl splits PERL5OPT on
@@ -193,7 +209,7 @@ impl Runner {
                 lib.join(":")
             };
             let mut env = vec![
-                ("PATH".into(), join(":", "PATH", path)),
+                ("PATH".into(), path_var(path)),
                 ("PERL5LIB".into(), lib),
                 // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
                 ("PERL5OPT".into(), opt("-MBead::Isolate")),
@@ -245,20 +261,20 @@ impl Runner {
     }
 
     /// The main CLI's, with no pinned perl: when `perl` on PATH is a plenv shim, the bin
-    /// directory of the perl it would run and its version name, as plenv picks them
-    /// (`perl::plenv_choice`). The command's PATH has the directory where a pinned perl's
-    /// goes, ahead of the shim, so `perl` (and `prove`, and a script's own `perl`) runs
+    /// directory of the perl it would run, its version name, as plenv picks them
+    /// (`perl::plenv_choice`), and the shims directory. The command's PATH has the
+    /// directory right before the shims, so `perl` (and `prove`, and a script's own `perl`) runs
     /// without the shim's shell and `plenv exec`, about 40ms a run. None when plenv's choice
     /// doesn't resolve ("system", a version plenv lacks) or bead can't be sure of it: the
     /// shim runs and decides. `BEAD_DISABLE=plenv-shim` keeps the shim.
-    fn plenv_bin(&self) -> Option<(PathBuf, String)> {
+    fn plenv_bin(&self) -> Option<(PathBuf, String, PathBuf)> {
         if self.hide_inc.is_none() || self.ctx.settings.disabled("plenv-shim") {
             return None;
         }
         let shim = crate::perl::which("perl").filter(|p| crate::perl::is_plenv_shim(p))?;
         let (perl, version) = crate::perl::plenv_choice(&shim)?;
         crate::trace::mark(|| format!("exec: {} for the plenv shim {}", perl.display(), shim.display()));
-        Some((perl.parent()?.to_path_buf(), version))
+        Some((perl.parent()?.to_path_buf(), version, shim.parent()?.to_path_buf()))
     }
 
     /// Switches for a perl bead starts itself, put before the command's own (PER-145): perl

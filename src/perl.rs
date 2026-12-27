@@ -730,8 +730,9 @@ pub fn resolve_plenv_shim(path: &Path) -> Option<PathBuf> {
 ///   it), which has to be the shims directory's parent;
 /// - no `exec` or `which` hooks (`plenv hooks`), which could change the choice;
 /// - plenv-version-name: PLENV_VERSION, else the first word of the version file, where
-///   empty means "system"; `versions/<name>` has to be a directory, else
-///   `versions/<name without perl->`; a name with a `/` isn't looked up;
+///   empty means "system"; `versions/<name>` has to be a directory (plenv's fallback to
+///   `<name without perl->` warns, so the shim runs for it); a name with a `/` isn't
+///   looked up;
 /// - plenv-version-file: .perl-version, then .plenv-version, in PLENV_DIR (made absolute as
 ///   `cd` does: a PLENV_DIR that isn't a directory fails plenv) and its parents, then in the
 ///   current directory (the shell's $PWD) and its parents, `/` itself not included; then
@@ -768,15 +769,11 @@ pub fn plenv_choice(path: &Path) -> Option<(PathBuf, String)> {
         return None;
     }
     let versions = Path::new(&root).join("versions");
-    let name = if versions.join(&version).is_dir() {
-        version
-    } else {
-        let bare = version.strip_prefix("perl-").filter(|b| !b.is_empty() && *b != "." && *b != "..")?;
-        if !versions.join(bare).is_dir() {
-            return None;
-        }
-        bare.to_string()
-    };
+    // plenv takes versions/perl-X as X with a warning: the shim runs, so it's printed
+    if !versions.join(&version).is_dir() {
+        return None;
+    }
+    let name = version;
     let perl = versions.join(&name).join("bin").join(program);
     is_executable(&perl).then_some((perl, name))
 }

@@ -1325,8 +1325,9 @@ upgrades go to site, which Bead::Isolate hides.
   - With no pinned perl, the main CLI's `exec` and `run` (`Runner::plenv_bin`) resolve a
     plenv shim that is `perl` on PATH (`perl::plenv_choice`, which follows plenv's
     plenv-version-name, plenv-version-file and plenv-which) and put that perl's bin dir in
-    the command's PATH where a pinned perl's goes: after the project's bin dirs, ahead of the
-    shell's PATH and so of the shim. They also export PLENV_VERSION, as plenv exec does.
+    the command's PATH right before the shims' entry in the shell's PATH, so the project's
+    bin dirs and the shell's entries ahead of the shims keep their place (when the entry
+    isn't found as `which` spelled it, where a pinned perl's goes: after the project's). They also export PLENV_VERSION, as plenv exec does.
     `perl` then runs without the shim's bash and `plenv exec` (~37ms a run), and so do the
     command's own `perl`, `prove` and `perldoc`. plenv exec also prepends the version's bin
     dir, so a perl under it was already frozen to the version picked where it started; a
@@ -1335,8 +1336,8 @@ upgrades go to site, which Bead::Isolate hides.
     choice: a shim without the `export PLENV_ROOT="..."` line `plenv rehash` writes, or
     naming another root (the shim's root wins over the environment's); `exec` or `which`
     hook scripts; a version that is "system", has a `/`, or isn't a directory under
-    `versions` (with `perl-` stripped once, as plenv does, but only when `versions/perl-X`
-    isn't there; plenv's warning about the prefix isn't printed); a PLENV_DIR that isn't a
+    `versions` (plenv's fallback to the name without `perl-` warns, so the shim runs for
+    it and prints that); a PLENV_DIR that isn't a
     directory, isn't where `cd` would go (a symlink before `..`), or is relative with
     CDPATH set; a version file that isn't UTF-8. Version files are looked up from PLENV_DIR
     and then from $PWD (when it names the current directory, as the shell keeps it),

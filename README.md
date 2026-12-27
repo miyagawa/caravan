@@ -1161,15 +1161,17 @@ Without a pin, when `perl` on `PATH` is plenv's shim, `bead run` and
 version as plenv does (`PLENV_VERSION`, then `.perl-version` or
 `.plenv-version` in `PLENV_DIR` or the current directory and up, then
 plenv's global version) and puts that version's `bin` directory in the
-command's `PATH`, after the project's own `bin` directories and ahead of the
-shims. It also sets `PLENV_VERSION`, as `plenv exec` does. That's all bead
+command's `PATH` right before the shims, so the project's own `bin`
+directories and whatever comes before the shims in your `PATH` still come
+first. It also sets `PLENV_VERSION`, as `plenv exec` does. That's all bead
 does in place of `plenv exec`: it runs no plenv hooks. A script that runs
 `perl` or `prove` gets the same perl, and so does one that changes to another
 directory first: the version is the one picked where bead started.
 
 The shim runs as before when plenv would pick `system` or a version it
-doesn't have, when plenv has `exec` or `which` hooks, or when bead can't be
-sure of plenv's choice. To turn this off, use `BEAD_DISABLE=plenv-shim`.
+doesn't have (or one named with an extra `perl-` prefix, which plenv warns
+about), when plenv has `exec` or `which` hooks, or when bead can't be sure of
+plenv's choice. To turn this off, use `BEAD_DISABLE=plenv-shim`.
 
 `bead perl find` without a version checks `BEAD_PERL`, then the nearest
 `.perl-version`. It fails if neither is set. You can also ask for a version
