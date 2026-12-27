@@ -14,7 +14,7 @@ the same `cpanfile` and `cpanfile.snapshot` as Carton and Carmel.
 
 bead runs on macOS and Linux. On both systems it can download prebuilt perls
 for x86_64 and arm64. To build bead from source, install
-[Rust](https://www.rust-lang.org/tools/install) 1.100 or later.
+[Rust](https://www.rust-lang.org/tools/install) 1.95 or later.
 
 ```sh
 git clone https://github.com/miyagawa/bead.git
