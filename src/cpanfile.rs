@@ -177,7 +177,7 @@ impl CpanFile {
 /// perl's @INC
 fn eval_error(path: &Path, e: anyhow::Error) -> anyhow::Error {
     let msg = e.to_string();
-    if !crate::in_front_end()
+    if crate::front::process().is_main()
         && let Some(hint) = std::fs::read_to_string(path).ok().and_then(|text| require_typo(&shown_path(path), &path.display().to_string(), &text, &msg))
     {
         return anyhow!("{hint}");

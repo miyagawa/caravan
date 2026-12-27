@@ -45,7 +45,7 @@ impl App {
                 "--no-changes" => no_changes = true,
                 "--code" => code = Some(vec![]),
                 s if s.starts_with("--code=") => code = Some(s["--code=".len()..].split(',').filter(|m| !m.is_empty()).map(String::from).collect()),
-                s if s.starts_with('-') && is_main_cli() => return Err(anyhow::Error::new(crate::help::unexpected(s, &["diff"]))),
+                s if s.starts_with('-') && self.front.is_main() => return Err(anyhow::Error::new(crate::help::unexpected(s, &["diff"]))),
                 s if s.starts_with('-') => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes] [--code[=MODULE,...]]\n"),
                 s => pos.push(s.to_string()),
             }

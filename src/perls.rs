@@ -224,7 +224,7 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
     if !crate::sources::allowed(crate::sources::Service::GitHub) {
         bail!("perl {spec} isn't installed, and {}: run `bead perl install {spec}` first", crate::sources::current().why());
     }
-    eprintln!("{}perl {spec} isn't installed; installing it", crate::progress_prefix());
+    eprintln!("{}perl {spec} isn't installed; installing it", crate::front::process().progress_prefix());
     Ok(Some(install(spec, false)?.perl))
 }
 
@@ -450,7 +450,7 @@ fn for_requirement(ctx: Option<&Ctx>, perl: &Path, current: &str, want: &str) ->
     let candidates: Vec<Found> = installed().into_iter().filter(|f| !is_prerelease(&f.name) && !is_dev(&f.version)).collect();
     if let Some(f) = candidates.iter().filter(|f| ok(&decimal(&f.version))).max_by(|a, b| prefer(a, b)) {
         if !QUIET.load(Ordering::Relaxed) {
-            eprintln!("{}cpanfile requires perl {want}: using {} ({})", crate::progress_prefix(), f.name, f.perl.display());
+            eprintln!("{}cpanfile requires perl {want}: using {} ({})", crate::front::process().progress_prefix(), f.name, f.perl.display());
         }
         return Ok(Some(f.perl.clone()));
     }
@@ -468,7 +468,7 @@ fn for_requirement(ctx: Option<&Ctx>, perl: &Path, current: &str, want: &str) ->
         let newest = rels.first().map_or_else(|| "none for this platform".to_string(), |r| format!("the newest is {}", r.tag));
         bail!("{none}, and neither does any prebuilt perl ({newest})");
     };
-    eprintln!("{}cpanfile requires perl {want}: installing perl {}", crate::progress_prefix(), rel.tag);
+    eprintln!("{}cpanfile requires perl {want}: installing perl {}", crate::front::process().progress_prefix(), rel.tag);
     install(&rel.tag, false).map(|f| Some(f.perl)).with_context(|| format!("installing perl {} for the cpanfile's requires 'perl', '{want}'", rel.tag))
 }
 
@@ -594,7 +594,7 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
     }
     .ok_or_else(|| {
         // the front ends' automatic downloads keep their message as it was
-        let hint = if crate::in_front_end() { "" } else { ": `bead perl list --available` lists them" };
+        let hint = if crate::front::process().is_compat() { "" } else { ": `bead perl list --available` lists them" };
         anyhow!("no relocatable-perl release for {spec} on this platform{hint}")
     })?;
     let dest = perls_dir().join(&rel.tag);
@@ -608,7 +608,7 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
         eprintln!("perl {} is already installed in {}", rel.tag, dest.display());
         return Ok(found(&dest));
     }
-    eprintln!("{}Installed perl {} into {}", crate::progress_prefix(), rel.tag, dest.display());
+    eprintln!("{}Installed perl {} into {}", crate::front::process().progress_prefix(), rel.tag, dest.display());
     Ok(found(&dest))
 }
 
@@ -649,7 +649,7 @@ fn publish_locked(dest: &Path, reinstall: bool, make: impl FnOnce(&Path) -> Resu
 
 /// Download `rel` into `tmp`, check its sha256 and unpack it; the unpacked perl's directory
 fn fetch_perl(rel: &Release, spec: &str, verify: bool, tmp: &Path) -> Result<PathBuf> {
-    eprintln!("{}Downloading perl {} ({})", crate::progress_prefix(), rel.tag, rel.url);
+    eprintln!("{}Downloading perl {} ({})", crate::front::process().progress_prefix(), rel.tag, rel.url);
     let tarball = tmp.join("perl.tar.gz");
     if !crate::http::Http::new().download(&rel.url, &tarball)? {
         bail!("couldn't download {}", rel.url);

@@ -518,7 +518,7 @@ fn lib_paths_fit(opts: &Options, home: &Path) -> Result<()> {
         libs.push((home.display().to_string(), "bead's home (BEAD_HOME)"));
     }
     match libs.into_iter().find(|(p, _)| p.contains(path_sep())) {
-        Some((p, what)) => anyhow::bail!("{p}: {what} can't have a ':' in its path, which PERL5LIB would split it at. Use a directory without one{stop}", stop = crate::full_stop()),
+        Some((p, what)) => anyhow::bail!("{p}: {what} can't have a ':' in its path, which PERL5LIB would split it at. Use a directory without one{stop}", stop = opts.front.full_stop()),
         None => Ok(()),
     }
 }
@@ -1493,9 +1493,9 @@ impl Engine {
                 // the main CLI: a project command's error says why, once (`App::explain_missing`),
                 // and -v and build.log have each url's own "Failed to download" line: this one
                 // only marks the step, there
-                let main = crate::carmel::is_main_cli();
-                let shown = if why.is_empty() || main { String::new() } else { format!(": {why}") };
-                w.job.fail(&format!("Failed to fetch distribution {name}{shown}"), !main);
+                let explained = self.opts.fetch_failures_explained;
+                let shown = if why.is_empty() || explained { String::new() } else { format!(": {why}") };
+                w.job.fail(&format!("Failed to fetch distribution {name}{shown}"), !explained);
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
                 return Next::Done(w, DepOutcome::Failed);
             };
@@ -1908,7 +1908,7 @@ impl Engine {
             args.extend(["--", url, &dirs]);
             if let Err(e) = git(&args, &self.base) {
                 // the main CLI's error says why (`App::explain_missing`); -v shows this step
-                job.fail(&format!("Failed cloning git repository {shown}: {e}"), !crate::carmel::is_main_cli());
+                job.fail(&format!("Failed cloning git repository {shown}: {e}"), !self.opts.fetch_failures_explained);
                 fetch_failed(format!("cloning {shown} failed: {e}"));
                 return None;
             }

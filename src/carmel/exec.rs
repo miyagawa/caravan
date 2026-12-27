@@ -52,13 +52,15 @@ pub(super) struct Runner {
     pub(super) requires_perl: Option<Option<String>>,
     /// the project
     pub(super) ctx: Ctx,
+    /// whose command runs it: the main CLI's or Carmel's
+    pub(super) front: Front,
 }
 
 impl Runner {
-    pub(super) fn new(ctx: &Ctx) -> Result<Runner> {
+    pub(super) fn new(ctx: &Ctx, front: Front) -> Result<Runner> {
         // a bad BEAD_PERL or .perl-version fails here, not by running the perl on PATH
         crate::perls::check_pin(Some(ctx))?;
-        if is_main_cli() {
+        if front.is_main() {
             return Self::from_env_json(ctx);
         }
         let path = std::env::var("PERL_CARMEL_PATH").unwrap_or_else(|_| ".".into());
@@ -96,7 +98,7 @@ impl Runner {
         {
             eprintln!("! cpanfile has changed since the last `carmel install`; run it to pick up the changes.");
         }
-        Ok(Runner { base, path: paths, inc, local, runtime: exec_runtime("carmel", CARMEL_RUNTIME)?, hide_inc: None, requires_perl: None, ctx: ctx.clone() })
+        Ok(Runner { base, path: paths, inc, local, runtime: exec_runtime("carmel", CARMEL_RUNTIME, front)?, front, hide_inc: None, requires_perl: None, ctx: ctx.clone() })
     }
 
     pub(super) fn from_env_json(ctx: &Ctx) -> Result<Runner> {
@@ -117,7 +119,7 @@ impl Runner {
         // a pin the cpanfile's `requires 'perl'` rules out fails here, as the install does
         crate::perls::check_pin_requirement(Some(ctx), requires_perl.as_ref().map(|r| r.as_deref()))?;
         warn_other_perl(ctx, &j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));
-        Ok(Runner { base, path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: Some(strs(&j["hide_inc"])), requires_perl, ctx: ctx.clone() })
+        Ok(Runner { base, path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME, Front::Main)?, front: Front::Main, hide_inc: Some(strs(&j["hide_inc"])), requires_perl, ctx: ctx.clone() })
     }
 
     pub(super) fn env(&self) -> Vec<(String, String)> {
@@ -311,7 +313,7 @@ impl Runner {
         let Some(mut c) = self.command(cmd) else { return Ok(127) };
         let err = c.exec();
         let msg = format!("Can't exec \"{}\": {}", cmd.iter().find(|s| s.as_str() != "--").cloned().unwrap_or_default(), err);
-        if super::is_main_cli() {
+        if self.front.is_main() {
             crate::print_error(msg);
         } else {
             eprintln!("{msg}");
@@ -446,12 +448,12 @@ pub(super) const BEAD_RUNTIME: &[(&str, &str)] = &[("Bead/Isolate.pm", include_s
 /// Write a runtime's perl files once (per bead version and contents) and return the dir.
 /// The runtime exec and run put first on PERL5LIB, which perl splits on ':', so a
 /// BEAD_HOME with a colon in its path can't work there: refused, with what to do.
-pub(super) fn exec_runtime(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
+pub(super) fn exec_runtime(name: &str, files: &[(&str, &str)], front: Front) -> Result<PathBuf> {
     let dir = runtime_lib(name, files)?;
     if dir.to_string_lossy().contains(':') {
         bail!(
             "bead's runtime directory {} has a ':' in its path, and perl's PERL5LIB can't hold it (':' separates its entries){stop}\nSet BEAD_HOME to a directory without one.\n",
-            dir.display(), stop = crate::full_stop()
+            dir.display(), stop = front.full_stop()
         );
     }
     Ok(dir)

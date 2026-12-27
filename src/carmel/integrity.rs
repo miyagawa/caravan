@@ -50,7 +50,7 @@ impl App {
             // hash says it's the one the snapshot was made with
             let indexes = self.index_set().is_some_and(|s| s.has_others());
             // nothing to check the archives against: say so, a CI run counts on it
-            if is_main_cli() && !self.integrity_path().exists() {
+            if self.front.is_main() && !self.integrity_path().exists() {
                 if indexes {
                     bail!(
                         "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it\n",
@@ -96,7 +96,7 @@ impl App {
                 self.integrity_path().display(),
                 extra[0],
                 self.snapshot_path().display(),
-                self.prog(), stop = crate::full_stop()
+                self.prog(), stop = self.front.full_stop()
             );
         }
         for a in artifacts {

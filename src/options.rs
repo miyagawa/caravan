@@ -121,6 +121,12 @@ pub struct Options {
     /// the main CLI's renderers, by `event::verbosity` (the status line on a terminal, a
     /// summary otherwise, cpanm's step lines with -v), or a front end's (cpanm's lines)
     pub ui: crate::event::Ui,
+    /// whose command line the run is, for the wording of the errors the engine shares with
+    /// the front ends ([`crate::front::Front::full_stop`])
+    pub front: crate::front::Front,
+    /// the caller says why a fetch failed, once, after the run (a main CLI project command's
+    /// error): the failed step is marked without the reason, and only where steps are shown
+    pub fetch_failures_explained: bool,
     /// --format for --scandeps: tree (default), dists, json, yaml
     pub format: String,
     pub save_dists: Option<String>,
@@ -206,6 +212,8 @@ impl Default for Options {
             no_summary: false,
             cpanm_log: false,
             ui: crate::event::Ui::Compat,
+            front: crate::front::Front::Cpanm,
+            fetch_failures_explained: false,
             format: "tree".into(),
             save_dists: None,
             skip_configure: false,

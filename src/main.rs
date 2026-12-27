@@ -19,6 +19,7 @@ mod dist;
 mod distroprefs;
 mod engine;
 mod event;
+mod front;
 mod help;
 mod http;
 mod index;
@@ -975,21 +976,6 @@ fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), Str
     Ok((out, named))
 }
 
-/// The run is a compatibility front end's (bead cpanm, cpm, carmel, carton, or a symlink by
-/// one of those names), which keeps its tool's wording
-static FRONT_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// What starts a line of progress: cpanm's `---> ` in the front ends; nothing in the main
-/// CLI, whose progress lines are plain (warnings say `! `, errors `error: `)
-pub(crate) fn progress_prefix() -> &'static str {
-    if in_front_end() { "---> " } else { "" }
-}
-
-/// The run is a front end's: its messages are its tool's
-pub(crate) fn in_front_end() -> bool {
-    FRONT_END.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// bead run as one of the front ends' names (a cpanm, cpm, carton or carmel symlink)
 fn front_end_prog(prog: &str) -> bool {
     matches!(prog, "cpanm" | "cpm" | "carmel" | "carton")
@@ -1525,6 +1511,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         quiet: a.quiet,
         // bead lib install: the main CLI's output (the status line, a summary)
         ui: if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat },
+        front: if lib_dest.is_some() { front::Front::Main } else { front::Front::Cpm },
         argv: a.targets,
         dev_release: x.dev,
         pure_perl: x.pure_perl,
@@ -1775,7 +1762,7 @@ pub(crate) fn error_text(msg: &str) -> String {
 /// (Carmel's "Can't find a module named ..."), so the main CLI lower-cases them as it prints
 /// them: only those starting with one of bead's own message openings, which no interpolated
 /// value can look like (an apostrophe, or more than one word: a module may be named `Run` or
-/// `No`). Their trailing full stop is dropped where they're written (`full_stop`): one here
+/// `No`). Their trailing full stop is dropped where they're written (`Front::full_stop`): one here
 /// could belong to a path or perl's own message.
 fn error_style(line: &str) -> String {
     const OPENINGS: &[&str] = &[
@@ -1787,12 +1774,6 @@ fn error_style(line: &str) -> String {
         return c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default();
     }
     line.to_string()
-}
-
-/// The full stop that ends an error message the main CLI shares with the front ends: theirs
-/// keep it, the main CLI's style has none
-pub(crate) fn full_stop() -> &'static str {
-    if in_front_end() { "." } else { "" }
 }
 
 /// Print a fatal error of the main CLI ([`error_text`]) on stderr
@@ -1846,9 +1827,9 @@ fn real_main() -> ExitCode {
         return ExitCode::from(2);
     }
     // BEAD_MIRROR and BEAD_MIRROR_ONLY: gone, said as such where they'd have counted (PER-239)
-    let front_end = |p: &str| matches!(p, "cpanm" | "cpm" | "carmel" | "carton");
-    let front_end = front_end(&prog) || argv.get(1).is_some_and(|c| front_end(c));
-    FRONT_END.store(front_end, std::sync::atomic::Ordering::Relaxed);
+    let front = front::Front::named(&prog).or_else(|| argv.get(1).and_then(|c| front::Front::named(c))).unwrap_or(front::Front::Main);
+    front::set_process(front);
+    let front_end = front.is_compat();
     if (checks || front_end || argv.get(1).is_some_and(|c| matches!(c.as_str(), "package" | "diff")))
         && let Err(e) = indexes::removed_settings(front_end)
     {

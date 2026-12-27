@@ -156,7 +156,7 @@ fn carton_path(v: Option<String>) -> Option<String> {
 
 /// The App, set up the way Carton finds things.
 fn app(o: &Opts, verbose: bool) -> Result<App> {
-    let mut app = App::new(verbose, crate::context::Ctx::default());
+    let mut app = App::new(verbose, crate::context::Ctx::default(), Front::Carton);
     let cpanfile = carton_path(o.cpanfile.clone()).or_else(|| carton_path(std::env::var("PERL_CARTON_CPANFILE").ok())).map(|p| std::path::absolute(&p).unwrap_or_else(|_| PathBuf::from(p)));
     app.carton = Some(Settings { cpanfile, mirror: None, mirror_only: false, cpan_fallback: false, without: o.without.clone(), install_path: PathBuf::new() });
     let cpanfile = app.cpanfile_path();
