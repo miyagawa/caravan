@@ -1,0 +1,330 @@
+# Plan: front ends become thin migration aliases
+
+Status: proposal, for review. Written against master at 9b571f0. Line numbers refer to that commit.
+
+## Decision
+
+The compatibility layer (`bead cpanm`, `bead cpm`, `bead carton`, `bead carmel` as exact-parity reimplementations) has done its job: the upstream test suites ran bead's engine against hundreds of real cases. Before release, the reimplementation goes:
+
+- Every existing test suite (`tests/cpanm`, `tests/cpm`, `tests/carton`, `tests/carmel`, and the Carmel-driven tests in `tests/bead`) is migrated to bead's main CLI, keeping its coverage. A test is dropped only when its subject has no main-CLI meaning: an option-parser quirk, an exact upstream exit status or wording, a perl bead refuses. A test whose capability the main CLI lacks is a **gap**, not a drop.
+- The front ends stay as **thin aliases** for a few common commands, translated onto main-CLI calls. Best effort, no parity: exit status is 0 or non-zero, wording is bead's.
+- An unsupported option or command fails with a message that names the main-CLI equivalent, where there is one.
+- The main CLI is the interface. Migration from the old tools is documented.
+
+## 1. The aliases
+
+### What each alias keeps
+
+| Alias | Kept | Translation |
+|---|---|---|
+| `cpanm` | `Mod`, `Mod@ver`, `Mod~"range"`, path/URL/tarball/dir targets, `-l DIR`, `-L DIR`, `--installdeps .`, `-n`/`--notest`, `--mirror URL`, `--mirror-only`, `-v`, `-q`, `-f`, `-h`, `-V` | `bead lib install [-l\|-L DIR] [-t] [-i URL \| --default-index URL] [-vv\|-q] [--reinstall] TARGET...`; `--installdeps .` → `bead lib install --deps .` (gap G1) |
+| `cpm` | `install` with `-L DIR`, `-g`, `--cpanfile FILE`, `-w N`, `--test`, `--mirror URL` | modules → `bead lib install -L DIR` (default `local`) or site with `-g`; no modules → `bead lib install --deps . -L DIR` (G1), `-j N`, `-t`, `-i URL` |
+| `carton` | `install`, `install --deployment`, `exec`, `list`, `tree` | `bead install --local`, `bead install --frozen --local`, `bead exec --`, `bead list`, `bead tree` |
+| `carmel` | `install`, `exec`, `rollout` | `bead install`, `bead exec --`, `bead install --frozen --local` |
+
+Shape: one `src/alias.rs` that turns argv into main-CLI argv and re-enters the main CLI's dispatch, with one table of removed options and their messages. Estimated 220-300 lines in all: cpanm 90-120 (bundled short flags like `-nL`), cpm 50-70, carton 40-50, carmel 30-40, argv[0] detection 10. Exit codes become the main CLI's.
+
+An unsupported option prints, and exits 2:
+
+```
+bead cpanm: --scandeps isn't supported. Use `bead tree` in a project.
+bead carton: `carton bundle` isn't supported. Use `bead package`.
+bead cpm: --resolver isn't supported. Use `-i URL` or `--default-index URL`.
+```
+
+With no equivalent it says so: `bead cpanm: --interactive isn't supported; distroprefs can answer a dist's prompts`.
+
+### Every option and command today, and its fate
+
+KEEP = in the alias. GO → X = removed, the message names X.
+
+**cpanm** (parser `src/options.rs:272-523`, driver `src/cpanm.rs:31-79`; `PERL_CPANM_OPT` prepended at `options.rs:311-319`)
+
+| Option | Fate |
+|---|---|
+| targets: `Mod`, `Mod@ver`, `Mod~range`, PAUSE path, URL, tarball, dir, git URL | KEEP → `bead lib install TARGET` |
+| `-l`, `-L` | KEEP → same flags on `bead lib install` |
+| `--installdeps .` | KEEP → `bead lib install --deps .` (G1, blocks removal) |
+| `-n` / `--notest` | KEEP (bead lib's default; see question Q1 on cpanm's test default) |
+| `--mirror URL`, `--mirror-only`, `-M`/`--from` | KEEP `--mirror` → `-i URL`; `--mirror-only`/`--from` → `--default-index URL` |
+| `-v`, `-q` | KEEP → `-vv`, `-q` |
+| `-f` | KEEP → `--reinstall`, plus `-f` when tests run |
+| `-U` | GO → `bead lib uninstall [-l DIR] MOD` |
+| `--reinstall`, `--skip-installed` | GO → `bead lib install --reinstall`; skip-installed is the default |
+| `--skip-satisfied` | GO → G4 `bead lib install --skip-satisfied` |
+| `--info`, `--scandeps`, `--format`, `--showdeps` | GO → `bead tree`/`bead show` in a project; outside, G3 |
+| `--look` | GO → none (`bead show` prints the build path in a project) |
+| `--self-upgrade` | GO (already refused) |
+| `--interactive` | GO → none (G11) |
+| `-S`/`--sudo` | GO → `sudo bead lib install`, or `-l` |
+| `--with-recommends`/`--with-suggests`/`--with-feature`/`--with-all-features` (+`--without-`) | GO → `--with-recommends`, `--with-suggests`, `--feature`, `--all-features` |
+| `--with-develop`, `--with-configure`, `--cpanfile` | GO → part of G1 (`--deps` with `--with-develop`, `--cpanfile`) |
+| `--configure-args`/`--build-args`/`--test-args`/`--install-args` | GO → distroprefs, cpanfile `configure_args` |
+| `--*-timeout` | GO → `BEAD_*_TIMEOUT` |
+| `--pp` | GO → `--pure-perl` |
+| `--dev` | GO → G2 `bead lib install --dev` |
+| `--metacpan`, `--cpanmetadb`, `--mirror-index`, `--cascade-search` | GO → none (`-i DIR` takes an index dir) |
+| `--save-dists` | GO → `bead package` (project) |
+| `--test-only` | GO → `bead test-deps` (project); outside, G5 |
+| `--man-pages` | GO → none (G7) |
+| `--uninst-shadows`, `--exclude-vendor`, `--skip-configure`, `--self-contained` | GO → none / `-L` |
+| `--static-install`/`--no-static-install` | GO → `BEAD_DISABLE=static` |
+| `--verify`, `--auto-cleanup`, `--prompt`, `--lwp`, `--wget`, `--curl`, `--report-perl-version`, `-i` | GO (no-ops today) |
+| `--perl`, `-j`, `--cooldown*` (bead additions) | GO → same flags on `bead lib install` |
+| stdin targets (`cpan-outdated -p \| cpanm`) | KEEP (6 lines), see Q3 |
+| `PERL_CPANM_OPT` | KEEP, through the same translator, see Q3 |
+| `PERL_CPANM_HOME` | GO → `BEAD_HOME` |
+| implicit active local::lib, `~/perl5` fallback | GO → `-l "$PERL_LOCAL_LIB_ROOT"`; bead lib refuses an unwritable site lib with advice |
+
+**cpm** (`src/cpm.rs`: dispatch 21-43, install 45-301, `OPTIONS` 430-490, getopt 505-625)
+
+| Option | Fate |
+|---|---|
+| `install Mod...`, `-L`, `-g`, `-w`, `--test`, `--mirror`, `--cpanfile` | KEEP, as above |
+| no-argument `install` from cpanfile / cpm.yml / META / Makefile.PL | KEEP for cpanfile via G1; cpm.yml GO → none (convert to a cpanfile) |
+| `-v`, `--reinstall`, `--pp`, `--feature`, `--show-build-log-on-failure`, `--use-install-command` | GO → `-v`, `--reinstall`, `--pure-perl`, `--feature`, `--show-logs`, `--use-install-command` |
+| `--mirror-only` | GO → `--default-index URL` |
+| `--dev`, `Mod@dev` | GO → G2 |
+| `-r`/`--resolver` (02packages, metadb, metacpan, Fixed, snapshot), `--(no-)default-resolvers`, `--snapshot` | GO → `-i`/`--default-index` for 02packages and index dirs; snapshot → `bead install`; metadb → G9 (recommend none) |
+| `--target-perl` | GO → none (`--perl 5.x` installs for a real perl) |
+| `--cpmfile`, `--metafile`, `--final-install`, `--man-pages`, `--(no-)static-install`, timeouts, phase/relationship flags, `--progress`, `--color`, `--experimental-config` | GO → none / G1 / `BEAD_DISABLE=static` / `BEAD_*_TIMEOUT` |
+| `--home`, `--prebuilt`, `--retry`, `--show-progress`, `--exclude-vendor`, `--report-perl-version`, `--http-backend` | GO (no-ops today) |
+| `install -` (stdin) | GO → `xargs` |
+
+**Carton** (`src/carton.rs`: main 60-113, parse 125-149, run 201-276)
+
+| Command / option | Fate |
+|---|---|
+| `install`, `install --deployment`, `exec`/`run`, `list`, `tree`, `help`, `version` | KEEP |
+| `install --cached` | GO → `bead install --cached --local` |
+| `install --path`/`-p`, `PERL_CARTON_PATH` | GO → none, by design (one `local/`), see Q2 |
+| `install --without PHASES,FEATURES` | GO → `bead install --local` copies runtime only; `--feature`/`--no-features` |
+| `--cpanfile`, `PERL_CARTON_CPANFILE` | GO → `--cpanfile FILE` |
+| `PERL_CARTON_MIRROR` | GO → `-i URL` / `BEAD_INDEX` |
+| `list --distfile` | GO → none |
+| `check` | GO → `bead install --frozen` fails when the snapshot doesn't satisfy the cpanfile |
+| `update [MOD]`, `show MOD`, `bundle` | GO → `bead update`, `bead show`, `bead package` |
+| `fatpack`, `exec -Ilib` | GO (already refused) |
+
+**Carmel** (`src/carmel.rs:8-50`, `project::command` `src/project.rs:473-498`)
+
+| Command | Fate |
+|---|---|
+| `install`, `install --frozen`, `exec`, `rollout`, `help`, `version` | KEEP |
+| `run` | GO → `bead exec` / `bead run` |
+| `update`, `list`, `tree`, `show`/`info`, `package`, `diff`, `difftool A B` | GO → `bead update`, `list`, `tree`, `show`, `package`, `diff`, `diff A B` |
+| `reinstall [MOD]` | GO → G6 `bead install --reinstall [MOD...]` |
+| `env`, `export` | GO → G8 `bead env [--export]` |
+| `find`, `look`, `index`, `inject`, `pin` | GO → none (`pin` is already deprecated) |
+| `.carmel/MySetup.pm`, `Carmel::Preload`, `PERL_CARMEL_PATH` | GO: `carmel exec` becomes `bead exec`, which reads `.bead/env.json` |
+| `PERL_CARMEL_CPANFILE` | stays (the main CLI reads it, `src/project_state.rs:60-63`) |
+
+## 2. Capabilities only the front ends have
+
+What the front ends can do that the main CLI can't, ranked by how many ported tests they block. "Blocks removal" marks a capability in common use with no main-CLI path: its front-end code stays until the main-CLI feature lands.
+
+| Gap | Front-end form | Main CLI today | Proposal | Size | How common | Tests blocked |
+|---|---|---|---|---|---|---|
+| **G1, blocks removal** | `cpanm --installdeps .` for a dist checkout (cpanfile, META, or Makefile.PL/Build.PL → MYMETA) into site, `-l` or `-L`; no-argument `cpm install`; `--with-develop`, `--with-configure`, `--cpanfile` | Only `bead install`, which needs a cpanfile, writes a snapshot and `.bead/`, and installs to the artifact repo or `local/` | `bead lib install --deps [DIR]` with `--with-test`, `--with-develop`, `--with-configure`, `--cpanfile FILE`; works with `-l`/`-L`/site/`--perl`. Reuses `cpm.rs:345-415` `dependency_file` and the engine's installdeps path (`engine.rs:2550-2552`, `2898-2906`); `lib_install`'s closure must start from the root's dependency edges | M, 100-150 | Very common: CPAN-author CI, Docker images | 3 whole (cpm 19_buildfile, 19_metafile; main-CLI twin of cpanm installdeps-notest) + 3 blocks (cpanm cpanfile, recommends; cpm 27_top_level phases) |
+| G3 | `--showdeps`, `--scandeps`, `--info` for a module outside a project | `bead tree`/`bead show`, project only | `bead lib install --dry-run` prints the resolved plan (dists, versions, phases) without building | S-M, ~60 | Low; useful in debugging | 2 whole (cpanm mymeta_yml, scandeps_dists) + 7 blocks (backpan_search, dev_release, prereq_cycle, showdeps_configure_fails, features, installdeps_release_cpanfile, mirror) |
+| G2 | `cpanm --dev`, cpm `--dev`/`Mod@dev` | A TRIAL's PAUSE path only | `bead lib install --dev` (engine has `dev_release`) | S, ~15 | Low-medium | 1 whole (cpm 20_dev lib half) + 3 blocks (cpanm backpan_search, dev_release, use_unsafe_inc) |
+| G4 | `--skip-satisfied`; cpm's ranged target keeping a satisfying install | `bead lib install` always upgrades | `bead lib install --skip-satisfied` → `KeepSatisfying::All` (machinery exists) | S, ~10 | Medium: "ensure Foo >= 1.0" scripts | 1 whole (cpanm skip_satisfied) + 1 step (cpm 23_same_module) |
+| G10 | phase and feature selection on `lib install`: `--without-feature`, `--without-recommends`; recommends/suggests in a project | `lib install` has `--with-recommends`/`--with-suggests`, `--feature`; `bead install` none for recommends | `bead install --with-recommends/--with-suggests`; `--no-feature NAME` on both | S, ~30 | Low | 2 blocks (cpanm features, recommends) |
+| G11 | `--interactive` | none | Recommend **not** adding: distroprefs answer prompts. Then its 2 tests are drops (Q4) | — | Rare | 2 whole (cpanm interactive_build_test, interactive_configure) |
+| G5 | `--test-only` outside a project | `bead test-deps` (project) | `bead lib test TARGET`? Recommend not; drop the test | S-M | Rare | 1 (cpanm test_only) |
+| G6 | `carmel reinstall [MOD]` | none | `bead install --reinstall [MOD...]` from `App::cmd_reinstall` (`project.rs:2652-2667`) | S, ~30 | Low-medium (XS rebuild after a system-library change) | 1 (carmel reinstall) |
+| G7 | `--man-pages` | lib never runs pod2man | `bead lib install --man-pages` (`lib_install.rs` has the field) or drop | S, ~5 | Rare | 1 (cpanm manpages) |
+| G12 | `--uninst-shadows` | none | Recommend not; drop | — | Rare | 1 (cpanm make_uninst) |
+| G13 | `--exclude-vendor` | none | Recommend not; drop | — | Rare | 1 (cpanm exclude-vendor) |
+| G9 | cpm `--resolver metadb,URI` | indexes are 02packages only | Recommend not; drop | — | Rare | 1 (cpm 46_resolver_metadb) |
+| G8 | `carmel env`/`export` (`eval $(carmel export)`) | `bead exec -- env` prints everything | `bead env [--export]` from `Runner::print_env` (`project/exec.rs:234-244`) | S, ~25 | Low-medium | 0 (rollout.t's env step moves to exec) |
+| G14 | `carton install --path`/`PERL_CARTON_PATH` | refused by design (one `local/`) | Recommend not (Q2); `install --local=DIR` if wanted, S-M ~40 | — | Low | 0 whole (steps of carton bundle_cpanfile, carton_issues) |
+| G15 | `carton check` | `bead install --frozen` fails when unsatisfied, but installs | Optional `bead install --check`; recommend not | S, ~30 | Low | 0 (check.t covered by frozen_mismatch.t) |
+| G16 | `lib install --cpanfile`, `--target-perl`, every build of a module (`carmel find`) | none | Not needed; drop those steps | — | Rare | 0 whole (single steps) |
+
+Covered already, no gap: installing into any dir, site or active local::lib (`bead lib install [-l|-L]`); tarball, URL, directory and git targets (git works through `Engine::git_clone`, but `lib install --help` doesn't say so: add a test and a help line); `-U` (`bead lib uninstall`); `--reinstall`; `--mirror`/`--from`/`--mirror-only` (`-i`, `--default-index`); `carton bundle`/`install --cached`/`update`/`show` (`bead package`, `install --cached`, `update`, `show`); carmel `diff`/`package`/`list`/`tree`; configure/build args (distroprefs, cpanfile `configure_args`); `--no-static-install` (`BEAD_DISABLE=static`); `--self-upgrade`, `fatpack` (already refused); `cpm.yml` (convert to a cpanfile; note in the migration guide).
+
+**Fill first:** G1 (blocks removal, and is the only common one), then G3 and G2 (they block 13 tests or blocks between them), then G4. G6 and G8 are small and make `carmel reinstall`/`env` users whole; optional. G11, G5, G7, G12, G13, G9 are recommended as drops (Q4).
+
+## 3. Code to delete or simplify (stage 5)
+
+Nothing here is deleted before stage 5. Ranges are at 9b571f0.
+
+### Delete outright (≈3,450 lines; net ≈3,200 after the alias code)
+
+| File / range | Lines |
+|---|---|
+| `src/cpm.rs:1-750` (keep `dependency_file` 345-415 for G1) | 750 |
+| `src/event/cpm.rs:1-617` and the process-wide `event::cpm::mode()` (22 call sites in event, log, engine, lib_install, resolve, perls, store) | 617 |
+| `src/carton.rs:1-392` | 392 |
+| `src/engine/uninstall.rs:1-191` (cpanm `-U`; `bead lib uninstall` is `libs.rs:513+`), plus `engine.rs:920-926` | 191 |
+| `src/cpmfile.rs:1-152` | 152 |
+| `src/runtime/Carmel.pm`, `Carmel/Setup.pm`, `Carmel/Runtime.pm`, `Carmel/Preload.pm`, and `CARMEL_RUNTIME` (`project/exec.rs:440-446`) | 166 |
+| `src/front.rs:1-96` (`Front`, `set_process`, `process()`, read in `perls.rs` 232/458/476/602/616 and `cpanfile.rs:176`) | 96 |
+| `src/cpanm.rs:1-79`, `src/carmel.rs:1-67` (replaced by `alias.rs`) | 146 |
+| `src/options.rs`: cpanm parser 272-523, `maybe_abs` 240-245, `targets_from` 254-258, tests 525-582 (keep `mirror_url`, `expand_tilde`) | ~320 |
+| `src/resolve/picker.rs`: `Lookup::parse`, `BadResolver`, `normalize_mirror` 58-146; `MetaDBAt`/`Fixed`/`IndexFile` arms ~1106-1145; resolver tests ~1894-1925 | ~160 |
+| `src/help.rs:636-758` front-end pages (→ ~30 lines of alias pages) | 123 |
+| `src/project.rs`: `dump_bootstrap` 2897-2971, `cmd_inject` 2622-2650, `cmd_find`, `cmd_look`, `cmd_index`, `cmd_version`, `cmd_help`, `cmd_rollout_args`, `command()` 473-498 | ~170 |
+| `src/project/exec.rs:66-101` Carmel `Runner::new` branch; `src/project/diff.rs:6-23` `cmd_diff_carmel`/`cmd_difftool` | 54 |
+| `src/engine.rs`: `dump_scandeps` 940-1010 and its scan nodes; `Cmd::Info` 1393-1396; `Cmd::Look` 1537-1546; `options::Cmd`/`Action` | ~110 |
+
+### Simplify (≈1,600-1,950 lines)
+
+| Where | Est. | What |
+|---|---|---|
+| `src/project.rs` | 350-450 | 86 front-end branches: `App.front`/`App.carton`, `carton_cpan_fallback` 1006-1011, `front_end_mirrors` 1203-1214, `mirror`/`mirror_only` 1177-1201, `say_or_print`, `prog`, Carmel/Carton messages in `cmd_install`, `cmd_update`, `update_or_install` 2031-2199, `update_dependencies` 2246-2335, `resolve_and_build` 2461-2550, `rollout_into` 3154/3180/3219, `cmd_package` output 3326-3392 |
+| `src/engine.rs` | 300-450 | The non-staging install path only `bead cpanm` takes (projects set `artifact_repo`, lib sets `store_install`): `install()` 3761-3766, the static-build install tail 3135-3147, `note_installed`, `install_meta`'s sudo, `bootstrap_local_lib`'s implicit local::lib 812-841, `entering`/`cpanm_log` 690-716, showdeps 2800-2815, test-only, `save_dists`, sudo/uninstall-shadows in `run_install` 3777-3782 (`run_install` stays for `--use-install-command`), `verify` 560-566. Needs a careful pass: `run_header` and `failure_message` read these fields |
+| `src/options.rs` struct 6-238 | ~120 | Drop `cmd`, `action`, `test_only`, `sudo`, `interactive`, `mirror_index` (keep as internal), `cpanmetadb`, `uninstall_shadows`, `showdeps`, `scandeps`, `format`, `save_dists`, `skip_configure`, `verify`, `metacpan`, `build_args`, `exclude_vendor`, `auto_cleanup`, `cpanm_log`, `resolvers`, `default_resolvers`, `target_perl`, `Ui::Compat`; keep `skip_satisfied` (G4), `dev_release` (G2), `with_configure`/`with_develop`/`installdeps`/`cpanfile_path` (G1) |
+| `src/lib_install.rs` | ~150 | cpm `-g` implicit install base 184-218, resolver parse 121-136, cpm output 307-316/405-418, cpm-only `InstallExtra` fields 66-105 |
+| `src/log.rs` | ~90 | cpanm-reporter block buffering: `Blocks`, `set_block`, `flush_blocks_on_signal` 55-98, `in_blocks`/`end_block`/`flush_blocks` 104-146, block-aware write 154-176, `LogStream.block` 262-285 |
+| `src/event.rs` | ~80 | `Ui::Compat`, front-end arms of `sink`/`report` 414-442, `report_text` 528-536 (the `Cpanm` sink stays: it renders the main CLI's `-v`/`-vv`) |
+| `src/main.rs` | ~70 | `Command::Cpanm/Carmel/Cpm/Carton` 233-256 → one hidden alias entry; prog dispatch 1415-1421; front-end branches of `takes_cooldown`/`checks_cooldown`/`takes_indexes` 851-918 |
+| `src/resolve/picker.rs` | ~40 | `mirror_first`/`Preferred` (Carton/Carmel cpanfile mirror). Cascade search **stays**: `project.rs:1348` sets it for snapshot installs |
+| `runner.rs`, `resolve.rs`, `perls.rs`, `project/exec.rs` | ~55 | `Spec.interactive`/stdin; `Front` parameters; cpanm's `AUTO_INSTALL` toggle |
+
+Engine options the main CLI still needs: projects use `notest`, `force`, `skip_installed`, `keep_satisfying_targets`, `indexes`, `mirror_index` (internal, `project.rs:1343`), `strict_pins_no_dev`, `offline`, `cascade_search`, `artifact_repo`, `pure_perl`, `pin_configure_deps`, `rebuild`, `no_summary`, `fetch_failures_explained`, `verbose`, `store_install`, `prefs_*`, `settings`, `jobs`. `bead lib` uses `local_lib`, `final_lib`, `store_install`, `self_contained`, `rebuild`, `install_types`, `features`, `perl`, `replace_compiled`, `quiet`, `metadb_newest_first`, `static_install`. `bead tool` goes through the project `App` and needs nothing more. Check whether a cpanfile's `dev => 1` reaches `dev_modules` in projects before removing it.
+
+Net: the Rust source shrinks by about 4,800-5,100 of 44,868 lines (~11%).
+
+## 4. Tests
+
+Every ported test maps to a main-CLI form. Notation: D = a temp lib; "lib" = `bead lib install -L D`; "project" = a temp dir with a cpanfile, `bead install [--local]`. Each build.log wording check becomes an effect check (a file in D or `local/`, an `install.json` name/version/provides, a snapshot entry via `Bead::Test::Snapshot`, exit 0 or non-zero). Where a test must see which step ran, it reads `-v` output or bead's own build log, which bead's suite may assert.
+
+Status: **M** migratable today, **B** blocked by a gap, **C** already covered by a tests/bead/t file (merge any assertion it lacks, then remove), **A** stays as an alias test, **D** dropped.
+
+### tests/cpanm/t (85): M 64, B 8, A 4, D 9
+
+M (64), all to `bead lib install` unless noted:
+- PAUSE paths and targets: author_dir + dist_args (merge), blib_install, github_tar, zip_root, module_version, config_deps (git URL), bundle (Bundle:: CONTENTS; a smaller bundle).
+- Versions and ranges: module_args_exact_at, module_args_range, vstring_pkg, exact_reinstall (`@ver`, `--reinstall`, no downgrade), local_versions (`-l`), conflict-deps, makemaker_build_requires, version_range, version_packages, skip_installed (site lib twice, then `--reinstall`), skip_satisfied (its range steps need G4).
+- Dist quirks and metadata: meta, provides, pmfiles_pause_ignores, mymeta, no_meta, mb_eumm (`-v`), mb_no_configure, prereq_cycle, prereq_undef, perl_recommends, perl-requires, deprecated, dupe, module_build_dists, stdin_dup, interactive_build, non_interactive_test (`-t`), test_more (`-t`), test_site_harness (`-t`), bailout (`-t`), static_install (`-v`, `-t`), use_unsafe_inc (`-t`, PAUSE paths), pureperl (`--pure-perl`), features (`--feature`, `--all-features`), recommends (`--with-recommends`/`--with-suggests`).
+- Libs and site: local_lib_skip, self-contained, core_contained and core_new (old perls only), uninstall and uninstall_record (`bead lib uninstall [-l D]`).
+- Indexes and mirrors: mirror-index and module_args_exact_at (`-i REPO`: xt/mirror.txt becomes `REPO/modules/02packages.details.txt.gz`), cascade_search (index, then CPAN for a module the index lacks; invert its `>=0.03` case, which now fails by the first-index rule), backpan_search, mirror (`--default-index`), mask_password (`--default-index http://user:pw@...`; drop the `--no-lwp/curl/wget` cases), dev_release (default refusal).
+- Projects: cpanfile (`--cpanfile`), cpanfile_dist, cpanfile_pin, cpanfile_url_relative, installdeps_release_cpanfile (tarball's cpanfile ignored via lib; directory case via project), build_args (cpanfile `configure_args`), save_dists (`bead add` + `bead package`), showdeps_configure_fails (configure failure is non-zero).
+- 11 of these have one block waiting on a gap: backpan_search, dev_release, use_unsafe_inc (G2); cpanfile, recommends (G1); features (G10); prereq_cycle, showdeps_configure_fails, mirror, installdeps_release_cpanfile (G3); static_install's `--no-static-install` block (→ `BEAD_DISABLE=static`, no gap).
+- To verify while migrating: git URLs as `lib install` targets, the no-downgrade rule (exact_reinstall), uninstall's shared-bin rule.
+
+B (8): mymeta_yml and scandeps_dists (G3), interactive_build_test and interactive_configure (G11), test_only (G5), manpages (G7), make_uninst (G12), exclude-vendor (G13). skip_satisfied is counted as M, but its range steps need G4: `bead lib install` always upgrades today.
+
+A (4), on `bead cpanm` with wording checks swapped for effects: local_lib_space (`-L "my lib"`, plus a main-CLI twin), force_msg (`-f`), installdeps_perl_too_new and installdeps-notest (`--installdeps .`). Plus one new smoke test for `Mod@ver`, `Mod~range`, `-l`, `--mirror --mirror-only`, `-q`/`-v`.
+
+D (9):
+- build_no_mymeta: runs only on perl 5.10.1, which bead refuses.
+- mymeta_sig: `plan skip_all`, never runs.
+- exit_code: cpanm's usage and unknown-option exit statuses and Getopt wording.
+- no_mkdir_version: `--version` with `-l` creating no dir.
+- fatpack_runnable: cpanm's fatpack env.
+- local_lib_multi, local_lib_shell_first: the shell's active local::lib stack. The main CLI ignores `PERL5LIB`/`PERL_LOCAL_LIB_ROOT` by design.
+- sudo_meta: `--sudo`; the main CLI refuses an unwritable site lib and names `-l`.
+- uninstall_ask: `-U`'s prompt; `bead lib uninstall --dry-run` is its counterpart.
+
+Harness: `Bead::Test::Cpanm::run()` adds `--reinstall` and `--no-notest`/`--notest`; the alias tests need it to pass only kept options. Migrated tests use `Bead::Test::CLI 'bead'`.
+
+Test dists: no tests/bead/t file uses tests/cpanm/testdist. After migration it moves (or is referenced) with the moved tests. Unused afterwards: TestFailWithURI (already unused), and HelloWorld-0.02 (make_uninst only). ConfigureFails and HelloWorld-0.01 stay in use by the migrated showdeps_configure_fails.
+
+### tests/cpm/t (35): M 16, B 5, C 10, A 2, D 2
+
+- M: 10_basic (no-META, `-t` test deps, URL and PAUSE targets, core `strict`), 13_git (git URL `@rev`, bad repo or ref), 16_cpanfile_v (project), 17_cpanfile (project: git/url/dist/mirror; merge into git.t, override.t), 22_toolchain, 23_same_module (drop its `--cpanfile` step), 24_core, 25_static_install (assertion weaker: installs), 30_prebuilt (reuse with the same `BEAD_HOME`, packlist), 31_circular_dep, 34_use_unsafe_inc, 38_save_meta, 39_final_install (`-t` keeps test deps out of D), 41_issue, 42_install_skip, 90_todo.
+- B: 19_buildfile, 19_metafile (G1), 20_dev (G2; its cpanfile half is M), 27_top_level (G1/G10 phases and relationships), 46_resolver_metadb (G9).
+- C: 11_target_perl, 14_perl_req (core_modules.t, perl_selection.t); 15_snapshot (frozen.t, one_release_per_dist.t); 18_cpanfile_mirror, 21_resolver_option, 45_resolver_order (indexes.t, index_env.t); 19_cpmfile (features.t, git.t, override.t; the format goes); 28_timeout (configure_timeout.t); 32_feature (features.t); 33_pureperl_only (pure_perl.t).
+- A: 12_range (`install -L --cpanfile`), 36_fail (`--test`). Add one small test for `-w`/`--mirror`/`-g`.
+- D: 43_usage_errors (cpm's wording and exit 255/1; the main CLI's are in option_errors.t), 44_option_forms (Getopt::Long bundling).
+- Harness: `Bead::Test::Cpm`'s `installed`/`installed_like` read "Successfully installed" log lines; migrated tests check `bead lib list -L D`, files, or the snapshot.
+
+### tests/carton/t (29): M 9, C 12, A 3, D 5
+
+- M: bundle_cpanfile (`bead package --cpanfile`; drop the `--path` half), bundle_subdir (`bead package` and `install --cached` from a subdir), carton_issues (BOM/CRLF, MailTools once; #248 → rollout_target.t, #99 → errors.t), deps_phase (`bead list`; the build-phase subtest goes, since the main CLI leaves cpanfile build/configure requirements out by design), install (`bead tree`, `bead list`, `install --frozen`), mismatch, snapshot_conflicting_requirements (`bead list` fails naming the module), snapshot (byte-identical rewrite, bad parts → errors.t, CRLF), update (`bead update`).
+- C: bundle (package.t), check (frozen_mismatch.t), cpanfile (cpanfiles.t), dist (override.t), freeze, install_meta (install_frozen_lib.t), mirror (indexes.t; its cascade assertion contradicts the first-index rule), no_cpanfile, subdir (install_modules.t), perl_ceiling (perl_ceiling.t, core_modules.t), perl (perl_selection.t), without (install_lib_phases.t, features.t).
+- A: deployment (`install --deployment`, `list`, `exec`), exec (looser messages, non-zero for 255), tree (looser match).
+- D: bundle_install_path (PERL_CARTON_PATH placement and wording), deployment_wording, help, version, json_pp (perl <= 5.14 only).
+
+### tests/carmel/t (48): M 25, B 1, C 14, A 3, D 5
+
+- M: bad_provides, core_same, core (prebuild with `lib install`), exact, exec_dash, exec_h, exec_path, first_run, install_restore (`rm -r .bead`), lookup, merge_config, pin (`bead update Class::Tiny@1.003`), prove_lib, provides_zero, resolver (drop the `find` step), run (`bead run`/`bead exec`), sharedir, snapshot, sort_version_undef (`bead show`), submodule_dep, update_badname, update_empty, update_perl, update, xs.
+- B: reinstall (G6).
+- C: conflict (errors.t), devel (exec_perl5lib.t, exec.t), diff (diff.t), dist (override.t), index and package (package.t, package_fetch.t), inject (lib.t), mirror (indexes.t; its no-fallback rule contradicts the main CLI's), mysetup (taint part: exec_site.t), perl_count (perl_selection.t), show and subdep_clobbers_root (list_tree.t), subdir (install_modules.t), update_core (core_modules.t, update_core.t: the main CLI keeps core by design, so its assertions don't carry).
+- A: rollout (`carmel rollout`; env step → exec), preload with preload_exact merged (only while `carmel exec` keeps Carmel::Preload; under a thin alias onto `bead exec` these become D, see Q5).
+- D: cpanfile_env_empty (alias env), exit (exit 1/255), install_deps (wording), package_cwd (placement and wording), version.
+
+### tests/bead/t (171)
+
+- 158 files use `Bead::Test::CLI 'carmel'`, mostly only for the harness's temp project and isolated env. 138 of them never run `bead carmel` through the harness; they call the bead binary's main CLI by hand (`$app->cmd($bead, "install")`). They move to `Bead::Test::CLI 'bead'` with no change in what they run.
+- 17 run `bead carmel` through the harness's `->run` (besides carmel_run_args): alien, download_cache_evict, exec, exec_perl5lib, exec_plenv_shim, exec_site, frozen, git, git_other_package, git_submodules, global_merge, import_staging_dir (`carmel find`), integrity, list_tree (`carmel tree`), perl_ceiling (Carmel's running-perl ceiling), perl_selection, update. Each moves to the main-CLI form with its assertions adapted: `bead install` for `carmel install`, `bead install --frozen --local` for `carmel rollout`, `bead exec` for `carmel exec`, `.bead/env.json` for `.carmel/MySetup.pm`. perl_ceiling and list_tree's `carmel tree` order are Carmel behaviours: those parts stay on `carmel` until stage 5, then go with it.
+- rollout_installs_nothing and rollout_replaced_artifact use the `'carton'` harness (`carton install`); they move to `bead install --local`, which shares the rollout code.
+- Carmel front-end tests that stay on `carmel` until stage 5: carmel_run_args (`carmel run` is dropped: D at stage 5), carmel_rollout_phases (rollout's phases: becomes the alias test or D), front_end_concurrent_rollout (rollout swap race: rewrite onto `bead install --local`), carton_empty_env.
+- About 13 more call `bead carmel ...` explicitly next to the main CLI (add, bead_toml, cpanfile_shim, front_end_wording, old_perl, option_errors, perl_selection, rollout_interrupted_tmp, snapshot_pin_ruled_out, test_deps_run, update_to_core, git_commit_snapshot, distroprefs). Their carmel steps move to the main CLI where they set up state, and are deleted with the front end where they assert Carmel's wording.
+- Front-end tests in tests/bead/t named cpanm_* and cpm_* (cpanm_dev_mirror_only, cpanm_found_dependencies, cpanm_git_clone_fails, cpanm_mirror_*, cpanm_reporter, cpanm_show_logs, cpanm_stdin_targets, cpm_args, cpm_cpanfile_file_mirror, cpm_output, cpm_use_install_command) migrate with their suite in stage 4. cpanm_reporter goes with the reporter-compatible build.log.
+
+### Totals
+
+| Suite | M | B | C | A | D | Total |
+|---|---|---|---|---|---|---|
+| cpanm | 64 | 8 | 0 | 4 | 9 | 85 |
+| cpm | 16 | 5 | 10 | 2 | 2 | 35 |
+| carton | 9 | 0 | 12 | 3 | 5 | 29 |
+| carmel | 25 | 1 | 14 | 3 | 5 | 48 |
+| ported | 114 | 14 | 36 | 12 | 21 | 197 |
+
+Drops are 21 of 197, and 8 of them never run on a supported perl or assert only wording. If G11, G5, G7, G12, G13 and G9 are declined (Q4), their 7 tests become drops too.
+
+## 5. Docs (stage 6)
+
+The README's front-end sections, the man pages generated from `src/help.rs` (front-end pages `help.rs:636-758`), and DESIGN.md's "Front ends and intentional differences" (`DESIGN.md:591-658`) and the "front ends behave like upstream" design rule (`DESIGN.md:11-17`) are replaced by a short guide, "Migrating from cpanm, cpm, Carton and Carmel":
+
+| Upstream | bead |
+|---|---|
+| `cpanm Foo` | `bead lib install Foo` (site perl) |
+| `cpanm -L local Foo` / `cpm install Foo` | `bead lib install -L local Foo` |
+| `cpanm -l ~/perl5 Foo` | `bead lib install -l ~/perl5 Foo` |
+| `cpanm Foo@1.2`, `cpanm Foo~">= 1.0, < 2"` | `bead lib install Foo@1.2`, `bead lib install 'Foo>=1.0,<2'` |
+| `cpanm --installdeps .` / `cpm install -g` | `bead lib install --deps .` (G1) |
+| `cpanm -L local --installdeps .` in a project | `bead install --local` |
+| `cpanm -n`, `cpanm --test-only` | default; `bead lib install -t` to run tests |
+| `cpanm --mirror URL --mirror-only` | `bead lib install --default-index URL` |
+| `cpanm -U Foo` | `bead lib uninstall Foo` |
+| `cpanm --reinstall Foo` / `-f` | `bead lib install --reinstall Foo` |
+| `cpanm --showdeps .` / `--scandeps` | `bead tree` |
+| `cpanm --look Foo` | `bead show Foo` (build path) |
+| `cpanm --dev Foo` | `bead lib install --dev Foo` (G2) |
+| `cpm install -w 8 --test` | `bead lib install -j 8 -t` |
+| `cpm install --resolver 02packages,URL` | `-i URL` / `--default-index URL` |
+| `cpm.yml` | convert to a `cpanfile` |
+| `carton install` | `bead install --local` |
+| `carton install --deployment` | `bead install --frozen --local` |
+| `carton install --cached` / `carton bundle` | `bead install --cached --local` / `bead package` |
+| `carton exec -- CMD` | `bead exec -- CMD` |
+| `carton update Foo`, `list`, `tree`, `show Foo`, `check` | `bead update Foo`, `list`, `tree`, `show Foo`, `install --frozen` |
+| `PERL_CARTON_MIRROR=URL` | `bead install -i URL` or `export BEAD_INDEX=URL` |
+| `carmel install`, `carmel exec CMD` | `bead install`, `bead exec -- CMD` |
+| `carmel rollout` | `bead install --frozen --local` |
+| `carmel update`, `list`, `tree`, `show`, `diff`, `package` | `bead update`, `list`, `tree`, `show`, `diff`, `package` |
+| `carmel reinstall Foo` | `bead install --reinstall Foo` (G6) |
+| `eval $(carmel export)` | `eval $(bead env --export)` (G8) |
+| `.carmel/`, `~/.carmel` | `.bead/`, `~/.bead/builds` |
+
+The guide also says what still works under the old names (the thin aliases), that their output and exit statuses are bead's, and that the snapshot format is unchanged, so a project switches without regenerating files. DESIGN.md's front-end layering table (`DESIGN.md:148-165`) shrinks to one paragraph on `alias.rs`; the module map loses the deleted files. tests/README.md drops the `BEAD_TEST_IMPL=orig` mode for the migrated suites.
+
+## 6. Stages
+
+Each stage keeps all five suites green (`tests/bin/prove <suite> -- -j12 -r t`, no "skipped: scratch perl"), plus `cargo clippy -- -D warnings` and `cargo test`. A ported test leaves its suite in the same commit that adds its main-CLI form, so coverage never dips.
+
+| # | Stage | Size | Risk | Keeping green |
+|---|---|---|---|---|
+| 1 | The harness drives the main CLI: `use Bead::Test::CLI 'bead'`, `->run_ok("install")` runs `bead install` | ~10 lines | None: additive | Nothing switches yet |
+| 2 | Migrate tests/bead's Carmel-driven tests: the 138 harness-only files switch to `'bead'` (one line each, then optionally `cmd($bead, X)` → `run(X)`); the 17 `->run` files and the 2 carton-harness rollout files move to main-CLI forms one by one | ~140 one-line edits + ~19 reviewed rewrites (~300 lines) | Low. The shared state dir moves from tests/.tmp/carmel to tests/.tmp/bead (a cold cache on the first run). The 19 rewrites can change meaning (rollout vs `install --local`, `.carmel/` vs `.bead/`, Carmel's perl ceiling): each is listed in its commit | bead suite after each batch |
+| 3 | Fill the gaps: G1 `lib install --deps` (M), G3 `lib install --dry-run` (S-M), G2 `--dev` (S), G4 `--skip-satisfied` (S); optional G6, G8, G10 | ~250-400 lines + tests | Medium for G1 (closure from a root's edges, MYMETA from Makefile.PL); low for the rest | New tests in tests/bead/t; front ends untouched |
+| 4 | Migrate the ported suites one at a time: cpanm (73 to move, with testdist and xt/mirror as an index dir), then cpm (21), carton (9 + merges), carmel (26 + merges). A covered test merges any assertion its tests/bead/t counterpart lacks before it goes | ~9,400 lines of .t to rewrite or merge; cpanm about half | Medium: assertions rewritten from log lines to effects can weaken. Review each against its original; never replace a version or file check with an exit-status check | Per suite: new main-CLI tests land in the same commit that removes the old file |
+| 5 | Replace the front ends with `alias.rs` and delete the reimplementation (section 3) | −4,800 to −5,100 lines, +250 | Medium-high: engine paths only cpanm used are tangled with shared code (`run_header`, `failure_message`); `event::cpm::mode()` touches many files. Split: (a) alias.rs and the alias tests, (b) delete front-end files, (c) engine and Options cleanup | Only the alias tests remain in tests/cpanm, cpm, carton, carmel (or move to tests/bead/t/alias_*.t, ending the five-suite layout) |
+| 6 | Docs: README, man pages, help.rs, DESIGN.md, tests/README.md, the site; the migration guide | ~-400 / +150 lines | Low | — |
+
+Stages 1 and 2 don't touch src/. Stage 3 adds to src/ without removing. Stage 5 is the only one that deletes, and should wait until the in-flight branches (Windows platform, speedups, fuzzing, corpus) have landed.
+
+## Questions for the user
+
+- **Q1. cpanm's test default.** cpanm runs dists' tests by default; `bead lib install` doesn't. Should plain `bead cpanm Foo` map to `-t`, or follow bead's default (with `-n` a no-op)?
+- **Q2. `carton install --path` / `PERL_CARTON_PATH`.** Leave it refused (one `local/` per project, by design), or add `bead install --local=DIR`?
+- **Q3. `PERL_CPANM_OPT` and stdin targets** in the cpanm alias: keep them (a few lines; common in CI), or drop them?
+- **Q4. Rare gaps.** Decline `--interactive` (G11), lib `--test-only` (G5), `--man-pages` (G7), `--uninst-shadows` (G12), `--exclude-vendor` (G13) and the MetaDB resolver (G9), making their 7 tests drops? `--man-pages` is the cheapest to add (~5 lines).
+- **Q5. `carmel exec`.** As a thin alias onto `bead exec`, it stops reading `.carmel/MySetup.pm` and providing `Carmel::Preload`. Fine to drop (preload tests become drops), or keep the Carmel runtime for projects that call `Carmel::Preload` in code?
+- **Q6. `bead lib install --deps` naming** (G1): `--deps`, `--installdeps`, or `bead lib install .` meaning "this checkout's dependencies"?
