@@ -23,4 +23,14 @@ like "$out$err", qr/Are you sure you want to uninstall Foo\?/, "asks before remo
 ok -f $pm, "answered n: $pm is still there";
 isnt $exit, 0, "and the run fails";
 
+# an answer that isn't text is not a yes
+open $fh, '>:raw', $answer or die $!;
+print $fh "\xff\xfe\n";
+close $fh;
+open STDIN, '<', $answer or die $!;
+($out, $err, $exit) = do { local $ENV{NODIAG} = 1; run_L '--no-quiet', '--uninstall', 'Foo' };
+open STDIN, '<&', $saved or die $!;
+ok -f $pm, "answered with bytes that aren't UTF-8: $pm is still there";
+isnt $exit, 0, "and the run fails";
+
 done_testing;

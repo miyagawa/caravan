@@ -130,12 +130,35 @@ fn prompt_bool(question: &str, default: &str) -> bool {
     }
     print!("{question} [{default}] ");
     let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    if input.read_line(&mut answer).unwrap_or(0) == 0 {
-        println!();
+    // bytes, as cpanm compares them: an answer that isn't text is not `y`. Only the end of
+    // input (ctrl-D) is the default; an answer that can't be read is a no.
+    let mut answer = vec![];
+    match input.read_until(b'\n', &mut answer) {
+        Ok(0) => println!(),
+        Ok(_) => {}
+        Err(_) => return false,
     }
-    let answer = answer.trim_end_matches(['\n', '\r']);
-    (if answer.is_empty() { default } else { answer }).eq_ignore_ascii_case("y")
+    answer_is_yes(&answer, default)
+}
+
+/// Whether the line `answer` (as read, its newline included) is `y`; an empty one is `default`
+fn answer_is_yes(answer: &[u8], default: &str) -> bool {
+    let answer = answer.strip_suffix(b"\n").unwrap_or(answer);
+    (if answer.is_empty() { default.as_bytes() } else { answer }).eq_ignore_ascii_case(b"y")
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::answer_is_yes;
+
+    #[test]
+    fn only_y_or_an_empty_line_with_a_y_default_is_yes() {
+        assert!(answer_is_yes(b"y\n", "y") && answer_is_yes(b"Y\n", "n") && answer_is_yes(b"\n", "y") && answer_is_yes(b"", "y"));
+        for no in [&b"n\n"[..], b"yes\n", b"\xff\n", b"\xe9y\n", b"y \n"] {
+            assert!(!answer_is_yes(no, "y"), "{no:?}");
+        }
+        assert!(!answer_is_yes(b"\n", "n"));
+    }
 }
 
 /// Whether `file` is in `dir`, by path components: /tmp/l doesn't hold /tmp/lib2/x (cpanm
