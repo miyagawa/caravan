@@ -1026,6 +1026,16 @@ fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), Str
     Ok((out, named))
 }
 
+/// The run is a compatibility front end's (bead cpanm, cpm, carmel, carton, or a symlink by
+/// one of those names), which keeps its tool's wording
+static FRONT_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What starts a line of progress: cpanm's `---> ` in the front ends; nothing in the main
+/// CLI, whose progress lines are plain (warnings say `! `, errors `error: `)
+pub(crate) fn progress_prefix() -> &'static str {
+    if FRONT_END.load(std::sync::atomic::Ordering::Relaxed) { "---> " } else { "" }
+}
+
 /// bead run as one of the front ends' names (a cpanm, cpm, carton or carmel symlink)
 fn front_end_prog(prog: &str) -> bool {
     matches!(prog, "cpanm" | "cpm" | "carmel" | "carton")
@@ -1861,6 +1871,7 @@ fn real_main() -> ExitCode {
     // BEAD_MIRROR and BEAD_MIRROR_ONLY: gone, said as such where they'd have counted (PER-239)
     let front_end = |p: &str| matches!(p, "cpanm" | "cpm" | "carmel" | "carton");
     let front_end = front_end(&prog) || argv.get(1).is_some_and(|c| front_end(c));
+    FRONT_END.store(front_end, std::sync::atomic::Ordering::Relaxed);
     if (checks || front_end || argv.get(1).is_some_and(|c| matches!(c.as_str(), "package" | "diff")))
         && let Err(e) = indexes::removed_settings(front_end)
     {

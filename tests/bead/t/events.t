@@ -95,7 +95,7 @@ subtest 'a failed build: the failure summary' => sub {
     $app->write_cpanfile("requires 'Bead::EvBroken', url => 'file://$broken';\n");
     $app->cmd("env", "BEAD_EVENTS=json:$events", $bead, "install");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr/^---> Configuring Bead-EvBroken-0\.01 failed\. The end of its build log:$/m, "the tail on the terminal";
+    like $app->stderr, qr/^Configuring Bead-EvBroken-0\.01 failed\. The end of its build log:$/m, "the tail on the terminal";
     my $ev = events();
     my ($f) = @{ $ev->{failures} || [] };
     is_deeply [ map $_->{step}, @{ $f->{failures} } ], ["Configuring Bead-EvBroken-0.01"], "the failures event names the step" or diag explain $ev->{failures};

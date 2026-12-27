@@ -21,7 +21,7 @@ $app->cmd($bead, "tool", "install", "App::FatPacker");
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->stderr, qr/^Installed App-FatPacker [\d.]+: fatpack$/m, "installs the tool";
 like $app->stderr, qr/^Installed \d+ dists? in .*\n \+ App-FatPacker [\d.]+\n(?s:.*)^Installed App-FatPacker /m, "... after the install's summary" or diag $app->stderr;
-like $app->stderr, qr/^---> Installing App::FatPacker as a tool, for perl 5\.\d+\.\d+ \(\S+\)$/m, "... saying which perl";
+like $app->stderr, qr/^Installing App::FatPacker as a tool, for perl 5\.\d+\.\d+ \(\S+\)$/m, "... saying which perl";
 like $app->stderr, qr/\Q$bin\E isn't on your PATH/, "... and that the bin directory isn't on PATH";
 ok -x $bin->child('fatpack'), "a launcher in \$BEAD_HOME/bin";
 my $launcher = $bin->child('fatpack')->slurp;
@@ -105,7 +105,7 @@ $app->cmd($bead, "tool", "upgrade", "--all");
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->stderr, qr/^App-FatPacker [\d.]+ is up to date/m, "upgrade --all";
 like $app->stderr, qr/^App-cpanminus [\d.]+ is up to date/m;
-unlike $app->stderr, qr/^ \+ |^Installed \d+ dist|^---> Installing/m, "... and nothing else for an unchanged tool" or diag $app->stderr;
+unlike $app->stderr, qr/^ \+ |^Installed \d+ dist|^Installing App::FatPacker as a tool/m, "... and nothing else for an unchanged tool" or diag $app->stderr;
 
 # a perl that's gone: flagged, and rebound with --perl
 my $perl = $tool->{perl}{path};

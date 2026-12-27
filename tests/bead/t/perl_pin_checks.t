@@ -155,6 +155,8 @@ subtest "bead perl install offline" => sub {
     is $app->exit_code, 0, "a perl that isn't installed, offline" or diag $app->stderr;
     like $app->stderr, qr/^! couldn't list the prebuilt perls \(.*\): using the list fetched 3 days ago$/m, "says it uses the old list, in one line" or diag $app->stderr;
     ok $app->dir->child(".state/bead-home/perls/5.98.0.0/bin/perl")->exists, "and installs from it";
+    like $app->stderr, qr/^Downloading perl 5\.98\.0\.0 \(file:\S+\)\n(?s:.*)^Installed perl 5\.98\.0\.0 into /m, "plain progress lines" or diag $app->stderr;
+    unlike $app->stderr, qr/^--->/m, "not cpanm's --->";
 };
 
 subtest "bead perl find never downloads" => sub {

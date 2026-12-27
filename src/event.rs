@@ -515,7 +515,7 @@ fn report_text(ev: &Event, verbose: bool) -> Option<(String, bool)> {
     Some(match ev {
         Event::Summary { dists: n, built, secs, changes, .. } => (summary_text(*n, *built, *secs, changes, false), false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbose), false),
-        Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint), true),
+        Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint, "---> "), true),
         _ => return None,
     })
 }
@@ -540,14 +540,16 @@ fn rollout_text(into: &Path, arts: &[(String, Vec<std::path::PathBuf>)], lines: 
     out
 }
 
-fn failures_text(failures: &[(String, String)], tails: bool, hint: bool) -> String {
+/// The failed steps' log tails, each under a header (`prefix`: cpanm's `---> ` in the front
+/// ends, nothing in the main CLI), and with `hint` how to narrow a failure down
+fn failures_text(failures: &[(String, String)], tails: bool, hint: bool, prefix: &str) -> String {
     let mut out = String::new();
     if tails {
         for (step, tail) in failures.iter() {
             // a step named by its failure ("Installing the dependencies failed: Foo failed")
             // isn't failed twice
             let failed = if step.contains("failed") { "" } else { " failed" };
-            out.push_str(&format!("---> {step}{failed}. The end of its build log:\n"));
+            out.push_str(&format!("{prefix}{step}{failed}. The end of its build log:\n"));
             for l in tail.lines() {
                 out.push_str(&format!("  | {l}\n"));
             }
@@ -627,7 +629,7 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbosity() == Some(Verbosity::Raw)), false),
         // how to narrow a build failure down: with -v
         Event::Failures { failures, tails, hint } => {
-            let mut text = failures_text(failures, *tails, *hint && verbose_steps());
+            let mut text = failures_text(failures, *tails, *hint && verbose_steps(), "");
             if let Some(h) = hardened_hint(failures) {
                 text.push_str(h);
             }
@@ -1353,6 +1355,8 @@ mod tests {
         let failures = [("Installing the dependencies failed: Bar failed".to_string(), "make\n".to_string())];
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
         assert_eq!(report_text(&ev, false).unwrap().0, "---> Installing the dependencies failed: Bar failed. The end of its build log:\n  | make\n");
+        // the main CLI's: a plain line
+        assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installing the dependencies failed: Bar failed. The end of its build log:\n  | make\n");
         // the hint: the front ends', and the main CLI's with -v only
         let ev = Event::Failures { failures: &failures, tails: false, hint: true };
         assert!(report_text(&ev, false).unwrap().0.contains("BEAD_DISABLE=all"));

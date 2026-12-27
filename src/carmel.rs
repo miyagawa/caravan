@@ -2853,7 +2853,7 @@ impl App {
                 if stalled {
                     bail!("! Couldn't build test dependencies: {}\n{}", keys.join(", "), self.unexplained_fetch_failures(&Requirements::default()).concat());
                 }
-                println!("---> Building test dependencies: {}", keys.join(", "));
+                println!("{}Building test dependencies: {}", if is_main_cli() { "" } else { "---> " }, keys.join(", "));
             } else if self.frozen.get()
                 && let Some(s) = snapshot
             {

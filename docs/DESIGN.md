@@ -634,7 +634,10 @@ own argument parsers (`bead add --tset`, `bead diff`, `bead test-deps`, `bead pe
 as clap says its own (`main::UsageError`): `error: unexpected argument '--tset' found`, a
 `tip:` with the nearest option, the command's usage line, and exit status 2. clap's own
 errors get each command's full usage line (`main::cli_command` sets it), not one built
-from the mistyped argument's neighbours. Warnings and a step's failure inside a run (`! Configure
+from the mistyped argument's neighbours. The main CLI's progress lines are plain (`Downloading
+perl 5.44.0.1 ...`, `Installing App::Ack as a tool ...`, a failed step's `Building Foo-1.0
+failed. The end of its build log:`); cpanm's `---> ` starts them in the front ends only
+(`main::progress_prefix`, set by the command or the name bead runs as). Warnings and a step's failure inside a run (`! Configure
 failed for Foo-1.0`) keep `! `; a usage line (`Usage: bead remove MODULE...`) and help
 text have none. `bead lib install` ends a failed run with `error: couldn't install Foo`
 after the steps' lines. The front ends (`bead cpanm`, `carton`, `carmel`, `cpm` and their

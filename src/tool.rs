@@ -354,7 +354,7 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
             // built afresh, every dist's a "+" line, though nothing may have changed
             crate::event::hide_summary();
         } else {
-            eprintln!("---> Installing {spec} as a tool, for perl {} ({perl_path})", perl.cfg("version"));
+            eprintln!("Installing {spec} as a tool, for perl {} ({perl_path})", perl.cfg("version"));
             // said once it's a tool: commit releases it
             crate::event::hold_summary();
         }
