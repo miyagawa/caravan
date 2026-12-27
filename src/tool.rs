@@ -355,6 +355,8 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
             crate::event::hide_summary();
         } else {
             eprintln!("---> Installing {spec} as a tool, for perl {} ({perl_path})", perl.cfg("version"));
+            // said once it's a tool: commit releases it
+            crate::event::hold_summary();
         }
         let mut ctx = crate::context::Ctx::env_at(&staging);
         ctx.opts.pure_perl = pure_perl;
@@ -391,6 +393,7 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
     })();
     if res.is_err() {
         discard(&staging);
+        crate::event::release_summary(false);
     }
     res
 }
@@ -414,6 +417,8 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
             Some(None) => conflicts.push(format!("{} is already there, and bead didn't write it", bin.join(exe).display())),
         }
     }
+    // what the build installed, now that it's going in
+    crate::event::release_summary(conflicts.is_empty() || force);
     if !conflicts.is_empty() && !force {
         let list: String = conflicts.iter().map(|c| format!("\n  {c}")).collect();
         crate::print_error(format!("{} isn't installed: remove these, or use --force to replace them:{list}", b.dist));

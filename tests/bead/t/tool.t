@@ -20,6 +20,7 @@ my $json = sub { JSON::PP::decode_json($tools->child(@_, 'tool.json')->slurp) };
 $app->cmd($bead, "tool", "install", "App::FatPacker");
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->stderr, qr/^Installed App-FatPacker [\d.]+: fatpack$/m, "installs the tool";
+like $app->stderr, qr/^Installed \d+ dists? in .*\n \+ App-FatPacker [\d.]+\n(?s:.*)^Installed App-FatPacker /m, "... after the install's summary" or diag $app->stderr;
 like $app->stderr, qr/^---> Installing App::FatPacker as a tool, for perl 5\.\d+\.\d+ \(\S+\)$/m, "... saying which perl";
 like $app->stderr, qr/\Q$bin\E isn't on your PATH/, "... and that the bin directory isn't on PATH";
 ok -x $bin->child('fatpack'), "a launcher in \$BEAD_HOME/bin";
@@ -59,6 +60,7 @@ for my $name (qw(fatpack App::FatPacker App-FatPacker)) {
 $app->cmd($bead, "tool", "install", "Try::Tiny");
 is $app->exit_code, 2, "a distribution without commands is refused";
 like $app->stderr, qr/Try-Tiny has no commands/;
+unlike $app->stderr, qr/^Installed \d+ dist|^ \+ /m, "... with no install summary before it" or diag $app->stderr;
 like $app->stderr, qr/^  bead add Try::Tiny /m;
 like $app->stderr, qr/^  bead run --with Try::Tiny /m;
 like $app->stderr, qr/^  bead lib install Try::Tiny /m;

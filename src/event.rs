@@ -85,6 +85,34 @@ pub fn hide_summary() {
     NO_SUMMARY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// A summary held back (`hold_summary`), and whether one is being held
+static HELD: Mutex<Option<String>> = Mutex::new(None);
+
+/// The next install summaries are held back until [`release_summary`]: `bead tool install`
+/// says what it installed only once it's a tool (a module with no commands isn't)
+pub fn hold_summary() {
+    *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(String::new());
+}
+
+/// Print the summaries held back (`print`), or drop them, and stop holding them
+pub fn release_summary(print: bool) {
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(text) = held.filter(|t| print && !t.is_empty()) {
+        above_line(|| print_to(&text, true));
+    }
+}
+
+/// A summary's text kept while summaries are held: true if it was
+fn held(text: &str) -> bool {
+    match HELD.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        Some(h) => {
+            h.push_str(text);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The main CLI with -q: errors only
 pub fn errors_only() -> bool {
     verbosity() == Some(Verbosity::Quiet)
@@ -624,7 +652,8 @@ fn main_cli_line(ev: &Event) -> Option<(String, bool)> {
     match ev {
         Event::Failed { msg, always: true, .. } if !msg.is_empty() => Some((format!("! {msg}\n"), true)),
         Event::Message { level: Level::Diag { always: true }, text } => Some((text.to_string(), false)),
-        Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => main_cli_report_text(ev),
+        Event::Summary { .. } => main_cli_report_text(ev).filter(|(text, _)| errors_only() || !held(text)),
+        Event::Installed { .. } | Event::RolledOut { .. } | Event::Failures { .. } => main_cli_report_text(ev),
         _ => None,
     }
 }
