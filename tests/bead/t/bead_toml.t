@@ -102,7 +102,7 @@ subtest 'unknown and refused keys' => sub {
         like $app->stderr, $re, $name;
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$name: nothing installed";
     };
-    $fails->("[install]\ntest = true\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, pure-perl$}m, "an unknown key");
+    $fails->("[install]\ntest = true\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl$}m, "an unknown key");
     $fails->("[install]\nno-integrity = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off integrity checks}, "no-integrity");
     $fails->("[install]\ntest = true\nforce = true\n", qr{\S+/bead\.toml:3: bead\.toml can't make failed tests install}, "force");
     $fails->("[audit]\ndisable = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off the audit}, "audit suppression");
