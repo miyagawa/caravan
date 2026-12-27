@@ -862,8 +862,8 @@ impl Engine {
                 Ok(old) if !old.is_empty() => format!("{}{}{}", new, path_sep(), old),
                 _ => new,
             };
-            self.env.push(("PERL_MM_OPT".into(), format!("INSTALL_BASE={base}")));
-            self.env.push(("PERL_MB_OPT".into(), format!("--install_base \"{base}\"")));
+            self.env.push(("PERL_MM_OPT".into(), format!("INSTALL_BASE={}", mm_escape_path(&base))));
+            self.env.push(("PERL_MB_OPT".into(), format!("--install_base {}", mb_escape_path(&base))));
             self.env.push(("PERL5LIB".into(), join(lib, "PERL5LIB")));
             self.env.push(("PATH".into(), join(format!("{base}/bin"), "PATH")));
             self.env.push(("PERL_LOCAL_LIB_ROOT".into(), join(base.clone(), "PERL_LOCAL_LIB_ROOT")));
@@ -3047,7 +3047,7 @@ impl Engine {
             }
             match saved {
                 Ok(Some((artifact, ours))) => {
-                    if ours && let Some(ib) = self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
+                    if ours && let Some(ib) = self.env_get("PERL_MM_OPT").and_then(|o| mm_opt_install_base(&o)) {
                         crate::store::fix_staging_paths(&artifact, &Path::new(&ib).join("lib/perl5").join(&self.perl.archname), &job.closure);
                     }
                     self.record_closure(&artifact, job);
@@ -3137,7 +3137,7 @@ impl Engine {
     /// or vendor (PERL_MB_OPT's --installdirs) the dist goes into perl's or the vendor's
     /// arch directory, and its record with it (cpanm writes it into the site's, cpanminus #160).
     pub(super) fn meta_root(&self) -> PathBuf {
-        if let Some(ib) = self.env_get("PERL_MM_OPT").and_then(|o| o.split_whitespace().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))) {
+        if let Some(ib) = self.env_get("PERL_MM_OPT").and_then(|o| mm_opt_install_base(&o)) {
             return Path::new(&format!("{ib}/lib/perl5")).join(&self.perl.archname).join(".meta");
         }
         let arch = match installdirs(self.env_get("PERL_MM_OPT").as_deref(), self.env_get("PERL_MB_OPT").as_deref()) {
@@ -3780,7 +3780,7 @@ impl Engine {
                     let arch = format!("{b}/lib/perl5/{}", self.perl.archname);
                     cmd.extend([format!("SITEARCHEXP={arch}"), format!("VENDORARCHEXP={arch}")]);
                 }
-                (vec![("PERL_MM_OPT".into(), format!("INSTALL_BASE={b}")), ("PERL_MB_OPT".into(), format!("--install_base \"{b}\""))], &[])
+                (vec![("PERL_MM_OPT".into(), format!("INSTALL_BASE={}", mm_escape_path(&b))), ("PERL_MB_OPT".into(), format!("--install_base {}", mb_escape_path(&b)))], &[])
             }
             None if mb => {
                 // Module::Build reads PERL_MB_OPT on every run: bead's own names the staging lib
@@ -4042,6 +4042,57 @@ fn failure_message(what: &str, log: &str, test_only: bool, tests_failed: bool, m
         return format!("{what}'s tests failed. See {log} for details.{force}");
     }
     format!("{} {what} failed. See {log} for details.", if test_only { "Testing" } else { "Installing" })
+}
+
+/// A path for PERL_MM_OPT, escaped as local::lib does (`_mm_escape_path`): MakeMaker splits
+/// the variable into words, so a path with a space is quoted
+fn mm_escape_path(path: &str) -> String {
+    let p = path.replace('\\', "\\\\");
+    if p.contains(' ') { format!("\"{}\"", p.replace(' ', "\\ ")) } else { p }
+}
+
+/// A path for PERL_MB_OPT (local::lib's `_mb_escape_path`)
+fn mb_escape_path(path: &str) -> String {
+    format!("\"{}\"", path.replace('\\', "\\\\"))
+}
+
+/// INSTALL_BASE from PERL_MM_OPT, split into words as MakeMaker does (Text::ParseWords'
+/// shellwords): quotes group, and a backslash takes the next character as it is
+fn mm_opt_install_base(opt: &str) -> Option<String> {
+    let mut words = vec![];
+    let (mut cur, mut in_word) = (String::new(), false);
+    let mut chars = opt.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\'' => {
+                in_word = true;
+                while let Some(n) = chars.next() {
+                    match n {
+                        n if n == c => break,
+                        '\\' if c == '"' => cur.extend(chars.next()),
+                        n => cur.push(n),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                cur.extend(chars.next());
+            }
+            c if c.is_whitespace() => {
+                if std::mem::take(&mut in_word) {
+                    words.push(std::mem::take(&mut cur));
+                }
+            }
+            c => {
+                in_word = true;
+                cur.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(cur);
+    }
+    words.iter().find_map(|w| w.strip_prefix("INSTALL_BASE=").map(String::from))
 }
 
 /// INSTALLDIRS from PERL_MM_OPT (`INSTALLDIRS=perl`), else PERL_MB_OPT's `--installdirs perl`
@@ -4340,6 +4391,15 @@ mod tests {
         assert_eq!(installdirs(None, Some("--installdirs=core")), Some("core"));
         assert_eq!(installdirs(Some("INSTALL_BASE=/x"), Some("--install_base /x")), None);
         assert_eq!(installdirs(None, None), None);
+    }
+
+    #[test]
+    fn install_base_round_trips_through_perl_mm_opt() {
+        for p in ["/x/local", "/x/my lib", r"/x/a\b c"] {
+            assert_eq!(mm_opt_install_base(&format!("INSTALLDIRS=site INSTALL_BASE={}", mm_escape_path(p))).as_deref(), Some(p));
+        }
+        assert_eq!(mm_escape_path("/x/my lib"), r#""/x/my\ lib""#);
+        assert_eq!(mm_opt_install_base("INSTALLDIRS=perl"), None);
     }
 
     #[test]
