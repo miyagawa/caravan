@@ -383,6 +383,9 @@ pub(super) struct Work {
     pub dir: Option<PathBuf>,
     /// its build in the artifact repository, when there's one already
     pub prebuilt: Option<PathBuf>,
+    /// where this dist's install came in the run's installs (`store::install_seq`), for
+    /// `store::note_installed`
+    pub install_seq: u64,
     pub build: Option<Box<Build>>,
 }
 
@@ -409,6 +412,7 @@ impl Work {
             lock_announced: false,
             dir: None,
             prebuilt: None,
+            install_seq: 0,
             build: None,
         }
     }

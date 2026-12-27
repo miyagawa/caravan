@@ -1616,11 +1616,12 @@ impl Engine {
             && !self.opts.no_staging
         {
             let _g = self.install_lock.lock().unwrap();
+            let seq = crate::store::install_seq();
             if let Err(e) = crate::store::rollout(&self.perl.path, &dir, Path::new(base), &self.perl.archname, None, &self.opts.settings) {
                 job.fail(&format!("Installing the artifact {distvname} failed: {e}"), true);
                 return Next::Done(w, DepOutcome::Failed);
             }
-            self.log.log(&crate::store::note_installed(&dir, &distvname));
+            self.log.log(&crate::store::note_installed(&dir, &distvname, seq));
         }
         job.emit(&Event::Finished { dist: &distvname, how: Done::Prebuilt { into_lib: !self.opts.store_install } });
         self.artifacts.lock().unwrap().push(dir.clone());
@@ -2816,6 +2817,13 @@ impl Engine {
     /// make (or ./Build, or the static build), test and install; None when the dist has
     /// nothing to build it with
     fn run_build(&self, w: &mut Work) -> Option<bool> {
+        crate::store::set_last_install_seq(0);
+        let ok = self.run_build_steps(w);
+        w.install_seq = crate::store::last_install_seq();
+        ok
+    }
+
+    fn run_build_steps(&self, w: &mut Work) -> Option<bool> {
         let (Some(dir), Some(b)) = (w.dir.clone(), w.build.as_ref()) else { return None };
         let dir = dir.as_path();
         let (job, depth, meta, distname) = (&mut w.job, w.depth, &b.meta, b.distname.as_str());
@@ -2884,7 +2892,7 @@ impl Engine {
             // installed into the lib as it was built (cpanm): over another dist's files?
             if !self.opts.no_staging && !self.opts.store_install {
                 let _g = self.install_lock.lock().unwrap();
-                self.log.log(&crate::store::note_installed(dir, &distname));
+                self.log.log(&crate::store::note_installed(dir, &distname, w.install_seq));
             }
             // said once it's stored (the artifact moved into the repository, its meta
             // written), so an interrupt can't lose a dist reported installed (Carmel #6)
@@ -2953,6 +2961,7 @@ impl Engine {
         }
         let Some(base) = &self.local_lib else { return false };
         let _g = self.install_lock.lock().unwrap();
+        crate::store::set_last_install_seq(crate::store::install_seq());
         let main_module = crate::pmfile::find_module_name(dir).unwrap_or_else(|| meta.name.replace('-', "::"));
         match crate::static_install::install(&self.perl.path, dir, Path::new(base), &self.perl.archname, &main_module, &self.opts.settings) {
             Ok(()) => true,
@@ -3589,6 +3598,7 @@ impl Engine {
         spec.env.retain(|(k, _)| !env_remove.contains(&k.as_str()));
         spec.env_remove.extend(env_remove.iter().map(|k| k.to_string()));
         let _g = self.install_lock.lock().unwrap();
+        crate::store::set_last_install_seq(crate::store::install_seq());
         matches!(runner::run(&self.log, &spec, None), Outcome::Ok)
     }
 

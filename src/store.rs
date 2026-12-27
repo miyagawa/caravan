@@ -1297,13 +1297,37 @@ pub fn warn_clashes(dirs: &[&Path], manifests: &[Manifest], last: bool) {
 }
 
 /// What each install of this run (the cpanm front end's, one dist's `make install` or
-/// rollout at a time) put in place, and whose it is
-static INSTALLED: std::sync::Mutex<Option<HashMap<(&'static str, String), String>>> = std::sync::Mutex::new(None);
+/// rollout at a time) put in place: whose it is, and where that install came (`install_seq`)
+type Installed = HashMap<(&'static str, String), (String, u64)>;
+static INSTALLED: std::sync::Mutex<Option<Installed>> = std::sync::Mutex::new(None);
 
-/// The cpanm front end installed `name`'s build at `dir` (or its artifact): warn about the
-/// files a dist installed before it in this run wrote too, which it replaced. Returns the
-/// warnings' text, which is printed already, for build.log.
-pub fn note_installed(dir: &Path, name: &str) -> String {
+static INSTALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    static LAST_INSTALL_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The next install's place in the run, taken under the engine's install lock, so the order
+/// is the one the files were written in. A dist is noted (`note_installed`) after its install
+/// and the lock went to the next one, so the note goes by this, not by when it's made.
+pub fn install_seq() -> u64 {
+    INSTALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// This thread's last install's place (`install_seq`), for the dist being built to keep
+pub fn set_last_install_seq(seq: u64) {
+    LAST_INSTALL_SEQ.with(|c| c.set(seq));
+}
+
+pub fn last_install_seq() -> u64 {
+    LAST_INSTALL_SEQ.with(|c| c.get())
+}
+
+/// The cpanm front end installed `name`'s build at `dir` (or its artifact), as install `seq`
+/// of the run: warn about the files another dist of this run wrote too. The copy in place is
+/// the one installed later. Returns the warnings' text, which is printed already, for
+/// build.log.
+pub fn note_installed(dir: &Path, name: &str, seq: u64) -> String {
     if dir.join("INSTALL.SKIP").exists() {
         return String::new();
     }
@@ -1314,10 +1338,19 @@ pub fn note_installed(dir: &Path, name: &str) -> String {
         let mut installed = INSTALLED.lock().unwrap();
         let installed = installed.get_or_insert_with(Default::default);
         for (to, rel) in install_keys(&m) {
-            if let Some(before) = installed.insert((to, rel.to_string()), name.clone())
-                && before != name
-            {
-                text.extend(clash_line(&clash_file(to, rel), &[before, name.clone()], &name));
+            let key = (to, rel.to_string());
+            match installed.get(&key).cloned() {
+                Some((other, other_seq)) if other != name => {
+                    // the one installed later is in place: this one, unless it was noted late
+                    let (earlier, later) = if other_seq > seq { (name.clone(), other) } else { (other, name.clone()) };
+                    if later == name {
+                        installed.insert(key, (name.clone(), seq));
+                    }
+                    text.extend(clash_line(&clash_file(to, rel), &[earlier, later.clone()], &later));
+                }
+                _ => {
+                    installed.insert(key, (name.clone(), seq));
+                }
             }
         }
     }
