@@ -20,6 +20,20 @@ use Path::Tiny ();
 use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 
+# The checks run as two halves, so prove -j runs them side by side: this file runs the
+# first 24 subtests, t/indexes_2.t (which runs this file) the rest. Each half sets up the
+# servers and fixtures below for itself.
+our $INDEXES_HALF;
+{
+    my $n = 0;
+    no warnings 'redefine';
+    *subtest = sub {
+        my $second = ++$n > 24;
+        return if $second != (($INDEXES_HALF // 1) == 2);
+        goto &Test::More::subtest;
+    };
+}
+
 my $bead = Bead::Test::bead_bin();
 my @kids;
 END { kill 'TERM', @kids if @kids }
