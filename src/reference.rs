@@ -83,7 +83,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     user(Some("http_proxy"), None, "", "none", "The proxy for http:// URLs (HTTP_PROXY works too)."),
     user(Some("all_proxy"), None, "", "none", "The proxy for both when the other two are unset (ALL_PROXY works too)."),
     user(Some("no_proxy"), None, "", "none", "Comma-separated hosts reached without the proxy: a name covers its subdomains, an IP or CIDR block (10.0.0.0/8) its addresses, host:port that port only, * every host."),
-    user(Some("NETRC"), None, "", "~/.netrc", "The .netrc file with logins for private indexes and mirrors."),
+    user(Some("NETRC"), None, "", "~/.netrc", "The .netrc file with logins for private indexes and mirrors. Use https:// URLs: over plain http the password is sent unencrypted (bead warns)."),
     user(Some("SSL_CERT_FILE"), None, "", "the system's certificates", "A PEM file of CA certificates to trust besides bead's built-in ones (a company's, a TLS-inspecting proxy's). With it or SSL_CERT_DIR set, bead doesn't read the system's certificate store."),
     user(Some("SSL_CERT_DIR"), None, "", "the system's certificates", "Directories of PEM CA certificates, colon-separated, trusted as SSL_CERT_FILE's are."),
     // bead's own debugging and tests: docs/DESIGN.md

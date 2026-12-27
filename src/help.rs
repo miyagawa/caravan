@@ -26,7 +26,7 @@ pub(crate) const FRONT_ENDS: &[&str] = &["cpanm", "cpm", "carmel", "carton"];
 #[derive(Args, Default)]
 pub(crate) struct IndexOpts {
     /// Ask this package index before the default (repeatable)
-    #[arg(short = 'i', long = "index", value_name = "URL", long_help = "Ask this package index before the default. Repeat it for more. A URL or a directory; a directory whose name starts with - goes as -i=DIR. BEAD_INDEX and bead.toml's [[index]] entries add more.")]
+    #[arg(short = 'i', long = "index", value_name = "URL", long_help = "Ask this package index before the default. Repeat it for more. A URL or a directory; a directory whose name starts with - goes as -i=DIR. BEAD_INDEX and bead.toml's [[index]] entries add more. A module the index doesn't list is looked up on public CPAN services, so its name leaves the machine: to keep names private, use --default-index.")]
     index: Vec<String>,
     /// Use this package index in place of public CPAN
     #[arg(long, value_name = "URL", hide_short_help = true, long_help = "Use this package index in place of public CPAN. With it, no module or release name goes to cpanmetadb or MetaCPAN.")]
@@ -647,7 +647,8 @@ and do nothing.
 
 Differences:
   -j, --jobs N                 Build N distributions at once (bead's own)
-  --perl VERSION               A perl bead has or downloads, as well as a path (bead's own)
+  --perl VERSION               A path, or a perl bead has installed; it doesn't
+                               download one (bead's own)
   --cooldown TIME              Skip releases younger than TIME, up to 7d (bead's own)
   --cooldown-exempt LIST       Allow newer releases of these modules (bead's own)
   A bare word is a module name, even when a file of that name is here.
@@ -795,9 +796,14 @@ it needs to. Use bead add to add a module and bead update to get newer versions.
 Builds come from bead's build cache when they're there. Tests are off by
 default; bead test-deps tests what's installed.
 
+Commit cpanfile, cpanfile.snapshot and cpanfile.snapshot.sha256 (the archives'
+checksums), and .perl-version if you pin a perl.
+
 --frozen installs exactly the snapshot's versions, for CI and deploys. It never
 resolves or writes the snapshot. It fails if there's no snapshot, or if the
-cpanfile needs something the snapshot doesn't have.
+cpanfile needs something the snapshot doesn't have. Without
+cpanfile.snapshot.sha256 it warns and doesn't check the archives; with indexes
+besides the default one, it fails instead.
 
 --local also copies the project's modules into local/, next to the cpanfile, so
 the app runs without bead (perl -Ilocal/lib/perl5). It copies the runtime
@@ -879,15 +885,17 @@ pub(crate) const UPDATE_LONG: &str = "Install the newest versions the cpanfile a
 
 With module names, bead updates those modules and the dependencies that need to
 change. A module your perl's own copy satisfies stays with it; name the module to
-take the CPAN release. A Git source takes its branch's new commit. To change a
+take the CPAN release. Foo@VERSION takes that exact version, a developer
+(TRIAL) release too. A Git source takes its branch's new commit. To change a
 requirement, use bead add 'Foo>=2'.
 
 bead update also checks the new versions for security advisories (see bead audit).";
 
 pub(crate) const UPDATE_EXAMPLES: &str = "Examples:
-  bead update           Update all dependencies
-  bead update Plack     Update Plack and the dependencies that need to change
-  bead diff             Review the changes since the last commit";
+  bead update               Update all dependencies
+  bead update Plack         Update Plack and the dependencies that need to change
+  bead update Plack@1.0051  Take exactly Plack 1.0051
+  bead diff                 Review the changes since the last commit";
 
 pub(crate) const DIFF_LONG: &str = "Compare cpanfile.snapshot with the last Git commit, or two snapshots, and read what changed.
 
@@ -944,8 +952,8 @@ pub(crate) const TREE_EXAMPLES: &str = "Examples:
 
 pub(crate) const SHOW_LONG: &str = "Show which distribution provides a module, its version and where bead built it.
 
-bead show reads cpanfile.snapshot and the build cache: it works on a fresh checkout
-too, before bead install.";
+bead show reads cpanfile.snapshot and the builds in ~/.bead/builds. When a build
+is missing (a fresh checkout on a new machine), run bead install first.";
 
 pub(crate) const LIB_LONG: &str = "Manage CPAN modules outside a project, in a perl's site library or a local::lib.
 
@@ -1080,7 +1088,8 @@ Modules already in DIR count as installed. -l also counts the perl's site
 library, -L only its core modules. Both only add to DIR. Installing a module
 again upgrades it to the newest release, which can affect other programs using
 that perl or lib; --reinstall rebuilds it. Scripts go into the destination's bin
-directory.
+directory. bead refuses a project's local/ that bead install --local or carmel
+rollout made: the project's next install would replace what you add.
 
 bead copies the builds into place, as cpm does. --use-install-command runs each
 distribution's own make install or ./Build install instead, as cpanm does.
