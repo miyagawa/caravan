@@ -750,7 +750,10 @@ the cpanfile, use `bead add 'Plack>=1.0050'`. Both `bead update` and
 security advisories fixed or introduced and new changelog entries.
 A changed dist shows as `M URI (5.30 -> 5.40)`; a dist from Git that moved to
 another commit as `M Try-Tiny (0.32: 3f2a9c1 -> 8b0e7d2)`, or
-`M Try-Tiny (0.32 -> 0.33, 3f2a9c1 -> 8b0e7d2)` with a new version.
+`M Try-Tiny (0.32 -> 0.33, 3f2a9c1 -> 8b0e7d2)` with a new version. For a
+downgrade, the changelog part lists the entries the change drops, under
+`Try-Tiny 0.32 -> 0.30, dropping (Changes):`. Comparing two files needs no
+project.
 
 ```sh
 bead diff v1.0                       # Compare with a Git tag or commit

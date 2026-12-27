@@ -93,15 +93,23 @@ impl App {
                 let file = self.dist_archive(&side.pathname, &side.provides, &tmp)?;
                 Ok(crate::unpack::read_top_file(&file, is_changelog)?.map(|(name, b)| (name, String::from_utf8_lossy(&b).into_owned())))
             };
-            match (read(o), read(n)) {
-                (Ok(old_log), Ok(Some((name, new_text)))) => {
-                    let old_text = old_log.map(|(_, t)| t).unwrap_or_default();
-                    let added = changelog_added(&old_text, &new_text, &o.version, &n.version);
+            // a downgrade: the entries in (new, old], which the change drops, from the old
+            // (newer) release's changelog, as an upgrade shows (old, new] from the new one's
+            let down = Version::parse(&n.version).zip(Version::parse(&o.version)).is_some_and(|(n, o)| n < o);
+            let (from, to) = if down { (n, o) } else { (o, n) };
+            match (read(from), read(to)) {
+                (Ok(from_log), Ok(Some((name, to_text)))) => {
+                    let from_text = from_log.map(|(_, t)| t).unwrap_or_default();
+                    let added = changelog_added(&from_text, &to_text, &from.version, &to.version);
                     if added.is_empty() {
-                        println!("{head}: nothing new in {name}");
+                        println!("{head}: {} in {name}", if down { "nothing dropped" } else { "nothing new" });
                         continue;
                     }
-                    println!("{head} ({name}):");
+                    if down {
+                        println!("{head}, dropping ({name}):");
+                    } else {
+                        println!("{head} ({name}):");
+                    }
                     const MAX: usize = 60;
                     for l in added.iter().take(MAX) {
                         println!("  {l}");

@@ -1738,8 +1738,14 @@ fn real_main() -> ExitCode {
         Command::Diff { args } if is_help(&args) => print_help("diff"),
         Command::TestDeps { args } => in_project("test-deps", true, |c| carmel::run_from_main_cli(c, std::iter::once("test-deps".to_string()).chain(args).collect())),
         Command::Diff { args } => {
+            let two_files = args.iter().filter(|a| !a.starts_with('-')).count() == 2;
             let args = absolute_diff_files(args);
-            in_project("diff", true, |c| carmel::run_from_main_cli(c, std::iter::once("diff".to_string()).chain(args).collect()))
+            let argv = std::iter::once("diff".to_string()).chain(args).collect();
+            // two snapshot files need no project
+            if two_files && find_project().is_none() {
+                return carmel::run_from_main_cli(Ctx::default(), argv);
+            }
+            in_project("diff", true, |c| carmel::run_from_main_cli(c, argv))
         }
         Command::Tree { module, invert, .. } => in_project("tree", true, |c| {
             let mut a = vec!["tree".to_string()];

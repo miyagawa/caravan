@@ -3,6 +3,8 @@ use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'carmel';
+use File::Temp ();
+use Path::Tiny ();
 
 plan skip_all => "no git" unless `git --version` =~ /git/;
 
@@ -54,5 +56,27 @@ $dir->child('sub/old.snapshot')->spew(scalar `git -C $dir show HEAD:cpanfile.sna
 $app->cmd_in_dir('sub', $bead, "diff", "--no-changes", "old.snapshot", "../cpanfile.snapshot");
 is $app->exit_code, 0, "bead diff OLD NEW from a subdirectory" or diag $app->stderr;
 like $app->stdout, qr/^M Try-Tiny \(0\.30 -> 0\.32\)$/m;
+
+# a downgrade: the entries it drops, (0.30, 0.32], not the ones older than both (PER-76)
+$app->cmd_ok($bead, "diff", $dir->child('cpanfile.snapshot')->stringify, "$old");
+$out = $app->stdout;
+like $out, qr/^M Try-Tiny \(0\.32 -> 0\.30\)$/m, "downgraded";
+like $out, qr/^Try-Tiny 0\.32 -> 0\.30, dropping \(Changes\):\n  0\.32 /m, "the entries dropped, from 0.32";
+like $out, qr/^  0\.31 /m, "and 0.31";
+unlike $out, qr/^  0\.(30|29|28) /m, "not the entries older than both";
+
+# two snapshot files need no project
+{
+    my $elsewhere = File::Temp::tempdir(CLEANUP => 1);
+    my $new = "$elsewhere/new.snapshot";
+    Path::Tiny::path($new)->spew($dir->child('cpanfile.snapshot')->slurp);
+    Path::Tiny::path("$elsewhere/old.snapshot")->spew($old->slurp);
+    $app->cmd("sh", "-c", "cd '$elsewhere' && exec '$bead' diff --no-changes old.snapshot new.snapshot");
+    is $app->exit_code, 0, "bead diff OLD NEW outside a project" or diag $app->stderr;
+    like $app->stdout, qr/^M Try-Tiny \(0\.30 -> 0\.32\)$/m;
+    $app->cmd("sh", "-c", "cd '$elsewhere' && exec '$bead' diff");
+    isnt $app->exit_code, 0, "bead diff against HEAD still needs one";
+    like $app->stderr, qr/needs a project/;
+}
 
 done_testing;
