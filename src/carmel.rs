@@ -435,8 +435,10 @@ fn say_or_print(line: &str) {
 }
 
 /// carmel::main for the main CLI's commands
-pub fn run_from_main_cli(ctx: Ctx, args: Vec<String>) -> ExitCode {
+pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
     MAIN_CLI.store(true, std::sync::atomic::Ordering::Relaxed);
+    // what reads the installed project reads the builds it was installed with
+    ctx.as_installed = args.first().is_some_and(|c| matches!(c.as_str(), "list" | "tree" | "show" | "info" | "find" | "look" | "rollout" | "package" | "bundle" | "vendor" | "test-deps"));
     match args.first() {
         Some(c) if takes_verbosity(c) => set_main_cli_verbosity(&args[1..]),
         // `bead run` installs what's missing first: quietly, as it does

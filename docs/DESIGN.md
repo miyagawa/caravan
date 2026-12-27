@@ -241,22 +241,41 @@ stand in for each other.
   BEAD_PURE_PERL > shell > bead.toml > off). The summary says `pure-Perl`
   (`Event::Summary::pure_perl`). A script's own environment follows only the shell. A choice
   made on the command line is recorded in `.bead/env.json` (`pure_perl`, `pure_perl_from:
-  "explicit"`) and kept by add, update, remove, run and the read
-  commands, until a plain `bead install` chooses again (as an explicit feature selection
-  is). An inherited one follows its source: `project_state::check` reports
+  "explicit"`) and kept by add, update, remove and run, until a plain `bead install`
+  chooses again (as an explicit feature selection is). The read commands (list, tree,
+  show, find, look, rollout, package, test-deps: `Ctx::as_installed`) read the builds
+  env.json records however they were chosen, so `bead show` after `BEAD_PURE_PERL=1 bead
+  install` names the build `bead exec` loads. An inherited one follows its source: `project_state::check` reports
   `Stale::PurePerl` when the shell, BEAD_PURE_PERL or bead.toml now says otherwise, so
-  `bead run` installs again and `bead exec` warns. The snapshot doesn't record it: it pins
-  the same releases either way. `bead run --with` builds its extras as the project's
+  `bead run` installs again and `bead exec` warns. The snapshot doesn't record it; it keeps
+  its releases, but a dist that declares other prerequisites when configured pure-Perl
+  can add or drop a dependency there. `bead run --with` builds its extras as the project's
   env.json records, in an environment named by that too.
 - **The check:** after the resolve, every build of the install (built now or reused) is
   checked for a compiled extension, a file in its blib/arch ending in the perl's `dlext`
   (`store::warn_compiled`, from the manifest). A dist with no pure-Perl fallback compiles
   anyway: it installs as it is, and a warning names it and its files, one line per dist
   (not with -q). Its build stays in the `-pp` repository and is said again whenever it's
-  reused.
+  reused. The JSON events carry `"pure_perl": true` only when on, so a compiled install's
+  are as before.
+- **A directory of the user's** (`bead lib install ./Foo`, a cpanfile `dist => path`) is
+  built in place, which leaves blib/ there; a pure-Perl build of one is made in a clean
+  copy in the work dir instead (`store::clean_source_copy`, without the build's leftovers
+  and version control), as a compiled build before it left its extension in blib/arch.
 - `bead lib install --pure-perl` (or the shell's variables, which `bead lib` otherwise
   ignores) and `bead tool install --pure-perl` build into the `-pp` repository with the same
-  warning; tool.json records `pure_perl`, and `bead tool upgrade` keeps it.
+  warning; tool.json records `pure_perl`, and `bead tool upgrade` keeps it. Into a lib with
+  a compiled install, a module found in the lib's arch directory doesn't count as
+  installed (`Options::replace_compiled`; ExtUtils::Install puts a dist's modules there
+  only when its blib/arch has something), and after each dist's install the files its
+  earlier .packlist listed in the arch directory that this install didn't write are
+  removed (`drop_left_behind`), so the compiled copy can't shadow the pure-Perl one. The
+  summary says `pure-Perl` (`Event::Installed::pure_perl`).
+- **Builds made before the `-pp` repository** with the shell's PUREPERL_ONLY=1 sit in the
+  default repository. install.json doesn't say how a build was configured, and its
+  blib/arch is as empty as any pure-Perl dist's, so they aren't told apart (only the
+  build's own Makefile header or `_build/build_params` would say); `--reinstall` rebuilds
+  one.
 - **The compatibility front ends** keep their tools' behaviour, no warning: `bead cpanm --pp`
   (real installs, no artifact repository), `bead cpm install --pp`, and the shell's
   PUREPERL_ONLY=1 for cpm, Carmel and Carton, which build into the `-pp` repository.

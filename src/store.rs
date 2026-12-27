@@ -638,6 +638,37 @@ pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> Result<PathB
     crate::dist::contained(store, &store.join(owner).join(distvname))
 }
 
+/// What a build leaves at the top of a directory it's built in, and what else isn't the
+/// dist's own there (a project's local/ and .bead/)
+const BUILD_LEFTOVERS: &[&str] = &["blib", "_build", "Makefile", "Makefile.old", "MYMETA.json", "MYMETA.yml", "pm_to_blib", "Build", "local", ".bead"];
+/// Version control's directories, anywhere
+const VCS_DIRS: &[&str] = &[".git", ".hg", ".svn"];
+
+/// A copy of the directory a dist is built from, with none of an earlier build's
+/// (`BUILD_LEFTOVERS`) and no version control directory at its top: a pure-Perl build
+/// there doesn't pick up the compiled extension a build before it left in blib/arch
+pub fn clean_source_copy(from: &Path, to: &Path) -> Result<()> {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if BUILD_LEFTOVERS.contains(&name.as_str()) || VCS_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let t = e.file_type()?;
+        if t.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else if t.is_symlink() {
+            let _ = std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst);
+        } else {
+            std::fs::copy(&src, &dst).with_context(|| format!("copying {}", src.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// What's in a directory a dist is built from, to tell when it has changed: a hash of its
 /// files' names, sizes and modification times. Read once per process (a build in the
 /// directory adds files to it). Left out: what a build leaves there (blib, Makefile, MYMETA,
@@ -650,15 +681,13 @@ pub fn dir_fingerprint(dir: &Path) -> String {
     if let Some(f) = seen.lock().unwrap().get(dir) {
         return f.clone();
     }
-    const TOP: &[&str] = &["blib", "_build", "Makefile", "Makefile.old", "MYMETA.json", "MYMETA.yml", "pm_to_blib", "Build", "local", ".bead"];
-    const ANY: &[&str] = &[".git", ".hg", ".svn"];
     fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) {
         use std::os::unix::fs::MetadataExt;
         let entries: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
         let names: std::collections::HashSet<String> = entries.iter().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         for e in entries {
             let name = e.file_name().to_string_lossy().into_owned();
-            if ANY.contains(&name.as_str()) || (rel.is_empty() && TOP.contains(&name.as_str())) {
+            if VCS_DIRS.contains(&name.as_str()) || (rel.is_empty() && BUILD_LEFTOVERS.contains(&name.as_str())) {
                 continue;
             }
             let path = format!("{rel}{name}");

@@ -1464,6 +1464,18 @@ impl Engine {
             }
 
             let dir = match dist.dir.clone() {
+                // a pure-Perl build of a directory of the user's: in a clean copy of it, as a
+                // compiled build there left blib/arch with its extension in it
+                Some(d) if self.opts.pure_perl && !d.starts_with(&self.base) && !self.deps_only(w.depth) => {
+                    let copy = self.base.join(format!(".pure-perl-{}", sanitize(&d.to_string_lossy())));
+                    match crate::store::clean_source_copy(&d, &copy) {
+                        Ok(()) => Some(copy),
+                        Err(e) => {
+                            w.job.fail(&format!("Copying {} to build it pure-Perl failed: {e:#}", d.display()), true);
+                            return Next::Done(w, DepOutcome::Failed);
+                        }
+                    }
+                }
                 Some(d) => Some(d),
                 None => self.fetch_module(&mut w.job, &mut dist),
             };
@@ -2198,6 +2210,15 @@ impl Engine {
             self.warn_removed_core(module);
             return CoreCount::Absent;
         };
+        // a pure-Perl lib install: what's in the lib's arch directory is a compiled build's
+        // (ExtUtils::Install puts a dist's modules there when it has anything in blib/arch)
+        if self.opts.pure_perl
+            && self.opts.replace_compiled
+            && let Some(f) = &self.opts.final_lib
+            && Path::new(dir) == Path::new(&format!("{f}/lib/perl5/{}", self.perl.archname))
+        {
+            return CoreCount::Absent;
+        }
         if self.perl_lib_dirs.iter().any(|d| !d.is_empty() && file.starts_with(d.as_str()))
             && let Some(list) = self.core_list()
         {

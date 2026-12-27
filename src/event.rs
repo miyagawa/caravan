@@ -309,8 +309,9 @@ pub enum Event<'a> {
     /// The events below come from a front end after the engine's run ([`report`]).
     /// cpm's and bead install -L's: `n` dists installed into the lib `into`; `kept`
     /// build-only dependencies stay in the artifact repository; `perl`: the version of the
-    /// perl they're for, named in the summary (bead lib install)
-    Installed { n: usize, into: &'a str, kept: usize, perl: Option<&'a str> },
+    /// perl they're for, named in the summary (bead lib install); `pure_perl`: a pure-Perl
+    /// bead lib install, which the summary says
+    Installed { n: usize, into: &'a str, kept: usize, perl: Option<&'a str>, pure_perl: bool },
     /// a project's install: `dists` in the snapshot, `runtime` of them on @INC, `built` in this
     /// run, `secs` since bead started; `changes`: the snapshot's dists added, removed or changed
     /// `pure_perl`: the main CLI's pure-Perl install, which the line says
@@ -581,8 +582,9 @@ fn summary_text(n: usize, built: usize, secs: f64, changes: &[Change], pure_perl
 /// (shown with -q too)
 fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
     Some(match ev {
-        Event::Installed { n, into, kept, perl } => {
-            let perl = perl.map(|v| format!(" (perl {v})")).unwrap_or_default();
+        Event::Installed { n, into, kept, perl, pure_perl } => {
+            let notes: Vec<String> = perl.map(|v| format!("perl {v}")).into_iter().chain(pure_perl.then(|| "pure-Perl".to_string())).collect();
+            let perl = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
             let extra = match kept {
                 0 => String::new(),
                 1 => " (1 build-only dependency stays in the artifact repository)".into(),
@@ -798,7 +800,13 @@ impl Json {
                 };
                 json!({"event": "message", "level": level, "text": text})
             }
-            Event::Installed { n, into, kept, .. } => json!({"event": "installed", "count": n, "lib": into, "kept": kept}),
+            Event::Installed { n, into, kept, pure_perl, .. } => {
+                let mut j = json!({"event": "installed", "count": n, "lib": into, "kept": kept});
+                if *pure_perl {
+                    j["pure_perl"] = true.into();
+                }
+                j
+            }
             Event::Summary { dists, runtime, built, secs, changes, pure_perl } => {
                 // an upgrade is the old version removed and the new one added
                 // a dist from git: "Foo 0.32 #COMMIT" (the full commit)
@@ -808,7 +816,12 @@ impl Json {
                 };
                 let added: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.new, &c.new_commit)).collect();
                 let removed: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.old, &c.old_commit)).collect();
-                json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": added, "removed": removed, "pure_perl": pure_perl})
+                let mut j = json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": added, "removed": removed});
+                // off: the summary as it always was
+                if *pure_perl {
+                    j["pure_perl"] = true.into();
+                }
+                j
             }
             Event::RolledOut { into, dists, .. } => {
                 let dists: Vec<serde_json::Value> = dists.iter().map(|(d, files)| json!({"dist": d, "files": files.len()})).collect();
@@ -1268,6 +1281,11 @@ mod tests {
         let v = Json::value(0, &ev);
         assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
         assert_eq!(v["removed"], serde_json::json!(["URI 5.30", "Foo 1.0"]));
+        // pure-Perl is in the JSON only when on: off, the summary is as it was
+        assert!(v.get("pure_perl").is_none());
+        assert_eq!(Json::value(0, &pp)["pure_perl"], true);
+        assert!(Json::value(0, &Event::Installed { n: 1, into: "/x/l", kept: 0, perl: None, pure_perl: false }).get("pure_perl").is_none());
+        assert_eq!(Json::value(0, &Event::Installed { n: 1, into: "/x/l", kept: 0, perl: None, pure_perl: true })["pure_perl"], true);
         // a dist from git that moved to another commit (PER-237)
         let (c1, c2) = ("3f2a9c1".to_string() + &"0".repeat(33), "8b0e7d2".to_string() + &"1".repeat(33));
         let git = |old: &str, new: &str| Change { old_commit: Some(c1.clone()), new_commit: Some(c2.clone()), ..change("Try-Tiny", Some(old), Some(new), true) };
@@ -1289,9 +1307,11 @@ mod tests {
         assert_eq!(change_lines(&many, false), " + D03 1\n + D07 1\n … and 10 more\n");
         assert_eq!(change_lines(&many, true).lines().count(), 12);
         assert_eq!(change_lines(&many[..10], false).lines().count(), 10);
-        assert_eq!(report_text(&Event::Installed { n: 1, into: "/x/local", kept: 2, perl: None }, false), None);
-        assert_eq!(main_cli_report_text(&Event::Installed { n: 2, into: "/x/local", kept: 0, perl: None }), Some(("Installed 2 dists into /x/local\n".to_string(), false)));
-        assert_eq!(main_cli_report_text(&Event::Installed { n: 1, into: "/x/l", kept: 0, perl: Some("5.40.0") }).unwrap().0, "Installed 1 dist into /x/l (perl 5.40.0)\n");
+        assert_eq!(report_text(&Event::Installed { n: 1, into: "/x/local", kept: 2, perl: None, pure_perl: false }, false), None);
+        assert_eq!(main_cli_report_text(&Event::Installed { n: 2, into: "/x/local", kept: 0, perl: None, pure_perl: false }), Some(("Installed 2 dists into /x/local\n".to_string(), false)));
+        assert_eq!(main_cli_report_text(&Event::Installed { n: 1, into: "/x/l", kept: 0, perl: Some("5.40.0"), pure_perl: false }).unwrap().0, "Installed 1 dist into /x/l (perl 5.40.0)\n");
+        assert_eq!(main_cli_report_text(&Event::Installed { n: 1, into: "/x/l", kept: 0, perl: Some("5.40.0"), pure_perl: true }).unwrap().0, "Installed 1 dist into /x/l (perl 5.40.0, pure-Perl)\n");
+        assert_eq!(main_cli_report_text(&Event::Installed { n: 2, into: "/x/l", kept: 0, perl: None, pure_perl: true }).unwrap().0, "Installed 2 dists into /x/l (pure-Perl)\n");
         let dists = [("Foo-1.0".to_string(), vec![std::path::PathBuf::from("lib/perl5/Foo.pm")])];
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Each };
         assert_eq!(report_text(&ev, true).unwrap().0, "Installing Foo-1.0 to /x/local\nInstalling /x/local/lib/perl5/Foo.pm\n");

@@ -133,6 +133,10 @@ pub struct Options {
     pub build_args: BTreeMap<String, String>,
     pub features: BTreeMap<String, bool>,
     pub pure_perl: bool,
+    /// with `pure_perl` (`bead lib install --pure-perl`): a module installed in the final
+    /// lib's arch directory (a compiled build's) doesn't count as installed, so its
+    /// pure-Perl build replaces it
+    pub replace_compiled: bool,
     pub cpanfile_path: String,
     /// The project whose committed `vendor/prefs` distroprefs builds follow: project
     /// commands only, never `bead lib`, cpanm or cpm (distroprefs::for_project)
@@ -212,6 +216,7 @@ impl Default for Options {
             build_args: BTreeMap::new(),
             features: BTreeMap::new(),
             pure_perl: false,
+            replace_compiled: false,
             cpanfile_path: "cpanfile".into(),
             prefs_project: None,
             prefs_dirs: None,

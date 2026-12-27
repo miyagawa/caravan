@@ -326,8 +326,10 @@ pure-perl = true
 
 `BEAD_PURE_PERL=1` does the same from the environment, `BEAD_PURE_PERL=0` and
 `--no-pure-perl` turn it off. When the setting changes, `bead run` installs the
-project again, and `bead exec` says it's out of date. The cpanfile.snapshot
-doesn't change: it pins the same releases either way. The install's summary
+project again, and `bead exec` says it's out of date. Switching keeps the
+snapshot's releases. A distribution can ask for other prerequisites when it's
+configured pure-Perl, though, and an install without `--frozen` records what the
+build asked for, so the snapshot can gain or lose a dependency. The install's summary
 says when it's pure-Perl: `Installed 12 dists in 1.20s (built 3, reused 9, pure-Perl)`,
 or `Up to date (12 dists, pure-Perl)`.
 
@@ -340,14 +342,19 @@ the shell's `PERL_MM_OPT` / `PERL_MB_OPT`, bead.toml. A script's own environment
 (`bead run --script`, or a script with its own module list) follows only the shell's
 `PUREPERL_ONLY=1`: it has no flag.
 `bead lib install --pure-perl` and `bead tool install --pure-perl` take it too, and
-`bead tool upgrade` keeps it. The compatibility front ends keep their tools'
-behaviour: `bead cpanm --pp` and `bead cpm install --pp` don't warn about compiled
-extensions, and their pure-Perl builds use the `-pp` artifact repository, as
-`bead carmel` and `bead carton` do with `PUREPERL_ONLY=1` in `PERL_MM_OPT`.
+`bead tool upgrade` keeps it. `bead lib install --pure-perl` over a compiled
+install in the same lib replaces it. The compatibility front ends keep their
+tools' behaviour and don't warn about compiled extensions: `bead cpanm --pp`
+installs as cpanm does, with no artifact repository, and `bead cpm install --pp`'s
+pure-Perl builds use the `-pp` artifact repository, as `bead carmel` and
+`bead carton` do with `PUREPERL_ONLY=1` in `PERL_MM_OPT`.
 
 To fatpack a script, copy the project's pure-Perl modules into App::FatPacker's
-`fatlib/` and pack the script with them. The copy's arch directory holds only
-bead's install records, so it's left out:
+`fatlib/` and pack the script with them. When the install named no distribution
+with compiled XS, the copy's arch directory holds only bead's install records,
+so it's left out. A distribution it named can't be fatpacked: its modules are in
+that arch directory, next to its extension, so check the warnings and what's in
+`local/lib/perl5/<archname>` first.
 
 ```sh
 bead install --pure-perl --local

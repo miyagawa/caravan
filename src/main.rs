@@ -1454,6 +1454,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         argv: a.targets,
         dev_release: x.dev,
         pure_perl: x.pure_perl,
+        replace_compiled: x.pure_perl && x.pure_perl_check,
         cascade_search: x.cascade,
         metadb_newest_first: true,
         quiet_satisfied_targets: x.quiet_satisfied_targets,
@@ -1562,6 +1563,9 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let lib_perl = lib_dest.as_ref().map(|_| engine.perl().clone());
     let perl_path = engine.perl().path.clone();
     let job = |a: &store::Artifact, meta_only: bool| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)), meta: Some(store::meta_dir(a, &layout)), meta_only };
+    // bead lib install: what each dist's .packlist lists there now, for what its new install
+    // leaves behind in the arch directory (`drop_left_behind`)
+    let before: Vec<Vec<std::path::PathBuf>> = if lib_dest.is_some() { closure.iter().map(|a| libs::read_packlist(&store::packlist_path(a, &layout))).collect() } else { vec![] };
     let results: Vec<(&store::Artifact, anyhow::Result<Vec<std::path::PathBuf>>)> = if x.use_install_command {
         // one at a time, dependencies first, as cpanm installs; then the install record, as
         // cpm does after a real install. A build with no Makefile or Build (a static
@@ -1598,7 +1602,14 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let mut installed = vec![];
     for (a, r) in results {
         match r {
-            Ok(files) => installed.push((a, files)),
+            Ok(files) => {
+                if let Some(i) = closure.iter().position(|c| std::ptr::eq(*c, a))
+                    && let Some(old) = before.get(i)
+                {
+                    drop_left_behind(old, &files, &layout);
+                }
+                installed.push((a, files))
+            }
             Err(e) => {
                 if cpm {
                     event::cpm::install_failed(&a.distname());
@@ -1622,7 +1633,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             let dists: Vec<(String, Vec<std::path::PathBuf>)> = installed.iter().map(|(a, files)| (a.distname(), files.clone())).collect();
             event::report(false, event::Ui::Compat, &event::Event::RolledOut { into: std::path::Path::new(&where_), dists: &dists, lines: event::RolloutLines::Nothing });
         }
-        event::report(false, event::Ui::Compat, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: None });
+        event::report(false, event::Ui::Compat, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: None, pure_perl: false });
         if !ok || failed_any || event::cpm::any_failed() {
             event::cpm::after_failure(&bead_home().join("build.log"), a.show_logs);
         }
@@ -1630,7 +1641,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // the dists that went in, not those that were to (PER-205)
         if !installed.is_empty() {
             let version = lib_perl.as_ref().map(|p| p.cfg("version"));
-            event::report(a.verbose, if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat }, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: version });
+            event::report(a.verbose, if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat }, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: version, pure_perl: x.pure_perl && x.pure_perl_check });
         }
         if failed_any {
             fatal(format!("{} of {} failed to install into {}", failed, if closure.len() == 1 { "1 dist".to_string() } else { format!("{} dists", closure.len()) }, where_));
@@ -1640,6 +1651,18 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         libs::finish(dest, perl, &layout, &installed);
     }
     if ok && !failed_any { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+/// After a dist's install into a lib: the files its earlier install there wrote in the arch
+/// directory that this one didn't are removed. A compiled install's modules are there, and
+/// they'd stand in front of a pure-Perl one's in lib/perl5 (and its extension with them).
+fn drop_left_behind(old: &[std::path::PathBuf], new: &[std::path::PathBuf], layout: &store::Layout) {
+    let new: std::collections::HashSet<&std::path::Path> = new.iter().map(|p| p.as_path()).collect();
+    for f in old {
+        if f.starts_with(&layout.arch) && !new.contains(f.as_path()) && f.file_name().is_some_and(|n| n != ".packlist") && f.is_file() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
 }
 
 /// A fatal error of the main CLI, as printed: one `error: ` before its first line.
