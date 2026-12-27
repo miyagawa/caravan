@@ -847,7 +847,12 @@ impl Picker {
             "" => Dist::empty(crate::dist::Source::Cpan),
             p => {
                 crate::dist::check_pause_path(p).ok()?;
-                self.cpan_module_from(&Found { package: module.to_string(), version: Some(v.clone()), distfile: p.to_string(), download_uri: None }, None)
+                match self.dist_mirror(p) {
+                    // a cpanfile `dist` with its own `mirror`: that archive's mirror, as the
+                    // dist was fetched from (it's no index, so no pin says so)
+                    Some(m) => Dist::cpan(p, None, &[m]).ok()?,
+                    None => self.cpan_module_from(&Found { package: module.to_string(), version: Some(v.clone()), distfile: p.to_string(), download_uri: None }, None),
+                }
             }
         };
         if d.distvname.is_empty() {
@@ -1293,6 +1298,16 @@ impl Picker {
             crate::event::above_line(|| eprintln!("! Can't fetch the mirror's index: {e}\n! Looking modules up on CPAN instead; downloads still try the mirror first"));
         }
         r
+    }
+
+    /// The main CLI with package indexes: the `mirror` of a cpanfile `dist` that names the
+    /// archive at `pathname`, outside `--cached` (the archive lookup's `archive_mirrors`)
+    fn dist_mirror(&self, pathname: &str) -> Option<String> {
+        if self.plan.is_none() || self.services.mode == crate::sources::Mode::Offline {
+            return None;
+        }
+        let cf = self.cpanfile.get()?;
+        cf.options.values().find(|o| o.mirror.is_some() && o.dist.as_deref().is_some_and(|d| super::same_pause_path(d, pathname))).and_then(|o| o.mirror.as_deref()).map(|m| m.trim_end_matches('/').to_string())
     }
 
     /// The mirror a cpanfile `mirror` option gives the module without a `dist`, `url` or

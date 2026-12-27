@@ -402,7 +402,10 @@ With any index besides the default, `--frozen` needs a
 hash, and fails without one: two indexes may serve different files at the
 same path, and only the hash says which one the snapshot was made with. An
 archive without its hash is refused as it's downloaded, before any of its code
-runs, and so is a build of it that bead made earlier.
+runs, and so is a build of it that bead made earlier. An index is told apart by
+its URL: a pin to the default's URL is the default. Without `--frozen`, or with
+the default index alone, the hashes are checked when the install has resolved,
+as with no index configured.
 
 The download cache keeps each index's archives apart, under their PAUSE path
 (`A/AU/AUTHOR/Foo-1.0.tar.gz`). An index that changes the file at a path it
@@ -429,6 +432,10 @@ explicit = true
 [sources]
 "Corp::Util" = { index = "corp" }
 ```
+
+The pinned index has the module's release, and `bead update` takes its newer
+one, even when the pinned package has no version of its own: another package
+of that release that has one, from the same index, says which is newer.
 
 #### Checks
 

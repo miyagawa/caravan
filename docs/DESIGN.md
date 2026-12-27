@@ -1043,11 +1043,14 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   (built in, or named and public) gets the archive chain; a listed or pinned index, public
   or not, serves its own, and such a release (`Dist::exclusive`: a listed index's, a pin's,
   a `dist =>` under a `[sources]` pin, a walk's pick of a pinned module) gets no lookup
-  service's host and no www.cpan.org fallback either. With any index but the default, `--frozen` requires
-  cpanfile.snapshot.sha256 and an entry for every archive, checked by the engine when the
-  archive is fetched (`Engine::require_hashes`), before any of its code runs. With any
-  index configured, a build in the artifact repository is checked against the lock before
-  a build that needs it gets it on PERL5LIB (`Engine::passes_lock`: its recorded hash, or
+  service's host and no www.cpan.org fallback either. A walk's pick of a `dist =>` with its
+  own `mirror =>` (no pin: an archive's mirror isn't an index) is fetched again from that
+  mirror if its build is turned down (`Picker::dist_mirror`). With any index but the default
+  (`IndexSet::has_others`: a listed index or a pin whose URL isn't the default's), `--frozen`
+  requires cpanfile.snapshot.sha256 and an entry for every archive, checked by the engine
+  when the archive is fetched (`Engine::require_hashes`), before any of its code runs. In
+  that case alone (`Engine::check_cached_builds`), a build in the artifact repository is
+  checked against the lock before a build that needs it gets it on PERL5LIB (`Engine::passes_lock`: its recorded hash, or
   for a build from before bead recorded one, the cached archive's; without a hash, refused
   only where hashes are required); one that doesn't pass is built again from a checked
   download, and that build replaces it in the store; a build turned down stays turned down
@@ -1076,7 +1079,11 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   a strict snapshot (--frozen); explaining a failed --frozen install asks no index. Outside
   the latest, ownership is asked only of an index that could own a module ahead of the
   public default (`Picker::private_owner`), so a project with only explicit indexes reads
-  no public 02packages for it. The public
+  no public 02packages for it. `bead update`, named or of everything, takes a pinned
+  module's newer release by its pinned index's word even when the pinned package has no
+  version: a versioned package of that release on that index is required instead, and
+  pinned to the same index for the run (`App::update_pins`), so public CPAN's dist of the
+  same name doesn't answer for it. The public
   default's 02packages that can't be read is an error for the main CLI's "latest" (`bead
   list --outdated`, `bead update`), not "nothing newer"; a front end's mirror stays best
   effort. `-i`/`--default-index` don't take an option as their value (`-i=DIR` for a

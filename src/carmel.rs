@@ -883,6 +883,9 @@ struct App {
     /// the working snapshot's archives whose dist has a package pinned to an index: that
     /// index (`archive_mirrors_for`), read once
     archive_pins: OnceLock<HashMap<String, String>>,
+    /// `bead update`: a package of a pinned module's release, required so the release
+    /// moves on (the pinned module has no version), and pinned to the same index for the run
+    update_pins: std::cell::RefCell<BTreeMap<String, crate::indexes::Index>>,
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh (PER-75)
     full_update: std::cell::Cell<bool>,
@@ -934,7 +937,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1610,7 +1613,12 @@ impl App {
 
         let po = &self.ctx.opts;
         // the main CLI's indexes (PER-239), or a front end's mirrors
-        let indexes = self.index_set().cloned();
+        let indexes = self.index_set().cloned().map(|mut set| {
+            for (m, i) in self.update_pins.borrow().iter() {
+                set.pins.entry(m.clone()).or_insert_with(|| i.clone());
+            }
+            set
+        });
         let (mirrors, mirror_only, mirror_first) = match &indexes {
             Some(set) => (set.download_mirrors(), false, false),
             None => (self.front_end_mirrors(mirror), mirror.is_some() && self.mirror_only(), mirror.is_some() && !self.mirror_only()),
@@ -1714,8 +1722,10 @@ impl App {
                 }
                 engine.require_hashes();
             }
-            // with package indexes, a cached build is checked before a build uses it
-            if is_main_cli() && self.index_set().is_some_and(|s| s.is_custom()) {
+            // --frozen from more than one index: a cached build is checked before a build
+            // uses it, so its code doesn't run unless it's from the locked archive. Otherwise
+            // the project's check after the resolve compares the builds with the lock.
+            if self.frozen.get() && is_main_cli() && self.index_set().is_some_and(|s| s.has_others()) {
                 engine.check_cached_builds();
             }
             engine.set_integrity(read_integrity(&self.integrity_path())?);
@@ -2325,11 +2335,15 @@ impl App {
                 return Ok(());
             }
             let pinned = snapshot.and_then(|s| s.find_module(module));
-            if in_args && version.is_none() {
+            // the index the module is pinned to (PER-239): it owns the module's release, so a
+            // package of that release is looked up there too, in a full update as well
+            let pin = self.index_set().and_then(|set| set.pin(module)).cloned();
+            let pin_url = pin.as_ref().map(|i| i.url.clone());
+            if version.is_none() && (in_args || pin_url.is_some()) {
                 // a named module the snapshot has at the newest release it can take: say so,
                 // rather than finishing with no change listed (Carton #218)
                 if pinned.is_some_and(|d| d.name == found_dist) {
-                    if is_main_cli() {
+                    if in_args && is_main_cli() {
                         let within = range.as_deref().map(|r| format!(" the cpanfile's {r} allows")).unwrap_or_default();
                         crate::event::say(&format!("{module} is up to date: {found_dist} is the newest release{within}"));
                     }
@@ -2345,12 +2359,22 @@ impl App {
                     let mut packages: Vec<&String> = d.provides.keys().filter(|p| **p != module).collect();
                     packages.sort_by_key(|p| **p != main);
                     let newer = packages.into_iter().find_map(|p| {
-                        let f = self.lookups().newest(p, None, &mut |_| {}).ok()?;
+                        let f = match &pin_url {
+                            // the release the pinned index lists, on that index
+                            Some(u) => self.lookups().index(u).ok()?.lookup(p)?,
+                            None => self.lookups().newest(p, None, &mut |_| {}).ok()?,
+                        };
                         let v = f.version.filter(|v| v != "undef" && distvname(&f.distfile) == found_dist)?;
                         Some((p.clone(), v))
                     });
                     match newer {
-                        Some((p, v)) => requirements.try_add(&p, &v).map_err(|e| anyhow!("The update for {module} ({found_dist}) conflicts with version required in cpanfile for {p}: {}\n", strip_illegal(&e)))?,
+                        Some((p, v)) => {
+                            requirements.try_add(&p, &v).map_err(|e| anyhow!("The update for {module} ({found_dist}) conflicts with version required in cpanfile for {p}: {}\n", strip_illegal(&e)))?;
+                            // the pinned index owns the release: the package comes from it too
+                            if let Some(i) = pin {
+                                self.update_pins.borrow_mut().entry(p).or_insert(i);
+                            }
+                        }
                         None if is_main_cli() => crate::event::say(&format!("{module} stays at {}: it has no version, and no package of {found_dist} has one to update to", d.name)),
                         None => {}
                     }

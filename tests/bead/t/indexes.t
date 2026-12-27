@@ -747,4 +747,78 @@ subtest "--cached contacts nothing, not even a module's own mirror" => sub {
     is_deeply $public->(), [], "nor anything else" or diag @{$public->()};
 };
 
+# a dist on a directory index whose main package has a version and whose other has none
+my $uno_pan = Path::Tiny->tempdir;
+my $uno = sub {
+    my $v = shift;
+    my $path = "B/BE/BEADTEST/Bead-Test-Uno-$v.tar.gz";
+    tarball($uno_pan, $path,
+        "Bead-Test-Uno-$v/Makefile.PL" => qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "Bead::Test::Uno", VERSION => "$v");\n},
+        "Bead-Test-Uno-$v/lib/Bead/Test/Uno.pm" => qq{package Bead::Test::Uno;\nour \$VERSION = "$v";\n1;\n},
+        "Bead-Test-Uno-$v/lib/Bead/Test/Uno/Helper.pm" => qq{package Bead::Test::Uno::Helper;\n1;\n});
+    pan($uno_pan, ['Bead::Test::Uno', $v, $path], ['Bead::Test::Uno::Helper', 'undef', $path]);
+};
+
+subtest "bead update takes the pinned index's newer release when the pinned package has no version" => sub {
+    $uno->('1.0');
+    # public CPAN's Uno is another dist's, and newer
+    $web->release('Bead-Test-Uno', '3.0');
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Uno::Helper', mirror => 'file://$uno_pan';\n");
+    $app->cmd_ok($bead, "install");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Uno-1\.0$/m;
+    $uno->('2.0');
+    $app->cmd_ok($bead, "update");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Uno-2\.0$/m, "a full update: the index's 2.0" or diag $app->dir->child('cpanfile.snapshot')->slurp, $app->stderr;
+    $uno->('2.5');
+    $app->cmd_ok($bead, "update", "Bead::Test::Uno::Helper");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Uno-2\.5$/m, "named: the index's 2.5, not CPAN's 3.0" or diag $app->dir->child('cpanfile.snapshot')->slurp, $app->stdout, $app->stderr;
+};
+
+subtest "a cached build of a dist => with its own mirror, turned down, comes from that mirror again" => sub {
+    my $app = cli(clean => 1);
+    # a pin elsewhere makes the install one from two indexes; the dists' mirror isn't one
+    $app->write_file('bead.toml', qq{[[index]]\nname = "corp"\nurl = "$corp/"\nexplicit = true\n\n[sources]\n"Bead::Test::Corp" = { index = "corp" }\n});
+    $app->write_cpanfile("requires 'Bead::Test::Corp';\n"
+        . "requires 'Bead::Test::Loader', dist => 'BEADTEST/Bead-Test-Loader-1.0.tar.gz', mirror => '$proxy/';\n"
+        . "requires 'Bead::Test::Probe', dist => 'BEADTEST/Bead-Test-Probe-1.0.tar.gz', mirror => '$proxy/';\n");
+    # the proxy serves CPAN's copy; Loader and Probe are the corp web's
+    system("cp", "-R", "$corp_web->{dir}/cpan.metacpan.org/authors/id/B/BE/BEADTEST/$_", "$web->{dir}/cpan.metacpan.org/authors/id/B/BE/BEADTEST/") == 0 or die for 'Bead-Test-Loader-1.0.tar.gz', 'Bead-Test-Probe-1.0.tar.gz';
+    $app->cmd_ok($bead, "install", "--default-index", "$archives/");
+    my $find = sub { map Path::Tiny::path($_), grep length, split /\n/, `find '@{[ $app->dir->child('.state') ]}' -name '$_[0]'` };
+    my($probe) = grep -f "$_/blib/meta/install.json", $find->('Bead-Test-Probe-1.0');
+    ok $probe, "Probe is built" or return;
+    my $json = $probe->child('blib/meta/install.json');
+    (my $j = $json->slurp) =~ s/"sha256"\s*:\s*"[0-9a-f]+"/"sha256":"@{[ '0' x 64 ]}"/ or die "no sha256 in $json";
+    $json->spew($j);
+    $app->dir->child('local')->remove_tree({ safe => 0 });
+    $_->remove_tree({ safe => 0 }) for grep -d, $find->('Bead-Test-Loader-1.0');
+    $_->remove for grep -f, $find->('Bead-Test-Probe-1.0.tar.gz');
+    $asked->($proxy_seen, 1);
+    $asked->($archives_seen, 1);
+    $app->cmd($bead, "install", "--frozen", "--default-index", "$archives/");
+    is $app->exit_code, 0, "built again" or diag $app->stderr;
+    ok +(grep /Bead-Test-Probe-1\.0\.tar\.gz$/, @{$asked->($proxy_seen)}), "from the dist's mirror" or diag "proxy: @{$asked->($proxy_seen)}\ndefault: @{$asked->($archives_seen)}";
+    is_deeply [grep /Bead-Test-Probe/, @{$asked->($archives_seen)}], [], "not the default index";
+};
+
+subtest "a default index alone, without --frozen: a cached build is checked against the lock with the snapshot" => sub {
+    # corp is the default index and the only one
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Loader';\n");
+    $app->cmd_ok($bead, "install", "--default-index", "$corp/");
+    my $find = sub { map Path::Tiny::path($_), grep length, split /\n/, `find '@{[ $app->dir->child('.state') ]}' -type d -name '$_[0]'` };
+    my($probe) = grep -f "$_/blib/meta/install.json", $find->('Bead-Test-Probe-1.0');
+    ok $probe, "Probe is built" or return;
+    my $json = $probe->child('blib/meta/install.json');
+    (my $j = $json->slurp) =~ s/"sha256"\s*:\s*"[0-9a-f]+"/"sha256":"@{[ '0' x 64 ]}"/ or die "no sha256 in $json";
+    $json->spew($j);
+    # Probe stays built; Loader is built again, so the engine meets Probe's build
+    $app->dir->child('local')->remove_tree({ safe => 0 });
+    $_->remove_tree({ safe => 0 }) for $find->('Bead-Test-Loader-1.0');
+    $app->cmd($bead, "install", "--default-index", "$corp/");
+    isnt $app->exit_code, 0, "the build isn't replaced: the project's check refuses it";
+    like $app->stderr, qr/the artifact Bead-Test-Probe-1\.0 was built from an archive with sha256 0{64}/ or diag $app->stderr;
+};
+
 done_testing;

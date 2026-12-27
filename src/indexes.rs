@@ -105,10 +105,12 @@ impl IndexSet {
         self.list.iter().filter(|i| !i.explicit)
     }
 
-    /// An index besides the default that's asked, or a pin: `--frozen` then wants every
-    /// archive's hash, as an archive could come from either
+    /// An index besides the default that's asked, or a pin to one: `--frozen` then wants
+    /// every archive's hash, as an archive could come from either. An index is told apart by
+    /// its URL, so a pin (or a listed index) at the default's URL is the default.
     pub fn has_others(&self) -> bool {
-        self.searched().next().is_some() || !self.pins.is_empty()
+        let default = self.default_url();
+        self.searched().chain(self.pins.values()).any(|i| i.url != default)
     }
 
     /// Whether `url` is an index in the list (not the default)
@@ -502,6 +504,19 @@ mod tests {
         assert!(s.replaces_cpan());
         assert_eq!(s.download_mirrors(), ["https://a.example", "https://b.example", "https://c.example", "https://proxy.example"]);
         assert_eq!(s.archive_urls(Some("https://b.example/")), ["https://b.example"], "a private index's archives from it alone");
+    }
+
+    #[test]
+    fn others_by_url() {
+        let proxy = || Some(idx("https://proxy.example/", "--default-index"));
+        let pin = |url: &str| BTreeMap::from([("Foo".to_string(), idx(url, "cpanfile"))]);
+        assert!(!merge(vec![Layer { list: vec![], default: proxy() }], BTreeMap::new()).has_others(), "a default alone");
+        assert!(!merge(vec![Layer { list: vec![], default: proxy() }], pin("https://proxy.example")).has_others(), "a pin to the default is the default");
+        assert!(merge(vec![Layer { list: vec![], default: proxy() }], pin("https://pan.example")).has_others(), "a pin elsewhere");
+        assert!(merge(vec![Layer { list: vec![idx("https://pan.example", "--index")], default: proxy() }], BTreeMap::new()).has_others(), "a second index asked");
+        assert!(!merge(vec![Layer { list: vec![], default: None }], pin(CPAN)).has_others(), "a pin to public CPAN, the built-in default");
+        let explicit = Index { explicit: true, ..idx("https://pan.example", "bead.toml:1") };
+        assert!(!merge(vec![Layer { list: vec![explicit], default: proxy() }], BTreeMap::new()).has_others(), "an explicit index nothing is pinned to isn't asked");
     }
 
     #[test]
