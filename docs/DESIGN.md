@@ -52,8 +52,7 @@ The main CLI's commands (`bead --help` has the full list and options):
 | `exec -- cmd` / `run script.pl` | carmel exec / uv run | PERL5LIB/PATH set to the project's resolved artifacts |
 | `perl list/install/pin/find/uninstall` | plenv / perlbrew | relocatable-perl builds |
 
-Carmel's `list`, `tree`, `show`, `diff`, `look`, `index` and `test-deps` are under
-`bead carmel`. `bead tree` differs from Carmel's: it walks the resolved graph's edges
+Carmel's `list`, `tree`, `show`, `diff`, `look` and `index` are under `bead carmel`. `bead tree` differs from Carmel's: it walks the resolved graph's edges
 (`ResolvedGraph::tree_lines`) from the cpanfile's requirements, each at the top level,
 showing each dist once under the first that requires it (a top-level one isn't repeated),
 and marks an edge with no runtime phase `[configure]`, `[build]` or `[test]`. `carmel tree`
@@ -319,9 +318,7 @@ entries while the suites still need them and the versions still fit. A full
 The extra modules go on `@INC` only for the tests. As under `bead exec`, the
 suites run with `PERL5OPT=-MBead::Isolate`, so site_perl is off `@INC` and a
 suite loads only the resolved set and perl's core library; the shell's own
-PERL5OPT isn't passed on. `bead carmel test-deps` also uses the extra modules
-for the tests but leaves the snapshot and `MySetup` unchanged, and runs the
-suites without Bead::Isolate, as Carmel does.
+PERL5OPT isn't passed on. Carmel has no test-deps, and neither has `bead carmel`.
 Suites run in parallel (`-j`). bead logs each suite separately, prints a summary
 and exits with a failure status if any suite fails.
 
@@ -1035,6 +1032,20 @@ CHECKSUMS signature check was CVE-2020-16154.
 versions, into the same paths, with the same exit status, as cpanm 1.7907 (and Carmel 0.9.2 / cpm 1.0 for their commands), and the features behave
 the same. Output and logs are not part of parity. Intentional differences are listed in the README ("Compatibility commands").
 
+A front end has its tool's commands and options, and an unknown one fails as the tool
+says (`bead carmel test-deps`: "Can't find command 'test-deps'"; `bead cpanm --no-verbose`:
+"Unknown option: no-verbose"). The main CLI's own commands (`bead add`, `bead remove`,
+`bead test-deps`, `bead tree Module`) aren't in them. What a front end has that its tool
+lacks:
+
+| Front end | Addition | Why |
+| --- | --- | --- |
+| all four | `--cooldown TIME`, `--cooldown-exempt Foo,Bar` | the same release-age limit as the main CLI, wherever bead picks versions (README "Wait before taking new releases"); shown in bead's own help texts (carmel update, carton install/update, cpm), not in cpanm's, which is cpanm's own |
+| carton | `--cpanfile FILE` on `update`, `list`, `tree`, `show` and `bundle` | Carton takes it for install and check only; a project with another cpanfile needs the rest to read the same one |
+| cpm | `--perl PERL` (a path or a version) | install for another perl than the one bead runs with, as the main CLI's `--perl` |
+| cpanm | `-j N` | parallel builds, bead's scheduler |
+| cpanm | `--perl VERSION` | a version, looked up or downloaded as the main CLI does, besides cpanm's path |
+
 ## Phases
 
 1. **MVP:** `bead install Foo` and `cpanm Foo -L dir` from CPAN with recursive deps,
@@ -1523,8 +1534,7 @@ line before it says what it removed, so that goes on a line of its own.
   when an artifact is missing. `bead rollout` now fails (exit 2) with a pointer to the
   install form; `bead carmel rollout` keeps Carmel's behaviour.
 - `bead add Foo Foo@1.2 'Foo>=1.0,<2'` adds requirements to the cpanfile, the way `uv add`
-  does, and updates a `requires` line that already exists. (`bead carmel add` still creates
-  a cpanfile if there's none, as before.)
+  does, and updates a `requires` line that already exists.
   - `--test`, `--develop`, `--build`, `--configure` or `--phase P` writes into
     `on 'P' => sub { ... }`.
   - The project is installed afterwards. If that fails, or a signal (Ctrl-C) ends bead, the
@@ -1896,4 +1906,3 @@ line before it says what it removed, so that goes on a line of its own.
   `App::Ack`. The process-wide project root and pin (OnceLocks) mean one environment per
   bead process, so `tool upgrade` with several tools runs a child bead for each; `tools/.lock`
   serialises changes.
-- `carmel add` and `carmel remove` are available through the Carmel interface too.
