@@ -326,7 +326,8 @@ impl Options {
                         Some(v) => Some(v),
                         None => {
                             if i >= all.len() {
-                                bail!("Option {name} requires an argument");
+                                warn_option(format!("Option {name} requires an argument"));
+                                continue;
                             }
                             i += 1;
                             Some(all[i - 1].clone())
@@ -335,14 +336,19 @@ impl Options {
                 } else {
                     None
                 };
-                o.apply(&name, val)?;
+                if let Err(e) = o.apply(&name, val) {
+                    warn_option(e);
+                }
             } else if a.len() > 1 && a.starts_with('-') {
                 let chars: Vec<char> = a[1..].chars().collect();
                 let mut j = 0;
                 while j < chars.len() {
                     let c = chars[j];
                     j += 1;
-                    let Some(long) = short_to_long(c) else { bail!("Unknown option: {c}") };
+                    let Some(long) = short_to_long(c) else {
+                        warn_option(format!("Unknown option: {c}"));
+                        continue;
+                    };
                     if WITH_VALUE.contains(&long) {
                         let v: String = if j < chars.len() {
                             let v = chars[j..].iter().collect();
@@ -350,14 +356,17 @@ impl Options {
                             v
                         } else {
                             if i >= all.len() {
-                                bail!("Option {c} requires an argument");
+                                warn_option(format!("Option {c} requires an argument"));
+                                continue;
                             }
                             i += 1;
                             all[i - 1].clone()
                         };
-                        o.apply(long, Some(v))?;
-                    } else {
-                        o.apply(long, None)?;
+                        if let Err(e) = o.apply(long, Some(v)) {
+                            warn_option(e);
+                        }
+                    } else if let Err(e) = o.apply(long, None) {
+                        warn_option(e);
                     }
                 }
             } else {
@@ -491,6 +500,11 @@ impl Options {
     }
 }
 
+/// An option cpanm's Getopt::Long can't take: it warns, and cpanm goes on without it
+fn warn_option(e: impl std::fmt::Display) {
+    eprintln!("{e}");
+}
+
 const NEGATABLE: &[&str] = &[
     "notest", "n", "sudo", "S", "verify", "quiet", "q", "self-contained", "exclude-vendor",
     "mirror-only", "cascade-search", "prompt", "skip-installed", "skip-satisfied", "interactive",
@@ -535,7 +549,10 @@ mod tests {
         assert!(o.force);
         assert_eq!(o.features.get("x"), Some(&true));
         assert_eq!(o.build_args.get("test").map(|s| s.as_str()), Some("-j1"));
-        assert!(Options::parse_with_env(&["--unknown-option".to_string()], None).is_err());
+        // an option cpanm doesn't take is warned about and skipped, as Getopt::Long does
+        let o = p(&["--unknown-option", "--no-verbose", "-Z", "Foo"]);
+        assert_eq!(o.argv, vec!["Foo"]);
+        assert!(!o.verbose);
         let o = Options::parse_with_env(&["--no-notest".to_string()], Some("-q --notest")).unwrap();
         assert!(!o.notest && o.quiet);
     }

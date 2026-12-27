@@ -772,7 +772,9 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     // command that writes the snapshot takes it: test-deps pins its dists there, and
     // audit --fix updates
     let writes_snapshot = match cmd.as_str() {
-        "install" | "add" | "remove" | "update" | "reinstall" | "test-deps" => true,
+        "install" | "update" | "reinstall" => true,
+        // the main CLI's commands: unknown to Carmel, which says so first
+        "add" | "remove" | "test-deps" => is_main_cli(),
         "audit" => args.iter().any(|a| a == "--fix"),
         _ => false,
     };
@@ -800,12 +802,17 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         let args = run_args.unwrap_or(args);
         return match Runner::new(&app.ctx).and_then(|r| r.run(&args)) {
             Ok(code) => ExitCode::from(code),
+            // Carmel runs it outside its try: its die exits 255
+            Err(e) if !is_main_cli() => {
+                let _ = die(e);
+                ExitCode::from(255)
+            }
             Err(e) => die(e),
         };
     }
 
     let res = match cmd.as_str() {
-        "help" => app.cmd_help(),
+        "help" => return app.cmd_help(),
         "version" => app.cmd_version(),
         "install" => app.cmd_install(&args),
         "update" => app.cmd_update(&args),
@@ -834,7 +841,11 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         // the main CLI's: Carmel has none
         "test-deps" if is_main_cli() => app.cmd_test_deps(&args),
         "difftool" => app.cmd_difftool(&args),
-        other => Err(anyhow!("Can't find command '{other}': run `carmel help` to see the list of commands.\n")),
+        other => {
+            // Carmel dies before its try: exit 255
+            eprintln!("Can't find command '{other}': run `carmel help` to see the list of commands.");
+            return ExitCode::from(255);
+        }
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -858,8 +869,8 @@ fn die(e: anyhow::Error) -> ExitCode {
     } else {
         eprintln!("{msg}");
     }
-    // Carmel dies, which exits 255; the main CLI exits 1
-    ExitCode::from(if is_main_cli() { 1 } else { 255 })
+    // Carmel's run catches a command's die, warns and exits 1, as the main CLI does
+    ExitCode::from(1)
 }
 
 use crate::{cache_dir, bead_home};
@@ -2003,6 +2014,8 @@ impl App {
             match a.as_str() {
                 // Carmel #57
                 "--frozen" => self.frozen.set(true),
+                // Carmel's wording: its install takes no arguments (--frozen is #57's)
+                _ if !is_main_cli() && self.carton.is_none() => bail!("Usage: carmel install\n"),
                 _ => bail!("Usage: {} install [--frozen]\n", self.prog()),
             }
         }
@@ -3319,10 +3332,11 @@ impl App {
         Ok(())
     }
 
-    fn cmd_help(&self) -> Result<()> {
+    /// The usage; for Carmel's front end, as its pod2usage(1), with exit 1
+    fn cmd_help(&self) -> ExitCode {
         println!("Carmel version v{} ({})\n", env!("CARGO_PKG_VERSION"), crate::NAME);
         print!("{HELP}");
-        Ok(())
+        ExitCode::from(if is_main_cli() { 0 } else { 1 })
     }
 
     fn cmd_version(&self) -> Result<()> {

@@ -25,6 +25,7 @@ EOF
     $app->run("install");
     $app->run("update", 'Try::Tiny@0.12');
     like $app->stderr, qr/Could not find module Try::Tiny\@0\.12\./;
+    is $app->exit_code, 255, "Carton's error dies";
     $app->run("list");
     like $app->stdout, qr/Try-Tiny-0\.09/, "nothing updated";
 };

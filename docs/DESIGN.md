@@ -1033,17 +1033,20 @@ versions, into the same paths, with the same exit status, as cpanm 1.7907 (and C
 the same. Output and logs are not part of parity. Intentional differences are listed in the README ("Compatibility commands").
 
 A front end has its tool's commands and options, and an unknown one fails as the tool
-says (`bead carmel test-deps`: "Can't find command 'test-deps'"; `bead cpanm --no-verbose`:
-"Unknown option: no-verbose"). The main CLI's own commands (`bead add`, `bead remove`,
+says, with its exit status (`bead carmel test-deps`: "Can't find command 'test-deps'", exit
+255; `bead carmel install --deployment`: "Usage: carmel install", exit 1; `bead cpanm
+--no-verbose`: "Unknown option: no-verbose", a warning, and the install goes on). The main CLI's own commands (`bead add`, `bead remove`,
 `bead test-deps`, `bead tree Module`) aren't in them. What a front end has that its tool
 lacks:
 
 | Front end | Addition | Why |
 | --- | --- | --- |
 | all four | `--cooldown TIME`, `--cooldown-exempt Foo,Bar` | the same release-age limit as the main CLI, wherever bead picks versions (README "Wait before taking new releases"); shown in bead's own help texts (carmel update, carton install/update, cpm), not in cpanm's, which is cpanm's own |
+| carmel | `install --frozen` | install exactly what cpanfile.snapshot pins, failing rather than change it (Carmel #57) |
+| carmel | `update --help` | a page for update, with its options; it exits 0, where Carmel's `--help` prints the usage and exits 1 |
 | carton | `--cpanfile FILE` on `update`, `list`, `tree`, `show` and `bundle` | Carton takes it for install and check only; a project with another cpanfile needs the rest to read the same one |
 | cpm | `--perl PERL` (a path or a version) | install for another perl than the one bead runs with, as the main CLI's `--perl` |
-| cpanm | `-j N` | parallel builds, bead's scheduler |
+| cpanm | `-j N`, `--jobs N` | parallel builds, bead's scheduler |
 | cpanm | `--perl VERSION` | a version, looked up or downloaded as the main CLI does, besides cpanm's path |
 
 ## Phases
@@ -1094,9 +1097,11 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
 - Solved by design: #81 (prebuilt artifacts satisfy deps), #6/#67 (atomic artifact import
   and atomic rollout, signal forwarding), #75 (download cache namespaced per mirror), #84
   (artifact dirs named from the PAUSE path's distvname), #80 (static builds write blib in place).
+- Not done: #63/#62 (`bundle`/`vendor` as aliases of `package`) and `install
+  --deployment` as an alias of `--frozen`: the front end has Carmel's commands and options
+  only (Parity). `bead package` and `bead install --frozen` are the main CLI's.
 - Done: #93 (install/update re-roll out local/), #91 (relative file:// mirror is relative to
-  the cpanfile), #63/#62 (`bundle`/`vendor` alias `package`), #57 (`install --frozen`, alias
-  `--deployment`), #12 (exec warns when cpanfile is newer than MySetup), #72/#96 (cpanfile
+  the cpanfile), #57 (`install --frozen`), #12 (exec warns when cpanfile is newer than MySetup), #72/#96 (cpanfile
   dist/url options, local paths relative to the cpanfile).
 - Decided (user, 2026-12-23):
   - #55: a cpanfile `mirror` is searched first, CPAN is the fallback, so pins work. The

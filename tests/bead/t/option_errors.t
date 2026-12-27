@@ -46,13 +46,13 @@ subtest "the carmel front end has Carmel's commands and options only" => sub {
     $app->write_cpanfile("requires 'Try::Tiny';\n");
     for my $cmd (qw(bundle vendor)) {
         $app->cmd($bead, "carmel", $cmd);
-        isnt $app->exit_code, 0, "carmel $cmd";
+        is $app->exit_code, 255, "carmel $cmd";
         is $app->stderr, "Can't find command '$cmd': run `carmel help` to see the list of commands.\n";
     }
     ok !$app->dir->child('vendor')->exists, "nothing packaged";
     $app->cmd($bead, "carmel", "install", "--deployment");
-    isnt $app->exit_code, 0, "carmel install --deployment";
-    is $app->stderr, "Usage: carmel install [--frozen]\n";
+    is $app->exit_code, 1, "carmel install --deployment fails as Carmel's cmd_install does";
+    is $app->stderr, "Usage: carmel install\n";
 };
 
 subtest "help after bead run's options" => sub {

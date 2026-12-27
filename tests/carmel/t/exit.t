@@ -10,7 +10,7 @@ requires 'Plack', '999';
 EOF
 
     $app->run_fails("install");
-    is $app->exit_code, 255, "a failed install exits 255, as Carmel's die does";
+    is $app->exit_code, 1, "a failed install exits 1: Carmel's run catches the die";
 };
 
 subtest 'unknown command' => sub {

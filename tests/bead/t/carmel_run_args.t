@@ -29,7 +29,8 @@ is $app->stdout, "--help\n", "carmel's options between run and the command stop 
 $app->run_ok("-v", "run", "perl", "-e", 'print "ok"');
 is $app->stdout, "ok", "carmel's options before run still work";
 
-$app->run_ok("run", "--help");
+$app->run("run", "--help");
+is $app->exit_code, 1, "run --help exits 1, as Carmel's pod2usage(1)";
 like $app->stdout, qr/Usage/, "run --help is carmel's help";
 
 done_testing;

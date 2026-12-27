@@ -30,9 +30,10 @@ subtest 'carmel test-deps is an unknown command, as in Carmel' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");
     $app->cmd($bead, "carmel", "test-deps");
-    isnt $app->exit_code, 0;
+    is $app->exit_code, 255;
     is $app->stderr, "Can't find command 'test-deps': run `carmel help` to see the list of commands.\n";
-    $app->cmd_ok($bead, "carmel", "help");
+    $app->cmd($bead, "carmel", "help");
+    is $app->exit_code, 1, "carmel help exits 1, as Carmel's pod2usage(1)";
     unlike $app->stdout, qr/test-deps/, "carmel help doesn't list it";
 };
 
