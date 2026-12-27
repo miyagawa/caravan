@@ -1286,6 +1286,10 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
             eprintln!("bead add starts one only at a Git root or in an empty directory, and never in $HOME.\n");
         }
         eprintln!("  bead init                start a project here");
+        // bead run needs none: a script or command gets an environment of its own
+        if cmd == "exec" {
+            eprintln!("  bead run COMMAND         run it without a project (--with Foo adds modules)");
+        }
         eprintln!("  bead lib install Foo     install modules into a perl or a local::lib without a project");
         eprintln!("  bead tool install Foo    put Foo's commands on your PATH");
         return Err(ExitCode::from(2));

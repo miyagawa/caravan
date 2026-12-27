@@ -19,6 +19,11 @@ for my $cmd (["install"], ["exec", "perl", "-e1"], ["package"]) {
     $app->cmd($bead, @$cmd);
     isnt $app->exit_code, 0, "no project: bead $cmd->[0] fails";
     like $app->stderr, qr/needs a project.*\n.*bead init/s, "... and points to bead init";
+    if ($cmd->[0] eq "exec") {
+        like $app->stderr, qr/^  bead run COMMAND +run it without a project/m, "... and bead exec to bead run" or diag $app->stderr;
+    } else {
+        unlike $app->stderr, qr/bead run/, "... and bead $cmd->[0] not to bead run";
+    }
 }
 # bead run doesn't need one: a script outside a project gets its own environment (PER-72)
 $app->cmd($bead, "run", "-e", "print qq{core\n}");
