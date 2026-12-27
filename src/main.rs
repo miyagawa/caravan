@@ -89,7 +89,8 @@ A module for a project, or for a perl
 Each built distribution is an artifact. Projects share these builds in the
 artifact repository, ~/.bead/builds/ by default.
 
-Run bead help COMMAND for details. Project commands look for a cpanfile here or above;
+Run bead help COMMAND for details. -q (quiet) and -v / -vv (verbose) go before or after
+the command: bead -q install. Project commands look for a cpanfile here or above;
 --cpanfile FILE names another, with its own snapshot and install.
 For existing scripts, you can symlink cpanm, cpm, carton or carmel to bead."
 )]
@@ -1025,6 +1026,33 @@ fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), Str
     Ok((out, named))
 }
 
+/// bead run as one of the front ends' names (a cpanm, cpm, carton or carmel symlink)
+fn front_end_prog(prog: &str) -> bool {
+    matches!(prog, "cpanm" | "cpm" | "carmel" | "carton")
+}
+
+/// `-q`, `-v`, `-vv`, `--quiet` and `--verbose` before the command (`bead -q install`), moved
+/// after the command's name, where the commands that take them read them (`bead install -q`,
+/// `bead lib install -q`). Before a command that takes none they stay, and clap refuses them.
+fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
+    let is_level = |a: &str| matches!(a, "-q" | "--quiet" | "-v" | "--verbose" | "-vv");
+    let n = argv.iter().skip(1).take_while(|a| is_level(a)).count();
+    if n == 0 {
+        return argv;
+    }
+    let cmd = &argv[1 + n..];
+    let words = match cmd.first().map(String::as_str) {
+        Some("install" | "add" | "remove" | "rm" | "update" | "test-deps" | "run") => 1,
+        Some("lib") if cmd.get(1).is_some_and(|c| c == "install") => 2,
+        _ => return argv,
+    };
+    let mut out = vec![argv[0].clone()];
+    out.extend(cmd[..words].iter().cloned());
+    out.extend(argv[1..1 + n].iter().cloned());
+    out.extend(cmd[words..].iter().cloned());
+    out
+}
+
 /// The commands that pick versions and take `--cooldown`
 fn takes_cooldown(argv: &[String], prog: &str) -> bool {
     let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "list" | "lib" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
@@ -1805,6 +1833,8 @@ fn real_main() -> ExitCode {
     runner::install_signal_handlers();
     let argv: Vec<String> = std::env::args().collect();
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
+    // `bead -q install`: the output level goes with the command, as `bead install -q`
+    let argv = if front_end_prog(&prog) { argv } else { hoist_verbosity(argv) };
     // the index options first: `-i --cooldown 7d` is a missing index, not `-i --cooldown`'s
     // value taken away from under it
     let argv = match take_indexes(argv, &prog) {
@@ -2387,6 +2417,19 @@ mod tests {
         assert_eq!(super::home_var_value(OsStr::new("relhome"), Some(cwd)).unwrap(), "/start/relhome");
         assert_eq!(super::home_var_value(OsStr::new("./a/../b"), Some(cwd)).unwrap(), "/start/./a/../b");
         assert_eq!(super::home_var_value(OsStr::new("/abs/home"), Some(cwd)).unwrap(), "/abs/home");
+    }
+
+    #[test]
+    fn verbosity_before_the_command() {
+        let h = |args: &[&str]| super::hoist_verbosity(std::iter::once("bead").chain(args.iter().copied()).map(String::from).collect())[1..].join(" ");
+        assert_eq!(h(&["-q", "install"]), "install -q");
+        assert_eq!(h(&["-v", "-v", "add", "Plack"]), "add -v -v Plack");
+        assert_eq!(h(&["-vv", "lib", "install", "-l", "x", "Foo"]), "lib install -vv -l x Foo");
+        assert_eq!(h(&["--quiet", "run", "app.pl", "-q"]), "run --quiet app.pl -q");
+        // a command that takes none: left for clap to refuse
+        assert_eq!(h(&["-q", "exec", "perl"]), "-q exec perl");
+        assert_eq!(h(&["-q", "lib", "list"]), "-q lib list");
+        assert_eq!(h(&["install", "-q"]), "install -q");
     }
 
     #[test]

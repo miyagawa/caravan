@@ -58,6 +58,11 @@ subtest '-q: nothing when it works' => sub {
     is $app->stdout . $app->stderr, "", "update -q";
     $app->cmd_ok($bead, "remove", "-q", "Bead::OutOther");
     is $app->stdout . $app->stderr, "", "remove -q";
+    # before the command too, as cargo takes it
+    $app->cmd_ok($bead, "-q", "add", $other);
+    is $app->stdout . $app->stderr, "", "bead -q add";
+    $app->cmd_ok($bead, "--quiet", "remove", "Bead::OutOther");
+    is $app->stdout . $app->stderr, "", "bead --quiet remove";
 };
 
 subtest '-v: the steps, without the commands\' output' => sub {

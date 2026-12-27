@@ -138,6 +138,10 @@ isn't a terminal, as in CI logs, there's no status line and the rest is the same
 | `-v` | each distribution's steps, such as `Configuring Plack-1.0057 ... OK` and `Built Plack-1.0057`, and every change |
 | `-vv` | the build commands' own output too (Makefile.PL, make, tests) |
 
+The commands that install (`install`, `add`, `remove`, `update`, `test-deps`,
+`run` and `lib install`) take them, before or after the command's name:
+`bead -q install` is `bead install -q`.
+
 At every level, the run's build log (`~/.bead/work/*/build.log`, linked from
 `~/.bead/build.log`) has everything, including each command's output (the first
 1 MiB and the last 4 MiB of a command that prints more). It starts with what
