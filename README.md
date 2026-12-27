@@ -994,15 +994,75 @@ release that needs a newer perl (a `dist` or `url` pin, or `== 3.24`), bead
 stops before writing the snapshot. It suggests a cpanfile requirement to keep
 an older release.
 
-Some dependencies vary by OS. Run `bead install` once on each platform and
-commit the additions before using `--frozen` everywhere. bead keeps entries
-another platform still needs and skips them where they don't apply. It also
-recognizes cpanfile conditions such as this one when keeping entries for
-Linux, macOS and Windows.
+### Develop on a Mac, deploy to Linux
+
+One `cpanfile.snapshot` serves every platform. It pins source releases, not
+builds: each machine builds its own copy of an XS module, and gets the same
+version. Most dependencies are the same everywhere, so a snapshot written on
+a Mac installs on a Linux server as it is:
+
+```sh
+# on the Mac
+bead add Plack
+git add cpanfile cpanfile.snapshot cpanfile.snapshot.sha256
+git commit -m 'Add Plack'
+
+# on the server, or in its Dockerfile
+bead install --frozen
+```
+
+`cpanfile.snapshot.sha256` was written on the Mac, and the server checks the
+archives it downloads against it.
+
+Some dependencies vary by OS: a cpanfile condition on `$^O`, or a distribution
+whose `Makefile.PL` adds a prerequisite only on some systems. A Mac resolves
+only what the Mac needs, so the snapshot has no pin yet for a module only
+Linux needs:
 
 ```perl
-if ($^O eq 'MSWin32') { requires 'Win32::Console' }
+requires 'Plack';
+if ($^O eq 'linux')  { requires 'Linux::Inotify2' }
+if ($^O eq 'darwin') { requires 'Mac::FSEvents' }
 ```
+
+`bead install --frozen` on Linux then stops and says what's missing:
+
+```
+error: Linux::Inotify2 (required by the cpanfile) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot.
+```
+
+Run `bead install` once on Linux, with the same cpanfile, and commit what it
+adds. That can be a CI job, a VM, or a container from an image with perl and
+bead, such as the one you deploy with:
+
+```sh
+# on Linux: adds Linux::Inotify2 and what it needs, and keeps the Mac's pins
+bead install
+git commit -am 'Pin the Linux dependencies'
+```
+
+From then on the snapshot covers both. Updates on the Mac keep the Linux
+pins, and `bead install` on the Mac leaves Linux::Inotify2 out, as Linux
+leaves out Mac::FSEvents:
+
+```sh
+# on the Mac
+bead update
+git commit -am 'Update dependencies'
+
+# on Linux: the versions the Mac tested, Linux::Inotify2 included
+bead install --frozen
+```
+
+bead keeps an entry another platform needs as long as that platform's
+requirement still asks for it: it reads `$^O` conditions in the cpanfile as
+Linux, macOS and Windows would. Run `bead install` on Linux again when you
+add an OS-specific requirement, or when an update brings a release that needs
+something new there; `bead install --frozen` tells you when. Windows works
+the same way, with one run on Windows.
+
+`bead package` collects the archives of every platform's pins, so
+`vendor/cache` made on the Mac serves the server too.
 
 ## Override or patch a dependency
 
