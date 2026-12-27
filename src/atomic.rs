@@ -158,8 +158,11 @@ impl FileLock {
         let f = std::fs::File::open(dir)?;
         // SAFETY: flock and fcntl on an fd this File owns
         unsafe {
-            if libc::flock(f.as_raw_fd(), libc::LOCK_EX) != 0 {
-                return Err(std::io::Error::last_os_error());
+            while libc::flock(f.as_raw_fd(), libc::LOCK_EX) != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
             }
             let flags = libc::fcntl(f.as_raw_fd(), libc::F_GETFD);
             libc::fcntl(f.as_raw_fd(), libc::F_SETFD, flags & !libc::FD_CLOEXEC);

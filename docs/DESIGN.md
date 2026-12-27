@@ -1573,7 +1573,13 @@ line before it says what it removed, so that goes on a line of its own.
   file is made; the front ends take it too), so two at once run one after the other, and
   the second finds the first's mark. Under that lock, what a killed rollout left is
   cleared first (`recover_rollouts`): its `.local.tmp-<pid>` is removed, and a
-  `.local.old-<pid>`, which means a swap that didn't finish, is put back.
+  `.local.old-<pid>`, which means a swap that didn't finish, is put back. Only a
+  directory a rollout made counts (`is_scratch`): that name with a process id, a real
+  directory, holding the `.bead-rollout-scratch` file a rollout writes first; a
+  `.local.old-backup` of the user's or a link is never read or removed. The old entries
+  are removed only once each is back in place: one that can't be put back is an error
+  that names the directory, and the next run tries again. Without the lock (a file
+  system that can't lock a directory) nothing is swept.
 - `bead install --frozen --local` is the deploy step (`--deployment` is an alias, as in
   Carton). It never resolves or writes the snapshot, fails when there's none or
   the cpanfile needs something it doesn't pin, and builds whatever is missing from the

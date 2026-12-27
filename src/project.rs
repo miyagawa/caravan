@@ -3143,16 +3143,22 @@ impl App {
         // link, so the renames stay on its file system
         let real = std::fs::canonicalize(&base).or_else(|_| std::path::absolute(&base)).unwrap_or_else(|_| base.clone());
         // one rollout into a lib at a time, the front ends' too: the lock is on the
-        // directory that holds the lib, so it leaves no file. A file system that can't lock
-        // a directory goes without.
-        let _lock = real.parent().and_then(|d| crate::atomic::FileLock::take_dir(d).ok());
-        recover_rollouts(&real);
+        // directory that holds the lib, so it leaves no file. Without the lock (a file system
+        // that can't lock a directory) nothing is swept: what's next to the lib may be a
+        // running rollout's.
+        if let Some(d) = real.parent() {
+            std::fs::create_dir_all(d).map_err(|e| anyhow!("Can't make {}: {e}", d.display()))?;
+        }
+        let lock = real.parent().and_then(|d| crate::atomic::FileLock::take_dir(d).ok());
+        if lock.is_some() {
+            recover_rollouts(&real)?;
+        }
         if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
             return Ok(());
         }
         check_rollout_target(&base, self.front)?;
         let tmp = rollout_scratch(&real, "tmp");
-        let _ = std::fs::remove_dir_all(&tmp);
+        make_scratch(&tmp, "tmp")?;
         let archname = self.perl().archname.clone();
         use crate::event::RolloutLines;
         let lines = if self.is_carmel() || self.verbose {
@@ -3536,48 +3542,90 @@ fn rollout_scratch(real: &Path, kind: &str) -> PathBuf {
     real.with_file_name(format!(".{name}.{kind}-{}", std::process::id()))
 }
 
+/// The file a rollout writes first into each directory it makes next to the lib (its
+/// content: "tmp" or "old"). recover_rollouts touches no directory without it.
+const SCRATCH_MARK: &str = ".bead-rollout-scratch";
+
+/// Make the scratch directory `dir` anew, with its mark
+fn make_scratch(dir: &Path, kind: &str) -> Result<()> {
+    use anyhow::Context as _;
+    if std::fs::symlink_metadata(dir).is_ok() {
+        std::fs::remove_dir_all(dir).or_else(|_| std::fs::remove_file(dir)).with_context(|| format!("Can't remove {}", dir.display()))?;
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(SCRATCH_MARK), kind)?;
+    Ok(())
+}
+
+/// Whether `path` is a scratch directory of `kind` that a rollout into the lib named `lib`
+/// made: named `.<lib>.<kind>-<pid>`, a directory itself (not a link to one), holding the
+/// mark that says so. A `.local.old-backup` of the user's, or a link someone put there,
+/// is neither restored from nor removed.
+fn is_scratch(path: &Path, lib: &str, kind: &str) -> bool {
+    let Some(n) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    let Some(pid) = n.strip_prefix(&format!(".{lib}.{kind}-")) else { return false };
+    !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+        && std::fs::symlink_metadata(path.join(SCRATCH_MARK)).is_ok_and(|m| m.is_file())
+        && std::fs::read_to_string(path.join(SCRATCH_MARK)).is_ok_and(|k| k == kind)
+}
+
 /// Clear what rollouts into `real` that were killed left next to it; the caller holds the
 /// lock, so none of it is a running rollout's. A new lib (`tmp`) is removed. Old entries
 /// (`old`) mean a swap that didn't finish: each goes back in place of what the swap had put
-/// there, so the lib is as it was before, the mark and the user's own files included.
-fn recover_rollouts(real: &Path) {
-    let (Some(dir), Some(name)) = (real.parent(), real.file_name()) else { return };
+/// there, so the lib is as it was before, the mark and the user's own files included. An
+/// entry that can't be put back is an error, and the old entries stay where they are for
+/// the next run to put back: they're removed only once every one of them is in place.
+fn recover_rollouts(real: &Path) -> Result<()> {
+    let (Some(dir), Some(name)) = (real.parent(), real.file_name()) else { return Ok(()) };
     let name = name.to_string_lossy();
-    let (tmp, old) = (format!(".{name}.tmp-"), format!(".{name}.old-"));
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with(&old) {
-            for entry in ROLLOUT_ENTRIES {
-                if std::fs::symlink_metadata(e.path().join(entry)).is_ok() {
-                    let at = real.join(entry);
-                    if std::fs::remove_dir_all(&at).is_err() {
-                        let _ = std::fs::remove_file(&at);
-                    }
-                    let _ = std::fs::rename(e.path().join(entry), at);
-                }
-            }
-        }
-        if n.starts_with(&old) || n.starts_with(&tmp) {
-            let _ = std::fs::remove_dir_all(e.path());
-        }
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    found.sort();
+    for old in found.iter().filter(|p| is_scratch(p, &name, "old")) {
+        restore_entries(old, real).map_err(|e| anyhow!("Can't put back what an interrupted install moved out of {}: {e:#}\nIts files are in {}\n", real.display(), old.display()))?;
+        let _ = std::fs::remove_dir_all(old);
     }
+    for tmp in found.iter().filter(|p| is_scratch(p, &name, "tmp")) {
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+    Ok(())
+}
+
+/// Move each rollout entry `old` holds back into `base`, in place of what's there now
+fn restore_entries(old: &Path, base: &Path) -> Result<()> {
+    use anyhow::Context as _;
+    for entry in ROLLOUT_ENTRIES {
+        let from = old.join(entry);
+        if std::fs::symlink_metadata(&from).is_err() {
+            continue;
+        }
+        let at = base.join(entry);
+        if let Ok(m) = std::fs::symlink_metadata(&at) {
+            if m.is_dir() { std::fs::remove_dir_all(&at) } else { std::fs::remove_file(&at) }.with_context(|| format!("removing {}", at.display()))?;
+        }
+        if let Some(d) = at.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::rename(&from, &at).with_context(|| format!("moving {} to {}", from.display(), at.display()))?;
+    }
+    Ok(())
 }
 
 /// Swap the rollout's entries of `base` for the new lib's in `tmp`: the old ones are moved
 /// aside into `old` and put back if a rename fails, so a failed swap leaves `base` as it
 /// was. Once the swap is done `old` moves into `tmp`, for the caller to remove with it: an
-/// `old` that's found later is a swap that didn't finish (recover_rollouts).
+/// `old` that's found later is a swap that didn't finish (recover_rollouts). `old` is
+/// removed only when the swap is done or everything in it is back in `base`.
 fn swap_rollout(base: &Path, tmp: &Path, old: &Path) -> Result<()> {
-    let _ = std::fs::remove_dir_all(old);
+    make_scratch(old, "old")?;
     std::fs::create_dir_all(old.join("lib"))?;
-    let mut moved: Vec<&str> = vec![];
     let mut placed: Vec<&str> = vec![];
     let res = (|| -> Result<()> {
         std::fs::create_dir_all(base.join("lib"))?;
         for e in ROLLOUT_ENTRIES {
             if std::fs::symlink_metadata(base.join(e)).is_ok() {
                 std::fs::rename(base.join(e), old.join(e))?;
-                moved.push(e);
             }
         }
         for e in ROLLOUT_ENTRIES {
@@ -3593,8 +3641,8 @@ fn swap_rollout(base: &Path, tmp: &Path, old: &Path) -> Result<()> {
         for p in placed {
             let _ = std::fs::rename(base.join(p), tmp.join(p));
         }
-        for m in moved {
-            let _ = std::fs::rename(old.join(m), base.join(m));
+        if let Err(back) = restore_entries(old, base) {
+            bail!("Can't move the new lib into {}: {e}\nand can't put the old one back: {back:#}\nIts files are in {}; the next install puts them back.\n", base.display(), old.display());
         }
         let _ = std::fs::remove_dir_all(old);
         bail!("Can't move the new lib into {}: {e}\n", base.display());
