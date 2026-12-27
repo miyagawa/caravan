@@ -270,7 +270,9 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
                             // Carton reads it through CMR: `>= 0, != 1` is `!= 1`, and a
                             // requirement nothing can meet (one line's, or two lines for
                             // one module together) dies
-                            let mut req = crate::requirements::Requirement::parse(d.requirements.get(m).map_or("0", String::as_str)).unwrap_or_default();
+                            // (a module's first line starts from no requirement, not
+                            // from `0`: `< 0.0` alone reads, as it does there)
+                            let mut req = d.requirements.get(m).and_then(|r| crate::requirements::Requirement::parse(r).ok()).unwrap_or_default();
                             if let Err(e) = req.add_string(v) {
                                 bail!("Could not parse snapshot file: {}'s requirement on {m} ({v}): {e}", d.name);
                             }
@@ -293,6 +295,23 @@ fn parse_dists(data: &str) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two lines for one module merged to `< 0.0`, which was written and then refused when
+    /// read back: a first line was merged into `>= 0`, which CPAN::Meta::Requirements
+    /// doesn't start from
+    #[test]
+    fn written_requirement_reads_back() {
+        let head = "# carton snapshot format: version 1.0\nDISTRIBUTIONS\n  A-1\n    pathname: A/AA/AAA/A-1.tar.gz\n    provides:\n    requirements:\n";
+        let snap = parse(&format!("{head}      X <.006\n      X <.0\n")).unwrap();
+        assert_eq!(snap.dists[0].requirements["X"], "< 0.0");
+        let out = snap.emit();
+        assert_eq!(parse(&out).unwrap().emit(), out);
+        assert_eq!(parse(&format!("{head}      X < 0.0\n")).unwrap().dists[0].requirements["X"], "< 0.0");
+        // as before: `0` and a range, in either order
+        assert_eq!(parse(&format!("{head}      X 0\n      X < 2\n")).unwrap().dists[0].requirements["X"], "< 2");
+        assert_eq!(parse(&format!("{head}      X < 2\n")).unwrap().dists[0].requirements["X"], "< 2");
+        assert!(parse(&format!("{head}      X 0\n      X < 0.0\n")).is_err());
+    }
 
     const SAMPLE: &str = "# carton snapshot format: version 1.0
 DISTRIBUTIONS
