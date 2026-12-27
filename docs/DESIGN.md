@@ -171,6 +171,7 @@ bead runs on macOS and Linux. It compiles for Windows (`x86_64-pc-windows-gnu` a
 | `$HOME` | set from `%USERPROFILE%` at startup when unset, for bead and what it starts |
 
 - **Archives.** On Windows an entry is left out, with a warning, when a path component has a reserved character (`< > : " | ? *`, a control character), is a device's name (`CON`, `NUL.txt`, `COM1`) or ends in a dot or a space, or when it differs from an earlier file only in case.
+- **Static install is off on Windows.** It would have to write a `.bat` wrapper for each script, as `pl2bat` does; every dist is built with its `Makefile.PL` / `Build.PL` there, whose toolchain does that.
 - **Not on Windows yet, and said so:** `bead perl install` (no prebuilt perls; use Strawberry Perl), `bead tool install` / `upgrade` (launchers are shell scripts), `--sudo`.
 - **Not done, and not said:** paths handled as strings with `/` (absolute-path tests, `file://` URLs, `~`), `.bat` wrappers for installed scripts, `#!` handling, the plenv lookups, the test suites' harness.
 

@@ -2621,7 +2621,7 @@ impl Engine {
 
         let cpanfile_root = self.deps_only(depth) && dir.join(&self.opts.cpanfile_path).exists();
         // configure_args go to a Makefile.PL, which a static install doesn't run
-        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && self.opts.static_install && !self.opts.settings.disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::static_install::opts_in(dir, &meta);
+        let static_install = build_opts.is_none() && !job.pref.as_ref().is_some_and(|a| a.changes_build()) && self.opts.static_install && !self.opts.settings.disabled("static") && !self.opts.sudo && !self.opts.uninstall_shadows && self.local_lib.is_some() && has_meta && !cpanfile_root && !self.deps_only(depth) && crate::platform::unsupported("static install").is_none() && crate::static_install::opts_in(dir, &meta);
         let mut config_deps = if has_meta {
             match meta.effective_prereqs(&features).and_then(|p| deps_from_prereqs(&p, &["configure"], &self.opts.install_types)) {
                 Ok(d) => d,
