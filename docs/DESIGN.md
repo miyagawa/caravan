@@ -1582,7 +1582,8 @@ line before it says what it removed, so that goes on a line of its own.
   `.local.old-<pid>`, which means a swap that didn't finish, is put back. Only a
   directory a rollout made counts (`is_scratch`): that name with a process id, a real
   directory, holding the `.bead-rollout-scratch` file a rollout writes first; a
-  `.local.old-backup` of the user's or a link is never read or removed. The old entries
+  `.local.old-backup` of the user's or a link is never read or removed (an empty directory
+  with a rollout's name is: a rollout killed before it wrote the file). The old entries
   are removed only once each is back in place: one that can't be put back is an error
   that names the directory, and the next run tries again. Without the lock (a file
   system that can't lock a directory) nothing is swept.

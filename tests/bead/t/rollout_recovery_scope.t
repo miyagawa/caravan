@@ -50,6 +50,8 @@ for my $f (sort keys %theirs) {
     $dir->child($f)->spew("theirs\n");
 }
 symlink $elsewhere, $dir->child(".local.old-125") or die $!;
+# a rollout killed before it marked its directory: empty, with a rollout's name
+$dir->child(".local.tmp-126")->mkpath;
 
 # what a swap that was killed leaves: the old entries, marked
 my $old = $dir->child(".local.old-999");
@@ -71,6 +73,7 @@ ok -e $local->child("bin/restored"), "the old entries went back first";
 ok !-e $old, "and their directory is gone";
 ok -e $dir->child($_), "$theirs{$_}: left alone" for sort keys %theirs;
 ok -l $dir->child(".local.old-125"), "a link is left alone";
+ok !-e $dir->child(".local.tmp-126"), "an empty directory with a rollout's name is removed";
 ok !-e $local->child("bin/$_"), "nothing restored from them ($_)" for qw(theirs unmarked linked);
 ok -e $elsewhere->child("bin/linked"), "and the link's directory is untouched";
 

@@ -3607,6 +3607,17 @@ fn recover_rollouts(real: &Path) -> Result<()> {
     for tmp in found.iter().filter(|p| is_scratch(p, &name, "tmp")) {
         let _ = std::fs::remove_dir_all(tmp);
     }
+    // a rollout killed between making its directory and marking it left it empty: an empty
+    // directory with a rollout's name goes too (remove_dir takes nothing else)
+    for kind in ["tmp", "old"] {
+        let prefix = format!(".{name}.{kind}-");
+        for p in &found {
+            let pid = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(&prefix));
+            if pid.is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())) && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
+                let _ = std::fs::remove_dir(p);
+            }
+        }
+    }
     Ok(())
 }
 
