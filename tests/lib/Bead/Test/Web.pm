@@ -31,7 +31,9 @@ sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 # undated => 1 leaves it out of MetaCPAN's release API, as a fresh upload MetaCPAN hasn't
 # indexed yet (on the mirror and in the history, with no date); checksums => 'YYYY-MM-DD'
 # lists it in the author's CHECKSUMS on www.cpan.org with that mtime; packages => { Pkg => V }
-# adds more packages to it (lib/Pkg.pm), requires => { Module => V } runtime requirements
+# adds more packages to it (lib/Pkg.pm), requires => { Module => V } runtime requirements;
+# pod => 1 gives the module POD, so a build with man pages makes one; static => 1 opts in to
+# static install (x_static_install)
 sub release {
     my($self, $name, $version, %opt) = @_;
     (my $pkg = $name) =~ s/-/::/g;
@@ -43,11 +45,13 @@ sub release {
         dynamic_config => 0, release_status => 'stable',
         'meta-spec' => { version => 2 },
         prereqs => { runtime => { requires => $requires } },
+        $opt{static} ? (x_static_install => 1) : (),
     };
     my $tar = Archive::Tar->new;
     $tar->add_data("$name-$version/META.json", JSON::PP->new->canonical->encode($meta));
     $tar->add_data("$name-$version/Makefile.PL", qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "$pkg", VERSION => "$version");\n});
-    $tar->add_data("$name-$version/$pm", qq{package $pkg;\nour \$VERSION = "$version";\n1;\n});
+    my $pod = $opt{pod} ? qq{\n__END__\n\n=head1 NAME\n\n$pkg - test\n\n=cut\n} : "";
+    $tar->add_data("$name-$version/$pm", qq{package $pkg;\nour \$VERSION = "$version";\n1;\n$pod});
     my %more = %{ $opt{packages} || {} };
     for my $p (sort keys %more) {
         (my $f = "lib/$p.pm") =~ s{::}{/}g;

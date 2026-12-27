@@ -259,7 +259,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     o.configure_timeout = x.configure_timeout;
     o.build_timeout = x.build_timeout;
     o.test_timeout = x.test_timeout;
-    if x.man_pages {
+    let man_pages = x.man_pages;
+    if man_pages {
         o.pod2man = true;
     }
     o.keep_satisfying_targets = x.keep_satisfying_targets;
@@ -354,7 +355,13 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let nodes = graph.walk_order(&nodes, provider);
     let closure: Vec<&store::Artifact> = nodes.iter().map(|&i| node(i)).collect();
     trace::mark(|| format!("closure: {} of {} dists ({} with edges)", closure.len(), loaded.len(), graph.edges.iter().filter(|e| !e.is_empty()).count()));
-    let layout = if rebase { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) } else { layout };
+    let mut layout = if rebase { store::Layout::base(std::path::Path::new(final_lib.as_deref().unwrap_or_default()), &engine.perl().archname) } else { layout };
+    // man pages only when asked for, as cpm: a build in the artifact repository may have them
+    // from an earlier `--man-pages` install
+    if !man_pages {
+        layout.man1 = None;
+        layout.man3 = None;
+    }
     let lib_perl = lib_dest.as_ref().map(|_| engine.perl().clone());
     let perl_path = engine.perl().path.clone();
     let job = |a: &store::Artifact, meta_only: bool| store::Rollout { dir: a.path.clone(), packlist: Some(store::packlist_path(a, &layout)), meta: Some(store::meta_dir(a, &layout)), meta_only };

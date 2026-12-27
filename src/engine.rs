@@ -1647,14 +1647,26 @@ impl Engine {
 
     fn prebuilt(&self, dist: &Dist) -> Option<PathBuf> {
         if let Some(dir) = &dist.prebuilt {
-            return Some(dir.clone()).filter(|d| self.passes_lock(d, dist));
+            return Some(dir.clone()).filter(|d| self.has_wanted_man_pages(d) && self.passes_lock(d, dist));
         }
         let repo = self.opts.artifact_repo.as_ref()?;
         if !self.reuses_artifact(dist) {
             return None;
         }
         let dir = crate::store::artifact_dir(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname).ok()?;
-        dir.join("blib/meta/install.json").is_file().then_some(dir).filter(|d| self.passes_lock(d, dist))
+        dir.join("blib/meta/install.json").is_file().then_some(dir).filter(|d| self.has_wanted_man_pages(d) && self.passes_lock(d, dist))
+    }
+
+    /// With man pages asked for (`--man-pages`): whether the build in the artifact repository
+    /// was made with them (`man_pages` in its install.json). One made without has none to
+    /// install, so the dist is built again, and that build replaces it (`save_meta`). cpm
+    /// uses no prebuilt at all with --man-pages.
+    fn has_wanted_man_pages(&self, dir: &Path) -> bool {
+        !self.opts.pod2man
+            || std::fs::read_to_string(dir.join("blib/meta/install.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .is_some_and(|j| j["man_pages"] == true)
     }
 
     /// The main CLI with package indexes: whether a build in the artifact
@@ -3281,6 +3293,11 @@ impl Engine {
                 json["git_rev"] = c.clone().into();
             }
         }
+        // built with man pages: an install that asks for them takes no build without
+        // (`has_wanted_man_pages`)
+        if self.opts.pod2man {
+            json["man_pages"] = true.into();
+        }
         // made with the cpanfile's build options: only a project asking for them uses it
         if let Some(o) = self.build_options(dist) {
             json["build_key"] = o.build_key().into();
@@ -3311,7 +3328,9 @@ impl Engine {
         // a build there that the lock turned down (`passes_lock`): this one, from a checked
         // download, takes its place
         let rejected = dist.pathname.is_some() && self.check_cached.load(std::sync::atomic::Ordering::Relaxed) && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.passes_lock(&d, dist));
-        let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, changed || rejected || !self.reuses_artifact(dist))?;
+        // and so does a build with man pages, of one there that has none
+        let adds_man = self.opts.pod2man && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.has_wanted_man_pages(&d));
+        let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, changed || rejected || adds_man || !self.reuses_artifact(dist))?;
         if !ours {
             self.log.log(&format!("-> using the artifact {} another process imported first\n", artifact.display()));
         }
