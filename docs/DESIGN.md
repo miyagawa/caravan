@@ -1353,10 +1353,14 @@ fails or is interrupted (Ctrl-C, SIGTERM, SIGHUP) it removes what that run creat
 cpanfile, a new `.gitignore` or the lines it added, and a `.bead/` or snapshot that wasn't
 there before (PER-189). On a signal the handler does it with plain system calls, prepared
 beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`). The handler
-first sets `runner::interrupted`, after which nothing but its own lines reaches the terminal
-(`event::print_to`, the status line): the steps it killed fail, and what the other threads
-would say about them ("No MYMETA file ... toolchain is too old?") isn't news. It clears the
-status line before it says what it removed, so that goes on a line of its own.
+first sets `runner::interrupted`, after which the event output (`event::print_to`, the
+status line's redraws and clears) stays off the terminal: the steps it killed fail, and what
+the other threads would say about them ("No MYMETA file ... toolchain is too old?") isn't
+news. Those writes count themselves in (`event::unless_interrupted`) before they check the
+flag, and the handler waits up to 50ms for one in progress to end (it may be on the
+handler's own thread), so a redraw that passed the check doesn't land after the handler's
+lines. Direct `eprintln!`s outside the event output aren't held back. It clears the status
+line before it says what it removed, so that goes on a line of its own.
 
 - `bead install` with no arguments installs the project the way `carmel install` does: it
   resolves the cpanfile, builds what's missing into the artifact repository and writes the snapshot. There is

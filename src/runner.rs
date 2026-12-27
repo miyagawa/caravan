@@ -246,6 +246,8 @@ extern "C" fn forward_signal(sig: libc::c_int) {
     }
     // the status line off first, so what's taken back is said on lines of its own; with no
     // status line, on a new line (the terminal's ^C may be at the end of the last one)
+    // a redraw or a message another thread was writing ends first: nothing lands after these
+    crate::event::wait_for_writers_on_signal();
     let nl = !crate::event::clear_line_on_signal();
     // a project the add started goes as a whole, its cpanfile with it
     if undo_now(nl) {

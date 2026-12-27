@@ -31,7 +31,7 @@ pub mod cpm;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 /// How much the main CLI prints. The front ends (cpanm, cpm, Carmel, Carton) follow
 /// their own tool's -q and -v and leave it unset.
@@ -424,7 +424,7 @@ static LINE_ON_SCREEN: AtomicBool = AtomicBool::new(false);
 /// terminal, so the prompt starts on a clean line. Only write(2): async-signal-safe.
 /// Whether there was a status line to clear
 pub fn clear_line_on_signal() -> bool {
-    if LINE_ON_SCREEN.swap(false, Ordering::Relaxed) {
+    if LINE_ON_SCREEN.swap(false, Ordering::SeqCst) {
         // SAFETY: write(2) of a static buffer to stderr
         unsafe {
             libc::write(2, CLEAR.as_ptr().cast(), CLEAR.len());
@@ -992,20 +992,47 @@ impl LiveState {
 
 static LIVE: Mutex<Option<LiveState>> = Mutex::new(None);
 
+/// The threads writing to the terminal now (`unless_interrupted`), which a signal handler
+/// waits out before it writes its own lines (`wait_for_writers_on_signal`)
+static WRITING: AtomicUsize = AtomicUsize::new(0);
+
+/// Run `f`, a write to the terminal, unless a signal is ending bead: what's said about the
+/// steps it killed isn't news. Counted in WRITING before the check, so a handler that sets
+/// the flag and then sees no writer knows none can start (both SeqCst)
+fn unless_interrupted(f: impl FnOnce()) {
+    WRITING.fetch_add(1, Ordering::SeqCst);
+    if !crate::runner::interrupted() {
+        f();
+    }
+    WRITING.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// For a signal handler, after it set the interrupted flag: wait (up to 50ms; the signal may
+/// have stopped a writer on this very thread) for a write in progress to end, so it doesn't
+/// land after the handler's lines. Only nanosleep(2): async-signal-safe.
+pub fn wait_for_writers_on_signal() {
+    for _ in 0..50 {
+        if WRITING.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let ts = libc::timespec { tv_sec: 0, tv_nsec: 1_000_000 };
+        // SAFETY: nanosleep with a valid timespec and no remainder
+        unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
+    }
+}
+
 fn print_to(text: &str, stderr: bool) {
-    // a signal is ending bead: what's said about the steps it killed isn't news
-    if crate::runner::interrupted() {
-        return;
-    }
-    if stderr {
-        let mut e = std::io::stderr();
-        let _ = e.write_all(text.as_bytes());
-        let _ = e.flush();
-    } else {
-        let mut o = std::io::stdout();
-        let _ = o.write_all(text.as_bytes());
-        let _ = o.flush();
-    }
+    unless_interrupted(|| {
+        if stderr {
+            let mut e = std::io::stderr();
+            let _ = e.write_all(text.as_bytes());
+            let _ = e.flush();
+        } else {
+            let mut o = std::io::stdout();
+            let _ = o.write_all(text.as_bytes());
+            let _ = o.flush();
+        }
+    });
 }
 
 /// The terminal's width (stderr), asked at each redraw (a resized window); else $COLUMNS, or 80
@@ -1035,13 +1062,12 @@ pub fn above_line(f: impl FnOnce()) {
 /// Take the status line off the terminal
 fn clear_line() {
     // the signal handler cleared it, and says what it takes back where it was
-    if crate::runner::interrupted() {
-        return;
-    }
-    let mut e = std::io::stderr();
-    let _ = e.write_all(CLEAR.as_bytes());
-    let _ = e.flush();
-    LINE_ON_SCREEN.store(false, Ordering::Relaxed);
+    unless_interrupted(|| {
+        let mut e = std::io::stderr();
+        let _ = e.write_all(CLEAR.as_bytes());
+        let _ = e.flush();
+        LINE_ON_SCREEN.store(false, Ordering::Relaxed);
+    });
 }
 
 /// The main CLI on a terminal, as uv shows an install: one status line on stderr,
@@ -1065,14 +1091,16 @@ impl Live {
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(80));
                     let mut g = LIVE.lock().unwrap();
-                    if let Some(st) = g.as_mut().filter(|st| st.on && st.dirty && !crate::runner::interrupted()) {
+                    if let Some(st) = g.as_mut().filter(|st| st.on && st.dirty) {
                         let line = format!("{CLEAR}{}", st.status(term_width()));
-                        let mut e = std::io::stderr();
-                        let _ = e.write_all(line.as_bytes());
-                        let _ = e.flush();
-                        st.shown = true;
-                        st.dirty = false;
-                        LINE_ON_SCREEN.store(true, Ordering::Relaxed);
+                        unless_interrupted(|| {
+                            let mut e = std::io::stderr();
+                            let _ = e.write_all(line.as_bytes());
+                            let _ = e.flush();
+                            st.shown = true;
+                            st.dirty = false;
+                            LINE_ON_SCREEN.store(true, Ordering::SeqCst);
+                        });
                     }
                 }
             });
