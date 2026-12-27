@@ -9,8 +9,11 @@ sub exit_code_is {
     is $exit >> 8, $code, "@$command";
 };
 
-exit_code_is [], 1;
-exit_code_is ["--unknown-option"], 1;
+# with no targets, cpanm prints its usage and exits 1 on a terminal; a stdin that isn't one
+# is read for targets, and having none there is nothing to do (exit 0)
+my $no_targets = -t STDIN ? 1 : 0;
+exit_code_is [], $no_targets;
+exit_code_is ["--unknown-option"], $no_targets;
 exit_code_is ["--help"], 0;
 exit_code_is ["Try::Tiny"], 0;
 exit_code_is ["Try::Tiny"], 0;
