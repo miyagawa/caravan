@@ -231,6 +231,7 @@ extern "C" fn forward_signal(sig: libc::c_int) {
         restore_now();
     }
     crate::event::clear_line_on_signal();
+    crate::log::flush_blocks_on_signal();
     unsafe {
         libc::signal(sig, libc::SIG_DFL);
         libc::raise(sig);

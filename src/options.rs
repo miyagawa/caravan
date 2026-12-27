@@ -102,6 +102,9 @@ pub struct Options {
     pub auto_cleanup: u64,
     /// the caller reports what was installed (the main CLI)
     pub no_summary: bool,
+    /// build.log as cpanm-reporter reads cpanm's (`bead cpanm`): each dist's lines in one
+    /// block
+    pub cpanm_log: bool,
     /// the main CLI's renderers, by `event::verbosity` (the status line on a terminal, a
     /// summary otherwise, cpanm's step lines with -v), or a front end's (cpanm's lines)
     pub ui: crate::event::Ui,
@@ -180,6 +183,7 @@ impl Default for Options {
             scandeps: false,
             auto_cleanup: 7,
             no_summary: false,
+            cpanm_log: false,
             ui: crate::event::Ui::Compat,
             format: "tree".into(),
             save_dists: None,

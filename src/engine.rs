@@ -175,11 +175,12 @@ pub(crate) fn git_ls_remote(url: &str, git_ref: Option<&str>) -> Result<Option<S
 
 /// Sets this thread's task and urgency, and puts the old ones back when dropped (a dependency
 /// installed inline runs on its parent's thread).
-struct TaskScope(Option<TaskId>, bool);
+/// The task is the one build.log's lines go to, when it's written in blocks.
+struct TaskScope(Option<TaskId>, bool, Option<u64>);
 
 impl TaskScope {
     fn enter(task: Option<TaskId>, urgent: bool) -> TaskScope {
-        TaskScope(CUR_TASK.replace(task), URGENT.replace(urgent))
+        TaskScope(CUR_TASK.replace(task), URGENT.replace(urgent), crate::log::set_block(task.map(|t| t as u64)))
     }
 }
 
@@ -187,6 +188,7 @@ impl Drop for TaskScope {
     fn drop(&mut self) {
         CUR_TASK.set(self.0);
         URGENT.set(self.1);
+        crate::log::set_block(self.2);
     }
 }
 
@@ -563,6 +565,7 @@ impl Engine {
         let base = new_work_dir(&home.join("work"), now)?;
         let log_path = base.join("build.log");
         let log = Logger::new(&log_path, opts.quiet, opts.verbose, opts.ui)?;
+        let log = if opts.cpanm_log { log.in_blocks() } else { log };
         let latest = home.join("latest-build");
         let _ = std::fs::remove_file(&latest);
         let _ = std::os::unix::fs::symlink(&base, &latest);

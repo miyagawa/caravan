@@ -590,6 +590,7 @@ fn cpanm_main(args: &[String]) -> ExitCode {
         eprintln!("! --dev has no effect with --mirror-only or --from: development releases are looked up on MetaCPAN, which they leave out");
     }
     let home = std::env::var_os("PERL_CPANM_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".cpanm"));
+    opts.cpanm_log = true;
     run_engine(opts, home)
 }
 
