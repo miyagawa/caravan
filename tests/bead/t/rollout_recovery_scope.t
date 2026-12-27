@@ -7,7 +7,7 @@ use Test::More;
 use File::Temp ();
 use Path::Tiny ();
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 plan skip_all => "root ignores directory permissions" if $> == 0;
 

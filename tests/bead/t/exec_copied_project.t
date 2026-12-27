@@ -7,7 +7,7 @@ use Capture::Tiny qw(capture);
 use File::pushd ();
 use Path::Tiny ();
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 my $bead = Bead::Test::bead_bin();
 my $src = File::Temp::tempdir(CLEANUP => 1);

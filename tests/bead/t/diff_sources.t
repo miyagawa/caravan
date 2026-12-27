@@ -4,7 +4,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 use Path::Tiny ();
 

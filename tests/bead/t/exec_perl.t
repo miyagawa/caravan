@@ -4,7 +4,7 @@ use strict;
 use Test::More;
 use JSON::PP;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 
 my $bead = Bead::Test::bead_bin();

@@ -8,7 +8,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 use Bead::Test::Web;
 use IO::Socket::INET;
 use Path::Tiny ();

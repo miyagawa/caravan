@@ -6,7 +6,7 @@ use Bead::Test;
 BEGIN { Bead::Test::site_perl_required() }
 use Test::More;
 use Config;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 delete $ENV{BEAD_TEST_SITE_DIR};
 my $bead = Bead::Test::bead_bin();

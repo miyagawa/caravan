@@ -5,7 +5,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);

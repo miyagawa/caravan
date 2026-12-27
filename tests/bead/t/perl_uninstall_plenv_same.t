@@ -5,7 +5,7 @@ use Test::More;
 use File::Temp ();
 use Path::Tiny ();
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 my $bead = Bead::Test::bead_bin();
 delete @ENV{qw(BEAD_PERL PLENV_VERSION PLENV_DIR PERLBREW_ROOT)};

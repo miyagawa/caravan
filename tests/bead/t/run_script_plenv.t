@@ -5,7 +5,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 use Capture::Tiny qw(capture);
 use File::pushd ();
 use JSON::PP ();

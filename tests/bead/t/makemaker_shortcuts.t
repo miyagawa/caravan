@@ -9,7 +9,7 @@ use Config;
 use Digest::SHA ();
 use File::Find ();
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 my $bead = Bead::Test::bead_bin();
 local $ENV{BEAD_NO_AUDIT} = 1;

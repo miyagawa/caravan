@@ -6,7 +6,7 @@ use strict;
 use File::Basename ();
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 my $perl = Bead::Test::old_perl() or plan skip_all => "needs a perl older than 5.12 (BEAD_TEST_OLD_PERL)";
 my $bead = Bead::Test::bead_bin();

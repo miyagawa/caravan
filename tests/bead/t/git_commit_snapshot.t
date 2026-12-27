@@ -5,7 +5,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 plan skip_all => "no git" unless `git --version` =~ /git/;
 delete local $ENV{PERL_CPANM_OPT};

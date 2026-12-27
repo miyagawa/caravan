@@ -4,7 +4,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 plan skip_all => "relocatable-perl has macOS/Linux builds only" unless $^O eq 'darwin' || $^O eq 'linux';
 

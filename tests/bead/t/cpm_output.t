@@ -8,7 +8,7 @@ use Test::More;
 use File::Temp ();
 use Cwd ();
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 my $bead = Bead::Test::bead_bin();
 
