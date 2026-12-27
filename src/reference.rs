@@ -238,8 +238,9 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// The quoted `"BEAD_..."` names in the sources, but this file's
-    fn code_vars() -> BTreeSet<String> {
+    /// The quoted `"BEAD_..."` names in the sources but this file: all, and those outside
+    /// the tests
+    fn code_vars() -> (BTreeSet<String>, BTreeSet<String>) {
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(d).unwrap().flatten() {
                 let p = e.path();
@@ -253,22 +254,27 @@ mod tests {
         let mut files = vec![];
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
         let re = regex::Regex::new(r#""(BEAD_[A-Z0-9_]+)""#).unwrap();
-        let mut vars = BTreeSet::new();
+        let (mut vars, mut outside) = (BTreeSet::new(), BTreeSet::new());
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
             vars.extend(re.captures_iter(&text).map(|c| c[1].to_string()));
+            let code = text.split("#[cfg(test)]").next().unwrap();
+            outside.extend(re.captures_iter(code).map(|c| c[1].to_string()));
         }
-        vars
+        (vars, outside)
     }
 
     #[test]
     fn every_bead_variable_is_in_the_table_and_read_by_the_code() {
         let table: BTreeSet<String> = SETTINGS.iter().filter_map(|s| s.env).filter(|e| e.starts_with("BEAD_")).map(String::from).collect();
-        let code = code_vars();
+        let (code, outside) = code_vars();
         let missing: Vec<_> = code.difference(&table).collect();
         assert!(missing.is_empty(), "read by the code but not in reference::SETTINGS: {missing:?}");
         let unread: Vec<_> = table.difference(&code).collect();
         assert!(unread.is_empty(), "in reference::SETTINGS but not read by the code: {unread:?}");
+        // a user's variable is read by bead itself, not only by its tests
+        let tests_only: Vec<_> = SETTINGS.iter().filter(|s| s.kind == Kind::User).filter_map(|s| s.env).filter(|e| e.starts_with("BEAD_") && !outside.contains(*e)).collect();
+        assert!(tests_only.is_empty(), "named only in tests: {tests_only:?}");
     }
 
     #[test]
@@ -295,6 +301,34 @@ mod tests {
         code.extend(crate::bead_toml::IGNORE_KEYS.iter().map(|k| format!("audit.ignore.{k}")));
         let table: BTreeSet<String> = SETTINGS.iter().filter_map(|s| s.toml).map(String::from).collect();
         assert_eq!(table, code);
+    }
+
+    fn default_of(env: &str) -> &'static str {
+        SETTINGS.iter().find(|s| s.env == Some(env)).unwrap().default
+    }
+
+    #[test]
+    fn defaults_match_the_code() {
+        let t = crate::settings::Timeouts::default();
+        assert_eq!(default_of("BEAD_CONFIGURE_TIMEOUT"), format!("{} ({} for the front ends)", crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT, t.configure));
+        assert_eq!(default_of("BEAD_BUILD_TIMEOUT"), t.build.to_string());
+        assert_eq!(default_of("BEAD_TEST_TIMEOUT"), t.test.to_string());
+        assert_eq!(default_of("BEAD_RETRIES"), crate::settings::RETRIES.to_string());
+        assert!(SETTINGS.iter().find(|s| s.env == Some("BEAD_COOLDOWN")).unwrap().doc.contains(&format!("up to {}d", crate::cooldown::MAX / 86400)));
+    }
+
+    #[test]
+    fn flags_are_options_of_the_main_cli() {
+        let mut options: BTreeSet<String> = BTreeSet::new();
+        for (path, _) in crate::help::pages() {
+            let p: Vec<&str> = path.iter().map(String::as_str).collect();
+            options.extend(crate::help::options(&p));
+        }
+        for s in SETTINGS.iter().filter(|s| s.kind == Kind::User && !s.flags.contains("(front ends)") && !s.doc.starts_with("bead carton only")) {
+            for flag in s.flags.split(", ").filter(|f| f.starts_with("--")) {
+                assert!(options.contains(flag), "{flag} ({:?}) isn't an option of any main-CLI command", s.env);
+            }
+        }
     }
 
     #[test]

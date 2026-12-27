@@ -61,12 +61,10 @@ impl App {
             let before = snapshot_dist_keys(snapshot.as_ref());
             self.save_snapshot(&all)?;
             let after = snapshot_dist_keys(self.snapshot()?.as_ref());
-            if before != after {
+            if before != after && !crate::event::errors_only() {
                 println!("Pinned the test suites' requirements in cpanfile.snapshot:");
-                if !crate::event::errors_only() {
-                    for c in dist_changes(&before, &after, &HashSet::new()) {
-                        println!("{}", c.line());
-                    }
+                for c in dist_changes(&before, &after, &HashSet::new()) {
+                    println!("{}", c.line());
                 }
             }
         }
@@ -100,8 +98,12 @@ impl App {
                 bail!("No test suite for {} in the project's dependencies\n", missing.join(", "));
             }
         }
+        // -q: only the failures
+        let quiet = crate::event::errors_only();
         if targets.is_empty() {
-            println!("No test suites to run.");
+            if !quiet {
+                println!("No test suites to run.");
+            }
             return Ok(());
         }
         let jobs = jobs.min(targets.len()).max(1);
@@ -109,7 +111,9 @@ impl App {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let logdir = bead_home().join("work").join(format!("test-deps-{}.{}", now, std::process::id()));
         std::fs::create_dir_all(&logdir)?;
-        println!("Testing {} {} ({} at a time); logs in {}", targets.len(), if targets.len() == 1 { "dist" } else { "dists" }, jobs, logdir.display());
+        if !quiet {
+            println!("Testing {} {} ({} at a time); logs in {}", targets.len(), if targets.len() == 1 { "dist" } else { "dists" }, jobs, logdir.display());
+        }
 
         let perl = self.perl().path.clone();
         let env_path = format!("{}{}", path.iter().map(|p| format!("{p}:")).collect::<String>(), std::env::var("PATH").unwrap_or_default());
@@ -152,7 +156,9 @@ impl App {
                     match outcome {
                         crate::runner::Outcome::Ok => {
                             let _ = std::fs::remove_dir_all(&ws);
-                            println!("Testing {name} ... OK ({secs:.1}s)");
+                            if !quiet {
+                                println!("Testing {name} ... OK ({secs:.1}s)");
+                            }
                         }
                         o => {
                             let how = if matches!(o, crate::runner::Outcome::TimedOut) { "TIMEOUT" } else { "FAIL" };
@@ -165,7 +171,9 @@ impl App {
         });
         let failed = failed.into_inner().unwrap();
         if failed.is_empty() {
-            println!("All {} passed", targets.len());
+            if !quiet {
+                println!("All {} passed", targets.len());
+            }
             Ok(())
         } else {
             bail!("{} of {} failed: {}\n", failed.len(), targets.len(), failed.join(", "));

@@ -33,6 +33,32 @@ pub(crate) struct IndexOpts {
     default_index: Option<String>,
 }
 
+impl IndexOpts {
+    /// The option, when clap parsed one (the pre-parser missed it)
+    pub(crate) fn given(&self) -> Option<&'static str> {
+        if !self.index.is_empty() {
+            Some("-i")
+        } else if self.default_index.is_some() {
+            Some("--default-index")
+        } else {
+            None
+        }
+    }
+}
+
+impl CooldownOpts {
+    /// The option, when clap parsed one (the pre-parser missed it)
+    pub(crate) fn given(&self) -> Option<&'static str> {
+        if self.cooldown.is_some() {
+            Some("--cooldown")
+        } else if self.cooldown_exempt.is_some() {
+            Some("--cooldown-exempt")
+        } else {
+            None
+        }
+    }
+}
+
 // `--cooldown` and `--cooldown-exempt` (taken out before clap parses: `take_cooldown`)
 #[derive(Args, Default)]
 pub(crate) struct CooldownOpts {
@@ -407,8 +433,9 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
     let mut path: Vec<String> = vec![];
     let mut c = &mut cmd;
     for w in words {
+        // `bead help install bogus`: install has no commands
         if c.get_subcommands().next().is_none() {
-            break;
+            return crate::UsageError::unexpected(w, &[], &format!("Usage: {} help [COMMAND]...", crate::NAME)).print();
         }
         let names: Vec<String> = c.get_subcommands().filter(|s| !s.is_hide_set()).map(|s| s.get_name().to_string()).collect();
         let usage = c.render_usage().to_string();
@@ -424,19 +451,20 @@ pub(crate) fn help_main(words: &[String]) -> ExitCode {
         c = sub;
     }
     let page = page_name(&path);
+    // a man page of section 1 only, and the help when man can't show it
     if std::io::IsTerminal::is_terminal(&std::io::stdout())
         && man_installed(&page)
-        && let Ok(s) = std::process::Command::new("man").arg(&page).status()
+        && std::process::Command::new("man").args(["1", &page]).status().is_ok_and(|s| s.success())
     {
-        return ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8);
+        return ExitCode::SUCCESS;
     }
     let refs: Vec<&str> = path.iter().map(String::as_str).collect();
     print(&refs, true)
 }
 
-/// `man` finds the page
+/// `man` finds the page in section 1
 fn man_installed(page: &str) -> bool {
-    std::process::Command::new("man").args(["-w", page]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    std::process::Command::new("man").args(["-w", "1", page]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// `bead generate man DIR`: the man pages, into DIR/man1, DIR/man5 and DIR/man7
@@ -672,6 +700,8 @@ Differences:
   --cpanfile FILE              On update, list, tree, show and bundle too (bead's own)
   --cooldown TIME              On install and update: skip releases younger than TIME,
                                up to 7d (bead's own)
+  --cooldown-exempt LIST       On install and update: allow newer releases of these
+                               modules (bead's own)
   The builds are bead's, shared by all projects.
   As in Carton, the dependencies' tests aren't run. To run them, use `bead test-deps`
   in the project, or install with `bead install --test`.
@@ -698,6 +728,7 @@ Differences:
   install --frozen             Install exactly what cpanfile.snapshot pins, failing
                                rather than change it (bead's own)
   --cooldown TIME              Skip releases younger than TIME, up to 7d (bead's own)
+  --cooldown-exempt LIST       Allow newer releases of these modules (bead's own)
   The builds are bead's (~/.bead/builds/), not ~/.carmel's. install also writes
   cpanfile.snapshot.sha256. A release that needs a newer perl than the one running
   is skipped for the newest one that runs.
@@ -1163,9 +1194,19 @@ mod tests {
                 assert!(names.contains(&format!("bead-{}-{}.1", cmd.get_name(), sub.get_name())), "{} {}", cmd.get_name(), sub.get_name());
             }
         }
-        for want in ["bead.1", "bead-add.1", "bead-perl-install.1", "bead-lib-install.1", "bead-tool-upgrade.1", "bead-toml.5", "bead-env.7"] {
-            assert!(names.iter().any(|n| n == want), "{want}: {names:?}");
+        // the public commands, listed here and not taken from the parser, so a command
+        // hidden by mistake fails
+        let mut want: Vec<String> = ["bead.1", "bead-toml.5", "bead-env.7"].map(String::from).to_vec();
+        for c in ["add", "audit", "diff", "exec", "init", "install", "list", "package", "remove", "run", "show", "test-deps", "tree", "update", "lib", "perl", "tool"] {
+            want.push(format!("bead-{c}.1"));
         }
+        for (c, subs) in [("lib", &["install", "list", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
+            want.extend(subs.iter().map(|s| format!("bead-{c}-{s}.1")));
+        }
+        let (mut got, mut want) = (names.clone(), want);
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
         assert!(!names.iter().any(|n| ["cpanm", "cpm", "carmel", "carton", "debug", "generate", "help"].iter().any(|f| n.contains(f))), "{names:?}");
         let add = std::fs::read_to_string(dir.join("man1/bead-add.1")).unwrap();
         assert!(add.contains(".SH EXAMPLES") && add.contains("cooldown") && add.contains("SEE ALSO"), "{add}");

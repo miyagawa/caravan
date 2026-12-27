@@ -21,6 +21,9 @@ subtest 'bead test-deps' => sub {
     ok -d $logdir, "log dir";
     ok !grep(-d, glob "$logdir/*"), "workspaces of passing suites are removed";
 
+    $app->cmd_ok($bead, "test-deps", "-q", "Try::Tiny");
+    is $app->stdout, "", "-q: nothing when every suite passes";
+
     $app->cmd($bead, "test-deps", "No::Such::Module");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/no test suite for No::Such::Module/;

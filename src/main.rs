@@ -92,7 +92,7 @@ enum Command {
         args: Vec<String>,
     },
     /// Remove requirements from the cpanfile and reinstall the project
-    #[command(disable_help_flag = true)]
+    #[command(disable_help_flag = true, alias = "rm")]
     Remove {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -1103,6 +1103,8 @@ fn take_indexes(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
         }
         let (name, inline) = match a.split_once('=') {
             Some((n, v)) if n.starts_with("--") || n == "-i" => (n.to_string(), Some(v.to_string())),
+            // `-iURL`, as clap takes a short option's value
+            _ if a.len() > 2 && a.starts_with("-i") => ("-i".to_string(), Some(a[2..].to_string())),
             _ => (a.clone(), None),
         };
         let mut value = |what: &str| -> Result<String, String> {
@@ -1190,6 +1192,24 @@ fn take_pure_perl(args: Vec<String>) -> (Vec<String>, Option<bool>) {
         }
     }
     (out, on)
+}
+
+/// The index or cooldown option of `cmd` that clap parsed, as a usage error: they're taken
+/// out of the arguments before clap sees them (`take_indexes`, `take_cooldown`), so one
+/// left is in a form those don't read, such as `-vi URL`
+fn stripped_left(cmd: &Command) -> Option<UsageError> {
+    let (path, index, cooldown): (&[&str], Option<&help::IndexOpts>, Option<&help::CooldownOpts>) = match cmd {
+        Command::Install(a) => (&["install"], Some(&a.index), Some(&a.cooldown)),
+        Command::List { index, cooldown, .. } => (&["list"], Some(index), Some(cooldown)),
+        Command::Audit { index, cooldown, .. } => (&["audit"], Some(index), Some(cooldown)),
+        Command::Package { index, .. } => (&["package"], Some(index), None),
+        Command::Lib { cmd: libs::LibCommand::Install(a) } => (&["lib", "install"], Some(a.index()), Some(a.cooldown())),
+        Command::Tool { cmd: tool::ToolCommand::Install { index, .. } } => (&["tool", "install"], Some(index), None),
+        Command::Tool { cmd: tool::ToolCommand::Upgrade { index, .. } } => (&["tool", "upgrade"], Some(index), None),
+        _ => return None,
+    };
+    let opt = index.and_then(|i| i.given()).or_else(|| cooldown.and_then(|c| c.given()))?;
+    Some(UsageError(format!("error: give {opt} as an argument of its own ({opt} VALUE or {opt}=VALUE), not in a cluster of short options\n\n{}\n\nFor more information, try '--help'.\n", help::usage(path))))
 }
 
 /// `bead add --test --help`: -h or --help anywhere before `--`
@@ -1864,6 +1884,11 @@ fn real_main() -> ExitCode {
         Ok(c) => c,
         Err(e) => e.exit(),
     };
+    // an index or cooldown option clap found is one the pre-parsers missed (`-vi URL`, with
+    // -i in a cluster): an error, never a value that's then ignored
+    if let Some(e) = stripped_left(&cli.command) {
+        return e.print();
+    }
     // the cpanfile a project command acts on, before anything looks the project up
     let named = named.or_else(|| match &cli.command {
         Command::Install(ProjectInstallArgs { cf, .. }) => cf.cpanfile.clone(),
@@ -1920,8 +1945,8 @@ fn real_main() -> ExitCode {
             }
             carmel::run_from_main_cli(c, a)
         }),
-        Command::TestDeps { args } if is_help(&args) => help::print_for(&["test-deps"], &args),
-        Command::Diff { args } if is_help(&args) => help::print_for(&["diff"], &args),
+        Command::TestDeps { args } if wants_help(&args) => help::print_for(&["test-deps"], &args),
+        Command::Diff { args } if wants_help(&args) => help::print_for(&["diff"], &args),
         Command::TestDeps { args } => in_project("test-deps", true, |c| carmel::run_from_main_cli(c, std::iter::once("test-deps".to_string()).chain(args).collect())),
         Command::Diff { args } => {
             let two_files = args.iter().filter(|a| !a.starts_with('-')).count() == 2;

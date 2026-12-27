@@ -41,6 +41,29 @@ for my $fe (qw(cpanm cpm carton carmel)) {
     like $app->stdout, qr{^See the \w+ documentation for everything else}m, "bead help $fe";
 }
 
+# a word past a command, or a command that isn't there, is a usage error
+$app->cmd($bead, "help", "install", "bogus");
+is $app->exit_code, 2, "bead help install bogus is a usage error";
+like $app->stderr, qr/^error: unexpected argument 'bogus' found/, "and says so";
+$app->cmd($bead, "perl", "bogus", "--help");
+is $app->exit_code, 2, "bead perl bogus --help too";
+like $app->stderr, qr/^error: unrecognized subcommand 'bogus'\n\nUsage: bead perl /, "with perl's usage";
+$app->cmd_ok($bead, "help", "rm");
+like $app->stdout, qr/^Usage: bead remove /m, "bead help rm is remove's";
+$app->cmd($bead, "carton", "help", "help");
+is $app->exit_code, 1, "carton help help: Carton has no page for it";
+like $app->stderr, qr/^No documentation found for help$/m;
+
+# -q before --help, outside a project; -h is the short help after -q too
+for my $cmd (qw(test-deps diff)) {
+    $app->cmd_ok($bead, $cmd, "-q", "--help");
+    like $app->stdout, qr/^Examples:/m, "$cmd -q --help is the long help";
+    $app->cmd_ok($bead, $cmd, "-q", "-h");
+    unlike $app->stdout, qr/^Examples:/m, "$cmd -q -h the short one";
+}
+$app->cmd_ok($bead, "-q", "test-deps", "-h");
+unlike $app->stdout, qr/^Examples:/m, "bead -q test-deps -h too";
+
 # git help's way: a man page
 my $man = $app->dir->child("man");
 $app->cmd_ok($bead, "generate", "man", "$man");

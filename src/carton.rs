@@ -382,7 +382,7 @@ fn exec(mut args: Vec<String>, verbose: bool) -> ExitCode {
 /// `carton help [COMMAND]`, `carton -h`, `carton CMD -h`: the front end's page, for every
 /// command Carton documents; another is Carton's "No documentation found"
 fn help(topic: Option<&str>) -> ExitCode {
-    if let Some(other) = topic.filter(|t| !matches!(*t, "install" | "update" | "check" | "list" | "tree" | "show" | "exec" | "run" | "bundle" | "version" | "help")) {
+    if let Some(other) = topic.filter(|t| !matches!(*t, "install" | "update" | "check" | "list" | "tree" | "show" | "exec" | "run" | "bundle" | "version")) {
         eprintln!("No documentation found for {other}");
         return ExitCode::from(1);
     }

@@ -754,7 +754,12 @@ fn list_note(name: &str, version: &[u64]) -> Option<String> {
 pub fn main(args: &[String]) -> Result<()> {
     let (cmd, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("list", &[]));
     // `bead perl install --help` is a request for help: it never installs, pins or removes
-    if rest.iter().any(|a| a == "-h" || a == "--help") {
+    // (for a command there is: `bead perl bogus --help` is an unknown command)
+    let known = matches!(cmd, "list" | "ls" | "install" | "find" | "which" | "pin" | "uninstall" | "remove");
+    if !known && !matches!(cmd, "help" | "-h" | "--help") {
+        return Err(crate::UsageError::unrecognized_subcommand(cmd, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"], &crate::help::usage(&["perl"])).into());
+    }
+    if known && rest.iter().any(|a| a == "-h" || a == "--help") {
         let _ = crate::help::print_for(&["perl", cmd], rest);
         return Ok(());
     }

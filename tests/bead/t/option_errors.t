@@ -99,4 +99,21 @@ subtest 'commands' => sub {
     like $app->stderr, qr/unrecognized subcommand 'isntall'.*'install'/s, "clap's tip";
 };
 
+subtest 'the index options in every form clap takes' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    my $idx = $app->dir->child("no-such-index");
+    for my $form (["-i$idx"], ["-i", "$idx"], ["-i=$idx"], ["--index", "$idx"], ["--index=$idx"], ["--default-index", "$idx"], ["--default-index=$idx"]) {
+        $app->cmd($bead, "install", @$form);
+        is $app->exit_code, 1, "install @$form fails";
+        like $app->stderr, qr/the index file:\S*no-such-index can't be read/, "on that index: @$form is used";
+    }
+    # -i in a cluster isn't taken out before clap parses: refused, never ignored
+    $app->cmd($bead, "install", "-vi", "$idx");
+    is $app->exit_code, 2, "install -vi URL is a usage error";
+    like $app->stderr, qr/^error: give -i as an argument of its own/, "and says how to give it";
+    $app->cmd($bead, "lib", "install", "-qi", "$idx", "Foo");
+    is $app->exit_code, 2, "lib install -qi URL too";
+};
+
 done_testing;

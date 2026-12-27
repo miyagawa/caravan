@@ -105,6 +105,16 @@ pub(crate) struct LibInstallArgs {
     index: crate::help::IndexOpts,
 }
 
+impl LibInstallArgs {
+    pub(crate) fn index(&self) -> &crate::help::IndexOpts {
+        &self.index
+    }
+
+    pub(crate) fn cooldown(&self) -> &crate::help::CooldownOpts {
+        &self.cooldown
+    }
+}
+
 /// Where `bead lib` puts modules, and what besides that counts as installed
 #[derive(Clone, Debug)]
 pub(crate) enum Dest {
