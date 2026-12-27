@@ -466,11 +466,21 @@ impl CoreList {
     /// --target-perl), or with a `+` after it of that perl and every later one (see CORELIST);
     /// `known` is false when Module::CoreList doesn't have it
     pub fn load_for(perl: &Perl, target: Option<&str>) -> CoreList {
+        // the cached answer is this Module::CoreList's: an upgraded one (a new file, or a new
+        // $VERSION in it) is read again
+        let installed = perl.inc.iter().map(|d| Path::new(d).join("Module/CoreList.pm")).find_map(|f| {
+            let m = std::fs::metadata(&f).ok()?;
+            let mut head = vec![0; 8192];
+            let n = std::io::Read::read(&mut std::fs::File::open(&f).ok()?, &mut head).ok()?;
+            let head = String::from_utf8_lossy(&head[..n]).into_owned();
+            let version = head.lines().find(|l| l.contains("$VERSION")).unwrap_or_default().to_string();
+            Some((f, m.len(), m.modified().ok(), version))
+        });
         let mut h = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname, target), &mut h);
-        let file = crate::cache_dir().join("perl").join(format!("corelist4-{:016x}.tsv", std::hash::Hasher::finish(&h)));
+        std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname, target, &installed), &mut h);
+        let file = crate::cache_dir().join("perl").join(format!("corelist5-{:016x}.tsv", std::hash::Hasher::finish(&h)));
         let text = match std::fs::read_to_string(&file) {
-            Ok(t) if t.starts_with("KNOWN\t") => t,
+            Ok(t) if t.starts_with("KNOWN\t1") => t,
             _ => {
                 crate::trace::PERL_SPAWNS.add(1);
                 crate::trace::mark(|| "reading Module::CoreList".into());
@@ -479,7 +489,10 @@ impl CoreList {
                     Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
                     _ => return CoreList::default(),
                 };
-                if let Some(dir) = file.parent()
+                // a target perl it doesn't know isn't kept: the answer changes with the
+                // Module::CoreList the run's environment gives perl (PERL5OPT's -I)
+                if t.starts_with("KNOWN\t1")
+                    && let Some(dir) = file.parent()
                     && std::fs::create_dir_all(dir).is_ok()
                 {
                     let _ = crate::atomic::write_atomic(&file, &t, false);
