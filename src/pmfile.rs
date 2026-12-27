@@ -88,7 +88,7 @@ print encode_json(\%provides);
 
 fn parse_pmfiles(dir: &Path, meta: &Meta, files: &[String], perl: &Path) -> anyhow::Result<BTreeMap<String, Provided>> {
     use std::io::Write;
-    let lib = crate::carmel::runtime_lib("pmfile", &[("Parse/PMFile.pm", include_str!("runtime/Parse/PMFile.pm"))])?;
+    let lib = crate::project::runtime_lib("pmfile", &[("Parse/PMFile.pm", include_str!("runtime/Parse/PMFile.pm"))])?;
     let input = serde_json::json!({
         "meta": { "no_index": {
             "directory": meta.no_index_dirs, "file": meta.no_index_files,

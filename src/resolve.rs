@@ -1,7 +1,7 @@
 //! The resolver: which build satisfies each requirement of a project, and the graph that
 //! comes out of it (docs/RESOLVER.md).
 
-use crate::carmel::strip_illegal;
+use crate::project::strip_illegal;
 use crate::front::Front;
 use crate::perl::Perl;
 use crate::requirements::{Requirement, Requirements};

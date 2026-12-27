@@ -210,7 +210,7 @@ fn install(args: &[String]) -> ExitCode {
     });
     // in memory: no 02packages file written for it (PER-117)
     if snapshot_resolver {
-        match crate::carmel::snapshot_index(Path::new(&snapshot)) {
+        match crate::project::snapshot_index(Path::new(&snapshot)) {
             Ok(idx) => x.resolver_pins = Some(idx),
             Err(e) => {
                 eprintln!("{e:#}");
@@ -271,7 +271,7 @@ fn install(args: &[String]) -> ExitCode {
         // like cpm: the snapshot's versions first, then the usual lookups
         if Path::new(&snapshot).is_file() {
             eprintln!("Loading distributions from {snapshot}...");
-            match crate::carmel::snapshot_index(Path::new(&snapshot)) {
+            match crate::project::snapshot_index(Path::new(&snapshot)) {
                 Ok(idx) => x.pins = Some(idx),
                 Err(e) => {
                     eprintln!("{e:#}");

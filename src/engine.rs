@@ -760,7 +760,7 @@ impl Engine {
         let key = format!("{}\n{}\n{}\n{}\n{}", perl.display(), mtime, self.perl.cfg("cc"), std::env::var("SDKROOT").unwrap_or_default(), std::env::var("DEVELOPER_DIR").unwrap_or_default());
         let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
         let cache = cache_dir.join(format!("cc-probe-{hash:016x}"));
-        let runtime = || crate::carmel::runtime_lib("hascompiler", &[("Bead/HasCompiler.pm", include_str!("runtime/Bead/HasCompiler.pm"))]).ok();
+        let runtime = || crate::project::runtime_lib("hascompiler", &[("Bead/HasCompiler.pm", include_str!("runtime/Bead/HasCompiler.pm"))]).ok();
         if let Ok(v) = std::fs::read_to_string(&cache) {
             let _ = cell.set(if v.trim() == "1" { runtime() } else { None });
             return;

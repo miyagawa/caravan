@@ -8,7 +8,6 @@
 mod atomic;
 mod audit;
 mod bead_toml;
-mod carmel;
 mod context;
 mod cooldown;
 mod cpm;
@@ -33,6 +32,7 @@ mod options;
 mod perl;
 mod perls;
 mod pmfile;
+mod project;
 mod project_state;
 mod reference;
 mod requirements;
@@ -771,16 +771,16 @@ impl Started {
 fn add_main(args: Vec<String>, test: Option<bool>, pp: Option<bool>) -> ExitCode {
     // `bead add --test --help`: the help, wherever the option is, and nothing started
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--version") {
-        return carmel::run_from_main_cli(Ctx::default(), std::iter::once("add".to_string()).chain(args).collect());
+        return project::run_from_main_cli(Ctx::default(), std::iter::once("add".to_string()).chain(args).collect());
     }
     // local SOURCEs are where bead was started from; the add runs from the project's root
     let args = absolute_sources(args);
     // -q and -v first: what starting a project says follows them
-    carmel::set_main_cli_verbosity(&args);
+    project::set_main_cli_verbosity(&args);
     let named = project_state::named().is_some();
     let started = if !named && find_project().is_none() && can_start_project() {
         // arguments that would fail the add leave no project behind
-        if let Err(code) = carmel::check_add_args(&args) {
+        if let Err(code) = project::check_add_args(&args) {
             return code;
         }
         match start_project() {
@@ -794,7 +794,7 @@ fn add_main(args: Vec<String>, test: Option<bool>, pp: Option<bool>) -> ExitCode
         None
     };
     let guard = started.as_ref().map(Started::on_signal);
-    let code = in_project("add", true, |c| carmel::run_from_main_cli(with_test(c, test, pp), std::iter::once("add".to_string()).chain(args).collect()));
+    let code = in_project("add", true, |c| project::run_from_main_cli(with_test(c, test, pp), std::iter::once("add".to_string()).chain(args).collect()));
     drop(guard);
     if let Some(s) = started
         && code != ExitCode::SUCCESS
@@ -1244,13 +1244,13 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     };
     // the command line, else bead.toml (`[install] features`, `test`), else the default
     let features = if a.all_features {
-        carmel::FeatureChoice::All
+        project::FeatureChoice::All
     } else if a.no_features {
-        carmel::FeatureChoice::Explicit(vec![])
+        project::FeatureChoice::Explicit(vec![])
     } else if !a.features.is_empty() {
-        carmel::FeatureChoice::Explicit(a.features.clone())
+        project::FeatureChoice::Explicit(a.features.clone())
     } else {
-        carmel::FeatureChoice::Default
+        project::FeatureChoice::Default
     };
     let test = if a.test {
         Some(true)
@@ -1266,7 +1266,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    ctx.opts = carmel::ProjectOpts { jobs: a.jobs, test, force: a.force, force_flag: true, show_logs, features, with_test: a.with_test, with_develop: a.with_develop, pure_perl, choose_pure_perl: true };
+    ctx.opts = project::ProjectOpts { jobs: a.jobs, test, force: a.force, force_flag: true, show_logs, features, with_test: a.with_test, with_develop: a.with_develop, pure_perl, choose_pure_perl: true };
     if a.force && !ctx.tests_on() {
         eprintln!("error: -f/--force installs a distribution whose tests fail, and tests are off: add --test (-t)");
         return ExitCode::from(2);
@@ -1292,7 +1292,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     if a.local {
         ctx.rollout_local = true;
     }
-    carmel::run_from_main_cli(ctx, args)
+    project::run_from_main_cli(ctx, args)
 }
 
 /// The project the main CLI acts on: the nearest directory with a cpanfile, from
@@ -1840,8 +1840,8 @@ fn real_main() -> ExitCode {
     auto(prog != "cpanm");
     match prog.as_str() {
         "cpanm" => return cpanm_main(&argv[1..]),
-        "carmel" => return carmel::main(argv[1..].to_vec()),
-        "carton" => return carmel::carton::main(argv[1..].to_vec()),
+        "carmel" => return project::main(argv[1..].to_vec()),
+        "carton" => return project::carton::main(argv[1..].to_vec()),
         "cpm" => return cpm::main(&argv[1..]),
         _ => {}
     }
@@ -1897,7 +1897,7 @@ fn real_main() -> ExitCode {
                 c.package_cached = true;
                 sources::restrict(&sources::Sources::new(sources::Mode::Offline, None));
             }
-            carmel::run_from_main_cli(c, vec!["package".into()])
+            project::run_from_main_cli(c, vec!["package".into()])
         }),
         Command::List { outdated, dev, .. } => in_project("list", true, |c| {
             let mut a = vec!["list".to_string()];
@@ -1907,7 +1907,7 @@ fn real_main() -> ExitCode {
             if dev {
                 a.push("--dev".into());
             }
-            carmel::run_from_main_cli(c, a)
+            project::run_from_main_cli(c, a)
         }),
         Command::Audit { json, offline, fix, force, test, no_test, .. } => in_project("audit", true, |c| {
             let c = with_test(c, if test { Some(true) } else if no_test { Some(false) } else { None }, None);
@@ -1924,20 +1924,20 @@ fn real_main() -> ExitCode {
             if offline {
                 a.push("--offline".into());
             }
-            carmel::run_from_main_cli(c, a)
+            project::run_from_main_cli(c, a)
         }),
         Command::TestDeps { args } if wants_help(&args) => help::print_for(&["test-deps"], &args),
         Command::Diff { args } if wants_help(&args) => help::print_for(&["diff"], &args),
-        Command::TestDeps { args } => in_project("test-deps", true, |c| carmel::run_from_main_cli(c, std::iter::once("test-deps".to_string()).chain(args).collect())),
+        Command::TestDeps { args } => in_project("test-deps", true, |c| project::run_from_main_cli(c, std::iter::once("test-deps".to_string()).chain(args).collect())),
         Command::Diff { args } => {
             let two_files = args.iter().filter(|a| !a.starts_with('-')).count() == 2;
             let args = absolute_diff_files(args);
             let argv = std::iter::once("diff".to_string()).chain(args).collect();
             // two snapshot files need no project
             if two_files && find_project().is_none() {
-                return carmel::run_from_main_cli(Ctx::default(), argv);
+                return project::run_from_main_cli(Ctx::default(), argv);
             }
-            in_project("diff", true, |c| carmel::run_from_main_cli(c, argv))
+            in_project("diff", true, |c| project::run_from_main_cli(c, argv))
         }
         Command::Tree { module, invert, .. } => in_project("tree", true, |c| {
             let mut a = vec!["tree".to_string()];
@@ -1945,9 +1945,9 @@ fn real_main() -> ExitCode {
             if invert {
                 a.push("--invert".into());
             }
-            carmel::run_from_main_cli(c, a)
+            project::run_from_main_cli(c, a)
         }),
-        Command::Show { module, .. } => in_project("show", true, |c| carmel::run_from_main_cli(c, vec!["show".into(), module])),
+        Command::Show { module, .. } => in_project("show", true, |c| project::run_from_main_cli(c, vec!["show".into(), module])),
         Command::Add { args } if wants_help(&args) => help::print_for(&["add"], &args),
         Command::Remove { args } if wants_help(&args) => help::print_for(&["remove"], &args),
         Command::Update { args } if wants_help(&args) => help::print_for(&["update"], &args),
@@ -1959,16 +1959,16 @@ fn real_main() -> ExitCode {
         Command::Remove { args } => {
             let (args, test) = take_test(args, true);
             let (args, pp) = take_pure_perl(args);
-            in_project("remove", true, |c| carmel::run_from_main_cli(with_test(c, test, pp), std::iter::once("remove".to_string()).chain(args).collect()))
+            in_project("remove", true, |c| project::run_from_main_cli(with_test(c, test, pp), std::iter::once("remove".to_string()).chain(args).collect()))
         }
         Command::Update { args } => {
             let (args, test) = take_test(args, true);
             let (args, pp) = take_pure_perl(args);
-            in_project("update", true, |c| carmel::run_from_main_cli(with_test(c, test, pp), std::iter::once("update".to_string()).chain(args).collect()))
+            in_project("update", true, |c| project::run_from_main_cli(with_test(c, test, pp), std::iter::once("update".to_string()).chain(args).collect()))
         }
         Command::Exec { args } if is_help(&args) => help::print_for(&["exec"], &args),
         Command::Run { args } if run_is_help(&args) => help::print_for(&["run"], &args),
-        Command::Exec { args } => in_project("exec", false, |c| carmel::run_from_main_cli(c, std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
+        Command::Exec { args } => in_project("exec", false, |c| project::run_from_main_cli(c, std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
         Command::Run { args } => {
             let r = match script::parse(args) {
                 Ok(r) => r,
@@ -2020,7 +2020,7 @@ fn real_main() -> ExitCode {
                 return script::run_layered(&ctx, r);
             }
             let perl = r.rest.first().map(|t| script::perl_for(t, false)).unwrap_or_default();
-            carmel::run_from_main_cli(ctx, ["exec".to_string()].into_iter().chain(perl).chain(r.rest).collect())
+            project::run_from_main_cli(ctx, ["exec".to_string()].into_iter().chain(perl).chain(r.rest).collect())
         }
         Command::Lib { cmd } => libs::main(cmd),
         Command::Tool { cmd } => tool::main(cmd),
@@ -2035,8 +2035,8 @@ fn real_main() -> ExitCode {
             }
         },
         Command::Cpanm { args } => cpanm_main(&args),
-        Command::Carmel { args } => carmel::main(args),
-        Command::Carton { args } => carmel::carton::main(args),
+        Command::Carmel { args } => project::main(args),
+        Command::Carton { args } => project::carton::main(args),
         Command::Cpm { args } => cpm::main(&args),
         Command::Generate { args } => help::generate_main(&args),
         Command::Debug { args } => debug_main(&args),
@@ -2070,7 +2070,7 @@ fn debug_main(args: &[String]) -> ExitCode {
         Some("find-build") => {
             let module = args.get(1).map(|s| s.as_str()).unwrap_or("");
             let req = args.get(2).map(|s| s.as_str()).unwrap_or("0");
-            if let Some(p) = carmel::find_build(module, req) {
+            if let Some(p) = project::find_build(module, req) {
                 println!("{}", p.display());
             }
             ExitCode::SUCCESS

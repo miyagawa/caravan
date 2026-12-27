@@ -1,10 +1,10 @@
 //! The project a main CLI command works on, and how it installs: one value per install,
-//! handed to `carmel::run_from_main_cli` and down from there, instead of process-wide settings.
+//! handed to `project::run_from_main_cli` and down from there, instead of process-wide settings.
 //! A process can run more than one install (`bead run` installs the project, then the
 //! environment `--with` adds on top of it; a script's environment; a tool's), each with
 //! its own.
 
-use crate::carmel::{ProjectOpts, PROJECT_STATE_DIR};
+use crate::project::{ProjectOpts, PROJECT_STATE_DIR};
 use crate::project_state::Project;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};

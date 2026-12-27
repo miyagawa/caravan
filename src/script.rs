@@ -154,7 +154,7 @@ fn caller_perl(ctx: &Ctx) -> Option<PathBuf> {
     if crate::perls::pinned(Some(ctx)).is_some_and(|(v, _)| v != "system") {
         return None;
     }
-    // as `bead exec` picks it (carmel::other_perl)
+    // as `bead exec` picks it (project::other_perl)
     match crate::perls::pinned_bin(Some(ctx)) {
         Some(bin) => Some(bin.join("perl")),
         None => crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p)),
@@ -240,7 +240,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
         }
         // built for the perl that runs the script, or it doesn't run
         let built = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-        if let Some((version, arch, p, now)) = built.as_ref().and_then(|b| crate::carmel::other_perl(&ctx, &b["perl"])) {
+        if let Some((version, arch, p, now)) = built.as_ref().and_then(|b| crate::project::other_perl(&ctx, &b["perl"])) {
             eprintln!(
                 "error: bead run: the script's environment was built for perl {version} ({arch}), but the script would run with perl {} ({}) at {}.",
                 p.cfg("version"),
@@ -259,7 +259,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     let mut args = vec!["exec".to_string()];
     args.extend(perl_for(target, r.script || block.is_some()));
     args.extend(r.rest);
-    crate::carmel::run_from_main_cli(ctx, args)
+    crate::project::run_from_main_cli(ctx, args)
 }
 
 /// `bead run --with` in a project (PER-139): one environment of the project's modules and the
@@ -287,7 +287,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     let Some(env) = crate::project_state::read_env(project) else {
         return fail(format!("error: the project isn't installed: run `bead install{}` first", p.flag()), 1);
     };
-    let (features, _) = crate::carmel::recorded_features(&env);
+    let (features, _) = crate::project::recorded_features(&env);
     // pure-Perl builds, as the project's install has them: its extras too
     let pure_perl = crate::context::recorded_pure_perl(&env);
     // the perl the project was installed for builds the extras too: their XS against its builds
@@ -334,7 +334,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     ctx.toml = project.toml.clone();
     ctx.settings = project.settings.clone();
     ctx.opts.test = r.test;
-    ctx.opts.features = crate::carmel::FeatureChoice::Explicit(features);
+    ctx.opts.features = crate::project::FeatureChoice::Explicit(features);
     ctx.opts.pure_perl = Some(pure_perl.on);
     ctx.prefs_root = Some(root.clone());
     ctx.pin_root = Some(root.clone());
@@ -362,7 +362,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     args.extend(perl_for(target, false));
     args.extend(r.rest);
     ctx.prepared = true;
-    crate::carmel::run_from_main_cli(ctx, args)
+    crate::project::run_from_main_cli(ctx, args)
 }
 
 /// The environment `--with` adds to a project: named by its cpanfile (the project's and the
@@ -489,7 +489,7 @@ pub fn set_run_verbosity(r: &RunArgs) {
         flags.push("-q".to_string());
     }
     flags.extend(std::iter::repeat_n("-v".to_string(), r.verbose as usize));
-    crate::carmel::set_main_cli_verbosity(&flags);
+    crate::project::set_main_cli_verbosity(&flags);
     let _ = RUN_VERBOSITY.set(flags);
 }
 
@@ -511,7 +511,7 @@ pub(crate) fn install_quietly(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     if saved >= 0 {
         unsafe { libc::dup2(2, 1) };
     }
-    let code = crate::carmel::run_from_main_cli(ctx, args);
+    let code = crate::project::run_from_main_cli(ctx, args);
     let _ = std::io::stdout().flush();
     if saved >= 0 {
         unsafe {

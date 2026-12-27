@@ -9,7 +9,7 @@
 //! between them reinstalls nothing; the artifact repository is shared. `project()` is the one
 //! place those paths come from.
 
-use crate::carmel::PROJECT_STATE_DIR;
+use crate::project::PROJECT_STATE_DIR;
 use crate::context::Ctx;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -213,7 +213,7 @@ pub(crate) fn check(ctx: &Ctx, env: Option<&serde_json::Value>, perl: bool) -> O
         }
     }
     // the cpanfile is as installed, so its `requires 'perl'` is as env.json recorded it
-    if perl && let Some((version, arch, p, _)) = crate::carmel::other_perl_given(ctx, &env["perl"], requires_in(env)) {
+    if perl && let Some((version, arch, p, _)) = crate::project::other_perl_given(ctx, &env["perl"], requires_in(env)) {
         return Some(Stale::Perl(format!("{} ({})", p.cfg("version"), p.archname), format!("{version} ({arch})")));
     }
     let dirs = ["inc", "path"].into_iter().flat_map(|k| env[k].as_array().into_iter().flatten()).filter_map(|v| v.as_str());
@@ -246,7 +246,7 @@ pub(crate) fn recorded_requires_perl(ctx: &Ctx, env: &serde_json::Value) -> Opti
 /// Whether env.json's features were inherited (from bead.toml, or none by default) and
 /// bead.toml now selects others; an explicit selection stays as chosen
 fn inherited_features_changed(ctx: &Ctx, env: &serde_json::Value) -> bool {
-    let (mut had, explicit) = crate::carmel::recorded_features(env);
+    let (mut had, explicit) = crate::project::recorded_features(env);
     if explicit {
         return false;
     }
@@ -304,7 +304,7 @@ pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
         return Err(ExitCode::from(1));
     }
     // the last explicit selection, else what bead.toml selects now
-    let features = match env.as_ref().map(crate::carmel::recorded_features) {
+    let features = match env.as_ref().map(crate::project::recorded_features) {
         Some((f, true)) => f,
         _ => ctx.inherited_features().0,
     };
