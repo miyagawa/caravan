@@ -268,7 +268,7 @@ struct RunHelp {
     #[command(flatten)]
     output: OutputOpts,
     /// The script, perl switches or command, and their arguments
-    #[arg(value_name = "ARGS")]
+    #[arg(id = "script_args", value_name = "ARGS")]
     args: Vec<String>,
 }
 
@@ -326,8 +326,10 @@ pub(crate) fn command() -> clap::Command {
     }
     for name in OWN_PARSERS {
         cmd = cmd.mut_subcommand(*name, |sub| {
-            // the arguments as they're passed on stay, out of sight
-            let sub = sub.mut_arg("args", |a| a.hide(true)).disable_help_flag(false);
+            // the arguments as they're passed on stay, out of sight, as a hidden option: a
+            // trailing positional ahead of the documented ones is an invalid command, which
+            // clap's debug assertions reject
+            let sub = sub.mut_arg("args", |a| a.hide(true).trailing_var_arg(false).allow_hyphen_values(false).long("bead-passed-args")).disable_help_flag(false);
             match *name {
                 "add" => AddHelp::augment_args(sub),
                 "remove" => RemoveHelp::augment_args(sub),
@@ -1202,6 +1204,13 @@ mod tests {
             long.push(format!("bead -h: {n} lines"));
         }
         assert!(long.is_empty(), "{long:#?}");
+    }
+
+    #[test]
+    fn help_command_is_valid() {
+        // clap's own checks, which release builds skip
+        super::command().debug_assert();
+        crate::cli_command().debug_assert();
     }
 
     #[test]
