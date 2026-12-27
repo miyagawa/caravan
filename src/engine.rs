@@ -3404,7 +3404,8 @@ impl Engine {
             Some(a) if !a.is_empty() => Argv::Shell(format!("{} {}", argv.iter().map(|s| runner::shell_quote(s)).collect::<Vec<_>>().join(" "), a)),
             _ => Argv::List(argv),
         };
-        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![], interactive: false }
+        // --interactive: every step reads stdin, as the commands cpanm runs do
+        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![], interactive: false, stdin: self.opts.interactive }
     }
 
     /// Whether the current thread's work is on a configure dependency's path.

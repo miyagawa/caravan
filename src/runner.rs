@@ -22,9 +22,13 @@ pub struct Spec {
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     pub env_remove: Vec<String>,
-    /// cpanm --interactive's configure: the command reads bead's stdin and stays in its
-    /// process group (the terminal's foreground one), and its output is shown as it comes
+    /// cpanm --interactive's configure: the command's output is shown as it comes, and it
+    /// reads bead's stdin (as with `stdin`)
     pub interactive: bool,
+    /// cpanm --interactive's other steps: the command reads bead's stdin, as every command
+    /// cpanm runs does, and stays in bead's process group (the terminal's foreground one,
+    /// which may read from it). A timeout then signals the command alone.
+    pub stdin: bool,
 }
 
 // Build commands run in their own process groups (so a timeout can kill everything they
@@ -452,7 +456,8 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
-    if !spec.interactive {
+    let foreground = spec.interactive || spec.stdin;
+    if !foreground {
         cmd.stdin(Stdio::null());
         cmd.process_group(0);
     }
@@ -558,7 +563,9 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
                 };
                 if too_long() {
                     timed_out.store(true, AtomicOrdering::SeqCst);
-                    // SAFETY: signalling the child's own process group.
+                    // SAFETY: signalling the child's own process group; the child alone
+                    // when it runs in bead's
+                    let pid = if foreground { -pid } else { pid };
                     unsafe { libc::kill(-pid, libc::SIGTERM) };
                     // then the rest of the group, which may outlive the child or ignore
                     // SIGTERM, whether or not the child is gone
@@ -631,7 +638,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for verbose in [false, true] {
             let log = Logger::new(&dir.join("build.log"), true, verbose, crate::event::Ui::Compat).unwrap();
-            let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false };
+            let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
             let started = std::time::Instant::now();
             assert!(matches!(run(&log, &spec, None), Outcome::Ok));
             assert!(started.elapsed() < Duration::from_secs(1), "verbose={verbose}: {:?}", started.elapsed());
@@ -648,7 +655,7 @@ mod tests {
         let log = Logger::new(&dir.join("build.log"), true, false, crate::event::Ui::Compat).unwrap();
         let pidfile = dir.join("pid");
         let script = format!("(trap '' TERM; sleep 30) & echo $! > {}; while :; do echo still going; sleep 0.1; done", pidfile.display());
-        let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false };
+        let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
         let started = std::time::Instant::now();
         assert!(matches!(run(&log, &spec, Some(Duration::from_secs(1))), Outcome::TimedOut));
         let took = started.elapsed();
@@ -697,7 +704,7 @@ mod tests {
         let log = Logger::new(&path, true, false, crate::event::Ui::Compat).unwrap();
         let read = || std::fs::read_to_string(&path).unwrap();
         // while it runs
-        let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false };
+        let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
         std::thread::scope(|sc| {
             let h = sc.spawn(|| run(&log, &spec, None));
             std::thread::sleep(Duration::from_millis(1000));
@@ -709,7 +716,7 @@ mod tests {
         // background probe): the diagnostic is in the log, not lost
         let _ = std::fs::write(&path, "");
         let log = Logger::new(&path, true, false, crate::event::Ui::Compat).unwrap();
-        let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false };
+        let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
         assert!(matches!(run(&log, &spec, None), Outcome::Failed));
         assert!(take_last_failure().unwrap().ends_with("configuring"));
         std::thread::sleep(Duration::from_millis(2000));

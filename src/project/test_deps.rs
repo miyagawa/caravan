@@ -200,6 +200,7 @@ pub(super) fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &st
         env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(isolate.iter().cloned()).collect(),
         env_remove: vec![],
         interactive: false,
+        stdin: false,
     };
     crate::runner::run(&logger, &spec, Some(timeout))
 }
