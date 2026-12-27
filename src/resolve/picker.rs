@@ -14,7 +14,7 @@ use crate::engine::{perl_too_new, satisfy_version};
 use crate::event::{Event, Via};
 use crate::http::Http;
 use crate::index::{self, Found, PackagesIndex};
-use crate::log::{mask_uri_passwords, Job, Logger};
+use crate::log::{redact_uri, Job, Logger};
 use crate::options::Options;
 use crate::requirements::Requirement;
 use crate::sources::Service;
@@ -174,7 +174,7 @@ struct Tally {
 
 impl Tally {
     fn failed(&mut self, e: &str) {
-        self.errors.push(mask_uri_passwords(e.trim()));
+        self.errors.push(redact_uri(e.trim()));
     }
 
     fn miss(self) -> Miss {
@@ -211,6 +211,7 @@ pub(crate) enum Unfit {
 }
 
 /// The index whose 02packages lists a module first, and its entry for it (`Picker::latest_checked`)
+#[derive(Clone)]
 pub(crate) struct Owned {
     pub found: Found,
     /// the index's base URL
@@ -248,6 +249,10 @@ pub(crate) struct Picker {
     resolvers: Vec<Lookup>,
     /// the pins' index, as the log names it (`--mirror-index`'s file, "cpanfile.snapshot")
     pins_name: Mutex<Option<String>>,
+    /// `Options::strict_pins_no_dev`
+    strict_pins_no_dev: bool,
+    /// `latest_checked`'s answers, by module: each is asked once a run
+    owners: Mutex<HashMap<String, Result<Option<Owned>, String>>>,
     pub(crate) mirrors: Vec<String>,
     /// the main CLI's package indexes (PER-239): its lookups, pins and archive URLs. None: a
     /// front end's mirrors and modes
@@ -336,6 +341,8 @@ impl Picker {
             cpanmetadb: opts.cpanmetadb.clone(),
             resolvers: opts.resolvers.clone(),
             pins_name: Mutex::new(opts.mirror_index.clone()),
+            owners: Default::default(),
+            strict_pins_no_dev: opts.strict_pins_no_dev,
             mirrors,
             plan,
             cpan_index,
@@ -694,6 +701,7 @@ impl Picker {
                     // for, not one pinned to an index or owned by another
                     let strict = self.pins_name.lock().unwrap().is_some() && !self.cascade;
                     if asked
+                        && !(strict && self.strict_pins_no_dev)
                         && (self.plan.is_none()
                             || (!strict
                                 && !self.snapshot_has(module, version)
@@ -917,7 +925,7 @@ impl Picker {
                 Lookup::MetaDB if !self.dev_release => {
                     let mirror = self.cpan_index.as_deref()?;
                     let f = self.index(mirror).ok()?.lookup(module)?;
-                    return fits(&f).then(|| self.cpan_module_from(&f, self.public_from()));
+                    return fits(&f).then(|| self.cpan_module_from_service(&f, self.public_from()));
                 }
                 // the first index that lists it decides
                 Lookup::Owner(url) => {
@@ -941,8 +949,8 @@ impl Picker {
         let found = |d: Dist, public: bool| Searched::Found(Box::new(d), public);
         match lookup {
             Lookup::Pins { name, strict } => {
-                job.emit(&Event::Resolving { module, via: Via::Pins(&mask_uri_passwords(name)) });
-                job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror index {name} ...\n")));
+                job.emit(&Event::Resolving { module, via: Via::Pins(&redact_uri(name)) });
+                job.chat(&redact_uri(&format!("Searching {module} on mirror index {name} ...\n")));
                 let index = self.pins_index.get_or_init(|| PackagesIndex::load_file(Path::new(name)).ok());
                 let f = index.as_ref().and_then(|i| i.lookup(module));
                 if let Some(mut d) = self.fitting(job, f, version, None) {
@@ -950,13 +958,13 @@ impl Picker {
                     return found(d, false);
                 }
                 if *strict {
-                    job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror index {name} failed.")), false);
+                    job.fail(&redact_uri(&format!("Finding {module} ({vs}) on mirror index {name} failed.")), false);
                     return Searched::Stop;
                 }
             }
             Lookup::Preferred(mirror) => {
-                job.emit(&Event::Resolving { module, via: Via::Mirror(&mask_uri_passwords(mirror)) });
-                job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
+                job.emit(&Event::Resolving { module, via: Via::Mirror(&redact_uri(mirror)) });
+                job.chat(&redact_uri(&format!("Searching {module} on mirror {mirror} ...\n")));
                 if let Some(f) = self.index_asked(tally, mirror).and_then(|i| i.lookup(module))
                     && satisfy_version(f.version.as_deref().unwrap_or(""), version.unwrap_or("0"))
                 {
@@ -1015,15 +1023,15 @@ impl Picker {
                 }
             }
             Lookup::Index(mirror) => {
-                job.emit(&Event::Resolving { module, via: Via::Mirror(&mask_uri_passwords(mirror)) });
-                job.chat(&mask_uri_passwords(&format!("Searching {module} on mirror {mirror} ...\n")));
+                job.emit(&Event::Resolving { module, via: Via::Mirror(&redact_uri(mirror)) });
+                job.chat(&redact_uri(&format!("Searching {module} on mirror {mirror} ...\n")));
                 let f = self.index_asked(tally, mirror).and_then(|i| i.lookup(module));
                 if let Some(f) = &f
                     && self.fitting(job, Some(f.clone()), version, None).is_some()
                 {
                     return found(self.cpan_module_from(f, Some(mirror)), crate::indexes::public_cpan(mirror));
                 }
-                job.fail(&mask_uri_passwords(&format!("Finding {module} ({vs}) on mirror {mirror} failed.")), false);
+                job.fail(&redact_uri(&format!("Finding {module} ({vs}) on mirror {mirror} failed.")), false);
             }
             Lookup::Fixed(pins) => {
                 if let Some((_, v)) = pins.iter().find(|(m, _)| m == module)
@@ -1058,7 +1066,8 @@ impl Picker {
                 return None;
             }
         }
-        Some(self.cpan_module_from(&found, from))
+        // `from`: a lookup service's default (`public_from`)
+        Some(if from.is_some() { self.cpan_module_from_service(&found, from) } else { self.cpan_module_from(&found, None) })
     }
 
     /// Where a lookup service's answer (cpanmetadb, MetaCPAN) is: public CPAN, the main
@@ -1077,6 +1086,17 @@ impl Picker {
     /// comes last, so a DarkPAN's copy of the release wins (cpanminus #703); under
     /// mirror-only or offline it isn't used.
     pub(crate) fn cpan_module_from(&self, found: &Found, mirror: Option<&str>) -> Dist {
+        self.cpan_module_as(found, mirror, false)
+    }
+
+    /// `cpan_module_from` for a lookup service's answer (cpanmetadb, MetaCPAN: `mirror` is
+    /// the default they answer for): the default's archive chain and the host they name, even
+    /// when an index in the list has the default's URL (PER-239)
+    fn cpan_module_from_service(&self, found: &Found, mirror: Option<&str>) -> Dist {
+        self.cpan_module_as(found, mirror, true)
+    }
+
+    fn cpan_module_as(&self, found: &Found, mirror: Option<&str>, service: bool) -> Dist {
         let (mut mirrors, public, exclusive) = match &self.plan {
             // the main CLI (PER-239): a pinned module's archive from its index alone; one found
             // on a private index from that index; public CPAN's from its archive chain; one
@@ -1084,7 +1104,10 @@ impl Picker {
             // pinned: that index alone, even on a public host (no archive chain, no CDN)
             Some(_) if let Some(pin) = self.pin(&found.package) => (vec![pin.url.clone()], false, true),
             // found on an index in the list, public CPAN mirror or not: that index alone
-            Some(plan) if let Some(m) = mirror.filter(|m| plan.listed(m)) => (plan.archive_urls(Some(m)), false, true),
+            Some(plan) if !service && let Some(m) = mirror.filter(|m| plan.listed(m)) => (plan.archive_urls(Some(m)), false, true),
+            // a lookup service's answer (cpanmetadb, MetaCPAN) is the default's: its chain and
+            // the host the service names, even when a listed index has the default's URL
+            Some(plan) if service => (plan.default_archive_urls(), !plan.replaces_cpan(), false),
             Some(plan) => (plan.archive_urls(mirror), mirror.is_none_or(crate::indexes::public_cpan), false),
             None => (mirror.map(str::to_string).into_iter().chain(self.mirrors.iter().filter(|x| Some(x.as_str()) != mirror).cloned()).collect::<Vec<_>>(), true, false),
         };
@@ -1161,7 +1184,12 @@ impl Picker {
         let r = cell
             .get_or_init(|| {
                 let _g = self.gate.acquire();
-                index::mirror_index(self.http(), &self.cache_dir, mirror, Duration::from_secs(3600)).map(Arc::new).map_err(|e| mask_uri_passwords(&e.to_string()))
+                let i = index::mirror_index(self.http(), &self.cache_dir, mirror, Duration::from_secs(3600)).map_err(|e| crate::log::redact_uri(&e.to_string()))?;
+                // the main CLI's: one with no valid line is no index (PER-239)
+                if self.plan.is_some() && !i.has_release() {
+                    return Err(crate::log::redact_uri(&format!("{mirror}'s 02packages has no packages with a valid PAUSE path")));
+                }
+                Ok(Arc::new(i))
             })
             .clone();
         // in this run's build.log, whichever Picker sharing the indexes asked first
@@ -1183,7 +1211,7 @@ impl Picker {
                 f
             }
             Err(e) => {
-                let e = mask_uri_passwords(&e.to_string());
+                let e = redact_uri(&e.to_string());
                 self.note(&format!("! {e}\n"));
                 tally.failed(&e);
                 None
@@ -1294,6 +1322,15 @@ impl Picker {
     /// (the main CLI's, or the one it's pinned to) can't be read, as no later one may answer
     /// for it (PER-239). A front end's mirror that can't be read is passed over.
     pub(crate) fn latest_checked(&self, module: &str) -> Result<Option<Owned>, String> {
+        if let Some(r) = self.owners.lock().unwrap().get(module) {
+            return r.clone();
+        }
+        let r = self.latest_checked_uncached(module);
+        self.owners.lock().unwrap().insert(module.to_string(), r.clone());
+        r
+    }
+
+    fn latest_checked_uncached(&self, module: &str) -> Result<Option<Owned>, String> {
         let owned = |found: Found, url: &str, pinned: bool| Owned { found, url: url.to_string(), public: crate::indexes::public_cpan(url), pinned };
         let name = |url: &str| self.plan.as_ref().map_or_else(|| crate::log::redact_uri(url), |p| p.shown(url));
         if let Some(pin) = self.pin(module) {
@@ -1677,6 +1714,26 @@ mod tests {
         let d = p.cpan_module_from(&Found { package: "Bar".into(), ..found.clone() }, Some("https://cpan.metacpan.org"));
         assert_eq!(d.uris, ["https://cpan.metacpan.org/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz"]);
         assert!(d.exclusive);
+    }
+
+    /// a lookup service's answer (MetaCPAN's history) keeps the default's chain and the
+    /// BackPAN URL it names, even with the default's host in the list
+    #[test]
+    fn a_history_answer_keeps_its_backpan_url_beside_a_listed_default_host() {
+        let found = Found { package: "Bar".into(), version: Some("0.28".into()), distfile: "A/AU/AUTHOR/Foo-0.28.tar.gz".into(), download_uri: Some("https://backpan.perl.org/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz".into()) };
+        let p = picker(|o| {
+            let mut set = crate::indexes::IndexSet::default();
+            set.list.push(crate::indexes::Index::new("https://www.cpan.org", "--index"));
+            o.indexes = Some(set);
+        });
+        let d = p.cpan_module_from_service(&found, Some("https://www.cpan.org"));
+        assert!(!d.exclusive);
+        assert!(d.uris.iter().any(|u| u.starts_with("https://backpan.perl.org/")), "{:?}", d.uris);
+        assert!(d.uris.iter().any(|u| u.starts_with("https://cpan.metacpan.org/")), "{:?}", d.uris);
+        // the same answer from the listed index itself: that index alone
+        let d = p.cpan_module_from(&found, Some("https://www.cpan.org"));
+        assert!(d.exclusive);
+        assert_eq!(d.uris, ["https://www.cpan.org/authors/id/A/AU/AUTHOR/Foo-0.28.tar.gz"]);
     }
 
     #[test]

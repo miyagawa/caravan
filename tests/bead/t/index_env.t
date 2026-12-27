@@ -69,6 +69,13 @@ subtest 'BEAD_MIRROR and BEAD_MIRROR_ONLY are gone' => sub {
     $app->cmd("env", "BEAD_MIRROR_ONLY=1", $bead, 'install');
     is $app->exit_code, 2;
     like $app->stderr, qr/^error: BEAD_MIRROR_ONLY=1 is gone: set the mirror as the default index/m or diag $app->stderr;
+    # =0 or empty asks for nothing: as if unset
+    for my $off ("BEAD_MIRROR_ONLY=0", "BEAD_MIRROR_ONLY=") {
+        $app->cmd("env", $off, $bead, 'list');
+        unlike $app->stderr, qr/BEAD_MIRROR_ONLY/, "$off: bead list" or diag $app->stderr;
+        $app->cmd("env", $off, $bead, 'cpanm', '--version');
+        is $app->exit_code, 0, "$off: bead cpanm" or diag $app->stdout, $app->stderr;
+    }
     $app->cmd("env", "BEAD_MIRROR=envpan", $bead, 'cpanm', '-L', $lib, 'Bead::Test::EnvMirrored');
     is $app->exit_code, 2, "bead cpanm too";
     like $app->stdout . $app->stderr, qr/BEAD_MIRROR is gone: name the mirror with --mirror URL/ or diag $app->stdout, $app->stderr;

@@ -193,8 +193,8 @@ impl App {
             let url = format!("{}/authors/id/{pathname}", base.trim_end_matches('/'));
             match self.http.download(&url, &dest) {
                 Ok(true) => return Ok(dest),
-                Ok(false) => tried.push(format!("{}: not found", crate::log::mask_uri_passwords(&url))),
-                Err(e) => tried.push(crate::log::mask_uri_passwords(&format!("{url}: {e:#}"))),
+                Ok(false) => tried.push(format!("{}: not found", crate::log::redact_uri(&url))),
+                Err(e) => tried.push(crate::log::redact_uri(&format!("{url}: {e:#}"))),
             }
         }
         let sources = self.sources();

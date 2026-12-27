@@ -48,6 +48,9 @@ pub struct Options {
     /// place of `mirrors`, `mirror_only` and `mirror_first`. None: a front end's.
     pub indexes: Option<crate::indexes::IndexSet>,
     pub mirror_index: Option<String>,
+    /// the main CLI's: a strict `mirror_index` (the snapshot, past cascade) rules out
+    /// development releases too, with indexes configured or not (PER-239)
+    pub strict_pins_no_dev: bool,
     pub cpanmetadb: String,
     pub cascade_search: bool,
     /// Build into (and reuse prebuilt artifacts from) this artifact repository directory.
@@ -154,6 +157,7 @@ impl Default for Options {
             mirrors: vec![],
             mirror_only: false,
             indexes: None,
+            strict_pins_no_dev: false,
             mirror_index: None,
             cpanmetadb: "https://cpanmetadb.plackperl.org/v1.0/".into(),
             cascade_search: false,

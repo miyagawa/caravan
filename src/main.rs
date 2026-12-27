@@ -1600,6 +1600,15 @@ fn real_main() -> ExitCode {
     runner::install_signal_handlers();
     let argv: Vec<String> = std::env::args().collect();
     let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
+    // the index options first: `-i --cooldown 7d` is a missing index, not `-i --cooldown`'s
+    // value taken away from under it
+    let argv = match take_indexes(argv, &prog) {
+        Ok(a) => a,
+        Err(e) => {
+            print_error(&e);
+            return ExitCode::from(2);
+        }
+    };
     let checks = checks_cooldown(&argv, &prog);
     let argv = match take_cooldown(argv, &prog) {
         Ok(a) => a,
@@ -1623,13 +1632,6 @@ fn real_main() -> ExitCode {
         print_error(&e);
         return ExitCode::from(2);
     }
-    let argv = match take_indexes(argv, &prog) {
-        Ok(a) => a,
-        Err(e) => {
-            print_error(&e);
-            return ExitCode::from(2);
-        }
-    };
     let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
     auto(prog != "cpanm");
     match prog.as_str() {

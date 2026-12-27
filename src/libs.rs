@@ -275,9 +275,12 @@ fn install(a: LibInstallArgs) -> ExitCode {
         ..Default::default()
     };
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(a.quiet, a.verbose));
-    let indexes = crate::indexes::outside_project();
-    indexes.trace();
-    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes: Some(indexes), ..Default::default() })
+    // none configured: www.cpan.org and the lookup services, as it always was (PER-239)
+    let indexes = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
+    if let Some(s) = &indexes {
+        s.trace();
+    }
+    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, ..Default::default() })
 }
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the

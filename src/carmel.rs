@@ -879,7 +879,10 @@ struct App {
     lookups: OnceLock<std::sync::Arc<crate::resolve::Picker>>,
     indexes: crate::resolve::picker::Indexes,
     /// the main CLI's package indexes (`index_set`), worked out once
-    index_set: OnceLock<std::result::Result<crate::indexes::IndexSet, String>>,
+    index_set: OnceLock<std::result::Result<Option<crate::indexes::IndexSet>, String>>,
+    /// the working snapshot's archives whose dist has a package pinned to an index: that
+    /// index (`archive_mirrors_for`), read once
+    archive_pins: OnceLock<HashMap<String, String>>,
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh (PER-75)
     full_update: std::cell::Cell<bool>,
@@ -931,7 +934,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1221,7 +1224,7 @@ impl App {
                 continue;
             }
             self.git_asked.borrow_mut().insert(key.clone());
-            let shown = crate::log::mask_uri_passwords(url);
+            let shown = crate::log::redact_uri(url);
             let what = git_ref.map(|r| format!("'{r}'")).unwrap_or_else(|| "the default branch".into());
             let recorded = self.snapshot_git(m).and_then(|d| d.git.clone());
             let same_source = recorded.as_ref().is_some_and(|g| g.url == shown && g.git_ref.as_deref() == git_ref);
@@ -1377,25 +1380,24 @@ impl App {
 
     /// The main CLI's package indexes (PER-239, `crate::indexes`): the command line's, the
     /// environment's, then the project's (its cpanfile's `mirror` lines, its bead.toml's
-    /// `[[index]]`, and the modules pinned to one); with --cached, vendor/cache in place of
-    /// them all. None for a front end, whose mirrors are its own (`mirror`). One that's
+    /// `[[index]]`, and the modules pinned to one). None for a front end, whose mirrors are
+    /// its own (`mirror`), and for the main CLI with no index configured, or with --cached
+    /// (vendor/cache, offline): those take the mirrors' path as they always did. One that's
     /// wrong (a module pinned to two indexes) ends the command, as a bad cooldown does.
     pub(super) fn index_set(&self) -> Option<&crate::indexes::IndexSet> {
         if !is_main_cli() {
             return None;
         }
         let r = self.index_set.get_or_init(|| {
-            if self.ctx.cached {
-                let cache = self.mirror().unwrap_or_default();
-                let default = crate::indexes::Index { id: crate::indexes::IndexId("vendor/cache".into()), url: crate::indexes::normalize(&cache), explicit: false, from: "--cached".into(), named: false };
-                return Ok(crate::indexes::IndexSet { default: Some(default), ..Default::default() });
-            }
             let set = crate::indexes::for_run(self.cpanfile().ok().as_ref(), self.ctx.toml())?;
+            if self.ctx.cached || !set.is_custom() {
+                return Ok(None);
+            }
             set.trace();
-            Ok(set)
+            Ok(Some(set))
         });
         match r {
-            Ok(set) => Some(set),
+            Ok(set) => set.as_ref(),
             Err(e) => {
                 crate::print_error(e);
                 std::process::exit(2)
@@ -1489,7 +1491,8 @@ impl App {
     fn mirror_only(&self) -> bool {
         match &self.carton {
             Some(c) => c.mirror_only,
-            None => !is_main_cli() && self.mirror().is_some(),
+            // --cached: vendor/cache alone
+            None => self.ctx.cached || (!is_main_cli() && self.mirror().is_some()),
         }
     }
 
@@ -1534,8 +1537,16 @@ impl App {
         let Some(set) = self.index_set() else { return self.front_end_mirrors(self.mirror().as_deref()) };
         // a module the dist provides pinned to an index: that index's archive alone
         let pin = match provides {
+            _ if set.pins.is_empty() => None,
             Some(p) => p.iter().find_map(|p| set.pin(p).map(|i| i.url.clone())),
-            None => self.snapshot().ok().flatten().and_then(|s| s.dists.iter().find(|d| crate::dist::expand_pause_path(&d.pathname) == crate::dist::expand_pause_path(pathname)).and_then(|d| d.provides.keys().find_map(|p| set.pin(p).map(|i| i.url.clone())))),
+            None => self
+                .archive_pins
+                .get_or_init(|| {
+                    let s = self.snapshot().ok().flatten();
+                    s.iter().flat_map(|s| &s.dists).filter_map(|d| Some((crate::dist::expand_pause_path(&d.pathname), d.provides.keys().find_map(|p| set.pin(p).map(|i| i.url.clone()))?))).collect()
+                })
+                .get(&crate::dist::expand_pause_path(pathname))
+                .cloned(),
         };
         match pin {
             Some(url) if !self.ctx.cached => vec![url],
@@ -1562,7 +1573,7 @@ impl App {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(e) => {
-                    failed = Some(anyhow!("{}: {e:#}", crate::log::mask_uri_passwords(&url)));
+                    failed = Some(anyhow!("{}", crate::log::redact_uri(&format!("{url}: {e:#}"))));
                     continue;
                 }
             }
@@ -1572,7 +1583,7 @@ impl App {
                     let _ = std::fs::remove_file(&tmp);
                     bail!(
                         "{} has sha256 {}, but {} says {want}. Check where the archive came from.\n",
-                        crate::log::mask_uri_passwords(&url),
+                        crate::log::redact_uri(&url),
                         got.map_err(|e| e.to_string()).unwrap_or_else(|e| e),
                         self.integrity_path().display()
                     );
@@ -1626,6 +1637,7 @@ impl App {
             // the snapshot's pins are searched first (handed over in memory by `builder`);
             // past them, the mirrors, unless frozen
             mirror_index: has_snapshot.then(|| "cpanfile.snapshot".to_string()),
+            strict_pins_no_dev: is_main_cli(),
             // Carton passes cpanm --cascade-search outside --deployment, snapshot or not: a
             // mirror's release that doesn't fit lets CPAN's be asked
             cascade_search: (has_snapshot || self.carton.is_some()) && !self.frozen.get(),
@@ -1775,7 +1787,7 @@ impl App {
         // its archive or repository didn't download: that's why, not its build (PER-164)
         if let Some(why) = self.fetch_failed.borrow().get(module) {
             let src = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone())));
-            let from = src.map(|s| format!(" (from {})", crate::log::mask_uri_passwords(&s))).unwrap_or_default();
+            let from = src.map(|s| format!(" (from {})", crate::log::redact_uri(&s))).unwrap_or_default();
             // it arrived, but cpanfile.snapshot.sha256 doesn't let it in
             if let Some(why) = why.strip_prefix(crate::engine::REFUSED) {
                 return format!("error: {module}{from} wasn't installed: {why}\n");
@@ -1795,7 +1807,7 @@ impl App {
                 }
                 return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
             }
-            let src = crate::log::mask_uri_passwords(&src);
+            let src = crate::log::redact_uri(&src);
             return match self.build_failure.borrow().as_ref() {
                 Some(log) => format!("error: {module} (from {src}) failed to build\n  build log: {}\n", log.display()),
                 // what's there now isn't the dist the snapshot pins (a directory that moved
@@ -1810,7 +1822,7 @@ impl App {
         let req = Requirement::parse(req).unwrap_or_default();
         // the main CLI's --frozen: the snapshot says which release it is; no index is asked
         // to explain it (PER-239)
-        if self.frozen.get() && is_main_cli() {
+        if self.frozen.get() && self.index_set().is_some() {
             let Some(name) = self.snapshot().ok().flatten().and_then(|s| s.find_module(module).map(|d| d.name.clone())) else {
                 return format!("error: {module} isn't in cpanfile.snapshot, and --frozen installs only what it pins\n");
             };
@@ -2291,8 +2303,8 @@ impl App {
                         Some(name) => format!("on the index {name}, which lists {module}, so no later index or CPAN is asked for it"),
                         None => format!("on {}", self.looked_in(module)),
                     },
-                    (false, Some(m)) if self.carton_cpan_fallback() => format!("on the mirror {} or CPAN", crate::log::mask_uri_passwords(&m)),
-                    (false, Some(m)) => format!("on the mirror {}, and {}: CPAN wasn't asked", crate::log::mask_uri_passwords(&m), sources.why()),
+                    (false, Some(m)) if self.carton_cpan_fallback() => format!("on the mirror {} or CPAN", crate::log::redact_uri(&m)),
+                    (false, Some(m)) => format!("on the mirror {}, and {}: CPAN wasn't asked", crate::log::redact_uri(&m), sources.why()),
                     (false, None) => "on CPAN".to_string(),
                 };
                 if let Err(crate::resolve::picker::Unfit::Unreachable(e)) = &found {
@@ -2432,12 +2444,16 @@ impl App {
             let ceiling = self.perl_ceiling().is_some();
             if ceiling || self.ctx.settings.cooldown().active() {
                 let lookups = self.lookups();
-                // each module's latest, from the index that has it (PER-239)
-                let paths: std::collections::BTreeSet<String> = checks
-                    .iter()
-                    .filter_map(|m| lookups.latest(m).map(|(f, _)| f).filter(|f| ceiling || self.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)))))
-                    .map(|f| crate::dist::expand_pause_path(&f.distfile))
-                    .collect();
+                let wanted = |m: &str, f: &crate::index::Found| ceiling || self.ctx.settings.cooldown().applies(m, Some(&crate::cooldown::dist_name(&f.distfile)));
+                let paths: std::collections::BTreeSet<String> = match self.index_set() {
+                    // the main CLI's indexes: each module's latest, from the index that has it (PER-239)
+                    Some(_) => checks.iter().filter_map(|m| lookups.latest(m).map(|(f, _)| f).filter(|f| wanted(m, f))).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect(),
+                    // the mirrors: the first index that loads, for them all
+                    None => {
+                        let index = lookups.mirrors.iter().find_map(|m| lookups.mirror_index(m).ok());
+                        checks.iter().filter_map(|m| index.as_ref()?.lookup(m).filter(|f| wanted(m, f))).map(|f| crate::dist::expand_pause_path(&f.distfile)).collect()
+                    }
+                };
                 let paths: Vec<String> = paths.into_iter().collect();
                 if ceiling {
                     crate::cooldown::prefetch(&self.http, &cache_dir(), &paths);
@@ -3427,7 +3443,7 @@ impl App {
                     if offline {
                         return anyhow!("{pathname} not found in {} (with --cached, nothing is downloaded: run without it to fetch it from its mirror).\n", cache.display());
                     }
-                    let mirrors: Vec<String> = self.archive_mirrors(pathname).iter().map(|m| crate::log::mask_uri_passwords(m)).collect();
+                    let mirrors: Vec<String> = self.archive_mirrors(pathname).iter().map(|m| crate::log::redact_uri(m)).collect();
                     anyhow!(
                         "{pathname} not found in {}, nor on its mirror{} ({}).\nThe snapshot pins a release its mirror no longer has: put the archive back there, or run `bead update` to pin one it has.\n",
                         cache.display(),

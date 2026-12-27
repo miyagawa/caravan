@@ -93,14 +93,21 @@ impl PackagesIndex {
         PackagesIndex::new(map, None)
     }
 
-    /// No line that lists a release: none at all, or only broken ones (no version, no path,
-    /// or one that isn't a PAUSE path), so the index can't be the one it should be (a
-    /// truncated or corrupt download)
+    /// No whole line (a package, a version and a path): an empty or truncated download
     pub fn is_empty(&self) -> bool {
-        let usable = |p: &str| !p.is_empty() && crate::dist::check_pause_path(p).is_ok();
+        !self.any_path(|p| !p.is_empty())
+    }
+
+    /// A line whose path is a valid PAUSE path: the main CLI's indexes need one to count
+    /// as an index (PER-239); one of broken lines alone is a corrupt download
+    pub fn has_release(&self) -> bool {
+        self.any_path(|p| !p.is_empty() && crate::dist::check_pause_path(p).is_ok())
+    }
+
+    fn any_path(&self, ok: impl Fn(&str) -> bool) -> bool {
         match &self.sorted {
-            Some(t) => !t.map.as_bytes().get(t.body..).unwrap_or_default().split(|&b| b == b'\n').any(|l| l.split(|&b| b == b'\t').nth(2).and_then(|p| std::str::from_utf8(p).ok()).is_some_and(usable)),
-            None => !self.map.values().any(|(_, p)| usable(p)),
+            Some(t) => t.map.as_bytes().get(t.body..).unwrap_or_default().split(|&b| b == b'\n').any(|l| l.split(|&b| b == b'\t').nth(2).and_then(|p| std::str::from_utf8(p).ok()).is_some_and(&ok)),
+            None => self.map.values().any(|(_, p)| ok(p)),
         }
     }
 
@@ -530,7 +537,8 @@ mod table_tests {
         let text = "File: 02packages.details.txt\n\nFoo 1\nBar\n";
         assert!(PackagesIndex::parse(text).is_empty());
         assert!(!PackagesIndex::parse("File: x\n\nFoo 1\nBar 1 A/AU/AUTHOR/Bar-1.tar.gz\n").is_empty());
-        assert!(PackagesIndex::parse("File: x\n\nFoo 1 ../bad.tar.gz\n").is_empty(), "no PAUSE path");
+        let bad = PackagesIndex::parse("File: x\n\nFoo 1 ../bad.tar.gz\n");
+        assert!(!bad.is_empty() && !bad.has_release(), "no PAUSE path: a front end's index still, not the main CLI's");
         let dir = std::env::temp_dir().join(format!("bead-table-broken-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let gz = dir.join("02packages.details.txt.gz");

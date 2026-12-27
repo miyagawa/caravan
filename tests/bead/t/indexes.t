@@ -598,14 +598,20 @@ subtest "a dist with [sources]' pin downloads from that index" => sub {
     like $app->stderr, qr/Bead::Test::Corp is pinned to two indexes/ or diag $app->stderr;
 };
 
-subtest 'the main CLI fails when public CPAN\'s index can\'t be read' => sub {
+subtest 'the main CLI fails when an index it asks can\'t be read' => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::Test::Pinned';\n");
     $app->cmd_ok($bead, "install", "--default-index", $cpan);
+    # no index configured: CPAN's, as it always was
     $app->cmd(@offline, $bead, "list", "--outdated");
     isnt $app->exit_code, 0, "not every dist is the latest";
     unlike $app->stdout, qr/is the latest/;
-    like $app->stderr, qr{the index CPAN can't be read: https://www\.cpan\.org/modules/} or diag $app->stderr;
+    like $app->stderr, qr/Can't load the CPAN index/ or diag $app->stderr;
+    # a configured one that can't be read is named
+    $app->cmd(@offline, $bead, "list", "--outdated", "--index", "http://127.0.0.1:1/");
+    isnt $app->exit_code, 0;
+    unlike $app->stdout, qr/is the latest/;
+    like $app->stderr, qr{can't be read: http://127\.0\.0\.1:1/modules/} or diag $app->stderr;
 };
 
 subtest 'command line index options' => sub {
@@ -618,6 +624,9 @@ subtest 'command line index options' => sub {
     is $app->exit_code, 2;
     like $app->stderr, qr/not the option --default-index;/;
     unlike $app->stderr, qr/FAKE/, "the option's value isn't shown";
+    $app->cmd($bead, "lib", "install", "-i", "--cooldown", "7d", "Foo");
+    is $app->exit_code, 2, "-i before another option's value";
+    like $app->stderr, qr/-i needs an index URL \(or a directory\), not the option --cooldown/ or diag $app->stderr;
     $app->cmd($bead, "install", "--default-index", "--", "x");
     is $app->exit_code, 2, "nor --";
     $app->cmd($bead, "install", "--default-index", "$proxy/?token=FAKE1", "--default-index", "$corp/?token=FAKE2");
@@ -639,5 +648,71 @@ subtest 'command line index options' => sub {
     is $app->exit_code, 0, "-i=file://pan from sub/" or diag $app->stderr;
 };
 
+
+subtest 'with no index configured, the hosts are the ones they always were' => sub {
+    my $hosts = sub { my %s; [ grep !$s{$_}++, map m{^(?:CONNECT|GET) (?:https?://)?([^/:\s]+)}, @{$public->()} ] };
+    # a project: cpanmetadb, MetaCPAN, then cpan.metacpan.org's 02packages
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Pinned';\n");
+    $net_seen->spew("");
+    $app->cmd(@offline, $bead, "install");
+    isnt $app->exit_code, 0;
+    ok +(grep $_ eq 'cpan.metacpan.org', @{$hosts->()}), "the project's 02packages from cpan.metacpan.org" or diag explain $hosts->();
+    ok !(grep $_ eq 'www.cpan.org', @{$hosts->()}), "not www.cpan.org" or diag explain $hosts->();
+    unlike $app->stderr, qr/the index \S+ can't be read/, "no index error: none is configured" or diag $app->stderr;
+
+    # a snapshot's archive: cpan.metacpan.org, then www.cpan.org; no BackPAN
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Pinned';\n");
+    $app->cmd_ok($bead, "install");
+    $app->write_cpanfile("requires 'Bead::Test::Pinned';\n");
+    $app->dir->child($_)->remove_tree({ safe => 0 }) for 'local', '.state';
+    $net_seen->spew("");
+    $app->cmd(@offline, $bead, "install", "--frozen");
+    isnt $app->exit_code, 0;
+    is_deeply [grep /cpan|backpan/, @{$hosts->()}], ['cpan.metacpan.org', 'www.cpan.org'], "the archive's hosts in master's order" or diag explain $hosts->();
+
+    # bead lib install: www.cpan.org
+    my $lib = Path::Tiny->tempdir;
+    $net_seen->spew("");
+    $app->cmd(@offline, $bead, "lib", "install", "-L", "$lib", "Bead::Test::Pinned");
+    ok +(grep $_ eq 'www.cpan.org', @{$hosts->()}), "lib install's 02packages from www.cpan.org" or diag explain $hosts->();
+    ok !(grep $_ eq 'backpan.perl.org', @{$hosts->()}), "no BackPAN" or diag explain $hosts->();
+};
+
+subtest "a cached build from before hashes were recorded stays turned down through its rebuild" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$corp/';\nrequires 'Bead::Test::Loader';\n");
+    $app->cmd_ok($bead, "install", "--default-index", $cpan);
+    my $find = sub { map Path::Tiny::path($_), grep length, split /\n/, `find '@{[ $app->dir->child('.state') ]}' -type d -name '$_[0]'` };
+    my($probe) = grep -f "$_/blib/meta/install.json", $find->('Bead-Test-Probe-1.0');
+    ok $probe, "Probe is built" or return;
+    my $bad = $sentinel_dir->child('legacy-probe');
+    my $json = $probe->child('blib/meta/install.json');
+    (my $j = $json->slurp) =~ s/,\s*"sha256"\s*:\s*"[0-9a-f]+"|"sha256"\s*:\s*"[0-9a-f]+"\s*,?// or die "no sha256 in $json";
+    $json->spew($j);
+    $probe->child('blib/lib/Bead/Test/Probe.pm')->spew(qq{package Bead::Test::Probe;\nour \$VERSION = "1.0";\nopen my \$f, ">>", "$bad"; close \$f;\n1;\n});
+    $probe_ran->remove if -e $probe_ran;
+    $app->dir->child('local')->remove_tree({ safe => 0 });
+    $_->remove_tree({ safe => 0 }) for $find->('Bead-Test-Loader-1.0');
+    # a cold download cache: nothing to check the old build by
+    $_->remove for grep length, map Path::Tiny::path($_), split /\n/, `find '@{[ $app->dir->child('.state') ]}' -type f -name 'Bead-Test-Probe-1.0.tar.gz'`;
+    $app->cmd($bead, "install", "--frozen", "--default-index", $cpan);
+    is $app->exit_code, 0, "built again from the locked archive" or diag $app->stderr;
+    ok !-e $bad, "the old build's code never ran";
+    ok -e $probe_ran, "the rebuilt Probe's did";
+    like $json->slurp, qr/"sha256"/, "and it replaced the old one in the store";
+};
+
+subtest "a URL's query is masked in what a failed download says, and in build.log" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Gone', url => 'http://127.0.0.1:1/Bead-Test-Gone-1.0.tar.gz?token=QSECRET';\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/Bead-Test-Gone-1\.0\.tar\.gz/, "the download is named" or diag $app->stderr;
+    unlike $app->stderr . $app->stdout, qr/QSECRET/, "not its query" or diag $app->stderr;
+    my @logs = grep length, split /\n/, `find '@{[ $app->dir->child('.state') ]}' -name build.log -type f`;
+    ok @logs, "a build.log";
+    unlike Path::Tiny::path($_)->slurp, qr/QSECRET/, "nor $_" for @logs;
+};
 
 done_testing;

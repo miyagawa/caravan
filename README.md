@@ -289,7 +289,12 @@ versions without CPAN access.
 ### Package indexes
 
 bead finds a module's release in package indexes: CPAN-style mirrors with a
-`modules/02packages.details.txt.gz`. The default index is public CPAN. A
+`modules/02packages.details.txt.gz`. The default index is public CPAN. With
+none configured, bead asks cpanmetadb and MetaCPAN and reads 02packages from
+cpan.metacpan.org (`bead lib install` and the other commands outside a
+project: www.cpan.org), downloading from cpan.metacpan.org then www.cpan.org,
+as it always has; nothing below about index errors, owners or cached builds
+applies until an index is configured. A
 project can add its own, asked before the default, in its cpanfile (each
 top-level `mirror` line, in order):
 
@@ -387,7 +392,7 @@ is enough.
 
 #### Downloads
 
-A release found on an index you list, or one a module is pinned to, downloads
+With an index configured, a release found on an index you list, or one a module is pinned to, downloads
 from that index only, even when it's a public CPAN host. One found on the default, public CPAN, downloads from
 www.cpan.org, then cpan.metacpan.org, then BackPAN, so a release purged from
 CPAN still installs. A snapshot's release,

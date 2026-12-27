@@ -147,14 +147,7 @@ impl IndexSet {
     /// whose index isn't known (a snapshot's pin, `--frozen`): the indexes in list order,
     /// the default last.
     pub fn archive_urls(&self, from: Option<&str>) -> Vec<String> {
-        let default_chain = || -> Vec<String> {
-            let chain = CPAN_ARCHIVES.iter().map(|s| s.to_string());
-            match &self.default {
-                Some(d) if public_cpan(&d.url) => std::iter::once(d.url.clone()).chain(chain).collect(),
-                Some(d) => vec![d.url.clone()],
-                None => chain.collect(),
-            }
-        };
+        let default_chain = || self.default_archive_urls();
         let mut out: Vec<String> = match from.map(|f| f.trim_end_matches('/')) {
             // public CPAN as the default (the built-in one, or one named as the default):
             // its archive chain, so a release purged from CPAN is still on BackPAN
@@ -165,6 +158,21 @@ impl IndexSet {
         };
         let mut seen = std::collections::HashSet::new();
         out.retain(|u| seen.insert(u.clone()));
+        out
+    }
+
+    /// The default's archive chain: public CPAN's hosts (a public default first), else the
+    /// default alone. What a lookup service's answer for the default downloads from, even
+    /// when an index in the list has the default's URL
+    pub fn default_archive_urls(&self) -> Vec<String> {
+        let chain = CPAN_ARCHIVES.iter().map(|s| s.to_string());
+        let mut out: Vec<String> = match &self.default {
+            Some(d) if public_cpan(&d.url) => std::iter::once(d.url.clone()).chain(chain).collect(),
+            Some(d) => vec![d.url.clone()],
+            None => chain.collect(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|u| seen.insert(u.trim_end_matches('/').to_string()));
         out
     }
 
@@ -331,7 +339,8 @@ pub fn outside_project() -> IndexSet {
 
 /// The settings bead no longer reads, when set: an error naming what replaces each
 pub fn removed_settings(front_end: bool) -> Result<(), String> {
-    let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
+    // BEAD_MIRROR_ONLY=0 (or empty) asked for nothing: as if unset
+    let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty() && !(v == "BEAD_MIRROR_ONLY" && x == "0"));
     // the front ends keep their own flags, and take no BEAD_INDEX
     if front_end && (set("BEAD_MIRROR") || set("BEAD_MIRROR_ONLY")) {
         let v = if set("BEAD_MIRROR") { "BEAD_MIRROR" } else { "BEAD_MIRROR_ONLY" };

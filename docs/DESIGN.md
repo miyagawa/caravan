@@ -1050,13 +1050,22 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   a build that needs it gets it on PERL5LIB (`Engine::passes_lock`: its recorded hash, or
   for a build from before bead recorded one, the cached archive's; without a hash, refused
   only where hashes are required); one that doesn't pass is built again from a checked
-  download, and that build replaces it in the store. Without indexes nothing changes: the
-  project's check after the install is the one it always was. A refusal is reported as one
+  download, and that build replaces it in the store; a build turned down stays turned down
+  for the run (`Engine::rejected`, by directory and stamp), so the archive its rebuild
+  fetches can't vouch for it. With no index configured (and with --cached, whose
+  vendor/cache is a mirror) `App::index_set` is None and the main CLI takes the mirrors'
+  path exactly as before: cpanmetadb, MetaCPAN, then cpan.metacpan.org's 02packages
+  (`bead lib install`: www.cpan.org's) best effort, archives from cpan.metacpan.org then
+  www.cpan.org, no owners, no early build checks, no strict index reading (an index of only
+  bad paths still counts, as for the front ends; `PackagesIndex::has_release` is the
+  configured indexes' test); the project's check after the install is the one it always
+  was. A lookup service's answer (`cpan_module_from_service`) keeps the default's chain even
+  when an index in the list has the default's URL. A refusal is reported as one
   (`engine::REFUSED`), not as a failed download;
   `BEAD_NO_INTEGRITY=1` turns that off with the rest. A broken 02packages line for a module
   (`PackagesIndex::lookup_checked`: no path, or not a PAUSE path) is an error on the index
   that lists it, not absence, in the lookahead too; an index with no usable line at all
-  (`PackagesIndex::is_empty`) is a failed download. A pinned module, or one an index other
+  (`PackagesIndex::has_release`) is a failed download. A pinned module, or one an index other
   than public CPAN owns, takes no build from the artifact repository but one of the
   archive its index lists (by PAUSE path, in any walk; a release the snapshot locks is the
   Snapshot source's), no developer release from MetaCPAN and no older release from elsewhere for the cooldown or the perl ceiling, the

@@ -351,12 +351,12 @@ impl Job {
     }
 }
 
-/// `s` with passwords in URLs masked, if it has any
+/// `s` with passwords and query values in URLs masked (`redact_uri`), if it has any
 fn masked(s: &str) -> Option<String> {
-    if !(s.contains("://") && s.contains('@')) {
+    if !(s.contains("://") && s.contains(['@', '?', '#'])) {
         return None;
     }
-    let m = mask_uri_passwords(s);
+    let m = redact_uri(s);
     (m != s).then_some(m)
 }
 

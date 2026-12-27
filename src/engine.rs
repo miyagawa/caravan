@@ -114,13 +114,13 @@ thread_local! {
 pub const REFUSED: &str = "refused: ";
 
 fn fetch_failed(e: String) {
-    FETCH_ERROR.with(|f| *f.borrow_mut() = Some(mask_uri_passwords(&e)));
+    FETCH_ERROR.with(|f| *f.borrow_mut() = Some(crate::log::redact_uri(&e)));
 }
 
 /// The archive arrived, but the lock turned it down: why (already said to the job), in
 /// place of a fetch error
 fn refused(why: &str) {
-    FETCH_REFUSED.with(|f| *f.borrow_mut() = Some(mask_uri_passwords(why)));
+    FETCH_REFUSED.with(|f| *f.borrow_mut() = Some(crate::log::redact_uri(why)));
 }
 
 fn take_refusal() -> Option<String> {
@@ -405,6 +405,8 @@ pub struct Engine {
     require_hashes: std::sync::atomic::AtomicBool,
     /// check a build in the artifact repository against the lock before using it (`passes_lock`)
     check_cached: std::sync::atomic::AtomicBool,
+    /// the builds `passes_lock` turned down, by directory, with their stamp then
+    rejected: Mutex<HashMap<PathBuf, String>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     fetch_sem: Arc<Semaphore>,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
@@ -619,6 +621,7 @@ impl Engine {
             integrity: OnceLock::new(),
             require_hashes: Default::default(),
             check_cached: Default::default(),
+            rejected: Default::default(),
             task_parents: Mutex::new(HashMap::new()),
             fetch_sem: picker.gate.clone(),
             picker,
@@ -1469,7 +1472,7 @@ impl Engine {
                     return Next::Done(w, DepOutcome::Failed);
                 }
                 let why = take_fetch_error().unwrap_or_default();
-                let name = if dist.distvname.is_empty() { dist.uris.first().map(|u| mask_uri_passwords(u)).unwrap_or_default() } else { dist.distvname.clone() };
+                let name = if dist.distvname.is_empty() { dist.uris.first().map(|u| crate::log::redact_uri(u)).unwrap_or_default() } else { dist.distvname.clone() };
                 // a url target's one cause names the url the message already does
                 let why = why.strip_prefix(&format!("{name}: ")).filter(|w| !w.contains("; ")).map(str::to_string).unwrap_or(why);
                 w.job.fail(&format!("Failed to fetch distribution {name}{}", if why.is_empty() { String::new() } else { format!(": {why}") }), true);
@@ -1632,6 +1635,20 @@ impl Engine {
         if !self.check_cached.load(std::sync::atomic::Ordering::Relaxed) {
             return true;
         }
+        // turned down once: still, until another build replaces it (a new stamp). The
+        // archive its rebuild downloads says nothing about the bytes it was built from
+        let stamp = crate::store::artifact_stamp(dir);
+        if self.rejected.lock().unwrap().get(dir).is_some_and(|s| *s == stamp) {
+            return false;
+        }
+        let ok = self.passes_lock_now(dir, dist);
+        if !ok {
+            self.rejected.lock().unwrap().insert(dir.to_path_buf(), stamp);
+        }
+        ok
+    }
+
+    fn passes_lock_now(&self, dir: &Path, dist: &Dist) -> bool {
         let Some(lock) = self.integrity.get() else { return true };
         let required = self.require_hashes.load(std::sync::atomic::Ordering::Relaxed);
         let Ok(a) = crate::store::Artifact::load(dir) else { return false };
@@ -1952,7 +1969,7 @@ impl Engine {
             // downloaded once more before the dist fails (PER-149)
             let mut refetched = false;
             let dir = loop {
-                job.start(Step::Fetch(mask_uri_passwords(&uri)));
+                job.start(Step::Fetch(crate::log::redact_uri(&uri)));
                 // once: a 404 won't pass, and Http has retried what might (a dropped
                 // connection, a 5xx)
                 let file = match ahead.is_some() {
@@ -1962,14 +1979,14 @@ impl Engine {
                         Ok(false) if crate::http::file_url_path(&uri).is_some() => Err("no such file".to_string()),
                         Ok(false) => Err("not found (HTTP 404)".to_string()),
                         // a connection error names the url; the messages below do already
-                        Err(e) => Err(mask_uri_passwords(e.to_string().trim().trim_start_matches(&format!("{uri}: ")))),
+                        Err(e) => Err(crate::log::redact_uri(e.to_string().trim().trim_start_matches(&format!("{uri}: ")))),
                     },
                 };
                 let file = match file {
                     Ok(f) => f,
                     Err(why) => {
-                        job.fail(&mask_uri_passwords(&format!("Failed to download {uri}: {why}")), false);
-                        causes.push(mask_uri_passwords(&format!("{uri}: {why}")));
+                        job.fail(&crate::log::redact_uri(&format!("Failed to download {uri}: {why}")), false);
+                        causes.push(crate::log::redact_uri(&format!("{uri}: {why}")));
                         continue 'uris;
                     }
                 };
@@ -3207,7 +3224,7 @@ impl Engine {
         let changed = dist.pathname.is_none() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| crate::store::import_replaces(&d, dist.sha256.as_deref()));
         // a build there that the lock turned down (`passes_lock`): this one, from a checked
         // download, takes its place
-        let rejected = dist.pathname.is_some() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.passes_lock(&d, dist));
+        let rejected = dist.pathname.is_some() && self.check_cached.load(std::sync::atomic::Ordering::Relaxed) && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.passes_lock(&d, dist));
         let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, changed || rejected || !self.reuses_artifact(dist))?;
         if !ours {
             self.log.log(&format!("-> using the artifact {} another process imported first\n", artifact.display()));
