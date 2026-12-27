@@ -45,6 +45,30 @@ subtest 'a fresh project' => sub {
     is $app->stderr, "", "exec says nothing when it's up to date";
 };
 
+# an env.json from an older bead, whose @INC isolation left the vendor dirs on: exec says
+# so, and run installs again, writing the current one
+subtest 'an env.json from an older bead' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->cmd_ok($bead, "install");
+    my $file = $app->dir->child('.bead/env.json');
+    my $env = decode_json($file->slurp);
+    my $current = $env->{version};
+    $env->{version} = 1;
+    $file->spew(encode_json($env));
+
+    $app->cmd($bead, "exec", "perl", "-e", 'print "exec\n"');
+    is $app->stdout, "exec\n";
+    like $app->stderr, qr/^! \.bead\/env\.json is from an older bead, .*; run `bead install` \(or `bead run`, which installs first\) to update it\.$/m, "exec warns" or diag $app->stderr;
+
+    $app->cmd($bead, "run", "-MTry::Tiny", "-e", 'print "ok\n"');
+    is $app->stdout, "ok\n" or diag $app->stderr;
+    like $app->stderr, qr/^bead run: its env\.json is from an older bead; installing the project first/m;
+    is decode_json($file->slurp)->{version}, $current, "env.json rewritten";
+    $app->cmd($bead, "exec", "perl", "-e1");
+    is $app->stderr, "", "then exec is quiet";
+};
+
 subtest 'the cpanfile changes' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");

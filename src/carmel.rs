@@ -3199,7 +3199,7 @@ impl App {
         // what it was installed from, so `bead run` knows when to install again (PER-136):
         // the snapshot this install publishes, or the one there (--frozen)
         let inputs = crate::project_state::inputs_with(&self.ctx, publication.get(&self.snapshot_path()));
-        let json = serde_json::json!({"version": 1, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "inputs": inputs});
+        let json = serde_json::json!({"version": crate::project_state::ENV_VERSION, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "inputs": inputs});
         // this cpanfile's own: another's install leaves it alone
         let state = self.ctx.project().state;
         // env.json last: what `bead exec` reads, so the install is visible only when complete

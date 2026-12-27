@@ -129,6 +129,10 @@ pub(crate) fn inputs_with(ctx: &Ctx, snapshot: Option<&[u8]>) -> serde_json::Val
     serde_json::json!({"cpanfile": sha(&p.cpanfile), "snapshot": snap})
 }
 
+/// env.json's `version`: raised when what it records for exec changes meaning, so an install
+/// from an older bead is installed again (`Stale::Older`). 2: `hide_inc` has the vendor dirs.
+pub(crate) const ENV_VERSION: u64 = 2;
+
 /// This cpanfile's env.json, parsed; None when there's none (or it isn't JSON)
 pub(crate) fn read_env(ctx: &Ctx) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(ctx.project().env_json()).ok()?).ok()
@@ -140,6 +144,9 @@ pub(crate) enum Stale {
     NotInstalled,
     /// env.json from a bead that didn't record its inputs
     Unrecorded,
+    /// env.json from a bead whose @INC isolation was another (`ENV_VERSION`): its `hide_inc`
+    /// may leave dirs on @INC that this one takes off
+    Older,
     Cpanfile,
     /// the snapshot changed, or there's none now (false)
     Snapshot(bool),
@@ -156,7 +163,7 @@ impl Stale {
         let snap = ctx.project().snapshot_name();
         match self {
             Stale::NotInstalled => "the project isn't installed yet".into(),
-            Stale::Unrecorded => "its env.json is from an older bead".into(),
+            Stale::Unrecorded | Stale::Older => "its env.json is from an older bead".into(),
             Stale::Cpanfile => "the cpanfile changed since the last install".into(),
             Stale::Snapshot(true) => format!("{snap} changed since the last install"),
             Stale::Snapshot(false) => format!("there's no {snap}"),
@@ -177,6 +184,9 @@ pub(crate) fn check(ctx: &Ctx, env: Option<&serde_json::Value>, perl: bool) -> O
     let recorded = &env["inputs"];
     if !recorded.is_object() {
         return Some(Stale::Unrecorded);
+    }
+    if env["version"].as_u64().is_none_or(|v| v < ENV_VERSION) {
+        return Some(Stale::Older);
     }
     if recorded["cpanfile"].as_str() != sha(&p.cpanfile).as_deref() {
         return Some(Stale::Cpanfile);
@@ -245,6 +255,11 @@ pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
         Some(Stale::Snapshot(_)) => format!("{} has changed", p.snapshot_name()),
         Some(Stale::Build(_)) => "a build this project uses is gone".into(),
         Some(Stale::Features) => format!("{} have changed", ctx.features_source()),
+        Some(Stale::Older) => {
+            let flag = p.flag();
+            eprintln!("! {} is from an older bead, which left more of the system perl's dirs on @INC; run `bead install{flag}` (or `bead run{flag}`, which installs first) to update it.", p.env_json().strip_prefix(ctx.root()).map_or_else(|_| p.env_json(), Path::to_path_buf).display());
+            return;
+        }
         _ => return,
     };
     let flag = p.flag();

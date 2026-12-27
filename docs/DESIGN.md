@@ -1609,7 +1609,9 @@ status line before it says what it removed, so that goes on a line of its own.
 - `bead run` prepares the project; `bead exec` stays literal (PER-136). In a project, run
   first checks `.bead/env.json` against the project: its `inputs` (the sha256 of the cpanfile
   and of cpanfile.snapshot, null for none), its `perl` (version and archname, as exec's
-  warning compares them) and its `inc`/`path` builds (still in the artifact repository).
+  warning compares them), its `inc`/`path` builds (still in the artifact repository) and
+  its `version` (`project_state::ENV_VERSION`, raised when what exec reads from it changes
+  meaning: 2 when `hide_inc` took the vendor dirs off too; exec warns about an older one).
   When any differs, or there's no env.json, it runs `bead install` (output on stderr, the
   snapshot's versions, the last feature selection: env.json's `features`), after one stderr
   line saying why, that it installs with the snapshot's versions or writes the snapshot, and
