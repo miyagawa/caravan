@@ -384,6 +384,9 @@ pub struct Engine {
     /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
     scan_nodes: Mutex<Vec<ScanNode>>,
     integrity: OnceLock<HashMap<String, String>>,
+    /// every CPAN archive must have its hash in `integrity`: one without is refused before
+    /// anything in it runs (`bead install --frozen` from more than one index, PER-239)
+    require_hashes: std::sync::atomic::AtomicBool,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     fetch_sem: Arc<Semaphore>,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
@@ -596,6 +599,7 @@ impl Engine {
             urgent: Mutex::new(HashSet::new()),
             scan_nodes: Mutex::new(vec![]),
             integrity: OnceLock::new(),
+            require_hashes: Default::default(),
             task_parents: Mutex::new(HashMap::new()),
             fetch_sem: picker.gate.clone(),
             picker,
@@ -1690,6 +1694,11 @@ impl Engine {
         let _ = self.integrity.set(hashes);
     }
 
+    /// Refuse a CPAN archive `set_integrity`'s hashes don't list
+    pub fn require_hashes(&self) {
+        self.require_hashes.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// the dists that stopped because their dependencies failed, not their own build
     pub fn bailed(&self) -> BTreeMap<String, Vec<String>> {
         self.bailed.lock().unwrap().clone()
@@ -1909,7 +1918,14 @@ impl Engine {
                 match crate::perls::sha256_file(&file) {
                     Ok(got) => {
                         if let Some(p) = &dist.pathname
-                            && let Some(want) = self.integrity.get().and_then(|h| h.get(p))
+                            && self.require_hashes.load(std::sync::atomic::Ordering::Relaxed)
+                            && !self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))
+                        {
+                            job.fail(&format!("{name} has no hash in cpanfile.snapshot.sha256, and with --frozen an install from more than one package index needs every archive's: refusing to build it. Run `bead install` without --frozen to write it, and commit it"), true);
+                            return None;
+                        }
+                        if let Some(p) = &dist.pathname
+                            && let Some(want) = self.integrity.get().and_then(|h| h.get(&crate::dist::expand_pause_path(p)))
                             && *want != got
                         {
                             if !refetched && self.evict_cached(dist, &uri, &work) {
@@ -1923,7 +1939,7 @@ impl Engine {
                         dist.sha256 = Some(got);
                     }
                     // a locked archive that can't be hashed can't be checked: not installed (PER-116)
-                    Err(e) if dist.pathname.as_ref().is_some_and(|p| self.integrity.get().is_some_and(|h| h.contains_key(p))) => {
+                    Err(e) if dist.pathname.as_ref().is_some_and(|p| self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))) => {
                         job.fail(&format!("Can't hash {name} to check it against cpanfile.snapshot.sha256: {e}; refusing to install it"), true);
                         return None;
                     }

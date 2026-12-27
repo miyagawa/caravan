@@ -25,7 +25,8 @@ pub fn mark(what: impl FnOnce() -> String) {
     static ON: OnceLock<bool> = OnceLock::new();
     if *ON.get_or_init(|| enabled("BEAD_TRACE")) {
         let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0;
-        eprintln!("[trace {ms:8.1}ms] {}", what());
+        // a URL's password or token never reaches the terminal (index URLs can carry them)
+        eprintln!("[trace {ms:8.1}ms] {}", crate::log::redact_uri(&what()));
     }
 }
 

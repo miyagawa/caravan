@@ -167,6 +167,9 @@ struct Tally {
     /// an index that must answer and couldn't be read (`Lookup::Owner`): the lookup fails
     /// for it, whatever else answered
     broken: Vec<String>,
+    /// a public CPAN index in the main CLI's list owns the module, and its latest didn't
+    /// fit: CPAN's history answers, and no later index of the list is asked
+    public_owner: bool,
 }
 
 impl Tally {
@@ -474,7 +477,11 @@ impl Picker {
     /// index, a preferred project mirror, MetaDB/MetaCPAN, then each mirror's 02packages)
     pub(crate) fn sources(&self) -> &[Source] {
         self.sources.get_or_init(|| {
-            let mut v = vec![Source::Picked, Source::Dev, Source::Snapshot, Source::CpanfilePin, Source::Deferred, Source::Artifacts, Source::Target];
+            // the main CLI: a snapshot's pin before a developer release (PER-239)
+            let mut v = match self.plan {
+                Some(_) => vec![Source::Picked, Source::Snapshot, Source::Dev, Source::CpanfilePin, Source::Deferred, Source::Artifacts, Source::Target],
+                None => vec![Source::Picked, Source::Dev, Source::Snapshot, Source::CpanfilePin, Source::Deferred, Source::Artifacts, Source::Target],
+            };
             v.extend(self.lookups().into_iter().map(Source::Index));
             v
         })
@@ -596,7 +603,17 @@ impl Picker {
                 // on another package of the dist (URI != 5.40 rules out URI::Escape's 5.40 too,
                 // and the newest build that fits is URI-5.39 for both)
                 // the main CLI: an index that would own it can't be read: missing, and the
-                // task's lookup says why (PER-239)
+                // task's lookup says why (PER-239). Pinned to an index without it, or owned by
+                // one other than public CPAN whose release doesn't fit: missing too, so no
+                // build from elsewhere (another project's CPAN release) stands in for it
+                if r.latest && self.plan.is_some() {
+                    match self.latest_checked(module) {
+                        Err(_) => return Some(None),
+                        Ok(None) if self.pin(module).is_some() => return Some(None),
+                        Ok(Some(o)) if (o.pinned || !o.public) && !o.found.version.as_deref().filter(|v| *v != "undef").is_none_or(|v| root.accepts_module(module, v)) => return Some(None),
+                        _ => {}
+                    }
+                }
                 let owner = match r.latest.then(|| self.owner_index(module)).transpose() {
                     Ok(i) => i.flatten(),
                     Err(_) => return Some(None),
@@ -620,6 +637,10 @@ impl Picker {
                         pick(floor.as_ref(), &fits).or_else(|| {
                             // the latest needs a newer perl: the newest release that fits
                             let newest = pick(floor.as_ref(), &|_| true)?;
+                            // an index other than CPAN owns it: no public release stands in
+                            if self.privately_owned(module) {
+                                return None;
+                            }
                             let dist = crate::cooldown::dist_name(newest.pathname());
                             let older = crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&dist)), self.http(), &crate::cache_dir(), module, Some(want), latest.as_deref()?, c)?;
                             pick(Some(&Version::parse(older.version.as_deref()?)?), &fits)
@@ -653,7 +674,11 @@ impl Picker {
                     }
                 }
                 Source::Dev => {
-                    if !self.dev_release
+                    // the main CLI: only for a module public CPAN would answer for, not one
+                    // pinned to an index or owned by another (PER-239)
+                    let public = self.plan.is_none() || (self.pin(module).is_none() && self.latest_checked(module).is_ok_and(|o| o.is_none_or(|o| o.public)));
+                    if public
+                        && !self.dev_release
                         && self.services.allows(Service::MetaCPAN)
                         && (self.dev_modules.iter().any(|m| m == module) || self.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dev))
                         && let Some(d) = self.search_metacpan(job, &mut tally, module, version, true)
@@ -721,6 +746,16 @@ impl Picker {
                 // the main CLI: a module pinned to an index (the cpanfile's `mirror =>`,
                 // bead.toml's [sources]) comes from that index alone (PER-239)
                 Source::Deferred if !origin.is_some_and(|o| o.elsewhere()) && let Some(pin) = self.pin(module) => {
+                    // the snapshot's release first (--frozen's lookup in its pins): the index
+                    // only says where its archive comes from, not which release it is
+                    let pins = self.pins_name.lock().unwrap().clone();
+                    if let Some(name) = pins {
+                        match self.search(job, &mut tally, &Lookup::Pins { name, strict: !self.cascade }, module, version) {
+                            Searched::Found(d, public) => return dist(self.cooldown(job, module, version, *d, public), tally),
+                            Searched::Stop => return Err(tally.miss()),
+                            Searched::Next => {}
+                        }
+                    }
                     let url = pin.url.clone();
                     return match self.search(job, &mut tally, &Lookup::Owner(url), module, version) {
                         Searched::Found(d, public) => dist(self.cooldown(job, module, version, *d, public), tally),
@@ -892,23 +927,41 @@ impl Picker {
                 }
             }
             Lookup::Owner(url) => {
-                let name = self.plan.as_ref().map_or_else(|| mask_uri_passwords(url), |p| p.shown(url));
-                job.emit(&Event::Resolving { module, via: Via::Mirror(&mask_uri_passwords(url)) });
+                if tally.public_owner {
+                    return Searched::Next;
+                }
+                let name = self.plan.as_ref().map_or_else(|| crate::log::redact_uri(url), |p| p.shown(url));
+                job.emit(&Event::Resolving { module, via: Via::Mirror(&crate::log::redact_uri(url)) });
                 job.chat(&format!("Searching {module} on the index {name} ...\n"));
                 let index = match self.index(url) {
                     Ok(i) => i,
                     Err(e) => {
                         tally.failed(&e);
-                        tally.broken.push(format!("the index {name} can't be read: {}", mask_uri_passwords(e.trim())));
-                        job.fail(&format!("Can't read the index {name}, so {module} can't be looked up: {}", mask_uri_passwords(e.trim())), true);
+                        tally.broken.push(format!("the index {name} can't be read: {}", crate::log::redact_uri(e.trim())));
+                        job.fail(&format!("Can't read the index {name}, so {module} can't be looked up: {}", crate::log::redact_uri(e.trim())), true);
                         return Searched::Stop;
                     }
                 };
                 tally.answered = true;
-                if let Some(f) = index.lookup(module) {
+                // a broken line for it: it's listed, so no later index answers (PER-239)
+                let listed = match index.lookup_checked(module) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        tally.broken.push(e.clone());
+                        job.fail(&format!("Can't look {module} up on the index {name}: {e}"), true);
+                        return Searched::Stop;
+                    }
+                };
+                if let Some(f) = listed {
                     let v = f.version.clone().unwrap_or_default();
                     if satisfy_version(&v, version.unwrap_or("0")) {
                         return found(self.cpan_module_from(&f, Some(url)), crate::indexes::public_cpan(url));
+                    }
+                    // public CPAN owns it, and public CPAN is the default: its older releases
+                    // are CPAN's too, from cpanmetadb and MetaCPAN after the list
+                    if crate::indexes::public_cpan(url) && self.plan.as_ref().is_some_and(|p| !p.replaces_cpan() && p.pin(module).is_none()) {
+                        tally.public_owner = true;
+                        return Searched::Next;
                     }
                     job.fail(&format!("{module} {v} on the index {name} doesn't satisfy {vs}: that index lists {module}, so no later index or CPAN is asked for it"), true);
                     return Searched::Stop;
@@ -1203,10 +1256,10 @@ impl Picker {
     /// for it (PER-239). A front end's mirror that can't be read is passed over.
     pub(crate) fn latest_checked(&self, module: &str) -> Result<Option<Owned>, String> {
         let owned = |found: Found, url: &str, pinned: bool| Owned { found, url: url.to_string(), public: crate::indexes::public_cpan(url), pinned };
-        let name = |url: &str| self.plan.as_ref().map_or_else(|| mask_uri_passwords(url), |p| p.shown(url));
+        let name = |url: &str| self.plan.as_ref().map_or_else(|| crate::log::redact_uri(url), |p| p.shown(url));
         if let Some(pin) = self.pin(module) {
-            let i = self.index(&pin.url).map_err(|e| format!("the index {} can't be read: {e}", name(&pin.url)))?;
-            return Ok(i.lookup(module).map(|f| owned(f, &pin.url, true)));
+            let i = self.index(&pin.url).map_err(|e| format!("the index {} can't be read: {}", name(&pin.url), crate::log::redact_uri(&e)))?;
+            return Ok(i.lookup_checked(module)?.map(|f| owned(f, &pin.url, true)));
         }
         for src in self.sources() {
             match src {
@@ -1216,8 +1269,8 @@ impl Picker {
                     }
                 }
                 Source::Index(Lookup::Owner(url)) => {
-                    let i = self.index(url).map_err(|e| format!("the index {} can't be read: {e}", name(url)))?;
-                    if let Some(f) = i.lookup(module) {
+                    let i = self.index(url).map_err(|e| format!("the index {} can't be read: {}", name(url), crate::log::redact_uri(&e)))?;
+                    if let Some(f) = i.lookup_checked(module)? {
                         return Ok(Some(owned(f, url, false)));
                     }
                 }
@@ -1236,6 +1289,8 @@ impl Picker {
         };
         let url = match self.latest_checked(module)? {
             Some(o) => o.url,
+            // pinned to an index without it: no other index is its "latest"
+            None if self.pin(module).is_some() => return Ok(None),
             None => plan.default_url().to_string(),
         };
         Ok(self.index(&url).ok())
@@ -1263,6 +1318,8 @@ impl Picker {
             // the main CLI: an index other than public CPAN owns it at every version, and has
             // no history to look an older release up in (PER-239)
             (Some(o), Some(_)) if self.plan.is_some() && (o.pinned || !o.public) => return Err(Unfit::NotFound),
+            // pinned to an index without it: nothing else is asked
+            (None, _) if self.pin(module).is_some() => return Err(Unfit::NotFound),
             (_, Some(v)) => (self.sources().iter().find_map(|src| self.history(src, module, v)).ok_or(Unfit::NotFound)?, true),
             (latest, None) => latest.map(|o| (o.found, o.public)).ok_or(Unfit::NotFound)?,
         };
@@ -1296,6 +1353,10 @@ impl Picker {
             return Ok(found);
         }
         let below = found.version.clone().unwrap_or_default();
+        // an index other than CPAN owns it, or it's pinned: no public release stands in
+        if self.plan.is_some() && (self.pin(module).is_some() || self.privately_owned(module)) {
+            return Err(Unfit::Perl);
+        }
         crate::trace::mark(|| format!("{} needs a newer perl than {}: looking for an older {module}", found.distfile, ceiling.canonical()));
         crate::cooldown::older_release_for_perl(self.cooldown_for(module, Some(&crate::cooldown::dist_name(&found.distfile))), self.http(), &self.cache_dir, module, version, &below, ceiling).ok_or(Unfit::Perl)
     }

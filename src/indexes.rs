@@ -63,7 +63,7 @@ impl Index {
     /// `corp (https://pan.corp)` for one bead.toml names, else its URL, passwords masked:
     /// how a message names it
     pub fn shown(&self) -> String {
-        let url = crate::log::mask_uri_passwords(&self.url);
+        let url = crate::log::redact_uri(&self.url);
         if self.named { format!("{} ({url})", self.id) } else { url }
     }
 }
@@ -98,18 +98,22 @@ impl IndexSet {
         self.default.as_ref().map_or(CPAN, |d| d.url.as_str())
     }
 
-    /// The indexes asked for any module, in order: not the explicit ones, and not public
-    /// CPAN itself while it's the default too (a cpanfile `mirror 'https://cpan.metacpan.org'`
-    /// adds nothing to it)
+    /// The indexes asked for any module, in the order given: not the explicit ones. A public
+    /// CPAN mirror in the list keeps its place (`-i https://www.cpan.org -i https://pan.corp`
+    /// has CPAN own what both list).
     pub fn searched(&self) -> impl Iterator<Item = &Index> {
-        let public_default = !self.replaces_cpan();
-        self.list.iter().filter(move |i| !i.explicit && !(public_default && public_cpan(&i.url)))
+        self.list.iter().filter(|i| !i.explicit)
     }
 
     /// An index besides the default that's asked, or a pin: `--frozen` then wants every
     /// archive's hash, as an archive could come from either
     pub fn has_others(&self) -> bool {
         self.searched().next().is_some() || !self.pins.is_empty()
+    }
+
+    /// Any index besides public CPAN: a list, a default or a pin
+    pub fn is_custom(&self) -> bool {
+        !self.list.is_empty() || self.default.is_some() || !self.pins.is_empty()
     }
 
     /// The index a module is pinned to
@@ -128,7 +132,7 @@ impl IndexSet {
         match self.find(url) {
             Some(i) => i.shown(),
             None if !self.replaces_cpan() && public_cpan(url) => "CPAN".to_string(),
-            None => crate::log::mask_uri_passwords(url.trim_end_matches('/')),
+            None => crate::log::redact_uri(url.trim_end_matches('/')),
         }
     }
 
@@ -146,8 +150,11 @@ impl IndexSet {
             }
         };
         let mut out: Vec<String> = match from.map(|f| f.trim_end_matches('/')) {
-            Some(u) if !public_cpan(u) => return vec![u.to_string()],
-            Some(u) => std::iter::once(u.to_string()).chain(if self.replaces_cpan() { vec![] } else { default_chain() }).collect(),
+            // public CPAN as the default (the built-in one, or one named as the default):
+            // its archive chain, so a release purged from CPAN is still on BackPAN
+            Some(u) if u == self.default_url() && !self.replaces_cpan() => default_chain(),
+            // any index in the list, or a pin, whatever its host: that index alone
+            Some(u) => return vec![u.to_string()],
             None => self.searched().map(|i| i.url.clone()).chain(default_chain()).collect(),
         };
         let mut seen = std::collections::HashSet::new();
@@ -163,10 +170,10 @@ impl IndexSet {
     /// BEAD_TRACE: the indexes in effect and where each came from
     pub fn trace(&self) {
         for i in &self.list {
-            crate::trace::mark(|| format!("index {} = {}{} ({})", i.id, crate::log::mask_uri_passwords(&i.url), if i.explicit { ", explicit" } else { "" }, i.from));
+            crate::trace::mark(|| format!("index {} = {}{} ({})", i.id, crate::log::redact_uri(&i.url), if i.explicit { ", explicit" } else { "" }, i.from));
         }
         match &self.default {
-            Some(d) => crate::trace::mark(|| format!("default index {} = {} ({})", d.id, crate::log::mask_uri_passwords(&d.url), d.from)),
+            Some(d) => crate::trace::mark(|| format!("default index {} = {} ({})", d.id, crate::log::redact_uri(&d.url), d.from)),
             None => crate::trace::mark(|| "default index: public CPAN".to_string()),
         }
         for (m, i) in &self.pins {
@@ -198,10 +205,24 @@ pub fn cli_list() -> Vec<String> {
 /// A URL or a directory as the command line or the environment gives it: a directory is
 /// taken against the working directory
 fn url_or_dir(s: &str) -> String {
-    if s.contains("://") || s.starts_with("file:") {
-        s.to_string()
-    } else {
-        std::path::absolute(crate::options::expand_tilde(s)).map(|p| crate::http::file_url(&p)).unwrap_or_else(|_| s.to_string())
+    let base = INVOKED.get().cloned().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    match crate::http::file_url_path(s) {
+        // `file:pan`, relative: from where bead was run too
+        Some(Ok(p)) if p.is_relative() && !s.contains("://") => crate::http::file_url(&base.join(p)),
+        _ if s.contains("://") || s.starts_with("file:") => s.to_string(),
+        _ => crate::http::file_url(&base.join(crate::options::expand_tilde(s))),
+    }
+}
+
+/// The directory bead was run from: a relative index directory on the command line or in
+/// the environment is taken against it, not the project root or a tool's build directory
+/// bead changes to later
+static INVOKED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Remember the directory bead was run from (`url_or_dir`), before anything changes it
+pub fn remember_cwd() {
+    if let Ok(d) = std::env::current_dir() {
+        let _ = INVOKED.set(d);
     }
 }
 
@@ -247,7 +268,7 @@ fn project_layer(cpanfile: Option<&crate::cpanfile::CpanFile>, toml: Option<&cra
             let Some(url) = o.mirror.as_deref().filter(|_| o.dist.is_none() && o.url.is_none() && o.git.is_none()) else { continue };
             let i = Index::new(url, "cpanfile");
             if let Some(other) = pins.get(m).filter(|p| p.url != i.url) {
-                return Err(format!("{m} is pinned to two indexes: the cpanfile's mirror => {} and {} ({})", crate::log::mask_uri_passwords(&i.url), other.shown(), other.from));
+                return Err(format!("{m} is pinned to two indexes: the cpanfile's mirror => {} and {} ({})", crate::log::redact_uri(&i.url), other.shown(), other.from));
             }
             pins.insert(m.clone(), i);
         }
@@ -258,13 +279,7 @@ fn project_layer(cpanfile: Option<&crate::cpanfile::CpanFile>, toml: Option<&cra
 /// The layers merged: their lists in order, an index listed twice kept where it comes first,
 /// and the closest layer's default (taken out of the list). Names made unique.
 pub fn merge(layers: Vec<Layer>, pins: BTreeMap<String, Index>) -> IndexSet {
-    let mut default = layers.iter().find_map(|l| l.default.clone());
-    // with no default named, the first public CPAN mirror listed (a cpanfile's `mirror
-    // 'https://cpan.metacpan.org'`) is where public CPAN is read from: it's the default,
-    // and public CPAN's services stay on
-    if default.is_none() {
-        default = layers.iter().flat_map(|l| &l.list).find(|i| !i.explicit && public_cpan(&i.url)).cloned();
-    }
+    let default = layers.iter().find_map(|l| l.default.clone());
     let mut list: Vec<Index> = vec![];
     for i in layers.into_iter().flat_map(|l| l.list) {
         if list.iter().any(|x| x.url == i.url) || default.as_ref().is_some_and(|d| d.url == i.url) {
@@ -331,7 +346,7 @@ pub fn toml_with_indexes(old: &str, urls: &[String], config: &crate::bead_toml::
             continue;
         }
         if let Some(why) = bad_toml_url(&url) {
-            return Err(format!("{} can't be saved to bead.toml: it {why}", crate::log::mask_uri_passwords(&url)));
+            return Err(format!("{} can't be saved to bead.toml: it {why}", crate::log::redact_uri(&url)));
         }
         let name = unique_name(&name_for(&url), &taken);
         taken.push(name.clone());
@@ -458,12 +473,21 @@ mod tests {
     fn public_cpan_default() {
         let s = merge(vec![Layer { list: vec![idx("https://cpan.metacpan.org/", "cpanfile"), idx("file:///srv/pan", "cpanfile")], default: None }], BTreeMap::new());
         assert!(!s.replaces_cpan());
-        assert_eq!(s.default_url(), "https://cpan.metacpan.org", "a public CPAN mirror listed is where CPAN is read from");
-        assert_eq!(s.searched().map(|i| i.url.as_str()).collect::<Vec<_>>(), ["file:///srv/pan"]);
-        assert_eq!(s.download_mirrors(), ["file:///srv/pan", "https://cpan.metacpan.org", "https://www.cpan.org", "https://backpan.perl.org"]);
-        assert_eq!(s.archive_urls(Some(CPAN)), CPAN_ARCHIVES);
-        assert_eq!(s.list[0].id.0, "pan");
+        assert_eq!(s.default_url(), CPAN, "a public mirror in the list stays in the list");
+        assert_eq!(s.searched().map(|i| i.url.as_str()).collect::<Vec<_>>(), ["https://cpan.metacpan.org", "file:///srv/pan"], "in the order given");
+        assert_eq!(s.download_mirrors(), ["https://cpan.metacpan.org", "file:///srv/pan", "https://www.cpan.org", "https://backpan.perl.org"]);
+        assert_eq!(s.archive_urls(Some(CPAN)), CPAN_ARCHIVES, "the built-in default: its archive chain");
+        assert_eq!(s.archive_urls(Some("https://cpan.metacpan.org/")), ["https://cpan.metacpan.org"], "a listed index alone, public or not");
+        assert_eq!(s.list[1].id.0, "pan");
         assert_eq!(s.shown(CPAN), "CPAN");
+        // -i https://www.cpan.org -i https://pan.corp: CPAN first
+        let s = merge(vec![Layer { list: vec![idx("https://www.cpan.org", "--index"), idx("https://pan.corp", "--index")], default: None }], BTreeMap::new());
+        assert_eq!(s.searched().map(|i| i.url.as_str()).collect::<Vec<_>>(), ["https://www.cpan.org", "https://pan.corp"]);
+        assert_eq!(s.default, None);
+        // an explicit public default: public CPAN, with the chain after it
+        let s = merge(vec![Layer { list: vec![], default: Some(idx("https://cpan.metacpan.org", "--default-index")) }], BTreeMap::new());
+        assert!(!s.replaces_cpan());
+        assert_eq!(s.archive_urls(Some("https://cpan.metacpan.org")), ["https://cpan.metacpan.org", "https://www.cpan.org", "https://backpan.perl.org"]);
     }
 
     #[test]

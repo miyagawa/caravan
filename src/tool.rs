@@ -226,6 +226,11 @@ fn lowercase_hint(name: &str) -> Option<String> {
     if !bare {
         return None;
     }
+    // with indexes of its own (-i, --default-index, BEAD_INDEX), the name may be a private
+    // one: it's not sent to cpanmetadb, nor refused for not being on CPAN (PER-239)
+    if crate::indexes::outside_project().is_custom() {
+        return None;
+    }
     let http = crate::http::Http::new();
     let known = |m: &str| crate::index::search_cpanmetadb(&http, "https://cpanmetadb.plackperl.org/v1.0/", m, None, false).map(|f| f.is_some());
     if known(name).unwrap_or(true) {

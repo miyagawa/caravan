@@ -89,11 +89,11 @@ impl App {
                 println!("{head}: not from CPAN, no changelog to compare");
                 continue;
             }
-            let read = |p: &str| -> Result<Option<(String, String)>> {
-                let file = self.dist_archive(p, &tmp)?;
+            let read = |side: &ChangeSide| -> Result<Option<(String, String)>> {
+                let file = self.dist_archive(&side.pathname, &side.provides, &tmp)?;
                 Ok(crate::unpack::read_top_file(&file, is_changelog)?.map(|(name, b)| (name, String::from_utf8_lossy(&b).into_owned())))
             };
-            match (read(&o.pathname), read(&n.pathname)) {
+            match (read(o), read(n)) {
                 (Ok(old_log), Ok(Some((name, new_text)))) => {
                     let old_text = old_log.map(|(_, t)| t).unwrap_or_default();
                     let added = changelog_added(&old_text, &new_text, &o.version, &n.version);
@@ -138,16 +138,16 @@ impl App {
                     continue;
                 }
                 let work = tmp.join("code").join(&c.dist);
-                let side = |p: &str, label: String, sub: &str| -> Result<String> {
-                    let file = self.dist_archive(p, &tmp)?;
+                let side = |s: &ChangeSide, label: String, sub: &str| -> Result<String> {
+                    let file = self.dist_archive(&s.pathname, &s.provides, &tmp)?;
                     let into = work.join(sub);
                     std::fs::create_dir_all(&into)?;
                     let root = crate::unpack::unpack(&file, &into, &self.ctx.settings)?;
                     std::fs::rename(&root, work.join(&label))?;
                     Ok(label)
                 };
-                let a = side(&o.pathname, format!("{}-{}", c.dist, o.version), "a")?;
-                let b = side(&n.pathname, format!("{}-{}", c.dist, n.version), "b")?;
+                let a = side(o, format!("{}-{}", c.dist, o.version), "a")?;
+                let b = side(n, format!("{}-{}", c.dist, n.version), "b")?;
                 std::io::Write::flush(&mut std::io::stdout())?;
                 let st = std::process::Command::new("git")
                     .args(["--no-pager", "diff", "--no-index", "--no-prefix", "--"])
@@ -179,9 +179,9 @@ impl App {
     }
 
     /// A snapshot dist's archive: from the download cache, else downloaded into `tmp`.
-    pub(super) fn dist_archive(&self, pathname: &str, tmp: &Path) -> Result<PathBuf> {
+    pub(super) fn dist_archive(&self, pathname: &str, provides: &[String], tmp: &Path) -> Result<PathBuf> {
         // the dist's own mirrors' copies only (PER-176)
-        if let Some(p) = self.cached_archives(pathname).into_iter().next() {
+        if let Some(p) = self.archive_mirrors_for(pathname, Some(provides)).iter().filter_map(|m| crate::engine::mirror_archive(&cache_dir(), m, pathname)).find(|p| p.is_file()) {
             return Ok(p);
         }
         // from the mirrors a build fetches it from: the indexes in order, the default last
@@ -189,7 +189,7 @@ impl App {
         let dest = tmp.join(pathname);
         std::fs::create_dir_all(dest.parent().unwrap())?;
         let mut tried = vec![];
-        for base in self.archive_mirrors(pathname) {
+        for base in self.archive_mirrors_for(pathname, Some(provides)) {
             let url = format!("{}/authors/id/{pathname}", base.trim_end_matches('/'));
             match self.http.download(&url, &dest) {
                 Ok(true) => return Ok(dest),
@@ -257,6 +257,8 @@ pub(super) struct ChangeSide {
     pub(super) pathname: String,
     /// the commit a dist from git was built from
     pub(super) commit: Option<String>,
+    /// the packages that snapshot says it provides: a pin on one says where its archive is
+    pub(super) provides: Vec<String>,
 }
 
 impl SnapshotChange {
@@ -301,17 +303,21 @@ pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot, commits: bool) ->
     // dist name => [old, new] as (distvname, version, pathname); a dist from a url or git
     // has no pathname, so it goes by its snapshot name
     let mut dists: BTreeMap<String, [Option<SideKey>; 2]> = BTreeMap::new();
+    let mut provides: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
     for (i, s) in [old, new].iter().enumerate() {
         for d in &s.dists {
             let info = d.info();
             let key = if info.dist.is_empty() { d.name.clone() } else { info.dist.clone() };
             let commit = d.git.as_ref().filter(|_| commits).map(|g| g.rev.clone());
+            provides.insert((key.clone(), i), d.provides.keys().cloned().collect());
             dists.entry(key).or_default()[i] = Some((info.distvname, info.version, d.pathname.clone(), commit));
         }
     }
     let mut keys: Vec<String> = dists.keys().cloned().collect();
     keys.sort_by_key(|k| k.to_lowercase());
-    let side = |x: &Option<SideKey>| x.as_ref().map(|(_, v, p, c)| ChangeSide { version: v.clone(), pathname: p.clone(), commit: c.clone() });
+    let side = |x: &Option<SideKey>, k: &str, i: usize| {
+        x.as_ref().map(|(_, v, p, c)| ChangeSide { version: v.clone(), pathname: p.clone(), commit: c.clone(), provides: provides.get(&(k.to_string(), i)).cloned().unwrap_or_default() })
+    };
     let mut out = vec![];
     for k in keys {
         let [o, n] = &dists[&k];
@@ -322,7 +328,7 @@ pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot, commits: bool) ->
             (Some(_), Some(_)) => 'M',
             _ => continue,
         };
-        out.push(SnapshotChange { kind, dist: k.clone(), old: side(o), new: side(n) });
+        out.push(SnapshotChange { kind, dist: k.clone(), old: side(o, &k, 0), new: side(n, &k, 1) });
     }
     out
 }

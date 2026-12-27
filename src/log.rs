@@ -403,6 +403,52 @@ pub fn mask_uri_passwords(s: &str) -> String {
     out
 }
 
+/// `mask_uri_passwords`, and each URL's query values and fragment masked too
+/// (`https://pan/x?token=s3cret#frag` -> `https://pan/x?token=*****#*****`): a token in
+/// a query is a password as much as one in the userinfo. For traces and the index
+/// diagnostics, where a URL may come from the command line or the environment.
+pub fn redact_uri(s: &str) -> String {
+    let s = mask_uri_passwords(s);
+    if !s.contains("://") {
+        return s;
+    }
+    let mut out = String::new();
+    let mut rest = s.as_str();
+    while let Some(i) = rest.find("://") {
+        // the URL runs to the next whitespace or quote
+        let end = rest[i..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ')' || c == '>').map_or(rest.len(), |e| i + e);
+        let start = rest[..i].rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-')).map_or(0, |p| p + 1);
+        out.push_str(&rest[..start]);
+        // "URL: error", "URL," and "URL." end before their punctuation
+        let end = start + rest[start..end].trim_end_matches([':', ',', '.', ';']).len();
+        let url = &rest[start..end];
+        let (head, frag) = match url.split_once('#') {
+            Some((h, _)) => (h, Some("*****")),
+            None => (url, None),
+        };
+        match head.split_once('?') {
+            Some((base, q)) => {
+                out.push_str(base);
+                out.push('?');
+                let masked: Vec<String> = q.split('&').map(|kv| match kv.split_once('=') {
+                    Some((k, _)) => format!("{k}=*****"),
+                    None if kv.is_empty() => String::new(),
+                    None => "*****".to_string(),
+                }).collect();
+                out.push_str(&masked.join("&"));
+            }
+            None => out.push_str(head),
+        }
+        if let Some(f) = frag {
+            out.push('#');
+            out.push_str(f);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// URLs in `s` without their userinfo (`https://user:secret@host/` -> `https://host/`), for
 /// what build.log's header records of the command line and the environment, where not even
 /// a masked user name is needed
@@ -452,6 +498,13 @@ pub fn env_for_log(vars: impl Iterator<Item = (String, String)>) -> Vec<String> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn redact_uri_masks_queries() {
+        assert_eq!(super::redact_uri("get https://alice:pw@pan/x?token=s3cret&b=2#f: 404"), "get https://alice:*****@pan/x?token=*****&b=*****#*****: 404");
+        assert_eq!(super::redact_uri("what? https://pan/x/ ok"), "what? https://pan/x/ ok");
+        assert_eq!(super::redact_uri("no url?"), "no url?");
+    }
+
     use super::*;
 
     #[test]

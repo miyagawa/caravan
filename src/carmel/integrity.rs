@@ -26,7 +26,7 @@ impl App {
             }
             // an artifact built before bead recorded hashes: the archive in the download cache
             let got = a.sha256().map(String::from).or_else(|| self.cached_archives(p).first().and_then(|f| crate::perls::sha256_file(f).ok()));
-            match (got, old.get(p).cloned()) {
+            match (got, old.get(&crate::dist::expand_pause_path(p)).cloned()) {
                 (Some(got), Some(want)) if got != want => bail!(
                     "the artifact {} was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; {}\n",
                     a.distname(),
@@ -124,7 +124,7 @@ impl App {
         let old = read_integrity(&path)?;
         let mut new = self.locked_hashes(artifacts)?;
         for p in kept {
-            if let Some(h) = old.get(p) {
+            if let Some(h) = old.get(&crate::dist::expand_pause_path(p)) {
                 new.insert(p.clone(), h.clone());
             }
         }
@@ -164,7 +164,10 @@ pub(super) fn parse_integrity(text: &str) -> Result<HashMap<String, String>, Str
         if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) || p.is_empty() {
             return Err(format!("line {} isn't `<sha256>  <pathname>`", n + 1));
         }
-        if let Some(old) = m.insert(p.to_string(), h.to_ascii_lowercase())
+        // keyed by the full PAUSE path: `AUTHOR/Foo-1.tar.gz` and `A/AU/AUTHOR/Foo-1.tar.gz`
+        // are one archive, with one hash
+        let p = crate::dist::expand_pause_path(p);
+        if let Some(old) = m.insert(p.clone(), h.to_ascii_lowercase())
             && old != h.to_ascii_lowercase()
         {
             return Err(format!("{p} is listed twice, with different hashes"));

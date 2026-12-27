@@ -79,7 +79,7 @@ ok -s $state->child('cache/dists')->visit(sub { $_[1]->{f} = $_[0] if $_[0]->bas
 for my $module (qw(Bead::Test::Escape Bead::Test::Victim Bead::Test::Abs)) {
     $install->($module);
     isnt $app->exit_code, 0, "$module isn't installed";
-    like $app->stderr, qr/Skipping $module in .*Invalid PAUSE path/, "its line is skipped, with a warning";
+    like $app->stderr, qr/line for $module: Invalid PAUSE path/, "its line is an error, naming it" or diag $app->stderr;
 }
 
 # a cpanfile's dist, and a snapshot's pathname, that isn't one is an error naming it

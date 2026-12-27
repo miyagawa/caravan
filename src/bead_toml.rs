@@ -346,7 +346,7 @@ fn index_entries(text: &str, dir: &Path, at: usize, entries: &[Spanned<DeValue>]
                 ("name", DeValue::String(s)) if !s.trim().is_empty() && !s.contains(char::is_whitespace) => name = Some(s.to_string()),
                 ("name", _) => bad.push((l, format!("index name must be a name such as \"corp\", with no spaces, not {}", if let DeValue::String(s) = val { format!("{:?}", s.as_ref()) } else { kind(val).to_string() }))),
                 ("url", DeValue::String(s)) if !s.trim().is_empty() => match crate::indexes::bad_toml_url(s) {
-                    Some(why) => bad.push((l, format!("index url {}: it {why}", crate::log::mask_uri_passwords(s)))),
+                    Some(why) => bad.push((l, format!("index url {}: it {why}", crate::log::redact_uri(s)))),
                     // a directory: next to bead.toml, as distroprefs are
                     None if !s.contains("://") && !s.starts_with("file:") => url = Some(crate::http::file_url(&dir.join(s.to_string()))),
                     None if crate::http::file_url_path(s).is_some_and(|p| p.as_ref().is_ok_and(|p| p.is_relative())) => url = Some(crate::http::file_url(&dir.join(crate::http::file_url_path(s).unwrap().unwrap()))),
@@ -750,7 +750,8 @@ mod tests {
         assert!(e.starts_with("/p/bead.toml:3: index url https://alice:*****@a/: it has a login in it: bead.toml is shared, so put the login in ~/.netrc"), "{e}");
         assert!(!e.contains("s3cret"));
         let e = p("[[index]]\nname = \"a\"\nurl = \"https://a/?token=x\"\n").unwrap_err();
-        assert!(e.contains(":3: index url https://a/?token=x: it has a query"), "{e}");
+        assert!(e.contains(":3: index url https://a/?token=*****: it has a query"), "{e}");
+        assert!(!e.contains("token=x"), "the query's value isn't shown");
         let e = p("[[index]]\nurl = \"https://a/\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: index entry has no name"), "{e}");
         let e = p("[[index]]\nname = \"a\"\n").unwrap_err();

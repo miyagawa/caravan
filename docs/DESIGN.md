@@ -1015,9 +1015,10 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   before parsing as `--cooldown` is, `main::take_indexes`), the environment (`BEAD_INDEX`,
   a comma list, and `BEAD_DEFAULT_INDEX`) and the project (each top-level cpanfile `mirror`
   line in order, then bead.toml's `[[index]]` entries). `IndexSet::merge` joins the layers'
-  lists in that order, deduped by URL, and takes the nearest layer's default; with none, the
-  first public CPAN mirror listed (a cpanfile `mirror 'https://cpan.metacpan.org'`) is where
-  CPAN is read from. A pin (`requires 'X', mirror => URL` without `dist`/`url`/`git`, or
+  lists in that order, deduped by URL, and takes the nearest layer's default. A public CPAN
+  mirror in the list keeps its place (`-i https://www.cpan.org -i https://pan.corp` has CPAN
+  own what both list; a public owner whose latest doesn't fit falls to CPAN's history, not
+  to a later index). A pin (`requires 'X', mirror => URL` without `dist`/`url`/`git`, or
   bead.toml's `[sources]`) sends a module to one index alone; an `explicit = true` index is
   asked only for its pins. bead.toml is checked when read, with `path:line`: duplicate
   names, two defaults, a `[sources]` entry naming no `[[index]]`, a url with a login, query
@@ -1038,9 +1039,18 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   ahead of public CPAN, a name it doesn't list still reaches cpanmetadb and MetaCPAN, which
   is accepted and documented. Downloads (`IndexSet::archive_urls`): a private index's
   release from it alone; public CPAN's from www.cpan.org, cpan.metacpan.org, BackPAN; a
-  snapshot's (index unknown) from the indexes in order, the default last. With any index
-  but the default, `--frozen` requires cpanfile.snapshot.sha256 and an entry for every
-  archive. The download cache stays keyed by mirror namespace and PAUSE path
+  snapshot's (index unknown) from the indexes in order, the default last. Only the default
+  (built in, or named and public) gets the archive chain; a listed or pinned index, public
+  or not, serves its own. With any index but the default, `--frozen` requires
+  cpanfile.snapshot.sha256 and an entry for every archive, checked by the engine when the
+  archive is fetched (`Engine::require_hashes`), before any of its code runs;
+  `BEAD_NO_INTEGRITY=1` turns that off with the rest. A broken 02packages line for a module
+  (`PackagesIndex::lookup_checked`: no path, or not a PAUSE path) is an error on the index
+  that lists it, not absence. A pinned module, or one an index other than public CPAN owns,
+  takes no build from the artifact repository that its index's release doesn't account for,
+  no developer release from MetaCPAN and no older public release for the perl ceiling. Index
+  URLs in traces and diagnostics have their passwords and query values masked
+  (`log::redact_uri`). The download cache stays keyed by mirror namespace and PAUSE path
   (`cache_namespace`; a host root is named by its host only over https without a login, so
   http and https never share). One classifier, `indexes::public_cpan`, replaces the
   engine's, the cooldown's and the Picker's. The front ends keep their flags: cpanm

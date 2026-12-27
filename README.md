@@ -318,7 +318,10 @@ error: no release of Corp::Util on the index corp (https://pan.corp.example) sat
 ```
 
 An index that lists nothing for a module passes it on to the next. One that
-can't be read fails the run, since it might have listed the module.
+can't be read, or whose line for the module is broken, fails the run, since it
+might have listed the module. Indexes keep the order you give them, public
+CPAN mirrors too: with `-i https://www.cpan.org -i https://pan.corp.example/`,
+CPAN owns what both list.
 
 #### Replace public CPAN
 
@@ -384,14 +387,17 @@ is enough.
 
 #### Downloads
 
-A release found on a private index downloads from that index only. One found
-on public CPAN downloads from www.cpan.org, then cpan.metacpan.org, then
-BackPAN, so a release purged from CPAN still installs. A snapshot's release,
+A release found on an index you list, or one a module is pinned to, downloads
+from that index only. One found on the default, public CPAN, downloads from
+www.cpan.org, then cpan.metacpan.org, then BackPAN, so a release purged from
+CPAN still installs. A snapshot's release,
 whose index isn't recorded, is tried on the indexes in order, the default last.
 With any index besides the default, `--frozen` needs a
 [`cpanfile.snapshot.sha256`](#check-archive-integrity) with every archive's
 hash, and fails without one: two indexes may serve different files at the
-same path, and only the hash says which one the snapshot was made with.
+same path, and only the hash says which one the snapshot was made with. An
+archive without its hash is refused as it's downloaded, before any of its code
+runs.
 
 The download cache keeps each index's archives apart, under their PAUSE path
 (`A/AU/AUTHOR/Foo-1.0.tar.gz`). An index that changes the file at a path it

@@ -10,7 +10,10 @@ impl App {
         // mirror-only: the cooldown's dates only for a public CPAN mirror's releases (PER-155)
         let _ = self.sources();
         let lookups = self.lookups();
-        lookups.latest_index().ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
+        // a front end's mirror; the main CLI asks each module's own index below (PER-239)
+        if self.index_set().is_none() {
+            lookups.latest_index().ok_or_else(|| anyhow!("Can't load the CPAN index\n"))?;
+        }
         let cpanfile = self.requirements()?;
         // each dist's latest from the index that owns its main package (PER-239), and that
         // index, whether it's public CPAN's (dated by MetaCPAN)
@@ -134,7 +137,14 @@ impl App {
     /// stable release (`rows`'s, or the pinned one). Informational: the cooldown doesn't
     /// keep one out, but one within it says so, as `rows` do.
     pub(super) fn dev_rows(&self, snapshot: &Snapshot, rows: &[Outdated]) -> Vec<DevRow> {
-        let dists: Vec<&SnapshotDist> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty()).collect();
+        // the main CLI: not a dist pinned to an index or owned by one other than public CPAN,
+        // whose releases are that index's alone (PER-239)
+        let public = |d: &SnapshotDist| {
+            let Some(set) = self.index_set() else { return true };
+            let Some(pkg) = main_package(d) else { return true };
+            set.pin(&pkg).is_none() && self.lookups().latest_checked(&pkg).is_ok_and(|o| o.is_none_or(|o| o.public))
+        };
+        let dists: Vec<&SnapshotDist> = snapshot.dists.iter().filter(|d| !d.pathname.is_empty() && public(d)).collect();
         let names: Vec<String> = dists.iter().map(|d| d.info().dist).collect();
         if !crate::sources::allowed(crate::sources::Service::ReleaseData) {
             eprintln!("! --dev can't check for developer releases: {} (they're on MetaCPAN)", crate::sources::current().why());

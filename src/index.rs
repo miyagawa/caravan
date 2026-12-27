@@ -38,7 +38,7 @@ struct Table {
     body: usize, // offset of the first record (after the header line)
 }
 
-const TABLE_MAGIC: &str = "bead-02packages-table v1";
+const TABLE_MAGIC: &str = "bead-02packages-table v2";
 
 impl PackagesIndex {
     fn new(map: HashMap<String, (String, String)>, sorted: Option<Table>) -> PackagesIndex {
@@ -62,9 +62,22 @@ impl PackagesIndex {
                 continue;
             }
             let mut it = line.split_whitespace();
-            if let (Some(pkg), Some(ver), Some(path)) = (it.next(), it.next(), it.next()) {
+            if let Some(pkg) = it.next() {
+                // a line without a version or a path is kept as a broken entry (`lookup`
+                // skips it, `lookup_checked` says so), unless a whole line lists the package
+                let ver = it.next().unwrap_or("");
+                let path = it.next().unwrap_or("");
+                let broken = path.is_empty();
                 // a package listed twice: the first line, as CPAN::Common::Index and cpm read it
-                map.entry(pkg.to_string()).or_insert((ver.to_string(), path.to_string()));
+                match map.entry(pkg.to_string()) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert((ver.to_string(), path.to_string()));
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut e) if !broken && e.get().1.is_empty() => {
+                        e.insert((ver.to_string(), path.to_string()));
+                    }
+                    _ => {}
+                }
             }
         }
         PackagesIndex::new(map, None)
@@ -135,11 +148,13 @@ impl PackagesIndex {
                 continue;
             }
             let mut it = line.split_whitespace();
-            if let (Some(pkg), Some(ver), Some(path)) = (it.next(), it.next(), it.next()) {
-                recs.push((pkg, ver, path));
+            if let Some(pkg) = it.next() {
+                let ver = it.next().unwrap_or("");
+                recs.push((pkg, ver, it.next().unwrap_or("")));
             }
         }
-        recs.sort_by(|a, b| a.0.cmp(b.0));
+        // a package's first whole line, else its broken one (see `parse`)
+        recs.sort_by(|a, b| a.0.cmp(b.0).then(a.2.is_empty().cmp(&b.2.is_empty())));
         recs.dedup_by(|a, b| a.0 == b.0);
         let mut out = String::with_capacity(text.len());
         out.push_str(&stamp);
@@ -160,6 +175,27 @@ impl PackagesIndex {
         Ok(PackagesIndex::new(HashMap::new(), Some(Table { body: stamp.len() + 1, map: m })))
     }
 
+    /// `lookup`, where a broken line is an error rather than absence: the main CLI's
+    /// indexes own what they list (PER-239), so a broken entry mustn't let a later index
+    /// answer for the package
+    pub fn lookup_checked(&self, package: &str) -> Result<Option<Found>, String> {
+        let (_, p) = match &self.sorted {
+            Some(t) => match t.find(package) {
+                Some(x) => x,
+                None => return Ok(None),
+            },
+            None => match self.map.get(package) {
+                Some((v, p)) => (v.as_str(), p.as_str()),
+                None => return Ok(None),
+            },
+        };
+        if p.is_empty() {
+            return Err(format!("{}'s line for {package} has no version or no path", crate::log::redact_uri(&self.name)));
+        }
+        crate::dist::check_pause_path(p).map_err(|e| format!("{}'s line for {package}: {e}", crate::log::redact_uri(&self.name)))?;
+        Ok(self.lookup(package))
+    }
+
     /// `package`'s line. One whose path isn't a PAUSE path (check_pause_path: `..`, an
     /// absolute path, ...) is skipped, as if it weren't there, with one warning per index
     pub fn lookup(&self, package: &str) -> Option<Found> {
@@ -167,6 +203,10 @@ impl PackagesIndex {
             Some(t) => t.find(package)?,
             None => self.map.get(package).map(|(v, p)| (v.as_str(), p.as_str()))?,
         };
+        // a line without a version or a path: as if it weren't there, as it always was
+        if p.is_empty() {
+            return None;
+        }
         if let Err(e) = crate::dist::check_pause_path(p) {
             if !self.warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 let name = crate::log::mask_uri_passwords(&self.name);

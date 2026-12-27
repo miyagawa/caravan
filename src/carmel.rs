@@ -1513,6 +1513,12 @@ impl App {
     /// The mirrors a build fetches a dist's archive from, in order: the `mirror` of a
     /// cpanfile `dist` pin to it, else the project's
     fn archive_mirrors(&self, pathname: &str) -> Vec<String> {
+        self.archive_mirrors_for(pathname, None)
+    }
+
+    /// `archive_mirrors`, for a dist that provides `provides` (`bead diff`'s side of another
+    /// snapshot); None: what the working snapshot says it provides
+    pub(super) fn archive_mirrors_for(&self, pathname: &str, provides: Option<&[String]>) -> Vec<String> {
         let pinned = self.cpanfile().ok().and_then(|cf| {
             cf.options.values().find(|o| o.dist.as_deref().and_then(|d| crate::dist::check_pause_path(d).ok()).as_deref() == Some(pathname)).and_then(|o| o.mirror.clone())
         });
@@ -1521,7 +1527,10 @@ impl App {
         }
         let Some(set) = self.index_set() else { return self.front_end_mirrors(self.mirror().as_deref()) };
         // a module the dist provides pinned to an index: that index's archive alone
-        let pin = self.snapshot().ok().flatten().and_then(|s| s.dists.iter().find(|d| crate::dist::expand_pause_path(&d.pathname) == crate::dist::expand_pause_path(pathname)).and_then(|d| d.provides.keys().find_map(|p| set.pin(p).map(|i| i.url.clone()))));
+        let pin = match provides {
+            Some(p) => p.iter().find_map(|p| set.pin(p).map(|i| i.url.clone())),
+            None => self.snapshot().ok().flatten().and_then(|s| s.dists.iter().find(|d| crate::dist::expand_pause_path(&d.pathname) == crate::dist::expand_pause_path(pathname)).and_then(|d| d.provides.keys().find_map(|p| set.pin(p).map(|i| i.url.clone())))),
+        };
         match pin {
             Some(url) if !self.ctx.cached => vec![url],
             _ => set.download_mirrors(),
@@ -1640,6 +1649,8 @@ impl App {
     /// --cached (offline, vendor/cache has what it has) or --frozen (the snapshot decides):
     /// the check after the build still stands
     fn picker(&self, snapshot: Option<&Snapshot>, mirror: Option<&str>, rebuild: bool, perl_ceiling: bool) -> std::sync::Arc<crate::resolve::Picker> {
+        // the source policy holds before any lookup the Picker makes, the first walk's too
+        let _ = self.sources();
         let (opts, _, _) = self.engine_options(snapshot.is_some(), mirror, rebuild);
         let mut picker = crate::resolve::Picker::from_options(&opts, cache_dir());
         picker.share_indexes(&self.indexes);
@@ -1671,6 +1682,17 @@ impl App {
             engine.set_core_floor(c);
         }
         if integrity_enabled() {
+            // --frozen from more than one index (PER-239): an archive is checked before its
+            // Makefile.PL runs, so one without its hash never gets that far
+            if self.frozen.get() && is_main_cli() && self.index_set().is_some_and(|s| s.has_others()) {
+                if !self.integrity_path().exists() {
+                    bail!(
+                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it.\n",
+                        self.integrity_path().display()
+                    );
+                }
+                engine.require_hashes();
+            }
             engine.set_integrity(read_integrity(&self.integrity_path())?);
         }
         Ok(Builder { engine, tmp, counted: 0 })
@@ -2069,7 +2091,7 @@ impl App {
         if crate::indexes::for_run(cf.as_ref(), None).is_ok_and(|s| s.searched().any(|i| i.from == "cpanfile")) {
             eprintln!("! {} lists its indexes after the cpanfile's mirror lines: where both have a module, the cpanfile's wins on the next run", path.display());
         }
-        crate::event::say(&format!("Adding the index{} {} to {}", if urls.len() == 1 { "" } else { "es" }, urls.iter().map(|u| crate::log::mask_uri_passwords(u)).collect::<Vec<_>>().join(", "), path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+        crate::event::say(&format!("Adding the index{} {} to {}", if urls.len() == 1 { "" } else { "es" }, urls.iter().map(|u| crate::log::redact_uri(u)).collect::<Vec<_>>().join(", "), path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
         Ok(Some((path, old, new)))
     }
 
@@ -2120,6 +2142,24 @@ impl App {
             drop(guard);
             restore(false)?;
             bail!("{}: {e}\n", p.display());
+        }
+        // the edited files' indexes are checked before the install reads them, which would
+        // exit on a bad one without restoring them
+        if is_main_cli() && !self.ctx.cached {
+            let check = || -> Result<(), String> {
+                let mut cf = CpanFile::load(path, Some(&self.perl().path)).map_err(|e| e.to_string())?;
+                cf.absolute_mirrors(path).map_err(|e| e.to_string())?;
+                let edited = match &toml {
+                    Some((p, _, text)) => Some(crate::bead_toml::parse(p, text)?),
+                    None => None,
+                };
+                crate::indexes::for_run(Some(&cf), edited.as_ref().or(self.ctx.toml())).map(|_| ())
+            };
+            if let Err(e) = check() {
+                drop(guard);
+                restore(toml.is_some())?;
+                bail!("{}\n", e.trim_end());
+            }
         }
         let res = self.cmd_install(&[]);
         drop(guard);
@@ -3302,7 +3342,7 @@ impl App {
                 continue;
             }
             let found = self.cached_archives(pathname);
-            let source = match locked.get(pathname) {
+            let source = match locked.get(&crate::dist::expand_pause_path(pathname)) {
                 Some(want) if !found.is_empty() => Some(found.iter().find(|p| crate::perls::sha256_file(p).is_ok_and(|h| h == *want)).cloned().ok_or_else(|| {
                     anyhow!("No cached copy of {pathname} matches its hash in {} ({want})\n", self.integrity_path().display())
                 })?),
@@ -3318,7 +3358,7 @@ impl App {
                     if !is_main_cli() {
                         println!("Fetching {pathname}");
                     }
-                    self.fetch_archive(pathname, locked.get(pathname))?
+                    self.fetch_archive(pathname, locked.get(&crate::dist::expand_pause_path(pathname)))?
                 }
             };
             let source = source
@@ -3953,6 +3993,12 @@ mod tests {
         assert!(parse_integrity(&format!("{}  X/Foo-1.tar.gz\n", "z".repeat(64))).is_err());
         let two = format!("{h}  X/Foo-1.tar.gz\n{}  X/Foo-1.tar.gz\n", "b".repeat(64));
         assert!(parse_integrity(&two).unwrap_err().contains("listed twice"));
+        // a short PAUSE path is the same archive: keyed by the full one, and a second
+        // spelling with another hash is a conflict
+        let short = parse_integrity(&format!("{h}  ETHER/Try-Tiny-0.32.tar.gz\n")).unwrap();
+        assert_eq!(short.get("E/ET/ETHER/Try-Tiny-0.32.tar.gz"), Some(&h));
+        let both = format!("{h}  ETHER/Try-Tiny-0.32.tar.gz\n{}  E/ET/ETHER/Try-Tiny-0.32.tar.gz\n", "b".repeat(64));
+        assert!(parse_integrity(&both).unwrap_err().contains("listed twice"));
     }
 
     #[test]

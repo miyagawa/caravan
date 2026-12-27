@@ -14,6 +14,8 @@ use Bead::Test::CLI 'carmel';
 use Bead::Test::Web;
 use IO::Socket::INET;
 use Path::Tiny ();
+use Archive::Tar;
+use IO::Compress::Gzip qw(gzip $GzipError);
 
 my $bead = Bead::Test::bead_bin();
 my @kids;
@@ -174,7 +176,7 @@ subtest 'CI swaps public CPAN for a copy of it: --frozen' => sub {
     $lock->spew(join "", grep !/Bead-Test-Corp/, split /^/, $hashes);
     $app->cmd(@offline, $bead, "install", "--frozen", "--default-index", "$archives/");
     isnt $app->exit_code, 0, "an archive without its hash fails";
-    like $app->stderr, qr/has no hash for \S*Bead-Test-Corp-1\.0\.tar\.gz/ or diag $app->stderr;
+    like $app->stderr, qr/Bead-Test-Corp-1\.0\.tar\.gz has no hash in cpanfile\.snapshot\.sha256/ or diag $app->stderr;
     $lock->remove;
     $app->cmd(@offline, $bead, "install", "--frozen", "--default-index", "$archives/");
     isnt $app->exit_code, 0, "so does a missing cpanfile.snapshot.sha256";
@@ -278,6 +280,149 @@ subtest 'bead.toml is checked' => sub {
     $fails->(qq{[[index]]\nname = "a"\nurl = "$login"\n}, qr/bead\.toml:3: .*\.netrc/, "a login in the url");
     unlike $app->stderr, qr/s3cret/, "not shown";
     $fails->("[install]\nmirror-only = true\n", qr/install\.mirror-only is gone: make the mirror the default index/, "mirror-only");
+};
+
+# what the review of the model found (PER-239)
+my $sentinel_dir = Path::Tiny->tempdir;
+my $sentinel = $sentinel_dir->child('ran');
+{
+    # a release whose Makefile.PL leaves a file behind: whether its code ran
+    my $path = $corp_web->release('Bead-Test-Sentinel', '1.0');
+    my $tar = Archive::Tar->new;
+    $tar->add_data("Bead-Test-Sentinel-1.0/Makefile.PL", qq{open my \$f, ">>", "$sentinel"; close \$f;\nuse ExtUtils::MakeMaker; WriteMakefile(NAME => "Bead::Test::Sentinel", VERSION => "1.0");\n});
+    $tar->add_data("Bead-Test-Sentinel-1.0/lib/Bead/Test/Sentinel.pm", qq{package Bead::Test::Sentinel;\nour \$VERSION = "1.0";\n1;\n});
+    $tar->write("$corp_web->{dir}/cpan.metacpan.org/authors/id/$path", COMPRESS_GZIP) or die $tar->error;
+}
+
+subtest '--frozen refuses an archive without its hash before running it' => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$corp/';\nrequires 'Bead::Test::Sentinel';\n");
+    $app->cmd_ok($bead, "install", "--default-index", $cpan);
+    ok -e $sentinel, "its Makefile.PL ran on the install";
+    $sentinel->remove;
+    $app->dir->child($_)->remove_tree({ safe => 0 }) for 'local', '.state';
+    my $lock = $app->dir->child('cpanfile.snapshot.sha256');
+    $lock->spew(join "", grep !/Bead-Test-Sentinel/, $lock->lines);
+    $app->cmd($bead, "install", "--frozen", "--default-index", $cpan);
+    isnt $app->exit_code, 0, "refused";
+    like $app->stderr, qr/Bead-Test-Sentinel-1\.0\.tar\.gz has no hash in cpanfile\.snapshot\.sha256/ or diag $app->stderr;
+    ok !-e $sentinel, "and its Makefile.PL never ran";
+};
+
+subtest "a build of another index's release doesn't stand in for an owned module" => sub {
+    my $home = Path::Tiny->tempdir;
+    # another project builds CPAN's Shared 1.4 into the shared artifact repository
+    my $other = cli(clean => 1);
+    $other->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Shared';\n");
+    $other->cmd_ok("env", "BEAD_HOME=$home", $bead, "install");
+    is $version->($other, 'Bead::Test::Shared'), "1.4";
+    # here the corp index owns Shared, at 1.2
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$corp/';\nmirror '$cpan';\nrequires 'Bead::Test::Shared', '1.3';\n");
+    $app->cmd("env", "BEAD_HOME=$home", $bead, "install");
+    isnt $app->exit_code, 0, "the cached 1.4 isn't taken";
+    like $app->stderr, qr/that index lists Bead::Test::Shared/ or diag $app->stderr;
+};
+
+subtest 'a pinned module the index lacks: nothing public is asked' => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Pinned', '>= 1.0', mirror => '$corp/';\n");
+    $net_seen->spew("");
+    $app->cmd(@offline, $bead, "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/Bead::Test::Pinned isn't on the index \Q$corp\E/ or diag $app->stderr;
+    is_deeply $public->(), [], "no cpanmetadb or MetaCPAN" or diag @{$public->()};
+};
+
+subtest 'a developer release is asked of MetaCPAN only for what CPAN owns' => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$corp/';\nrequires 'Bead::Test::Corp', dev => 1;\n");
+    $net_seen->spew("");
+    $app->cmd_ok(@offline, $bead, "install");
+    is_deeply $public->(), [], "the corp index owns it: MetaCPAN isn't asked" or diag @{$public->()};
+    is $version->($app, 'Bead::Test::Corp'), "1.0";
+};
+
+subtest 'a broken line on an index is an error, not absence' => sub {
+    my $bad = Path::Tiny->tempdir;
+    $bad->child('modules')->mkpath;
+    my $text = "File: 02packages.details.txt\nLine-Count: 2\n\n" . sprintf("%-40s %s  %s\n", 'Bead::Test::Public', '1.0', '../bad.tar.gz') . "Bead::Test::Pinned 1.0\n";
+    gzip \$text => $bad->child('modules/02packages.details.txt.gz')->stringify or die $GzipError;
+    my $app = cli(clean => 1);
+    for my $m ('Bead::Test::Public', 'Bead::Test::Pinned') {
+        $app->write_cpanfile("mirror 'file://$bad';\nmirror '$cpan';\nrequires '$m';\n");
+        $app->cmd($bead, "install");
+        isnt $app->exit_code, 0, "$m: CPAN's isn't taken";
+        like $app->stderr, qr/line for \Q$m\E/ or diag $app->stderr;
+    }
+};
+
+subtest 'list --outdated for modules pinned to their index: nothing public' => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Corp', mirror => '$corp/';\n");
+    $app->cmd_ok($bead, "install");
+    $net_seen->spew("");
+    $app->cmd(@offline, $bead, "list", "--outdated", "--dev");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is_deeply $public->(), [], "no CPAN index, cpanmetadb or MetaCPAN" or diag @{$public->()};
+};
+
+subtest 'bead add restores both files when the indexes conflict' => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Corp', mirror => '$corp/';\n");
+    $app->write_file('bead.toml', qq{[[index]]\nname = "other"\nurl = "$proxy/"\nexplicit = true\n\n[sources]\n"Bead::Test::Corp" = { index = "other" }\n});
+    my %before = map { $_ => $app->dir->child($_)->slurp_raw } 'cpanfile', 'bead.toml';
+    $app->cmd($bead, "add", "-i", "$archives/", "Bead::Test::Pinned");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/Bead::Test::Corp/ or diag $app->stderr;
+    is $app->dir->child($_)->slurp_raw, $before{$_}, "$_ as it was" for 'cpanfile', 'bead.toml';
+};
+
+subtest 'a relative index directory is taken from where bead runs' => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Corp';\n");
+    my $sub = $app->dir->child('sub');
+    $sub->mkpath;
+    system("cp", "-R", "$corp_web->{dir}/cpan.metacpan.org", "$sub/pan") == 0 or die;
+    $app->cmd_in_dir('sub', $bead, "install", "-i", "pan");
+    is $app->exit_code, 0, "-i pan from sub/" or diag $app->stderr;
+};
+
+subtest 'traces keep an index login out' => sub {
+    (my $login = "$corp/") =~ s{http://}{http://alice:s3cret\@};
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Corp';\n");
+    $app->cmd("env", "BEAD_TRACE=1", $bead, "install", "-i", $login);
+    is $app->exit_code, 0 or diag $app->stderr;
+    unlike $app->stderr, qr/s3cret/, "not in a trace line";
+    like $app->stderr, qr/alice:\*\*\*\*\*\@/, "masked";
+};
+
+subtest 'bead tool install with an index of its own: the name stays private' => sub {
+    my $app = cli(clean => 1);
+    $net_seen->spew("");
+    $app->cmd(@offline, "BEAD_HOME=" . $app->dir->child('home'), $bead, "tool", "install", "--default-index", "$corp/", "corptool");
+    unlike $app->stderr, qr/there's no module corptool on CPAN/ or diag $app->stderr;
+    is_deeply [grep /cpanmetadb/, @{$public->()}], [], "cpanmetadb isn't asked" or diag @{$public->()};
+};
+
+subtest "bead diff fetches an old release from the index it's pinned to" => sub {
+    plan skip_all => "no git" unless `git --version` =~ /git/;
+    my $app = cli(clean => 1);
+    my @git = ("git", "-C", $app->dir->stringify, "-c", "user.name=t", "-c", "user.email=t\@t");
+    $app->write_file('bead.toml', qq{[[index]]\nname = "corp"\nurl = "$corp/"\nexplicit = true\n\n[sources]\n"Bead::Test::Corp" = { index = "corp" }\n});
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Corp';\n");
+    $app->cmd_ok($bead, "install");
+    system(@git, "init", "-q") == 0 && system(@git, "add", "cpanfile", "cpanfile.snapshot") == 0 && system(@git, "commit", "-qm", "one") == 0 or die;
+    $corp_web->release('Bead-Test-Corp', '2.0');
+    $app->dir->child('.state/cache/sources')->remove_tree({ safe => 0 });
+    $app->cmd_ok($bead, "update");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Corp-2\.0$/m;
+    $app->dir->child('.state/cache/dists')->remove_tree({ safe => 0 });
+    $asked->($corp_seen, 1);
+    $app->cmd_ok($bead, "diff");
+    like $app->stdout, qr/^Bead-Test-Corp 1\.0 -> 2\.0: no changelog$/m, "both archives read" or diag $app->stdout, $app->stderr;
+    ok +(grep /Bead-Test-Corp-1\.0\.tar\.gz$/, @{$asked->($corp_seen)}), "the old one from the corp index";
 };
 
 done_testing;
