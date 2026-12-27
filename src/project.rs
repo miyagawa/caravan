@@ -3274,7 +3274,12 @@ impl App {
         };
         pkgs.retain(|_, (_, p)| !p.is_empty());
         let cache = cache_dir().join("dists");
-        let target = PathBuf::from("vendor/cache");
+        // next to the cpanfile, where install --cached reads it (`mirror`), wherever the
+        // command was run from
+        let target = match std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+            Some(dir) if dir != cwd() => dir.join("vendor/cache"),
+            _ => PathBuf::from("vendor/cache"),
+        };
         let locked = if integrity_enabled() { read_integrity(&self.integrity_path())? } else { HashMap::new() };
         // each mirror caches into its own directory: the dist's mirrors' are looked through
         // in order, and when the lock has the archive's hash, the copy that matches it
