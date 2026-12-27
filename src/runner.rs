@@ -22,6 +22,9 @@ pub struct Spec {
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     pub env_remove: Vec<String>,
+    /// cpanm --interactive's configure: the command reads bead's stdin and stays in its
+    /// process group (the terminal's foreground one), and its output is shown as it comes
+    pub interactive: bool,
 }
 
 // Build commands run in their own process groups (so a timeout can kill everything they
@@ -449,8 +452,10 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
-    cmd.stdin(Stdio::null());
-    cmd.process_group(0);
+    if !spec.interactive {
+        cmd.stdin(Stdio::null());
+        cmd.process_group(0);
+    }
 
     // capture stdout and stderr through one pipe (order preserved), read by a thread, not
     // in a temp file: builds writing their output to a file run ~3x slower (Moose's XS
@@ -458,7 +463,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     // With -v (cpanm's) or -vv (the main CLI's), the output goes to the terminal as it comes, the
     // command's stdout to stdout and its stderr to stderr, and into build.log too, as cpanm
     // tees it there
-    let verbose = log.verbose;
+    let verbose = log.verbose || spec.interactive;
     let mut readers: Vec<(std::io::PipeReader, Option<bool>)> = vec![];
     if !verbose {
         if let Ok((r, w)) = std::io::pipe()
@@ -626,7 +631,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         for verbose in [false, true] {
             let log = Logger::new(&dir.join("build.log"), true, verbose, crate::event::Ui::Compat).unwrap();
-            let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![] };
+            let spec = Spec { argv: Argv::List(vec!["true".into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false };
             let started = std::time::Instant::now();
             assert!(matches!(run(&log, &spec, None), Outcome::Ok));
             assert!(started.elapsed() < Duration::from_secs(1), "verbose={verbose}: {:?}", started.elapsed());
@@ -643,7 +648,7 @@ mod tests {
         let log = Logger::new(&dir.join("build.log"), true, false, crate::event::Ui::Compat).unwrap();
         let pidfile = dir.join("pid");
         let script = format!("(trap '' TERM; sleep 30) & echo $! > {}; while :; do echo still going; sleep 0.1; done", pidfile.display());
-        let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![] };
+        let spec = Spec { argv: Argv::Shell(script), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false };
         let started = std::time::Instant::now();
         assert!(matches!(run(&log, &spec, Some(Duration::from_secs(1))), Outcome::TimedOut));
         let took = started.elapsed();
@@ -692,7 +697,7 @@ mod tests {
         let log = Logger::new(&path, true, false, crate::event::Ui::Compat).unwrap();
         let read = || std::fs::read_to_string(&path).unwrap();
         // while it runs
-        let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![] };
+        let spec = Spec { argv: Argv::Shell("echo early; sleep 2; echo done".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false };
         std::thread::scope(|sc| {
             let h = sc.spawn(|| run(&log, &spec, None));
             std::thread::sleep(Duration::from_millis(1000));
@@ -704,7 +709,7 @@ mod tests {
         // background probe): the diagnostic is in the log, not lost
         let _ = std::fs::write(&path, "");
         let log = Logger::new(&path, true, false, crate::event::Ui::Compat).unwrap();
-        let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![] };
+        let spec = Spec { argv: Argv::Shell("echo configuring; (sleep 3; echo 'OS unsupported') & exit 1".into()), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false };
         assert!(matches!(run(&log, &spec, None), Outcome::Failed));
         assert!(take_last_failure().unwrap().ends_with("configuring"));
         std::thread::sleep(Duration::from_millis(2000));

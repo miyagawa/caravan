@@ -3410,7 +3410,7 @@ impl Engine {
             Some(a) if !a.is_empty() => Argv::Shell(format!("{} {}", argv.iter().map(|s| runner::shell_quote(s)).collect::<Vec<_>>().join(" "), a)),
             _ => Argv::List(argv),
         };
-        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![] }
+        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![], interactive: false }
     }
 
     /// Whether the current thread's work is on a configure dependency's path.
@@ -3480,7 +3480,7 @@ impl Engine {
 
     /// Run a configure or test command (the step that runs it holds a build slot)
     fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
-        let t = if timeout > 0 && !self.opts.verbose { Some(Duration::from_secs(timeout)) } else { None };
+        let t = if timeout > 0 && !self.opts.verbose && !spec.interactive { Some(Duration::from_secs(timeout)) } else { None };
         runner::run(&self.log, spec, t)
     }
 
@@ -3550,7 +3550,10 @@ impl Engine {
 
         if dir.join("Build.PL").exists() {
             job.chat("Running Build.PL\n");
-            let spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
+            let mut spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
+            // --interactive: the script asks its questions on the terminal, as under cpanm,
+            // which runs it verbose and without a timeout
+            spec.interactive = self.opts.interactive;
             match self.run_step(&spec, self.opts.timeouts().configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
                 Outcome::TimedOut => self.timed_out(job, self.opts.timeouts().configure),
@@ -3561,7 +3564,10 @@ impl Engine {
         }
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
             job.chat("Running Makefile.PL\n");
-            let spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
+            let mut spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
+            // --interactive: the script asks its questions on the terminal, as under cpanm,
+            // which runs it verbose and without a timeout
+            spec.interactive = self.opts.interactive;
             match self.run_step(&spec, self.opts.timeouts().configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
                 Outcome::TimedOut => self.timed_out(job, self.opts.timeouts().configure),

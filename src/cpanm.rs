@@ -71,5 +71,9 @@ pub fn main(args: &[String]) -> ExitCode {
     }
     let home = std::env::var_os("PERL_CPANM_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".cpanm"));
     opts.cpanm_log = true;
+    // one configure script at a time has the terminal
+    if opts.interactive {
+        opts.jobs = 1;
+    }
     run_engine(opts, home)
 }
