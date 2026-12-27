@@ -652,8 +652,7 @@ impl Http {
 fn say_once(key: String, text: impl FnOnce() -> String) {
     static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
     if SAID.lock().unwrap().get_or_insert_default().insert(key) && !crate::event::errors_only() {
-        let text = text();
-        crate::event::above_line(|| eprintln!("{text}"));
+        crate::event::warn(&text());
     }
 }
 

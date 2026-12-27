@@ -136,6 +136,12 @@ pub fn say(text: &str) {
     above_line(|| print_to(&t, true));
 }
 
+/// A warning or a note from below the command lines (an index line skipped, a mirror that
+/// can't be reached): a line on stderr, above the status line, whatever the renderer
+pub fn warn(text: &str) {
+    above_line(|| eprintln!("{text}"));
+}
+
 /// Whether to colour what goes to a stream (`tty`: it's a terminal): not with a non-empty
 /// NO_COLOR, CLICOLOR=0 or TERM=dumb; a non-empty CLICOLOR_FORCE other than 0 forces it
 pub fn color_ok(tty: bool) -> bool {

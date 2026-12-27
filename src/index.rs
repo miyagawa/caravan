@@ -221,7 +221,7 @@ impl PackagesIndex {
         if let Err(e) = crate::dist::check_pause_path(p) {
             if !self.warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 let name = crate::log::mask_uri_passwords(&self.name);
-                crate::event::above_line(|| eprintln!("! Skipping {package} in {name}: {e}. Other such lines in it are skipped too."));
+                crate::event::warn(&format!("! Skipping {package} in {name}: {e}. Other such lines in it are skipped too."));
             }
             return None;
         }
@@ -307,7 +307,7 @@ pub(crate) fn pause_path_ok(source: &str, package: &str, distfile: &str) -> bool
     match crate::dist::check_pause_path(distfile) {
         Ok(_) => true,
         Err(e) => {
-            crate::event::above_line(|| eprintln!("! Skipping {source}'s answer for {package}: {e}"));
+            crate::event::warn(&format!("! Skipping {source}'s answer for {package}: {e}"));
             false
         }
     }

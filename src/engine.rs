@@ -75,7 +75,7 @@ impl Dep {
         self.original_version = Some(self.version.clone());
         if reqs.try_add(&self.module, &self.version).is_err() {
             // a warning; CPAN::Meta::Check reports the real error later
-            crate::event::above_line(|| eprintln!("Can't merge requirements for {}: '{}' and '{}'", self.module, self.version, reqs.get(&self.module).unwrap_or("0")));
+            crate::event::warn(&format!("Can't merge requirements for {}: '{}' and '{}'", self.module, self.version, reqs.get(&self.module).unwrap_or("0")));
         }
         self.version = reqs.map.get(&self.module).cloned().unwrap_or_else(|| self.version.clone());
     }
@@ -3061,7 +3061,7 @@ impl Engine {
             if job.tests_failed {
                 self.tests_failed.lock().unwrap().extend([stuff.to_string(), distname.clone()]);
             }
-            let msg = failure_message(stuff, &self.log.path.display().to_string(), self.opts.test_only, job.tests_failed, crate::event::verbosity().is_some(), self.opts.force_flag);
+            let msg = failure_message(stuff, &self.log.path.display().to_string(), self.opts.test_only, job.tests_failed, self.opts.ui == crate::event::Ui::MainCli, self.opts.force_flag);
             job.fail(&msg, true);
             DepOutcome::Failed
         };

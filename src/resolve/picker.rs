@@ -1295,7 +1295,7 @@ impl Picker {
             && SAID.lock().unwrap().get_or_insert_default().insert(mirror.to_string())
         {
             // e names the index's url
-            crate::event::above_line(|| eprintln!("! Can't fetch the mirror's index: {e}\n! Looking modules up on CPAN instead; downloads still try the mirror first"));
+            crate::event::warn(&format!("! Can't fetch the mirror's index: {e}\n! Looking modules up on CPAN instead; downloads still try the mirror first"));
         }
         r
     }

@@ -42,6 +42,18 @@ impl Front {
         self != Front::Main
     }
 
+    /// The command the user ran, for the commands a message suggests (`bead install`,
+    /// `carmel install`)
+    pub(crate) fn prog(self) -> &'static str {
+        match self {
+            Front::Main => "bead",
+            Front::Cpanm => "cpanm",
+            Front::Cpm => "cpm",
+            Front::Carmel => "carmel",
+            Front::Carton => "carton",
+        }
+    }
+
     /// The full stop that ends an error message the main CLI shares with the front ends:
     /// theirs keep it, the main CLI's style has none
     pub(crate) fn full_stop(self) -> &'static str {

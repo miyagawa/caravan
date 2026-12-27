@@ -958,18 +958,20 @@ impl App {
 
     /// Running as the carmel front end: neither carton's nor the main CLI
     fn is_carmel(&self) -> bool {
-        self.carton.is_none() && !self.front.is_main()
+        self.front == Front::Carmel
     }
 
     /// The command the user ran, for the commands an error suggests: `bead` for the main
     /// CLI, `carmel` or `carton` under those front ends
     fn prog(&self) -> &'static str {
-        if self.front.is_main() {
-            "bead"
-        } else if self.carton.is_some() {
-            "carton"
-        } else {
-            "carmel"
+        self.front.prog()
+    }
+
+    /// A line of the front ends' progress, as Carmel prints it (`---> Installing
+    /// modules...`); the main CLI has its status line and summary instead
+    fn progress(&self, line: &str) {
+        if self.front.is_compat() {
+            println!("---> {line}");
         }
     }
 
@@ -1104,8 +1106,7 @@ impl App {
                 missing_err = Some(if self.carton.is_some() {
                     format!("Can't find {m} => {v}\nYou need to run `carton install` first to get the modules installed.\n{hint}")
                 } else {
-                    let install = if self.front.is_main() { "bead install" } else { "carmel install" };
-                    format!("Can't find an artifact for {m} => {v}\nYou need to run `{install}` first to get the modules installed and artifacts built.\n{hint}")
+                    format!("Can't find an artifact for {m} => {v}\nYou need to run `{} install` first to get the modules installed and artifacts built.\n{hint}", self.prog())
                 });
             }
         })?;
@@ -1663,9 +1664,7 @@ impl App {
         match snapshot {
             Some(s) => self.update_dependencies(self.requirements()?, Some(&s)),
             None => {
-                if !self.front.is_main() {
-                    println!("---> Installing modules...");
-                }
+                self.progress("Installing modules...");
                 self.update_or_install(None, &[])
             }
         }
@@ -1969,9 +1968,7 @@ impl App {
         let snapshot = self.snapshot()?.ok_or_else(|| {
             if self.front.is_main() { anyhow!("There's no cpanfile.snapshot to update yet: run `bead install` first\n") } else { anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n") }
         })?;
-        if !self.front.is_main() {
-            println!("---> Checking updates...");
-        }
+        self.progress("Checking updates...");
         self.full_update.set(args.is_empty());
         self.update_or_install(Some(&snapshot), args)?;
         if self.front.is_main() && crate::audit::passive_enabled() {
@@ -2325,9 +2322,7 @@ impl App {
             self.rollout_into(local, &runtime, false)?;
         } else if sync_local {
             // local/ was rolled out before: keep it in sync (Carmel #93)
-            if !self.front.is_main() {
-                println!("---> Updating the rolled out local/");
-            }
+            self.progress("Updating the rolled out local/");
             self.rollout_into(local, &runtime, false)?;
         }
         publication.publish()?;
@@ -2467,7 +2462,7 @@ impl App {
                 if stalled {
                     bail!("! Couldn't build test dependencies: {}\n{}", keys.join(", "), self.unexplained_fetch_failures(&Requirements::default()).concat());
                 }
-                println!("{}Building test dependencies: {}", if self.front.is_main() { "" } else { "---> " }, keys.join(", "));
+                println!("{}Building test dependencies: {}", self.front.progress_prefix(), keys.join(", "));
             } else if self.frozen.get()
                 && let Some(s) = snapshot
             {
@@ -2543,9 +2538,7 @@ impl App {
                     self.prog()
                 );
             }
-            if !self.front.is_main() {
-                println!("---> Installing new dependencies: {}", new.map.keys().cloned().collect::<Vec<_>>().join(", "));
-            }
+            self.progress(&format!("Installing new dependencies: {}", new.map.keys().cloned().collect::<Vec<_>>().join(", ")));
             asked.extend(new.map.iter().map(|(m, v)| (m.clone(), v.clone())));
             let b = match &mut builder {
                 Some(b) => b,
