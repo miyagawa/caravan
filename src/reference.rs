@@ -103,6 +103,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     internal("BEAD_TEST_SITE_DIR", "Test hook: an install base standing in for every perl's site library."),
     internal("BEAD_TEST_HOLD_RESOLVE", "Test hook: holds a module's lookup open."),
     internal("BEAD_TEST_PANIC_INSTALL", "Test hook: a task that panics."),
+    internal("BEAD_TEST_PANIC_DONE", "Test hook: a panic between a task's steps."),
     internal("BEAD_TEST_02PACKAGES", "Test hook: a real 02packages file for a unit test."),
     internal("BEAD_UNPACK_BENCH", "Test hook: a directory of archives for the unpack benchmark."),
 ];
