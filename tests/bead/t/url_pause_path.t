@@ -20,7 +20,13 @@ for my $name (qw(one two)) {
     my $root = $dir->child($name);
     my $authors = $root->child('authors/id/L/LO/LOCAL');
     $authors->mkpath;
-    system("tar", "-C", $dir->child("build"), "-czf", $authors->child("Bead-Test-UrlPause-1.tar.gz"), "Bead-Test-UrlPause-1") == 0 or die;
+    # one archive on both mirrors, byte for byte: another archive under the same PAUSE path
+    # is another build (url_pause_path_other_host.t)
+    if ($name eq 'one') {
+        system("tar", "-C", $dir->child("build"), "-czf", $authors->child("Bead-Test-UrlPause-1.tar.gz"), "Bead-Test-UrlPause-1") == 0 or die;
+    } else {
+        $dir->child('one/authors/id/L/LO/LOCAL/Bead-Test-UrlPause-1.tar.gz')->copy($authors->child("Bead-Test-UrlPause-1.tar.gz"));
+    }
     $root->child('modules')->mkpath;
     my $text = "File: 02packages.details.txt\nLine-Count: 1\n\n" . sprintf("%-40s %s  %s\n", "Bead::Test::UrlPause", 1, "L/LO/LOCAL/Bead-Test-UrlPause-1.tar.gz");
     gzip \$text => $root->child('modules/02packages.details.txt.gz')->stringify or die $GzipError;

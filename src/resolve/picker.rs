@@ -1811,8 +1811,12 @@ fn pin_source(from: &str) -> String {
 
 /// `Dist::cpan`, or the job fails with what's wrong with `path` (`what` gave it)
 fn cpan_dist(job: &mut Job, what: &str, path: &str, url: Option<String>, mirrors: &[String]) -> Option<Dist> {
+    let from_url = url.is_some();
     match Dist::cpan(path, url, mirrors) {
-        Ok(d) => Some(d),
+        Ok(mut d) => {
+            d.from_url = from_url;
+            Some(d)
+        }
         Err(e) => {
             job.fail(&format!("{what}: {e}"), true);
             None

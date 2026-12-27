@@ -41,6 +41,10 @@ pub struct Dist {
     /// a cpanfile `url`'s dist: the url (a file's or a directory's as its real path), which
     /// its build records as what it was made from, for the resolver's `url` pin
     pub asked: Option<String>,
+    /// named by a URL (a target, or a cpanfile `url`) that has a PAUSE path, not found in an
+    /// index: `uris` is that URL alone. On a host that isn't public CPAN, a build of the
+    /// PAUSE release is used only when it was made from the same bytes (`Engine::prebuilt`)
+    pub from_url: bool,
 }
 
 impl Dist {
@@ -65,6 +69,7 @@ impl Dist {
             prebuilt: None,
             exclusive: false,
             asked: None,
+            from_url: false,
         }
     }
 

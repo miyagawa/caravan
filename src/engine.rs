@@ -1577,10 +1577,61 @@ impl Engine {
     /// never stands in for a plain one
     fn store_owner(&self, dist: &Dist, cpanid: &str) -> String {
         let owner = if cpanid.is_empty() { source_owner(dist) } else { cpanid.to_string() };
-        match crate::distroprefs::build_key(self.build_options(dist), self.pref(dist).as_deref()) {
+        let keyed = |owner: &str| match crate::distroprefs::build_key(self.build_options(dist), self.pref(dist).as_deref()) {
             Some(k) => format!("{owner}@{k}"),
-            None => owner,
+            None => owner.to_string(),
+        };
+        let usual = keyed(&owner);
+        // a URL's archive that isn't the one the release's build there was made from: its
+        // own build, beside it
+        if !cpanid.is_empty()
+            && let Some(repo) = &self.opts.artifact_repo
+            && let Ok(dir) = crate::store::artifact_dir(repo, &usual, &dist.distvname)
+            && dir.join("blib/meta/install.json").is_file()
+            && let Some(Some(got)) = self.url_sha256(dist)
+            && crate::store::Artifact::load(&dir).is_ok_and(|a| a.sha256() != Some(got.as_str()))
+        {
+            return keyed(&format!("{owner}@url-{}", &got[..got.len().min(12)]));
         }
+        usual
+    }
+
+    /// For a dist named by a URL with a PAUSE path on a host that isn't public CPAN
+    /// (`Dist::from_url`): the sha256 of the archive there, fetched into the download cache
+    /// when it isn't in it yet, so it's downloaded once. Another host may serve another
+    /// archive under a release's name, so a build of that release is used only when it was
+    /// made from these bytes. None: not such a dist. Some(None): the archive can't be had
+    /// (the fetch step says why; a URL that failed isn't asked again here). Asked only
+    /// where there's a build to compare with, so a dist that's built anyway is fetched by
+    /// its fetch step alone.
+    fn url_sha256(&self, dist: &Dist) -> Option<Option<String>> {
+        let uri = dist.uris.first().filter(|u| dist.from_url && dist.pathname.is_some() && cache_namespace(u) != "cpan")?;
+        if let Some(Ok(file)) = crate::http::file_url_path(uri) {
+            return Some(archive_sha256(&file));
+        }
+        let Some(c) = self.cache_entry(dist, uri) else { return Some(None) };
+        if !std::fs::metadata(&c).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            static FAILED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+            let failed = FAILED.get_or_init(Default::default);
+            if failed.lock().unwrap().contains(uri.as_str()) {
+                return Some(None);
+            }
+            if let Some(parent) = c.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let tmp = crate::atomic::temp_path(&c);
+            let got = {
+                let _g = self.fetch_sem.acquire();
+                self.http.download(uri, &tmp)
+            };
+            if matches!(got, Ok(true)) {
+                let _ = crate::platform::rename(&tmp, &c);
+            } else {
+                failed.lock().unwrap().insert(uri.clone());
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Some(archive_sha256(&c))
     }
 
     /// The distroprefs document for this dist (CPAN.pm's, for a CPAN release): the first
@@ -1654,7 +1705,17 @@ impl Engine {
             return None;
         }
         let dir = crate::store::artifact_dir(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname).ok()?;
-        dir.join("blib/meta/install.json").is_file().then_some(dir).filter(|d| self.has_wanted_man_pages(d) && self.passes_lock(d, dist))
+        dir.join("blib/meta/install.json").is_file().then_some(dir).filter(|d| self.has_wanted_man_pages(d) && self.passes_lock(d, dist) && self.built_from_url_archive(d, dist))
+    }
+
+    /// A dist named by a URL off public CPAN: whether the build at `dir` was made from the
+    /// archive at that URL (`url_sha256`). True for any other dist.
+    fn built_from_url_archive(&self, dir: &Path, dist: &Dist) -> bool {
+        match self.url_sha256(dist) {
+            None => true,
+            Some(None) => false,
+            Some(Some(got)) => crate::store::Artifact::load(dir).is_ok_and(|a| a.sha256() == Some(got.as_str())),
+        }
     }
 
     /// With man pages asked for (`--man-pages`): whether the build in the artifact repository
@@ -4001,6 +4062,43 @@ fn access_w(p: &Path) -> bool {
 /// credentials) is its host and path plus a hash of the whole base URL, scheme and
 /// credentials included, which never appear in the name: http://host and https://host
 /// may serve different files under one path, so they don't share.
+/// The sha256 of an archive file; None when it can't be read. Kept for the run once read.
+fn archive_sha256(file: &Path) -> Option<String> {
+    static SEEN: std::sync::OnceLock<Mutex<HashMap<PathBuf, String>>> = std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(h) = seen.lock().unwrap().get(file) {
+        return Some(h.clone());
+    }
+    let h = crate::perls::sha256_file(file).ok()?;
+    seen.lock().unwrap().insert(file.to_path_buf(), h.clone());
+    Some(h)
+}
+
+/// For the resolver's `url` pin: whether a build of the PAUSE release `pathname` may stand
+/// for the archive at `url`, which has that PAUSE path. On public CPAN it's the release.
+/// On any other host it is only when the download cache has the URL's archive and the
+/// build was made from the same bytes; else the engine fetches it and decides
+/// (`Engine::prebuilt`).
+pub(crate) fn url_archive_is(url: &str, pathname: &str, sha256: Option<&str>) -> bool {
+    if url.contains("://") && cache_namespace(url) == "cpan" {
+        return true;
+    }
+    let file = match crate::http::file_url_path(url) {
+        Some(Ok(f)) => Some(f),
+        Some(Err(_)) => None,
+        // a file's url as the pin has it (`local_url`): its path
+        None if !url.contains("://") => Some(PathBuf::from(url)),
+        None => {
+            let root = crate::cache_dir().join("dists");
+            crate::dist::contained(&root, &root.join(cache_namespace(url)).join(crate::dist::expand_pause_path(pathname))).ok()
+        }
+    };
+    match (file.and_then(|f| archive_sha256(&f)), sha256) {
+        (Some(got), Some(built)) => got == built,
+        _ => false,
+    }
+}
+
 fn cache_namespace(uri: &str) -> String {
     let base = uri.split("/authors/id/").next().unwrap_or(uri);
     let (scheme, rest) = base.split_once("://").unwrap_or(("", base));
