@@ -1,5 +1,7 @@
 # bead: after a failed install, a dist whose own build failed is reported with its build log,
-# and one that stopped because what it needs failed says so, after the cause.
+# and one that stopped because what it needs failed says so, after the cause. A configure or
+# build failure doesn't suggest --force, which can't help; failed tests say so, with -f where
+# the command takes it.
 use strict;
 use Test::More;
 use File::Temp ();
@@ -42,5 +44,46 @@ unlike $err, qr/isn't on CPAN/, "a cpanfile url isn't looked up on CPAN";
 my @tails = $err =~ /^---> (.+) failed\. The end of its build log:$/mg;
 is_deeply \@tails, ["Configuring Bead-Broken-0.01"], "the configure step's tail, once" or diag $err;
 like $err, qr/^  \| this dist does not build/m;
+unlike $err, qr/--force|-f\b/, "a configure failure suggests no --force";
+
+# make fails: no --force either
+my $nomake = dist("Bead-NoMake", "0.01", "use ExtUtils::MakeMaker; WriteMakefile(NAME => 'Bead::NoMake', VERSION => '0.01');\nsub MY::postamble { qq{pure_all ::\n\tfalse\n} }\n");
+$app = cli(clean => 1);
+$app->write_cpanfile("requires 'Bead::NoMake', url => 'file://$nomake';\n");
+$app->cmd($bead, "install");
+isnt $app->exit_code, 0;
+like $app->stderr, qr/^! Installing Bead::NoMake failed\. See \S+ for details\.$/m, "a build failure: no --force" or diag $app->stderr;
+like $app->stderr, qr/^error: Bead::NoMake \(from \S+\) failed to build$/m;
+unlike $app->stderr, qr/--force|Retry with/;
+
+# failed tests (-t): said as such, with -f, which bead install takes
+my $tfail = dist("Bead-TestFails", "0.01");
+{
+    my $t = "$src/Bead-TestFails-0.01/t";
+    mkdir $t;
+    open my $fh, ">", "$t/fail.t" or die; print $fh "use Test::More tests => 1; ok 0;\n"; close $fh;
+    system("tar", "czf", "$src/Bead-TestFails-0.01.tar.gz", "-C", $src, "Bead-TestFails-0.01") == 0 or die;
+}
+$app = cli(clean => 1);
+$app->write_cpanfile("requires 'Bead::TestFails', url => 'file://$tfail';\n");
+$app->cmd($bead, "install", "-t");
+isnt $app->exit_code, 0;
+like $app->stderr, qr/^! Bead::TestFails's tests failed\. See \S+ for details\. Retry with -f to install it anyway\.$/m, "failed tests: -f" or diag $app->stderr;
+like $app->stderr, qr/^error: Bead::TestFails \(from \S+\) didn't install: its tests failed \(-f installs it anyway\)$/m, "... not 'failed to build'";
+unlike $app->stderr, qr/failed to build|--force/;
+
+# bead add has no -f (tests on from bead.toml): its tests failed, and no option it doesn't take
+$app = cli(clean => 1);
+$app->write_cpanfile("");
+$app->write_file("bead.toml", "[install]\ntest = true\n");
+$app->cmd($bead, "add", "Bead::TestFails=$tfail");
+isnt $app->exit_code, 0;
+like $app->stderr, qr/^! Bead::TestFails's tests failed\. See \S+ for details\.$/m, "bead add: no -f" or diag $app->stderr;
+unlike $app->stderr, qr/-f\b|--force/;
+
+$app = cli(clean => 1);
+$app->write_cpanfile("requires 'Bead::TestFails', url => 'file://$tfail';\n");
+$app->cmd($bead, "install", "-t", "-f");
+is $app->exit_code, 0, "-f installs it" or diag $app->stderr;
 
 done_testing;

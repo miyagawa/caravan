@@ -343,6 +343,8 @@ pub struct ProjectOpts {
     /// --test / --no-test; None: bead.toml's `test`, else off (`run_tests`)
     pub test: Option<bool>,
     pub force: bool,
+    /// the command takes -f (`bead install`): a failed test's message names it
+    pub force_flag: bool,
     /// Some(true/false): --show-logs / --no-show-logs
     pub show_logs: Option<bool>,
     /// the cpanfile features installed. The snapshot pins every feature; these say which go
@@ -865,6 +867,8 @@ struct App {
     prefer_latest: std::cell::Cell<bool>,
     /// build.log of the last build that failed
     build_failure: std::cell::RefCell<Option<PathBuf>>,
+    /// the last build's modules and dists whose tests failed (Engine::tests_failed)
+    tests_failed: std::cell::RefCell<HashSet<String>>,
     /// the last build's dists that stopped because a dependency failed (Engine::bailed)
     bailed: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// the last build's modules whose archive or repository couldn't be fetched, and why;
@@ -937,7 +941,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1628,6 +1632,7 @@ impl App {
             quiet: !self.verbose,
             jobs: po.jobs.map(|j| j.max(1)).unwrap_or(defaults.jobs),
             force: po.force,
+            force_flag: po.force_flag,
             skip_installed: !po.force,
             // a requirement core already satisfies isn't built: the lib is self-contained, so
             // only core counts, as with Carmel's `cpanm --installdeps`
@@ -1760,6 +1765,7 @@ impl App {
             crate::log::print_failures(self.ctx.show_logs(), &self.ctx.settings);
         }
         *self.bailed.borrow_mut() = b.engine.bailed();
+        *self.tests_failed.borrow_mut() = b.engine.tests_failed();
         *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();
         *self.unreachable.borrow_mut() = b.engine.unreachable();
         *self.perl_refused.borrow_mut() = b.engine.perl_refused();
@@ -1786,6 +1792,16 @@ impl App {
     fn perl_ceiling(&self) -> Option<Version> {
         let v = if is_main_cli() { self.min_perl() } else { Version::parse(&self.perl().version) };
         v.filter(|_| !self.frozen.get() && !self.ctx.cached)
+    }
+
+    /// How a build that left a build log failed: its tests, when they did (with -f where the
+    /// command takes it), else its build
+    fn failed_how(&self, names: &[&str]) -> String {
+        if !names.iter().any(|n| self.tests_failed.borrow().contains(*n)) {
+            return "failed to build".into();
+        }
+        let force = if self.ctx.opts.force_flag { " (-f installs it anyway)" } else { "" };
+        format!("didn't install: its tests failed{force}")
     }
 
     /// The main CLI: why `module` (wanted as `req`) has no artifact after a build
@@ -1820,7 +1836,7 @@ impl App {
             }
             let src = crate::log::redact_uri(&src);
             return match self.build_failure.borrow().as_ref() {
-                Some(log) => format!("error: {module} (from {src}) failed to build\n  build log: {}\n", log.display()),
+                Some(log) => format!("error: {module} (from {src}) {}\n  build log: {}\n", self.failed_how(&[module]), log.display()),
                 // what's there now isn't the dist the snapshot pins (a directory that moved
                 // on to another version)
                 None if self.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it.\n"),
@@ -1845,7 +1861,7 @@ impl App {
                 return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
             }
             return match self.build_failure.borrow().as_ref() {
-                Some(log) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", log.display()),
+                Some(log) => format!("error: {name} (for {module}) {}\n  build log: {}\n", self.failed_how(&[module, &name]), log.display()),
                 None => format!("error: {name} (for {module}) didn't install\n"),
             };
         }
@@ -1893,7 +1909,7 @@ impl App {
                         return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
                     }
                     match self.build_failure.borrow().as_ref() {
-                        Some(log) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", log.display()),
+                        Some(log) => format!("error: {name} (for {module}) {}\n  build log: {}\n", self.failed_how(&[module, &name]), log.display()),
                         None => format!("error: {name} (for {module}) didn't install\n"),
                     }
                 } else if self.ctx.cached {
@@ -2734,7 +2750,7 @@ impl App {
                 lines.sort_by_key(|l| {
                     if l.contains(" wasn't built: ") {
                         2
-                    } else if l.contains(" failed to build\n") || l.contains(" didn't install\n") {
+                    } else if l.contains(" failed to build\n") || l.contains(" didn't install\n") || l.contains(": its tests failed") {
                         1
                     } else {
                         0

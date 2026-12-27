@@ -421,6 +421,8 @@ pub struct Engine {
     installed_dists: AtomicUsize,
     /// dists that weren't built because their dependencies failed: name => what failed
     bailed: Mutex<BTreeMap<String, Vec<String>>>,
+    /// the modules and dists whose tests failed (the main CLI says so, not "failed to build")
+    tests_failed: Mutex<HashSet<String>>,
     /// modules no source could be asked about: every one failed with a network error
     /// (PER-164): module => the errors
     unreachable: Mutex<BTreeMap<String, Vec<String>>>,
@@ -648,6 +650,7 @@ impl Engine {
             install_lock: Mutex::new(()),
             installed_dists: AtomicUsize::new(0),
             bailed: Mutex::new(BTreeMap::new()),
+            tests_failed: Mutex::new(HashSet::new()),
             unreachable: Mutex::new(BTreeMap::new()),
             fetch_failed: Mutex::new(BTreeMap::new()),
             local_versions: Mutex::new(HashMap::new()),
@@ -1780,6 +1783,11 @@ impl Engine {
     /// the dists that stopped because their dependencies failed, not their own build
     pub fn bailed(&self) -> BTreeMap<String, Vec<String>> {
         self.bailed.lock().unwrap().clone()
+    }
+
+    /// the modules and dists whose tests failed
+    pub fn tests_failed(&self) -> HashSet<String> {
+        self.tests_failed.lock().unwrap().clone()
     }
 
     /// the modules no source could be asked about, with the network errors (PER-164)
@@ -3023,8 +3031,11 @@ impl Engine {
                 }
             }
         } else {
-            let what = if self.opts.test_only { "Testing" } else { "Installing" };
-            job.fail(&format!("{} {} failed. See {} for details. Retry with --force to force install it.", what, stuff, self.log.path.display()), true);
+            if job.tests_failed {
+                self.tests_failed.lock().unwrap().extend([stuff.to_string(), distname.clone()]);
+            }
+            let msg = failure_message(stuff, &self.log.path.display().to_string(), self.opts.test_only, job.tests_failed, crate::event::verbosity().is_some(), self.opts.force_flag);
+            job.fail(&msg, true);
             DepOutcome::Failed
         };
         job.build_lock = None;
@@ -3673,6 +3684,7 @@ impl Engine {
                     job.fail(&format!("Testing {distname} failed but installing it anyway."), false);
                     true
                 } else {
+                    job.tests_failed = true;
                     job.fail("", false);
                     false
                 }
@@ -3989,6 +4001,22 @@ pub fn perl_too_new(want: &str, ceiling: &Version) -> bool {
     Requirement::parse(&crate::store::decimal_perl_version(want)).ok().and_then(|r| r.minimum).is_some_and(|v| &v > ceiling)
 }
 
+/// The line for a dist that didn't build or install. cpanm's wording, always with "Retry
+/// with --force"; the main CLI's (`main_cli`) says when the tests failed, naming -f only
+/// where the command takes it (`force_flag`), and leaves --force out of a configure or
+/// build failure, which it can't help
+fn failure_message(what: &str, log: &str, test_only: bool, tests_failed: bool, main_cli: bool, force_flag: bool) -> String {
+    if !main_cli {
+        let step = if test_only { "Testing" } else { "Installing" };
+        return format!("{step} {what} failed. See {log} for details. Retry with --force to force install it.");
+    }
+    if tests_failed {
+        let force = if force_flag { " Retry with -f to install it anyway." } else { "" };
+        return format!("{what}'s tests failed. See {log} for details.{force}");
+    }
+    format!("{} {what} failed. See {log} for details.", if test_only { "Testing" } else { "Installing" })
+}
+
 /// INSTALLDIRS from PERL_MM_OPT (`INSTALLDIRS=perl`), else PERL_MB_OPT's `--installdirs perl`
 /// (or `--installdirs=perl`)
 fn installdirs<'a>(mm_opt: Option<&'a str>, mb_opt: Option<&'a str>) -> Option<&'a str> {
@@ -4286,6 +4314,18 @@ mod tests {
         assert_eq!(installdirs(None, Some("--installdirs=core")), Some("core"));
         assert_eq!(installdirs(Some("INSTALL_BASE=/x"), Some("--install_base /x")), None);
         assert_eq!(installdirs(None, None), None);
+    }
+
+    #[test]
+    fn failure_message_names_force_only_for_tests() {
+        // cpanm's, as it is
+        assert_eq!(failure_message("Foo", "/l", false, false, false, false), "Installing Foo failed. See /l for details. Retry with --force to force install it.");
+        assert_eq!(failure_message("Foo", "/l", false, true, false, false), "Installing Foo failed. See /l for details. Retry with --force to force install it.");
+        // the main CLI: a build failure has no --force
+        assert_eq!(failure_message("Foo", "/l", false, false, true, true), "Installing Foo failed. See /l for details.");
+        // failed tests, with -f where the command takes it
+        assert_eq!(failure_message("Foo", "/l", false, true, true, true), "Foo's tests failed. See /l for details. Retry with -f to install it anyway.");
+        assert_eq!(failure_message("Foo", "/l", false, true, true, false), "Foo's tests failed. See /l for details.");
     }
 
     #[test]

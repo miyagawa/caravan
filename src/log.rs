@@ -299,11 +299,13 @@ pub struct Job {
     pub pref: Option<std::sync::Arc<crate::distroprefs::Applied>>,
     /// the dist's build lock in the artifact repository, while this job builds it
     pub build_lock: Option<crate::store::BuildLock>,
+    /// the dist's tests failed (and it isn't installed anyway, as -f would)
+    pub tests_failed: bool,
 }
 
 impl Job {
     pub fn new(log: &std::sync::Arc<Logger>) -> Job {
-        Job { log: log.clone(), id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![], pref: None, build_lock: None }
+        Job { log: log.clone(), id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![], pref: None, build_lock: None, tests_failed: false }
     }
 
     pub fn emit(&self, ev: &Event) {

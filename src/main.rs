@@ -1153,7 +1153,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    ctx.opts = carmel::ProjectOpts { jobs: a.jobs, test, force: a.force, show_logs, features, with_test: a.with_test, with_develop: a.with_develop };
+    ctx.opts = carmel::ProjectOpts { jobs: a.jobs, test, force: a.force, force_flag: true, show_logs, features, with_test: a.with_test, with_develop: a.with_develop };
     if a.force && !ctx.tests_on() {
         eprintln!("error: -f/--force installs a distribution whose tests fail, and tests are off: add --test (-t)");
         return ExitCode::from(2);
@@ -1361,6 +1361,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         pod2man: false,
         notest: a.no_test || !a.test,
         force: a.force,
+        // bead lib install takes -f too (cpm's front end prints cpm's own lines)
+        force_flag: true,
         skip_installed: !(a.force || a.reinstall),
         rebuild: a.reinstall && !x.reinstall_from_builds,
         jobs: a.jobs.map(|j| j.max(1)).unwrap_or_else(|| options::Options::default().jobs),

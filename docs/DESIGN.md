@@ -565,7 +565,13 @@ failed for Foo-1.0`) keep `! `; a usage line (`Usage: bead remove MODULE...`) an
 text have none. `bead lib install` ends a failed run with `error: couldn't install Foo`
 after the steps' lines. The front ends (`bead cpanm`, `carton`, `carmel`, `cpm` and their
 shims) keep their tools' wording: `carmel::die` prefixes only when `is_main_cli()` holds, and
-`install_with`'s errors say `! ` for cpm's -g and -L.
+`install_with`'s errors say `! ` for cpm's -g and -L. A dist that doesn't build is cpanm's
+"Installing Foo failed. See build.log for details. Retry with --force to force install it."
+in the front ends; the main CLI (`engine::failure_message`) drops the --force for a configure
+or build failure, which it can't help, and for failed tests says "Foo's tests failed", with
+"Retry with -f" only on commands that take it (`Options::force_flag`: `bead install`, `bead
+lib install`); the final `error:` says "didn't install: its tests failed" then, not "failed
+to build".
 
 ### Scheduler: measurements and plan (PER-36)
 

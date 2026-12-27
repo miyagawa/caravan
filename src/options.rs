@@ -86,6 +86,9 @@ pub struct Options {
     /// `requires 'perl'` from its Module::CoreList entry); implies self_contained
     pub target_perl: Option<String>,
     pub exclude_vendor: bool,
+    /// the main CLI: the command takes -f (`bead install`, `bead lib install`), so a failed
+    /// test's message names it
+    pub force_flag: bool,
     /// --configure-timeout / --build-timeout / --test-timeout (cpanm, cpm); None: the
     /// settings' (`Options::timeouts`)
     pub configure_timeout: Option<u64>,
@@ -179,6 +182,7 @@ impl Default for Options {
             self_contained: false,
             target_perl: None,
             exclude_vendor: false,
+            force_flag: false,
             configure_timeout: None,
             build_timeout: None,
             test_timeout: None,
