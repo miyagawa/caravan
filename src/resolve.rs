@@ -589,7 +589,8 @@ impl<'a> Resolver<'a> {
     /// over from one pass to the next, until every pick satisfies every requirement on what
     /// the walk took from it (a stale copy of a package inside a dist picked for something
     /// else, where the walk took that package from another dist or from core, isn't
-    /// checked); `found` and `missing` hear only that last pass. A pick that still doesn't
+    /// checked; where it took it from another release of the same dist, it is, so one
+    /// release ends up serving both); `found` and `missing` hear only that last pass. A pick that still doesn't
     /// (a cpanfile pin) is an error naming the module, the requirers and their ranges; under
     /// --frozen, the walk itself says the snapshot's pin is ruled out.
     pub(crate) fn resolve(&self, root: &mut Requirements, found: &mut FoundCb, missing: &mut MissingCb) -> Result<()> {
@@ -623,8 +624,10 @@ impl<'a> Resolver<'a> {
                         continue;
                     }
                     // a copy of a package the walk took from another dist or from core,
-                    // inside a dist picked for something else, isn't this pick's to meet
-                    if node.is_none() || !targets.get(pkg).is_some_and(|ts| ts.contains(&node)) {
+                    // inside a dist picked for something else, isn't this pick's to meet;
+                    // taken from another release of this dist, it is: one release serves both
+                    let ts = targets.get(pkg).map_or(&[][..], Vec::as_slice);
+                    if node.is_none() || !(ts.contains(&node) || ts.iter().flatten().any(|&t| self.same_dist(t, a))) {
                         continue;
                     }
                     let want = r.get(pkg).unwrap_or("0").to_string();
@@ -799,6 +802,12 @@ impl<'a> Resolver<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the walk's node `i` is a release of the dist `a` is one of
+    fn same_dist(&self, i: usize, a: &Artifact) -> bool {
+        let g = self.graph.borrow();
+        self.repo.by_path(&g.nodes[i].0).is_some_and(|b| b.package() == a.package())
     }
 
     /// Record a requirement of `parent` (None: the cpanfile) and what it resolved to
