@@ -4,6 +4,11 @@ on:
   # Run by hand (Actions > CI > Run workflow). Pushes are checked with ci/run-remote
   # (ci/README.md).
   workflow_dispatch:
+    inputs:
+      macos:
+        description: "Also run the test job on macOS (billed at about 10x Linux)"
+        type: boolean
+        default: false
 
 # the perl that cpanm's site-lib tests install into: a skaji/relocatable-perl release
 # (tests/bin/build-scratch-perl)
@@ -15,19 +20,19 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# A run started by hand includes macOS (the test job's matrix).
+# A run started by hand runs on macOS too only when its macos input is checked.
 
 jobs:
   # One job: build, clippy,
   # unit tests and the five integration suites one after another, on one runner with one build.
-  # Each suite step runs even when an earlier one fails. Started by hand, it runs on macOS too.
+  # Each suite step runs even when an earlier one fails. Started by hand with macos checked, it runs on macOS too.
   test:
     name: build, clippy, unit tests, integration suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(inputs.macos && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
