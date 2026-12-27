@@ -775,6 +775,49 @@ subtest "bead update takes the pinned index's newer release when the pinned pack
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Uno-2\.5$/m, "named: the index's 2.5, not CPAN's 3.0" or diag $app->dir->child('cpanfile.snapshot')->slurp, $app->stdout, $app->stderr;
 };
 
+subtest "a private-only bead update of a dist with a pinned package" => sub {
+    my $trio_pan = Path::Tiny->tempdir;
+    my $trio = sub {
+        my $v = shift;
+        my $path = "B/BE/BEADTEST/Bead-Test-Trio-$v.tar.gz";
+        tarball($trio_pan, $path,
+            "Bead-Test-Trio-$v/Makefile.PL" => qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "Bead::Test::Trio", VERSION => "$v");\n},
+            "Bead-Test-Trio-$v/lib/Bead/Test/Trio.pm" => qq{package Bead::Test::Trio;\nour \$VERSION = "$v";\n1;\n},
+            "Bead-Test-Trio-$v/lib/Bead/Test/Trio/Helper.pm" => qq{package Bead::Test::Trio::Helper;\nour \$VERSION = "$v";\n1;\n});
+        pan($trio_pan, ['Bead::Test::Trio', $v, $path], ['Bead::Test::Trio::Helper', $v, $path]);
+    };
+    $trio->('1.0');
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Trio::Helper', mirror => 'file://$trio_pan';\nrequires 'Bead::Test::Public';\n");
+    $net_seen->spew("");
+    $app->cmd_ok(@offline, $bead, "install", "--default-index", "$proxy/");
+    $trio->('2.0');
+    $app->cmd_ok(@offline, $bead, "update", "--default-index", "$proxy/");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Trio-2\.0$/m, "the pinned index's 2.0" or diag $app->stderr;
+    is_deeply $public->(), [], "nothing public" or diag @{$public->()};
+};
+
+subtest "a picked pinned module rebuilt after the lock turns its build down keeps its index" => sub {
+    my $app = cli(clean => 1);
+    # corp is asked for nothing but what's pinned to it: the default doesn't have them
+    $app->write_file('bead.toml', qq{[[index]]\nname = "corp"\nurl = "$corp/"\nexplicit = true\n\n[sources]\n"Bead::Test::Loader" = { index = "corp" }\n"Bead::Test::Probe" = { index = "corp" }\n});
+    $app->write_cpanfile("requires 'Bead::Test::Loader';\n");
+    $app->cmd_ok($bead, "install", "--default-index", $cpan);
+    my $find = sub { map Path::Tiny::path($_), grep length, split /\n/, `find '@{[ $app->dir->child('.state') ]}' -name '$_[0]'` };
+    my($probe) = grep -f "$_/blib/meta/install.json", $find->('Bead-Test-Probe-1.0');
+    ok $probe, "Probe is built" or return;
+    my $json = $probe->child('blib/meta/install.json');
+    (my $j = $json->slurp) =~ s/"sha256"\s*:\s*"[0-9a-f]+"/"sha256":"@{[ '0' x 64 ]}"/ or die "no sha256 in $json";
+    $json->spew($j);
+    $app->dir->child('local')->remove_tree({ safe => 0 });
+    $_->remove_tree({ safe => 0 }) for grep -d, $find->('Bead-Test-Loader-1.0');
+    $_->remove for grep -f, $find->('Bead-Test-Probe-1.0.tar.gz');
+    $asked->($corp_seen, 1);
+    $app->cmd($bead, "install", "--frozen", "--default-index", $cpan);
+    is $app->exit_code, 0, "built again" or diag $app->stderr;
+    ok +(grep /Bead-Test-Probe-1\.0\.tar\.gz$/, @{$asked->($corp_seen)}), "from the index it's pinned to" or diag @{$asked->($corp_seen)};
+};
+
 subtest "a cached build of a dist => with its own mirror, turned down, comes from that mirror again" => sub {
     my $app = cli(clean => 1);
     # a pin elsewhere makes the install one from two indexes; the dists' mirror isn't one
@@ -819,6 +862,69 @@ subtest "a default index alone, without --frozen: a cached build is checked agai
     $app->cmd($bead, "install", "--default-index", "$corp/");
     isnt $app->exit_code, 0, "the build isn't replaced: the project's check refuses it";
     like $app->stderr, qr/the artifact Bead-Test-Probe-1\.0 was built from an archive with sha256 0{64}/ or diag $app->stderr;
+};
+
+subtest "bead test-deps asks nothing of an explicit index nothing is pinned to" => sub {
+    my $app = cli(clean => 1);
+    $app->write_file('bead.toml', qq{[[index]]\nname = "corp"\nurl = "$corp/"\nexplicit = true\n});
+    $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Pinned';\n");
+    $asked->($corp_seen, 1);
+    $app->cmd_ok($bead, "install");
+    $app->cmd_ok($bead, "test-deps");
+    is_deeply $asked->($corp_seen), [], "not asked" or diag @{$asked->($corp_seen)};
+};
+
+subtest "bead tool upgrade --all passes -i on to each tool's upgrade" => sub {
+    my $tools_pan = Path::Tiny->tempdir;
+    my $release = sub {
+        my $v = shift;
+        my @rows;
+        for my $n ('One', 'Two') {
+            my $path = "B/BE/BEADTEST/Bead-Test-Tool$n-$v.tar.gz";
+            my $exe = "beadtool" . lc $n;
+            tarball($tools_pan, $path,
+                "Bead-Test-Tool$n-$v/Makefile.PL" => qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "Bead::Test::Tool$n", VERSION => "$v", EXE_FILES => ["bin/$exe"]);\n},
+                "Bead-Test-Tool$n-$v/lib/Bead/Test/Tool$n.pm" => qq{package Bead::Test::Tool$n;\nour \$VERSION = "$v";\n1;\n},
+                "Bead-Test-Tool$n-$v/bin/$exe" => qq{#!perl\nprint "$n $v\\n";\n});
+            push @rows, ["Bead::Test::Tool$n", $v, $path];
+        }
+        pan($tools_pan, @rows);
+    };
+    $release->('1.0');
+    my($tools) = serve("$tools_pan");
+    my $app = cli(clean => 1);
+    my $home = $app->dir->child('home');
+    $app->cmd_ok("env", "BEAD_HOME=$home", $bead, "tool", "install", "-i", "$tools/", "--default-index", $cpan, "Bead::Test::Tool$_") for 'One', 'Two';
+    # the default index hasn't got them: each upgrade finds 1.1 on the -i index alone (a
+    # new URL for it, whose 02packages nothing has cached)
+    $release->('1.1');
+    my($newer) = serve("$tools_pan");
+    $app->cmd("env", "BEAD_HOME=$home", $bead, "tool", "upgrade", "--all", "-i", "$newer/", "--default-index", $cpan);
+    is $app->exit_code, 0 or diag $app->stderr;
+    like $app->stderr, qr/^Upgraded Bead-Test-Tool$_ 1\.0 -> 1\.1/m, "Tool$_" or diag $app->stderr for 'One', 'Two';
+};
+
+subtest "bead audit --fix --force keeps a requirement's mirror => on the line it widens" => sub {
+    my $vuln = Bead::Test::Web->new;
+    $vuln->release('Bead-Test-Vuln', '1.0');
+    my $url = $vuln->mirror . "/";
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'Bead::Test::Vuln', '== 1.0', mirror => '$url';\n");
+    $app->cmd_ok($bead, "install");
+    $vuln->release('Bead-Test-Vuln', '2.0');
+    my $feeds = Path::Tiny->tempdir;
+    $feeds->child('release.json')->spew(qq({"meta": {"date": "2026-01-01"}, "dists": {"Bead-Test-Vuln": {"advisories": [{"id": "CPANSA-Bead-Test-Vuln-9001", "affected_versions": ["<=1.0"], "fixed_versions": [">=2.0"], "severity": "high", "description": "fixed in 2.0"}]}}}\n));
+    $feeds->child('live.json')->spew("{}\n");
+    # (the app's own cache: the fixture feeds don't replace the real ones elsewhere)
+    local $ENV{BEAD_AUDIT_RELEASE_URL} = "file://" . $feeds->child('release.json');
+    local $ENV{BEAD_AUDIT_FEED_URL} = "file://" . $feeds->child('live.json');
+    delete local $ENV{BEAD_NO_AUDIT};
+    $app->cmd($bead, "audit", "--fix", "--force");
+    is $app->exit_code, 0, "fixed" or diag $app->stdout . $app->stderr;
+    my $cf = $app->dir->child('cpanfile')->slurp;
+    unlike $cf, qr/== 1\.0/, "the range is widened";
+    like $cf, qr/^requires 'Bead::Test::Vuln', .*mirror => '\Q$url\E';$/m, "the mirror stays" or diag $cf;
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Vuln-2\.0$/m, "and the fix is taken from it";
 };
 
 done_testing;
