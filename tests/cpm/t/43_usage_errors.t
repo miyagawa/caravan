@@ -53,4 +53,46 @@ subtest 'install: bad options exit 1' => sub {
     like $err, qr/^Unknown --progress mode 'x' \(expected: auto, tty, plain\)$/m;
 };
 
+subtest "install: options cpm doesn't have" => sub {
+    for my $opt (qw(--help -h --sudo)) {
+        my ($exit, $err, $out) = cpm("install", "--home", $home, $opt, "Foo");
+        is $exit, 1, "$opt";
+        (my $name = $opt) =~ s/^-+//;
+        like $err, qr/^Unknown option: $name$/m;
+        is $out, "", "nothing on stdout";
+    }
+};
+
+subtest 'install: a value is needed behind the =' => sub {
+    my ($exit, $err) = cpm("install", "--home", $home, "--mirror=", "Foo");
+    is $exit, 1;
+    like $err, qr/^Option mirror requires an argument$/m;
+};
+
+subtest 'install: options are checked before stdin is read' => sub {
+    my @cmd = Bead::Test::tool_cmd('cpm');
+    my $run = sub {
+        my @argv = @_;
+        my ($out, $err, $status) = capture {
+            local %ENV = %ENV;
+            delete $ENV{$_} for grep /^PERL_CPM_/, keys %ENV;
+            $ENV{PERL5LIB} = Bead::Test::clean_perl5lib();
+            $ENV{BEAD_HOME} = $home;
+            chdir $home or die;
+            open my $in, "<", "/dev/null" or die;
+            open local *STDIN, "<&", $in or die;
+            system @cmd, "install", "--home", $home, @argv;
+        };
+        ($status >> 8, $err);
+    };
+    my ($exit, $err) = $run->("-g", "--target-perl", "5.38", "-");
+    is $exit, 255, "--target-perl with --global dies though stdin names nothing";
+    is $err, "--target-perl option conflicts with --global option\n";
+    ($exit, $err) = $run->("--top-level-phase=runtime,", "-");
+    is $exit, 0, "an empty field at the end of --top-level-phase doesn't count" or diag $err;
+    ($exit, $err) = $run->("--top-level-phase=,runtime", "-");
+    is $exit, 255, "one at the start does";
+    like $err, qr/^Unknown --top-level-phase '' /;
+};
+
 done_testing;

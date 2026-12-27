@@ -455,7 +455,7 @@ and exits with a failure status if any suite fails.
   module's dev releases, the snapshot's pin, the cpanfile's `dist`/`url`/`git`, the artifact
   repository, a target that names where it is (a URL, a path, a repository), then the
   indexes (the pins' index, a preferred mirror, cpanmetadb, MetaCPAN, each mirror's
-  02packages; `--resolver` replaces these). A source answers with a build when it has one,
+  02packages; cpm's `--resolver`s come before these, as cpm's Cascade has them, and `--no-default-resolvers` leaves these out; a project's cpanfile.snapshot is one of cpm's defaults, so it follows `--resolver`'s and isn't read with `--mirror-only` or `--no-default-resolvers`). A source answers with a build when it has one,
   else with a release. The project's walk asks for a build (`Picker::build`); what isn't
   built is missing, and the engine's task for it asks the same Picker for a release
   (`Picker::release`) from its own thread, so lookups run in parallel as builds do. A

@@ -1756,8 +1756,8 @@ impl Engine {
 
     /// The index a `snapshot` resolver (Lookup::Pins where it's listed) reads, without the
     /// pins-first lookup set_local_index adds. Both are the same snapshot when both are set.
-    pub fn set_pins_index(&mut self, index: PackagesIndex) {
-        self.picker.set_pins_index(index);
+    pub fn set_pins_index(&mut self, index: PackagesIndex, mirror: Option<String>) {
+        self.picker.set_pins_index(index, mirror);
     }
 
     /// Count a module in perl's own lib as core only at `core`'s version: a project's core

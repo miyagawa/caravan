@@ -4,7 +4,7 @@
 //! A thin shim: cpm's options are mapped onto that install's arguments (`-L DIR` or `-g`).
 //! With no modules it installs the project's requirements (cpm.yml, cpanfile or META; all
 //! phases' requires by default, as cpm does), preferring the versions in cpanfile.snapshot
-//! when there is one. --sudo, which needs machinery bead doesn't have, is refused.
+//! when there is one.
 //!
 //! It prints what cpm prints (src/event/cpm.rs): "DONE build Foo-1.0" per dist, "FAIL ..."
 //! per failure, or the terminal progress, and "N distributions installed.", on stderr.
@@ -44,11 +44,13 @@ pub fn main(argv: &[String]) -> ExitCode {
 
 fn install(args: &[String]) -> ExitCode {
     let mut a = InstallArgs::default();
-    let mut x = InstallExtra { cascade: true, ..Default::default() };
+    // as cpm: the default lookups come after --resolver's, unless --no-default-resolvers
+    let mut x = InstallExtra { cascade: true, default_resolvers: Some(true), ..Default::default() };
     let mut local = "local".to_string();
     // --cpmfile / --cpanfile / --metafile: as in cpm, the last one given counts
     let mut dep_file: Option<DepFile> = None;
-    let mut snapshot_resolver = false;
+    // --resolver snapshot[,MIRROR]: given, and the mirror its dists come from
+    let mut snapshot_resolver: Option<Option<String>> = None;
     let mut snapshot = "cpanfile.snapshot".to_string();
     // the top level's phases and relationships (cpm: all phases, requires only); they
     // don't change what dependencies pull in
@@ -89,15 +91,17 @@ fn install(args: &[String]) -> ExitCode {
             "--snapshot" => snapshot = need!(),
             "--resolver" => {
                 let spec = need!();
-                // `snapshot`: the snapshot's packages, looked up where it's listed
-                if spec.eq_ignore_ascii_case("snapshot") {
-                    snapshot_resolver = true;
+                // `snapshot[,MIRROR]`: the snapshot's packages, looked up where it's listed
+                let mut parts = spec.split(',');
+                if parts.next().is_some_and(|k| k.eq_ignore_ascii_case("snapshot")) {
+                    snapshot_resolver = Some(parts.next().filter(|m| !m.is_empty()).map(str::to_string));
                     a.resolver.push("snapshot".into());
                 } else {
                     a.resolver.push(spec);
                 }
             }
-            "--mirror" => a.mirror.push(need!()),
+            // one mirror: the last one given
+            "--mirror" => a.mirror = vec![need!()],
             "--mirror-only" => a.mirror_only = true,
             "--dev" => x.dev = true,
             // as cpm: the targets are installed even if satisfied, from a build there is (cpm
@@ -149,14 +153,6 @@ fn install(args: &[String]) -> ExitCode {
                     return ExitCode::from(1);
                 }
             }
-            "--sudo" => {
-                eprintln!("{k} isn't supported by bead's cpm");
-                return ExitCode::from(2);
-            }
-            "--help" => {
-                print!("{}", crate::help::front_end_help("cpm"));
-                return ExitCode::SUCCESS;
-            }
             _ => {
                 let on = k.starts_with("--with-");
                 let name = k.trim_start_matches("--with-").trim_start_matches("--without-");
@@ -172,7 +168,12 @@ fn install(args: &[String]) -> ExitCode {
         let Some(given) = given else { continue };
         let known: &[&str] = if phases { &["configure", "build", "test", "runtime", "develop"] } else { &["requires", "recommends", "suggests"] };
         known.iter().for_each(|n| *with.get_mut(n).unwrap() = false);
-        for n in given.split(',') {
+        // as perl's split: empty fields at the end don't count
+        let mut names: Vec<&str> = given.split(',').collect();
+        while names.last().is_some_and(|n| n.is_empty()) {
+            names.pop();
+        }
+        for n in names {
             match with.get_mut(n).filter(|_| known.contains(&n)) {
                 Some(v) => *v = true,
                 // cpm dies here
@@ -182,6 +183,10 @@ fn install(args: &[String]) -> ExitCode {
                 }
             }
         }
+    }
+    if a.global && x.target_perl.is_some() {
+        eprintln!("--target-perl option conflicts with --global option");
+        return ExitCode::from(255);
     }
     // `-` first: the modules are read from stdin, the rest of the arguments ignored, as cpm
     // reads them (blank lines and # comments skipped, whitespace between them); none: done
@@ -212,9 +217,12 @@ fn install(args: &[String]) -> ExitCode {
         workers: a.jobs.unwrap_or_else(|| crate::options::Options::default().jobs).max(1),
     });
     // the snapshot's index, in memory: no 02packages file is written for it
-    if snapshot_resolver {
+    if let Some(mirror) = &snapshot_resolver {
         match crate::project::snapshot_index(Path::new(&snapshot)) {
-            Ok(idx) => x.resolver_pins = Some(idx),
+            Ok(idx) => {
+                x.resolver_pins = Some(idx);
+                x.resolver_pins_mirror = mirror.clone();
+            }
             Err(e) => {
                 eprintln!("{e:#}");
                 return ExitCode::from(1);
@@ -228,10 +236,6 @@ fn install(args: &[String]) -> ExitCode {
         (false, true) => KeepSatisfying::All,
         (false, false) => KeepSatisfying::Ranged,
     };
-    if a.global && x.target_perl.is_some() {
-        eprintln!("--target-perl option conflicts with --global option");
-        return ExitCode::from(255);
-    }
     if !a.global {
         a.local_lib = Some(local);
     }
@@ -271,10 +275,16 @@ fn install(args: &[String]) -> ExitCode {
             }
             x.nothing_to_install = Some("All requirements are satisfied.".into());
         }
-        // like cpm: the snapshot's versions first, then the usual lookups
-        if Path::new(&snapshot).is_file() {
+        // like cpm: the snapshot's versions, then the usual lookups. It's one of the default
+        // lookups: after --resolver's, and not with --no-default-resolvers or --mirror-only.
+        if Path::new(&snapshot).is_file() && x.default_resolvers != Some(false) && !a.mirror_only {
             eprintln!("Loading distributions from {snapshot}...");
             match crate::project::snapshot_index(Path::new(&snapshot)) {
+                Ok(_) if snapshot_resolver.is_some() => {}
+                Ok(idx) if !a.resolver.is_empty() => {
+                    x.resolver_pins = Some(idx);
+                    a.resolver.push("snapshot".into());
+                }
                 Ok(idx) => x.pins = Some(idx),
                 Err(e) => {
                     eprintln!("{e:#}");
@@ -416,7 +426,7 @@ enum Takes {
 
 /// cpm install's options, as App::cpm::CLI gives them to Getopt::Long: the names (a
 /// one-letter name is the short option), and what each takes. The first long name is the
-/// one `getopt` reports. `perl`, `sudo` and `h|help` are bead's own.
+/// one `getopt` reports. `perl` is bead's own.
 const OPTIONS: &[(&[&str], Takes)] = {
     use Takes::*;
     &[
@@ -476,47 +486,72 @@ const OPTIONS: &[(&[&str], Takes)] = {
         (&["experimental-config"], Str),
         (&["http-backend"], Str),
         (&["perl"], Str),
-        (&["sudo"], Nothing),
-        (&["h", "help"], Nothing),
     ]
 };
 
 /// `args` read as Getopt::Long reads them for cpm (`no_auto_abbrev no_ignore_case bundling`):
-/// long options take `--name value` or `--name=value`, one-letter options bundle after one
-/// dash with a value right behind its letter or in the next argument (`-gv`, `-w4`,
-/// `-Llocal`), options and modules mix, and `--` ends the options. Each option comes back
-/// as `--NAME` (or `--no-NAME`), NAME its first long name, with its value; then the other
-/// arguments; then whether an option was refused, each said on stderr as Getopt::Long does.
+/// long options take `--name value` or `--name=value` (`+name` is `--name`, and a one-letter
+/// name is a long one too: `--g`, `--w=4`), one-letter options bundle after one dash with a
+/// value right behind its letter or in the next argument (`-gv`, `-w4`, `-Llocal`; a number
+/// ends where its digits do, so `-w4v` is `-w 4 -v`), options and modules mix, and `--` ends
+/// the options. Each option comes back as `--NAME` (or `--no-NAME`), NAME its first long
+/// name, with its value (a number as perl reads it: `+3` and `1_2` are 3 and 12); then the
+/// other arguments; then whether an option was refused, each said on stderr as Getopt::Long
+/// does.
 fn getopt(args: &[String]) -> (Vec<(String, Option<String>)>, Vec<String>, bool) {
-    let long = |name: &str| OPTIONS.iter().find(|(names, _)| names.iter().any(|n| n.len() > 1 && *n == name));
-    let short = |c: char| OPTIONS.iter().find(|(names, _)| names.iter().any(|n| n.len() == 1 && n.starts_with(c)));
+    let find = |name: &str| OPTIONS.iter().find(|(names, _)| names.contains(&name));
     let canonical = |names: &[&str]| format!("--{}", names.iter().find(|n| n.len() > 1).unwrap_or(&names[0]));
-    let (mut opts, mut rest, mut bad) = (vec![], vec![], false);
-    let mut it = args.iter();
-    // an option's value: what's behind it in the same argument, else the next argument
-    let value = |typed: &str, takes: Takes, inline: Option<&str>, it: &mut std::slice::Iter<String>| -> Option<String> {
-        let Some(v) = inline.map(str::to_string).or_else(|| it.next().cloned()) else {
-            eprintln!("Option {typed} requires an argument");
-            return None;
-        };
-        let digits = v.strip_prefix(['-', '+']).unwrap_or(&v);
-        if takes == Takes::Int && (digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit())) {
-            eprintln!("Value \"{v}\" invalid for option {typed} (number expected)");
-            return None;
-        }
-        Some(v)
+    // Getopt::Long's integer: `[-+]?_*[0-9][0-9_]*`; how many bytes of `s` are one
+    let int_len = |s: &str| {
+        let b = s.as_bytes();
+        let sign = usize::from(matches!(b.first(), Some(b'-' | b'+')));
+        let lead = sign + b[sign..].iter().take_while(|c| **c == b'_').count();
+        let body = b[lead..].iter().take_while(|c| c.is_ascii_digit() || **c == b'_').count();
+        if b.get(lead).is_some_and(u8::is_ascii_digit) { lead + body } else { 0 }
     };
-    while let Some(arg) = it.next() {
+    // the number perl makes of it (`0+$arg`): the digits up to the first that isn't one
+    let numify = |s: &str| {
+        let (neg, digits) = match s.strip_prefix('-') {
+            Some(d) => (true, d),
+            None => (false, s.strip_prefix('+').unwrap_or(s)),
+        };
+        let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
+        let digits = digits.trim_start_matches('0');
+        format!("{}{}", if neg && !digits.is_empty() { "-" } else { "" }, if digits.is_empty() { "0" } else { digits })
+    };
+    let (mut opts, mut rest, mut bad) = (vec![], vec![], false);
+    let mut queue: std::collections::VecDeque<String> = args.iter().cloned().collect();
+    while let Some(arg) = queue.pop_front() {
         if arg == "--" {
-            rest.extend(it.by_ref().cloned());
-        } else if let Some(body) = arg.strip_prefix("--") {
-            let (name, inline) = body.split_once('=').map_or((body, None), |(n, v)| (n, Some(v)));
-            let negated = name.strip_prefix("no-").or_else(|| name.strip_prefix("no")).and_then(long).filter(|(_, t)| *t == Takes::Negatable);
-            match (long(name), negated) {
-                (Some((names, takes @ (Takes::Str | Takes::Int))), _) => match value(name, *takes, inline, &mut it) {
-                    Some(v) => opts.push((canonical(names), Some(v))),
-                    None => bad = true,
-                },
+            rest.extend(queue.drain(..));
+        } else if let Some(body) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('+')).filter(|b| !b.is_empty()) {
+            // the value may come with it, after a `=` that isn't the name's first character;
+            // not after `+`, where the whole word is the name
+            let plus = arg.starts_with('+');
+            let (name, inline) = match body.char_indices().skip(1).find(|(_, c)| *c == '=').filter(|_| !plus) {
+                Some((i, _)) => (&body[..i], Some(&body[i + 1..])),
+                None => (body, None),
+            };
+            let negated = name.strip_prefix("no-").or_else(|| name.strip_prefix("no")).and_then(find).filter(|(_, t)| *t == Takes::Negatable);
+            match (find(name), negated) {
+                (Some((names, takes @ (Takes::Str | Takes::Int))), _) => {
+                    // nothing behind the `=`, or nothing left, is no argument
+                    let Some(v) = (match inline {
+                        Some("") => None,
+                        Some(v) => Some(v.to_string()),
+                        None => queue.pop_front(),
+                    }) else {
+                        eprintln!("Option {name} requires an argument");
+                        bad = true;
+                        continue;
+                    };
+                    if *takes == Takes::Int && (v.is_empty() || int_len(&v) != v.len()) {
+                        eprintln!("Value \"{v}\" invalid for option {name} (number expected)");
+                        bad = true;
+                        continue;
+                    }
+                    opts.push((canonical(names), Some(if *takes == Takes::Int { numify(&v.replace('_', "")) } else { v })));
+                }
                 (Some(_), _) | (None, Some(_)) if inline.is_some() => {
                     eprintln!("Option {name} does not take an argument");
                     bad = true;
@@ -524,19 +559,50 @@ fn getopt(args: &[String]) -> (Vec<(String, Option<String>)>, Vec<String>, bool)
                 (Some((names, _)), _) => opts.push((canonical(names), None)),
                 (None, Some((names, _))) => opts.push((canonical(names).replacen("--", "--no-", 1), None)),
                 (None, None) => {
-                    eprintln!("Unknown option: {name}");
+                    // after one character of prefix, Getopt::Long names the first letter
+                    eprintln!("Unknown option: {}", if plus { &name[..name.chars().next().map_or(0, char::len_utf8)] } else { name });
                     bad = true;
                 }
             }
         } else if let Some(bundle) = arg.strip_prefix('-').filter(|b| !b.is_empty()) {
-            let mut chars = bundle.char_indices();
-            while let Some((i, c)) = chars.next() {
-                match short(c) {
-                    Some((names, takes @ (Takes::Str | Takes::Int))) => {
-                        let behind = &bundle[i + c.len_utf8()..];
-                        match value(&c.to_string(), *takes, (!behind.is_empty()).then_some(behind), &mut it) {
+            let mut at = 0;
+            while let Some(c) = bundle[at..].chars().next() {
+                at += c.len_utf8();
+                let behind = &bundle[at..];
+                match find(c.encode_utf8(&mut [0; 4])) {
+                    Some((names, Takes::Str)) => {
+                        match (!behind.is_empty()).then(|| behind.to_string()).or_else(|| queue.pop_front()) {
                             Some(v) => opts.push((canonical(names), Some(v))),
-                            None => bad = true,
+                            None => {
+                                eprintln!("Option {c} requires an argument");
+                                bad = true;
+                            }
+                        }
+                        break;
+                    }
+                    Some((names, Takes::Int)) => {
+                        // a number right behind the letter ends where it does, and the
+                        // letters after it are options again
+                        let n = int_len(behind);
+                        if n > 0 {
+                            opts.push((canonical(names), Some(numify(&behind[..n]))));
+                            at += n;
+                            continue;
+                        }
+                        match (!behind.is_empty()).then(|| behind.to_string()).or_else(|| queue.pop_front()) {
+                            Some(v) if !v.is_empty() && int_len(&v) == v.len() => opts.push((canonical(names), Some(numify(&v.replace('_', ""))))),
+                            Some(v) => {
+                                eprintln!("Value \"{v}\" invalid for option {c} (number expected)");
+                                bad = true;
+                                // what's behind the letter is read again, as options
+                                if !behind.is_empty() {
+                                    queue.push_front(format!("-{behind}"));
+                                }
+                            }
+                            None => {
+                                eprintln!("Option {c} requires an argument");
+                                bad = true;
+                            }
                         }
                         break;
                     }
@@ -548,7 +614,7 @@ fn getopt(args: &[String]) -> (Vec<(String, Option<String>)>, Vec<String>, bool)
                 }
             }
         } else {
-            rest.push(arg.clone());
+            rest.push(arg);
         }
     }
     (opts, rest, bad)
@@ -650,6 +716,18 @@ mod install_base_tests {
             assert!(run(bad).2, "{bad:?}");
         }
         assert_eq!(run(&["-", "-x", "A"]), (String::new(), "- A".into(), true));
+        // a one-letter name after two dashes, `+` for `--`, a number inside a bundle, and
+        // numbers as perl reads them
+        assert_eq!(run(&["--g", "--w=4", "+verbose", "--L=x", "-L=", "-w4v", "--workers=1_2", "--workers=+3", "-w", "007"]), ("--global --workers=4 --verbose --local-lib-contained=x --local-lib-contained== --workers=4 --verbose --workers=12 --workers=3 --workers=7".into(), String::new(), false));
+        // no value behind the `=`; not a number; cpm has no --help, -h or --sudo for install
+        for bad in [&["--mirror="][..], &["--workers="], &["--feature="], &["-w", "0x10"], &["-wx"], &["--no-g"], &["--help"], &["-h"], &["--sudo"]] {
+            assert!(run(bad).2, "{bad:?}");
+        }
+        // a value that's no number: the next argument is used up, the rest of a bundle is
+        // read again as options
+        assert_eq!(run(&["-w", "Foo", "--workers", "-g", "-wgv"]), ("--global --verbose".into(), String::new(), true));
+        assert_eq!(run(&["+g", "+w=2"]), ("--global".into(), String::new(), true));
+        assert_eq!(run(&["--mirror", "--", "A"]), ("--mirror=--".into(), "A".into(), false));
     }
 
     use super::*;

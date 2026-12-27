@@ -54,9 +54,10 @@ impl Lookup {
     /// `metacpan`.
     pub fn parse(spec: &str, default_mirror: &str) -> Result<Lookup, String> {
         let mut parts = spec.splitn(3, ',');
-        let kind = parts.next().unwrap_or_default();
+        // cpm matches its own resolvers' names without regard to case
+        let kind = parts.next().unwrap_or_default().to_ascii_lowercase();
         let (arg, mirror) = (parts.next(), parts.next());
-        match kind {
+        match kind.as_str() {
             "02packages" | "02package" => {
                 let arg = arg.unwrap_or(default_mirror);
                 let file = crate::http::file_url_path(arg).and_then(Result::ok).unwrap_or_else(|| PathBuf::from(arg));
@@ -70,7 +71,7 @@ impl Lookup {
                 }
                 Ok(Lookup::Index(arg.trim_end_matches('/').to_string()))
             }
-            "Fixed" | "fixed" => {
+            "fixed" => {
                 let pins: Option<Vec<(String, String)>> = spec.split(',').skip(1).map(|p| p.split_once('@').map(|(m, v)| (m.to_string(), v.to_string()))).collect();
                 match pins {
                     Some(p) if !p.is_empty() => Ok(Lookup::Fixed(p)),
@@ -249,6 +250,8 @@ pub(crate) struct Picker {
     default_resolvers: Option<bool>,
     /// the pins' index, as the log names it (`--mirror-index`'s file, "cpanfile.snapshot")
     pins_name: Mutex<Option<String>>,
+    /// the mirror a `snapshot,MIRROR` resolver's dists come from
+    pins_mirror: Mutex<Option<String>>,
     /// `Options::strict_pins_no_dev`
     strict_pins_no_dev: bool,
     /// `latest_checked`'s answers, by module: each is asked once a run
@@ -344,6 +347,7 @@ impl Picker {
             resolvers: opts.resolvers.clone(),
             default_resolvers: opts.default_resolvers,
             pins_name: Mutex::new(opts.mirror_index.clone()),
+            pins_mirror: Mutex::new(None),
             owners: Default::default(),
             strict_pins_no_dev: opts.strict_pins_no_dev,
             mirrors,
@@ -422,9 +426,11 @@ impl Picker {
     }
 
     /// The index a `snapshot` resolver (`Lookup::Pins` where it's listed) reads, without the
-    /// pins-first lookup `set_local_index` adds
-    pub(crate) fn set_pins_index(&self, index: PackagesIndex) {
+    /// pins-first lookup `set_local_index` adds; `mirror`: where its dists are fetched from
+    /// (`snapshot,MIRROR`), else the run's mirrors
+    pub(crate) fn set_pins_index(&self, index: PackagesIndex, mirror: Option<String>) {
         let _ = self.pins_index.set(Some(index));
+        *self.pins_mirror.lock().unwrap() = mirror.map(|m| m.trim_end_matches('/').to_string());
     }
 
     /// Pass over releases that need a newer perl than `v` (the cpanfile's `requires 'perl'`,
@@ -483,8 +489,9 @@ impl Picker {
     // ---- the list -------------------------------------------------------------------
 
     /// The sources, in the order they're asked: the picks and pins, the artifact repository,
-    /// then where releases are looked up: `--resolver`'s if given, else cpanm's (the pins'
-    /// index, a preferred project mirror, MetaDB/MetaCPAN, then each mirror's 02packages)
+    /// then where releases are looked up: `--resolver`'s, then (unless cpm's
+    /// `--no-default-resolvers`) cpanm's: the pins' index, a preferred project mirror,
+    /// MetaDB/MetaCPAN, then each mirror's 02packages
     pub(crate) fn sources(&self) -> &[Source] {
         self.sources.get_or_init(|| {
             // the main CLI: a snapshot's pin, the cpanfile's source and an index pin before a
@@ -965,7 +972,14 @@ impl Picker {
                 job.chat(&redact_uri(&format!("Searching {module} on mirror index {name} ...\n")));
                 let index = self.pins_index.get_or_init(|| PackagesIndex::load_file(Path::new(name)).ok());
                 let f = index.as_ref().and_then(|i| i.lookup(module));
-                if let Some(mut d) = self.fitting(job, f, version, None) {
+                let mirror = self.pins_mirror.lock().unwrap().clone();
+                let fits = self.fitting(job, f.clone(), version, None);
+                // from the mirror `snapshot,MIRROR` names, when it names one
+                let fits = match (&mirror, &f) {
+                    (Some(m), Some(f)) => fits.map(|_| self.cpan_module_from(f, Some(m))),
+                    _ => fits,
+                };
+                if let Some(mut d) = fits {
                     d.pinned = true;
                     return found(d, false);
                 }

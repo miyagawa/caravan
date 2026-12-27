@@ -162,7 +162,7 @@ subtest '--experimental-config' => sub {
 
 subtest '--help: the short page, with bead\'s additions and cpm\'s documentation' => sub {
     my $app = cli(clean => 1);
-    $app->cmd($bead, "cpm", "install", "--help");
+    $app->cmd($bead, "cpm", "--help");
     is $app->exit_code, 0;
     like $app->stdout, qr/^Usage: cpm install /m;
     like $app->stdout, qr/^  --perl PERL +Install for another perl/m;

@@ -92,6 +92,8 @@ pub(crate) struct InstallExtra {
     pub default_resolvers: Option<bool>,
     /// cpm's `--resolver snapshot`: the snapshot's packages, for its Lookup::Pins
     pub resolver_pins: Option<index::PackagesIndex>,
+    /// `--resolver snapshot,MIRROR`: the mirror the snapshot's dists are fetched from
+    pub resolver_pins_mirror: Option<String>,
     /// a cpanfile with nothing to install but its perl requirement: said once that's checked
     pub nothing_to_install: Option<String>,
     pub no_static_install: bool,
@@ -271,7 +273,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                 e.set_local_index("cpanfile.snapshot", idx);
             }
             if let Some(idx) = x.resolver_pins {
-                e.set_pins_index(idx);
+                e.set_pins_index(idx, x.resolver_pins_mirror.take());
             }
             if let Some(cf) = x.cpanfile {
                 e.set_cpanfile_options(cf);
