@@ -1511,7 +1511,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         quiet: a.quiet,
         // bead lib install: the main CLI's output (the status line, a summary)
         ui: if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat },
-        front: if lib_dest.is_some() { front::Front::Main } else { front::Front::Cpm },
         argv: a.targets,
         dev_release: x.dev,
         pure_perl: x.pure_perl,

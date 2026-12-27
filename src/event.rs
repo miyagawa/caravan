@@ -399,6 +399,14 @@ pub enum Ui {
     Compat,
 }
 
+impl Ui {
+    /// The full stop that ends an error message the main CLI shares with the front ends:
+    /// theirs keep it, the main CLI's style has none
+    pub fn full_stop(self) -> &'static str {
+        if self == Ui::Compat { "." } else { "" }
+    }
+}
+
 /// The renderer for a logger: BEAD_EVENTS picks JSON; else for a front end, cpanm's lines
 /// with its tool's -q and -v (`quiet`, `verbose`), or cpm's for the cpm front end; for the
 /// main CLI, by [`verbosity`]: the step lines with -v, the status line on a terminal, else

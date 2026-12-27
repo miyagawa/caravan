@@ -1340,7 +1340,6 @@ impl App {
             no_summary: self.front.is_main(),
             // the main CLI: its output levels; -vv streams the builds' output
             ui: self.front.ui(),
-            front: self.front,
             // a project command's error says why (`App::explain_missing`)
             fetch_failures_explained: self.front.is_main(),
             verbose: self.front.is_main() && crate::event::verbosity() == Some(crate::event::Verbosity::Raw),

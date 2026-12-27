@@ -54,10 +54,10 @@ impl Front {
         }
     }
 
-    /// The full stop that ends an error message the main CLI shares with the front ends:
-    /// theirs keep it, the main CLI's style has none
+    /// The full stop that ends an error message the main CLI shares with the front ends
+    /// ([`Ui::full_stop`])
     pub(crate) fn full_stop(self) -> &'static str {
-        if self.is_compat() { "." } else { "" }
+        self.ui().full_stop()
     }
 
     /// What starts a line of progress: cpanm's `---> ` in the front ends; nothing in the main

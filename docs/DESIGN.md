@@ -119,7 +119,7 @@ below asks a global which one is running.
 | command lines | `main.rs` (the main CLI, cpanm), `cpm.rs`, `carmel.rs`, `carton.rs`, `project/main_cli.rs` | everything that is one tool's: arguments, defaults, messages of its own, the exit-code mapping (each has its own `die` or `fail`) |
 | project operations | `project.rs` and `project/*.rs` (`App`, the exec `Runner`) | an `App` holds its `Front` and asks it where the tools differ: wording (`prog()`, `Front::full_stop`), and conventions (`.bead/env.json` or `.carmel/MySetup.pm`, the perl ceiling, bead.toml's indexes) |
 | resolver | `resolve.rs` | `Resolver::front`, for the wording of its errors |
-| engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | nothing by name: `options::Options` carries policy as named fields (`ui`, `no_summary`, `store_install`, `strict_pins_no_dev`, `fetch_failures_explained`) and `Options::front` for one shared error's full stop. It reports through events and decides no exit code |
+| engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | nothing by name: `options::Options` carries policy as named fields (`ui`: the main CLI's renderers and wording or a front end's; `no_summary`, `store_install`, `strict_pins_no_dev`, `fetch_failures_explained`). It reports through events and decides no exit code |
 
 `carmel.rs` and `carton.rs` are child modules of `project.rs` (`#[path]`), as
 `project/main_cli.rs` is, so that they reach `App`'s private operations; each starts an
