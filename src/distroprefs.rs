@@ -139,9 +139,10 @@ pub struct Prefs {
 /// The prefs directories: `project`'s committed `vendor/prefs` first (so its recipes win),
 /// then `more` (the main CLI's `Ctx::distroprefs`: BEAD_DISTROPREFS, else bead.toml's
 /// `install.distroprefs`), else the directories BEAD_DISTROPREFS lists (a colon list;
-/// per-user recipes such as `~/.cpan/prefs` are read only when named there). None when
-/// `off`: `disable` has distroprefs (or all: cpanm doesn't read them). Only project commands name a
-/// project: `bead lib`, cpanm, cpm, scripts' and tools' environments read BEAD_DISTROPREFS alone.
+/// per-user recipes such as `~/.cpan/prefs` are read only when named there). None of them
+/// when `off`: `disable` has distroprefs (or all: cpanm doesn't read them). Only project
+/// commands name a project: `bead lib`, cpanm, cpm, scripts' and tools' environments read
+/// BEAD_DISTROPREFS alone.
 fn dirs(project: Option<&Path>, more: Option<&[PathBuf]>, off: bool) -> Vec<PathBuf> {
     if off {
         return vec![];
@@ -382,7 +383,7 @@ impl Prefs {
     }
 }
 
-/// Is `s` true as Perl reads it
+/// Is `v` true as Perl reads it
 fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,

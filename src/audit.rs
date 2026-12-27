@@ -1,4 +1,4 @@
-//! `bead audit` (PER-95): cpanfile.snapshot's dists against the CPAN Security Group's
+//! `bead audit`: cpanfile.snapshot's dists against the CPAN Security Group's
 //! advisories.
 //!
 //! Two feeds, both the CPAN Security Group's, each cached in bead's cache dir. `bead audit`,
@@ -26,7 +26,7 @@
 //! is checked, not the releases the data lists, so a release newer than the data is still
 //! caught by an open range.
 //!
-//! A project's bead.toml acknowledges single advisories (`[[audit.ignore]]`, PER-241): an
+//! A project's bead.toml acknowledges single advisories (`[[audit.ignore]]`): an
 //! entry's id isn't reported for any dist, by `bead audit`, `--fix` or the checks other
 //! commands make, and doesn't count toward `bead audit`'s exit status; `bead audit` says
 //! how many it hid, and `--json` lists them. An entry's `until` date is UTC, and its
@@ -253,8 +253,8 @@ pub fn includes(ranges: &[String], version: &str) -> bool {
 /// A feed's cached copy, asked for again first unless the cache alone is wanted. A failed
 /// fetch falls back to the copy there is, with a warning.
 fn load(http: &crate::http::Http, url: &str, file: &Path, fetch: Fetch, what: &str) -> Result<Value> {
-    // the copy we have, kept when a download comes back empty or cut short (it replaced a
-    // good file with an empty one once, and every run after that went without it)
+    // the copy we have, kept when a download comes back empty or cut short: a bad file in
+    // its place would leave every later run without the feed
     let cached = || std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let before = if fetch == Fetch::Refresh { cached() } else { None };
     if fetch == Fetch::Refresh {
@@ -351,7 +351,7 @@ pub fn load_data(cache: &Path, fetch: Fetch, toml: Option<&crate::bead_toml::Con
 }
 
 fn load_feeds(cache: &Path, fetch: Fetch) -> Result<Data> {
-    // --cached is offline: the copies cached before (PER-155). Mirror-only fetches them, as
+    // --cached is offline: the copies cached before. Mirror-only fetches them, as
     // the feeds are fetched whole and send no package names
     let fetch = if crate::sources::allowed(crate::sources::Service::Cpansa) { fetch } else { Fetch::CachedOnly };
     let http = crate::http::Http::new();

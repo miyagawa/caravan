@@ -506,7 +506,7 @@ impl CoreList {
     }
 }
 
-/// What core gives for a module: the one core rule (PER-35), which the engine's "is it
+/// What core gives for a module: the one core rule, which the engine's "is it
 /// there already" check (`Engine::have`) and the project resolver (`App::core`,
 /// `Resolver::should_handle`) both go by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -549,7 +549,7 @@ impl CoreList {
 }
 
 /// The one core rule for a module perl's own lib has, where a core list decides: `list` is
-/// `--target-perl`'s perl, a project's `requires 'perl'` floor (PER-47), or for any other
+/// `--target-perl`'s perl, a project's `requires 'perl'` floor, or for any other
 /// self-contained lib this perl's own (a fresh perl of this version has it: what the
 /// project resolver counts). The module counts at the list's version whatever is installed
 /// there, and not at all when the list hasn't it. `deprecated_here`: this perl's
@@ -1035,7 +1035,7 @@ mod tests {
         }
     }
 
-    /// The one core rule (PER-35): which version a module in perl's own lib counts at, in
+    /// The one core rule: which version a module in perl's own lib counts at, in
     /// each mode, and a deprecated one never satisfies
     #[test]
     fn core_count_modes() {

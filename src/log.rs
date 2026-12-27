@@ -79,7 +79,7 @@ static SIGNAL_BLOCKS: Mutex<Option<(Arc<Mutex<Blocks>>, std::os::fd::RawFd)>> = 
 
 /// On a fatal signal (runner.rs's handler): the unfinished tasks' lines go into build.log
 /// rather than nowhere. Only non-blocking locks and write(2), as the handler may have
-/// interrupted a thread holding either lock; then the lines are lost, as before.
+/// interrupted a thread holding either lock; then the lines are lost.
 pub fn flush_blocks_on_signal() {
     let Ok(g) = SIGNAL_BLOCKS.try_lock() else { return };
     let Some((blocks, fd)) = g.as_ref() else { return };
@@ -169,10 +169,9 @@ impl Logger {
         LogStream { file: self.file.clone(), block }
     }
 
-    /// An event: its text into build.log, and to the renderer. A failed command's log
-    /// tail goes in the failure list too, under the step (or what failed).
     /// An event: its text into build.log, and to the renderer, with passwords and tokens in
-    /// URLs masked (a git URL from the command line or the cpanfile, say)
+    /// URLs masked (a git URL from the command line or the cpanfile, say). A failed command's
+    /// log tail goes in the failure list too, under the step (or what failed).
     pub fn emit(&self, job: u64, ev: &Event) {
         let m = |s: &str| masked(s);
         let ms = |s: &Step| mask_step(s);
@@ -291,7 +290,7 @@ pub struct Job {
     pub closure: Vec<std::path::PathBuf>,
     /// module -> the artifact this job's dependency on it resolved to (the graph's edges)
     pub providers: Vec<crate::resolve::Resolved>,
-    /// the cpanfile's build options for this dist (PER-73): added to Makefile.PL/Build.PL,
+    /// the cpanfile's build options for this dist: added to Makefile.PL/Build.PL,
     /// and set for every step
     pub configure_args: Option<String>,
     pub build_env: Vec<(String, String)>,

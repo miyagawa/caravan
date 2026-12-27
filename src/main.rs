@@ -608,7 +608,7 @@ fn start_project() -> anyhow::Result<Started> {
 
 impl Started {
     /// The same as `undo`, for the signal handler: an interrupted add takes back what it
-    /// created too (PER-189)
+    /// created too
     fn on_signal(&self) -> runner::UndoOnSignal {
         use runner::UndoStep;
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -656,10 +656,10 @@ impl Started {
     }
 }
 
-/// `bead add` outside a project: start one here when the directory allows it (PER-137), and
-/// take it back if the add fails
+/// `bead add` outside a project: start one here when the directory allows it, and take it
+/// back if the add fails
 fn add_main(args: Vec<String>, test: Option<bool>, pp: Option<bool>) -> ExitCode {
-    // `bead add --test --help`: the help, wherever the option is, and nothing started
+    // `bead add --version`: the version, wherever the option is, and nothing started
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--version") {
         return project::run_from_main_cli(Ctx::default(), std::iter::once("add".to_string()).chain(args).collect());
     }
@@ -850,21 +850,22 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
 /// The commands that pick versions and take `--cooldown`
 fn takes_cooldown(argv: &[String], prog: &str) -> bool {
     let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "list" | "lib" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
-    // carmel/carton exec and run: what follows is the command's, --cooldown included (PER-116)
+    // carmel/carton exec and run: what follows is the command's, --cooldown included
     let sub = if matches!(prog, "carmel" | "carton") { argv.get(1) } else { argv.get(1).filter(|c| matches!(c.as_str(), "carmel" | "carton")).and(argv.get(2)) };
     picks && !sub.is_some_and(|c| matches!(c.as_str(), "exec" | "run"))
 }
 
-/// Whether the command may pick versions, so the cooldown in effect is checked at startup
-/// (PER-202): those that take `--cooldown`, and `bead run` and `bead tool`, which install
-/// with BEAD_COOLDOWN or bead.toml's. Not for --help.
+/// Whether the command may pick versions, so the cooldown in effect is checked at startup:
+/// those that take `--cooldown`, and `bead run` and `bead tool`, which install with
+/// BEAD_COOLDOWN or bead.toml's. Not for --help.
 fn checks_cooldown(argv: &[String], prog: &str) -> bool {
     let help = argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help");
     !help && (takes_cooldown(argv, prog) || !matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") && argv.get(1).is_some_and(|c| matches!(c.as_str(), "run" | "tool")))
 }
 
-/// `--cooldown 7d` / `--cooldown=7d` (PER-91), for the commands that pick versions: taken out
-/// of the arguments before they're parsed, and set for the run. Nothing after `--` is looked at.
+/// `--cooldown 7d` / `--cooldown=7d` and `--cooldown-exempt Foo,Bar`, for the commands that
+/// pick versions: taken out of the arguments before they're parsed, and set for the run.
+/// Nothing after `--` is looked at.
 fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
     if !takes_cooldown(&argv, prog) {
         return Ok(argv);
@@ -899,7 +900,7 @@ fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
 }
 
 /// The main CLI commands that look modules up or download them, and take `-i` / `--index`
-/// and `--default-index` (PER-239): not the front ends (their own `--mirror`), and not
+/// and `--default-index`: not the front ends (their own `--mirror`), and not
 /// `exec` and `run`, whose arguments are the command's
 fn takes_indexes(argv: &[String], prog: &str) -> bool {
     if matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") {
@@ -953,7 +954,7 @@ fn take_indexes(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
             v.filter(|v| !v.is_empty()).ok_or(format!("{what} needs an index URL (or a directory)"))
         };
         match name.as_str() {
-            // the main CLI's old mirror options: what replaces them (PER-239)
+            // not options of the main CLI: the error names the index options to use instead
             "--mirror" | "--mirror-only" => {
                 let cmd = argv_cmd.clone();
                 return Err(format!("{cmd} {name} is gone: -i URL (--index) asks an index before public CPAN, and --default-index URL replaces public CPAN with it"));
@@ -973,10 +974,10 @@ fn take_indexes(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
 }
 
 /// `--test` / `--no-test` for `bead update` and `bead remove` (`bead audit` takes them
-/// through clap), and `--no-test` for `bead add`
-/// (whose `--test` writes in the test section): taken out of the arguments, so they're never
-/// read as module names, and returned as whether the install they make runs tests (None:
-/// bead.toml's `test`, else off). The last one given wins. Nothing after `--` is looked at.
+/// through clap), and `--no-test` for `bead add` (whose `--test` writes in the test
+/// section): taken out of the arguments, so they're never read as module names, and returned
+/// as whether the install they make runs tests (None: bead.toml's `test`, else off). The
+/// last one given wins. Nothing after `--` is looked at.
 fn take_test(args: Vec<String>, takes_test: bool) -> (Vec<String>, Option<bool>) {
     let mut test = None;
     let mut out = Vec::with_capacity(args.len());
@@ -1050,8 +1051,8 @@ fn wants_help(args: &[String]) -> bool {
 /// `bead install`: the project, Carmel-style (artifacts + snapshot), copied into local/ only with --local
 fn install_main(a: ProjectInstallArgs) -> ExitCode {
     if !a.targets.is_empty() || a.global {
-        // the old shape (bead install -L DIR Foo / -g Foo): modules go through the cpanm and
-        // cpm commands, or into the project with bead add
+        // modules or -g (bead install -L DIR Foo / -g Foo): refused, naming the commands that
+        // install modules (bead add, bead lib install, bead tool install)
         let names = if a.targets.is_empty() { "Foo".to_string() } else { a.targets.join(" ") };
         eprintln!("error: bead install installs the project and takes no modules\n");
         let lines = [
@@ -1068,7 +1069,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         }
         return ExitCode::from(2);
     }
-    // a project's copy only goes into its local/ (PER-207)
+    // a project's copy only goes into its local/
     if let Some(dir) = &a.local_lib {
         eprintln!("error: bead install doesn't take -L {dir}: a project's modules are copied only into its local/\n");
         eprintln!("  bead install --local              copy this project's modules into local/");
@@ -1139,12 +1140,8 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     project::run_from_main_cli(ctx, args)
 }
 
-/// The project the main CLI acts on: the nearest directory with a cpanfile, from
-/// here up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
-/// $HOME itself (a stray one there shouldn't capture every directory below it).
-/// `--cpanfile FILE` or PERL_CARMEL_CPANFILE names the cpanfile instead: its directory is the root.
 /// The project a directory above this one is (as `find_project` finds it from here, a
-/// cpanfile up to the Git root, not $HOME's), whatever --cpanfile or BEAD_CPANFILE name
+/// cpanfile up to the Git root, not $HOME's), whatever --cpanfile or PERL_CARMEL_CPANFILE name
 fn parent_project() -> Option<PathBuf> {
     let start = std::env::current_dir().ok()?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -1159,6 +1156,10 @@ fn parent_project() -> Option<PathBuf> {
     None
 }
 
+/// The project the main CLI acts on: the nearest directory with a cpanfile, from
+/// here up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
+/// $HOME itself (a stray one there shouldn't capture every directory below it).
+/// `--cpanfile FILE` or PERL_CARMEL_CPANFILE names the cpanfile instead: its directory is the root.
 pub(crate) fn find_project() -> Option<PathBuf> {
     if let Some(p) = project_state::named() {
         return p.is_file().then(|| p.parent().map(PathBuf::from)).flatten();
@@ -1317,16 +1318,17 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // a bad BEAD_COOLDOWN fails here, not when the first release is looked up (PER-202);
+    // a bad BEAD_COOLDOWN fails here, not when the first release is looked up;
     // bead.toml's is checked once it's read (enter_project)
     if checks && let Err(e) = settings::Settings::env().check() {
         print_error(&e);
         return ExitCode::from(2);
     }
-    // BEAD_MIRROR and BEAD_MIRROR_ONLY: gone, said as such where they'd have counted (PER-239)
     let front = front::Front::named(&prog).or_else(|| argv.get(1).and_then(|c| front::Front::named(c))).unwrap_or(front::Front::Main);
     front::set_process(front);
     let front_end = front.is_compat();
+    // BEAD_MIRROR and BEAD_MIRROR_ONLY aren't read: set, they're an error naming what replaces
+    // them
     if (checks || front_end || argv.get(1).is_some_and(|c| matches!(c.as_str(), "package" | "diff")))
         && let Err(e) = indexes::removed_settings(front_end)
     {
@@ -1353,7 +1355,7 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // the old deploy command; bead carmel rollout is Carmel's and stays
+    // not a main CLI command: the error names what does it (bead carmel rollout is Carmel's)
     if argv.get(1).map(String::as_str) == Some("rollout") || argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) == Some("rollout") {
         eprintln!("error: bead rollout is now `bead install --frozen --local`");
         return ExitCode::from(2);
@@ -1475,7 +1477,7 @@ fn real_main() -> ExitCode {
                 }
             };
             script::set_run_verbosity(&r);
-            // the script's own environment, as uv run gives a script with inline metadata (PER-72)
+            // the script's own environment, as uv run gives a script with inline metadata
             let block = r.rest.first().filter(|t| std::path::Path::new(t).is_file()).and_then(|t| std::fs::read(t).ok()).and_then(|b| script::inline_block(&String::from_utf8_lossy(&b)));
             // --cpanfile names the project's environment: a script's own isn't it (--with adds
             // to the project's)
@@ -1506,7 +1508,7 @@ fn real_main() -> ExitCode {
                 print_error(&e);
                 return ExitCode::from(1);
             }
-            // the project installed first when it's out of date; exec never installs (PER-136)
+            // the project installed first when it's out of date; exec never installs
             if let Err(code) = project_state::prepare_run(&ctx, r.frozen) {
                 return code;
             }
@@ -1660,8 +1662,6 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug static-build DIR...: build blib in each dist dir as a static install
-        // does, man pages included, with the perl on $PATH (tests/static-build-diff)
         // bead debug audit-match FILE: each release version of each dist in a CPANSA release
         // file, with the advisories bead finds for it (tests/audit-diff)
         Some("audit-match") => match args.get(1).map(|f| audit::debug_match(&std::path::PathBuf::from(f))) {
@@ -1675,6 +1675,8 @@ fn debug_main(args: &[String]) -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        // bead debug static-build DIR...: build blib in each dist dir as a static install
+        // does, man pages included, with the perl on $PATH (tests/static-build-diff)
         Some("static-build") => {
             let Ok(perl) = perl::Perl::detect_cached(std::path::Path::new("perl")) else { return ExitCode::from(1) };
             let startperl = perl.cfg("startperl").to_string();

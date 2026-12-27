@@ -12,8 +12,9 @@ use crate::context::Ctx;
 
 const RELEASES: &str = "https://api.github.com/repos/skaji/relocatable-perl/releases?per_page=100";
 
-/// Front ends that may download a pinned perl that isn't installed (bead install,
-/// carmel, carton); the cpanm interface only uses perls that exist.
+/// Whether the pin (or a cpanfile's `requires 'perl'`) chooses the perl, and a perl that
+/// isn't installed is downloaded: on for all but the cpanm front end and `bead debug`,
+/// which use an installed perl (--perl's, else the one on PATH).
 pub static AUTO_INSTALL: AtomicBool = AtomicBool::new(false);
 
 pub fn perls_dir() -> PathBuf {
@@ -161,9 +162,9 @@ pub fn pin_name(spec: &str) -> String {
 }
 
 /// The pin in effect: $BEAD_PERL, else the nearest .perl-version (plenv's format: the
-/// first word), else none. "system" means the perl in PATH.
-/// the main CLI (`ctx`): look for .perl-version from the project's root, not from
-/// cwd, so a subdirectory can't pick another perl than the one the project was installed with
+/// first word), else none. "system" means the perl in PATH. With a project (`ctx`),
+/// .perl-version is looked for from its root, not from cwd, so a subdirectory can't pick
+/// another perl than the one the project was installed with.
 pub fn pinned(ctx: Option<&Ctx>) -> Option<(String, Option<PathBuf>)> {
     if let Ok(v) = std::env::var("BEAD_PERL")
         && !v.is_empty()
@@ -210,7 +211,7 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
             return Ok(Some(p));
         }
         if parse_version(spec).is_none() {
-            // a command on PATH, as `--perl perl5.36.0` has always meant
+            // a command on PATH (`--perl perl5.36.0`)
             return perl_at(spec).map(Some);
         }
     }
@@ -220,7 +221,7 @@ fn resolve_with(spec: &str, download: bool, ctx: Option<&Ctx>) -> Result<Option<
     if let Some(why) = downloads_off(ctx) {
         bail!("perl {spec} isn't installed and {why}: run `bead perl install {spec}`");
     }
-    // --cached is offline (PER-155)
+    // --cached is offline
     if !crate::sources::allowed(crate::sources::Service::GitHub) {
         bail!("perl {spec} isn't installed, and {}: run `bead perl install {spec}` first", crate::sources::current().why());
     }
@@ -593,7 +594,7 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
         Some(w) => rels.iter().find(|r| matches(&r.version, w)),
     }
     .ok_or_else(|| {
-        // the front ends' automatic downloads keep their message as it was
+        // a front end's automatic download doesn't point at a main CLI command
         let hint = if crate::front::process().is_compat() { "" } else { ": `bead perl list --available` lists them" };
         anyhow!("no relocatable-perl release for {spec} on this platform{hint}")
     })?;

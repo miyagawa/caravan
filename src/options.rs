@@ -44,15 +44,15 @@ pub struct Options {
     pub interactive: bool,
     pub mirrors: Vec<String>,
     pub mirror_only: bool,
-    /// the main CLI's package indexes (PER-239): its lookups, pins and download order, in
+    /// the main CLI's package indexes: its lookups, pins and download order, in
     /// place of `mirrors`, `mirror_only` and `mirror_first`. None: a front end's.
     pub indexes: Option<crate::indexes::IndexSet>,
     pub mirror_index: Option<String>,
     /// the main CLI's: a strict `mirror_index` (the snapshot, past cascade) rules out
-    /// development releases too, with indexes configured or not (PER-239)
+    /// development releases too, with indexes configured or not
     pub strict_pins_no_dev: bool,
-    /// `--cached`: vendor/cache (`mirrors`) and nothing else, a cpanfile `mirror =>` not
-    /// even (PER-155)
+    /// `--cached`: vendor/cache (`mirrors`) and nothing else, not even a cpanfile's
+    /// `mirror =>`
     pub offline: bool,
     pub cpanmetadb: String,
     pub cascade_search: bool,
@@ -71,12 +71,13 @@ pub struct Options {
     /// Build into the artifact repository through a staging lib, then roll out only the targets'
     /// runtime closure into this lib (like `carmel rollout`; cpm's --final-install=runtime).
     pub final_lib: Option<String>,
-    /// The caller installs the results from the artifact repository (bead install, -L or -g):
-    /// a build is reported as built (`Done::Built`), not installed.
+    /// The caller installs the results from the artifact repository (a main CLI project
+    /// install, `bead lib install`, `cpm install`): a build is reported as built
+    /// (`Done::Built`), not installed.
     pub store_install: bool,
     /// build against dependencies' blibs instead of installing them into a staging lib
     pub no_staging: bool,
-    /// an explicit lookup order (`bead install --resolver`); empty: cpanm's
+    /// an explicit lookup order (cpm's `--resolver`); empty: cpanm's
     pub resolvers: Vec<crate::engine::Lookup>,
     /// --perl: the perl to install for
     pub perl: Option<String>,
@@ -148,8 +149,8 @@ pub struct Options {
     /// The prefs directories after vendor/prefs, when the main CLI worked them out
     /// (`Ctx::distroprefs`); None: BEAD_DISTROPREFS
     pub prefs_dirs: Option<Vec<std::path::PathBuf>>,
-    /// `disable`, `perl.download`, the cooldown and the timeouts: a main CLI project's (`Ctx::settings`),
-    /// else the command line's and the environment's
+    /// `disable`, `perl.download`, the cooldown and the timeouts: a main CLI project's
+    /// (`Ctx::settings`), else the command line's and the environment's
     pub settings: crate::settings::Settings,
     pub argv: Vec<String>,
     pub jobs: usize,

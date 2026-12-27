@@ -37,7 +37,7 @@ fn write_temp(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<PathBuf>
     }
 }
 
-/// With `sync`, the renames into `dir` reach the disk too
+/// fsync `dir`, so the renames into it reach the disk
 fn sync_dir(dir: &Path) {
     if let Ok(d) = std::fs::File::open(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }) {
         let _ = d.sync_all();

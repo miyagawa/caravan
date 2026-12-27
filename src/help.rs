@@ -594,8 +594,8 @@ pub(crate) fn copyright_sections(roff: &mut clap_mangen::roff::Roff) {
 /// The copyright notice of the man pages and `bead --version`'s long form
 pub(crate) const COPYRIGHT: &str = "Copyright (c) 2026 Tatsuhiko Miyagawa. Licensed under either of the MIT License or the Apache License, Version 2.0, at your option.";
 
-/// A man page's `.TH` line (after the definition of `\\*(Aq`), with an empty date (roff leaves an empty argument out, which
-/// would shift the source into the date's place)
+/// A man page's `.TH` line (after the definition of `\\*(Aq`), with an empty date (roff
+/// leaves an empty argument out, which would shift the source into the date's place)
 pub(crate) fn title_line(title: &str, section: &str) -> String {
     // `\*(Aq`, the apostrophe roff writes, as groff and other roffs show it
     let aq = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n";

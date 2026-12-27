@@ -4,8 +4,8 @@ use std::sync::{Condvar, Mutex};
 
 /// A counting semaphore whose waiters have a priority level (0 the lowest, up to
 /// `LEVELS - 1`) and, within a level, a rank: a free permit goes to the waiter at the
-/// highest level waiting, never to a lower one (PER-84, PER-36), and among those to the
-/// highest rank, then to the one that came first (PER-130).
+/// highest level waiting, never to a lower one, and among those to the highest rank, then
+/// to the one that came first.
 pub struct Semaphore {
     st: Mutex<SemState>,
     cv: Condvar,

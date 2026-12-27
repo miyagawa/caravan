@@ -3,11 +3,10 @@
 //! cooldown (the picker) and the step timeouts (the engine). A `Settings` is the command
 //! line's and the BEAD_ variables' values (BEAD_DISABLE, BEAD_NO_PERL_DOWNLOAD, BEAD_COOLDOWN,
 //! BEAD_COOLDOWN_EXEMPT, BEAD_CONFIGURE_TIMEOUT, BEAD_BUILD_TIMEOUT, BEAD_TEST_TIMEOUT,
-//! BEAD_RETRIES), and for a
-//! main CLI project its bead.toml under them. Each install carries its own (`Ctx::settings`,
-//! then `Options::settings` into the engine and the Picker), so only the project's work sees
-//! its bead.toml: the front ends, `bead lib`, scripts' and tools' environments get
-//! `Settings::env()`. Each value is worked out once, when first read.
+//! BEAD_RETRIES), and for a main CLI project its bead.toml under them. Each install carries
+//! its own (`Ctx::settings`, then `Options::settings` into the engine and the Picker), so
+//! only the project's work sees its bead.toml: the front ends, `bead lib`, scripts' and
+//! tools' environments get `Settings::env()`. Each value is worked out once, when first read.
 
 use crate::bead_toml::{env_bool, env_list, pick, show_list, Config};
 use std::sync::{Arc, OnceLock};
@@ -117,7 +116,7 @@ impl Settings {
         (!on).then_some(why.as_str())
     }
 
-    /// The cooldown in effect: an error when it doesn't parse (`check_cooldown` says so at
+    /// The cooldown in effect; one that doesn't parse ends the command (`check` says so at
     /// startup; this is for a caller that didn't)
     pub fn cooldown(&self) -> &crate::cooldown::Policy {
         self.0.cooldown.get_or_init(|| {
@@ -187,8 +186,8 @@ impl Settings {
 
     /// Check the settings that can be wrong, at startup: a bad BEAD_COOLDOWN or bead.toml
     /// `cooldown` fails the command before it does anything, not when the first release is
-    /// looked up (PER-202), a bad BEAD_*_TIMEOUT before the first build, and a bad
-    /// BEAD_RETRIES before the first download
+    /// looked up, a bad BEAD_*_TIMEOUT before the first build, and a bad BEAD_RETRIES before
+    /// the first download
     pub fn check(&self) -> Result<(), String> {
         crate::cooldown::current(self.file().map(Config::cooldown_policy).as_ref())?;
         self.retries_checked().clone()?;

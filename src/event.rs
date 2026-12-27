@@ -234,7 +234,7 @@ pub struct Change {
     pub new: Option<String>,
     /// one of the cpanfile's own requirements
     pub direct: bool,
-    /// the commit a dist from git was built from, before and after (PER-237)
+    /// the commit a dist from git was built from, before and after
     pub old_commit: Option<String>,
     pub new_commit: Option<String>,
     /// pinned only for this cpanfile feature, which the install didn't select: not on @INC
@@ -347,7 +347,7 @@ pub enum Event<'a> {
     /// bead lib install, which the summary says
     Installed { n: usize, into: &'a str, kept: usize, perl: Option<&'a str>, pure_perl: bool },
     /// a project's install: `dists` in the snapshot, `runtime` of them on @INC, `built` in this
-    /// run, `secs` since bead started; `changes`: the snapshot's dists added, removed or changed
+    /// run, `secs` since bead started; `changes`: the snapshot's dists added, removed or changed;
     /// `pure_perl`: the main CLI's pure-Perl install, which the line says
     Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [Change], pure_perl: bool },
     /// artifacts copied into the lib `into` (Carmel's rollout, Carton's and a project's local/):
@@ -853,8 +853,8 @@ impl Json {
                 j
             }
             Event::Summary { dists, runtime, built, secs, changes, pure_perl } => {
-                // an upgrade is the old version removed and the new one added
-                // a dist from git: "Foo 0.32 #COMMIT" (the full commit)
+                // an upgrade is the old version removed and the new one added; a dist from
+                // git is "Foo 0.32 #COMMIT" (the full commit)
                 let entry = |name: &str, v: &Option<String>, commit: &Option<String>| -> Option<String> {
                     let at = commit.as_ref().map(|c| format!(" #{c}")).unwrap_or_default();
                     Some(format!("{name} {}", v.as_ref()?).trim_end().to_string() + &at)
@@ -862,7 +862,7 @@ impl Json {
                 let added: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.new, &c.new_commit)).collect();
                 let removed: Vec<String> = changes.iter().filter_map(|c| entry(&c.name, &c.old, &c.old_commit)).collect();
                 let mut j = json!({"event": "summary", "dists": dists, "runtime": runtime, "built": built, "secs": (secs * 1000.0).round() / 1000.0, "added": added, "removed": removed});
-                // off: the summary as it always was
+                // the key is there only when on
                 if *pure_perl {
                     j["pure_perl"] = true.into();
                 }
@@ -900,7 +900,7 @@ impl Sink for Json {
     }
 }
 
-/// Both renderers: cpanm's lines on the terminal, JSON into a file
+/// Both renderers: the terminal's lines, and JSON into a file
 struct Tee<A, B>(A, B);
 
 impl<A: Sink, B: Sink> Sink for Tee<A, B> {
@@ -968,7 +968,8 @@ impl LiveState {
             }
             Event::Working { module } => {
                 self.seen.insert(job);
-                // (it waited for another process's build, which didn't make the artifact)
+                // a job that waited for another process's build, which didn't make the
+                // artifact, builds it itself
                 if self.active.get(&job).is_none_or(|(p, _)| *p == Phase::Blocked) {
                     self.active.insert(job, (Phase::Fetch, module.to_string()));
                 }
@@ -1317,7 +1318,7 @@ mod tests {
         // a no-op
         let noop = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: false };
         assert_eq!(main_cli_report_text(&noop).unwrap().0, "Up to date (35 dists)\n");
-        // a pure-Perl install says so (PER-245)
+        // a pure-Perl install says so
         let pp = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[], pure_perl: true };
         assert_eq!(main_cli_report_text(&pp).unwrap().0, "Up to date (35 dists, pure-Perl)\n");
         let pp = Event::Summary { dists: 36, runtime: 3, built: 7, secs: 1.1, changes: &[], pure_perl: true };
@@ -1326,12 +1327,12 @@ mod tests {
         let v = Json::value(0, &ev);
         assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
         assert_eq!(v["removed"], serde_json::json!(["URI 5.30", "Foo 1.0"]));
-        // pure-Perl is in the JSON only when on: off, the summary is as it was
+        // pure-Perl is in the JSON only when on
         assert!(v.get("pure_perl").is_none());
         assert_eq!(Json::value(0, &pp)["pure_perl"], true);
         assert!(Json::value(0, &Event::Installed { n: 1, into: "/x/l", kept: 0, perl: None, pure_perl: false }).get("pure_perl").is_none());
         assert_eq!(Json::value(0, &Event::Installed { n: 1, into: "/x/l", kept: 0, perl: None, pure_perl: true })["pure_perl"], true);
-        // a dist from git that moved to another commit (PER-237)
+        // a dist from git that moved to another commit
         let (c1, c2) = ("3f2a9c1".to_string() + &"0".repeat(33), "8b0e7d2".to_string() + &"1".repeat(33));
         let git = |old: &str, new: &str| Change { old_commit: Some(c1.clone()), new_commit: Some(c2.clone()), ..change("Try-Tiny", Some(old), Some(new), true) };
         assert_eq!(git("0.32", "0.32").line(), " ~ Try-Tiny 0.32: 3f2a9c1 -> 8b0e7d2");

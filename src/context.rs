@@ -104,7 +104,7 @@ pub(crate) fn pure_perl_source(from: &str) -> &'static str {
 }
 
 /// What env.json records of the pure-Perl choice: on, and where it came from.
-/// An env.json from before it has compiled builds, by default.
+/// An env.json without it means compiled builds, by default.
 pub(crate) fn recorded_pure_perl(env: &serde_json::Value) -> PurePerl {
     let from = match env["pure_perl_from"].as_str() {
         Some(PURE_PERL_EXPLICIT) => PURE_PERL_EXPLICIT,
@@ -248,11 +248,11 @@ impl Ctx {
         })
     }
 
-    /// Whether the install takes pure-Perl builds: --pure-perl / --no-pure-perl, else (but on `bead install`, which chooses again) what
-    /// the last install chose on the command line, else BEAD_PURE_PERL, else the shell's
-    /// PUREPERL_ONLY=1 / --pureperl-only, else bead.toml's `pure-perl`, else off.
-    /// BEAD_PURE_PERL and bead.toml are a main
-    /// CLI project's only; the shell's variables count for the front ends too.
+    /// Whether the install takes pure-Perl builds: --pure-perl / --no-pure-perl, else (but on
+    /// `bead install`, which chooses again) what the last install chose on the command line,
+    /// else BEAD_PURE_PERL, else the shell's PUREPERL_ONLY=1 / --pureperl-only, else
+    /// bead.toml's `pure-perl`, else off. BEAD_PURE_PERL and bead.toml are a main CLI
+    /// project's only; the shell's variables count for the front ends too.
     pub(crate) fn pure_perl(&self) -> &PurePerl {
         self.pure_perl.get_or_init(|| {
             let recorded = if self.opts.pure_perl.is_none() && !self.opts.choose_pure_perl && self.toml.is_some() { crate::project_state::read_env(self).map(|e| recorded_pure_perl(&e)) } else { None };

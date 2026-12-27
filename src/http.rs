@@ -292,7 +292,6 @@ fn add_cert_dir(roots: &mut rustls::RootCertStore, dir: &Path) -> Result<()> {
     if !dir.is_dir() {
         bail!("no such directory");
     }
-    // what could be read counts; a file that couldn't is said
     let found = rustls_native_certs::load_certs_from_paths(None, Some(dir));
     let (added, _) = roots.add_parsable_certificates(found.certs);
     if let Some(e) = found.errors.first() {
@@ -435,8 +434,7 @@ impl Http {
     }
 
     /// A failed call's error, saying which proxy it went through: a refused connection is
-    /// the proxy's, and isn't tried again (a dead proxy stays dead for the next second;
-    /// PER-206)
+    /// the proxy's, and isn't tried again (a dead proxy stays dead for the next second)
     fn failed(e: ureq::Error, proxy: Option<&str>) -> Fail {
         let refused = matches!(&e, ureq::Error::Transport(t) if t.kind() == ureq::ErrorKind::ConnectionFailed);
         match (Fail::from(e), proxy) {
@@ -579,8 +577,8 @@ impl Http {
     /// validators the server gave for the copy, its ETag and Last-Modified, kept in
     /// `<dest>.validators`, and fetches the file whole when there are none. Not the copy's
     /// mtime: that's when it was downloaded, so a newer index published with an older mtime
-    /// (a private mirror synced with `rsync -t`) was never fetched (PER-167), and a server
-    /// that compares If-Modified-Since exactly (nginx does) never matches it.
+    /// (a private mirror synced with `rsync -t`) would never be fetched, and a server that
+    /// compares If-Modified-Since exactly (nginx does) never matches it.
     pub fn mirror(&self, url: &str, dest: &Path) -> Result<bool> {
         if file_url_path(url).is_some() {
             forget_validators(dest);
@@ -604,7 +602,6 @@ impl Http {
         }
         crate::trace::HTTP_REQUESTS.add(1);
         crate::trace::mark(|| format!("mirror {url}"));
-        // retried as get/download are (PER-116: a refresh failed on the first 503 or reset)
         retrying(url, self.retries, || {
             let (mut req, proxy) = self.request(url)?;
             for (k, v) in &headers {
@@ -612,11 +609,9 @@ impl Http {
             }
             match req.call() {
                 // ureq turns only 4xx/5xx into errors: a 304 comes back as a response with an
-                // empty body, which replaced the cached copy (the advisory file; 02packages,
-                // fetched whole again once its empty copy was noticed)
-                // the copy is as new as the server's: its validators say when that was last
-                // asked (`checked_at`), and the copy keeps its mtime, so the index table
-                // built from it stays good
+                // empty body, which must not replace the copy. The copy is as new as the
+                // server's: its validators say when that was last asked (`checked_at`), and
+                // the copy keeps its mtime, so the index table built from it stays good
                 Ok(resp) if resp.status() == 304 && have => {
                     if filetime_now(&validators_path(dest)).is_err() {
                         let _ = filetime_now(dest);
@@ -791,7 +786,7 @@ mod tests {
         assert_eq!(super::file_url_path(&super::file_url(p)).unwrap().unwrap(), p);
     }
 
-    /// PER-167: an index published with a Last-Modified older than the copy (a private
+    /// An index published with a Last-Modified older than the copy (a private
     /// mirror synced with `rsync -t`) is still fetched: the copy's validators are the
     /// server's, not its download time. A copy with none is fetched whole; a 304 keeps it
     /// (ureq hands it back as a response, not an error)
@@ -822,7 +817,7 @@ mod tests {
         let dest = dir.join("02packages.details.txt");
         let url = format!("http://127.0.0.1:{port}/modules/02packages.details.txt");
         let http = super::Http::new();
-        // a copy from before validators were kept: fetched whole
+        // a copy with no validators: fetched whole
         std::fs::write(&dest, "stale").unwrap();
         super::forget_validators(&dest);
         assert!(http.mirror(&url, &dest).unwrap());

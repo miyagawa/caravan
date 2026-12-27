@@ -1,9 +1,10 @@
-//! `bead cpm` (or bead invoked as `cpm`): cpm's `install` command on `bead install`.
+//! `bead cpm` (or bead invoked as `cpm`): cpm's `install` command on the library install it
+//! shares with `bead lib install` (src/lib_install.rs).
 //!
-//! A thin shim: cpm's options are mapped onto `bead install -L DIR` / `-g`. With no
-//! modules it installs the project's requirements (cpm.yml, cpanfile or META; all phases'
-//! requires by default, as cpm does), preferring the versions in cpanfile.snapshot when
-//! there is one. --sudo, which needs machinery bead doesn't have, is refused.
+//! A thin shim: cpm's options are mapped onto that install's arguments (`-L DIR` or `-g`).
+//! With no modules it installs the project's requirements (cpm.yml, cpanfile or META; all
+//! phases' requires by default, as cpm does), preferring the versions in cpanfile.snapshot
+//! when there is one. --sudo, which needs machinery bead doesn't have, is refused.
 //!
 //! It prints what cpm prints (src/event/cpm.rs): "DONE build Foo-1.0" per dist, "FAIL ..."
 //! per failure, or the terminal progress, and "N distributions installed.", on stderr.
@@ -43,7 +44,6 @@ fn install(args: &[String]) -> ExitCode {
     let mut dep_file: Option<DepFile> = None;
     let mut snapshot_resolver = false;
     let mut snapshot = "cpanfile.snapshot".to_string();
-    // phases and relationships, cpm's defaults
     // the top level's phases and relationships (cpm: all phases, requires only); they
     // don't change what dependencies pull in
     let mut with: std::collections::BTreeMap<&str, bool> =
@@ -78,7 +78,7 @@ fn install(args: &[String]) -> ExitCode {
         match k {
             "-L" | "--local-lib-contained" => local = need!(),
             "-g" | "--global" => a.global = true,
-            // bead's own: the perl to install for (a path or a version), as bead install's
+            // bead's own: the perl to install for (a path or a version)
             "--perl" => a.perl = Some(need!()),
             "-w" | "--workers" => a.jobs = need!().parse().ok(),
             "--test" => a.test = true,
@@ -94,7 +94,7 @@ fn install(args: &[String]) -> ExitCode {
             "--snapshot" => snapshot = need!(),
             "-r" | "--resolver" => {
                 let spec = need!();
-                // `snapshot`: the snapshot's packages, looked up where it's listed (PER-117)
+                // `snapshot`: the snapshot's packages, looked up where it's listed
                 if spec.eq_ignore_ascii_case("snapshot") {
                     snapshot_resolver = true;
                     a.resolver.push("snapshot".into());
@@ -208,7 +208,7 @@ fn install(args: &[String]) -> ExitCode {
         test: a.test,
         workers: a.jobs.unwrap_or_else(|| crate::options::Options::default().jobs).max(1),
     });
-    // in memory: no 02packages file written for it (PER-117)
+    // the snapshot's index, in memory: no 02packages file is written for it
     if snapshot_resolver {
         match crate::project::snapshot_index(Path::new(&snapshot)) {
             Ok(idx) => x.resolver_pins = Some(idx),
@@ -261,7 +261,7 @@ fn install(args: &[String]) -> ExitCode {
         x.cpanfile = cf;
         a.targets = reqs.map.iter().filter(|(m, _)| *m != "perl").map(|(m, v)| if v.is_empty() || v == "0" { m.clone() } else { format!("{m}~{v}") }).collect();
         if a.targets.is_empty() {
-            // a perl requirement alone is still checked, against --target-perl's (PER-116)
+            // a perl requirement alone is still checked, against --target-perl's
             if x.perl_req.is_none() {
                 eprintln!("All requirements are satisfied.");
                 return ExitCode::SUCCESS;

@@ -1,4 +1,4 @@
-//! `bead tool` (PER-140): a CPAN distribution's commands on PATH, each tool in an environment
+//! `bead tool`: a CPAN distribution's commands on PATH, each tool in an environment
 //! of its own, as `uv tool install` does. A tool is a hidden project in
 //! `$BEAD_HOME/tools/<Dist>/` (cpanfile, cpanfile.snapshot, .bead/env.json and Bead/Setup.pm,
 //! and tool.json: what was asked for, the perl it's bound to, the launchers it owns), built
@@ -213,7 +213,7 @@ fn lowercase_hint(name: &str) -> Option<String> {
         return None;
     }
     // with indexes of its own (-i, --default-index, BEAD_INDEX), the name may be a private
-    // one: it's not sent to cpanmetadb, nor refused for not being on CPAN (PER-239)
+    // one: it's not sent to cpanmetadb, nor refused for not being on CPAN
     if crate::indexes::outside_project().is_custom() {
         return None;
     }
@@ -620,7 +620,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
             if force {
                 c.arg("--force");
             }
-            // the command line's indexes hold for each (PER-239)
+            // the command line's indexes hold for each
             c.args(crate::indexes::cli_args());
             c.arg(t.dist());
             match c.status() {

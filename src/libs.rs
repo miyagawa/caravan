@@ -1,5 +1,5 @@
 //! `bead lib`: modules outside a project, installed into a perl's site library or a
-//! local::lib (PER-138). Builds come from the artifact repository through `install_with`, as
+//! local::lib. Builds come from the artifact repository through `install_with`, as
 //! for `bead cpm install -g` / `-L`; what differs is the policy: which perl, where the modules
 //! go, what counts as installed already, and what happens when that place isn't writable.
 //! `lib list` and `lib uninstall` read the .packlist and `.meta/<dist>/install.json` records
@@ -261,7 +261,7 @@ fn install(a: LibInstallArgs) -> ExitCode {
         ..Default::default()
     };
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(a.quiet, a.verbose));
-    // none configured: www.cpan.org and the lookup services, as it always was (PER-239)
+    // none configured: www.cpan.org and the lookup services
     let indexes = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
     if let Some(s) = &indexes {
         s.trace();
