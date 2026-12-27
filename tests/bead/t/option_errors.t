@@ -41,16 +41,18 @@ subtest "missing and bad values" => sub {
     is $app->dir->child('cpanfile')->slurp, "requires 'Try::Tiny';\n", "the cpanfile is unchanged";
 };
 
-subtest "the carmel front end keeps Carmel's exit code" => sub {
+subtest "the carmel front end has Carmel's commands and options only" => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");
-    $app->cmd($bead, "carmel", "add", "--bogus", "Foo");
-    is $app->exit_code, 255, "carmel add --bogus dies, as Carmel does";
-    like $app->stderr, qr/^Unknown option: --bogus\n/, "with the message it had";
-    unlike $app->stderr, qr/unexpected argument|^error:/m;
-    $app->cmd($bead, "carmel", "add", "Foo", "--phase");
-    is $app->exit_code, 255;
-    is $app->stderr, "--phase needs a name\n";
+    for my $cmd (qw(bundle vendor)) {
+        $app->cmd($bead, "carmel", $cmd);
+        isnt $app->exit_code, 0, "carmel $cmd";
+        is $app->stderr, "Can't find command '$cmd': run `carmel help` to see the list of commands.\n";
+    }
+    ok !$app->dir->child('vendor')->exists, "nothing packaged";
+    $app->cmd($bead, "carmel", "install", "--deployment");
+    isnt $app->exit_code, 0, "carmel install --deployment";
+    is $app->stderr, "Usage: carmel install [--frozen]\n";
 };
 
 subtest "help after bead run's options" => sub {

@@ -226,14 +226,14 @@ fn run(cmd: &str, args: Vec<String>, verbose: bool) -> Result<ExitCode> {
         }
         "update" => {
             let snapshot = snapshot_required(&app)?;
+            // module names only, as Carton has them (Foo@1.0 is no module)
             for m in &o.rest {
-                let name = m.split_once('@').map(|(m, _)| m).unwrap_or(m);
-                if snapshot.find_module(name).is_none() && !app.core().contains_key(name) {
-                    bail!("Could not find module {name}.\n");
+                if snapshot.find_module(m).is_none() && !app.core().contains_key(m.as_str()) {
+                    bail!("Could not find module {m}.\n");
                 }
             }
             // core modules stay with perl
-            let modules: Vec<String> = o.rest.iter().filter(|m| snapshot.find_module(m.split_once('@').map(|(m, _)| m).unwrap_or(m)).is_some()).cloned().collect();
+            let modules: Vec<String> = o.rest.iter().filter(|m| snapshot.find_module(m).is_some()).cloned().collect();
             if !o.rest.is_empty() && modules.is_empty() {
                 return Ok(ExitCode::SUCCESS);
             }
@@ -383,7 +383,7 @@ fn help(topic: Option<&str>) -> ExitCode {
     let text = match topic {
         None => USAGE,
         Some("install") => HELP_INSTALL,
-        Some("update") => "carton update [module...]\n\nUpdate the dependencies to the latest versions the cpanfile allows (all of them,\nor the modules given), rewrite cpanfile.snapshot and local/.\n",
+        Some("update") => "carton update [module...]\n\nUpdate the dependencies to the latest versions the cpanfile allows (all of them,\nor the modules given), rewrite cpanfile.snapshot and local/.\n\n  --cpanfile F                use F and F.snapshot (bead's own)\n  --cooldown TIME             skip releases younger than TIME, up to 7d (bead's own)\n  --cooldown-exempt Foo,Bar   allow newer releases of these modules or dists\n",
         Some("check") => "carton check [--cpanfile FILE]\n\nCheck that cpanfile.snapshot satisfies the cpanfile.\n",
         Some("list") => "carton list [--distfile]\n\nList the distributions in cpanfile.snapshot.\n",
         Some("tree") => "carton tree\n\nShow the dependency tree from cpanfile.snapshot.\n",
@@ -432,6 +432,8 @@ into the artifact repository, and write cpanfile.snapshot.
                  (cpanfile.snapshot still pins everything)
   --cpanfile F   use F and F.snapshot (also PERL_CARTON_CPANFILE)
   --path DIR     install into DIR instead of local/ (also PERL_CARTON_PATH)
+  --cooldown TIME             skip releases younger than TIME, up to 7d (bead's own)
+  --cooldown-exempt Foo,Bar   allow newer releases of these modules or dists
 
 PERL_CARTON_MIRROR sets the mirror (a URL or a directory); CPAN's index and archives are
 the fallback. Modules are looked up in their 02packages only, not on cpanmetadb or MetaCPAN.

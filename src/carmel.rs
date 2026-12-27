@@ -236,42 +236,14 @@ written into the cpanfile or the snapshot.
 /// (exec, run, diff, ...) are in `carmel help`.
 fn carmel_command_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
-        "add" => "Usage: carmel add [--test|--develop|--build|--configure|--phase P] [--ref REF] MODULE...
-
-Adds requirements to the cpanfile (creating it if there's none), then installs and writes
-cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
-
-  Foo            requires 'Foo';
-  Foo@1.2        requires 'Foo', '== 1.2';
-  'Foo>=1.0'     requires 'Foo', '1.0';
-  'Foo>=1.0,<2'  requires 'Foo', '>= 1.0, < 2';
-
-A module already in that phase of the cpanfile has its version range replaced.
-
-A source can stand in for a module (MODULE=SOURCE names it): a tarball or directory
-(./Foo-1.0.tar.gz, Foo=./my-foo), a PAUSE path (AUTHOR/Foo-1.0.tar.gz), a URL, or a git
-repository (https://github.com/me/foo.git@v1, or --ref REF).
-",
         "update" => "Usage: carmel update [MODULE...]
 
 Updates the modules named (all of them, if none) in cpanfile.snapshot to the newest
-versions the cpanfile's ranges allow, then installs. To go past a range, change it with
-`carmel add 'Foo>=2'`.
-",
-        "remove" | "rm" => "Usage: carmel remove MODULE...
+versions the cpanfile's ranges allow, then installs. To go past a range, change it in
+the cpanfile.
 
-Removes the modules' requires lines from the cpanfile (any phase), then installs and
-rewrites cpanfile.snapshot. If the install fails, the cpanfile is put back as it was.
-",
-        "test-deps" => "Usage: carmel test-deps [-j N] [--timeout SECONDS] [MODULE...]
-
-Runs the test suites of the project's dependencies (all of them, or the named modules'
-dists) against exactly the project's set of modules, several at a time. The suites' own
-requirements are pinned in cpanfile.snapshot, so the next run tests against the same set;
-`carmel install` keeps them, and `carmel update` lets them go.
-
-  -j N               run N suites at a time (default: the number of CPUs)
-  --timeout SECONDS  stop a suite that runs longer than this (default: 1800)
+  --cooldown TIME             Skip releases younger than TIME, up to 7d (bead's own)
+  --cooldown-exempt Foo,Bar   Allow newer releases of these modules or dists
 ",
         _ => return None,
     })
@@ -438,14 +410,14 @@ fn say_or_print(line: &str) {
 pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
     MAIN_CLI.store(true, std::sync::atomic::Ordering::Relaxed);
     // what reads the installed project reads the builds it was installed with
-    ctx.as_installed = args.first().is_some_and(|c| matches!(c.as_str(), "list" | "tree" | "show" | "info" | "find" | "look" | "rollout" | "package" | "bundle" | "vendor" | "test-deps"));
+    ctx.as_installed = args.first().is_some_and(|c| matches!(c.as_str(), "list" | "tree" | "show" | "info" | "find" | "look" | "rollout" | "package" | "test-deps"));
     match args.first() {
         Some(c) if takes_verbosity(c) => set_main_cli_verbosity(&args[1..]),
         // `bead run` installs what's missing first: quietly, as it does
         _ => crate::event::set_verbosity(crate::event::Verbosity::Normal),
     }
     // BEAD_TRACE: the commands that install say how they install, and why, up front
-    if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "audit")) {
+    if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "reinstall" | "audit")) {
         let _ = ctx.tests_on();
         let _ = (ctx.distroprefs(), ctx.show_logs());
     }
@@ -454,7 +426,7 @@ pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
 
 /// The commands that take bead's -q, -v and -vv (the others' arguments are their own)
 fn takes_verbosity(cmd: &str) -> bool {
-    matches!(cmd, "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "test-deps")
+    matches!(cmd, "install" | "add" | "remove" | "update" | "reinstall" | "test-deps")
 }
 
 /// The main CLI's -q, -v and -vv in one of its commands' arguments (before any `--`), as its
@@ -495,13 +467,6 @@ fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
     if cmd == "add" {
         known.extend(["--develop", "--dev", "--build", "--configure", "--phase", "--ref"]);
     }
-    // the main CLI's usage errors are clap's; the carmel front end's, as they were
-    if !is_main_cli() {
-        known.retain(|o| !matches!(*o, "--pure-perl" | "--no-pure-perl" | "--index" | "--default-index"));
-        let name = opt.split('=').next().unwrap_or(opt);
-        let guess = crate::did_you_mean(name, &known).map(|g| format!(" (did you mean {g}?)")).unwrap_or_default();
-        return anyhow!("Unknown option: {opt}{guess}\nRun `bead {cmd} --help` for the options.\n");
-    }
     anyhow::Error::new(crate::UsageError::unexpected(opt, &known, command_help(cmd).unwrap_or_default()))
 }
 
@@ -518,10 +483,7 @@ fn requirement_shown(req: &str) -> String {
     }
 }
 
-/// A usage error: clap's form in the main CLI, `old` (the message as it was) in the front ends
-pub(super) fn usage_or(usage: crate::UsageError, old: &str) -> anyhow::Error {
-    if is_main_cli() { anyhow::Error::new(usage) } else { anyhow!("{old}") }
-}
+
 
 /// `bead add`'s arguments, read: the phase, and the requirements to write
 pub(super) struct AddArgs {
@@ -547,10 +509,10 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
             "--develop" | "--dev" => "develop".into(),
             "--build" => "build".into(),
             "--configure" => "configure".into(),
-            "--phase" => it.next().ok_or_else(|| usage_or(crate::UsageError::missing_value("--phase <NAME>"), "--phase needs a name\n"))?.clone(),
+            "--phase" => it.next().ok_or_else(|| crate::UsageError::missing_value("--phase <NAME>"))?.clone(),
             s if s.starts_with("--phase=") => s["--phase=".len()..].to_string(),
             "--ref" => {
-                git_ref = Some(it.next().ok_or_else(|| usage_or(crate::UsageError::missing_value("--ref <REF>"), "--ref needs a branch, tag or commit\n"))?.clone());
+                git_ref = Some(it.next().ok_or_else(|| crate::UsageError::missing_value("--ref <REF>"))?.clone());
                 continue;
             }
             s if s.starts_with("--ref=") => {
@@ -573,7 +535,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
         bail!(ADD_USAGE);
     }
     if !matches!(phase.as_str(), "runtime" | "test" | "develop" | "build" | "configure") {
-        return Err(usage_or(crate::UsageError::invalid_value(&phase, "--phase <NAME>", "it's runtime, test, develop, build or configure"), &format!("--phase is runtime, test, develop, build or configure, not {phase}\n")));
+        return Err(crate::UsageError::invalid_value(&phase, "--phase <NAME>", "it's runtime, test, develop, build or configure").into());
     }
     let mut specs = vec![];
     let mut guessed = vec![];
@@ -810,7 +772,7 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     // command that writes the snapshot takes it: test-deps pins its dists there, and
     // audit --fix updates
     let writes_snapshot = match cmd.as_str() {
-        "install" | "add" | "remove" | "rm" | "update" | "reinstall" | "test-deps" => true,
+        "install" | "add" | "remove" | "update" | "reinstall" | "test-deps" => true,
         "audit" => args.iter().any(|a| a == "--fix"),
         _ => false,
     };
@@ -853,20 +815,24 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         "list" if is_main_cli() && args.iter().any(|a| a == "--outdated") => app.cmd_list_outdated(args.iter().any(|a| a == "--dev")),
         "audit" if is_main_cli() => app.cmd_audit(&args),
         "list" => app.cmd_list(),
-        "tree" => app.cmd_tree_args(&args),
+        "tree" if is_main_cli() => app.cmd_tree_args(&args),
+        // Carmel's tree takes no arguments, and ignores any
+        "tree" => app.cmd_tree(),
         "show" | "info" => app.cmd_show(args.first().map(|s| s.as_str())),
         "find" => app.cmd_find(args.first().map(|s| s.as_str()), args.get(1).map(|s| s.as_str())),
         "look" => app.cmd_look(args.first().map(|s| s.as_str())),
         "env" => Runner::new(&app.ctx).map(|r| r.print_env(false)),
         "export" => Runner::new(&app.ctx).map(|r| r.print_env(true)),
         "rollout" => app.cmd_rollout_args(&args),
-        "add" => app.cmd_add(&args),
-        "remove" | "rm" => app.cmd_remove(&args),
-        "package" | "bundle" | "vendor" => app.cmd_package(),
+        // the main CLI's: Carmel has none
+        "add" if is_main_cli() => app.cmd_add(&args),
+        "remove" if is_main_cli() => app.cmd_remove(&args),
+        "package" => app.cmd_package(),
         "index" => app.cmd_index(),
         "diff" if is_main_cli() => app.cmd_diff(&args),
         "diff" => app.cmd_diff_carmel(),
-        "test-deps" => app.cmd_test_deps(&args),
+        // the main CLI's: Carmel has none
+        "test-deps" if is_main_cli() => app.cmd_test_deps(&args),
         "difftool" => app.cmd_difftool(&args),
         other => Err(anyhow!("Can't find command '{other}': run `carmel help` to see the list of commands.\n")),
     };
@@ -2035,8 +2001,8 @@ impl App {
     fn cmd_install(&self, args: &[String]) -> Result<()> {
         for a in args {
             match a.as_str() {
-                // Carmel #57; --deployment is carton's name for it
-                "--frozen" | "--deployment" => self.frozen.set(true),
+                // Carmel #57
+                "--frozen" => self.frozen.set(true),
                 _ => bail!("Usage: {} install [--frozen]\n", self.prog()),
             }
         }
@@ -2093,24 +2059,22 @@ impl App {
         let changes: Vec<_> = specs.iter().map(|s| crate::cpanfile_edit::Change::Add { phase: phase.clone(), spec: s.clone() }).collect();
         self.verify_edit(&path, old.as_ref().map_or("", |o| o.text.as_str()), &text, &changes, "add")?;
         // the main CLI: a module the section requires already is a change of its requirement
-        let before = if is_main_cli() && old.is_some() { CpanFile::load(&path, Some(&self.edit_perl()?.path)).ok() } else { None };
+        let before = if old.is_some() { CpanFile::load(&path, Some(&self.edit_perl()?.path)).ok() } else { None };
         for s in &specs {
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
             let from = s.opts.first().map(|(_, v)| format!(" from {}", crate::log::redact_uri(v))).unwrap_or_default();
             let had = before.as_ref().and_then(|cf| cf.prereqs.get(&phase, "requires")?.get(&s.module).cloned());
             if let Some(had) = had {
                 crate::event::say(&format!("Changing {}'s requirement: {} -> {}{from}", s.module, requirement_shown(&had), requirement_shown(s.version.as_deref().unwrap_or("0"))));
-            } else if is_main_cli() {
-                crate::event::say(&format!("Adding {}{v}{from} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
             } else {
-                println!("---> Adding {}{v}{from} to {}", s.module, path.display());
+                crate::event::say(&format!("Adding {}{v}{from} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
             }
         }
-        if is_main_cli() && matches!(phase.as_str(), "build" | "configure") {
+        if matches!(phase.as_str(), "build" | "configure") {
             let them = if specs.len() == 1 { "it" } else { "them" };
             crate::event::say(&format!("A project install uses only runtime, test and develop requirements, so it doesn't install {them}: {phase} requirements are for a dist's own build"));
         }
-        let toml = if is_main_cli() && save_indexes { self.saved_indexes()? } else { None };
+        let toml = if save_indexes { self.saved_indexes()? } else { None };
         let res = self.edit_and_install_with(&path, old, &text, toml);
         if res.is_err() {
             // a source that didn't download isn't about the name (PER-164)
@@ -2127,9 +2091,6 @@ impl App {
     /// the edit), and one no index has fails the add with nothing written. An index that
     /// couldn't be read isn't a miss: the install says so.
     pub(super) fn check_add_names(&self, specs: &[crate::cpanfile_edit::Spec]) -> Result<()> {
-        if !is_main_cli() {
-            return Ok(());
-        }
         let mut errors = String::new();
         for s in specs.iter().filter(|s| s.opts.is_empty()) {
             let m = s.module.as_str();
@@ -2213,13 +2174,11 @@ impl App {
 
     /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.
     fn cmd_remove(&self, args: &[String]) -> Result<()> {
-        if is_main_cli()
-            && let Some(o) = args.iter().find(|a| a.starts_with('-'))
-        {
+        if let Some(o) = args.iter().find(|a| a.starts_with('-')) {
             return Err(unknown_option("remove", o));
         }
-        if args.is_empty() || args.iter().any(|a| a.starts_with('-')) {
-            bail!("Usage: {} remove {}\n", self.prog(), if is_main_cli() { "MODULE..." } else { "Module..." });
+        if args.is_empty() {
+            bail!("Usage: bead remove MODULE...\n");
         }
         let path = self.cpanfile_path();
         let old = read_cpanfile(&path)?.ok_or_else(|| anyhow!("Can't read {}: no such file\n", path.display()))?;
@@ -2227,11 +2186,7 @@ impl App {
         let changes: Vec<_> = args.iter().map(|m| crate::cpanfile_edit::Change::Remove(m.clone())).collect();
         self.verify_edit(&path, &old.text, &text, &changes, "remove")?;
         for m in args {
-            if is_main_cli() {
-                crate::event::say(&format!("Removing {m} from {}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
-            } else {
-                println!("---> Removing {m} from {}", path.display());
-            }
+            crate::event::say(&format!("Removing {m} from {}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
         }
         self.edit_and_install(&path, Some(old), &text)
     }
@@ -2793,7 +2748,7 @@ impl App {
     /// builds them, seeing every requirement and pick of the walk. The walk then goes on
     /// through the new builds, and asks again for what they need that isn't built, until
     /// nothing is missing or the engine couldn't build what it was asked for.
-    /// `test_deps`: the extra requirements `carmel test-deps` puts on @INC (no "latest"
+    /// `test_deps`: the extra requirements `bead test-deps` puts on @INC (no "latest"
     /// floor, no Using lines).
     fn resolve_and_build(&self, mut root: Requirements, snapshot: Option<&Snapshot>, test_deps: bool) -> Result<ResolvedGraph> {
         self.resolve_git_pins()?;
@@ -2851,7 +2806,7 @@ impl App {
             }
             if missing.map.is_empty() {
                 // Carmel's; Carton never printed them
-                if self.is_carmel() && !test_deps {
+                if self.is_carmel() {
                     for l in &using {
                         println!("{l}");
                     }
@@ -2943,7 +2898,7 @@ impl App {
                     self.prog()
                 );
             }
-            if !is_main_cli() && !test_deps {
+            if !is_main_cli() {
                 println!("---> Installing new dependencies: {}", new.map.keys().cloned().collect::<Vec<_>>().join(", "));
             }
             asked.extend(new.map.iter().map(|(m, v)| (m.clone(), v.clone())));
@@ -4116,9 +4071,6 @@ const HELP: &str = "Usage:
 
   # find a module in a repository
   carmel find DBI
-
-  # run the test suites of all resolved dependencies against the resolved set
-  carmel test-deps [-j N] [Module ...]
 
   # find a module matching the version query
   carmel find Plack \">= 1.0000, < 1.1000\"

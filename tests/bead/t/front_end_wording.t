@@ -13,13 +13,11 @@ subtest 'remove with no modules' => sub {
     $app->cmd($bead, "remove");
     isnt $app->exit_code, 0;
     is $app->stderr, "Usage: bead remove MODULE...\n";
-    $app->cmd($bead, "carmel", "remove");
-    is $app->stderr, "Usage: carmel remove Module...\n", "Carmel's";
 };
 
 subtest "the front end's help names it" => sub {
     my $app = cli();
-    for my $cmd (qw(add remove update test-deps)) {
+    for my $cmd (qw(update)) {
         $app->cmd_ok($bead, "carmel", $cmd, "--help");
         like $app->stdout, qr/^Usage: carmel \Q$cmd\E\b/, "carmel $cmd --help";
         unlike $app->stdout, qr/\bbead (add|install|update)\b/, "no bead command in it";

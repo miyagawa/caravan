@@ -15,6 +15,20 @@ EOF
     like $app->stderr, qr/Could not find module XYZ/;
 };
 
+subtest 'carton update Module@version: no such module' => sub {
+    my $app = cli();
+
+    $app->write_cpanfile(<<EOF);
+requires 'Try::Tiny', '== 0.09';
+EOF
+
+    $app->run("install");
+    $app->run("update", 'Try::Tiny@0.12');
+    like $app->stderr, qr/Could not find module Try::Tiny\@0\.12\./;
+    $app->run("list");
+    like $app->stdout, qr/Try-Tiny-0\.09/, "nothing updated";
+};
+
 subtest 'carton update upgrades a dist' => sub {
     my $app = cli();
 

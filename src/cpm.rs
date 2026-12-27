@@ -40,6 +40,8 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-comp
       --configure-timeout/--build-timeout/--test-timeout SECS
       --target-perl VERSION       resolve as if the perl were VERSION (its core modules, requires perl)
       --experimental-config FILE  read, but its distribution_custom is ignored: use distroprefs
+      --cooldown TIME             skip releases younger than TIME, up to 7d (bead's own)
+      --cooldown-exempt Foo,Bar   allow newer releases of these modules or dists (bead's own)
   Accepted and ignored: --home, --prebuilt, --retry, --show-progress, --exclude-vendor
   Not supported: --sudo
 ";

@@ -11,6 +11,7 @@ sub exit_code_is {
 
 exit_code_is [], 1;
 exit_code_is ["--unknown-option"], 1;
+exit_code_is ["--no-verbose", "Try::Tiny"], 1;
 exit_code_is ["--help"], 0;
 exit_code_is ["Try::Tiny"], 0;
 exit_code_is ["Try::Tiny"], 0;

@@ -380,6 +380,8 @@ impl Options {
                 return self.set_bool(base, false);
             }
         match name {
+            // not negatable, as in cpanm: --no-verbose is an unknown option
+            "v" | "verbose" => self.verbose = true,
             "f" | "force" => {
                 self.skip_installed = false;
                 self.force = true;
@@ -463,7 +465,6 @@ impl Options {
         match name {
             "n" | "notest" => self.notest = b,
             "S" | "sudo" => self.sudo = b,
-            "v" | "verbose" => self.verbose = b,
             "verify" => self.verify = b,
             "q" | "quiet" => self.quiet = b,
             "self-contained" => self.self_contained = b,
@@ -491,7 +492,7 @@ impl Options {
 }
 
 const NEGATABLE: &[&str] = &[
-    "notest", "n", "sudo", "S", "verbose", "verify", "quiet", "q", "self-contained", "exclude-vendor",
+    "notest", "n", "sudo", "S", "verify", "quiet", "q", "self-contained", "exclude-vendor",
     "mirror-only", "cascade-search", "prompt", "skip-installed", "skip-satisfied", "interactive",
     "uninst-shadows", "lwp", "wget", "curl", "man-pages", "skip-configure", "static-install", "dev",
     "metacpan", "report-perl-version", "pp", "pureperl",
