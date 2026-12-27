@@ -235,21 +235,39 @@ impl PackagesIndex {
 
 }
 
-/// Cached index of a mirror's 02packages, refreshed at most every `max_age`.
-pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Duration) -> Result<PackagesIndex> {
+/// A mirror's 02packages, from its cached copy. The mirror is asked whether the copy is
+/// still its index (a conditional request, `Http::mirror`) unless it was asked within
+/// `max_age`: zero, the default, asks on every run. A copy checked at a time that's still to
+/// come (the clock was set back, a cache restored from elsewhere) isn't fresh.
+///
+/// When the mirror can't be reached and there is a copy, the copy is used, with one warning
+/// a run that names the index; a 404 or 410 is an error, since the index is gone. `offline`:
+/// no request at all, the copy or nothing.
+pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Duration, offline: bool) -> Result<PackagesIndex> {
     let local = cache_path_for(cache_dir, mirror).join("02packages.details.txt.gz");
-    // a file:// mirror is read again each time: it's local, and it may have just changed (a
-    // copy's mtime is the copy's on Linux, so the age check would keep a stale one for an hour)
-    let fresh = crate::http::file_url_path(mirror).is_none()
-        && crate::http::checked_at(&local).is_some_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() < max_age);
     let url = format!("{}/modules/02packages.details.txt.gz", mirror.trim_end_matches('/'));
+    // a file:// mirror is read again each time: it's local, and it may have just changed
+    let remote = crate::http::file_url_path(mirror).is_none();
+    let cached = || PackagesIndex::load_file(&local).ok().filter(|i| !i.is_empty());
+    if offline && remote {
+        return cached().map(|i| i.named(mirror)).ok_or_else(|| anyhow::anyhow!("{url} isn't in the cache, and nothing is downloaded"));
+    }
+    let fresh = remote && crate::http::checked_at(&local).is_some_and(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age < max_age));
     // a status ("401 Unauthorized") doesn't say which url; a connection error does
     let named = |e: anyhow::Error| {
         let e = e.to_string();
         if e.contains(&url) { anyhow::anyhow!(e) } else { anyhow::anyhow!("{url}: {}", e.trim()) }
     };
-    if !fresh && !http.mirror(&url, &local).map_err(named)? {
-        anyhow::bail!("Cannot fetch {url}");
+    if !fresh {
+        match http.mirror(&url, &local) {
+            Ok(true) => {}
+            Ok(false) => anyhow::bail!("Cannot fetch {url}"),
+            Err(e) if e.downcast_ref::<crate::http::Unreachable>().is_some() && local.is_file() => {
+                let shown = crate::log::redact_uri(&named(e).to_string());
+                crate::http::say_once(format!("index copy {url}"), || format!("! Couldn't check for a newer index ({shown}): using the copy bead has, which may be out of date"));
+            }
+            Err(e) => return Err(named(e)),
+        }
     }
     match PackagesIndex::load_file(&local) {
         Ok(idx) if !idx.is_empty() => Ok(idx.named(mirror)),
@@ -679,9 +697,79 @@ mod freshness_tests {
         std::fs::write(&local, gz("File: 02packages.details.txt\n\nOld 1 A/AU/AUTHOR/Old-1.tar.gz\n")).unwrap();
         let tomorrow = SystemTime::now() + Duration::from_secs(86400);
         std::fs::File::options().write(true).open(&local).unwrap().set_modified(tomorrow).unwrap();
-        let idx = mirror_index(&Http::with_retries(0), &cache, &mirror, Duration::from_secs(3600)).unwrap();
+        let idx = mirror_index(&Http::with_retries(0), &cache, &mirror, Duration::from_secs(3600), false).unwrap();
         let found = idx.lookup("New").is_some();
         let _ = std::fs::remove_dir_all(&cache);
         assert!(found, "the copy dated tomorrow was used without asking the mirror");
+    }
+
+    fn gz(text: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+        enc.write_all(text.as_bytes()).unwrap();
+        enc.finish().unwrap()
+    }
+
+    /// a server answering every request with `status`, and how many requests it got
+    fn server(status: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = asked.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let mut s = s.unwrap();
+                let _ = s.read(&mut [0u8; 4096]).unwrap();
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                s.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), asked)
+    }
+
+    fn cache_with_copy(name: &str, mirror: &str) -> PathBuf {
+        let cache = std::env::temp_dir().join(format!("bead-index-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let local = cache_path_for(&cache, mirror).join("02packages.details.txt.gz");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, gz("File: 02packages.details.txt\n\nOld 1 A/AU/AUTHOR/Old-1.tar.gz\n")).unwrap();
+        cache
+    }
+
+    /// the copy is used when the mirror can't say whether it's current (a 503 here), and
+    /// not when the index is gone (404) or there's no copy
+    #[test]
+    fn unreachable_mirror_falls_back_to_the_copy() {
+        let http = Http::with_retries(0);
+        let (down, asked) = server("503 Service Unavailable");
+        let cache = cache_with_copy("down", &down);
+        let idx = mirror_index(&http, &cache, &down, Duration::ZERO, false).unwrap();
+        assert!(idx.lookup("Old").is_some());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "it was asked");
+        let _ = std::fs::remove_dir_all(&cache);
+        let e = mirror_index(&http, &cache, &down, Duration::ZERO, false).err().unwrap().to_string();
+        assert!(e.contains("503"), "no copy to fall back to: {e}");
+
+        let (gone, _) = server("404 Not Found");
+        let cache = cache_with_copy("gone", &gone);
+        let e = mirror_index(&http, &cache, &gone, Duration::ZERO, false).err().unwrap().to_string();
+        assert!(e.starts_with("Cannot fetch"), "{e}");
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// the copy is reused without a request within `max_age`, and always when offline
+    #[test]
+    fn no_request_within_max_age_or_offline() {
+        let http = Http::with_retries(0);
+        let (mirror, asked) = server("503 Service Unavailable");
+        let cache = cache_with_copy("quiet", &mirror);
+        assert!(mirror_index(&http, &cache, &mirror, Duration::from_secs(3600), false).unwrap().lookup("Old").is_some());
+        assert!(mirror_index(&http, &cache, &mirror, Duration::ZERO, true).unwrap().lookup("Old").is_some());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&cache);
+        let e = mirror_index(&http, &cache, &mirror, Duration::ZERO, true).err().unwrap().to_string();
+        assert!(e.contains("isn't in the cache"), "{e}");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "offline asks nothing, copy or not");
     }
 }

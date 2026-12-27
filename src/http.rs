@@ -320,6 +320,19 @@ enum Fail {
     Fatal(anyhow::Error),
 }
 
+/// The error of a fetch that failed in a way that can pass, every retry included: the
+/// server couldn't be reached, timed out, or answered 5xx or 429. Not a 4xx.
+#[derive(Debug)]
+pub struct Unreachable(String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
 impl From<ureq::Error> for Fail {
     fn from(e: ureq::Error) -> Fail {
         match e {
@@ -343,7 +356,7 @@ fn retrying<T>(url: &str, retries: u32, mut f: impl FnMut() -> Result<T, Fail>) 
         match f() {
             Ok(v) => return Ok(v),
             Err(Fail::Fatal(e)) => return Err(e),
-            Err(Fail::Retry(e)) if n >= retries => return Err(anyhow!("{e}")),
+            Err(Fail::Retry(e)) if n >= retries => return Err(Unreachable(e.to_string()).into()),
             Err(Fail::Retry(e)) => {
                 let wait = backoff(n);
                 crate::trace::mark(|| format!("retrying {url} in {}s: {e}", wait.as_secs()));
@@ -687,7 +700,7 @@ fn same_server(from: &str, to: &str) -> bool {
 }
 
 /// A note on stderr, once a run for each `key`
-fn say_once(key: String, text: impl FnOnce() -> String) {
+pub(crate) fn say_once(key: String, text: impl FnOnce() -> String) {
     static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
     if SAID.lock().unwrap().get_or_insert_default().insert(key) && !crate::event::errors_only() {
         crate::event::warn(&text());

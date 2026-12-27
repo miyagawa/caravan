@@ -66,6 +66,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     user(Some("BEAD_BUILD_TIMEOUT"), Some("install.build-timeout"), "--build-timeout (front ends)", "3600", "Seconds a build step may go without output before bead stops it; 0 means no limit."),
     user(Some("BEAD_TEST_TIMEOUT"), Some("install.test-timeout"), "--test-timeout (front ends)", "1800", "Seconds a test step may go without output before bead stops it; 0 means no limit."),
     user(Some("BEAD_RETRIES"), Some("install.retries"), "", "2", "How many more times bead tries a download or index fetch that failed in a way that can pass (a 5xx or 429 answer, a timeout, a dropped connection). 0 never tries again."),
+    user(Some("BEAD_INDEX_MAX_AGE"), Some("install.index-max-age"), "", "0", "How long bead uses its copy of a package index (a mirror's 02packages) without asking the server whether it has changed: a time such as 30m or 1h, or a number of seconds. 0 asks on every run that looks modules up, with a conditional request that downloads the index only when it changed. When the server can't be reached, bead uses the copy it has and says so."),
     // checks
     user(Some("BEAD_NO_INTEGRITY"), None, "", "checks on", "1 skips the archive checksum checks and updates. bead.toml can't turn them off."),
     user(Some("BEAD_NO_AUDIT"), None, "", "checks on", "1 skips the security advisory checks of bead update, bead list --outdated and bead diff. bead audit still runs. bead.toml can't turn them off."),

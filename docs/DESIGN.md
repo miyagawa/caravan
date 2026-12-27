@@ -358,7 +358,18 @@ and exits with a failure status if any suite fails.
 ## Resolution
 
 - **Index.** By default bead downloads 02packages.details.txt.gz (about 3 MB) from the
-  mirror, sending back the ETag and Last-Modified the server gave for the copy (kept in
+  mirror, and on every run that looks modules up asks it whether the copy is still current
+  (`index::mirror_index`; about 18 ms for www.cpan.org's 304, about 130 ms when the index
+  changed and is downloaded and its table rebuilt), so a module published a moment ago is
+  found, on a private mirror or on CPAN. `Settings::index_max_age` (BEAD_INDEX_MAX_AGE, then
+  a project's bead.toml `install.index-max-age`: `30m`, `1h`, a number of seconds; default
+  0) reuses a copy checked within that time without a request, for every index; a bad value
+  is an error at startup, with the other settings. A copy whose check is dated in the future
+  isn't fresh. When the check fails in a way that can pass (`http::Unreachable`: no
+  connection, a timeout, a 5xx or 429, after the retries) and there is a copy, the copy is
+  used and one warning a run names the index; a 404 or 410 is an error, since the index is
+  gone, and so is any failure with no copy. An Offline Picker (--cached) makes no request
+  for an index: the copy, or an error. The request sends back the ETag and Last-Modified the server gave for the copy (kept in
   `<file>.validators` next to it; with none, it's fetched whole), not the copy's download
   time, which would miss an index republished with an older mtime, as a private mirror
   synced with `rsync -t` does (PER-167). A 304 touches the validators file, not the copy,
@@ -1196,7 +1207,8 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   www.cpan.org, no owners, no early build checks, no strict index reading (an index of only
   bad paths still counts, as for the front ends; `PackagesIndex::has_release` is the
   configured indexes' test; the 02packages shortcut for cpanmetadb is CPAN's own three hosts,
-  `is_cpan_mirror`, not the broader `public_cpan`); the project's check after the install is
+  `is_cpan_mirror`, not the broader `public_cpan`, and its index is checked with the mirror
+  on every run by default, as every index is: `Settings::index_max_age`); the project's check after the install is
   the one it always was. Under --cached the Picker is Offline (`Options::offline`): no
   cpanfile `mirror =>` or index pin is asked, vendor/cache alone. A lookup service's answer (`cpan_module_from_service`) keeps the default's chain even
   when an index in the list has the default's URL. A refusal is reported as one
@@ -1229,7 +1241,11 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   URLs in traces and diagnostics have their passwords and query values masked
   (`log::redact_uri`). The download cache stays keyed by mirror namespace and PAUSE path
   (`cache_namespace`; a host root is named by its host only over https without a login, so
-  http and https never share). One classifier, `indexes::public_cpan`, replaces the
+  http and https never share). An archive in it is never fetched again, `--reinstall`
+  included: a PAUSE path names one archive for good. There is no command to clear it: a
+  mirror that published another archive under a path it had used is asked again once the
+  file, or all of `$BEAD_CACHE_DIR/dists/` (`~/.bead/cache/dists/`), is removed, which the
+  README says. One classifier, `indexes::public_cpan`, replaces the
   engine's, the cooldown's and the Picker's. The front ends keep their flags: cpanm
   `--mirror`/`--mirror-only`/`-M`/`--cascade-search`, cpm `--mirror`/`--mirror-only`/
   `--resolver`, Carton's `PERL_CARTON_MIRROR` (that mirror, then CPAN's 02packages and
@@ -1805,7 +1821,7 @@ line before it says what it removed, so that goes on a line of its own.
   not YAML: YAML's implicit typing turns `5.40` into a number and `no` into false. A strict
   allowlist (`bead_toml::ENV`): `[install]` `cooldown`, `cooldown-exempt`, `features`,
   `test`, `distroprefs`, `disable`, `show-logs`, `configure-timeout`,
-  `build-timeout`, `test-timeout`, `retries`, `pure-perl`;
+  `build-timeout`, `test-timeout`, `retries`, `index-max-age`, `pure-perl`;
   `[[index]]` and `[sources]` (package
   indexes, PER-239); `[perl]` `download`;
   `[exec]` `keep-perl5lib`; `[[audit.ignore]]` (no variable; see Acknowledged advisories).

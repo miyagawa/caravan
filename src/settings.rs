@@ -3,10 +3,11 @@
 //! cooldown (the picker) and the step timeouts (the engine). A `Settings` is the command
 //! line's and the BEAD_ variables' values (BEAD_DISABLE, BEAD_NO_PERL_DOWNLOAD, BEAD_COOLDOWN,
 //! BEAD_COOLDOWN_EXEMPT, BEAD_CONFIGURE_TIMEOUT, BEAD_BUILD_TIMEOUT, BEAD_TEST_TIMEOUT,
-//! BEAD_RETRIES), and for a main CLI project its bead.toml under them. Each install carries
-//! its own (`Ctx::settings`, then `Options::settings` into the engine and the Picker), so
-//! only the project's work sees its bead.toml: the front ends, `bead lib`, scripts' and
-//! tools' environments get `Settings::env()`. Each value is worked out once, when first read.
+//! BEAD_RETRIES, BEAD_INDEX_MAX_AGE), and for a
+//! main CLI project its bead.toml under them. Each install carries its own (`Ctx::settings`,
+//! then `Options::settings` into the engine and the Picker), so only the project's work sees
+//! its bead.toml: the front ends, `bead lib`, scripts' and tools' environments get
+//! `Settings::env()`. Each value is worked out once, when first read.
 
 use crate::bead_toml::{env_bool, env_list, pick, show_list, Config};
 use std::sync::{Arc, OnceLock};
@@ -22,6 +23,7 @@ struct Inner {
     cooldown: OnceLock<crate::cooldown::Policy>,
     timeouts: OnceLock<Result<Timeouts, String>>,
     retries: OnceLock<Result<u32, String>>,
+    index_max_age: OnceLock<Result<u64, String>>,
 }
 
 /// How many more times a download that failed in a way that can pass (a 5xx or 429, a
@@ -73,7 +75,7 @@ impl Settings {
     }
 
     fn new(file: Option<Arc<Config>>) -> Settings {
-        Settings(Arc::new(Inner { file, disable: OnceLock::new(), perl_download: OnceLock::new(), cooldown: OnceLock::new(), timeouts: OnceLock::new(), retries: OnceLock::new() }))
+        Settings(Arc::new(Inner { file, disable: OnceLock::new(), perl_download: OnceLock::new(), cooldown: OnceLock::new(), timeouts: OnceLock::new(), retries: OnceLock::new(), index_max_age: OnceLock::new() }))
     }
 
     fn file(&self) -> Option<&Config> {
@@ -184,13 +186,41 @@ impl Settings {
         })
     }
 
+    /// How long a package index's cached copy is used without asking its server whether
+    /// it's still current, in seconds: BEAD_INDEX_MAX_AGE, else bead.toml's
+    /// `install.index-max-age`, else 0 (asked on every run that looks modules up). An error
+    /// when the variable isn't an age (`check` says so at startup)
+    fn index_max_age_checked(&self) -> &Result<u64, String> {
+        self.0.index_max_age.get_or_init(|| {
+            let env = match std::env::var("BEAD_INDEX_MAX_AGE") {
+                Ok(v) if !v.trim().is_empty() => Some((
+                    crate::bead_toml::parse_age(&v).map_err(|_| format!("BEAD_INDEX_MAX_AGE must be a time such as 1h or 30m, or a number of seconds (0: check on every run), not {v:?}"))?,
+                    "BEAD_INDEX_MAX_AGE".to_string(),
+                )),
+                _ => None,
+            };
+            let file = self.file().and_then(|c| c.layer(&c.index_max_age));
+            Ok(pick("install.index-max-age", self.traced(), [env, file], 0, u64::to_string))
+        })
+    }
+
+    /// The index max age in effect (`index_max_age_checked`); a bad BEAD_INDEX_MAX_AGE a
+    /// caller didn't `check` ends the command
+    pub fn index_max_age(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.index_max_age_checked().clone().unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            std::process::exit(2)
+        }))
+    }
+
     /// Check the settings that can be wrong, at startup: a bad BEAD_COOLDOWN or bead.toml
     /// `cooldown` fails the command before it does anything, not when the first release is
-    /// looked up, a bad BEAD_*_TIMEOUT before the first build, and a bad BEAD_RETRIES before
-    /// the first download
+    /// looked up, a bad BEAD_*_TIMEOUT before the first build, and a bad
+    /// BEAD_RETRIES or BEAD_INDEX_MAX_AGE before the first download
     pub fn check(&self) -> Result<(), String> {
         crate::cooldown::current(self.file().map(Config::cooldown_policy).as_ref())?;
         self.retries_checked().clone()?;
+        self.index_max_age_checked().clone()?;
         self.timeouts_checked().clone().map(|_| ())
     }
 
@@ -202,5 +232,6 @@ impl Settings {
         self.perl_download();
         let _ = self.timeouts_checked();
         let _ = self.retries_checked();
+        let _ = self.index_max_age_checked();
     }
 }

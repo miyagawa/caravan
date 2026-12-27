@@ -14,6 +14,7 @@
 //! build-timeout = 3600
 //! test-timeout = 1800
 //! retries = 2
+//! index-max-age = "1h"
 //! pure-perl = true
 //!
 //! [perl]
@@ -85,6 +86,8 @@ pub struct Config {
     pub test_timeout: Option<Setting<u64>>,
     /// how many more times a download that failed in a way that can pass is tried
     pub retries: Option<Setting<u32>>,
+    /// seconds a package index's cached copy is used without asking its server
+    pub index_max_age: Option<Setting<u64>>,
     /// install pure-Perl builds (PUREPERL_ONLY=1 / --pureperl-only)
     pub pure_perl: Option<Setting<bool>>,
     pub perl_download: Option<Setting<bool>>,
@@ -166,6 +169,7 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
             ("build-timeout", "BEAD_BUILD_TIMEOUT"),
             ("test-timeout", "BEAD_TEST_TIMEOUT"),
             ("retries", "BEAD_RETRIES"),
+            ("index-max-age", "BEAD_INDEX_MAX_AGE"),
             ("pure-perl", "BEAD_PURE_PERL"),
         ],
     ),
@@ -529,6 +533,11 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                     DeValue::Integer(i) if let Ok(n) = u32::from_str_radix(i.as_str(), i.radix()) => c.retries = Some(Setting { value: n, line: kline }),
                     _ => errors.push(bad("a number of retries (0: none)")),
                 },
+                ("install", "index-max-age") => match val {
+                    DeValue::Integer(i) if let Ok(n) = u64::from_str_radix(i.as_str(), i.radix()) => c.index_max_age = Some(Setting { value: n, line: kline }),
+                    DeValue::String(s) if let Ok(n) = parse_age(s) => c.index_max_age = Some(Setting { value: n, line: kline }),
+                    _ => errors.push(bad("a time such as \"1h\" or \"30m\", or a number of seconds (0: check on every run)")),
+                },
                 ("perl", "download") => flag(&mut c.perl_download, &mut errors),
                 ("exec", "keep-perl5lib") => flag(&mut c.keep_perl5lib, &mut errors),
                 _ => errors.push((kline, not_taken(Some(table), key))),
@@ -578,6 +587,20 @@ pub fn env_secs(var: &str) -> Result<Option<u64>, String> {
         Ok(v) if !v.trim().is_empty() => v.trim().parse().map(Some).map_err(|_| format!("{var} must be a number of seconds (0: no limit), not {v:?}")),
         _ => Ok(None),
     }
+}
+
+/// An age: `90s`, `30m`, `1h`, `2d`; a bare number is seconds
+pub fn parse_age(s: &str) -> Result<u64, ()> {
+    let s = s.trim();
+    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let mult = match unit {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => return Err(()),
+    };
+    n.parse::<u64>().map(|n| n.saturating_mul(mult)).map_err(|_| ())
 }
 
 /// A setting's value from the highest layer that has one (the command line, the
@@ -643,7 +666,7 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 14);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 15);
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
         assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));
         assert_eq!(c.build_timeout.map(|s| s.value), Some(0));
@@ -656,6 +679,13 @@ mod tests {
         for bad in ["\"3\"", "-1", "1.5"] {
             let e = p(&format!("[install]\nretries = {bad}\n")).unwrap_err();
             assert!(e.starts_with("/p/bead.toml:2: install.retries must be a number of retries (0: none)"), "{bad}: {e}");
+        }
+        for (given, secs) in [("\"1h\"", 3600), ("\"30m\"", 1800), ("\"2d\"", 172800), ("\"90s\"", 90), ("\"0\"", 0), ("0", 0), ("600", 600)] {
+            assert_eq!(p(&format!("[install]\nindex-max-age = {given}\n")).unwrap().index_max_age.map(|s| s.value), Some(secs), "{given}");
+        }
+        for bad in ["\"1w\"", "\"soon\"", "\"\"", "-1", "1.5", "true"] {
+            let e = p(&format!("[install]\nindex-max-age = {bad}\n")).unwrap_err();
+            assert!(e.starts_with("/p/bead.toml:2: install.index-max-age must be a time such as \"1h\""), "{bad}: {e}");
         }
     }
 
@@ -670,7 +700,7 @@ mod tests {
     #[test]
     fn unknown_and_refused_keys() {
         let e = p("[install]\ntest = true\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, pure-perl");
+        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl");
         let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
         assert!(e.ends_with("; [perl] takes download"), "{e}");

@@ -1,6 +1,7 @@
-# bead cpanm: an archive a private mirror publishes again under the same path is fetched
-# again, as cpanm fetches it. The download cache's copy was installed, with no request,
-# even with --reinstall.
+# bead cpanm: an archive is fetched once: a path on a mirror names one archive for good,
+# as on CPAN, so the download cache's copy is used again, --reinstall included. A mirror
+# that published another archive under the same path is asked again once the cached copy
+# is removed from $BEAD_CACHE_DIR/dists, the way the README and DESIGN.md give.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -74,9 +75,20 @@ $app->cmd_ok(@cpanm, '-L', 'one', 'Bead::Test::Again');
 is $marker->('one'), 'before';
 
 release($root, 'Again', 'after');
+my %env = $app->_env;
+my $dists = Path::Tiny::path($env{BEAD_CACHE_DIR})->child('dists');
+my @cached;
+$dists->visit(sub { push @cached, $_[0] if $_[0]->basename eq 'Bead-Test-Again-1.tar.gz' }, { recurse => 1 });
+is scalar(@cached), 1, "the archive is in $dists, under its mirror and PAUSE path" or diag explain [ map "$_", @cached ];
+like "$cached[0]", qr{/L/LO/LOCAL/Bead-Test-Again-1\.tar\.gz$};
+
 $app->cmd_ok(@cpanm, '-L', 'two', 'Bead::Test::Again');
-is $marker->('two'), 'after', "a fresh lib gets the archive the mirror has now";
+is $marker->('two'), 'before', "the cached archive is installed, not the one published since";
+
+$dists->remove_tree;
+$app->cmd_ok(@cpanm, '-L', 'three', 'Bead::Test::Again');
+is $marker->('three'), 'after', "with the cache's dists removed, the mirror's archive is fetched";
 $app->cmd_ok(@cpanm, '-L', 'one', '--reinstall', 'Bead::Test::Again');
-is $marker->('one'), 'after', "and so does --reinstall";
+is $marker->('one'), 'after', "and --reinstall installs it";
 
 done_testing;

@@ -24,7 +24,6 @@ use crate::version::Version;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 /// An index or a lookup service that knows which release has a module (cpm's resolvers)
 #[derive(Clone, Debug, PartialEq)]
@@ -1187,8 +1186,8 @@ impl Picker {
         }
     }
 
-    /// A mirror's 02packages, fetched (or read from the hour-old cache) and parsed once, or
-    /// why it couldn't be
+    /// A mirror's 02packages, checked against the mirror as `Settings::index_max_age` says
+    /// (`index::mirror_index`) and parsed once, or why it couldn't be
     pub(crate) fn index(&self, mirror: &str) -> Result<Arc<PackagesIndex>, String> {
         let cell = {
             let mut m = self.indexes.lock().unwrap();
@@ -1197,7 +1196,7 @@ impl Picker {
         let r = cell
             .get_or_init(|| {
                 let _g = self.gate.acquire();
-                let i = index::mirror_index(self.http(), &self.cache_dir, mirror, Duration::from_secs(3600)).map_err(|e| crate::log::redact_uri(&e.to_string()))?;
+                let i = index::mirror_index(self.http(), &self.cache_dir, mirror, self.settings.index_max_age(), self.services.mode == crate::sources::Mode::Offline).map_err(|e| crate::log::redact_uri(&e.to_string()))?;
                 // the main CLI's: one with no valid line is no index
                 if self.plan.is_some() && !i.has_release() {
                     return Err(crate::log::redact_uri(&format!("{mirror}'s 02packages has no packages with a valid PAUSE path")));
