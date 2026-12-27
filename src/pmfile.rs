@@ -63,7 +63,9 @@ pub fn extract_packages(dir: &Path, meta: &Meta, perl: &Path) -> BTreeMap<String
     match parse_pmfiles(dir, meta, &files, perl) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("! Couldn't read the packages of {}: {e:#}", dir.display());
+            if !crate::runner::interrupted() {
+                eprintln!("! Couldn't read the packages of {}: {e:#}", dir.display());
+            }
             BTreeMap::new()
         }
     }

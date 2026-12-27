@@ -30,6 +30,16 @@ pub struct Spec {
 const SLOTS: usize = 512;
 static RUNNING: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
 
+/// Set once a SIGINT/SIGTERM/SIGHUP arrives: the steps it kills fail, and what the other
+/// threads would say about them (a configure step "without MYMETA") isn't news, so nothing
+/// more goes to the terminal but the handler's own lines (`event::print_to`)
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a signal is ending bead
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(AtomicOrdering::SeqCst)
+}
+
 /// Files to put back as they were if a signal ends bead (`bead add`'s cpanfile, and the
 /// bead.toml `bead add -i` writes): each one's path, the bytes it had (None: there was no
 /// file) and the message saying so, all made beforehand, as the handler may only make
@@ -58,7 +68,7 @@ pub fn restore_on_signal(files: &[(&Path, Option<&[u8]>)]) -> RestoreOnSignal {
         .iter()
         .filter_map(|(path, old)| {
             let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-            Some((c, old.map(<[u8]>::to_vec), format!("\n! Restored {}\n", path.display()).into_bytes()))
+            Some((c, old.map(<[u8]>::to_vec), format!("! Restored {}\n", path.display()).into_bytes()))
         })
         .collect();
     let r = Box::leak(Box::new(Restore { files }));
@@ -66,13 +76,17 @@ pub fn restore_on_signal(files: &[(&Path, Option<&[u8]>)]) -> RestoreOnSignal {
     RestoreOnSignal(())
 }
 
-/// The handler's part: write the old bytes back (or unlink), with plain system calls
-fn restore_now() {
+/// The handler's part: write the old bytes back (or unlink), with plain system calls; `nl`:
+/// start on a new line
+fn restore_now(nl: bool) {
     let r = RESTORE.swap(std::ptr::null_mut(), AtomicOrdering::SeqCst);
     if r.is_null() {
         return;
     }
     let r = unsafe { &*r };
+    if nl && !r.files.is_empty() {
+        unsafe { libc::write(2, b"\n".as_ptr().cast(), 1) };
+    }
     for (path, old, msg) in &r.files {
         unsafe {
             match old {
@@ -154,8 +168,8 @@ pub fn undo_on_signal(steps: Vec<(UndoStep, String)>) -> UndoOnSignal {
 
 /// The handler's part: unlink, write back and remove, with plain system calls (a directory
 /// tree by fork and exec of rm, which needs nothing else from this process). Whether there
-/// was anything to undo.
-fn undo_now() -> bool {
+/// was anything to undo. `nl`: start on a new line.
+fn undo_now(nl: bool) -> bool {
     let u = UNDO.swap(std::ptr::null_mut(), AtomicOrdering::SeqCst);
     if u.is_null() {
         return false;
@@ -187,7 +201,7 @@ fn undo_now() -> bool {
             }
         };
         if gone {
-            say(if removed { b", " } else { b"\n! Removed " });
+            say(if removed { b", " } else if nl { b"\n! Removed " } else { b"! Removed " });
             say(name);
             removed = true;
         }
@@ -221,6 +235,7 @@ fn undo_now() -> bool {
 }
 
 extern "C" fn forward_signal(sig: libc::c_int) {
+    INTERRUPTED.store(true, AtomicOrdering::SeqCst);
     for slot in RUNNING.iter() {
         let pid = slot.load(AtomicOrdering::SeqCst);
         if pid > 0 {
@@ -229,13 +244,15 @@ extern "C" fn forward_signal(sig: libc::c_int) {
             }
         }
     }
+    // the status line off first, so what's taken back is said on lines of its own; with no
+    // status line, on a new line (the terminal's ^C may be at the end of the last one)
+    let nl = !crate::event::clear_line_on_signal();
     // a project the add started goes as a whole, its cpanfile with it
-    if undo_now() {
+    if undo_now(nl) {
         RESTORE.store(std::ptr::null_mut(), AtomicOrdering::SeqCst);
     } else {
-        restore_now();
+        restore_now(nl);
     }
-    crate::event::clear_line_on_signal();
     crate::log::flush_blocks_on_signal();
     unsafe {
         libc::signal(sig, libc::SIG_DFL);

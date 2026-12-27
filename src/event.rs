@@ -408,13 +408,16 @@ static LINE_ON_SCREEN: AtomicBool = AtomicBool::new(false);
 
 /// For a signal handler, before the process ends: clear the status line, if it's on the
 /// terminal, so the prompt starts on a clean line. Only write(2): async-signal-safe.
-pub fn clear_line_on_signal() {
-    if LINE_ON_SCREEN.load(Ordering::Relaxed) {
+/// Whether there was a status line to clear
+pub fn clear_line_on_signal() -> bool {
+    if LINE_ON_SCREEN.swap(false, Ordering::Relaxed) {
         // SAFETY: write(2) of a static buffer to stderr
         unsafe {
             libc::write(2, CLEAR.as_ptr().cast(), CLEAR.len());
         }
+        return true;
     }
+    false
 }
 
 /// Whether the main CLI shows the status line ([`Live`]): at the default verbosity, on
@@ -973,6 +976,10 @@ impl LiveState {
 static LIVE: Mutex<Option<LiveState>> = Mutex::new(None);
 
 fn print_to(text: &str, stderr: bool) {
+    // a signal is ending bead: what's said about the steps it killed isn't news
+    if crate::runner::interrupted() {
+        return;
+    }
     if stderr {
         let mut e = std::io::stderr();
         let _ = e.write_all(text.as_bytes());
@@ -1010,6 +1017,10 @@ pub fn above_line(f: impl FnOnce()) {
 
 /// Take the status line off the terminal
 fn clear_line() {
+    // the signal handler cleared it, and says what it takes back where it was
+    if crate::runner::interrupted() {
+        return;
+    }
     let mut e = std::io::stderr();
     let _ = e.write_all(CLEAR.as_bytes());
     let _ = e.flush();
@@ -1037,7 +1048,7 @@ impl Live {
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(80));
                     let mut g = LIVE.lock().unwrap();
-                    if let Some(st) = g.as_mut().filter(|st| st.on && st.dirty) {
+                    if let Some(st) = g.as_mut().filter(|st| st.on && st.dirty && !crate::runner::interrupted()) {
                         let line = format!("{CLEAR}{}", st.status(term_width()));
                         let mut e = std::io::stderr();
                         let _ = e.write_all(line.as_bytes());

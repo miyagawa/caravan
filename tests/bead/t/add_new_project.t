@@ -79,8 +79,10 @@ subtest 'an interrupted add removes what it created' => sub {
     ok !$app->dir->child($_)->exists, "no $_ left" for qw(cpanfile cpanfile.snapshot .bead);
     is $app->dir->child('.gitignore')->slurp, "*.o\n", ".gitignore restored";
     my $err = $app->dir->child('.git/err')->slurp;
-    like $err, qr/! Removed cpanfile/, "says what it removed";
-    like $err, qr/! Restored \.gitignore/;
+    like $err, qr/^! Removed cpanfile, \.bead\/$/m, "says what it removed, on a line of its own" or diag $err;
+    like $err, qr/^! Restored \.gitignore$/m;
+    # the configure step the signal killed isn't reported as a failure (PER-189)
+    unlike $err, qr/MYMETA|Configure failed|failed\. See|toolchain/, "nothing about the killed step" or diag $err;
 };
 
 subtest 'an empty directory, without Git' => sub {

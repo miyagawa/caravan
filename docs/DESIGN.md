@@ -1333,7 +1333,11 @@ root.
 fails or is interrupted (Ctrl-C, SIGTERM, SIGHUP) it removes what that run created: the
 cpanfile, a new `.gitignore` or the lines it added, and a `.bead/` or snapshot that wasn't
 there before (PER-189). On a signal the handler does it with plain system calls, prepared
-beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
+beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`). The handler
+first sets `runner::interrupted`, after which nothing but its own lines reaches the terminal
+(`event::print_to`, the status line): the steps it killed fail, and what the other threads
+would say about them ("No MYMETA file ... toolchain is too old?") isn't news. It clears the
+status line before it says what it removed, so that goes on a line of its own.
 
 - `bead install` with no arguments installs the project the way `carmel install` does: it
   resolves the cpanfile, builds what's missing into the artifact repository and writes the snapshot. There is
