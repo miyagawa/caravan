@@ -109,6 +109,18 @@ subtest 'a default index that is up: not a network error' => sub {
     is $app->stderr, "error: Bead::Test::Elsewhere isn't on the index http://127.0.0.1:$port, which replaces public CPAN\n";
 };
 
+subtest 'a project install says why a fetch failed once, in the error' => sub {
+    my $app = cli(clean => 1);
+    my $url = "http://127.0.0.1:1/Bead-Test-Nope-1.0.tar.gz";
+    $app->write_cpanfile("requires 'Bead::Test::Nope', url => '$url';\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr{^error: Bead::Test::Nope \(from \Q$url\E\) couldn't be fetched: }m, "the error says why" or diag $app->stderr;
+    my @lines = grep /Connection|refused/i, split /\n/, $app->stderr;
+    is scalar(@lines), 1, "... and nothing else says it again" or diag $app->stderr;
+    unlike $app->stderr, qr/^! Failed to fetch distribution/m;
+};
+
 subtest 'urls named once' => sub {
     my $app = cli(clean => 1);
     $app->cmd($bead, "cpanm", "-L", "lib", "--mirror", "http://127.0.0.1:$port/private/", "--mirror-only", "Bead::Test::Gone");
