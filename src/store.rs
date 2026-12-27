@@ -426,12 +426,7 @@ fn staging_pid(name: &str) -> Option<u32> {
     (!dist.is_empty() && digits(n) && digits(thread) && digits(pid)).then(|| pid.parse().ok()).flatten()
 }
 
-/// Is a process with this pid running (or one we may not signal)?
-fn pid_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
-    // SAFETY: signal 0 only checks that the process exists
-    pid > 0 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
-}
+use crate::platform::{clone_file, pid_alive, swap};
 
 /// A staging copy left by an import that's gone: its name is import's (`staging_pid`), no
 /// process has its pid, and it hasn't changed for an hour (a repository shared between
@@ -442,9 +437,8 @@ fn stale_staging(dir: &Path) -> bool {
 
 /// `stale_staging` at `now` (seconds since the epoch)
 fn stale_staging_at(dir: &Path, now: i64) -> bool {
-    use std::os::unix::fs::MetadataExt;
     let Some(pid) = dir.file_name().and_then(|n| n.to_str()).and_then(staging_pid) else { return false };
-    let old = std::fs::symlink_metadata(dir).is_ok_and(|m| now - m.ctime().max(m.mtime()) > 3600);
+    let old = std::fs::symlink_metadata(dir).is_ok_and(|m| now - crate::platform::changed(&m) > 3600);
     old && !pid_alive(pid)
 }
 
@@ -661,7 +655,7 @@ pub fn clean_source_copy(from: &Path, to: &Path) -> Result<()> {
         if t.is_dir() {
             copy_tree(&src, &dst)?;
         } else if t.is_symlink() {
-            let _ = std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst);
+            let _ = crate::platform::symlink(std::fs::read_link(&src)?, &dst);
         } else {
             std::fs::copy(&src, &dst).with_context(|| format!("copying {}", src.display()))?;
         }
@@ -682,7 +676,6 @@ pub fn dir_fingerprint(dir: &Path) -> String {
         return f.clone();
     }
     fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) {
-        use std::os::unix::fs::MetadataExt;
         let entries: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
         let names: std::collections::HashSet<String> = entries.iter().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         for e in entries {
@@ -701,7 +694,8 @@ pub fn dir_fingerprint(dir: &Path) -> String {
             if stem(".o").is_some() || stem(".bs").is_some() || stem(".c").is_some_and(|s| names.contains(&format!("{s}.xs"))) {
                 continue;
             }
-            out.push(format!("{path}\0{}\0{}.{}\n", m.len(), m.mtime(), m.mtime_nsec()));
+            let (secs, nanos) = crate::platform::mtime(&m);
+            out.push(format!("{path}\0{}\0{secs}.{nanos}\n", m.len()));
         }
     }
     let mut files = vec![];
@@ -728,9 +722,11 @@ pub fn import_replaces(dest: &Path, sha256: Option<&str>) -> bool {
 /// When an artifact was put in the repository: its file list's modification time, which
 /// `import` writes last. A build made again at the same path has another.
 pub fn artifact_stamp(dir: &Path) -> String {
-    use std::os::unix::fs::MetadataExt;
     match std::fs::metadata(dir.join(MANIFEST)).or_else(|_| std::fs::metadata(dir.join("blib/meta/install.json"))) {
-        Ok(m) => format!("{}.{:09}", m.mtime(), m.mtime_nsec()),
+        Ok(m) => {
+            let (secs, nanos) = crate::platform::mtime(&m);
+            format!("{secs}.{nanos:09}")
+        }
         Err(_) => "-".to_string(),
     }
 }
@@ -758,7 +754,7 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     // the build dir is disposable: move it (same filesystem under BEAD_HOME) and leave a
     // symlink behind so the work dir still shows it; copy across filesystems
     if !copy && std::fs::rename(build_dir, &tmp).is_ok() {
-        let _ = std::os::unix::fs::symlink(&dest, build_dir);
+        let _ = crate::platform::symlink(&dest, build_dir);
     } else {
         copy_tree(build_dir, &tmp)?;
     }
@@ -802,28 +798,19 @@ impl BuildLock {
 
     /// Take the lock at `path`; without `wait`, None when another process holds it
     pub fn take(path: &Path, name: &str, wait: bool) -> std::io::Result<Option<BuildLock>> {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::fs::MetadataExt;
         loop {
             if let Some(d) = path.parent() {
                 std::fs::create_dir_all(d)?;
             }
             let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
-            let op = if wait { libc::LOCK_EX } else { libc::LOCK_EX | libc::LOCK_NB };
-            // SAFETY: flock on an fd this File owns
-            if unsafe { libc::flock(file.as_raw_fd(), op) } != 0 {
-                let e = std::io::Error::last_os_error();
+            if let Err(e) = crate::platform::flock(&file, wait) {
                 match e.kind() {
                     std::io::ErrorKind::WouldBlock => return Ok(None),
                     std::io::ErrorKind::Interrupted => continue,
                     _ => return Err(e),
                 }
             }
-            let same = match (file.metadata(), std::fs::metadata(path)) {
-                (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-                _ => false,
-            };
-            if same {
+            if crate::platform::same_file(&file, path) {
                 return Ok(Some(BuildLock { _file: file, path: path.to_path_buf(), name: name.to_string() }));
             }
         }
@@ -838,48 +825,8 @@ impl BuildLock {
 impl Drop for BuildLock {
     fn drop(&mut self) {
         // removed while it's still held, so whoever opens the path next makes a new one
-        let _ = std::fs::remove_file(&self.path);
+        crate::platform::remove_locked(&self.path);
     }
-}
-
-/// Exchange two paths atomically (macOS renamex_np RENAME_SWAP, Linux RENAME_EXCHANGE).
-fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let ca = std::ffi::CString::new(a.as_os_str().as_bytes())?;
-    let cb = std::ffi::CString::new(b.as_os_str().as_bytes())?;
-    #[cfg(target_os = "macos")]
-    // SAFETY: two valid NUL-terminated paths.
-    let r = unsafe { libc::renamex_np(ca.as_ptr(), cb.as_ptr(), libc::RENAME_SWAP) };
-    // the raw syscall, not libc's wrapper: musl has no renameat2, so the static musl build
-    // wouldn't link
-    #[cfg(target_os = "linux")]
-    // SAFETY: two valid NUL-terminated paths, relative to the cwd.
-    let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_EXCHANGE) } as i32;
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let r = -1;
-    if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-}
-
-/// Copy a file, as a copy-on-write clone where the filesystem can (APFS; std::fs::copy
-/// already uses copy_file_range, which reflinks on Linux filesystems that support it).
-fn clone_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let cf = std::ffi::CString::new(from.as_os_str().as_bytes())?;
-        let ct = std::ffi::CString::new(to.as_os_str().as_bytes())?;
-        // SAFETY: two valid NUL-terminated paths; `to` doesn't exist.
-        if unsafe { libc::clonefile(cf.as_ptr(), ct.as_ptr(), 0) } == 0 {
-            return Ok(());
-        }
-        // another dist rolling out in parallel just made it: say so, for the caller to
-        // retry, instead of copying over a read-only file (EACCES)
-        let e = std::io::Error::last_os_error();
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            return Err(e);
-        }
-    }
-    std::fs::copy(from, to).map(|_| ())
 }
 
 /// One file (a symlink is copied with the file it names, next to it)
@@ -891,7 +838,7 @@ fn copy_tree_file(from: &Path, to: &Path) -> Result<()> {
         }
         // a link two files share (libfoo.dylib -> libfoo.1.dylib) may be there already
         if to.symlink_metadata().is_err() {
-            std::os::unix::fs::symlink(link, to)?;
+            crate::platform::symlink(link, to)?;
         }
         return Ok(());
     }
@@ -913,7 +860,7 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
             copy_tree(&src, &dst)?;
         } else if t.is_symlink() {
             let target = std::fs::read_link(&src)?;
-            let _ = std::os::unix::fs::symlink(target, &dst);
+            let _ = crate::platform::symlink(target, &dst);
         } else {
             std::fs::copy(&src, &dst).with_context(|| format!("copying {}", src.display()))?;
         }
@@ -1478,9 +1425,7 @@ impl Layout {
             let mut p: &Path = d;
             loop {
                 if p.exists() {
-                    let c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str())).unwrap_or_default();
-                    // SAFETY: a valid NUL-terminated path.
-                    return unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0;
+                    return crate::platform::writable(p);
                 }
                 match p.parent() {
                     Some(q) => p = q,
@@ -1990,7 +1935,7 @@ mod elf_tests {
         std::fs::create_dir_all(alien.join("blib/arch")).unwrap();
         std::fs::create_dir_all(xs.join("blib/arch/auto/Mod")).unwrap();
         std::fs::create_dir_all(t.join("w/1798159005.3839480/.unpack-Alien-L-1.tar.gz")).unwrap();
-        std::os::unix::fs::symlink(&alien, t.join("w/1798159005.3839480/.unpack-Alien-L-1.tar.gz/Alien-L-1")).unwrap();
+        crate::platform::symlink(&alien, t.join("w/1798159005.3839480/.unpack-Alien-L-1.tar.gz/Alien-L-1")).unwrap();
         let so = xs.join("blib/arch/auto/Mod/Mod.so");
         let work = t.join("w/1798159005.3839480/.unpack-Alien-L-1.tar.gz/Alien-L-1/blib/arch").display().to_string();
         std::fs::write(&so, tiny_elf(&format!("{work}:/usr/lib")).0).unwrap();

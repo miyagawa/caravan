@@ -498,49 +498,7 @@ impl Table {
     }
 }
 
-/// A read-only memory map of a whole file.
-struct Mmap {
-    ptr: *const u8,
-    len: usize,
-}
-
-// SAFETY: the mapping is read-only and never mutated; the file is replaced only by rename.
-unsafe impl Send for Mmap {}
-unsafe impl Sync for Mmap {}
-
-impl Mmap {
-    fn open(path: &Path) -> Result<Mmap> {
-        use std::os::fd::AsRawFd;
-        let f = std::fs::File::open(path)?;
-        let len = f.metadata()?.len() as usize;
-        if len == 0 {
-            return Ok(Mmap { ptr: std::ptr::null(), len: 0 });
-        }
-        // SAFETY: a fresh private read-only mapping of an open file of `len` bytes.
-        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0) };
-        if ptr == libc::MAP_FAILED {
-            anyhow::bail!("mmap {}: {}", path.display(), std::io::Error::last_os_error());
-        }
-        Ok(Mmap { ptr: ptr as *const u8, len })
-    }
-
-    fn as_bytes(&self) -> &[u8] {
-        if self.len == 0 {
-            return &[];
-        }
-        // SAFETY: ptr/len describe a live mapping owned by self.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-    }
-}
-
-impl Drop for Mmap {
-    fn drop(&mut self) {
-        if self.len > 0 {
-            // SAFETY: unmapping the mapping created in open().
-            unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
-        }
-    }
-}
+use crate::platform::Mmap;
 
 #[cfg(test)]
 mod table_tests {

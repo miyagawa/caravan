@@ -453,7 +453,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
             let target = bin.join(exe);
             let tmp = bin.join(format!(".{exe}.bead-tool.{}", std::process::id()));
             std::fs::write(&tmp, launcher(&b.dist, &b.version, exe, &perl.path, &setup, script))?;
-            std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+            crate::platform::set_mode(&tmp, 0o755)?;
             std::fs::rename(&tmp, &target)?;
         }
         Ok(())

@@ -75,7 +75,7 @@ pub fn set_block(task: Option<u64>) -> Option<u64> {
 }
 
 /// The blocked log's held lines and its file descriptor, for the signal handler
-static SIGNAL_BLOCKS: Mutex<Option<(Arc<Mutex<Blocks>>, std::os::fd::RawFd)>> = Mutex::new(None);
+static SIGNAL_BLOCKS: Mutex<Option<(Arc<Mutex<Blocks>>, crate::platform::RawFile)>> = Mutex::new(None);
 
 /// On a fatal signal (runner.rs's handler): the unfinished tasks' lines go into build.log
 /// rather than nowhere. Only non-blocking locks and write(2), as the handler may have
@@ -86,12 +86,10 @@ pub fn flush_blocks_on_signal() {
     let Ok(b) = blocks.try_lock() else { return };
     const CUT: &[u8] = b"-> (interrupted: the lines of a dist that wasn't done)\n";
     for buf in b.open.values().filter(|b| !b.is_empty()) {
-        // SAFETY: write(2), which is async-signal-safe, of buffers the held lock keeps
-        // alive, to the log's fd, open for the run
-        unsafe {
-            libc::write(*fd, buf.as_ptr().cast(), buf.len());
-            libc::write(*fd, CUT.as_ptr().cast(), CUT.len());
-        }
+        // write(2), which is async-signal-safe, of buffers the held lock keeps alive, to
+        // the log's fd, open for the run
+        crate::platform::write_raw(*fd, buf);
+        crate::platform::write_raw(*fd, CUT);
     }
 }
 
@@ -107,7 +105,7 @@ impl Logger {
     /// Lines written outside any task (the header, the end of the run) go in at once.
     pub fn in_blocks(mut self) -> Logger {
         let blocks = Arc::new(Mutex::new(Blocks::default()));
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&*self.file.lock().unwrap());
+        let fd = crate::platform::raw_file(&self.file.lock().unwrap());
         *SIGNAL_BLOCKS.lock().unwrap() = Some((blocks.clone(), fd));
         self.blocks = Some(blocks);
         self

@@ -117,9 +117,8 @@ fn install_script(from: &Path, to: &Path, startperl: &str) -> std::io::Result<()
     }
     let _ = std::fs::remove_file(to);
     std::fs::write(to, fix_shebang(&data, startperl).unwrap_or(data))?;
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(from)?.permissions().mode();
-    std::fs::set_permissions(to, std::fs::Permissions::from_mode((mode | 0o111) & 0o7777))?;
+    let mode = crate::platform::mode(&std::fs::metadata(from)?);
+    crate::platform::set_mode(to, (mode | 0o111) & 0o7777)?;
     Ok(())
 }
 
@@ -149,10 +148,9 @@ pub fn build(dir: &Path, meta: &Meta, perl: &Path, startperl: &str) -> std::io::
         // pm_to_blib leaves them 0444; keep blib writable like the rest (the artifact repository copies it)
         let mut made = vec![];
         find_files(&blib.join("lib"), &mut made);
-        use std::os::unix::fs::PermissionsExt;
         for f in made {
             if let Ok(m) = std::fs::metadata(&f) {
-                let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m.permissions().mode() | 0o200));
+                let _ = crate::platform::set_mode(&f, crate::platform::mode(&m) | 0o200);
             }
         }
     } else {

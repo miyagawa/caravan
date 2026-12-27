@@ -119,11 +119,9 @@ impl Engine {
 /// unasked, when stdin isn't a terminal and has nothing left to read.
 fn prompt_bool(question: &str, default: &str) -> bool {
     use std::io::{BufRead, IsTerminal, Write};
-    use std::os::unix::fs::FileTypeExt;
     let stdin = std::io::stdin();
     // a terminal on both ends, or stdout going to a pipe (not a file or a device)
-    let out_kind = std::fs::metadata("/dev/stdout").map(|m| m.file_type());
-    let is_tty = stdin.is_terminal() && (std::io::stdout().is_terminal() || !out_kind.is_ok_and(|t| t.is_file() || t.is_char_device()));
+    let is_tty = stdin.is_terminal() && (std::io::stdout().is_terminal() || !crate::platform::stdout_is_file_or_device());
     let mut input = stdin.lock();
     if !is_tty && input.fill_buf().map_or(true, |b| b.is_empty()) {
         return default.eq_ignore_ascii_case("y");

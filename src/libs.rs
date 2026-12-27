@@ -284,11 +284,10 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
             }
         }
     }
-    let euid = unsafe { libc::geteuid() };
-    if euid == 0 {
+    if crate::platform::is_root() {
         let home = crate::bead_home();
-        let owner = std::fs::metadata(&home).ok().map(|m| std::os::unix::fs::MetadataExt::uid(&m));
-        if std::env::var_os("SUDO_USER").is_some() && owner.is_some_and(|u| u != 0) {
+        let owner = std::fs::metadata(&home).ok().map(|m| crate::platform::owned_by_root(&m));
+        if std::env::var_os("SUDO_USER").is_some() && owner.is_some_and(|root| !root) {
             crate::print_error(format!(
                 "bead lib is running under sudo, and {} belongs to another user:\nroot-owned builds would end up in their artifact repository. Run bead as that user,\nwith -l DIR or a perl you can write to (bead perl install), or set BEAD_HOME for root.",
                 home.display()

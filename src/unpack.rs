@@ -5,6 +5,7 @@
 //! extracted; each one is named in the warnings `take_warnings` returns, never dropped
 //! silently.
 
+use crate::platform;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -270,12 +271,8 @@ fn write_file(j: &FileJob) -> std::io::Result<()> {
         }
     };
     f.write_all(&j.data)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // the header's mode, plus owner rw so builds can change the file
-        f.set_permissions(std::fs::Permissions::from_mode((j.mode & 0o777) | 0o600))?;
-    }
+    // the header's mode, plus owner rw so builds can change the file
+    platform::set_file_mode(&f, (j.mode & 0o777) | 0o600)?;
     let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(j.mtime));
     Ok(())
 }
@@ -351,7 +348,7 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) 
                 }
             });
         }
-        let mut st = Untar { dest, tx: if writers > 0 { Some(&tx) } else { None }, waiting: &waiting, hard: &mut hard, links: &mut links, link_order: &mut link_order, warn };
+        let mut st = Untar { dest, tx: if writers > 0 { Some(&tx) } else { None }, waiting: &waiting, hard: &mut hard, links: &mut links, link_order: &mut link_order, names: Names::new(), warn };
         let r = st.entries(reader);
         drop(tx);
         r
@@ -386,13 +383,12 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) 
             Ok(_) => std::fs::remove_file(&out).with_context(|| format!("replacing {}", out.display()))?,
             Err(_) => {}
         }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&links[&rel], &out).with_context(|| format!("extracting {}", rel.display()))?;
-            made_links.push(rel);
+        match platform::symlink(&links[&rel], &out) {
+            Ok(()) => made_links.push(rel),
+            // Windows, without the privilege to make one, and nothing to stand in for it
+            Err(e) if platform::LINKS_MAY_FAIL => warn.push(format!("not unpacked: {} (a symlink to {}: {e})", rel.display(), links[&rel].display())),
+            Err(e) => return Err(e).with_context(|| format!("extracting {}", rel.display())),
         }
-        #[cfg(not(unix))]
-        warn.push(format!("not unpacked: {} (symlinks aren't supported here)", rel.display()));
     }
     loop {
         // each round checks every link with the others still there, then drops the bad ones
@@ -430,7 +426,36 @@ struct Untar<'a, 'b> {
     /// symlinks (link -> target), made last
     links: &'a mut HashMap<PathBuf, PathBuf>,
     link_order: &'a mut Vec<PathBuf>,
+    names: Names,
     warn: &'b mut Vec<String>,
+}
+
+/// The names unpacked so far, where two that differ only in case are one file (Windows):
+/// the second would overwrite the first, so it's left out, and said
+struct Names {
+    folds: bool,
+    seen: HashMap<String, PathBuf>,
+}
+
+impl Names {
+    fn new() -> Names {
+        Names { folds: platform::FOLDS_CASE, seen: HashMap::new() }
+    }
+
+    /// Why `rel` can't be unpacked beside what was: only for a file whose name another
+    /// spelling has (a directory spelled two ways is one directory, with both's files)
+    fn clash(&mut self, rel: &Path, is_dir: bool) -> Option<&'static str> {
+        if !self.folds || is_dir {
+            return None;
+        }
+        match self.seen.entry(platform::folded(rel)) {
+            std::collections::hash_map::Entry::Occupied(e) => (e.get() != rel).then_some("another file's name but for case, and one file here"),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(rel.to_path_buf());
+                None
+            }
+        }
+    }
 }
 
 impl Untar<'_, '_> {
@@ -465,6 +490,10 @@ impl Untar<'_, '_> {
             }
             if under_link(self.links, &rel) {
                 self.warn.push(format!("not unpacked: {} (under a symlink)", rel.display()));
+                continue;
+            }
+            if let Some(why) = platform::unpack_problem(&rel).or_else(|| self.names.clash(&rel, ty.is_dir())) {
+                self.warn.push(format!("not unpacked: {} ({why})", rel.display()));
                 continue;
             }
             if ty.is_character_special() || ty.is_block_special() || ty.is_fifo() {
@@ -550,13 +579,11 @@ impl Untar<'_, '_> {
             }
             // make sure files are writable/readable by us (some tarballs have 0444 dirs): the
             // header has the mode unpack set, so only those need a chmod, not an lstat each
-            #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
                 let mode = entry.header().mode().unwrap_or(0o644) & 0o7777;
                 let want = mode | if ty.is_dir() { 0o700 } else { 0o600 };
                 if want != mode {
-                    let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(want));
+                    let _ = platform::set_mode(&out, want);
                 }
             }
         }
@@ -578,6 +605,7 @@ fn unzip(file: &Path, dest: &Path, warn: &mut Vec<String>) -> Result<Tops> {
     let f = File::open(file)?;
     let mut z = zip::ZipArchive::new(f)?;
     let mut tops: Tops = vec![];
+    let mut names = Names::new();
     for i in 0..z.len() {
         let mut e = z.by_index(i)?;
         let Some(rel) = e.enclosed_name().as_deref().and_then(safe_rel) else {
@@ -587,6 +615,10 @@ fn unzip(file: &Path, dest: &Path, warn: &mut Vec<String>) -> Result<Tops> {
             continue;
         };
         if rel.starts_with("__MACOSX") {
+            continue;
+        }
+        if let Some(why) = platform::unpack_problem(&rel).or_else(|| names.clash(&rel, e.is_dir())) {
+            warn.push(format!("not unpacked: {} ({why})", rel.display()));
             continue;
         }
         add_top(&mut tops, &rel, e.is_dir());
@@ -600,10 +632,8 @@ fn unzip(file: &Path, dest: &Path, warn: &mut Vec<String>) -> Result<Tops> {
         }
         let mut w = File::create(&out)?;
         std::io::copy(&mut e, &mut w)?;
-        #[cfg(unix)]
         if let Some(mode) = e.unix_mode() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode((mode & 0o777) | 0o600));
+            let _ = platform::set_mode(&out, (mode & 0o777) | 0o600);
         }
     }
     Ok(tops)
@@ -643,6 +673,22 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&tmp);
         println!("unpacked {} tarballs: best {:.0}ms", files.len(), best * 1000.0);
+    }
+
+    /// where names fold case, a file that differs from an earlier one only in case is a
+    /// clash; the same spelling again, and directories, aren't
+    #[test]
+    fn names_that_differ_only_in_case() {
+        let mut n = super::Names { folds: true, seen: std::collections::HashMap::new() };
+        assert_eq!(n.clash(std::path::Path::new("Foo-1.0/README"), false), None);
+        assert_eq!(n.clash(std::path::Path::new("Foo-1.0/README"), false), None, "the same entry again replaces it, as tar does");
+        assert!(n.clash(std::path::Path::new("Foo-1.0/Readme"), false).is_some());
+        assert!(n.clash(std::path::Path::new("foo-1.0/README"), false).is_some());
+        assert_eq!(n.clash(std::path::Path::new("Foo-1.0/LIB"), true), None);
+        assert_eq!(n.clash(std::path::Path::new("Foo-1.0/lib/Foo.pm"), false), None);
+        let mut n = super::Names { folds: false, seen: std::collections::HashMap::new() };
+        assert_eq!(n.clash(std::path::Path::new("a"), false), None);
+        assert_eq!(n.clash(std::path::Path::new("A"), false), None);
     }
 
     /// files written by the writer threads, a read-only file, a symlink, and a hard link

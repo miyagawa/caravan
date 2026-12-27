@@ -338,16 +338,7 @@ fn file_stat(path: &Path) -> Option<String> {
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
-        let p = dir.join(name);
-        if p.is_file() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(m) = p.metadata()
-                    && m.permissions().mode() & 0o111 == 0 {
-                        continue;
-                    }
-            }
+        if let Some(p) = crate::platform::runnable_in(&dir, name.as_ref()) {
             return Some(p);
         }
     }

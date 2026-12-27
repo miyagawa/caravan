@@ -33,6 +33,7 @@ mod netrc;
 mod options;
 mod perl;
 mod perls;
+mod platform;
 mod pmfile;
 mod project;
 mod project_state;
@@ -1280,12 +1281,7 @@ pub(crate) fn print_error(msg: impl std::fmt::Display) {
 }
 
 fn main() -> ExitCode {
-    // `bead install | head` ends quietly, as a Unix tool does, instead of panicking on
-    // a closed stdout. Sockets are unaffected: std sends with MSG_NOSIGNAL / SO_NOSIGPIPE.
-    // SAFETY: called first, before any thread starts.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
+    platform::init();
     absolute_home_vars();
     trace::start();
     let code = real_main();
@@ -1305,13 +1301,12 @@ const RAW_BYTE_BASE: u32 = 0xF700;
 /// bead was given. A character of that range that's really in an argument is then written
 /// after `RAW_BYTE_BASE` itself, which stands for no byte, so it comes back as it was.
 fn args_from_os(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
-    use std::os::unix::ffi::OsStrExt;
     let args: Vec<std::ffi::OsString> = args.collect();
     if args.iter().all(|a| a.to_str().is_some()) {
         return args.into_iter().filter_map(|a| a.into_string().ok()).collect();
     }
     ARGS_ESCAPED.store(true, std::sync::atomic::Ordering::Relaxed);
-    args.iter().map(|a| escape_arg(a.as_bytes())).collect()
+    args.iter().map(|a| escape_arg(platform::os_bytes(a))).collect()
 }
 
 fn escape_arg(bytes: &[u8]) -> String {
@@ -1337,7 +1332,6 @@ pub(crate) fn arg_to_os(arg: &str) -> std::ffi::OsString {
 }
 
 fn unescape_arg(arg: &str) -> std::ffi::OsString {
-    use std::os::unix::ffi::OsStringExt;
     let mut bytes = Vec::with_capacity(arg.len());
     let mut chars = arg.chars();
     while let Some(c) = chars.next() {
@@ -1348,7 +1342,7 @@ fn unescape_arg(arg: &str) -> std::ffi::OsString {
             _ => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
         }
     }
-    std::ffi::OsString::from_vec(bytes)
+    platform::os_from_bytes(bytes)
 }
 
 #[cfg(test)]

@@ -469,10 +469,7 @@ static LINE_ON_SCREEN: AtomicBool = AtomicBool::new(false);
 /// Whether there was a status line to clear
 pub fn clear_line_on_signal() -> bool {
     if LINE_ON_SCREEN.swap(false, Ordering::SeqCst) {
-        // SAFETY: write(2) of a static buffer to stderr
-        unsafe {
-            libc::write(2, CLEAR.as_ptr().cast(), CLEAR.len());
-        }
+        crate::platform::stderr_raw(CLEAR.as_bytes());
         return true;
     }
     false
@@ -1076,9 +1073,7 @@ pub fn wait_for_writers_on_signal() {
         if WRITING.load(Ordering::SeqCst) == 0 {
             return;
         }
-        let ts = libc::timespec { tv_sec: 0, tv_nsec: 1_000_000 };
-        // SAFETY: nanosleep with a valid timespec and no remainder
-        unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
+        crate::platform::sleep_1ms_raw();
     }
 }
 
@@ -1098,10 +1093,8 @@ fn print_to(text: &str, stderr: bool) {
 
 /// The terminal's width (stderr), asked at each redraw (a resized window); else $COLUMNS, or 80
 fn term_width() -> usize {
-    // SAFETY: TIOCGWINSZ fills a winsize, which is plain data
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    if unsafe { libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
-        return ws.ws_col as usize;
+    if let Some(w) = crate::platform::terminal_width() {
+        return w;
     }
     std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()).filter(|&c: &usize| c > 0).unwrap_or(80)
 }

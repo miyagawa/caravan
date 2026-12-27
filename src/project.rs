@@ -3241,7 +3241,7 @@ impl App {
                     }
                     if std::fs::hard_link(&from, &to).is_err() {
                         match std::fs::read_link(&from) {
-                            Ok(target) => std::os::unix::fs::symlink(target, &to)?,
+                            Ok(target) => crate::platform::symlink(target, &to)?,
                             Err(_) => drop(std::fs::copy(&from, &to)?),
                         }
                     }

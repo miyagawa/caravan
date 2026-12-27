@@ -3,11 +3,11 @@
 //! process group.
 
 use crate::log::Logger;
+use crate::platform::{self, RawPath};
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicIsize, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
@@ -35,7 +35,7 @@ pub struct Spec {
 // started). That also keeps them from getting the terminal's Ctrl-C, so bead forwards
 // SIGINT/SIGTERM/SIGHUP to every running group, then dies of the same signal.
 const SLOTS: usize = 512;
-static RUNNING: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
+static RUNNING: [AtomicIsize; SLOTS] = [const { AtomicIsize::new(0) }; SLOTS];
 
 /// Set once a SIGINT/SIGTERM/SIGHUP arrives: the steps it kills fail, and what the other
 /// threads would say about them (a configure step "without MYMETA") isn't news, so nothing
@@ -52,7 +52,7 @@ pub fn interrupted() -> bool {
 /// file) and the message saying so, all made beforehand, as the handler may only make
 /// system calls
 struct Restore {
-    files: Vec<(std::ffi::CString, Option<Vec<u8>>, Vec<u8>)>,
+    files: Vec<(RawPath, Option<Vec<u8>>, Vec<u8>)>,
 }
 
 static RESTORE: std::sync::atomic::AtomicPtr<Restore> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
@@ -70,11 +70,10 @@ impl Drop for RestoreOnSignal {
 /// Restore each path to its old bytes (remove it, if None) should a signal end bead before
 /// the guard is dropped
 pub fn restore_on_signal(files: &[(&Path, Option<&[u8]>)]) -> RestoreOnSignal {
-    use std::os::unix::ffi::OsStrExt;
     let files = files
         .iter()
         .filter_map(|(path, old)| {
-            let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+            let c = RawPath::new(path)?;
             Some((c, old.map(<[u8]>::to_vec), format!("! Restored {}\n", path.display()).into_bytes()))
         })
         .collect();
@@ -92,32 +91,20 @@ fn restore_now(nl: bool) {
     }
     let r = unsafe { &*r };
     if nl && !r.files.is_empty() {
-        unsafe { libc::write(2, b"\n".as_ptr().cast(), 1) };
+        platform::stderr_raw(b"\n");
     }
     for (path, old, msg) in &r.files {
-        unsafe {
-            match old {
-                Some(bytes) => {
-                    let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_TRUNC);
-                    if fd < 0 {
-                        continue;
-                    }
-                    let mut done = 0;
-                    while done < bytes.len() {
-                        let n = libc::write(fd, bytes[done..].as_ptr().cast(), bytes.len() - done);
-                        if n <= 0 {
-                            break;
-                        }
-                        done += n as usize;
-                    }
-                    libc::close(fd);
-                }
-                None => {
-                    libc::unlink(path.as_ptr());
+        match old {
+            Some(bytes) => {
+                if !path.overwrite(bytes, false) {
+                    continue;
                 }
             }
-            libc::write(2, msg.as_ptr().cast(), msg.len());
+            None => {
+                path.unlink();
+            }
         }
+        platform::stderr_raw(msg);
     }
 }
 
@@ -129,11 +116,11 @@ pub enum UndoStep {
     RemoveTree(PathBuf),
 }
 
-/// An `UndoStep` made ready for the handler: its path as a C string
+/// An `UndoStep` made ready for the handler
 enum Prepared {
-    Unlink(std::ffi::CString),
-    Write(std::ffi::CString, Vec<u8>),
-    RemoveTree(std::ffi::CString),
+    Unlink(RawPath),
+    Write(RawPath, Vec<u8>),
+    RemoveTree(RawPath),
 }
 
 struct Undo {
@@ -156,8 +143,7 @@ impl Drop for UndoOnSignal {
 /// Take `steps` back, should a signal end bead before the guard is dropped. Each step is
 /// reported by `name` (its path relative to the project, say).
 pub fn undo_on_signal(steps: Vec<(UndoStep, String)>) -> UndoOnSignal {
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).ok();
+    let c = |p: &Path| RawPath::new(p);
     let steps = steps
         .into_iter()
         .filter_map(|(s, name)| {
@@ -182,30 +168,13 @@ fn undo_now(nl: bool) -> bool {
         return false;
     }
     let u = unsafe { &*u };
-    let say = |b: &[u8]| unsafe {
-        libc::write(2, b.as_ptr().cast(), b.len());
-    };
+    let say = platform::stderr_raw;
     let mut removed = false;
     for (step, name) in &u.steps {
-        let gone = unsafe {
-            match step {
-                Prepared::Unlink(p) => libc::unlink(p.as_ptr()) == 0,
-                Prepared::RemoveTree(p) if libc::access(p.as_ptr(), libc::F_OK) == 0 => {
-                    let argv = [c"/bin/rm".as_ptr(), c"-rf".as_ptr(), c"--".as_ptr(), p.as_ptr(), std::ptr::null()];
-                    let envp = [std::ptr::null()];
-                    let pid = libc::fork();
-                    if pid == 0 {
-                        libc::execve(argv[0], argv.as_ptr(), envp.as_ptr());
-                        libc::_exit(127);
-                    }
-                    if pid > 0 {
-                        let mut status = 0;
-                        libc::waitpid(pid, &mut status, 0);
-                    }
-                    libc::access(p.as_ptr(), libc::F_OK) != 0
-                }
-                _ => false,
-            }
+        let gone = match step {
+            Prepared::Unlink(p) => p.unlink(),
+            Prepared::RemoveTree(p) => p.remove_tree(),
+            Prepared::Write(..) => false,
         };
         if gone {
             say(if removed { b", " } else if nl { b"\n! Removed " } else { b"! Removed " });
@@ -218,20 +187,8 @@ fn undo_now(nl: bool) -> bool {
     }
     for (step, name) in &u.steps {
         if let Prepared::Write(p, bytes) = step {
-            unsafe {
-                let fd = libc::open(p.as_ptr(), libc::O_WRONLY | libc::O_TRUNC | libc::O_CREAT, 0o644 as libc::c_uint);
-                if fd < 0 {
-                    continue;
-                }
-                let mut done = 0;
-                while done < bytes.len() {
-                    let n = libc::write(fd, bytes[done..].as_ptr().cast(), bytes.len() - done);
-                    if n <= 0 {
-                        break;
-                    }
-                    done += n as usize;
-                }
-                libc::close(fd);
+            if !p.overwrite(bytes, true) {
+                continue;
             }
             say(b"! Restored ");
             say(name);
@@ -241,14 +198,14 @@ fn undo_now(nl: bool) -> bool {
     true
 }
 
-extern "C" fn forward_signal(sig: libc::c_int) {
+/// What `platform::on_interrupt` calls (on Unix in the signal handler, so only what's
+/// async-signal-safe), before bead dies of the signal
+fn forward_signal() {
     INTERRUPTED.store(true, AtomicOrdering::SeqCst);
     for slot in RUNNING.iter() {
-        let pid = slot.load(AtomicOrdering::SeqCst);
-        if pid > 0 {
-            unsafe {
-                libc::kill(-pid, libc::SIGTERM);
-            }
+        let id = slot.load(AtomicOrdering::SeqCst);
+        if id > 0 {
+            platform::stop_group(id);
         }
     }
     // the status line off first, so what's taken back is said on lines of its own; with no
@@ -263,21 +220,13 @@ extern "C" fn forward_signal(sig: libc::c_int) {
         restore_now(nl);
     }
     crate::log::flush_blocks_on_signal();
-    unsafe {
-        libc::signal(sig, libc::SIG_DFL);
-        libc::raise(sig);
-    }
 }
 
 pub fn install_signal_handlers() {
-    unsafe {
-        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            libc::signal(sig, forward_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        }
-    }
+    platform::on_interrupt(forward_signal);
 }
 
-fn register(pid: i32) -> Option<usize> {
+fn register(pid: isize) -> Option<usize> {
     for (i, slot) in RUNNING.iter().enumerate() {
         if slot.compare_exchange(0, pid, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst).is_ok() {
             return Some(i);
@@ -444,9 +393,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
             c
         }
         Argv::Shell(s) => {
-            let mut c = Command::new("/bin/sh");
-            c.arg("-c").arg(s);
-            c
+            platform::shell(s)
         }
     };
     cmd.current_dir(&spec.cwd);
@@ -459,7 +406,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
     let foreground = spec.interactive || spec.stdin;
     if !foreground {
         cmd.stdin(Stdio::null());
-        cmd.process_group(0);
+        platform::own_group(&mut cmd);
     }
 
     // capture stdout and stderr through one pipe (order preserved), read by a thread, not
@@ -533,8 +480,8 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
         }
         out_rx
     });
-    let pid = child.id() as i32;
-    let slot = register(pid);
+    let group = platform::Group::of(&child, !foreground);
+    let slot = register(group.id());
     // wait for it (no polling); a watchdog kills the process group on timeout
     let timed_out = std::sync::atomic::AtomicBool::new(false);
     let in_all = std::sync::atomic::AtomicBool::new(false);
@@ -542,7 +489,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         if let Some(t) = timeout {
             let (timed_out, in_all) = (&timed_out, &in_all);
-            let last_output = &last_output;
+            let (last_output, group) = (&last_output, &group);
             let total = total_for(t);
             sc.spawn(move || {
                 let too_long = || loop {
@@ -563,14 +510,12 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
                 };
                 if too_long() {
                     timed_out.store(true, AtomicOrdering::SeqCst);
-                    // SAFETY: signalling the child's own process group; the child alone
-                    // when it runs in bead's
-                    let pid = if foreground { -pid } else { pid };
-                    unsafe { libc::kill(-pid, libc::SIGTERM) };
+                    // the child's own process group; the child alone when it runs in bead's
+                    group.terminate();
                     // then the rest of the group, which may outlive the child or ignore
                     // SIGTERM, whether or not the child is gone
                     let _ = done_rx.recv_timeout(Duration::from_millis(200));
-                    unsafe { libc::kill(-pid, libc::SIGKILL) };
+                    group.kill();
                 }
             });
         }
@@ -662,9 +607,9 @@ mod tests {
         let took = started.elapsed();
         assert!(took >= Duration::from_secs(3) && took < Duration::from_secs(10), "{took:?}");
         assert!(timeout_message(1).contains("still running after 3s"), "{}", timeout_message(1));
-        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         std::thread::sleep(Duration::from_millis(100));
-        assert!(unsafe { libc::kill(pid, 0) } != 0, "the grandchild ignoring SIGTERM was killed");
+        assert!(!platform::pid_alive(pid), "the grandchild ignoring SIGTERM was killed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

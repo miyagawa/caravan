@@ -3,6 +3,7 @@
 //! unique per process, thread and call, so concurrent writers (threads share the pid)
 //! never write into each other's temp file.
 
+use crate::platform;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -75,7 +76,7 @@ fn write_replacement(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<P
 /// file's permissions are kept.
 pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>, sync: bool) -> std::io::Result<()> {
     let tmp = write_replacement(path, bytes.as_ref(), sync)?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    if let Err(e) = platform::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -114,7 +115,7 @@ pub fn publish(files: &[(&Path, &[u8])], through_links: &[&Path], sync: bool) ->
         }
     }
     for (i, (tmp, path)) in temps.iter().enumerate() {
-        if let Err(e) = std::fs::rename(tmp, path) {
+        if let Err(e) = platform::rename(tmp, path) {
             cleanup(&temps[i..]);
             return Err(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())));
         }
@@ -133,12 +134,13 @@ pub fn publish(files: &[(&Path, &[u8])], through_links: &[&Path], sync: bool) ->
 /// `write_atomic`, for a file rewritten in place (a script's #! line, a relinked binary)
 pub fn rewrite(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
     let tmp = write_replacement(path, bytes.as_ref(), false)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    platform::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
 
-/// An flock(2) on a file (made if needed), released when dropped
+/// An exclusive lock on a file (made if needed), released when dropped: flock(2), or
+/// LockFileEx on Windows
 pub struct FileLock(std::fs::File);
 
 impl FileLock {
@@ -149,45 +151,30 @@ impl FileLock {
 
     /// Wait for the lock on `path`, calling `waiting` first when another process holds it
     pub fn take_or(path: &Path, waiting: impl FnOnce()) -> std::io::Result<FileLock> {
-        use std::os::fd::AsRawFd;
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
-        // SAFETY: flock on an fd this File owns
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if platform::flock(&f, false).is_err() {
             waiting();
-            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            platform::flock(&f, true)?;
         }
         Ok(FileLock(f))
     }
 
     /// Wait for the lock on the directory `dir` itself: nothing is made in it. The processes
     /// started while it's held inherit it, so one that outlives a killed bead still holds
-    /// the lock while it works.
+    /// the lock while it works (on Unix; a Windows lock ends with bead).
     pub fn take_dir(dir: &Path) -> std::io::Result<FileLock> {
-        use std::os::fd::AsRawFd;
         let lock = FileLock::lock_dir(dir)?;
-        let f = &lock.0;
-        // SAFETY: fcntl on an fd this File owns
-        unsafe {
-            let flags = libc::fcntl(f.as_raw_fd(), libc::F_GETFD);
-            libc::fcntl(f.as_raw_fd(), libc::F_SETFD, flags & !libc::FD_CLOEXEC);
-        }
+        platform::inherit(&lock.0);
         Ok(lock)
     }
 
     /// Wait for the lock on the directory `dir` itself, for this process alone: the
     /// processes it starts don't inherit it
     pub fn lock_dir(dir: &Path) -> std::io::Result<FileLock> {
-        use std::os::fd::AsRawFd;
-        let f = std::fs::File::open(dir)?;
-        // SAFETY: flock on an fd this File owns
-        unsafe {
-            while libc::flock(f.as_raw_fd(), libc::LOCK_EX) != 0 {
-                let e = std::io::Error::last_os_error();
-                if e.kind() != std::io::ErrorKind::Interrupted {
-                    return Err(e);
-                }
+        let f = platform::open_dir_lock(dir)?;
+        while let Err(e) = platform::flock(&f, true) {
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(e);
             }
         }
         Ok(FileLock(f))
@@ -196,9 +183,7 @@ impl FileLock {
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-        // SAFETY: as above
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        platform::funlock(&self.0);
     }
 }
 
@@ -301,9 +286,9 @@ mod tests {
         std::fs::create_dir_all(d.join("shared")).unwrap();
         let (kept, snap, state) = (d.join("shared/kept"), d.join("snapshot"), d.join("state"));
         std::fs::write(&kept, "theirs").unwrap();
-        std::os::unix::fs::symlink("shared/kept", &state).unwrap();
+        platform::symlink("shared/kept", &state).unwrap();
         // a relative link to a file that doesn't exist yet
-        std::os::unix::fs::symlink("shared/snapshot", &snap).unwrap();
+        platform::symlink("shared/snapshot", &snap).unwrap();
         publish(&[(&snap, b"pins"), (&state, b"state")], &[&snap], false).unwrap();
         assert!(std::fs::symlink_metadata(&snap).unwrap().file_type().is_symlink(), "the snapshot's link stays");
         assert_eq!(std::fs::read_to_string(d.join("shared/snapshot")).unwrap(), "pins");
@@ -311,14 +296,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "theirs", "and what the link named is untouched");
 
         let cache = d.join("cache");
-        std::os::unix::fs::symlink("shared/kept", &cache).unwrap();
+        platform::symlink("shared/kept", &cache).unwrap();
         write_atomic(&cache, "mine", false).unwrap();
         assert!(std::fs::symlink_metadata(&cache).unwrap().file_type().is_file());
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "theirs");
 
         let (a, b) = (d.join("a"), d.join("b"));
-        std::os::unix::fs::symlink("b", &a).unwrap();
-        std::os::unix::fs::symlink("a", &b).unwrap();
+        platform::symlink("b", &a).unwrap();
+        platform::symlink("a", &b).unwrap();
         assert!(publish(&[(&a, b"x")], &[&a], false).is_err(), "a loop of links is an error");
         let _ = std::fs::remove_dir_all(&d);
     }

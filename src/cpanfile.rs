@@ -250,11 +250,9 @@ struct LoadKey {
 
 impl LoadKey {
     fn new(path: &Path, perl: &Path) -> Option<LoadKey> {
-        use std::os::unix::fs::MetadataExt;
         let path = std::fs::canonicalize(path).ok()?;
         let m = std::fs::metadata(&path).ok()?;
-        let p = std::fs::metadata(perl).ok()?;
-        Some(LoadKey { path, perl: (p.dev(), p.ino()), mtime: m.modified().ok(), size: m.len() })
+        Some(LoadKey { path, perl: crate::platform::file_id(perl)?, mtime: m.modified().ok(), size: m.len() })
     }
 }
 

@@ -506,7 +506,7 @@ fn trace_name(dir: &Path) -> String {
 }
 
 fn path_sep() -> &'static str {
-    ":"
+    crate::platform::PATH_SEP
 }
 
 /// The libraries a run puts on PERL5LIB, checked before anything is built: perl splits
@@ -605,10 +605,10 @@ impl Engine {
         let log = if opts.cpanm_log { log.in_blocks() } else { log };
         let latest = home.join("latest-build");
         let _ = std::fs::remove_file(&latest);
-        let _ = std::os::unix::fs::symlink(&base, &latest);
+        let _ = crate::platform::symlink(&base, &latest);
         let final_log = home.join("build.log");
         let _ = std::fs::remove_file(&final_log);
-        let _ = std::os::unix::fs::symlink(&log_path, &final_log);
+        let _ = crate::platform::symlink(&log_path, &final_log);
 
         let picker = picker.unwrap_or_else(|| Arc::new(Picker::from_options(&opts, paths.cache_dir.clone())));
         let target_perl = target_core.map(|c| {
@@ -705,7 +705,7 @@ impl Engine {
             if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
                 let _ = std::fs::remove_file(&link);
             }
-            if std::os::unix::fs::symlink(rel, &link).is_ok() {
+            if crate::platform::symlink(rel, &link).is_ok() {
                 return name.to_string_lossy().into_owned();
             }
         }
@@ -3915,12 +3915,7 @@ pub(super) struct ConfigureState {
 }
 
 fn access_w(p: &Path) -> bool {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    match CString::new(p.as_os_str().as_bytes()) {
-        Ok(c) => unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 },
-        Err(_) => false,
-    }
+    crate::platform::writable(p)
 }
 
 /// Tarballs from the public CPAN mirror network share one cache namespace (a PAUSE path

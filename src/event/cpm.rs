@@ -59,9 +59,7 @@ pub fn tty_default(verbose: bool) -> bool {
 
 /// stderr's width, if it's a terminal that says
 fn tty_width() -> Option<usize> {
-    // SAFETY: TIOCGWINSZ fills a winsize, which is plain data
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    (unsafe { libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0).then_some(ws.ws_col as usize)
+    crate::platform::terminal_width()
 }
 
 /// A job as cpm's tasks see it
