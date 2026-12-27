@@ -139,8 +139,10 @@ $app->write_cpanfile("requires 'perl', '5.099';\n");
     ok $base->child('lib/perl5/Test/Needs.pm')->exists, "cpm install -g installs into PERL_MM_OPT's INSTALL_BASE";
     ok !$site->child('lib/perl5/Test/Needs.pm')->exists, "... not the site library";
 }
-# and an unwritable site library is refused before building: no ~/perl5 fallback
-{
+# and an unwritable site library is refused before building: no ~/perl5 fallback (root
+# writes through chmod 0555)
+SKIP: {
+    skip "root can write to a 0555 directory", 6 if $> == 0;
     my $ro = $dir->child('rosite');
     $ro->mkpath;
     chmod 0555, "$ro";
