@@ -1299,39 +1299,71 @@ static ARGS_ESCAPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// the byte, in the arguments bead works on
 const RAW_BYTE_BASE: u32 = 0xF700;
 
-/// The command line as strings. An argument that isn't UTF-8 (a file name in Latin-1) keeps
-/// its valid parts, and each other byte becomes a private-use character that `arg_to_os`
-/// turns back, so the command `bead run` and `bead exec` start gets the bytes bead was given.
+/// The command line as strings. When an argument isn't UTF-8 (a file name in Latin-1), it
+/// keeps its valid parts and each other byte becomes a private-use character, which
+/// `arg_to_os` turns back, so the command `bead run` and `bead exec` start gets the bytes
+/// bead was given. A character of that range that's really in an argument is then written
+/// after `RAW_BYTE_BASE` itself, which stands for no byte, so it comes back as it was.
 fn args_from_os(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
-    use std::os::unix::ffi::OsStringExt;
-    args.map(|a| {
-        a.into_string().unwrap_or_else(|a| {
-            ARGS_ESCAPED.store(true, std::sync::atomic::Ordering::Relaxed);
-            let mut s = String::new();
-            for chunk in a.into_vec().utf8_chunks() {
-                s.push_str(chunk.valid());
-                s.extend(chunk.invalid().iter().filter_map(|&b| char::from_u32(RAW_BYTE_BASE + u32::from(b))));
+    use std::os::unix::ffi::OsStrExt;
+    let args: Vec<std::ffi::OsString> = args.collect();
+    if args.iter().all(|a| a.to_str().is_some()) {
+        return args.into_iter().filter_map(|a| a.into_string().ok()).collect();
+    }
+    ARGS_ESCAPED.store(true, std::sync::atomic::Ordering::Relaxed);
+    args.iter().map(|a| escape_arg(a.as_bytes())).collect()
+}
+
+fn escape_arg(bytes: &[u8]) -> String {
+    let mut s = String::new();
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if (RAW_BYTE_BASE..=RAW_BYTE_BASE + 0xFF).contains(&(c as u32)) {
+                s.extend(char::from_u32(RAW_BYTE_BASE));
             }
-            s
-        })
-    })
-    .collect()
+            s.push(c);
+        }
+        s.extend(chunk.invalid().iter().filter_map(|&b| char::from_u32(RAW_BYTE_BASE + u32::from(b))));
+    }
+    s
 }
 
 /// An argument for a command bead starts, with the bytes `args_from_os` stood in for
 pub(crate) fn arg_to_os(arg: &str) -> std::ffi::OsString {
-    use std::os::unix::ffi::OsStringExt;
     if !ARGS_ESCAPED.load(std::sync::atomic::Ordering::Relaxed) {
         return arg.into();
     }
+    unescape_arg(arg)
+}
+
+fn unescape_arg(arg: &str) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
     let mut bytes = Vec::with_capacity(arg.len());
-    for c in arg.chars() {
+    let mut chars = arg.chars();
+    while let Some(c) = chars.next() {
+        // the next character is itself
+        let (c, literal) = if c as u32 == RAW_BYTE_BASE { (chars.next().unwrap_or(c), true) } else { (c, false) };
         match u8::try_from((c as u32).wrapping_sub(RAW_BYTE_BASE)) {
-            Ok(b) if b >= 0x80 => bytes.push(b),
+            Ok(b) if b >= 0x80 && !literal => bytes.push(b),
             _ => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
         }
     }
     std::ffi::OsString::from_vec(bytes)
+}
+
+#[cfg(test)]
+mod arg_bytes_tests {
+    use std::os::unix::ffi::OsStrExt;
+
+    /// bytes that aren't UTF-8 come back as they were, next to characters of the range
+    /// that stands in for them
+    #[test]
+    fn arguments_round_trip() {
+        for bytes in [&b"caf\xe9"[..], "\u{f7e9}".as_bytes(), b"\xe9\xef\x9f\xa9\xff", "\u{f700}\u{f780}x\u{f7ff}".as_bytes(), b"\xef\x9c\x80\x80", b"plain", b""] {
+            let escaped = super::escape_arg(bytes);
+            assert_eq!(super::unescape_arg(&escaped).as_bytes(), bytes, "{bytes:?} as {escaped:?}");
+        }
+    }
 }
 
 fn real_main() -> ExitCode {
