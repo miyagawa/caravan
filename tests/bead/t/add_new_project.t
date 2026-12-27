@@ -131,4 +131,20 @@ subtest 'bead init still makes an empty cpanfile' => sub {
     is $app->dir->child('.gitignore')->slurp, "local/\n.bead/\n";
 };
 
+subtest 'bead init inside another project refuses, unless --force' => sub {
+    my $app = cli();
+    $app->cmd_ok("git", "init", "-q", ".");
+    $app->cmd_ok($bead, "init");
+    my $sub = $app->dir->child('sub/dir');
+    $sub->mkpath;
+    my $root = $app->dir->realpath;
+    $app->cmd("sh", "-c", "cd sub/dir && exec $bead init");
+    isnt $app->exit_code, 0, "refused";
+    is $app->stderr, "error: there's already a project at $root/cpanfile; pass --force to start a separate one here\n" or diag $app->stderr;
+    ok !$sub->child('cpanfile')->exists, "no cpanfile";
+    $app->cmd("sh", "-c", "cd sub/dir && exec $bead init --force");
+    is $app->exit_code, 0, "--force starts one" or diag $app->stderr;
+    ok $sub->child('cpanfile')->exists;
+};
+
 done_testing;

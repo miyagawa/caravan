@@ -106,6 +106,8 @@ enum Command {
     #[command(help_template = COMMAND_HELP, after_help = "Without --perl, the project uses the perl on your PATH and no .perl-version is written.
 bead init leaves an existing .perl-version alone. At the Git root it adds .bead/ and local/
 to .gitignore. bead add also starts a project, at a Git root or in an empty directory.
+In a directory of another project (a cpanfile above, up to the Git root), it refuses
+unless --force: the new cpanfile would hide that one from bead commands run here.
 
   bead init
   bead init --perl 5.44   Also pin perl 5.44 in .perl-version, downloading it if needed")]
@@ -113,6 +115,9 @@ to .gitignore. bead add also starts a project, at a Git root or in an empty dire
         /// Pin a perl version in .perl-version, and download it if needed
         #[arg(long)]
         perl: Option<String>,
+        /// Start a project here even inside another project's directory
+        #[arg(short, long)]
+        force: bool,
     },
     /// Install the modules in the cpanfile using the versions in cpanfile.snapshot
     #[command(help_template = COMMAND_HELP, after_help = "bead keeps versions that still fit the cpanfile and writes the snapshot as needed.
@@ -604,10 +609,14 @@ fn cpanm_main(args: &[String]) -> ExitCode {
 /// The first line of a cpanfile bead creates
 const NEW_CPANFILE: &str = "# Dependencies: `bead add Module` adds them, `bead install` installs them.\n";
 
-fn init_main(perl: Option<&str>) -> anyhow::Result<()> {
+fn init_main(perl: Option<&str>, force: bool) -> anyhow::Result<()> {
     let cpanfile = std::path::Path::new("cpanfile");
     if cpanfile.exists() {
         anyhow::bail!("there's a cpanfile here already");
+    }
+    // a cpanfile here would hide the one above from every bead command run below it
+    if !force && let Some(dir) = parent_project() {
+        anyhow::bail!("there's already a project at {}; pass --force to start a separate one here", dir.join("cpanfile").display());
     }
     let pin = match perl {
         Some(spec) => {
@@ -1186,6 +1195,22 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
 /// here up, stopping at a git checkout's root. A cpanfile in $HOME counts only when run in
 /// $HOME itself (a stray one there shouldn't capture every directory below it).
 /// `--cpanfile FILE` or PERL_CARMEL_CPANFILE names the cpanfile instead: its directory is the root.
+/// The project a directory above this one is (as `find_project` finds it from here, a
+/// cpanfile up to the Git root, not $HOME's), whatever --cpanfile or BEAD_CPANFILE name
+fn parent_project() -> Option<PathBuf> {
+    let start = std::env::current_dir().ok()?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    for dir in start.ancestors() {
+        if dir != start && dir.join("cpanfile").is_file() && home.as_deref() != Some(dir) {
+            return Some(dir.to_path_buf());
+        }
+        if dir.join(".git").exists() {
+            return None;
+        }
+    }
+    None
+}
+
 pub(crate) fn find_project() -> Option<PathBuf> {
     if let Some(p) = project_state::named() {
         return p.is_file().then(|| p.parent().map(PathBuf::from)).flatten();
@@ -1693,7 +1718,7 @@ fn real_main() -> ExitCode {
     }
     match cli.command {
         Command::Install(a) => install_main(a),
-        Command::Init { perl } => match init_main(perl.as_deref()) {
+        Command::Init { perl, force } => match init_main(perl.as_deref(), force) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 print_error(format!("{e:#}"));

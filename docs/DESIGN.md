@@ -1302,7 +1302,9 @@ install/add/remove/update/package run from the project's root, so the snapshot, 
 `local/` and `vendor/cache` are the root's from any subdirectory; exec and run stay in the
 invocation directory but read the root's `.bead/env.json` and `.perl-version`. Outside a
 project they say so and point to `bead init` and `bead cpanm`. `bead init` and `bead perl`
-work anywhere; `bead perl pin` writes the root's `.perl-version`.
+work anywhere, though `bead init` below a project's root (a cpanfile above, as
+`find_project` looks, up to the Git root) refuses without `--force`: the nested cpanfile
+would shadow the root's; `bead perl pin` writes the root's `.perl-version`.
 
 Several cpanfiles (PER-143): `--cpanfile FILE` on every project command of the main CLI (add,
 remove, update, install, exec, run, list, show, tree, diff, audit, package,

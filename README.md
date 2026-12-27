@@ -95,7 +95,9 @@ project's `cpanfile`. Elsewhere, or for an empty cpanfile, run `bead init`
 first. The project uses the perl on your `PATH`; to pin a version for everyone,
 see [Manage perls](#manage-perls). On macOS, where that's `/usr/bin/perl`,
 start with `bead init --perl 5.44` instead, so the project gets a perl of its
-own (see [Requirements](#requirements)).
+own (see [Requirements](#requirements)). In a subdirectory of a project,
+`bead init` refuses, since a cpanfile there would hide the project's from bead
+commands run below it; `bead init --force` starts a separate project anyway.
 
 `bead add Plack` writes `requires 'Plack';` in the cpanfile and installs Plack
 and its dependencies. It also writes two files.
