@@ -1760,8 +1760,9 @@ fn real_main() -> ExitCode {
         _ => {}
     }
     // `bead help CMD` says what `bead CMD --help` does, for the commands with hand-written help
+    // (`bead help perl install`: that command's)
     if argv.get(1).map(String::as_str) == Some("help")
-        && let Some(text) = argv.get(2).and_then(|c| carmel::command_help(c))
+        && let Some(text) = argv.get(3).filter(|_| argv[2] == "perl").and_then(|c| perls::command_help(c)).or_else(|| argv.get(2).and_then(|c| carmel::command_help(c)))
     {
         print!("{text}");
         return ExitCode::SUCCESS;

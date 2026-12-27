@@ -7,6 +7,7 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'carmel';
 use Path::Tiny;
+use JSON::PP ();
 
 my $bead = Bead::Test::bead_bin();
 # no plenv or perlbrew perls but the ones a test makes
@@ -54,8 +55,12 @@ subtest "bead perl X --help prints help and does nothing else" => sub {
     for my $args (["install", "--help"], ["install", "-h"], ["install", "5.40", "--help"], ["list", "--help"], ["pin", "--help"], ["pin", "5.40", "-h"], ["find", "--help"], ["uninstall", "--help"]) {
         $app->cmd($bead, "perl", @$args);
         is $app->exit_code, 0, "bead perl @$args succeeds" or diag $app->stderr;
-        like $app->stdout, qr/^Usage: bead perl <command>/, "and prints the help";
+        like $app->stdout, qr/^Usage: bead perl \Q$args->[0]\E\b/, "and prints that command's help";
     }
+    $app->cmd_ok($bead, "help", "perl", "install");
+    like $app->stdout, qr/^Usage: bead perl install \[OPTIONS\] \[VERSION\]$/m, "bead help perl install too";
+    $app->cmd_ok($bead, "perl", "--help");
+    like $app->stdout, qr/^Usage: bead perl <command>/, "bead perl --help lists the commands";
     ok !$app->dir->child(".state/bead-home/perls")->exists, "no perl is installed";
     ok !$app->dir->child(".state/cache/perls-releases.json")->exists, "nothing is fetched";
     ok !$app->dir->child(".perl-version")->exists, "nothing is pinned";
@@ -114,6 +119,33 @@ subtest "a release wins over its release candidate" => sub {
     $app->cmd($bead, "perl", "find", "5.98.0-RC2");
     like $app->stdout, qr{versions/5\.98\.0-RC2/bin/perl$}m, "the candidate only by its name" or diag $app->stderr;
     $plenv->child("versions/$_")->remove_tree for "5.98.0", "5.98.0-RC2";
+};
+
+subtest "bead perl list: the system perl's version, and the perls bead won't simply pick" => sub {
+    my $app = cli(clean => 1);
+    fake_perl($plenv->child("versions/$_")) for "5.98.0", "5.98.0-RC2", "5.8.9";
+    $app->cmd_ok($bead, "perl", "list");
+    my $out = $app->stdout;
+    like $out, qr{^  5\.98\.0 +plenv +\S+/5\.98\.0/bin/perl$}m, "a release, as it is" or diag $out;
+    like $out, qr{^  5\.98\.0-RC2 +plenv +\S+  \(release candidate: used only by its full name\)$}m, "a release candidate, marked";
+    like $out, qr{^  5\.8\.9 +plenv +\S+  \(too old: bead needs 5\.12 or newer\)$}m, "a perl bead refuses, marked";
+    like $out, qr{^  system +PATH +\S+  \(5\.\d+\.\d+\)$}m, "the perl on PATH, with its version";
+    $plenv->child("versions/$_")->remove_tree for "5.98.0", "5.98.0-RC2", "5.8.9";
+};
+
+subtest "bead perl find and install say what to run next" => sub {
+    my $app = cli(clean => 1);
+    $app->cmd($bead, "perl", "find");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/no perl pinned here \(no \.perl-version\): pin one with `bead perl pin VERSION`/, "find with no pin suggests bead perl pin" or diag $app->stderr;
+    # a fresh release list: nothing is fetched
+    my $list = $app->dir->child(".state/cache/perls-releases.json");
+    $list->parent->mkpath;
+    my @assets = map +{ name => "perl-$_.tar.gz", browser_download_url => "file:///nonexistent.tar.gz" }, qw(darwin-arm64 darwin-amd64 linux-arm64 linux-amd64);
+    $list->spew(JSON::PP::encode_json([{ tag_name => "5.98.0.0", prerelease => JSON::PP::false, draft => JSON::PP::false, assets => \@assets }]));
+    $app->cmd($bead, "perl", "install", "5.96");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/no relocatable-perl release for 5\.96 on this platform: `bead perl list --available` lists them/, "a version with no release points at the list" or diag $app->stderr;
 };
 
 done_testing;

@@ -1307,7 +1307,12 @@ upgrades go to site, which Bead::Isolate hides.
   - The release list is cached for an hour, because unauthenticated GitHub API calls are
     rate limited. When fetching it fails, the cached list is used whatever its age.
 - `bead perl list` shows bead's perls and the ones plenv (`~/.plenv/versions`) and
-  perlbrew (`~/perl5/perlbrew/perls`) have, plus the perl in PATH and the active pin.
+  perlbrew (`~/perl5/perlbrew/perls`) have, plus the perl in PATH (with its version, from
+  `Perl::detect_cached`) and the active pin. A perl older than `MIN_PERL` is marked too old,
+  and a release candidate as one (`perls::list_note`).
+- relocatable-perl tags have four parts, `5.44.0.1`: the perl's version and the build. A
+  request is a prefix at component boundaries, so `5.44` takes the newest build of the newest
+  5.44; a pin is written as the perl's three-part version (`pin_name`).
 - Pins:
   - `$BEAD_PERL`, or the nearest `.perl-version` (first word, as plenv reads it).
   - A version like `5.44` matches the highest installed release with that prefix; managed
@@ -1373,8 +1378,10 @@ upgrades go to site, which Bead::Isolate hides.
   `>= 5.36, < 5.38` matches no 5.36.x; `>= 5.036, < 5.038` or `v5.36.0` does. env.json's
   `perl.requires` records R (null for none), so exec and run select the same perl from it
   without evaluating the cpanfile while env.json's `inputs` match the cpanfile.
-- `bead perl COMMAND --help` (or `-h`) prints the help and does nothing else; an unknown
-  option is refused rather than ignored.
+- `bead perl COMMAND --help` (or `-h`, or `bead help perl COMMAND`) prints that command's help
+  (`perls::command_help`) and does nothing else; an unknown option is refused rather than
+  ignored. `bead perl find` with nothing pinned points to `bead perl pin VERSION`, and a version
+  with no release to `bead perl list --available`.
 - `carmel exec` and `carton exec` put the selected perl's bin (pinned or cpanfile-selected) first
   in PATH.
 - The artifact repository is keyed by `<perl version>-<archname>`, so several perls share one

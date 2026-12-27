@@ -592,7 +592,7 @@ pub fn install_with(spec: &str, reinstall: bool, verify: bool) -> Result<Found> 
         None => rels.first(),
         Some(w) => rels.iter().find(|r| matches(&r.version, w)),
     }
-    .ok_or_else(|| anyhow!("no relocatable-perl release for {spec} on this platform"))?;
+    .ok_or_else(|| anyhow!("no relocatable-perl release for {spec} on this platform: `bead perl list --available` lists them"))?;
     let dest = perls_dir().join(&rel.tag);
     let found = |dest: &Path| Found { name: rel.tag.clone(), version: rel.version.clone(), perl: dest.join("bin/perl"), source: "bead" };
     if dest.join("bin/perl").is_file() && !reinstall {
@@ -773,12 +773,86 @@ on PATH. Its --perl option takes a path or an already installed version.
   bead cpanm --perl 5.44 -nL mylib Plack
 ";
 
+/// What `bead perl list` says after a perl it lists that a command wouldn't simply pick: one
+/// bead refuses (older than MIN_PERL), or a release candidate, used only by its full name
+fn list_note(name: &str, version: &[u64]) -> Option<String> {
+    use crate::perl::{dotted, older_than, MIN_PERL};
+    if older_than(&decimal(version), MIN_PERL) {
+        return Some(format!("too old: bead needs {} or newer", dotted(MIN_PERL).trim_end_matches(".0")));
+    }
+    is_prerelease(name).then(|| "release candidate: used only by its full name".to_string())
+}
+
+/// `bead perl COMMAND --help` and `bead help perl COMMAND`: the command's own help (the
+/// commands' other names too), None for one there's none of
+pub fn command_help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "list" | "ls" => "Usage: bead perl list [--available]
+
+List the perls bead knows: its own downloads, plenv's and perlbrew's, and the perl on
+PATH (system) with its version. * marks the pinned one.
+
+  -a, --available   Also list the versions available for download
+
+A perl older than 5.12 is marked too old: bead refuses it. A release candidate
+(5.36.0-RC2) is marked too: it's used only when a pin names it in full.
+
+Downloads have four-part versions, such as 5.44.0.1: perl 5.44.0, build 1 of the
+relocatable-perl package. bead perl install 5.44 takes the newest build of the newest 5.44.
+",
+        "install" => "Usage: bead perl install [OPTIONS] [VERSION]
+
+Download a ready-to-use perl into ~/.bead/perls (relocatable-perl, macOS and Linux on
+x86_64 and arm64). Nothing to do if bead already has a perl of that version.
+
+  -f, --reinstall   Download and install it again
+  --no-verify       Accept a change to a checksum recorded on first download
+                    (a published checksum must still match)
+
+  bead perl install 5.44       The newest 5.44 (the newest build of it, such as 5.44.0.1)
+  bead perl install 5.42.2     That release
+  bead perl install            BEAD_PERL, else the nearest .perl-version, else the latest
+
+bead perl list --available lists the versions there are.
+",
+        "find" | "which" => "Usage: bead perl find [VERSION]
+
+Print the path to an installed perl: VERSION's, else BEAD_PERL's, else the one pinned in
+the nearest .perl-version. It never downloads, and fails if nothing is pinned.
+
+  bead perl find               The pinned perl
+  bead perl find 5.44          The newest installed 5.44
+",
+        "pin" => "Usage: bead perl pin VERSION
+
+Write VERSION to .perl-version at the project root, or here outside a project,
+downloading the perl if it isn't installed. In a project, a perl the cpanfile's
+requires 'perl' rules out is refused.
+
+  bead perl pin 5.44           Pin the newest 5.44, as its full version (5.44.0)
+  bead perl pin system         Use the perl on PATH
+  bead perl pin /opt/perl/bin/perl
+
+plenv reads .perl-version too: if plenv lacks that version, plain perl through plenv
+fails here. Use bead run or bead exec, or install that version in plenv too.
+",
+        "uninstall" | "remove" => "Usage: bead perl uninstall VERSION
+
+Remove a perl bead installed (plenv's and perlbrew's are theirs to remove), and name
+the tools that ran on it.
+
+  bead perl uninstall 5.42
+",
+        _ => return None,
+    })
+}
+
 /// `bead perl ...`
 pub fn main(args: &[String]) -> Result<()> {
     let (cmd, rest) = args.split_first().map(|(c, r)| (c.as_str(), r)).unwrap_or(("list", &[]));
     // `bead perl install --help` is a request for help: it never installs, pins or removes
     if rest.iter().any(|a| a == "-h" || a == "--help") {
-        print!("{HELP}");
+        print!("{}", command_help(cmd).unwrap_or(HELP));
         return Ok(());
     }
     let options: &[&str] = match cmd {
@@ -797,10 +871,17 @@ pub fn main(args: &[String]) -> Result<()> {
             let current = pin.as_ref().and_then(|(v, _)| find_installed(v)).map(|f| f.perl);
             for f in installed() {
                 let mark = if current.as_ref() == Some(&f.perl) { "*" } else { " " };
-                println!("{mark} {:<14} {:<9} {}", f.name, f.source, f.perl.display());
+                let note = list_note(&f.name, &f.version).map(|n| format!("  ({n})")).unwrap_or_default();
+                println!("{mark} {:<14} {:<9} {}{note}", f.name, f.source, f.perl.display());
             }
             if let Some(p) = crate::perl::which("perl") {
-                println!("  {:<14} {:<9} {}", "system", "PATH", p.display());
+                // its version, as the others' names say theirs
+                let version = crate::perl::Perl::detect_cached(&p).ok().map(|perl| crate::perl::dotted(&perl.version));
+                let note = match version.as_deref().and_then(|v| Some((v, parse_version(v)?))) {
+                    Some((v, parts)) => format!("  ({})", std::iter::once(v.to_string()).chain(list_note(v, &parts)).collect::<Vec<_>>().join(", ")),
+                    None => String::new(),
+                };
+                println!("  {:<14} {:<9} {}{note}", "system", "PATH", p.display());
             }
             if let Some((v, file)) = pin {
                 println!("pinned: {v}{}", file.map(|f| format!(" ({})", f.display())).unwrap_or_else(|| " ($BEAD_PERL)".into()));
@@ -823,7 +904,7 @@ pub fn main(args: &[String]) -> Result<()> {
         "find" | "which" => {
             let (spec, from) = match arg {
                 Some(s) => (s.to_string(), None),
-                None => pinned(None).map(|(v, file)| (v, Some(file))).ok_or_else(|| anyhow!("no perl pinned here (no .perl-version)"))?,
+                None => pinned(None).map(|(v, file)| (v, Some(file))).ok_or_else(|| anyhow!("no perl pinned here (no .perl-version): pin one with `bead perl pin VERSION`, or name one, as in `bead perl find 5.44`"))?,
             };
             // never downloads, as `uv python find` doesn't
             let found = resolve_with(&spec, false, None).map_err(|e| match from {

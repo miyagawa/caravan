@@ -1178,6 +1178,17 @@ plenv's choice. To turn this off, use `BEAD_DISABLE=plenv-shim`.
 directly with `bead perl find 5.44`. `find` never downloads: for a version
 that isn't installed it fails and says to run `bead perl install VERSION`.
 
+The downloads have four-part versions, such as `5.44.0.1`: perl 5.44.0, and
+the fourth number is the relocatable-perl build of it (a rebuild of the same
+perl gets the next one). `bead perl install 5.44` takes the newest build of the
+newest 5.44 release, and `bead perl install 5.44.0.0` a build by its full
+version. bead installs it in `~/.bead/perls/5.44.0.1`, and a pin records it as
+`5.44.0`, which means the newest build of 5.44.0 bead has.
+
+`bead perl list` shows the version of the perl on `PATH` (`system`), and marks
+a perl bead refuses because it's older than 5.12, and a release candidate,
+which bead uses only when a pin names it in full.
+
 `bead perl install 5.44` does nothing when bead already has a 5.44 perl, and
 doesn't need the network for it. When the list of downloads can't be fetched,
 bead uses the last list it fetched, however old, and says so.
@@ -1211,8 +1222,8 @@ where the perl was chosen. bead doesn't pick another perl over your choice.
 
 `BEAD_PERL` and `.perl-version` take a version, `system`, the name of an
 installed perl, or a path to a perl. bead refuses anything else, such as
-`abc` or `/bin/sh`, and names the bad value. `bead perl COMMAND --help` only
-prints help.
+`abc` or `/bin/sh`, and names the bad value. `bead perl COMMAND --help` (or
+`bead help perl COMMAND`) only prints that command's help.
 
 `bead cpm`, `bead carmel` and `bead carton` also use the pinned perl for builds
 and can download it. `bead lib` and `bead cpm install -g` don't: they use
