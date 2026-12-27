@@ -4,7 +4,8 @@
 # lookup: no later index or CPAN answers for it (PER-239). Each error names
 # the url once: an index's 401 says whose, a url target's error doesn't repeat it, and a
 # missing file: archive isn't an HTTP 404 (cpanminus #337, #575). A 503 is tried again as
-# many times as BEAD_RETRIES or bead.toml's install.retries say (cpanminus #380)
+# many times as BEAD_RETRIES or bead.toml's install.retries say (cpanminus #380). The
+# checks against a host that refuses on purpose set BEAD_RETRIES=0: retrying only waits.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -80,6 +81,7 @@ subtest 'a repository that does not clone' => sub {
 };
 
 subtest 'an index that is not there: not "not on CPAN"' => sub {
+    local $ENV{BEAD_RETRIES} = 0;   # refused on purpose: retries only wait
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::Test::Gone';\n");
     $app->cmd($bead, "install", "--default-index", "http://127.0.0.1:1/");
@@ -95,6 +97,7 @@ subtest 'an index that is not there: not "not on CPAN"' => sub {
 };
 
 subtest 'an index ahead of CPAN that is not there: the lookup fails, CPAN is not asked' => sub {
+    local $ENV{BEAD_RETRIES} = 0;
     my $app = cli();
     $app->write_cpanfile("mirror 'http://127.0.0.1:1/';\nrequires 'Bead::Test::Gone';\n");
     $app->cmd($bead, "install");
@@ -112,6 +115,7 @@ subtest 'a default index that is up: not a network error' => sub {
 };
 
 subtest 'a project install says why a fetch failed once, in the error' => sub {
+    local $ENV{BEAD_RETRIES} = 0;
     my $app = cli(clean => 1);
     my $url = "http://127.0.0.1:1/Bead-Test-Nope-1.0.tar.gz";
     $app->write_cpanfile("requires 'Bead::Test::Nope', url => '$url';\n");
@@ -148,6 +152,7 @@ subtest "a dependency the engine found that didn't fetch: the error says why" =>
 };
 
 subtest 'urls named once' => sub {
+    local $ENV{BEAD_RETRIES} = 0;
     my $app = cli(clean => 1);
     $app->cmd($bead, "cpanm", "-L", "lib", "--mirror", "http://127.0.0.1:$port/private/", "--mirror-only", "Bead::Test::Gone");
     like $app->stdout . $app->stderr, qr{^!   http://127\.0\.0\.1:$port/private/modules/02packages\.details\.txt\.gz: 401 Unauthorized$}m, "an index's 401 names the url" or diag $app->stdout, $app->stderr;
