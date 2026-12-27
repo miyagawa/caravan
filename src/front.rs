@@ -81,6 +81,10 @@ pub(crate) fn set_process(front: Front) {
 
 /// The process's front end, for the CLI layer and the few messages written where no
 /// [`Front`] is handed down (a perl download's progress, a cpanfile's `require` hint)
+///
+/// A read before [`set_process`] is a bug in the order `main` does things: it panics in a
+/// debug build (not in unit tests, which run no command line and get `Main`)
 pub(crate) fn process() -> Front {
+    debug_assert!(cfg!(test) || PROCESS.get().is_some(), "front::process() read before set_process()");
     PROCESS.get().copied().unwrap_or(Front::Main)
 }

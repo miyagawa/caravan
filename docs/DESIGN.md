@@ -113,8 +113,9 @@ runtime/           Perl modules bead installs for exec and builds (Bead::Isolate
 ### Front ends and what's below them
 
 `front::Front` (Main, Cpanm, Cpm, Carmel, Carton) says which command line a run speaks
-for. `main.rs` works it out from argv once and each command line hands it down; nothing
-below asks a global which one is running.
+for. `main.rs` works it out from argv once and each command line hands it down: the
+project operations, the resolver and the engine are told, and don't ask a global which one
+is running. Three places below the command lines still do (listed after the table).
 
 | layer | modules | what it knows of the front end |
 |---|---|---|
@@ -128,8 +129,10 @@ below asks a global which one is running.
 `App` with its `Front` and runs its commands. `project::command` is the table of Carmel's
 commands, which the main CLI's commands of the same name fall through to.
 
-Two things still read the process's front end (`front::process`, set once from argv
-before any work) rather than a value handed to them: `perls.rs`'s progress lines for a perl
+What still reads process-wide state for the front end, rather than a value handed down:
+`store.rs`'s file-clash warning asks `event::cpm::mode()` whether to start with cpm's
+`WARN ` or `! `; and two read `front::process` (set once from argv before any work; a
+read before that is a bug, and panics in a debug build): `perls.rs`'s progress lines for a perl
 download, and `cpanfile.rs`'s hint for a `require` typo. The renderer for cpm
 (`event::cpm::mode`) and the main CLI's output level (`event::verbosity`) are process-wide
 settings of the same kind. docs/reviews/2026-12-27-engine-cli-coupling.md has the map this

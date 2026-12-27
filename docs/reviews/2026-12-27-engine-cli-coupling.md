@@ -172,11 +172,11 @@ Not worth doing, or not now:
 | reads of a "which CLI" global (`is_main_cli()`, `in_front_end()`, `crate::full_stop()`, `crate::progress_prefix()`) | 108 | 7 (`front::process()`: 6 in `perls.rs`, 1 in `cpanfile.rs`) |
 | of those in the engine, resolver and store | 8 | 0 |
 | mutable process-wide flags that say which CLI runs | 2 (`MAIN_CLI`, `FRONT_END`) | 0 (one value set once from argv, `front::process`) |
-| checks of an explicit `Front` handed down | 0 | 57 (49 in `project.rs`, 4 in `project/*.rs`, 3 in `resolve.rs`, 1 in `main.rs`) |
+| checks of an explicit `Front` handed down | 0 | 57 (49 in `project.rs`: 48 `is_main()` and 1 `is_compat()`; 4 in `project/*.rs`, 3 in `resolve.rs`, 1 in `main.rs`) |
 | dispatch and exit-status checks in the shared dispatcher | 18 | 0 (one dispatcher per command line) |
 | `carmel.rs` | 4,067 lines: three things | 67: Carmel's command line (`project.rs` 3,918; `project/main_cli.rs` 151) |
 | `main.rs` | 2,455 lines | 1,933 (`cpanm.rs` 71, `lib_install.rs` 449) |
-| prints in the engine, picker, index, http, store | 17 | 12 (5 through `event::warn`; the rest are cpanm commands' data, and warnings printed before a run starts) |
+| prints in the engine, picker, index, http, store | 17 | 12 (5 through `event::warn`; the rest are cpanm commands' data, `store.rs`'s file-clash and compiled-XS warnings during a rollout, and warnings printed before a run starts) |
 
 - `front::Front` replaces the two flags; `App`, the exec `Runner` and the `Resolver`
   hold one. The engine takes `Options::fetch_failures_explained` and words its one shared
@@ -189,7 +189,7 @@ Not worth doing, or not now:
 
 ## What's left
 
-- **`App`'s 49 checks of `front.is_main()`.** About 30 are the main CLI's project model
+- **`App`'s 49 checks of its `Front`** (48 `is_main()`, 1 `is_compat()`)**.** About 30 are the main CLI's project model
   against Carmel's (`.bead/env.json` and the lock, bead.toml's indexes and features, the
   cpanfile's perl as the ceiling, the pins kept for tests and other platforms); the rest
   are wording. They're explicit now, but still spread through `update_dependencies`,
