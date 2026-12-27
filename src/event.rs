@@ -497,7 +497,10 @@ fn failures_text(failures: &[(String, String)], tails: bool, hint: bool) -> Stri
     let mut out = String::new();
     if tails {
         for (step, tail) in failures.iter() {
-            out.push_str(&format!("---> {step} failed. The end of its build log:\n"));
+            // a step named by its failure ("Installing the dependencies failed: Foo failed")
+            // isn't failed twice
+            let failed = if step.contains("failed") { "" } else { " failed" };
+            out.push_str(&format!("---> {step}{failed}. The end of its build log:\n"));
             for l in tail.lines() {
                 out.push_str(&format!("  | {l}\n"));
             }
@@ -1212,6 +1215,9 @@ mod tests {
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
         assert_eq!(report_text(&ev, false).unwrap().0, "---> Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n");
         assert_eq!(Json::value(0, &ev)["failures"][0]["step"], "Building Foo-1.0");
+        let failures = [("Installing the dependencies failed: Bar failed".to_string(), "make\n".to_string())];
+        let ev = Event::Failures { failures: &failures, tails: true, hint: false };
+        assert_eq!(report_text(&ev, false).unwrap().0, "---> Installing the dependencies failed: Bar failed. The end of its build log:\n  | make\n");
         // the hint: the front ends', and the main CLI's with -v only
         let ev = Event::Failures { failures: &failures, tails: false, hint: true };
         assert!(report_text(&ev, false).unwrap().0.contains("BEAD_DISABLE=all"));

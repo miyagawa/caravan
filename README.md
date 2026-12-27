@@ -959,7 +959,10 @@ dependencies. `-l` also counts the perl's site library; `-L` counts only perl's
 core modules. Either way bead only adds to the directory. Installing a module
 again upgrades it to the newest release (within the [cooldown](#wait-before-taking-new-releases)),
 which can change what other programs using that perl or lib load. `--reinstall`
-rebuilds it. A version asked for covers the distribution's other modules too:
+rebuilds it. When a module fails, bead installs none of what only it needed: cpanm
+installs the dependencies that built before the failure, bead keeps them in the
+artifact repository, so the next run after the fix copies them without building
+again. A version asked for covers the distribution's other modules too:
 `bead lib install -L extlib Test::Deep@1.130 Test::Deep::NoTest` installs only
 Test-Deep-1.130, since it has Test::Deep::NoTest; the newest release is used for a
 module that one lacks. Scripts go into the destination's `bin`. For a perl managed by plenv,
