@@ -35,6 +35,6 @@ unlike $snap->(), qr/Test-Time/;
 
 $app->cmd($bead, "test-deps", "No::Such");
 isnt $app->exit_code, 0;
-like $app->stderr, qr/No test suite for No::Such in the project's dependencies/;
+like $app->stderr, qr/no test suite for No::Such in the project's dependencies/;
 
 done_testing;

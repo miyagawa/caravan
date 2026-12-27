@@ -42,7 +42,7 @@ $app->cmd_ok($bead, "diff", "--code=Try::Tiny");
 like $app->stdout, qr{^\+\+\+ Try-Tiny-0\.32/}m, "--code=MODULE";
 $app->cmd($bead, "diff", "--code=Test::Fatal");
 isnt $app->exit_code, 0;
-like $app->stderr, qr/No upgraded dist providing Test::Fatal/;
+like $app->stderr, qr/no upgraded dist providing Test::Fatal/;
 
 # two snapshot files
 my $old = $dir->child('old.snapshot');

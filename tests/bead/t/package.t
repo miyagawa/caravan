@@ -51,7 +51,7 @@ my ($tt) = glob($stale->dir->child("vendor/cache/authors/id/*/*/*/Try-Tiny-*.tar
 unlink $tt or die;
 $stale->cmd($bead, "install", "--frozen", "--cached");
 isnt $stale->exit_code, 0, "a stale vendor/cache fails";
-is $stale->stderr, "error: vendor/cache has no $tt_name, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add it.\n", "... once, naming the missing release";
+is $stale->stderr, "error: vendor/cache has no $tt_name, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add it\n", "... once, naming the missing release";
 ok !glob($stale->dir->child(".state/bead-home/builds/*/*/Hash-MultiValue-*")->stringify), "... before building anything";
 
 # a snapshot entry the cpanfile no longer needs: its archive isn't asked for
@@ -77,6 +77,6 @@ $opts->write_cpanfile("requires 'Hash::MultiValue';\nrequires 'Try::Tiny', confi
 unlink glob($opts->dir->child("vendor/cache/authors/id/*/*/*/Try-Tiny-*.tar.gz")->stringify) or die;
 $opts->cmd($bead, "install", "--cached");
 isnt $opts->exit_code, 0;
-is $opts->stderr, "error: vendor/cache has no $tt_name, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add it.\n", "a build with other options isn't the snapshot's" or diag $opts->stderr;
+is $opts->stderr, "error: vendor/cache has no $tt_name, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add it\n", "a build with other options isn't the snapshot's" or diag $opts->stderr;
 
 done_testing;

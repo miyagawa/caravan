@@ -17,6 +17,10 @@ impl App {
                 jobs = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("-j needs a number\n"))?;
             } else if let Some(v) = a.strip_prefix("-j") {
                 jobs = v.parse().map_err(|_| anyhow!("bad -j {v}\n"))?;
+            } else if is_main_cli() && matches!(a.as_str(), "-q" | "--quiet" | "-v" | "--verbose" | "-vv") {
+                // the output level, set already (set_main_cli_verbosity)
+            } else if is_main_cli() && a.starts_with('-') {
+                return Err(anyhow::Error::new(crate::UsageError::unexpected(a, &["--jobs", "--timeout", "--cpanfile", "--quiet", "--verbose", "--help"], command_help("test-deps").unwrap_or_default())));
             } else {
                 only.push(a.clone());
             }

@@ -39,6 +39,8 @@ like $app->stdout, qr/^URI \([\d.]+\) in \S+URI-[\d.]+$/m;
 
 $app->cmd($bead, "tree", "--invert", "No::Such::Module");
 isnt $app->exit_code, 0;
-like $app->stderr, qr/Can't find a module named 'No::Such::Module'/;
+like $app->stderr, qr/^error: can't find a module named 'No::Such::Module' in the cpanfile dependencies$/m, "in the main CLI's style: lower case, no full stop";
+$app->cmd($bead, "show", "No::Such::Module");
+like $app->stderr, qr/^error: can't find a module named 'No::Such::Module' in the cpanfile dependencies$/m, "bead show too";
 
 done_testing;

@@ -61,7 +61,7 @@ $dir->child('vendor')->remove_tree;
 $authors->child('Bead-Test-PkgThere-1.tar.gz')->remove;
 $app->cmd($bead, "package");
 isnt $app->exit_code, 0, "an archive its mirror lacks fails";
-like $app->stderr, qr/L\/LO\/LOCAL\/Bead-Test-PkgThere-1\.tar\.gz not found in .*, nor on its mirror \(file:\/\/\Q$mirror\E\/?\)\./, "naming its mirror" or diag $app->stderr;
+like $app->stderr, qr/L\/LO\/LOCAL\/Bead-Test-PkgThere-1\.tar\.gz not found in .*, nor on its mirror \(file:\/\/\Q$mirror\E\/?\)$/m, "naming its mirror" or diag $app->stderr;
 unlike $app->stderr, qr/Run `bead install`/, "not a hint that doesn't help";
 
 done_testing;

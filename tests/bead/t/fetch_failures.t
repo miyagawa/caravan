@@ -84,7 +84,7 @@ subtest 'an index that is not there: not "not on CPAN"' => sub {
     $app->write_cpanfile("requires 'Bead::Test::Gone';\n");
     $app->cmd($bead, "install", "--default-index", "http://127.0.0.1:1/");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr{^error: Can't look Bead::Test::Gone up: the index http://127\.0\.0\.1:1 can't be read: http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: .*Connection}m or diag $app->stderr;
+    like $app->stderr, qr{^error: can't look Bead::Test::Gone up: the index http://127\.0\.0\.1:1 can't be read: http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: .*Connection}m or diag $app->stderr;
     unlike $app->stderr, qr/isn't on|mirror-only is set/;
 
     # cpanm's front end says it at its default level too
@@ -99,7 +99,7 @@ subtest 'an index ahead of CPAN that is not there: the lookup fails, CPAN is not
     $app->write_cpanfile("mirror 'http://127.0.0.1:1/';\nrequires 'Bead::Test::Gone';\n");
     $app->cmd($bead, "install");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr{^error: Can't look Bead::Test::Gone up: the index http://127\.0\.0\.1:1 can't be read: }m, "names the index" or diag $app->stderr;
+    like $app->stderr, qr{^error: can't look Bead::Test::Gone up: the index http://127\.0\.0\.1:1 can't be read: }m, "names the index" or diag $app->stderr;
     unlike $app->stderr, qr/Looking modules up on CPAN|isn't on CPAN/, "no fallback to CPAN";
 };
 

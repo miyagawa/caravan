@@ -36,7 +36,7 @@ subtest 'a lock the artifact disagrees with' => sub {
     $lock->spew($bad);
     $app->cmd($bead, "install");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr/was built from an archive with sha256 .* Check where the archive came from; if \S*cpanfile\.snapshot\.sha256 changed by mistake, restore it from version control\.$/m or diag $app->stderr;
+    like $app->stderr, qr/was built from an archive with sha256 .* Check where the archive came from; if \S*cpanfile\.snapshot\.sha256 changed by mistake, restore it from version control$/m or diag $app->stderr;
     unlike $app->stderr, qr/carmel/;
     $app->dir->child('.carmel')->remove_tree;
     $app->cmd($bead, "carmel", "install");

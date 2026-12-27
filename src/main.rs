@@ -518,6 +518,64 @@ pub(crate) fn did_you_mean<'a>(word: &str, candidates: &[&'a str]) -> Option<&'a
     }
 }
 
+/// The main CLI's clap command, each subcommand's usage line fixed to its full form: clap's
+/// errors otherwise build it from the arguments given (`Usage: bead install --frozen` for a
+/// mistyped `--frozne`), which reads as if those were required
+fn cli_command() -> clap::Command {
+    fn fix(mut cmd: clap::Command) -> clap::Command {
+        let names: Vec<String> = cmd.get_subcommands().map(|s| s.get_name().to_string()).collect();
+        for n in names {
+            cmd = cmd.mut_subcommand(&n, |mut sub| {
+                let usage = sub.render_usage().to_string();
+                let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage).to_string();
+                fix(sub).override_usage(usage)
+            });
+        }
+        cmd
+    }
+    let mut cmd = <Cli as clap::CommandFactory>::command();
+    cmd.build();
+    fix(cmd)
+}
+
+/// A usage error of the main CLI's own argument parsers (add, remove, update, diff, perl ...),
+/// said as clap says its own: the argument, the one it most likely meant, the command's usage
+/// line, and exit status 2
+#[derive(Debug)]
+pub(crate) struct UsageError(String);
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+impl UsageError {
+    /// `arg` isn't an option of the command whose help starts with the `usage` line
+    /// (`Usage: bead add [OPTIONS] MODULE...`); `known`: its options, for the tip
+    pub(crate) fn unexpected(arg: &str, known: &[&str], usage: &str) -> UsageError {
+        let name = arg.split('=').next().unwrap_or(arg);
+        let tip = did_you_mean(name, known).map(|g| format!("  tip: a similar argument exists: '{g}'\n\n")).unwrap_or_default();
+        let usage = usage.lines().next().unwrap_or(usage);
+        UsageError(format!("error: unexpected argument '{arg}' found\n\n{tip}{usage}\n\nFor more information, try '--help'.\n"))
+    }
+
+    /// `word` isn't one of the `commands` of the command whose help starts with `usage`
+    pub(crate) fn unrecognized_subcommand(word: &str, commands: &[&str], usage: &str) -> UsageError {
+        let tip = did_you_mean(word, commands).map(|g| format!("  tip: a similar subcommand exists: '{g}'\n\n")).unwrap_or_default();
+        let usage = usage.lines().next().unwrap_or(usage);
+        UsageError(format!("error: unrecognized subcommand '{word}'\n\n{tip}{usage}\n\nFor more information, try '--help'.\n"))
+    }
+
+    /// Print it, for the status to exit with
+    pub(crate) fn print(&self) -> ExitCode {
+        eprint!("{}", self.0);
+        ExitCode::from(2)
+    }
+}
+
 /// BEAD_HOME and BEAD_CACHE_DIR made absolute against the directory bead was started in
 /// (bead and its builds change directory, and the builds get them too), and an empty one
 /// taken for unset
@@ -1153,7 +1211,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         // the old shape (bead install -L DIR Foo / -g Foo): modules go through the cpanm and
         // cpm commands, or into the project with bead add
         let names = if a.targets.is_empty() { "Foo".to_string() } else { a.targets.join(" ") };
-        eprintln!("error: bead install installs the project and takes no modules.\n");
+        eprintln!("error: bead install installs the project and takes no modules\n");
         let lines = [
             (format!("bead add {names}"), "add to this project's cpanfile and install".to_string()),
             match &a.local_lib {
@@ -1170,7 +1228,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     }
     // a project's copy only goes into its local/ (PER-207)
     if let Some(dir) = &a.local_lib {
-        eprintln!("error: bead install doesn't take -L {dir}: a project's modules are copied only into its local/.\n");
+        eprintln!("error: bead install doesn't take -L {dir}: a project's modules are copied only into its local/\n");
         eprintln!("  bead install --local              copy this project's modules into local/");
         eprintln!("  bead lib install -L {dir} MODULE  install modules into {dir}, outside the project");
         return ExitCode::from(2);
@@ -1281,7 +1339,7 @@ pub(crate) fn find_project() -> Option<PathBuf> {
 /// started; exec and run stay in the invocation directory (relative paths in their argv).
 pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     let Some(root) = find_project() else {
-        eprintln!("error: bead {cmd} needs a project, and there's no cpanfile here or above.\n");
+        eprintln!("error: bead {cmd} needs a project, and there's no cpanfile here or above\n");
         if cmd == "add" {
             eprintln!("bead add starts one only at a Git root or in an empty directory, and never in $HOME.\n");
         }
@@ -1685,7 +1743,10 @@ pub(crate) fn error_text(msg: &str) -> String {
                 l = r;
             }
             out.push_str("error: ");
-            out.push_str(l);
+            out.push_str(&error_style(l));
+        } else if let Some(l) = line.strip_prefix("error: ") {
+            out.push_str("\nerror: ");
+            out.push_str(&error_style(l));
         } else {
             out.push('\n');
             out.push_str(line.strip_prefix("! ").unwrap_or(line));
@@ -1693,6 +1754,28 @@ pub(crate) fn error_text(msg: &str) -> String {
     }
     if !out.ends_with('\n') {
         out.push('\n');
+    }
+    out
+}
+
+/// An `error: ` line in the main CLI's style, as clap and cargo write theirs: lower case after
+/// `error: ` and no full stop at the end. Many messages are shared with the front ends, which
+/// keep their tools' wording (Carmel's "Can't find a module named ..."), so the main CLI's
+/// are styled here: a first word that is plain English is lower-cased (never a module or
+/// dist name, which may start a message too), and one trailing full stop is dropped.
+fn error_style(line: &str) -> String {
+    const WORDS: &[&str] = &[
+        "Can't", "Cannot", "Couldn't", "Could", "The", "There's", "There", "This", "No", "Unknown", "Installing", "Installed", "Requested", "Found", "Failed", "Option", "Running", "Not", "Run", "Use",
+    ];
+    let first = line.split(' ').next().unwrap_or("").trim_end_matches(':');
+    let mut out = if WORDS.contains(&first) {
+        let mut c = line.chars();
+        c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
+    } else {
+        line.to_string()
+    };
+    if out.ends_with('.') && !out.ends_with("..") {
+        out.pop();
     }
     out
 }
@@ -1783,7 +1866,10 @@ fn real_main() -> ExitCode {
         eprintln!("error: bead rollout is now `bead install --frozen --local`");
         return ExitCode::from(2);
     }
-    let cli = Cli::parse_from(&argv);
+    let cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&cli_command().get_matches_from(&argv)) {
+        Ok(c) => c,
+        Err(e) => e.exit(),
+    };
     // the cpanfile a project command acts on, before anything looks the project up
     let named = named.or_else(|| match &cli.command {
         Command::Install(ProjectInstallArgs { cf, .. }) => cf.cpanfile.clone(),
@@ -1897,7 +1983,7 @@ fn real_main() -> ExitCode {
             // --cpanfile names the project's environment: a script's own isn't it (--with adds
             // to the project's)
             if project_state::named_by_arg() && r.script {
-                eprintln!("error: bead run --cpanfile runs with a project's cpanfile; --script makes a script's own environment.");
+                eprintln!("error: bead run --cpanfile runs with a project's cpanfile; --script makes a script's own environment");
                 return ExitCode::from(2);
             }
             let block = block.filter(|_| !project_state::named_by_arg());
@@ -1908,7 +1994,7 @@ fn real_main() -> ExitCode {
             }
             if script::wanted(&r, block.as_deref(), find_project().is_some()) {
                 if r.frozen {
-                    eprintln!("error: bead run --frozen is for a project's cpanfile.snapshot, not a script's own modules.");
+                    eprintln!("error: bead run --frozen is for a project's cpanfile.snapshot, not a script's own modules");
                     return ExitCode::from(2);
                 }
                 project_state::ignore_named();
@@ -1941,6 +2027,9 @@ fn real_main() -> ExitCode {
         Command::Perl { args } => match perls::main(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
+                if let Some(u) = e.downcast_ref::<UsageError>() {
+                    return u.print();
+                }
                 print_error(format!("{e:#}"));
                 ExitCode::from(1)
             }
@@ -2277,8 +2366,15 @@ mod tests {
         assert_eq!(error_text("error: no cpanfile\n"), "error: no cpanfile\n");
         assert_eq!(error_text("error: error: doubled"), "error: doubled\n");
         assert_eq!(error_text("! a warning's prefix"), "error: a warning's prefix\n");
-        assert_eq!(error_text("! Can't write to x.\n! Install elsewhere:\n!   bead lib install -l ~/perl5 M"), "error: Can't write to x.\nInstall elsewhere:\n  bead lib install -l ~/perl5 M\n");
-        assert_eq!(error_text("needs a project.\n\n  bead init\n"), "error: needs a project.\n\n  bead init\n");
+        assert_eq!(error_text("! Can't write to x.\n! Install elsewhere:\n!   bead lib install -l ~/perl5 M"), "error: can't write to x\nInstall elsewhere:\n  bead lib install -l ~/perl5 M\n");
+        assert_eq!(error_text("needs a project.\n\n  bead init\n"), "error: needs a project\n\n  bead init\n");
+        // lower case after `error: `, but never a name; no full stop at the end
+        assert_eq!(error_text("Can't find a module named 'Foo' in the cpanfile dependencies.\n"), "error: can't find a module named 'Foo' in the cpanfile dependencies\n");
+        assert_eq!(error_text("The cpanfile has no feature 'x'"), "error: the cpanfile has no feature 'x'\n");
+        assert_eq!(error_text("Plack isn't on CPAN."), "error: Plack isn't on CPAN\n");
+        assert_eq!(error_text("No::Such isn't on CPAN"), "error: No::Such isn't on CPAN\n");
+        assert_eq!(error_text("waiting..."), "error: waiting...\n");
+        assert_eq!(error_text("error: A failed.\nerror: Installing B failed.\n"), "error: A failed\nerror: installing B failed\n");
         assert_eq!(error_text("error: A failed\nerror: B failed\n"), "error: A failed\nerror: B failed\n");
         assert_eq!(error_text("Usage: bead remove MODULE...\n"), "Usage: bead remove MODULE...\n");
     }

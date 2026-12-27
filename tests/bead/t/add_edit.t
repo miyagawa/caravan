@@ -80,7 +80,7 @@ subtest 'arguments are checked before a project is started' => sub {
     }
     like $app->stderr, qr/--phase is runtime, test/;
     $app->cmd($bead, "add", "--bogus", "Foo");
-    like $app->stderr, qr/Unknown option: --bogus/;
+    like $app->stderr, qr/unexpected argument '--bogus' found/;
 
     # in a project too: a bad range is refused before the cpanfile changes
     $app->write_cpanfile("requires 'Try::Tiny';\n");

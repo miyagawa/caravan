@@ -61,7 +61,7 @@ subtest 'a dead proxy: the fetch fails, naming it' => sub {
     isnt $app->exit_code, 0, "the install fails";
     # on the terminal, not only in build.log (PER-206); a refused proxy isn't tried again
     # the index can't be read: the lookup fails there, naming the index and the proxy (PER-239)
-    like $app->stderr, qr{^error: Can't look Bead::Test::Proxied up: the index http://127\.0\.0\.1:$port can't be read: http://127\.0\.0\.1:$port/modules/02packages\.details\.txt\.gz: .*\(through the proxy HTTP_PROXY=\Q$dead\E\)$}m, "the error names the index and the proxy" or diag $app->stderr;
+    like $app->stderr, qr{^error: can't look Bead::Test::Proxied up: the index http://127\.0\.0\.1:$port can't be read: http://127\.0\.0\.1:$port/modules/02packages\.details\.txt\.gz: .*\(through the proxy HTTP_PROXY=\Q$dead\E\)$}m, "the error names the index and the proxy" or diag $app->stderr;
     unlike $app->stderr, qr/isn't on/;
     cmp_ok time - $started, '<', 10, "no retries";
 };

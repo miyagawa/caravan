@@ -491,13 +491,11 @@ fn print_tree(g: &crate::resolve::ResolvedGraph, starts: &[usize]) {
 /// `bead add`, `remove` or `update`'s error for an option it doesn't take, with the option
 /// it most likely meant
 fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
-    let mut known = vec!["--test", "--no-test", "--cooldown", "--cooldown-exempt", "--cpanfile", "--quiet", "--verbose", "--help"];
+    let mut known = vec!["--test", "--no-test", "--pure-perl", "--no-pure-perl", "--cooldown", "--cooldown-exempt", "--index", "--default-index", "--cpanfile", "--quiet", "--verbose", "--help"];
     if cmd == "add" {
         known.extend(["--develop", "--dev", "--build", "--configure", "--phase", "--ref"]);
     }
-    let name = opt.split('=').next().unwrap_or(opt);
-    let guess = crate::did_you_mean(name, &known).map(|g| format!(" (did you mean {g}?)")).unwrap_or_default();
-    anyhow!("Unknown option: {opt}{guess}\nRun `bead {cmd} --help` for the options.\n")
+    anyhow::Error::new(crate::UsageError::unexpected(opt, &known, command_help(cmd).unwrap_or_default()))
 }
 
 /// `bead add`'s arguments, read: the phase, and the requirements to write
@@ -854,6 +852,10 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
 }
 
 fn die(e: anyhow::Error) -> ExitCode {
+    // the main CLI's usage errors, as clap's: exit 2
+    if let Some(u) = e.downcast_ref::<crate::UsageError>() {
+        return u.print();
+    }
     let msg = e.to_string();
     // the main CLI: one `error: ` before it; Carmel's, its own wording
     if is_main_cli() && !msg.trim().is_empty() {

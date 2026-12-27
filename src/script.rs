@@ -252,7 +252,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
     }
     drop(_lock);
     let Some(target) = r.rest.first() else {
-        eprintln!("error: bead run needs a script or a command to run.");
+        eprintln!("error: bead run needs a script or a command to run");
         return ExitCode::from(2);
     };
     // a file with a block is a perl script, whatever its name and #! line

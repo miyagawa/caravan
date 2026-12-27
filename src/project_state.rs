@@ -300,7 +300,7 @@ pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
     let (snap, flag) = (p.snapshot_name(), p.flag());
     let has_snapshot = p.snapshot.exists();
     if frozen && !has_snapshot {
-        eprintln!("error: bead run --frozen installs {snap}'s versions, and there's none here. Run `bead install{flag}` first, and commit the snapshot.");
+        eprintln!("error: bead run --frozen installs {snap}'s versions, and there's none here. Run `bead install{flag}` first, and commit the snapshot");
         return Err(ExitCode::from(1));
     }
     // the last explicit selection, else what bead.toml selects now

@@ -76,7 +76,7 @@ subtest 'frozen, a Carton snapshot (no snapshot.sha256)' => sub {
     # the hashes --frozen can't tell (PER-239)
     $app->cmd($bead, "install", "--frozen");
     isnt $app->exit_code, 0, "two indexes: the hashes are needed";
-    like $app->stderr, qr/There's no \S+cpanfile\.snapshot\.sha256, and with --frozen an install from more than one package index needs it/ or diag $app->stderr;
+    like $app->stderr, qr/there's no \S+cpanfile\.snapshot\.sha256, and with --frozen an install from more than one package index needs it/ or diag $app->stderr;
     # the mirror as the default index, which replaces CPAN: one index, the snapshot says which release
     $app->write_file('bead.toml', qq{[[index]]\nname = "pan"\nurl = "file://$mirror"\ndefault = true\n});
     $app->cmd_ok($bead, "install", "--frozen");

@@ -34,7 +34,7 @@ $local->child('lib')->mkpath;
 $local->child('lib/Project.pm')->spew("package Project; 1;\n");
 $app->cmd($bead, "install", "--local");
 isnt $app->exit_code, 0, "install --local into an unmarked local/ with files fails";
-like $app->stderr, qr/local isn't empty and wasn't made by bead or a Perl installer \(it has lib\/Project\.pm\); not replacing it\. Move those files out, or remove it\./, "... and says why";
+like $app->stderr, qr/local isn't empty and wasn't made by bead or a Perl installer \(it has lib\/Project\.pm\); not replacing it\. Move those files out, or remove it$/m, "... and says why";
 is $local->child('lib/Project.pm')->slurp, "package Project; 1;\n", "... leaving the file";
 ok !$local->child('lib/perl5')->exists, "... and the directory as it was";
 $unchanged->("install --local");

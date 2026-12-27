@@ -195,7 +195,7 @@ subtest 'CI swaps public CPAN for a copy of it: --frozen' => sub {
     $lock->remove;
     $app->cmd(@offline, $bead, "install", "--frozen", "--default-index", "$archives/");
     isnt $app->exit_code, 0, "so does a missing cpanfile.snapshot.sha256";
-    like $app->stderr, qr/There's no \S+cpanfile\.snapshot\.sha256, and with --frozen an install from more than one package index needs it/ or diag $app->stderr;
+    like $app->stderr, qr/there's no \S+cpanfile\.snapshot\.sha256, and with --frozen an install from more than one package index needs it/ or diag $app->stderr;
 };
 
 subtest 'the command line' => sub {
@@ -621,7 +621,7 @@ subtest 'the main CLI fails when an index it asks can\'t be read' => sub {
     $app->cmd(@offline, $bead, "list", "--outdated");
     isnt $app->exit_code, 0, "not every dist is the latest";
     unlike $app->stdout, qr/is the latest/;
-    like $app->stderr, qr/Can't load the CPAN index/ or diag $app->stderr;
+    like $app->stderr, qr/can't load the CPAN index/ or diag $app->stderr;
     # a configured one that can't be read is named
     $app->cmd(@offline, $bead, "list", "--outdated", "--index", "http://127.0.0.1:1/");
     isnt $app->exit_code, 0;

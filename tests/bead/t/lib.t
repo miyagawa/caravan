@@ -82,7 +82,7 @@ chmod 0555, "$ro";
     local $ENV{BEAD_TEST_SITE_DIR} = "$ro/site";
     $app->cmd($bead, "lib", "install", "Try::Tiny");
     is $app->exit_code, 2, "an unwritable site library is refused";
-    like $app->stderr, qr/^error: Can't write to /m, "... saying so";
+    like $app->stderr, qr/^error: can't write to /m, "... saying so";
     like $app->stderr, qr/bead lib install -l ~\/perl5/, "... and suggests a local::lib";
     unlike $app->stderr, qr/sudo/, "... never sudo";
     unlike $app->stderr, qr/Installing into|Fetching|Building/, "... before anything is built";

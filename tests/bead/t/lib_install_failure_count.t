@@ -29,7 +29,7 @@ my $good = $dist->('Bead-Test-Installs', '');
 
 $app->cmd($bead, "lib", "install", "--use-install-command", "-L", "only-bad", $bad);
 isnt $app->exit_code, 0, "the install fails";
-like $app->stderr, qr/^error: Installing Bead-Test-NoInstall-0\.01 into .*only-bad failed/m, "naming the dist" or diag $app->stderr;
+like $app->stderr, qr/^error: installing Bead-Test-NoInstall-0\.01 into .*only-bad failed/m, "naming the dist" or diag $app->stderr;
 unlike $app->stderr, qr/^Installed \d+ dist/m, "no dist counted as installed";
 like $app->stderr, qr/^error: 1 of 1 dist failed to install into .*only-bad$/m, "the failure summary";
 

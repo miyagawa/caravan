@@ -66,7 +66,7 @@ subtest "bead perl X --help prints help and does nothing else" => sub {
     ok !$app->dir->child(".perl-version")->exists, "nothing is pinned";
     $app->cmd($bead, "perl", "install", "--bogus");
     isnt $app->exit_code, 0, "an unknown option is refused";
-    like $app->stderr, qr/unknown option --bogus/;
+    like $app->stderr, qr/unexpected argument '--bogus' found/;
 };
 
 subtest "a pin or BEAD_PERL that names no perl is refused" => sub {

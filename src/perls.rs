@@ -861,8 +861,8 @@ pub fn main(args: &[String]) -> Result<()> {
         _ => &[],
     };
     if let Some(o) = rest.iter().find(|a| a.starts_with('-') && !options.contains(&a.as_str())) {
-        let guess = crate::did_you_mean(o, options).map(|g| format!("did you mean {g}? ")).unwrap_or_default();
-        bail!("unknown option {o} for bead perl {cmd} ({guess}try bead perl --help)");
+        let known: Vec<&str> = options.iter().copied().chain(["--help"]).collect();
+        return Err(crate::UsageError::unexpected(o, &known, command_help(cmd).unwrap_or(HELP)).into());
     }
     let arg = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
     match cmd {
@@ -980,8 +980,7 @@ pub fn main(args: &[String]) -> Result<()> {
             Ok(())
         }
         c => {
-            let guess = crate::did_you_mean(c, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"]).map(|g| format!("did you mean bead perl {g}? ")).unwrap_or_default();
-            bail!("unknown command: bead perl {c} ({guess}try bead perl help)")
+            Err(crate::UsageError::unrecognized_subcommand(c, &["list", "install", "find", "which", "pin", "uninstall", "remove", "help"], HELP).into())
         }
     }
 }

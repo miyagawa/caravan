@@ -91,7 +91,7 @@ subtest 'the default index' => sub {
     # the index's latest doesn't fit: not asked of cpanmetadb or MetaCPAN, and it says so
     $public = $run->($app, @mo, "update", 'Bead::Test::Private@3.0');
     isnt $app->exit_code, 0, "update to a version the index lacks";
-    like $app->stderr, qr/^error: Can't find Bead::Test::Private \(== 3\.0\) on the index \Q$shown\E, which replaces public CPAN$/m, "says why" or diag $app->stderr;
+    like $app->stderr, qr/^error: can't find Bead::Test::Private \(== 3\.0\) on the index \Q$shown\E, which replaces public CPAN$/m, "says why" or diag $app->stderr;
     is_deeply $public, [], "update: nothing public" or diag @$public;
 
     $public = $run->($app, @mo, "update");

@@ -625,7 +625,16 @@ carries the whole run.
 
 The main CLI ends a fatal error with one `error: ` line (`main::print_error`, which
 replaces a `! ` or `error: ` the message already has, so none prints twice; a message's
-other lines carry no prefix). Warnings and a step's failure inside a run (`! Configure
+other lines carry no prefix). An `error: ` line is in one style, as clap's and cargo's are:
+lower case after `error: ` and no full stop at the end. Many messages are shared with the
+front ends, which keep their tools' wording (Carmel's "Can't find a module named ..."), so
+`main::error_style` does it as they're printed: a plain English first word is lower-cased
+(a module or dist name never is), and a trailing full stop dropped. A usage error of bead's
+own argument parsers (`bead add --tset`, `bead diff`, `bead test-deps`, `bead perl`) is said
+as clap says its own (`main::UsageError`): `error: unexpected argument '--tset' found`, a
+`tip:` with the nearest option, the command's usage line, and exit status 2. clap's own
+errors get each command's full usage line (`main::cli_command` sets it), not one built
+from the mistyped argument's neighbours. Warnings and a step's failure inside a run (`! Configure
 failed for Foo-1.0`) keep `! `; a usage line (`Usage: bead remove MODULE...`) and help
 text have none. `bead lib install` ends a failed run with `error: couldn't install Foo`
 after the steps' lines. The front ends (`bead cpanm`, `carton`, `carmel`, `cpm` and their

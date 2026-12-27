@@ -40,6 +40,6 @@ is $has->(), "yes", "--all-features";
 
 $app->cmd($bead, "install", "--feature", "nope");
 isnt $app->exit_code, 0, "an unknown feature";
-like $app->stderr, qr/no feature 'nope' \(its features: tf\)/;
+like $app->stderr, qr/^error: the cpanfile has no feature .nope. \(its features: tf\)$/m, "in the main CLI's style" or diag $app->stderr;
 
 done_testing;

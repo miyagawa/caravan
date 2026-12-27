@@ -29,7 +29,7 @@ my $fresh = sub { "BEAD_HOME=" . $dir->child(".state/home-" . ++$n) };
 
 $app->cmd("env", $fresh->(), "NEEDX=1", $bead, "install", "--frozen");
 isnt $app->exit_code, 0, "install --frozen fails";
-like $app->stderr, qr/^error: Test::Fatal \(required by Bead-Test-Dyn-1\) isn't in cpanfile\.snapshot, so it can't be installed with --frozen: Bead-Test-Dyn-1 asks for it when it's configured here, and didn't where the snapshot was made\. Run `bead install` without --frozen to add it, and commit the snapshot\.$/m, "... and says why" or diag $app->stderr;
+like $app->stderr, qr/^error: Test::Fatal \(required by Bead-Test-Dyn-1\) isn't in cpanfile\.snapshot, so it can't be installed with --frozen: Bead-Test-Dyn-1 asks for it when it's configured here, and didn't where the snapshot was made\. Run `bead install` without --frozen to add it, and commit the snapshot$/m, "... and says why" or diag $app->stderr;
 
 $app->cmd("env", $fresh->(), "NEEDX=1", $bead, "carton", "install", "--deployment");
 isnt $app->exit_code, 0, "carton install --deployment fails";
