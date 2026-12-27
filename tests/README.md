@@ -68,7 +68,9 @@ remain are to be rewritten the same way as each feature lands.
 ## Harness
 
 - `lib/Bead/Test/Cpanm.pm` replaces cpanminus's `xt/Run.pm` (`run`, `run_L`, `last_build_log`).
-- `lib/Bead/Test/CLI.pm` replaces Carton's and Carmel's `xt/CLI.pm` (tests/bead uses it too, as `carmel`). The originals ran the
+- `lib/Bead/Test/CLI.pm` replaces Carton's and Carmel's `xt/CLI.pm`. tests/bead uses it too: as `bead` for the main CLI
+  (`use Bead::Test::CLI 'bead'`, then `$app->run_ok("install")` runs `bead install`), and as `carmel` or `carton` where
+  a test is about that front end. The originals ran the
   tool in-process; this one runs a subprocess (exit status 255 for a die, as before).
 - `lib/Bead/Test/Snapshot.pm` is a strict, independent cpanfile.snapshot reader, used
   in place of `Carton::Snapshot`.

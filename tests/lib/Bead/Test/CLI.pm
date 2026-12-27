@@ -5,6 +5,7 @@ package Bead::Test::CLI;
 #
 #   use Bead::Test::CLI 'carmel';   # or 'carton'
 #   use Bead::Test::CLI 'carmel', removes_artifacts => 1;
+#   use Bead::Test::CLI 'bead';     # bead's main CLI: ->run("install") runs `bead install`
 #
 # The test files of a run share one state dir per tool (see _env). A file that deletes
 # an artifact from it (`$app->repo->find(...)->path->remove_tree`) says so with
@@ -22,7 +23,7 @@ our $REMOVES_ARTIFACTS;
 
 sub import {
     my($class, $tool, %opt) = @_;
-    $TOOL = $tool or die "use Bead::Test::CLI 'carton'|'carmel'";
+    $TOOL = $tool or die "use Bead::Test::CLI 'bead'|'carton'|'carmel'";
     $REMOVES_ARTIFACTS = $opt{removes_artifacts};
     my $caller = caller;
     no strict 'refs';
@@ -137,7 +138,9 @@ sub _system {
 
 sub run {
     my($self, @args) = @_;
-    $self->_system(Bead::Test::tool_cmd($self->tool), @args);
+    # the main CLI has no original to run instead: tests/bead runs against bead only
+    my @tool = $self->tool eq 'bead' ? (Bead::Test::bead_bin()) : Bead::Test::tool_cmd($self->tool);
+    $self->_system(@tool, @args);
 }
 
 sub run_in_dir {
