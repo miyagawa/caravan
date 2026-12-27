@@ -1623,7 +1623,9 @@ impl Engine {
             Ok(Some(l)) => Ok(Some(l)),
             Ok(None) => Err(name.to_string()),
             Err(e) => {
-                // building without the lock is safe: the first import still wins
+                // building without the lock is safe: `import` swaps a build in atomically,
+                // and the first copy wins unless this one replaces it (a forced rebuild, a
+                // changed archive, a build the lock turned down)
                 self.log.log(&format!("-> can't lock {}: {e}\n", path.display()));
                 Ok(None)
             }

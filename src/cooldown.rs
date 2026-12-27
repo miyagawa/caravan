@@ -321,9 +321,8 @@ fn download_url(http: &Http, package: &str, range: Option<&str>) -> Option<(Foun
 /// Older releases are downloaded from here: it serves BackPAN's files too
 const METACPAN_FILES: &str = "https://cpan.metacpan.org";
 
-/// The date cache. A date from MetaCPAN never changes. Its directory isn't "release-dates":
-/// a cache of that name holds tarballs' Last-Modified, which a re-copied BackPAN puts years
-/// after the upload.
+/// The date cache: upload dates from MetaCPAN, which never change (not tarballs'
+/// Last-Modified, which a re-copied BackPAN puts years after the upload).
 fn cache_file(cache_dir: &Path, pathname: &str) -> std::path::PathBuf {
     cache_dir.join("release-dates-metacpan").join(pathname.replace('/', "%"))
 }

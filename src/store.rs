@@ -44,7 +44,7 @@ pub struct Artifact {
     target: Option<String>,
     git: Option<String>,
     git_ref: Option<String>,
-    /// the commit it was built from; none in an older bead's build
+    /// the commit it was built from; None when install.json doesn't record one
     git_rev: Option<String>,
     /// made with a cpanfile's build options (configure_args, env): their key
     build_key: Option<String>,
@@ -587,7 +587,7 @@ impl Repository {
     /// The artifacts of `distname` (a Dist-Version, as a snapshot names it): its directory
     /// name under each owner (PAUSE id, `_`, or `ID@KEY` for a build with options), so only
     /// they are read, not the rest of the artifact repository. An artifact's
-    /// distname is its directory name, so no other artifact can have it.
+    /// distname is its directory name: more than one owner can have a build of it.
     pub fn by_distname(&self, distname: &str) -> impl Iterator<Item = &Artifact> {
         self.by_name.get(distname).into_iter().flatten().filter_map(|&i| self.get(i))
     }

@@ -7,10 +7,12 @@ impl App {
         PathBuf::from(format!("{}.sha256", self.snapshot_path().display()))
     }
 
-    /// The hashes cpanfile.snapshot.sha256 locks for these artifacts: the archive hash of
-    /// every dist in the snapshot, so that the same bytes get installed everywhere; an error
-    /// if an artifact was built from other bytes than the lock says. The file is kept beside
-    /// the snapshot, as Carton's parser rejects unknown keys in it.
+    /// The hashes cpanfile.snapshot.sha256 locks for these artifacts, so that the same bytes
+    /// get installed everywhere: the archive hash of each one with a pathname, as the
+    /// artifact records it, else of the archive in the download cache, else the file's
+    /// entry for it (one with none of these is left out); an error if an artifact was built
+    /// from other bytes than the lock says. The file is kept beside the snapshot, as
+    /// Carton's parser rejects unknown keys in it.
     pub(super) fn locked_hashes(&self, artifacts: &[&Artifact]) -> Result<BTreeMap<String, String>> {
         let path = self.integrity_path();
         if !integrity_enabled() {
@@ -142,8 +144,8 @@ pub(super) fn integrity_enabled() -> bool {
 }
 
 /// cpanfile.snapshot.sha256's `<sha256>  <pathname>` lines, as pathname => hash. No file is
-/// no lock; any other read error, or a line that isn't one of those, is an error rather
-/// than a lock that checks nothing.
+/// no lock; any other read error, or a line that isn't one of those (blank lines are
+/// skipped), is an error rather than a lock that checks nothing.
 pub(super) fn read_integrity(path: &Path) -> Result<HashMap<String, String>> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,

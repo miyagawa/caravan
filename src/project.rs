@@ -1194,8 +1194,7 @@ impl App {
     /// The download cache's copies of a dist's archive, from the mirrors a build would have
     /// fetched it from, in that order: the `mirror` of a cpanfile `dist` pin to it, else the
     /// project's. Only those mirrors' namespaces: another mirror's archive at the same PAUSE
-    /// path (another team's DarkPAN, an older bead's host-wide namespace) isn't this
-    /// dist's
+    /// path (another team's DarkPAN, say) isn't this dist's
     fn cached_archives(&self, pathname: &str) -> Vec<PathBuf> {
         self.archive_mirrors(pathname).iter().filter_map(|m| crate::engine::mirror_archive(&cache_dir(), m, pathname)).filter(|p| p.is_file()).collect()
     }
