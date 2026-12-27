@@ -1101,6 +1101,14 @@ lacks:
 | cpanm | `-j N`, `--jobs N` | parallel builds, bead's scheduler |
 | cpanm | `--perl VERSION` | a version, looked up or downloaded as the main CLI does, besides cpanm's path |
 
+Known differences, left as they are:
+
+- `bead cpanm --interactive` doesn't ask Menlo's "Install the N optional module(s)?"
+  for a dist's optional features: they're skipped, as without `--interactive`.
+- A file path that isn't valid UTF-8, given to `bead cpanm` as a target
+  (`bead cpanm ./caf\xe9.tar.gz`), is reported as not found. Arguments passed through
+  `bead run` and `bead exec` keep their bytes.
+
 ## Phases
 
 1. **MVP:** `bead install Foo` and `cpanm Foo -L dir` from CPAN with recursive deps,
@@ -1353,6 +1361,11 @@ surface and files and fixes the rest.
 - `exec` puts local/lib/perl5 on PERL5LIB and local/bin on PATH, and exits 255 on errors
   as Carton did.
 - Dropped: `fatpack`, `exec -Ilib cmd` (use `exec perl -Ilib`), and `perldoc`-based help.
+- One `local/` belongs to one command line. The main CLI owns the `local/` it installs
+  into: after `bead carton install`, which installs the develop requirements too, a plain
+  `bead install` removes every module it didn't resolve itself, the develop ones included
+  (develop is opt-in there). Mixing the main CLI and the Carton front end on one `local/`
+  isn't supported.
 
 Fixed in the shared resolver along the way (Carmel benefits too):
 - A cpanfile `dist => 'AUTHOR/Dist-1.0.tar.gz'` pins the module to that distribution,
@@ -1907,7 +1920,9 @@ line before it says what it removed, so that goes on a line of its own.
   A release the file doesn't list isn't new (PAUSE lists an upload as it's made; mirrors
   can't be ahead of it): deleted from CPAN, it's on BackPAN only, which serves no CHECKSUMS
   (404 for every author directory tried). It isn't held back (`cooldown::NOT_NEW`) and
-  nothing is cached for it. Only when the file can't be read (www.cpan.org unreachable, a
+  nothing is cached for it. The risk taken is an upload that reaches 02packages before
+  its CHECKSUMS entry, which would pass as old; PAUSE writes CHECKSUMS at upload, before
+  it indexes, so that isn't expected. Only when the file can't be read (www.cpan.org unreachable, a
   404, not a CHECKSUMS file) does the release count as too new. A release from a DarkPAN mirror, which MetaCPAN never dates, is
   used as before, and its author's CHECKSUMS aren't asked for. Public CPAN is a
   fixed host list (`indexes::public_cpan_host`): a regional or any other mirror is treated
