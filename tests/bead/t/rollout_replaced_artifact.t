@@ -11,7 +11,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carton';
+use Bead::Test::CLI 'bead';
 
 my $app = cli(clean => 1);
 my $hook = $app->dir->child('hook');
@@ -42,13 +42,14 @@ $app->write_cpanfile("requires 'Try::Tiny', '== 0.11';\n");
 {
     local $ENV{PERL5OPT} = "-I$hook -MSwapOnce";
     local $ENV{SWAP_ONCE_MARK} = "$mark";
-    $app->run("install");
+    $app->run("install", "--local");
 }
-is $app->exit_code, 0, "carton install succeeded" or diag $app->stderr;
+is $app->exit_code, 0, "bead install --local succeeded" or diag $app->stderr;
 ok $mark->exists, "the artifact was replaced during the rollout";
 ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "local/ has Try::Tiny all the same";
 
-$app->run("exec", "perl", "-e", "use Try::Tiny 1");
-like $app->stderr, qr/Try::Tiny .* 0\.11/, "carton exec loads the 0.11 in local/";
+# bead exec loads from the artifact repository: perl itself reads local/
+$app->cmd($^X, "-Ilocal/lib/perl5", "-e", "use Try::Tiny 1");
+like $app->stderr, qr/Try::Tiny .* 0\.11/, "perl -Ilocal/lib/perl5 loads the 0.11 in local/";
 
 done_testing;
