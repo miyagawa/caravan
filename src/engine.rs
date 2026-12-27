@@ -1478,9 +1478,12 @@ impl Engine {
                 let name = if dist.distvname.is_empty() { dist.uris.first().map(|u| crate::log::redact_uri(u)).unwrap_or_default() } else { dist.distvname.clone() };
                 // a url target's one cause names the url the message already does
                 let why = why.strip_prefix(&format!("{name}: ")).filter(|w| !w.contains("; ")).map(str::to_string).unwrap_or(why);
-                // a project command's error says why, once (`App::explain_missing`): not here too
-                let say = !crate::carmel::is_main_cli();
-                w.job.fail(&format!("Failed to fetch distribution {name}{}", if why.is_empty() { String::new() } else { format!(": {why}") }), say);
+                // the main CLI: a project command's error says why, once (`App::explain_missing`),
+                // and -v and build.log have each url's own "Failed to download" line: this one
+                // only marks the step, there
+                let main = crate::carmel::is_main_cli();
+                let shown = if why.is_empty() || main { String::new() } else { format!(": {why}") };
+                w.job.fail(&format!("Failed to fetch distribution {name}{shown}"), !main);
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
                 return Next::Done(w, DepOutcome::Failed);
             };
@@ -1892,7 +1895,8 @@ impl Engine {
             }
             args.extend(["--", url, &dirs]);
             if let Err(e) = git(&args, &self.base) {
-                job.fail(&format!("Failed cloning git repository {shown}: {e}"), true);
+                // the main CLI's error says why (`App::explain_missing`); -v shows this step
+                job.fail(&format!("Failed cloning git repository {shown}: {e}"), !crate::carmel::is_main_cli());
                 fetch_failed(format!("cloning {shown} failed: {e}"));
                 return None;
             }

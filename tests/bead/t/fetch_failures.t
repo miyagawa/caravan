@@ -74,6 +74,8 @@ subtest 'a repository that does not clone' => sub {
     $app->cmd($bead, "add", "file://$repo");
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^error: no::such::repo \(from file://\Q$repo\E\) couldn't be fetched: cloning .* failed: fatal: .*$}m, "git's error" or diag $app->stderr;
+    my @lines = grep /fatal:/, split /\n/, $app->stderr;
+    is scalar(@lines), 1, "... said once" or diag $app->stderr;
     unlike $app->stderr, qr/failed to build|guessed from/;
 };
 
@@ -119,6 +121,30 @@ subtest 'a project install says why a fetch failed once, in the error' => sub {
     my @lines = grep /Connection|refused/i, split /\n/, $app->stderr;
     is scalar(@lines), 1, "... and nothing else says it again" or diag $app->stderr;
     unlike $app->stderr, qr/^! Failed to fetch distribution/m;
+
+    # -v: each url's own line says why, the step's summary only that it failed
+    $app->cmd($bead, "install", "-v");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr{^! Failed to fetch distribution \Q$url\E$}m, "-v: the summary without the reason" or diag $app->stderr;
+    @lines = grep /Connection|refused/i, split /\n/, $app->stderr;
+    is scalar(@lines), 2, "... said by the url's line and the error" or diag $app->stderr;
+};
+
+subtest "a dependency the engine found that didn't fetch: the error says why" => sub {
+    use Bead::Test::Web;
+    my $web = Bead::Test::Web->new;
+    $web->release('Bead-Test-Child', '1.0');
+    $web->release('Bead-Test-Parent', '1.0', requires => { 'Bead::Test::Child' => 0 });
+    Path::Tiny::path($web->dir, 'cpan.metacpan.org/authors/id/B/BE/BEADTEST/Bead-Test-Child-1.0.tar.gz')->remove or die;
+    local $ENV{BEAD_TEST_WEB} = $web->dir;
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '" . $web->mirror . "';\nrequires 'Bead::Test::Parent';\n");
+    $app->cmd($bead, "install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr{^error: Bead::Test::Child couldn't be fetched: \S+/Bead-Test-Child-1\.0\.tar\.gz: no such file$}m, "the cause" or diag $app->stderr;
+    like $app->stderr, qr{^error: Bead-Test-Parent-1\.0 \(for Bead::Test::Parent\) wasn't built: what it needs failed \(Bead::Test::Child\)$}m;
+    my @lines = grep /no such file/, split /\n/, $app->stderr;
+    is scalar(@lines), 1, "... once" or diag $app->stderr;
 };
 
 subtest 'urls named once' => sub {

@@ -2803,7 +2803,7 @@ impl App {
             let stalled = new.map.is_empty();
             if test_deps {
                 if stalled {
-                    bail!("! Couldn't build test dependencies: {}\n", keys.join(", "));
+                    bail!("! Couldn't build test dependencies: {}\n{}", keys.join(", "), self.unexplained_fetch_failures(&Requirements::default()).concat());
                 }
                 println!("---> Building test dependencies: {}", keys.join(", "));
             } else if self.frozen.get()
@@ -2833,6 +2833,9 @@ impl App {
                 // shows as "wasn't built" below
                 let refused: Vec<String> = self.perl_refused.borrow().keys().filter(|m| !missing.map.contains_key(*m)).cloned().collect();
                 lines.extend(refused.iter().filter_map(|m| self.explain_perl_refused(m)));
+                // a dependency the engine found whose archive didn't download (the walk's
+                // missing modules say only that what they need failed): its cause, once
+                lines.extend(self.unexplained_fetch_failures(&missing));
                 lines.sort_by_key(|l| {
                     if l.contains(" wasn't built: ") {
                         2
@@ -2893,6 +2896,17 @@ impl App {
             b.engine.seed(&merged, graph.picks());
             picked = Some(self.run_builder(b, self.targets(&new)).into_iter().collect());
         }
+    }
+
+    /// The main CLI: why each module whose archive or repository didn't download, other than
+    /// `missing`'s (whose errors say it), couldn't be fetched: the engine's fetch warning
+    /// leaves the reason to these errors
+    fn unexplained_fetch_failures(&self, missing: &Requirements) -> Vec<String> {
+        if !is_main_cli() {
+            return vec![];
+        }
+        let failed: Vec<String> = self.fetch_failed.borrow().keys().filter(|m| !missing.map.contains_key(*m)).cloned().collect();
+        failed.iter().map(|m| self.explain_missing(m, "0", None)).collect()
     }
 
     /// The main CLI's --cached: every CPAN release the snapshot pins for this install's
