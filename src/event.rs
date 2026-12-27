@@ -574,9 +574,24 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
         Event::Summary { dists: n, built, secs, changes, .. } => (summary_text(*n, *built, *secs, changes), false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbosity() == Some(Verbosity::Raw)), false),
         // how to narrow a build failure down: with -v
-        Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint && verbose_steps()), true),
+        Event::Failures { failures, tails, hint } => {
+            let mut text = failures_text(failures, *tails, *hint && verbose_steps());
+            if let Some(h) = hardened_hint(failures) {
+                text.push_str(h);
+            }
+            (text, true)
+        }
         _ => return None,
     })
+}
+
+/// The main CLI's hint for a build that macOS's hardened runtime stopped: /usr/bin/perl
+/// won't load a library by a relative path (Term::ReadKey's tests, through blib)
+fn hardened_hint(failures: &[(String, String)]) -> Option<&'static str> {
+    failures
+        .iter()
+        .any(|(_, tail)| tail.contains("relative path not allowed in hardened program"))
+        .then_some("! macOS's /usr/bin/perl can't load this build's library (hardened runtime): use a perl of your own, `bead perl install 5.44` and `bead perl pin 5.44`\n")
 }
 
 /// What the main CLI prints for an event without -v: warnings and errors, and the
@@ -1222,6 +1237,13 @@ mod tests {
         let ev = Event::Failures { failures: &failures, tails: false, hint: true };
         assert!(report_text(&ev, false).unwrap().0.contains("BEAD_DISABLE=all"));
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "");
+        // a build macOS's hardened runtime stopped: the main CLI says to use another perl
+        let failures = [("Building Term-ReadKey-2.38".to_string(), "Can't load 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' for module Term::ReadKey: dlopen(blib/arch/auto/Term/ReadKey/ReadKey.bundle, 0x0001): tried: 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' (relative path not allowed in hardened program)\n".to_string())];
+        assert!(hardened_hint(&failures).is_some_and(|h| h.contains("bead perl install")));
+        let ev = Event::Failures { failures: &failures, tails: false, hint: false };
+        assert!(main_cli_report_text(&ev).unwrap().0.contains("macOS's /usr/bin/perl can't load"));
+        assert!(!report_text(&ev, false).unwrap().0.contains("bead perl install"), "the front ends keep their tools' output");
+        assert_eq!(hardened_hint(&[("Building Foo-1.0".to_string(), "make\nError 1\n".to_string())]), None);
     }
 
     #[test]

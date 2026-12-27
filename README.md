@@ -58,6 +58,14 @@ same rules apply to every command, including `bead cpanm`, `bead cpm`,
   system trusts: a CA added to the macOS keychain, the Windows store, or a Linux
   distribution's bundle (`update-ca-certificates`). `SSL_CERT_FILE` and
   `SSL_CERT_DIR` name the system's CAs instead, as they do for OpenSSL and curl.
+- **On macOS, use a perl of your own, not `/usr/bin/perl`.** Apple's perl runs
+  under the hardened runtime, which refuses to load a library by a relative
+  path, so some XS modules fail to build there (Term::ReadKey, and so
+  Dist::Zilla): "relative path not allowed in hardened program". Its
+  `/System/Library/Perl/Extras` also ships CPAN modules, which bead keeps off a
+  project's `@INC`. `bead init --perl 5.44` starts a project with a prebuilt
+  perl, and `bead perl pin 5.44` switches an existing one
+  ([Manage perls](#manage-perls)).
 - **Perl older than 5.12 is refused.** Every command stops and names the perl it
   found and the minimum version. On those perls, upgraded core modules are
   installed into perl's own library directory. bead can't keep them out of a
@@ -85,7 +93,9 @@ your home directory. It prints each file it creates, and removes them again if
 the add fails or you interrupt it. Inside a project, from any subdirectory, it adds to the
 project's `cpanfile`. Elsewhere, or for an empty cpanfile, run `bead init`
 first. The project uses the perl on your `PATH`; to pin a version for everyone,
-see [Manage perls](#manage-perls).
+see [Manage perls](#manage-perls). On macOS, where that's `/usr/bin/perl`,
+start with `bead init --perl 5.44` instead, so the project gets a perl of its
+own (see [Requirements](#requirements)).
 
 `bead add Plack` writes `requires 'Plack';` in the cpanfile and installs Plack
 and its dependencies. It also writes two files.
