@@ -1,0 +1,54 @@
+#!/usr/bin/env perl
+# summary [--recompare] [--all] OUT: what tests/diff/corpus found in OUT. Per tool, how many
+# pairs matched, then each pair that differs: the exit statuses and, per kind of difference,
+# the first entries (--all: every entry).
+# --recompare runs tests/diff/compare again on the pairs whose libs are still there (the ones
+# that differed), for after a change to compare, and rewrites their results.
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use File::Basename qw(dirname);
+use JSON::PP;
+
+my %opt;
+while (@ARGV && $ARGV[0] =~ /^--(recompare|all)$/) { $opt{$1} = 1; shift }
+@ARGV == 1 or die "usage: summary [--recompare] [--all] OUT\n";
+my $out = shift;
+my $here = dirname(abs_path($0));
+my $json = JSON::PP->new->canonical;
+
+for my $tool (qw(cpanm cpm carton)) {
+    my @files = sort glob "$out/$tool/*/result.json" or next;
+    my(@diff, $same);
+    for my $file (@files) {
+        my $r = decode_json(do { open my $fh, '<', $file or die "$file: $!"; local $/; <$fh> });
+        my $dir = dirname($file);
+        my @lib = map { $tool eq 'carton' ? "$dir/$_/p/local" : "$dir/$_/l" } qw(a b);
+        if ($opt{recompare} && !$r->{same} && grep -d, @lib) {
+            my @ignore = $tool eq 'carton' ? map { ("--ignore", "'$_'") } '^cache/', '/\.packlist$', '^\.bead-rollout$' : ();
+            $r->{compare} = decode_json(`$^X $here/compare --json @ignore @lib`);
+            my @d = grep { $_ eq 'exit' || $_ eq 'snapshot' } @{ $r->{diff} };
+            push @d, grep { ref $r->{compare}{$_} eq 'ARRAY' && /_/ && @{ $r->{compare}{$_} } } sort keys %{ $r->{compare} };
+            $r->{diff} = \@d;
+            $r->{same} = @d ? JSON::PP::false : JSON::PP::true;
+            open my $fh, '>', $file or die "$file: $!";
+            print $fh $json->pretty->encode($r);
+        }
+        $r->{same} ? $same++ : push @diff, $r;
+    }
+    printf "%s: %d pairs, %d match, %d differ\n", $tool, scalar @files, $same // 0, scalar @diff;
+    for my $r (@diff) {
+        printf "  %s%s (exit %s/%s): %s\n", $r->{target}, ($r->{test} ? " [tests on]" : ""), @{ $r->{exit} }{qw(a b)}, join(",", @{ $r->{diff} });
+        for my $k (grep { $_ ne 'exit' } @{ $r->{diff} }) {
+            my @e = @{ $k eq 'snapshot' ? $r->{snapshot} : $r->{compare}{$k} };
+            my $more = !$opt{all} && @e > 6 ? @e - 6 : 0;
+            splice @e, 6 if $more;
+            for my $e (@e) {
+                print "    $k: $e\n";
+                my $v = $r->{compare}{versions}{$e} or next;
+                printf "      a: %s\n      b: %s\n", map { $_ // 'not there' } @$v;
+            }
+            print "    $k: ... and $more more\n" if $more;
+        }
+    }
+}

@@ -1,0 +1,84 @@
+#!/usr/bin/env perl
+# fixtures DIR: add the failure-mode dists of tests/diff/failures.txt to the pinned mirror
+# in DIR (tests/diff/mirror's directory, after it has fetched 02packages): tarballs under
+# authors/id/B/BE/BEADDIFF, and their packages in modules/02packages.details.txt.gz, in
+# sorted place, since cpm searches that file by bisection. Running it again changes nothing.
+#
+#   Bead::DiffTest::OK              installs
+#   Bead::DiffTest::FailTest        its test fails
+#   Bead::DiffTest::FailConfigure   its Makefile.PL dies
+#   Bead::DiffTest::FailBuild       `make` fails
+#   Bead::DiffTest::NeedsFailTest   requires FailTest
+#   Bead::DiffTest::NeedsFailBuild  requires FailBuild
+#   Bead::DiffTest::TestNeedsFail   test-requires FailBuild
+#   Bead::DiffTest::NeedsMissing    requires a module that isn't indexed
+#   Bead::DiffTest::NeedsNewer      requires Bead::DiffTest::OK 999
+#   Bead::DiffTest::NeedsPerl       MIN_PERL_VERSION 5.99
+#   Bead::DiffTest::ConfigNeedsMissing  configure-requires a module that isn't indexed
+use strict;
+use warnings;
+use File::Path qw(make_path remove_tree);
+use File::Temp qw(tempdir);
+use IO::Compress::Gzip qw(gzip $GzipError);
+use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
+
+my $dir = shift or die "usage: fixtures DIR\n";
+my $index = "$dir/modules/02packages.details.txt.gz";
+-f $index or die "$index: not there (start tests/diff/mirror and fetch it first)\n";
+my $authors = "$dir/authors/id/B/BE/BEADDIFF";
+make_path($authors);
+
+# name => [ WriteMakefile arguments (Perl source), extra files ]
+my %dist = (
+    OK => [ '' ],
+    FailTest => [ '', { 't/fail.t' => "print qq(1..1\\nnot ok 1\\n);\n" } ],
+    FailConfigure => [ undef ],
+    FailBuild => [ "PL_FILES => { 'fail.PL' => 'fail.out' }," , { 'fail.PL' => "die qq(build fails\\n);\n" } ],
+    NeedsFailTest => [ "PREREQ_PM => { 'Bead::DiffTest::FailTest' => 0 }," ],
+    NeedsFailBuild => [ "PREREQ_PM => { 'Bead::DiffTest::FailBuild' => 0 }," ],
+    TestNeedsFail => [ "TEST_REQUIRES => { 'Bead::DiffTest::FailBuild' => 0 }," ],
+    NeedsMissing => [ "PREREQ_PM => { 'Bead::DiffTest::NotIndexed' => 0 }," ],
+    NeedsNewer => [ "PREREQ_PM => { 'Bead::DiffTest::OK' => 999 }," ],
+    NeedsPerl => [ "MIN_PERL_VERSION => '5.99'," ],
+    ConfigNeedsMissing => [ "CONFIGURE_REQUIRES => { 'Bead::DiffTest::NotIndexed' => 0 }," ],
+);
+
+my $tmp = tempdir(CLEANUP => 1);
+my @lines;
+for my $name (sort keys %dist) {
+    my($args, $files) = @{ $dist{$name} };
+    my $d = "Bead-DiffTest-$name-1.0";
+    my %f = (
+        "lib/Bead/DiffTest/$name.pm" => "package Bead::DiffTest::$name;\nour \$VERSION = '1.0';\n1;\n",
+        "t/ok.t" => "print qq(1..1\\nok 1\\n);\n",
+        "Makefile.PL" => defined $args
+            ? "use ExtUtils::MakeMaker;\nWriteMakefile(NAME => 'Bead::DiffTest::$name', VERSION => '1.0', $args);\n"
+            : "die qq(configure fails\\n);\n",
+        %{ $files || {} },
+    );
+    $f{MANIFEST} = join "", map "$_\n", sort keys(%f), "MANIFEST";
+    for my $p (keys %f) {
+        my $path = "$tmp/$d/$p";
+        make_path($path =~ s{/[^/]+$}{}r);
+        open my $fh, '>', $path or die "$path: $!";
+        print $fh $f{$p};
+    }
+    if (!-f "$authors/$d.tar.gz") {
+        system("tar", "-czf", "$authors/$d.tar.gz", "-C", $tmp, $d) == 0 or die "tar $d failed\n";
+    }
+    push @lines, sprintf "%-30s %8s  %s\n", "Bead::DiffTest::$name", "1.0", "B/BE/BEADDIFF/$d.tar.gz";
+}
+
+gunzip($index => \my $text) or die "gunzip $index: $GunzipError\n";
+my($head, $body) = split /\n\n/, $text, 2;
+my @body = grep !/^Bead::DiffTest::/, split /^/, $body;
+# where the neighbours of "Bead::" are: the file's own order (case-insensitive) is kept
+my $at = 0;
+$at++ while $at < @body && lc($body[$at]) lt lc("Bead::DiffTest::");
+splice @body, $at, 0, @lines;
+my $new = "$head\n\n" . join "", @body;
+if ($new ne $text) {
+    gzip(\$new => "$index.tmp") or die "gzip: $GzipError\n";
+    rename "$index.tmp", $index or die "rename: $!";
+}
+print "fixtures: ", scalar(@lines), " dists by BEADDIFF in $dir\n";

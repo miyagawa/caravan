@@ -132,6 +132,44 @@ Expected differences: compiled objects (`.bundle`, `.so`) differ byte-wise betwe
 so `compare` only checks they exist. bead leaves dists needed only to configure, build or
 test out of the lib; cpanm installs them.
 
+### One dist at a time, against cpanm, cpm and Carton
+
+`tests/diff/corpus` installs each target twice, with the real tool and with bead's front end
+for it, and compares the two: the exit statuses, the installed dists (`.meta/*/install.json`:
+version, pathname, provides), the `MYMETA.json` beside them, every file under the lib (which
+there are, contents, permission bits), and for Carton the `cpanfile.snapshot` pins.
+
+```
+tests/diff/mirror OUT/mirror &                    # a pinned CPAN mirror on 127.0.0.1:8377
+tests/diff/fixtures OUT/mirror                    # the failure-mode dists, into that mirror
+tests/diff/targets 260 > top.txt
+tests/diff/corpus OUT/run cpanm top.txt           # cpanm -L a/l X  against  bead cpanm -L b/l X
+tests/diff/corpus OUT/run cpm tests/diff/awkward.txt
+tests/diff/corpus OUT/run carton top.txt          # carton install  against  bead carton install
+TEST=1 tests/diff/corpus OUT/test cpanm top.txt   # tests on
+FRESH=1 tests/diff/corpus OUT/fail cpanm tests/diff/failures.txt
+tests/diff/corpus OUT/opt cpanm tests/diff/options-cpanm.txt
+tests/diff/summary OUT/run                        # match counts, and each difference
+```
+
+- `mirror` serves each path from www.cpan.org once and keeps it, so both tools see the same
+  `02packages` and tarballs for the whole run. Both sides get `--mirror` and `--mirror-only`
+  (cpm: `--resolver 02packages,URL`; Carton: `PERL_CARTON_MIRROR`).
+- `pair` (what `corpus` runs for each target) starts both sides from an empty environment
+  with `HOME` under OUT, the same perl (`PERL=`, default the one on PATH), and tests off
+  unless `TEST=1`. A pair that matches has its libs removed; one that differs keeps them and
+  its logs in `OUT/run/TOOL/TARGET/{a,b}` (a is the real tool).
+- `awkward.txt`: Module::Build and Module::Install dists, XS, optional features, static
+  install, configure and build chains, dists that need a newer perl. `failures.txt` and
+  `fixtures`: a failing test, build or configure, a missing module, a range nothing meets.
+  `options-cpanm.txt`, `options-cpm.txt`: option and target spellings.
+- cpm comes from PATH or `CPM=` (the fatpacked script runs under any perl), Carton from PATH
+  or `CARTON=`, cpanm as for the suites.
+
+Differences that are known and accepted are in docs/DESIGN.md ("Known differences, left as
+they are"). `compare` already leaves out what bead carton doesn't write (`.packlist`,
+`local/cache`).
+
 ## Differential test of version parsing and requirements (`tests/version-diff/`)
 
 bead's `version.rs` and `requirements.rs` port version.pm and CPAN::Meta::Requirements

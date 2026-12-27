@@ -1,60 +1,161 @@
 #!/usr/bin/env perl
-# compare LIB_A LIB_B: what differs between two -L libs from tests/diff/run (PER-69):
-# installed dists (from .meta/*/install.json), files under lib/perl5 and bin (less
-# .packlist, perllocal.pod and .meta), and file contents. Compiled objects (.bundle, .so,
-# .dll) differ byte-wise between builds, so only their presence is compared.
+# compare [--json] [--ignore REGEX]... LIB_A LIB_B: what differs between two -L libs (from tests/diff/run or
+# tests/diff/pair):
+# - the installed dists, from .meta/*/install.json: which there are, and each one's
+#   version, pathname and provides;
+# - which .meta/*/MYMETA.json there are, and what they say (less generated_by and
+#   x_serialization_backend);
+# - the files under the lib (lib/perl5, bin, man, ...), less perllocal.pod: which there
+#   are, their contents and their permission bits. The lib's own path inside a file reads
+#   the same on both sides. Compiled objects (.bundle, .so, .dll, .a, .o, and any Mach-O or
+#   ELF file) differ byte-wise between builds, so only their presence is compared. A .packlist is compared as its
+#   sorted list of paths;
+# - for a .pm that differs or is on one side only, its packages and $VERSIONs.
+# --ignore REGEX (any number of them) leaves out the files whose path under the lib matches.
+# Prints a summary, or with --json one JSON object ("same": true when nothing differs).
+# Exits 0 when the libs are the same, 1 otherwise.
 use strict;
 use warnings;
 use File::Find;
 use Digest::SHA;
 use JSON::PP;
+use Module::Metadata;
 
-@ARGV == 2 or die "usage: compare LIB_A LIB_B\n";
-my($a, $b) = @ARGV;
+my($json, @ignore);
+while (@ARGV && $ARGV[0] =~ /^--/) {
+    my $o = shift;
+    if ($o eq '--json') { $json = 1 }
+    elsif ($o eq '--ignore' && @ARGV) { my $re = shift; push @ignore, qr/$re/ }
+    else { die "unknown option $o\n" }
+}
+@ARGV == 2 or die "usage: compare [--json] [--ignore REGEX]... LIB_A LIB_B\n";
+my($a, $b) = map { s!/+$!!r } @ARGV;
+
+sub slurp { open my $fh, '<:raw', $_[0] or return; local $/; scalar <$fh> }
 
 sub dists {
     my $lib = shift;
-    my %d;
-    find(sub {
-        return unless $_ eq 'install.json' && $File::Find::dir =~ m!/\.meta/!;
-        open my $fh, '<', $_ or return;
-        my $j = eval { decode_json(do { local $/; <$fh> }) } or return;
-        $d{$j->{dist} // $j->{name}} = 1;
-    }, "$lib/lib/perl5") if -d "$lib/lib/perl5";
-    \%d;
+    my(%d, %mymeta);
+    my $meta = "$lib/lib/perl5";
+    find({ no_chdir => 1, wanted => sub {
+        return unless m!/\.meta/([^/]+)/(install\.json|MYMETA\.json)$!;
+        my($dir, $file) = ($1, $2);
+        if ($file eq 'MYMETA.json') { $mymeta{$dir} = mymeta($_); return }
+        my $j = eval { decode_json(slurp($_)) } or do { $d{$dir} = { broken => 1 }; return };
+        $d{$j->{dist} // $j->{name} // $dir} = {
+            dir => $dir, version => str($j->{version}), pathname => $j->{pathname}, name => $j->{name},
+            provides => { map { $_ => str($j->{provides}{$_}{version}) } keys %{ $j->{provides} || {} } },
+        };
+    } }, $meta) if -d $meta;
+    (\%d, \%mymeta);
+}
+
+# 0.244 and "0.244" are the same version: cpanm writes a number where the version looks like one
+sub str { defined $_[0] ? "$_[0]" : undef }
+
+# a MYMETA.json as canonical JSON, less the fields that name the tool that wrote it, and
+# with every number a string (2 and "2" are the same meta-spec version)
+sub mymeta {
+    my $j = eval { decode_json(slurp($_[0])) } or return "broken";
+    delete @$j{qw(generated_by x_serialization_backend)};
+    JSON::PP->new->canonical->encode(strings($j));
+}
+
+sub strings {
+    my $v = shift;
+    ref $v eq 'HASH' ? { map { $_ => strings($v->{$_}) } keys %$v }
+        : ref $v eq 'ARRAY' ? [ map strings($_), @$v ]
+        : defined $v ? "$v" : undef;
 }
 
 sub files {
     my $lib = shift;
-    my %f;
-    for my $top (grep -d, "$lib/lib/perl5", "$lib/bin") {
-        find({ no_chdir => 1, wanted => sub {
-            if (m!/\.meta$!) { $File::Find::prune = 1; return }
-            return unless -f $_;
-            return if m!/(?:\.packlist|perllocal\.pod)$!;
-            (my $rel = $_) =~ s!^\Q$lib\E/!!;
-            $f{$rel} = /\.(?:bundle|so|dll)$/ ? 'object' : Digest::SHA->new(256)->addfile($_)->hexdigest;
-        } }, $top);
+    my(%f, %mode);
+    return (\%f, \%mode) unless -d $lib;
+    find({ no_chdir => 1, wanted => sub {
+        if (m!/\.meta$!) { $File::Find::prune = 1; return }
+        return if -d $_ && !-l $_;
+        return if m!/perllocal\.pod$!;
+        (my $rel = $_) =~ s!^\Q$lib\E/!!;
+        return if grep { $rel =~ $_ } @ignore;
+        if (-l $_) { $f{$rel} = "symlink " . readlink($_) =~ s/\Q$lib\E/\@LIB\@/gr; return }
+        $mode{$rel} = sprintf "%04o", (stat $_)[2] & 07777;
+        if (/\.(?:bundle|so|dll|a|o|dylib)$/) { $f{$rel} = 'object'; return }
+        my $c = slurp($_) // '';
+        # an executable or library without a telling name (an Alien's share/bin/tool)
+        if ($c =~ /^(?:\xCF\xFA\xED\xFE|\xCE\xFA\xED\xFE|\xCA\xFE\xBA\xBE|\x7FELF|!<arch>\n)/) { $f{$rel} = 'object'; return }
+        $c =~ s/\Q$lib\E/\@LIB\@/g;
+        $c = join "\n", sort map { s/ .*//r } split /\n/, $c if m!/\.packlist$!;
+        $f{$rel} = Digest::SHA::sha256_hex($c);
+    } }, $lib);
+    (\%f, \%mode);
+}
+
+sub only { my($x, $y) = @_; [ sort grep !exists $y->{$_}, keys %$x ] }
+
+# "Package version, ..." of a .pm, as Module::Metadata reads it
+sub versions {
+    my $file = shift;
+    return undef unless -f $file;
+    my $m = eval { Module::Metadata->new_from_file($file) } or return "unparsable";
+    join ", ", map { "$_ " . ($m->version($_) // 'undef') } sort $m->packages_inside;
+}
+
+my($da, $ma) = dists($a);
+my($db, $mb) = dists($b);
+my($fa, $moa) = files($a);
+my($fb, $mob) = files($b);
+
+my %r = (
+    dists => [ scalar keys %$da, scalar keys %$db ],
+    files => [ scalar keys %$fa, scalar keys %$fb ],
+    dists_only_a => only($da, $db),
+    dists_only_b => only($db, $da),
+    mymeta_only_a => only($ma, $mb),
+    mymeta_only_b => only($mb, $ma),
+    files_only_a => only($fa, $fb),
+    files_only_b => only($fb, $fa),
+    files_differ => [ sort grep { exists $fb->{$_} && $fa->{$_} ne $fb->{$_} } keys %$fa ],
+    mymeta_differ => [ sort grep { exists $mb->{$_} && $ma->{$_} ne $mb->{$_} } keys %$ma ],
+    modes_differ => [ map "$_ $moa->{$_} $mob->{$_}", sort grep { exists $mob->{$_} && $moa->{$_} ne $mob->{$_} } keys %$moa ],
+    dists_differ => [],
+    versions => {},
+);
+my $canon = JSON::PP->new->canonical;
+for my $d (sort grep exists $db->{$_}, keys %$da) {
+    my($x, $y) = ($da->{$d}, $db->{$d});
+    my @what = grep { $canon->encode([$x->{$_}]) ne $canon->encode([$y->{$_}]) } qw(dir version pathname name provides broken);
+    push @{ $r{dists_differ} }, "$d: " . join("; ", map { $_ eq 'provides' ? provides_diff($x->{provides}, $y->{provides}) : "$_ " . ($x->{$_} // 'undef') . " vs " . ($y->{$_} // 'undef') } @what) if @what;
+}
+for my $f (grep /\.pm$/, @{ $r{files_only_a} }, @{ $r{files_only_b} }, @{ $r{files_differ} }) {
+    $r{versions}{$f} = [ versions("$a/$f"), versions("$b/$f") ];
+}
+
+sub provides_diff {
+    my($x, $y) = @_;
+    my @d;
+    for my $p (sort keys %{ { %$x, %$y } }) {
+        my($u, $v) = map { exists $_->{$p} ? $_->{$p} // 'undef' : 'none' } $x, $y;
+        push @d, "$p $u vs $v" if $u ne $v;
     }
-    \%f;
+    "provides " . join(", ", @d);
 }
 
-sub only {
-    my($label, $x, $y) = @_;
-    my @k = sort grep !exists $y->{$_}, keys %$x;
-    printf "%s: %d\n", $label, scalar @k;
-    print "  $_\n" for @k;
+my @lists = qw(dists_only_a dists_only_b dists_differ mymeta_only_a mymeta_only_b mymeta_differ files_only_a files_only_b files_differ modes_differ);
+$r{same} = (grep { @{ $r{$_} } } @lists) ? JSON::PP::false : JSON::PP::true;
+
+if ($json) {
+    print $canon->encode(\%r), "\n";
+} else {
+    printf "dists: %d in A, %d in B\n", @{ $r{dists} };
+    printf "files: %d in A, %d in B\n", @{ $r{files} };
+    for my $k (@lists) {
+        printf "%s: %d\n", $k =~ tr/_/ /r, scalar @{ $r{$k} };
+        for my $e (@{ $r{$k} }) {
+            print "  $e\n";
+            my $v = $r{versions}{$e} or next;
+            printf "    A: %s\n    B: %s\n", map { $_ // 'not there' } @$v;
+        }
+    }
 }
-
-my($da, $db) = (dists($a), dists($b));
-printf "dists: %d in A, %d in B\n", scalar keys %$da, scalar keys %$db;
-only("dists only in A", $da, $db);
-only("dists only in B", $db, $da);
-
-my($fa, $fb) = (files($a), files($b));
-printf "files: %d in A, %d in B\n", scalar keys %$fa, scalar keys %$fb;
-only("files only in A", $fa, $fb);
-only("files only in B", $fb, $fa);
-my @diff = sort grep { exists $fb->{$_} && $fa->{$_} ne $fb->{$_} } keys %$fa;
-printf "files that differ: %d\n", scalar @diff;
-print "  $_\n" for @diff;
+exit($r{same} ? 0 : 1);

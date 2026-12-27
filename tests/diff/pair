@@ -1,0 +1,213 @@
+#!/usr/bin/env perl
+# pair OUT TOOL TARGET...: install TARGET with the real TOOL (side a) and with bead's
+# front end for it (side b), both at once, and compare what they did. For tests/diff/corpus.
+#
+# TOOL:
+#   cpanm   cpanm -L a/l TARGET            against  bead cpanm -L b/l TARGET
+#   cpm     cpm install -L a/l TARGET      against  bead cpm install -L b/l TARGET
+#   carton  carton install                 against  bead carton install, each in its own
+#           project dir (a/p, b/p). TARGET is a module, with an optional version range
+#           ("Plack", "Plack@1.0050", "Moo~>= 2, < 3"), written to the cpanfile, or a
+#           cpanfile's path, copied.
+# For cpanm and cpm, TARGET is the tool's own arguments: a module, or options and a module.
+#
+# Both sides resolve from the pinned mirror ($MIRROR, tests/diff/mirror) only, run the same
+# perl ($PERL, default the perl on PATH), start from an environment that has nothing of the
+# caller's but PATH's system directories, and write under OUT only: HOME is OUT/shared/home.
+# Tests are off unless TEST=1. Each side runs under `ulimit -u` and tests/bin/thread-guard,
+# and is killed after $TIMEOUT seconds (default 2400).
+#
+# bead's home and download cache (and cpm's home) are shared by every pair in OUT, as a
+# user's are; FRESH=1 gives each pair its own.
+#
+# Compared: the exit statuses; the libs, with tests/diff/compare; for carton, the
+# cpanfile.snapshot pins too (dists, pathnames, provides, requirements). The result goes to
+# OUT/TOOL/SLUG/result.json and, as one line, to OUT/TOOL.jsonl. The libs of a pair that
+# matches are removed (KEEP=1 keeps them); the logs stay.
+#
+# Exits 0 when the two sides match, 1 when they differ.
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use File::Basename qw(dirname);
+use File::Path qw(make_path remove_tree);
+use File::Copy qw(copy);
+use Fcntl qw(:flock);
+use JSON::PP;
+use POSIX ();
+use Time::HiRes qw(time sleep);
+
+@ARGV >= 3 or die "usage: pair OUT TOOL TARGET...\n";
+my($out, $tool, @target) = @ARGV;
+$tool =~ /^(?:cpanm|cpm|carton)$/ or die "unknown tool $tool\n";
+make_path($out);
+$out = abs_path($out);
+my $here = dirname(abs_path($0));
+my $root = dirname(dirname($here));
+
+sub which { my $n = shift; for (split /:/, $ENV{PATH}) { return "$_/$n" if -x "$_/$n" && !-d _ } undef }
+
+my $perl = $ENV{PERL} || which("perl") or die "no perl\n";
+chomp($perl = `$perl -e 'print \$^X'`);    # the perl itself, not a shim
+my $perlbin = dirname($perl);
+my $bead = $ENV{BEAD} || "$root/target/release/bead";
+my $mirror = $ENV{MIRROR} || "http://127.0.0.1:8377";
+my $test = $ENV{TEST} ? 1 : 0;
+my $timeout = $ENV{TIMEOUT} || 2400;
+my %real = (
+    cpanm => $ENV{CPANM} || (grep -e, "$ENV{HOME}/dev/cpanminus/App-cpanminus/cpanm")[0] || which("cpanm"),
+    cpm => $ENV{CPM} || which("cpm"),
+    carton => $ENV{CARTON} || which("carton"),
+);
+my $script = $real{$tool} or die "no real $tool: set " . uc($tool) . "\n";
+
+(my $slug = join "_", @target) =~ s/::/-/g;
+$slug =~ s/[^A-Za-z0-9_.@~=<>,-]+/_/g;
+$slug = substr($slug, 0, 120);
+my $dir = "$out/$tool/$slug";
+remove_tree($dir);
+my $shared = $ENV{FRESH} ? "$dir/shared" : "$out/shared";
+make_path("$dir/a", "$dir/b", "$shared/home", "$shared/empty");
+
+my %base = (
+    PATH => join(":", $perlbin, grep { !m{/(?:\.plenv|perl5|\.bead|\.cargo)/} && !m{^\Q$ENV{HOME}\E/} } split /:/, $ENV{PATH}),
+    HOME => "$shared/home",
+    TMPDIR => $ENV{TMPDIR} // "/tmp",
+    LANG => "en_US.UTF-8",
+    USER => $ENV{USER} // "nobody",
+    BEAD_HOME => "$shared/bead-home",
+    BEAD_CACHE_DIR => "$shared/bead-cache",
+    BEAD_DISTROPREFS => "$shared/empty",
+);
+
+# each side: [ env, cwd, command ], and where its lib and snapshot are
+my(%side, %lib);
+for my $s (qw(a b)) {
+    my $d = "$dir/$s";
+    my %env = (%base, PERL_CPANM_HOME => "$d/cpanm-home");
+    my @front = $s eq 'a' ? ($perl, $script) : ($bead, $tool);
+    if ($tool eq 'cpanm') {
+        $lib{$s} = "$d/l";
+        $side{$s} = [ \%env, $d, [ @front, "-L", "$d/l", ($test ? () : "-n"), "--mirror", $mirror, "--mirror-only", @target ] ];
+    } elsif ($tool eq 'cpm') {
+        $lib{$s} = "$d/l";
+        $side{$s} = [ \%env, $d, [ @front, "install", "-L", "$d/l", "--resolver", "02packages,$mirror", "--home", "$shared/cpm-home", "--no-color",
+            "--show-build-log-on-failure", ($test ? "--test" : "--no-test"), @target ] ];
+    } else {
+        make_path("$d/p");
+        if (@target == 1 && $target[0] =~ m{/} && -f $target[0]) {
+            copy($target[0], "$d/p/cpanfile") or die "copy $target[0]: $!";
+        } else {
+            my($mod, $range) = "@target" =~ /^([\w:]+)\s*(?:([@~])\s*(.*))?$/ ? ($1, defined $2 ? ($2 eq '@' ? "== $3" : $3) : undef) : die "carton target: @target\n";
+            open my $fh, '>', "$d/p/cpanfile" or die "$d/p/cpanfile: $!";
+            print $fh "requires '$mod'", (defined $range ? ", '$range'" : ""), ";\n";
+        }
+        $lib{$s} = "$d/p/local";
+        $env{PERL_CARTON_MIRROR} = $mirror;
+        $side{$s} = [ \%env, "$d/p", [ @front, "install" ] ];
+    }
+}
+
+sub run_side {
+    my($s) = @_;
+    my($env, $cwd, $cmd) = @{ $side{$s} };
+    my $pid = fork // die "fork: $!";
+    return $pid if $pid;
+    %ENV = %$env;
+    chdir $cwd or die "chdir $cwd: $!";
+    open STDIN, '<', '/dev/null';
+    open STDOUT, '>', "$dir/$s/log" or die "$dir/$s/log: $!";
+    open STDERR, '>&', \*STDOUT;
+    print "+ @$cmd\n";
+    { exec "/bin/sh", "-c", 'ulimit -u 2000; exec "$@"', "sh", "$root/tests/bin/thread-guard", 1000, @$cmd }
+    POSIX::_exit(127);
+}
+
+my $start = time;
+my %pid = map { $_ => run_side($_) } qw(a b);
+my(%exit, %secs);
+while (keys %pid) {
+    for my $s (keys %pid) {
+        if (waitpid($pid{$s}, POSIX::WNOHANG()) == $pid{$s}) {
+            $exit{$s} = $? & 127 ? "signal " . ($? & 127) : $? >> 8;
+            $secs{$s} = sprintf "%.1f", time - $start;
+            delete $pid{$s};
+        } elsif (time - $start > $timeout) {
+            chomp(my @kids = `pgrep -P $pid{$s}`);
+            kill 'KILL', -$_ for @kids;
+            kill 'KILL', $pid{$s};
+            waitpid($pid{$s}, 0);
+            $exit{$s} = "timeout";
+            $secs{$s} = $timeout;
+            delete $pid{$s};
+        }
+    }
+    sleep 0.1;
+}
+
+# bead carton writes no .packlist and no local/cache, and marks a finished rollout
+# (docs/DESIGN.md, "Known differences")
+my @ignore = $tool eq 'carton' ? map { ("--ignore", "'$_'") } '^cache/', '/\.packlist$', '^\.bead-rollout$' : ();
+my $cmp = decode_json(`$^X $here/compare --json @ignore $lib{a} $lib{b}`);
+my @diff;
+push @diff, "exit" if $exit{a} ne $exit{b};
+push @diff, grep { ref $cmp->{$_} eq 'ARRAY' && /_/ && @{ $cmp->{$_} } } sort keys %$cmp;
+
+my %r = (tool => $tool, target => "@target", slug => $slug, perl => $perl, test => $test, exit => \%exit, secs => \%secs, compare => $cmp);
+
+if ($tool eq 'carton') {
+    my %snap = map { $_ => snapshot("$dir/$_/p/cpanfile.snapshot") } qw(a b);
+    my @s;
+    if (!$snap{a} || !$snap{b}) {
+        push @s, "snapshot only in " . ($snap{a} ? "a" : "b") if $snap{a} || $snap{b};
+    } else {
+        for my $d (sort keys %{ { %{ $snap{a} }, %{ $snap{b} } } }) {
+            my($x, $y) = map { $_->{$d} } @snap{qw(a b)};
+            if (!$x || !$y) { push @s, "$d only in " . ($x ? "a" : "b"); next }
+            push @s, "$d pathname $x->{pathname} vs $y->{pathname}" if $x->{pathname} ne $y->{pathname};
+            for my $k (qw(provides requirements)) {
+                for my $m (sort keys %{ { %{ $x->{$k} }, %{ $y->{$k} } } }) {
+                    my($u, $v) = map { $_->{$k}{$m} // 'none' } $x, $y;
+                    push @s, "$d $k $m: $u vs $v" if $u ne $v;
+                }
+            }
+        }
+    }
+    $r{snapshot} = \@s;
+    push @diff, "snapshot" if @s;
+}
+$r{diff} = \@diff;
+$r{same} = @diff ? JSON::PP::false : JSON::PP::true;
+
+my $json = JSON::PP->new->canonical;
+open my $fh, '>', "$dir/result.json" or die "$dir/result.json: $!";
+print $fh $json->pretty->encode(\%r);
+close $fh;
+open my $all, '>>', "$out/$tool.jsonl" or die "$out/$tool.jsonl: $!";
+flock $all, LOCK_EX;
+print $all $json->indent(0)->encode(\%r), "\n";
+close $all;
+
+if (!@diff && !$ENV{KEEP}) {
+    my @gone = grep -d, map { ("$dir/$_/l", "$dir/$_/p/local", "$dir/$_/cpanm-home") } qw(a b);
+    remove_tree(@gone);
+}
+printf "%s %s %s: %s (exit %s/%s, %ss/%ss)\n", $tool, ($test ? "test" : "notest"), "@target",
+    (@diff ? "DIFF " . join(",", @diff) : "same"), @exit{qw(a b)}, @secs{qw(a b)};
+exit(@diff ? 1 : 0);
+
+# a cpanfile.snapshot as { dist => { pathname, provides => { pkg => version }, requirements => { module => range } } }
+sub snapshot {
+    my $file = shift;
+    open my $fh, '<', $file or return;
+    my(%d, $cur, $sect);
+    local $_;
+    while (<$fh>) {
+        chomp;
+        if (/^  (\S+)$/) { $cur = $d{$1} = { pathname => '', provides => {}, requirements => {} }; $sect = '' }
+        elsif (/^    pathname: (.*)$/) { $cur->{pathname} = $1 }
+        elsif (/^    (provides|requirements):$/) { $sect = $1 }
+        elsif (/^      (\S+) (.*)$/ && $cur && $sect) { $cur->{$sect}{$1} = $2 }
+    }
+    \%d;
+}

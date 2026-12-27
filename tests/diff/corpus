@@ -1,0 +1,43 @@
+#!/bin/zsh
+# corpus OUT TOOL TARGETS: run tests/diff/pair OUT TOOL on every line of TARGETS (a module,
+# or the tool's arguments; text after a tab is a note and ignored; # starts a comment),
+# $JOBS pairs at a time (default 3: six installs). TOOL is cpanm, cpm or carton.
+# The pinned mirror (tests/diff/mirror) has to be running. The environment variables are
+# pair's: PERL, TEST=1, FRESH=1, MIRROR, BEAD, CPANM, CPM, CARTON, KEEP=1, TIMEOUT.
+#
+# A target that already has a result in OUT is skipped, so an interrupted run picks up
+# where it stopped; REDO=1 runs them all again.
+#
+# With LOCK=FILE each batch of $JOBS pairs runs under `lockf -k FILE`, for a machine where
+# something else takes the same lock to measure timings.
+#
+#   tests/diff/mirror /tmp/corpus/mirror &
+#   tests/diff/targets 260 > /tmp/corpus/top.txt
+#   tests/diff/corpus /tmp/corpus/out cpanm /tmp/corpus/top.txt
+#   tests/diff/corpus /tmp/corpus/out cpm tests/diff/awkward.txt
+#   TEST=1 tests/diff/corpus /tmp/corpus/out-test cpanm tests/diff/awkward.txt
+#   tests/diff/summary /tmp/corpus/out
+set -u
+here=${0:A:h}
+(( $# == 3 )) || { print -u2 "usage: corpus OUT TOOL TARGETS"; exit 2 }
+out=$1 tool=$2 list=$3
+jobs=${JOBS:-3}
+mkdir -p $out
+out=${out:A}
+
+todo=()
+for line in ${(f)"$(<$list)"}; do
+  line=${line%%$'\t'*}
+  [[ -z $line || $line == \#* ]] && continue
+  slug=${${line//::/-}//[^A-Za-z0-9_.@~=<>,-]##/_}
+  [[ -z ${REDO:-} && -e $out/$tool/${slug[1,120]}/result.json ]] && continue
+  todo+=($line)
+done
+print "$tool: $#todo targets to run"
+
+for (( i = 1; i <= $#todo; i += jobs )); do
+  batch=(${todo[i,i+jobs-1]})
+  # one target per line; pair splits it into words
+  run=(zsh -c 'for t in "$@"; do '$here'/pair '$out' '$tool' ${=t} & done; wait' zsh $batch)
+  if [[ -n ${LOCK:-} ]]; then lockf -k $LOCK $run; else $run; fi
+done

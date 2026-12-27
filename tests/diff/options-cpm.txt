@@ -1,0 +1,36 @@
+# cpm install options and target spellings for tests/diff/corpus: each line is the arguments.
+--with-recommends Moo	recommends too
+--with-suggests Type::Tiny	suggests too
+--with-develop Module::CPANfile	develop requirements
+--with-test Test::Requires	test requirements
+--with-configure Module::Build::Tiny	configure requirements kept
+--with-build Params::Util	build requirements kept
+--without-runtime Plack	no runtime requirements
+--with-all Try::Tiny	every phase and type
+--dev Try::Tiny	developer releases allowed
+--reinstall Try::Tiny	reinstall
+--man-pages Try::Tiny	man pages
+--man-pages Module::Build::Tiny	man pages, Module::Build::Tiny
+--man-pages Readonly	man pages, static install
+--pp List::MoreUtils	pure perl
+--pureperl-only Params::Util	pure perl
+--no-static-install Test::Requires	static install off
+--static-install Test::Requires	static install on
+--workers 1 Plack	one worker
+--workers 12 Plack	twelve workers
+--no-prebuilt Try::Tiny	no prebuilt
+--feature sqlite Jifty::DBI	a named feature
+Try::Tiny@0.31	an exact version
+Try::Tiny~<0.32	a range
+Try::Tiny~==0.31	an exact range
+Moo~>=2.004,<2.005	a two-sided range
+Plack@1.0047	an older exact version
+ETHER/Try-Tiny-0.31.tar.gz	a dist path
+E/ET/ETHER/Try-Tiny-0.31.tar.gz	a full dist path
+http://127.0.0.1:8377/authors/id/E/ET/ETHER/Try-Tiny-0.31.tar.gz	a URL
+Try::Tiny Try::Tiny	the same target twice
+Try::Tiny Moo Plack	three targets
+--exclude-vendor Try::Tiny	exclude vendor
+--verbose Try::Tiny	verbose
+--quiet Try::Tiny	quiet
+--target-perl 5.8.1 Try::Tiny	target perl

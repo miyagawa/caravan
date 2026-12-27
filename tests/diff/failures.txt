@@ -1,0 +1,25 @@
+# Failure modes for tests/diff/corpus (cpanm and cpm; run them with FRESH=1, and again with
+# TEST=1). The Bead::DiffTest dists are made by tests/diff/fixtures.
+Bead::DiffTest::OK	installs
+Bead::DiffTest::FailTest	its test fails
+Bead::DiffTest::FailConfigure	its Makefile.PL dies
+Bead::DiffTest::FailBuild	make fails
+Bead::DiffTest::NeedsFailTest	a dependency's test fails
+Bead::DiffTest::NeedsFailBuild	a dependency doesn't build
+Bead::DiffTest::TestNeedsFail	a test dependency doesn't build
+Bead::DiffTest::NeedsMissing	a dependency isn't indexed
+Bead::DiffTest::NeedsNewer	a dependency's newest version is too old
+Bead::DiffTest::NeedsPerl	needs perl 5.99
+Bead::DiffTest::ConfigNeedsMissing	a configure dependency isn't indexed
+Bead::DiffTest::OK Bead::DiffTest::FailConfigure	one of two targets fails
+Bead::DiffTest::FailBuild Bead::DiffTest::OK	the first of two targets fails
+Bead::DiffTest::NoSuchModule	a module that doesn't exist
+Bead::DiffTest::OK Bead::DiffTest::NoSuchModule	one of two targets doesn't exist
+Bead::DiffTest::OK@999	a version that doesn't exist
+Bead::DiffTest::OK~>999	a range nothing meets
+Bead::DiffTest::OK~<1.0	a range the indexed version is too new for
+Bead::DiffTest::OK~>=0.5,<2	a range the indexed version meets
+Try::Tiny~<0.01	a range no release meets
+BEADDIFF/Bead-DiffTest-OK-1.0.tar.gz	a dist path
+BEADDIFF/Bead-DiffTest-OK-9.9.tar.gz	a dist path that isn't there
+B/BE/BEADDIFF/Bead-DiffTest-FailTest-1.0.tar.gz	a full dist path

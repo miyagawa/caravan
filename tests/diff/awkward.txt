@@ -1,0 +1,90 @@
+# Awkward dists for tests/diff/corpus, beside the most depended-on ones (tests/diff/targets).
+# A module, a tab, what makes it awkward.
+# Module::Build
+Module::Build	Module::Build itself; optional features
+Perl::Critic	Module::Build; many dependencies
+Readonly	Module::Build
+Text::Table	Module::Build
+Text::Aligner	Module::Build
+String::Random	Module::Build
+Params::Classify	Module::Build; XS
+Data::Dump::Streamer	Module::Build; XS
+Class::Std	Module::Build
+Devel::CallChecker	Module::Build; XS; configure_requires chain
+# Module::Build::Tiny, Dist::Build, static install
+Module::Build::Tiny	Module::Build::Tiny itself
+Module::CPANfile	x_static_install
+Menlo	x_static_install; bin script
+Carton	x_static_install; bin script
+Carmel	x_static_install
+App::cpm	bin script
+HTTP::Tinyish	x_static_install
+Parallel::Pipes	x_static_install
+Command::Runner	x_static_install
+Test::Requires	x_static_install
+Test::TCP	x_static_install
+Minilla	many dependencies; bin script
+ExtUtils::Helpers	Module::Build::Tiny's own dependency
+Dist::Build	configure_requires chain
+# Module::Install
+Module::Install	Module::Install itself
+DBIx::Class	Module::Install; many dependencies
+Text::MicroTemplate	Module::Install
+Data::Section::Simple	Module::Install
+Class::Accessor::Lite	Module::Install
+UNIVERSAL::require	Module::Install
+Class::Data::Inheritable	Module::Install
+Spiffy	Module::Install
+Context::Preserve	Module::Install
+# XS
+Cpanel::JSON::XS	XS
+JSON::XS	XS; Canary::Stability asks at configure time
+YAML::XS	XS
+DBI	XS; bin scripts
+DBD::SQLite	XS; big compile; configure_requires DBI
+Moose	XS; many files; bin script
+Mouse	XS; Module::Build::XSUtil
+Text::Xslate	XS; Module::Build::XSUtil; bin script
+Class::XSAccessor	XS
+Variable::Magic	XS
+Net::SSLeay	XS; needs OpenSSL
+IO::Socket::SSL	asks at configure time
+XML::LibXML	XS; Alien::Libxml2
+XML::Parser	XS; needs expat
+Text::CSV_XS	XS
+HTML::Parser	XS
+Template	XS; asks at configure time
+Sereal::Encoder	XS; bundled C libraries
+EV	XS; asks at configure time
+AnyEvent	asks at configure time
+Encode	XS; dual-life, core
+Type::Tiny::XS	XS
+List::MoreUtils	XS dependency chosen at configure time
+Crypt::OpenSSL::RSA	XS; configure_requires chain
+# optional features
+MooseX::Storage	optional features
+Jifty::DBI	optional features; Module::Install
+# configure_requires and build_requires chains
+Alien::Build	configure and build chains
+Alien::Libxml2	Alien; share install
+B::Hooks::OP::Check	configure_requires ExtUtils::Depends
+Devel::Declare	configure_requires chain; XS
+Params::ValidationCompiler	many dependencies
+DateTime	XS; many dependencies
+Catalyst::Runtime	many dependencies; bin script
+Dancer2	many dependencies; bin script
+Mojolicious	bin scripts
+Plack	bin script; share files
+File::ShareDir::Install	share install helper
+# bin scripts
+App::Ack	bin script
+Perl::Tidy	bin script
+App::cpanoutdated	bin script
+App::FatPacker	bin script
+Pod::Markdown	bin script
+# need a newer perl than 5.34 or 5.36
+sealed	needs perl 5.38
+Codec::CBOR	needs perl 5.40
+Game::Lottery	needs perl 5.38
+Sietima	needs perl 5.36
+HTTP::State	needs perl 5.36

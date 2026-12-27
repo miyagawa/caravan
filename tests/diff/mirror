@@ -1,0 +1,77 @@
+#!/usr/bin/env perl
+# mirror DIR [PORT]: a pinned CPAN mirror on http://127.0.0.1:PORT (default 8377) for
+# tests/diff/corpus. Each path is fetched from www.cpan.org once and kept in DIR for good,
+# 404s included, so every tool that runs against it sees the same 02packages and the same
+# tarballs however long the run takes, and a CPAN upload mid-run can't explain a difference.
+# One process per connection. Stop it with a signal.
+use strict;
+use warnings;
+use IO::Socket::INET;
+use HTTP::Tiny;
+use File::Path qw(make_path);
+use File::Basename qw(dirname);
+use POSIX ();
+
+my $dir = shift or die "usage: mirror DIR [PORT]\n";
+my $port = shift // 8377;
+my $upstream = $ENV{MIRROR_UPSTREAM} // "https://www.cpan.org";
+make_path($dir);
+
+my $listen = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 128, ReuseAddr => 1)
+    or die "listen on $port: $!\n";
+$SIG{CHLD} = 'IGNORE';
+$SIG{PIPE} = 'IGNORE';
+print "mirror: http://127.0.0.1:$port/ from $dir\n";
+$| = 1;
+
+while (1) {
+    my $c = $listen->accept or next;
+    my $pid = fork;
+    if (!defined $pid) { close $c; next }
+    if ($pid) { close $c; next }
+    close $listen;
+    serve($c);
+    POSIX::_exit(0);
+}
+
+sub reply {
+    my($c, $status, $head, $body) = @_;
+    my $len = defined $body ? length $body : 0;
+    print $c "HTTP/1.0 $status\r\nContent-Length: $len\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\r\n";
+    print $c $body if defined $body && !$head;
+    close $c;
+}
+
+sub serve {
+    my $c = shift;
+    my $req = <$c> // return;
+    while (defined(my $l = <$c>)) { last if $l =~ /^\r?\n$/ }
+    my($method, $path) = $req =~ m{^(GET|HEAD) (/\S*) HTTP/} or return reply($c, "400 Bad Request");
+    $path =~ s/[?#].*//;
+    $path =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+    return reply($c, "404 Not Found") if $path =~ m{/\.\.?(?:/|$)} || $path =~ m{/$} || $path =~ /[\0\n]/;
+    my $file = "$dir$path";
+    my $head = $method eq 'HEAD';
+    if (!-f $file && !-e "$file.404") {
+        make_path(dirname($file));
+        my $tmp = "$file.tmp.$$";
+        my $res;
+        for my $try (1 .. 4) {
+            $res = HTTP::Tiny->new(agent => "bead-test-diff/1", timeout => 120)->mirror("$upstream$path", $tmp);
+            last if $res->{success} || $res->{status} == 404;
+            sleep $try;
+        }
+        if ($res->{success}) {
+            rename $tmp, $file or die "rename $tmp: $!";
+        } else {
+            unlink $tmp;
+            if ($res->{status} == 404) { open my $fh, '>', "$file.404" or die "$file.404: $!" }
+            else { warn "mirror: $path: $res->{status} $res->{reason}\n"; return reply($c, "502 Bad Gateway") }
+        }
+    }
+    return reply($c, "404 Not Found") unless -f $file;
+    open my $fh, '<', $file or return reply($c, "404 Not Found");
+    binmode $fh;
+    my $body = do { local $/; <$fh> };
+    reply($c, "200 OK", $head, $body);
+}
