@@ -65,7 +65,7 @@ only nested. Ranges in the main CLI go right after the module name
 One crate, flat modules in `src/`:
 
 ```
-main.rs            the main CLI (clap) and the cpanm/cpm/carmel/carton front ends by argv[0]
+main.rs            the main CLI (clap); picks a front end by argv[0] or the first argument
 front.rs           Front: which command line a run speaks for, and its wording
 options.rs         cpanm's command line, parsed into Options
 engine.rs          the installer: resolve, fetch, unpack, configure, build, test, import
@@ -93,7 +93,9 @@ project.rs         a project's operations (App): resolve, build, snapshot, rollo
 project/main_cli.rs  the main CLI's project commands on them: options, the lock, errors, exit codes
 carmel.rs          bead carmel: Carmel's command line on them
 carton.rs          bead carton: Carton's
+cpanm.rs           bead cpanm: cpanm's command line on the engine
 cpm.rs             bead cpm
+lib_install.rs     installing modules into a lib: bead lib install and cpm's install
 libs.rs            bead lib
 tool.rs            bead tool
 script.rs          bead run for scripts
@@ -116,8 +118,8 @@ below asks a global which one is running.
 
 | layer | modules | what it knows of the front end |
 |---|---|---|
-| command lines | `main.rs` (the main CLI, cpanm), `cpm.rs`, `carmel.rs`, `carton.rs`, `project/main_cli.rs` | everything that is one tool's: arguments, defaults, messages of its own, the exit-code mapping (each has its own `die` or `fail`) |
-| project operations | `project.rs` and `project/*.rs` (`App`, the exec `Runner`) | an `App` holds its `Front` and asks it where the tools differ: wording (`prog()`, `Front::full_stop`), and conventions (`.bead/env.json` or `.carmel/MySetup.pm`, the perl ceiling, bead.toml's indexes) |
+| command lines | `main.rs` (the main CLI), `cpanm.rs`, `cpm.rs`, `carmel.rs`, `carton.rs`, `project/main_cli.rs` | everything that is one tool's: arguments, defaults, messages of its own, the exit-code mapping (each has its own `die` or `fail`) |
+| project operations | `project.rs` and `project/*.rs` (`App`, the exec `Runner`); `lib_install.rs` for a lib (by `InstallExtra::lib_dest`: bead lib install's rules or cpm's) | an `App` holds its `Front` and asks it where the tools differ: wording (`prog()`, `Front::full_stop`), and conventions (`.bead/env.json` or `.carmel/MySetup.pm`, the perl ceiling, bead.toml's indexes) |
 | resolver | `resolve.rs` | `Resolver::front`, for the wording of its errors |
 | engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | nothing by name: `options::Options` carries policy as named fields (`ui`: the main CLI's renderers and wording or a front end's; `no_summary`, `store_install`, `strict_pins_no_dev`, `fetch_failures_explained`). It reports through events and decides no exit code |
 
@@ -668,7 +670,7 @@ text have none. `bead lib install` ends a failed run with `error: couldn't insta
 after the steps' lines. The front ends (`bead cpanm`, `carton`, `carmel`, `cpm` and their
 shims) keep their tools' wording: each command line has its own `die` (`project::main_cli`'s
 prefixes, `carmel`'s and `carton`'s don't), and
-`install_with`'s errors say `! ` for cpm's -g and -L. A dist that doesn't build is cpanm's
+`lib_install::install_with`'s errors say `! ` for cpm's -g and -L. A dist that doesn't build is cpanm's
 "Installing Foo failed. See build.log for details. Retry with --force to force install it."
 in the front ends; the main CLI (`engine::failure_message`) drops the --force for a configure
 or build failure, which it can't help, and for failed tests says "Foo's tests failed", with
@@ -1895,7 +1897,7 @@ line before it says what it removed, so that goes on a line of its own.
   `bead lib install`. (It was npm's shape first, `install Foo` = `add Foo` in a project,
   then `install -L DIR Foo` / `-g Foo` anywhere; either way `install` meant two things.)
   `bead cpanm` and `bead cpm install -L/-g` stay, with those tools' options and defaults.
-- `bead lib` reuses `install_with` (behind `bead cpm install -g`/`-L`) with its own policy
+- `bead lib` reuses `lib_install::install_with` (behind `bead cpm install -g`/`-L`) with its own policy
   (PER-138): the perl is `--perl`, `$BEAD_PERL` or PATH's (`Perl::find_unpinned`: no
   `.perl-version`, no cpanfile `requires 'perl'`; `bead cpm install -g` uses it too);
   `-l` and the site library aren't self-contained, `-L` is; an unwritable site library

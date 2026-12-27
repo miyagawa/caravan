@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use crate::cpanfile::CpanFile;
 use crate::meta::Prereqs;
 use crate::options::KeepSatisfying;
-use crate::{InstallArgs, InstallExtra};
+use crate::lib_install::{InstallArgs, InstallExtra};
 
 
 pub fn main(argv: &[String]) -> ExitCode {
@@ -284,7 +284,7 @@ fn install(args: &[String]) -> ExitCode {
     if a.mirror.is_empty() {
         a.mirror.push("https://cpan.metacpan.org/".into());
     }
-    crate::install_with(a, x)
+    crate::lib_install::install_with(a, x)
 }
 
 /// cpm's --experimental-config FILE: a JSON file whose `distribution_custom` list gives

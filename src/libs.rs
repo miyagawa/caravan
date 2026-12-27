@@ -243,7 +243,7 @@ fn install(a: LibInstallArgs) -> ExitCode {
         (None, Some(d)) => Dest::Contained(absolute(d)),
         (None, None) => Dest::Site,
     };
-    let ia = crate::InstallArgs {
+    let ia = crate::lib_install::InstallArgs {
         targets: a.targets,
         test: a.test,
         jobs: a.jobs,
@@ -269,7 +269,7 @@ fn install(a: LibInstallArgs) -> ExitCode {
     // --pure-perl, or the shell's PUREPERL_ONLY=1 / --pureperl-only, which the builds don't
     // see (isolate_env): pure-Perl builds, and a warning for one that compiled XS anyway
     let pure_perl = a.pure_perl || shell().pure_perl;
-    crate::install_with(ia, crate::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, pure_perl, pure_perl_check: pure_perl, ..Default::default() })
+    crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, pure_perl, pure_perl_check: pure_perl, ..Default::default() })
 }
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the
