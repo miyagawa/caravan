@@ -619,7 +619,7 @@ Parity means installing the same distributions at the same versions into the sam
 - **`bead cpanm`**:
   - `--self-upgrade` is not supported.
   - `--prompt`, `--lwp`, `--wget`, `--curl`, and `--verify` are accepted no-ops (`--verify` warns; `CHECKSUMS` verification from the same mirror can't catch a tampered mirror, and its signature check had CVE-2020-16154).
-  - Options are matched by their full names. A `Getopt::Long` abbreviation (`--verb` for `--verbose`) is an unknown option.
+  - Options are matched by their full names. A `Getopt::Long` abbreviation (`--verb` for `--verbose`) is an unknown option, and a value on a flag (`--notest=1`) is taken, where cpanm refuses it.
   - `--interactive` doesn't ask "Install the N optional module(s)?" for a dist's optional features. They're skipped, as without `--interactive`.
   - A file path that isn't valid UTF-8, given as a target (`bead cpanm ./caf\xe9.tar.gz`), is reported as not found. Arguments passed through `bead run` and `bead exec` keep their bytes.
   - `-U` also removes bead's `.meta/` install record (and honors `-S`/`--sudo`).
@@ -631,6 +631,7 @@ Parity means installing the same distributions at the same versions into the sam
   - `--home`, `--prebuilt`, `--retry`, `--show-progress`, `--exclude-vendor`, `--report-perl-version`, and `--http-backend` are accepted no-ops.
   - `--target-perl VERSION` checks core and perl requirements without switching perls.
   - Runtime-only circular dependencies succeed where `cpm` refuses them.
+  - `install --mirror -- -` (an empty mirror, then `-` for stdin) isn't refused before stdin is read: with empty stdin it exits 0, where cpm fails in `normalize_mirror` with exit 2.
   - Relative `file:` mirrors and URLs in `cpanfile` resolve relative to the `cpanfile`'s real directory rather than the working directory.
   - `install -g` uses `Perl::find_unpinned`, like `bead lib`; `-L` uses the project's pin. As cpm does, `-g` installs into an active `local::lib`'s install base when there is one (`cpm::implicit_install_base`), else the site library, with no `~/perl5` fallback.
 - **`bead carton`**:
