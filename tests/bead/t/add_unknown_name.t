@@ -25,6 +25,7 @@ like $app->stderr, qr/^error: Bead::Test::Knwn isn't on \S[^;]*$/m, "the name no
 unlike $app->stderr, qr/did you mean/, "no suggestion";
 unlike $app->stdout . $app->stderr, qr/Adding|Restored/, "the cpanfile isn't touched" or diag $app->stdout, $app->stderr;
 is $app->dir->child('cpanfile')->slurp, $cpanfile, "... and unchanged";
+ok !$app->dir->child('.bead')->exists, "... nor .bead/ made for the lock";
 
 # what the install would find, the check finds too: a release cpanmetadb knows that the
 # mirror's 02packages has dropped, and an older one only the history has

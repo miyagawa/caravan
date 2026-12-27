@@ -773,6 +773,13 @@ fn main_with(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         "audit" => args.iter().any(|a| a == "--fix"),
         _ => false,
     };
+    // bead add's arguments and names, before the lock: a bad one leaves nothing behind, not
+    // even .bead/lock
+    if is_main_cli() && cmd == "add"
+        && let Err(e) = app.check_add(&args)
+    {
+        return die(e);
+    }
     let _lock = if is_main_cli() && writes_snapshot {
         match crate::project_state::lock(&app.ctx) {
             Ok(l) => Some(l),
@@ -2006,11 +2013,19 @@ impl App {
     fn cmd_add(&self, args: &[String]) -> Result<()> {
         let path = self.cpanfile_path();
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
+        // its names were looked up before the lock (`check_add`)
         let a = parse_add(args, &path)?;
-        // by an App of its own: this one reads the cpanfile after the edit
-        App::new(false, self.ctx.clone()).check_add_names(&a.specs)?;
         // the command line's -i / --default-index go into bead.toml: `bead add`'s alone
         self.add_specs(a, true)
+    }
+
+    /// The main CLI's `bead add`: its arguments parsed and each module's name looked up, by
+    /// an App of its own (this one reads the cpanfile after the edit)
+    fn check_add(&self, args: &[String]) -> Result<()> {
+        let path = self.cpanfile_path();
+        let path = if path.exists() { path } else { cwd().join("cpanfile") };
+        let a = parse_add(args, &path)?;
+        App::new(false, self.ctx.clone()).check_add_names(&a.specs)
     }
 
     /// `bead add`'s edit and install, for the specs given (`bead audit --fix` widens ranges
