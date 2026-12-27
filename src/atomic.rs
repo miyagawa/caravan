@@ -44,10 +44,30 @@ fn sync_dir(dir: &Path) {
     }
 }
 
+/// The file a write to `path` replaces: the one a symbolic link names (a snapshot kept in a
+/// shared directory), so the link stays and its target is what changes
+fn link_target(path: &Path) -> std::borrow::Cow<'_, Path> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).map_or(path.into(), Into::into),
+        _ => path.into(),
+    }
+}
+
+/// The temp file for `path` with `bytes`, with the permissions of the file it replaces
+fn write_replacement(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<PathBuf> {
+    let tmp = write_temp(path, bytes, sync)?;
+    if let Ok(m) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&tmp, m.permissions());
+    }
+    Ok(tmp)
+}
+
 /// Replace `path` with `bytes` atomically: a temp file beside it, renamed over it. With
-/// `sync`, the data is on disk before the rename, and the rename after it.
+/// `sync`, the data is on disk before the rename, and the rename after it. The file a
+/// symbolic link names is replaced, not the link, and a replaced file's permissions are kept.
 pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>, sync: bool) -> std::io::Result<()> {
-    let tmp = write_temp(path, bytes.as_ref(), sync)?;
+    let path = &*link_target(path);
+    let tmp = write_replacement(path, bytes.as_ref(), sync)?;
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -66,15 +86,16 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>, sync: bool) -> std::io
 /// earlier ones new and the later ones old.
 pub fn publish(files: &[(&Path, &[u8])], sync: bool) -> std::io::Result<()> {
     let changed: Vec<&(&Path, &[u8])> = files.iter().filter(|(p, b)| std::fs::read(p).ok().as_deref() != Some(*b)).collect();
-    let mut temps: Vec<(PathBuf, &Path)> = vec![];
-    let cleanup = |temps: &[(PathBuf, &Path)]| {
+    let mut temps: Vec<(PathBuf, PathBuf)> = vec![];
+    let cleanup = |temps: &[(PathBuf, PathBuf)]| {
         for (t, _) in temps {
             let _ = std::fs::remove_file(t);
         }
     };
     for (path, bytes) in &changed {
-        match write_temp(path, bytes, sync) {
-            Ok(t) => temps.push((t, path)),
+        let path = link_target(path);
+        match write_replacement(&path, bytes, sync) {
+            Ok(t) => temps.push((t, path.into_owned())),
             Err(e) => {
                 cleanup(&temps);
                 return Err(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())));
@@ -100,10 +121,7 @@ pub fn publish(files: &[(&Path, &[u8])], sync: bool) -> std::io::Result<()> {
 /// Replace `path`, an existing file, with `bytes`, keeping its permissions: as
 /// `write_atomic`, for a file rewritten in place (a script's #! line, a relinked binary)
 pub fn rewrite(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
-    let tmp = write_temp(path, bytes.as_ref(), false)?;
-    if let Ok(m) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&tmp, m.permissions());
-    }
+    let tmp = write_replacement(path, bytes.as_ref(), false)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
