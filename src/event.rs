@@ -77,6 +77,14 @@ pub fn verbosity() -> Option<Verbosity> {
     }
 }
 
+static NO_SUMMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The main CLI's install summary ("Installed 3 dists ...", "Up to date") isn't printed: the
+/// caller says what it comes to (`bead tool upgrade`: "Foo 1.0 is up to date")
+pub fn hide_summary() {
+    NO_SUMMARY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The main CLI with -q: errors only
 pub fn errors_only() -> bool {
     verbosity() == Some(Verbosity::Quiet)
@@ -574,6 +582,9 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
             };
             (format!("Installed {} into {}{perl}{extra}\n", dists(*n, "dist"), tilde(into)), false)
         }
+        Event::Summary { .. } if NO_SUMMARY.load(std::sync::atomic::Ordering::Relaxed) => return None,
+        // nothing built and nothing changed: no time, no "all reused"
+        Event::Summary { dists: n, built: 0, changes: [], .. } => (format!("Up to date ({})\n", dists(*n, "dist")), false),
         Event::Summary { dists: n, built, secs, changes, .. } => (summary_text(*n, *built, *secs, changes), false),
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbosity() == Some(Verbosity::Raw)), false),
         // how to narrow a build failure down: with -v
@@ -1203,12 +1214,16 @@ mod tests {
         };
         assert_eq!(summary(131, 131, 4.02), "Installed 131 dists in 4.02s (built 131)\n");
         assert_eq!(summary(36, 7, 1.1), "Installed 36 dists in 1.10s (built 7, reused 29)\n");
-        assert_eq!(summary(1, 0, 0.017), "Installed 1 dist in 17ms (all reused)\n");
+        assert_eq!(summary(1, 0, 0.017), "Up to date (1 dist)\n");
         // a dist built twice (a second pass) isn't counted past the total
         assert_eq!(summary(2, 3, 1.0), "Installed 2 dists in 1.00s (built 2)\n");
         let changes = [change("Plack", None, Some("1.0057"), true), change("URI", Some("5.30"), Some("5.40"), false), change("Foo", Some("1.0"), None, false)];
         let ev = Event::Summary { dists: 1, runtime: 1, built: 0, secs: 0.5, changes: &changes };
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installed 1 dist in 500ms (all reused)\n + Plack 1.0057\n ~ URI 5.30 -> 5.40\n - Foo 1.0\n");
+        // a no-op
+        let noop = Event::Summary { dists: 35, runtime: 30, built: 0, secs: 0.039, changes: &[] };
+        assert_eq!(main_cli_report_text(&noop).unwrap().0, "Up to date (35 dists)\n");
+        assert_eq!(report_text(&noop, false).unwrap().0, "Installed 35 dists in 39ms (all reused)\n", "the front ends keep theirs");
         let v = Json::value(0, &ev);
         assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
         assert_eq!(v["removed"], serde_json::json!(["URI 5.30", "Foo 1.0"]));

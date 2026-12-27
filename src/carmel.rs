@@ -860,6 +860,9 @@ impl Drop for Builder {
     }
 }
 
+/// A dist a rollout copied, and the files it wrote (relative to the lib)
+type RolledOutDist = (String, Vec<PathBuf>);
+
 struct App {
     verbose: bool,
     /// install --frozen: everything must come from cpanfile.snapshot
@@ -871,6 +874,8 @@ struct App {
     build_failure: std::cell::RefCell<Option<PathBuf>>,
     /// the last build's modules and dists whose tests failed (Engine::tests_failed)
     tests_failed: std::cell::RefCell<HashSet<String>>,
+    /// the main CLI's "Copied N dists into local/", said after the install's summary
+    copied: std::cell::RefCell<Option<(PathBuf, Vec<RolledOutDist>)>>,
     /// the last build's dists that stopped because a dependency failed (Engine::bailed)
     bailed: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// the last build's modules whose archive or repository couldn't be fetched, and why;
@@ -943,7 +948,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -2653,7 +2658,15 @@ impl App {
             let secs = self.started.elapsed().as_secs_f64();
             self.report(&crate::event::Event::Summary { dists, runtime, built, secs, changes: &changes });
         }
+        self.report_copied();
         Ok(())
+    }
+
+    /// The main CLI's "Copied N dists into local/" a rollout held back
+    fn report_copied(&self) {
+        if let Some((into, done)) = self.copied.borrow_mut().take() {
+            self.report(&crate::event::Event::RolledOut { into: &into, dists: &done, lines: crate::event::RolloutLines::Count });
+        }
     }
 
     fn install(&self, root: Requirements, snapshot: Option<&Snapshot>) -> Result<ResolvedGraph> {
@@ -3354,7 +3367,9 @@ impl App {
             Some(c) => c.install_path.clone(),
             None => std::path::absolute("local")?,
         };
-        self.rollout_into(base, &self.resolved_runtime()?, true)
+        self.rollout_into(base, &self.resolved_runtime()?, true)?;
+        self.report_copied();
+        Ok(())
     }
 
     /// An event after the engine's run, rendered as the run's are (the main CLI: the
@@ -3445,7 +3460,11 @@ impl App {
         if let Some(o) = &owner {
             std::fs::write(tmp.join(ROLLOUT_OWNER), format!("{o}\n"))?;
         }
-        self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
+        if lines == RolloutLines::Count {
+            *self.copied.borrow_mut() = Some((base.clone(), done));
+        } else {
+            self.report(&crate::event::Event::RolledOut { into: &base, dists: &done, lines });
+        }
         // what's in bin/ and man/ that no artifact of the last rollout installed is kept
         // (Carton #248): moved into the new lib unless the new one writes the same path
         for rel in kept_files(&base) {

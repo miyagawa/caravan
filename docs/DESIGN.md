@@ -549,7 +549,13 @@ commands and as `Cpanm` for the front ends (`Cpm` for cpm), and doesn't write bu
 
 The summary says `Installed 36 dists in 1.66s (built 7, reused 29)`, piped or not, where
 reused is every resolved dist not built in this run (already in the artifact repository,
-for this project or another). Up to 10 changes are listed; past that, the ones for the
+for this project or another). The main CLI says `Up to date (36 dists)` instead when nothing
+was built and nothing changed (the front ends keep the count and time), and holds the
+rollout's `Copied N dists into DIR` back until after the summary (`App::report_copied`).
+`bead tool upgrade` builds a tool afresh, so every dist would be a `+` line: it hides the
+summary (`event::hide_summary`) and says only what came of it (`Foo 1.0 is up to date`,
+`Upgraded Foo 1.0 -> 1.1`). A script environment with no modules (`bead run -e` outside a
+project) installs with -q. Up to 10 changes are listed; past that, the ones for the
 cpanfile's own requirements (`Change::direct`) and `… and N more`, and all of them with -v.
 The failure summary shows the log tails by default when stderr isn't a terminal or the
 status line was used; the failure itself says which build.log, the run's own. In JSON

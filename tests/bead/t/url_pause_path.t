@@ -38,7 +38,7 @@ my $url = "file://" . $dir->child('two/authors/id/L/LO/LOCAL/Bead-Test-UrlPause-
 $other->write_cpanfile("requires 'Bead::Test::UrlPause', url => '$url';\n");
 $other->cmd($bead, 'install');
 is $other->exit_code, 0, "a url to the PAUSE release installs" or diag $other->stdout, $other->stderr;
-like $other->stdout . $other->stderr, qr/all reused/, "with the build of it there is";
+like $other->stdout . $other->stderr, qr/all reused|^Up to date/m, "with the build of it there is";
 like $other->dir->child('cpanfile.snapshot')->slurp, qr{pathname: L/LO/LOCAL/Bead-Test-UrlPause-1\.tar\.gz};
 $other->cmd($bead, "exec", "perl", "-MBead::Test::UrlPause", "-e", 'print $Bead::Test::UrlPause::VERSION');
 is $other->stdout, "1";
@@ -48,6 +48,6 @@ my $third = cli(clean => 1);
 $third->write_cpanfile("requires 'Bead::Test::UrlPause', url => '$url';\n");
 $third->cmd_ok($bead, 'install');
 $third->cmd_ok($bead, 'install');
-like $third->stdout . $third->stderr, qr/all reused/, "a build made from the url is the pin's";
+like $third->stdout . $third->stderr, qr/all reused|^Up to date/m, "a build made from the url is the pin's";
 
 done_testing;

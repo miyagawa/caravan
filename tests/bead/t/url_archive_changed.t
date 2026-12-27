@@ -31,13 +31,13 @@ $app->write_cpanfile("requires 'Bead::Test::Uc', url => 'file:vendor/Uc-Dist-0.0
 $app->cmd_ok($bead, "install");
 is $says->(), "one";
 $app->cmd_ok($bead, "install");
-like $app->stdout . $app->stderr, qr/all reused/, "the same archive isn't built again" or diag $app->stdout, $app->stderr;
+like $app->stdout . $app->stderr, qr/all reused|^Up to date/m, "the same archive isn't built again" or diag $app->stdout, $app->stderr;
 
 archive("two");
 $app->cmd_ok($bead, "install");
 is $says->(), "two", "a cpanfile url's archive with other bytes is built again";
 $app->cmd_ok($bead, "install");
-like $app->stdout . $app->stderr, qr/all reused/, "once";
+like $app->stdout . $app->stderr, qr/all reused|^Up to date/m, "once";
 
 # as a URL on the command line: each install downloads it, and the build that's kept is the
 # one of the bytes downloaded

@@ -319,7 +319,8 @@ fn discard(staging: &Path) {
 
 /// Build `spec` with `with` for `perl` in `$BEAD_HOME/tools/.new-<pid>`. Err: the exit code,
 /// with what went wrong printed.
-fn build(spec: &str, with: &[String], perl: &Perl) -> Result<Built, ExitCode> {
+/// `upgrading`: no header and no install summary, as `commit` says what came of it.
+fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool) -> Result<Built, ExitCode> {
     let fail = |msg: String, code: u8| {
         crate::print_error(msg);
         ExitCode::from(code)
@@ -338,7 +339,12 @@ fn build(spec: &str, with: &[String], perl: &Perl) -> Result<Built, ExitCode> {
         std::fs::write(staging.join(".perl-version"), format!("{perl_path}\n")).map_err(|e| fail(format!("! {}: {e}", staging.display()), 1))?;
         // SAFETY: no other bead thread runs between installs; the pin outranks .perl-version
         unsafe { std::env::set_var("BEAD_PERL", &perl_path) };
-        eprintln!("---> Installing {spec} as a tool, for perl {} ({perl_path})", perl.cfg("version"));
+        if upgrading {
+            // built afresh, every dist's a "+" line, though nothing may have changed
+            crate::event::hide_summary();
+        } else {
+            eprintln!("---> Installing {spec} as a tool, for perl {} ({perl_path})", perl.cfg("version"));
+        }
         let code = crate::script::install_quietly(crate::context::Ctx::env_at(&staging), vec!["install".into()]);
         if code != ExitCode::SUCCESS {
             return Err(code);
@@ -541,7 +547,7 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool) -> Exit
         Ok(l) => l,
         Err(c) => return c,
     };
-    let b = match build(&spec, with, &perl) {
+    let b = match build(&spec, with, &perl, false) {
         Ok(b) => b,
         Err(c) => return c,
     };
@@ -644,7 +650,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
         Err(c) => return c,
     };
     let (spec, with) = (t.spec().to_string(), t.with());
-    let b = match build(&spec, &with, &p) {
+    let b = match build(&spec, &with, &p, true) {
         Ok(b) => b,
         Err(c) => {
             eprintln!("! {} is unchanged", t.dist());

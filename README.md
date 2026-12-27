@@ -120,7 +120,9 @@ Installed 36 dists in 1.66s (built 7, reused 29)
 ```
 
 "Reused" counts distributions bead had already built, for this project or
-another. A short list of changes is printed whole; a long one lists the
+another. When nothing was built and the snapshot didn't change, the summary is
+just `Up to date (36 dists)`. With `--local`, `Copied 36 dists into local/`
+follows the summary. A short list of changes is printed whole; a long one lists the
 cpanfile's own requirements and counts the rest. A new version shows as
 ` ~ URI 5.30 -> 5.40`. A dist from Git that moved to another commit shows
 the short commit IDs: ` ~ Try-Tiny 0.32: 3f2a9c1 -> 8b0e7d2`, or

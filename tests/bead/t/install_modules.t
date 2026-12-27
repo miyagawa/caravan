@@ -23,6 +23,9 @@ for my $cmd (["install"], ["exec", "perl", "-e1"], ["package"]) {
 # bead run doesn't need one: a script outside a project gets its own environment (PER-72)
 $app->cmd($bead, "run", "-e", "print qq{core\n}");
 is $app->stdout, "core\n", "no project: bead run runs with core modules";
+$app->cmd($bead, "run", "--refresh", "-e", "print qq{core\n}");
+is $app->stdout, "core\n";
+unlike $app->stderr, qr/Installed 0 dists|Up to date/, "... with no summary of an environment with no modules" or diag $app->stderr;
 ok !$app->dir->child('cpanfile')->exists, "bead run doesn't create a cpanfile";
 
 $app->cmd($bead, "install", "-L", "extlib", "File::pushd");
@@ -56,6 +59,11 @@ $app->cmd($bead, "install", "--local");
 is $app->exit_code, 0 or diag $app->stderr;
 ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "--local copies the project";
 like $app->stderr, qr/^Copied \d+ dists? into /m;
+like $app->stderr, qr/^(Installed|Up to date)[^\n]*\n(?: [-+~][^\n]*\n)*Copied /m, "the copy is said after the summary" or diag $app->stderr;
+$app->cmd_ok($bead, "install");
+like $app->stderr, qr/\AUp to date \(\d+ dists?\)\n\z/, "a no-op install says it's up to date, and no more" or diag $app->stderr;
+$app->cmd_ok($bead, "update");
+like $app->stderr, qr/\AUp to date \(\d+ dists?\)\n\z/, "... so does a no-op update" or diag $app->stderr;
 
 $app->cmd($bead, "cpm", "install", "-L", "extlib", "File::pushd");
 is $app->exit_code, 0 or diag $app->stderr;

@@ -103,6 +103,7 @@ $app->cmd($bead, "tool", "upgrade", "--all");
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->stderr, qr/^App-FatPacker [\d.]+ is up to date/m, "upgrade --all";
 like $app->stderr, qr/^App-cpanminus [\d.]+ is up to date/m;
+unlike $app->stderr, qr/^ \+ |^Installed \d+ dist|^---> Installing/m, "... and nothing else for an unchanged tool" or diag $app->stderr;
 
 # a perl that's gone: flagged, and rebound with --perl
 my $perl = $tool->{perl}{path};

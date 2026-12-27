@@ -48,7 +48,7 @@ subtest 'a project install: the summary, and a rollout' => sub {
     my $lib = Cwd::realpath($app->dir->stringify) . "/local";
     $app->cmd_ok("env", "BEAD_EVENTS=json:$events", $bead, "install", "--local");
     # the summary once the rollout is done (PER-206)
-    like $app->stderr, qr/^Copied 1 dist into \Q$lib\E\nInstalled 1 dist in \S+ \(built 1\)\n \+ Bead-EvGood 0\.01$/m, "the rollout, the summary and the change, on stderr";
+    like $app->stderr, qr/^Installed 1 dist in \S+ \(built 1\)\n \+ Bead-EvGood 0\.01\nCopied 1 dist into \Q$lib\E$/m, "the summary, the change and then the rollout, on stderr" or diag $app->stderr;
     is $app->stdout, "", "nothing on stdout";
     my $ev = events();
     my ($s) = @{ $ev->{summary} || [] };

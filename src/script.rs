@@ -162,12 +162,15 @@ fn caller_perl(ctx: &Ctx) -> Option<PathBuf> {
 }
 
 /// The script environment's install, for `perl` (as $BEAD_PERL, restored after)
-fn install_for(ctx: &Ctx, perl: Option<PathBuf>) -> ExitCode {
-    let Some(perl) = perl else { return install_quietly(ctx.clone(), vec!["install".into()]) };
+fn install_for(ctx: &Ctx, perl: Option<PathBuf>, empty: bool) -> ExitCode {
+    // an environment with no modules (`bead run -e ...` outside a project) has no summary
+    // worth a line: "Installed 0 dists"
+    let args = || if empty && RUN_VERBOSITY.get().is_none_or(|v| v.is_empty()) { vec!["install".into(), "-q".into()] } else { vec!["install".into()] };
+    let Some(perl) = perl else { return install_quietly(ctx.clone(), args()) };
     let saved = std::env::var_os("BEAD_PERL");
     // SAFETY: bead runs no other thread between installs
     unsafe { std::env::set_var("BEAD_PERL", &perl) };
-    let code = install_quietly(ctx.clone(), vec!["install".into()]);
+    let code = install_quietly(ctx.clone(), args());
     match saved {
         Some(v) => unsafe { std::env::set_var("BEAD_PERL", v) },
         None => unsafe { std::env::remove_var("BEAD_PERL") },
@@ -231,7 +234,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
             Stale::Perl(now, was) => eprintln!("bead run: the script's environment was built for perl {was}, and this is perl {now}; installing it again"),
             _ => eprintln!("bead run: the script's environment is out of date: {}; installing it again", stale.reason(&ctx)),
         }
-        let code = install_for(&ctx, caller_perl(&ctx));
+        let code = install_for(&ctx, caller_perl(&ctx), block.is_none() && r.with.is_empty());
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -339,7 +342,7 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
         if !matches!(stale, crate::project_state::Stale::NotInstalled) {
             eprintln!("bead run: the environment --with adds to the project is out of date: {}; installing it again", stale.reason(&ctx));
         }
-        let code = install_for(&ctx, Some(perl));
+        let code = install_for(&ctx, Some(perl), false);
         if code != ExitCode::SUCCESS {
             eprintln!("bead run --with adds to the project without changing its versions ({}); to let them change, add the module to the project with `bead add`.", p.snapshot_name());
             return code;
