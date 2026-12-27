@@ -1033,7 +1033,12 @@ static FRONT_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// What starts a line of progress: cpanm's `---> ` in the front ends; nothing in the main
 /// CLI, whose progress lines are plain (warnings say `! `, errors `error: `)
 pub(crate) fn progress_prefix() -> &'static str {
-    if FRONT_END.load(std::sync::atomic::Ordering::Relaxed) { "---> " } else { "" }
+    if in_front_end() { "---> " } else { "" }
+}
+
+/// The run is a front end's: its messages are its tool's
+pub(crate) fn in_front_end() -> bool {
+    FRONT_END.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// bead run as one of the front ends' names (a cpanm, cpm, carton or carmel symlink)

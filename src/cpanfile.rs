@@ -76,7 +76,7 @@ impl CpanFile {
         {
             return Ok(cf.clone());
         }
-        let v = run_shim(path, &perl, &[]).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
+        let v = run_shim(path, &perl, &[]).map_err(|e| eval_error(path, e))?;
         let mut cf = from_json(&v).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
         cf.absolute_urls(path)?;
         if let Some(k) = key {
@@ -107,7 +107,7 @@ impl CpanFile {
         if os.is_empty() {
             return Ok(vec![]);
         }
-        let v = run_shim(path, perl, os).map_err(|e| anyhow!("{}: {}", path.display(), e))?;
+        let v = run_shim(path, perl, os).map_err(|e| eval_error(path, e))?;
         let mut all = vec![];
         for o in os {
             if let Some(v) = v.get(*o) {
@@ -172,6 +172,41 @@ impl CpanFile {
 /// cpanm read one: what it holds is read once, evaluated from a copy in the temp directory,
 /// and kept for the rest of the run, as a pipe can't be read again. Its local `url`s and
 /// `file:` mirrors are relative to the working directory, as it has no directory of its own.
+/// A cpanfile's evaluation that died, as an error naming the file. In the main CLI, a
+/// `require 'URI';` perl couldn't load (a typo for `requires`) is said as one, not with
+/// perl's @INC
+fn eval_error(path: &Path, e: anyhow::Error) -> anyhow::Error {
+    let msg = e.to_string();
+    if !crate::in_front_end()
+        && let Some(hint) = std::fs::read_to_string(path).ok().and_then(|text| require_typo(&shown_path(path), &text, &msg))
+    {
+        return anyhow!("{hint}");
+    }
+    anyhow!("{}: {}", path.display(), msg)
+}
+
+/// A path as an error shows it: relative to the working directory when it's under it
+fn shown_path(path: &Path) -> String {
+    let rel = std::env::current_dir().ok().and_then(|d| path.strip_prefix(d).ok().map(Path::to_path_buf));
+    rel.filter(|r| !r.as_os_str().is_empty()).unwrap_or_else(|| path.to_path_buf()).display().to_string()
+}
+
+/// For perl's "Can't locate X in @INC ... at FILE line N." from a cpanfile whose line N is a
+/// `require` statement: that it's likely `requires` mistyped
+fn require_typo(name: &str, text: &str, msg: &str) -> Option<String> {
+    if !msg.starts_with("Can't locate ") || !msg.contains(" in @INC") {
+        return None;
+    }
+    let at = msg.rfind(" line ")?;
+    let n: usize = msg[at + " line ".len()..].trim_end().trim_end_matches('.').parse().ok()?;
+    let line = text.lines().nth(n.checked_sub(1)?)?.trim();
+    if !(line.starts_with("require ") || line.starts_with("require(")) {
+        return None;
+    }
+    let stmt = line.split(';').next().unwrap_or(line).trim_end();
+    Some(format!("{name} line {n}: `{stmt}`: did you mean `requires`?"))
+}
+
 fn load_stream(path: &Path, perl: &Path) -> Result<CpanFile> {
     static STREAMS: std::sync::Mutex<Vec<(PathBuf, PathBuf, CpanFile)>> = std::sync::Mutex::new(Vec::new());
     let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
@@ -431,6 +466,16 @@ fn from_json(v: &serde_json::Value) -> Result<CpanFile> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn require_typo_is_said_as_one() {
+        let text = "requires 'Try::Tiny';\n  require 'URI';\n";
+        let msg = "Can't locate URI in @INC (@INC contains: /a /b) at /p/cpanfile line 2.";
+        assert_eq!(super::require_typo("cpanfile", text, msg).as_deref(), Some("cpanfile line 2: `require 'URI'`: did you mean `requires`?"));
+        // another statement on that line, or another error: perl's message
+        assert_eq!(super::require_typo("cpanfile", "requires 'X';\nuse Foo;\n", msg), None);
+        assert_eq!(super::require_typo("cpanfile", text, "syntax error at /p/cpanfile line 2."), None);
+    }
+
     use super::*;
 
     /// evaluate a cpanfile's text with the perl in PATH, as `load` does
