@@ -56,6 +56,10 @@ pub fn main(args: &[String]) -> ExitCode {
     // a terminal, one or more a line, `#` starting a comment (cpanminus #506)
     if opts.argv.is_empty() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         opts.argv = options::targets_from(std::io::stdin().lock());
+        // none there (nothing is outdated): nothing to do, and no usage, as cpanm
+        if opts.argv.is_empty() && !opts.installdeps {
+            return ExitCode::SUCCESS;
+        }
     }
     if opts.argv.is_empty() && !opts.installdeps {
         print!("{CPANM_USAGE}");

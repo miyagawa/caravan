@@ -3,6 +3,7 @@
 use strict;
 use Test::More;
 use File::Temp ();
+use Path::Tiny ();
 use Bead::Test;
 
 my $bead = Bead::Test::bead_bin();
@@ -24,8 +25,12 @@ is $?, 0, "read from stdin" or diag $out;
 like $out, qr/^Bead::Stdin::Dep$/m;
 unlike $out, qr/Usage/;
 
-$out = `$bead cpanm -q < /dev/null 2>&1`;
-isnt $?, 0, "nothing on stdin: the usage";
-like $out, qr/^Usage: cpanm/m;
+# nothing outdated: `cpan-outdated -p | cpanm` has nothing to do, and says nothing
+for my $empty ("/dev/null", "$home/comments") {
+    Path::Tiny::path("$home/comments")->spew("# nothing\n\n");
+    $out = `$bead cpanm < $empty 2>&1`;
+    is $?, 0, "no targets in $empty: exit 0";
+    is $out, "", "and no output";
+}
 
 done_testing;
