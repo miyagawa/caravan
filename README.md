@@ -187,8 +187,8 @@ uses the last install.
 * **Commit** `cpanfile`, `cpanfile.snapshot` and `cpanfile.snapshot.sha256`.
   Include `.perl-version` if the team shares a perl version and any patched
   archives the cpanfile refers to under `patches/`.
-* **Ignore** `.bead/` and `local/`. Usually ignore `vendor/cache/` too, unless
-  you want to keep the CPAN archives in Git.
+* **Ignore** `.bead/` and `local/`. If you use [`bead package`](#deploy),
+  ship `vendor/cache` with the project (commit it, or copy it at deploy time).
 
 ```sh
 git add app.psgi cpanfile cpanfile.snapshot cpanfile.snapshot.sha256 .gitignore
@@ -255,7 +255,8 @@ where you've already run `bead install`.
 bead package
 ```
 
-Ship `vendor/cache` with the project. It contains an index and the CPAN
+Ship `vendor/cache` with the project (commit it, or copy it at deploy time).
+It contains an index and the CPAN
 archive of every dist `cpanfile.snapshot` pins, including build dependencies
 and those only another OS or perl needs. A `file:` mirror's archives are copied
 from the mirror itself. An archive missing from bead's

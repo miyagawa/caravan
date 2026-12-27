@@ -13,6 +13,7 @@ $app->write_cpanfile("requires 'Hash::MultiValue';\nrequires 'Try::Tiny';\n");
 $app->cmd_ok($bead, "install");
 $app->cmd_ok($bead, "package");
 like $app->stdout, qr/^Packaged 2 dists and their index into vendor\/cache/m;
+like $app->stdout, qr/^Ship vendor\/cache with the project \(commit it, or copy it at deploy time\)/m, "says to ship it, as the README does";
 ok -e $app->dir->child("vendor/cache/modules/02packages.details.txt.gz");
 ok glob($app->dir->child("vendor/cache/authors/id/*/*/*/Try-Tiny-*.tar.gz")->stringify);
 

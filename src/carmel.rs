@@ -3719,7 +3719,7 @@ impl App {
         }
         if is_main_cli() {
             println!("Packaged {} dists and their index into vendor/cache", copies.len());
-            println!("Commit it, or copy it with the project; then `bead install --cached` installs from it, without CPAN");
+            println!("Ship vendor/cache with the project (commit it, or copy it at deploy time); then `bead install --frozen --cached` installs from it, without CPAN");
         } else {
             println!("---> Complete! {} distributions are packaged in vendor/cache", copies.len());
         }
