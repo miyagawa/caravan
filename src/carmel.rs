@@ -2381,6 +2381,20 @@ impl App {
                     return Ok(());
                 }
             }
+            // another package of the newest release that a requirement rules out (URI ==
+            // 1.76, with URI::Escape reached through Plack: URI-5.40 is URI::Escape's newest):
+            // no floor, which would ask for that release; the walk and the engine take the
+            // release of the dist that fits
+            if version.is_none()
+                && requirements.map.iter().any(|(p, want)| {
+                    p != module
+                        && !want.is_empty()
+                        && want != "0"
+                        && self.lookups().latest(p).is_some_and(|(f, _)| f.distfile == found.distfile && f.version.as_deref().is_some_and(|v| v != "undef" && !requirements.accepts_module(p, v)))
+                })
+            {
+                return Ok(());
+            }
             let dist_version = found.version.unwrap_or_else(|| "0".into());
             let old = requirements.get(module).unwrap_or("0").to_string();
             match version {

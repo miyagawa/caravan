@@ -313,12 +313,13 @@ pub(crate) fn pause_path_ok(source: &str, package: &str, distfile: &str) -> bool
     }
 }
 
-/// CPAN MetaDB lookup. With a version range, scan the package history.
+/// CPAN MetaDB lookup. With a version range, scan the package history. (BEAD_TEST_WEB stands
+/// a directory in for cpanmetadb, as for MetaCPAN: `cooldown::web`.)
 /// `newest_first`: a tie goes to the newest history line (cpm), not the oldest (Menlo).
 pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str>, newest_first: bool) -> Result<Option<Found>> {
     let base = format!("{}/", base.trim_end_matches('/'));
     if let Some(range) = range {
-        let Some(text) = http.get_string(&format!("{base}history/{package}"))? else { return Ok(None) };
+        let Some(text) = http.get_string(&crate::cooldown::web(&format!("{base}history/{package}")))? else { return Ok(None) };
         let req = Requirement::parse(range).unwrap_or_default();
         let mut found: Vec<(Version, String, String)> = vec![];
         for line in text.lines() {
@@ -348,7 +349,7 @@ pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&
         }
         Ok(None)
     } else {
-        let Some(text) = http.get_string(&format!("{base}package/{package}"))? else { return Ok(None) };
+        let Some(text) = http.get_string(&crate::cooldown::web(&format!("{base}package/{package}")))? else { return Ok(None) };
         let mut distfile = None;
         let mut version = None;
         for line in text.lines() {

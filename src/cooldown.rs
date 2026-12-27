@@ -270,7 +270,7 @@ pub fn age(released: u64) -> String {
 
 /// `url` (MetaCPAN, cpanmetadb, cpan.metacpan.org), or with BEAD_TEST_WEB=DIR the file
 /// standing in for it in the tests: `DIR/<host>/<path>`, the query dropped
-fn web(url: &str) -> String {
+pub(crate) fn web(url: &str) -> String {
     match (std::env::var_os("BEAD_TEST_WEB").filter(|d| !d.is_empty()), url.strip_prefix("https://")) {
         (Some(dir), Some(rest)) => crate::http::file_url(&Path::new(&dir).join(rest.split('?').next().unwrap_or(rest))),
         _ => url.to_string(),

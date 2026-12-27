@@ -30,13 +30,14 @@ sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 # Name-VERSION.tar.gz by BEADTEST, its module at VERSION; perl => V makes it require perl V;
 # undated => 1 leaves it out of MetaCPAN's release API, as a fresh upload MetaCPAN hasn't
 # indexed yet (on the mirror and in the history, with no date); checksums => 'YYYY-MM-DD'
-# lists it in the author's CHECKSUMS on www.cpan.org with that mtime
+# lists it in the author's CHECKSUMS on www.cpan.org with that mtime; packages => { Pkg => V }
+# adds more packages to it (lib/Pkg.pm), requires => { Module => V } runtime requirements
 sub release {
     my($self, $name, $version, %opt) = @_;
     (my $pkg = $name) =~ s/-/::/g;
     (my $pm = "lib/$pkg.pm") =~ s{::}{/}g;
     my $path = join "/", substr($AUTHOR, 0, 1), substr($AUTHOR, 0, 2), $AUTHOR, "$name-$version.tar.gz";
-    my $requires = $opt{perl} ? { perl => $opt{perl} } : {};
+    my $requires = { %{ $opt{requires} || {} }, $opt{perl} ? (perl => $opt{perl}) : () };
     my $meta = {
         name => $name, version => $version, abstract => 'test', author => ['test'], license => ['perl_5'],
         dynamic_config => 0, release_status => 'stable',
@@ -47,19 +48,24 @@ sub release {
     $tar->add_data("$name-$version/META.json", JSON::PP->new->canonical->encode($meta));
     $tar->add_data("$name-$version/Makefile.PL", qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "$pkg", VERSION => "$version");\n});
     $tar->add_data("$name-$version/$pm", qq{package $pkg;\nour \$VERSION = "$version";\n1;\n});
+    my %more = %{ $opt{packages} || {} };
+    for my $p (sort keys %more) {
+        (my $f = "lib/$p.pm") =~ s{::}{/}g;
+        $tar->add_data("$name-$version/$f", qq{package $p;\nour \$VERSION = "$more{$p}";\n1;\n});
+    }
     my $file = $self->{dir}->child("cpan.metacpan.org/authors/id/$path");
     $file->parent->mkpath;
     $tar->write("$file", COMPRESS_GZIP) or die $tar->error;
 
     # MetaCPAN's release API: its date and what it depends on
     unless ($opt{undated}) {
-        my @deps = map +{ module => 'perl', phase => 'runtime', relationship => 'requires', version => $_ }, grep defined, $opt{perl};
+        my @deps = map +{ module => $_, phase => 'runtime', relationship => 'requires', version => $requires->{$_} }, sort keys %$requires;
         my $api = $self->{dir}->child("fastapi.metacpan.org/v1/release/$AUTHOR/$name-$version");
         $api->parent->mkpath;
         $api->spew(JSON::PP->new->encode({ release => { name => "$name-$version", author => $AUTHOR, date => '2010-01-01T00:00:00', dependency => \@deps } }));
     }
 
-    push @{$self->{releases}}, [ $pkg, $version, $path ];
+    push @{$self->{releases}}, [ $pkg, $version, $path ], map [ $_, $more{$_}, $path ], sort keys %more;
     $self->_index;
     if ($opt{checksums}) {
         $self->{checksums}{"$name-$version.tar.gz"} = $opt{checksums};

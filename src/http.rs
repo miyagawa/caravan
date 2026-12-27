@@ -551,6 +551,8 @@ impl Http {
     }
 
     fn download_to(&self, url: &str, tmp: &Path) -> Result<bool> {
+        let web = test_web_archive(url);
+        let url = web.as_deref().unwrap_or(url);
         if let Some(p) = file_url_path(url) {
             let p = p?;
             if !p.exists() {
@@ -731,6 +733,15 @@ pub fn uri_escape(s: &str) -> String {
 }
 
 
+
+/// BEAD_TEST_WEB=DIR (bead's tests): CPAN's archive hosts (www.cpan.org, cpan.metacpan.org,
+/// backpan) serve DIR/cpan.metacpan.org's authors/id, as `cooldown::web` stands DIR in for
+/// MetaCPAN and cpanmetadb, so a release found in the stand-in's history is downloaded from it
+fn test_web_archive(url: &str) -> Option<String> {
+    let dir = std::env::var_os("BEAD_TEST_WEB").filter(|d| !d.is_empty())?;
+    let rest = crate::indexes::CPAN_ARCHIVES.iter().find_map(|h| url.strip_prefix(h)?.strip_prefix("/authors/id/"))?;
+    Some(file_url(&Path::new(&dir).join("cpan.metacpan.org/authors/id").join(rest)))
+}
 
 #[cfg(test)]
 mod tests {

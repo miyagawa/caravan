@@ -97,7 +97,8 @@ No test installs into the perl running the tests or into your perl library paths
   built with that perl.
 - Tests that need particular releases on CPAN (`perl_ceiling.t`: a newest release that needs
   perl 5.999) build a stand-in with `Bead::Test::Web`. With `BEAD_TEST_WEB=DIR`, bead reads
-  MetaCPAN, cpanmetadb and cpan.metacpan.org from `DIR/<host>/<path>` (`src/cooldown.rs`).
+  MetaCPAN, cpanmetadb and cpan.metacpan.org from `DIR/<host>/<path>` (`src/cooldown.rs`;
+  cpanmetadb's package and history lookups in `src/index.rs` too).
 - Carmel tests work in temp dirs. The Carmel repo, bead's cache and cpanm's home go in
   `tests/.tmp/` (or a per-test dir with `TEST_CLEAN=1`), never in `~/.carmel` or `~/.cpanm`.
 
