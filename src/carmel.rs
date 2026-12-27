@@ -3044,7 +3044,8 @@ impl App {
         }
         // bead exec/run: PERL5LIB, PATH, and the site dirs Bead::Isolate hides
         let perl = self.perl();
-        let hide: Vec<&str> = ["sitearchexp", "sitelibexp"].iter().map(|k| perl.cfg(k)).filter(|v| !v.is_empty()).collect();
+        let hide = perl.hidden_inc(self.core().keys());
+        let hide: Vec<&str> = hide.iter().map(String::as_str).collect();
         // and the perl it was built for: exec warns when it would run another (PER-81)
         // and the cpanfile's `requires 'perl'` (null: none), so exec and run pick the same perl
         // without evaluating the cpanfile while env.json's inputs match

@@ -25,6 +25,8 @@ const CONFIG_KEYS: &[&str] = &[
     "sitearchexp", "installbin", "installscript", "installman1dir", "installman3dir", "installsiteman1dir", "installsiteman3dir", "make", "perlpath", "startperl", "osname", "man1ext", "man3ext", "cc",
     // the rest of the install directories, for `make install` into the site library
     "installprivlib", "installarchlib", "installvendorlib", "installvendorarch", "installvendorbin", "installvendorscript", "installvendorman1dir", "installvendorman3dir",
+    // the vendor dirs as @INC has them, and Apple's Extras (its system perl's CPAN modules)
+    "vendorarchexp", "extrasarch", "extraslib",
 ];
 
 /// The oldest target perl any command runs with. Before 5.12 @INC put core ahead of site, so
@@ -276,6 +278,43 @@ impl Perl {
 
     pub fn cfg(&self, key: &str) -> &str {
         self.config.get(key).map(|s| s.as_str()).unwrap_or("")
+    }
+
+    /// The @INC directories a project's commands (`bead exec`, `run`, `test-deps`) take off,
+    /// so that only perl's core modules remain beside the project's: the site library, where
+    /// globally installed modules live, and the vendor directories (with Apple's Extras), where
+    /// an OS packages CPAN modules for its perl. A vendor directory that's also the core
+    /// library stays, and so does one with a file of a core module (`core`: their names) that
+    /// no other directory on @INC has: an OS that packages dual-life modules apart from perl
+    /// (Fedora) puts core modules there.
+    pub fn hidden_inc<'a>(&self, core: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+        let cfg = |k: &str| Some(self.cfg(k)).filter(|v| !v.is_empty()).map(str::to_string);
+        let core_dirs: Vec<String> = ["privlibexp", "archlibexp"].into_iter().filter_map(cfg).collect();
+        let mut hide: Vec<String> = vec![];
+        for d in ["sitearchexp", "sitelibexp"].into_iter().filter_map(cfg) {
+            if !core_dirs.contains(&d) && !hide.contains(&d) {
+                hide.push(d);
+            }
+        }
+        let mut vendor: Vec<String> = vec![];
+        for d in ["vendorarchexp", "vendorarch", "vendorlibexp", "extrasarch", "extraslib"].into_iter().filter_map(cfg) {
+            if !core_dirs.contains(&d) && !hide.contains(&d) && !vendor.contains(&d) {
+                vendor.push(d);
+            }
+        }
+        if vendor.is_empty() {
+            return hide;
+        }
+        // what stays on @INC: a core module found there doesn't need a vendor dir
+        let kept: Vec<&String> = self.inc.iter().filter(|d| !hide.contains(d) && !vendor.contains(d)).collect();
+        let files: Vec<String> = core.into_iter().map(|m| format!("{}.pm", m.replace("::", "/"))).collect();
+        for v in vendor {
+            let holds_core = files.iter().any(|f| Path::new(&v).join(f).is_file() && !kept.iter().any(|k| Path::new(k).join(f).is_file()));
+            if !holds_core {
+                hide.push(v);
+            }
+        }
+        hide
     }
 
     pub fn make(&self) -> String {
@@ -795,6 +834,40 @@ mod tests {
         assert_eq!(probe_stderr("Can't locate Nope.pm in @INC\nBEGIN failed--compilation aborted.\n"), ":\n  Can't locate Nope.pm in @INC\n  BEGIN failed--compilation aborted.");
         assert_eq!(probe_stderr("a\nb\n\nc\nd\n"), ":\n  a\n  b\n  c\n  ...");
         assert_eq!(probe_stderr(""), ": is it a perl?");
+    }
+
+    /// site and vendor dirs (and Apple's Extras) come off @INC; a vendor dir that's the core
+    /// library, or that has a core module no other dir has, stays
+    #[test]
+    fn hidden_inc_takes_off_site_and_vendor() {
+        let t = std::env::temp_dir().join(format!("bead-hidden-inc-{}", std::process::id()));
+        let d = |s: &str| t.join(s).display().to_string();
+        for (dir, file) in [("core", "strict.pm"), ("core", "Data/Dumper.pm"), ("extras", "DBI.pm"), ("vendor", "JSON.pm"), ("fedora", "Scalar/Util.pm")] {
+            let f = t.join(dir).join(file);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, "1;\n").unwrap();
+        }
+        let core: Vec<String> = ["strict", "Data::Dumper", "Scalar::Util"].map(String::from).to_vec();
+        let perl = |cfg: &[(&str, String)], inc: &[String]| Perl {
+            path: "/p/perl".into(),
+            version: "5.034001".into(),
+            archname: "darwin".into(),
+            config: cfg.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            inc: inc.to_vec(),
+        };
+        // macOS's /usr/bin/perl: site, /Network/Library (vendor) and Extras go
+        let apple = perl(
+            &[("privlibexp", d("core")), ("archlibexp", d("core")), ("sitelibexp", d("site")), ("sitearchexp", d("site/arch")), ("vendorlibexp", d("vendor")), ("vendorarchexp", d("vendor/arch")), ("extraslib", d("extras")), ("extrasarch", d("extras/arch"))],
+            &[d("site/arch"), d("site"), d("vendor/arch"), d("vendor"), d("core"), d("extras/arch"), d("extras")],
+        );
+        assert_eq!(apple.hidden_inc(&core), vec![d("site/arch"), d("site"), d("vendor/arch"), d("vendor"), d("extras/arch"), d("extras")]);
+        // a vendor dir that's the core library stays
+        let same = perl(&[("privlibexp", d("core")), ("vendorlibexp", d("core")), ("sitelibexp", d("site"))], &[d("site"), d("core")]);
+        assert_eq!(same.hidden_inc(&core), vec![d("site")]);
+        // one with a core module only it has (Fedora's packaged Scalar::Util) stays
+        let fedora = perl(&[("privlibexp", d("core")), ("vendorarchexp", d("fedora")), ("sitelibexp", d("site"))], &[d("site"), d("fedora"), d("core")]);
+        assert_eq!(fedora.hidden_inc(&core), vec![d("site")]);
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]

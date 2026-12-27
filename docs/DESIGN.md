@@ -1539,8 +1539,11 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `--with` with a block or `--script` stays the script's own environment, the same in a
   project or not.
   `install` writes `.bead/env.json` (the artifacts' lib and script dirs, and the perl's
-  site dirs). exec sets PERL5LIB and PATH from it, plus `PERL5OPT=-MBead::Isolate`, an
-  eight-line module that takes site_perl off @INC so nothing outside the snapshot loads.
+  dirs to hide: `Perl::hidden_inc`, the site dirs and the vendor dirs, Apple's Extras
+  included, but not a vendor dir that's the core library or has a core module no other
+  @INC dir has, as Fedora's packaged dual-life modules). exec sets PERL5LIB and PATH from
+  it, plus `PERL5OPT=-MBead::Isolate`, an eight-line module that takes them off @INC so
+  nothing outside the snapshot loads.
   Bead::Isolate's directory (bead's runtime, under BEAD_HOME) comes as a `-I<runtime>` ahead
   of `-MBead::Isolate` in PERL5OPT, so a program that clears PERL5LIB but keeps PERL5OPT
   still gets an isolated perl. perl splits PERL5OPT on whitespace, so when BEAD_HOME (or

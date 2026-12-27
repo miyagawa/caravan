@@ -1520,7 +1520,10 @@ only to build dependencies stay off `@INC`. So do unrelated builds from
 other projects.
 
 perl's core modules remain available. bead removes `site_perl`, where
-globally installed modules live, from `@INC`. That holds for `-M` switches
+globally installed modules live, from `@INC`, and the vendor directories where
+an OS packages CPAN modules for its perl, such as macOS's
+`/System/Library/Perl/Extras` (a vendor directory that holds core modules,
+as Fedora's does, stays). That holds for `-M` switches
 and taint-mode (`-T`) scripts when bead starts the perl. A perl your program
 starts itself, such as `$^X -MFoo`, can still load Foo from `site_perl` with
 its own `-M`, though a `require` in its code can't.
