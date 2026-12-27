@@ -166,16 +166,14 @@ jobs:
         if: ${{ !cancelled() }}
       - run: target\release\bead.exe --version
         if: ${{ !cancelled() }}
-      - run: target\release\bead.exe cpanm -l local Try::Tiny
+      - run: target\release\bead.exe lib install -l local Try::Tiny
         if: ${{ !cancelled() }}
       - name: build logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: build-logs-windows
-          path: |
-            ~/.cpanm/work/**/build.log
-            ~/.bead/work/**/build.log
+          path: ~/.bead/work/**/build.log
           if-no-files-found: ignore
           include-hidden-files: true
 
