@@ -572,7 +572,9 @@ pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
     // bead add's: its errors are the main CLI's
     MAIN_CLI.store(true, std::sync::atomic::Ordering::Relaxed);
     let args: Vec<String> = args.iter().filter(|a| !matches!(a.as_str(), "-v" | "-vv" | "-q" | "--quiet" | "--verbose" | "--no-verbose" | "--noverbose")).cloned().collect();
-    parse_add(&args, &cwd().join("cpanfile")).map(|_| ()).map_err(die)
+    let a = parse_add(&args, &cwd().join("cpanfile")).map_err(die)?;
+    // a name no index has starts no project either
+    App::new(false, Ctx::default()).check_add_names(&a.specs).map_err(die)
 }
 
 /// A local dist's main module, from its META (a directory, or an archive unpacked into a
@@ -1994,6 +1996,8 @@ impl App {
         let path = self.cpanfile_path();
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
         let a = parse_add(args, &path)?;
+        // by an App of its own: this one reads the cpanfile after the edit
+        App::new(false, self.ctx.clone()).check_add_names(&a.specs)?;
         // the command line's -i / --default-index go into bead.toml: `bead add`'s alone
         self.add_specs(a, true)
     }
@@ -2033,6 +2037,31 @@ impl App {
             }
         }
         res
+    }
+
+    /// The main CLI's `bead add`: each module named without a source is looked up before the
+    /// cpanfile is touched (by an App that's thrown away after: what it reads is from before
+    /// the edit), and one no index has fails the add with nothing written, with the
+    /// names on CPAN closest to it (one MetaCPAN search, only then). An index that couldn't
+    /// be read isn't a miss: the install says so.
+    pub(super) fn check_add_names(&self, specs: &[crate::cpanfile_edit::Spec]) -> Result<()> {
+        if !is_main_cli() {
+            return Ok(());
+        }
+        let mut errors = String::new();
+        for m in specs.iter().filter(|s| s.opts.is_empty()).map(|s| s.module.as_str()) {
+            if m == "perl" || self.lookups().latest(m).is_some() || self.core().contains_key(m) || self.lookup_failure(m).is_some() {
+                continue;
+            }
+            let e = self.explain_missing(m, "0", self.mirror().as_deref());
+            // public CPAN is among the indexes: a CPAN name is a fair suggestion
+            let near = if !self.index_set().is_some_and(|s| s.replaces_cpan()) && !self.ctx.cached { crate::cooldown::similar_modules(&self.http, m) } else { vec![] };
+            match near.as_slice() {
+                [] => errors.push_str(&e),
+                _ => errors.push_str(&format!("{}; did you mean {}?\n", e.trim_end(), near.join(" or "))),
+            }
+        }
+        if errors.is_empty() { Ok(()) } else { Err(anyhow!("{errors}")) }
     }
 
     /// The cpanfile line for a `bead add` SOURCE (PER-82), and whether its module name is a

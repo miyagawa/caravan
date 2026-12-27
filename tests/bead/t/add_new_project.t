@@ -8,6 +8,7 @@ use Bead::Test;
 use Bead::Test::CLI 'carmel';
 use POSIX ();
 use Time::HiRes ();
+use Path::Tiny ();
 
 
 my $bead = Bead::Test::bead_bin();
@@ -35,17 +36,29 @@ subtest 'at a Git root: cpanfile and the missing .gitignore lines' => sub {
 subtest 'a failed add removes what it created' => sub {
     my $app = cli();
     $app->cmd_ok("git", "init", "-q", ".");
-    $app->cmd($bead, "add", "No::Such::Module::Bead");
+    # a dist that doesn't configure, outside the project (vendor/ would make it non-empty)
+    my $broken = Path::Tiny->tempdir->child('Bead-Test-Broken-1');
+    $broken->child('lib/Bead/Test')->mkpath;
+    $broken->child('Makefile.PL')->spew("die 'no';\n");
+    $broken->child('lib/Bead/Test/Broken.pm')->spew(qq{package Bead::Test::Broken;\nour \$VERSION = "1";\n1;\n});
+    $broken->child('META.json')->spew(qq({"name":"Bead-Test-Broken","version":"1","meta-spec":{"version":2}}\n));
+    $app->cmd($bead, "add", "$broken");
     isnt $app->exit_code, 0, "add fails";
     like $app->stderr, qr/Created cpanfile\nCreated \.gitignore with local\/ and \.bead\//;
     like $app->stderr, qr/Removed cpanfile, .*\.gitignore/;
     ok !$app->dir->child($_)->exists, "no $_ left" for qw(cpanfile .gitignore cpanfile.snapshot .bead);
 
     $app->write_file(".gitignore", "*.o\n");
-    $app->cmd($bead, "add", "No::Such::Module::Bead");
+    $app->cmd($bead, "add", "$broken");
     isnt $app->exit_code, 0, "add fails";
     is $app->dir->child('.gitignore')->slurp, "*.o\n", ".gitignore restored";
     ok !$app->dir->child('cpanfile')->exists, "no cpanfile left";
+
+    # a name no index has is found out before anything's created
+    $app->cmd($bead, "add", "No::Such::Module::Bead");
+    isnt $app->exit_code, 0, "add fails";
+    is $app->stderr, "error: No::Such::Module::Bead isn't on CPAN\n", "before it starts a project" or diag $app->stderr;
+    is $app->dir->child('.gitignore')->slurp, "*.o\n";
 };
 
 # PER-189: Ctrl-C during the install takes the project back too, not only the cpanfile edit

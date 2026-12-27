@@ -423,6 +423,50 @@ pub fn prefetch(http: &Http, cache_dir: &Path, pathnames: &[String]) {
     });
 }
 
+/// Module names on CPAN close to `name` (a typo in `bead add`): one MetaCPAN search, fuzzy on
+/// the latest releases' indexed modules, then the closest few by edit distance (at most 2, or
+/// a different case). Empty when MetaCPAN can't be asked or has none.
+pub fn similar_modules(http: &Http, name: &str) -> Vec<String> {
+    let q = serde_json::json!({
+        "size": 20,
+        "query": {"bool": {
+            "must": [{"nested": {"path": "module", "query": {"fuzzy": {"module.name": {"value": name, "fuzziness": 2}}}}}],
+            "filter": [{"term": {"status": "latest"}}],
+        }},
+        "_source": ["module.name"],
+    });
+    let url = format!("https://fastapi.metacpan.org/v1/file/_search?source={}", crate::http::uri_escape(&q.to_string()));
+    let Some(v) = metacpan_get(http, &url).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return vec![] };
+    let mut found: Vec<(usize, String)> = vec![];
+    for hit in v["hits"]["hits"].as_array().into_iter().flatten() {
+        for m in hit["_source"]["module"].as_array().into_iter().flatten() {
+            let Some(m) = m["name"].as_str() else { continue };
+            let d = edit_distance(&m.to_lowercase(), &name.to_lowercase());
+            if m != name && d <= 2 && !found.iter().any(|(_, f)| f == m) {
+                found.push((d, m.to_string()));
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().take(3).map(|(_, m)| m).collect()
+}
+
+/// Levenshtein distance, by chars
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
 /// A dist's newest developer release on MetaCPAN (`bead list --outdated --dev`)
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevRelease {
@@ -788,6 +832,15 @@ pub fn lowest_perl_in_range(http: &Http, cache_dir: &Path, package: &str, range:
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn edit_distance_counts_edits() {
+        assert_eq!(edit_distance("plak::requst", "plack::request"), 2);
+        assert_eq!(edit_distance("abc", "abc"), 0);
+        assert_eq!(edit_distance("", "ab"), 2);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+    }
+
     use super::*;
 
     #[test]
