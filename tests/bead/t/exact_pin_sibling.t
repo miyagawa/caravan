@@ -31,4 +31,11 @@ my $snap = $app->dir->child('cpanfile.snapshot');
 ok $snap->exists && $snap->slurp =~ /^  Bead-Test-Sib-1\.0$/m, "... pinning the release for both packages";
 ok !($snap->exists && $snap->slurp =~ /^  Bead-Test-Sib-2\.0$/m), "... and not the newer one";
 
+# an upper bound rules the newest release out the same way
+$app->dir->child('cpanfile.snapshot')->remove;
+$app->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::Sib', '< 2';\nrequires 'Bead::Test::User';\n");
+$app->cmd($bead, "install");
+is $app->exit_code, 0, "an upper bound below the newest release installs on the first run" or diag $app->stderr;
+ok $snap->exists && $snap->slurp =~ /^  Bead-Test-Sib-1\.0$/m && $snap->slurp !~ /^  Bead-Test-Sib-2\.0$/m, "... the release that fits, for both packages";
+
 done_testing;
