@@ -147,16 +147,21 @@ while (keys %pid) {
 
 # bead carton writes no .packlist and no local/cache, and marks a finished rollout
 # (docs/DESIGN.md, "Known differences")
-my @ignore = $tool eq 'carton' ? map { ("--ignore", "'$_'") } '^cache/', '/\.packlist$', '^\.bead-rollout$' : ();
-my $cmp = decode_json(`$^X $here/compare --json @ignore $lib{a} $lib{b}`);
+my @ignore = $tool eq 'carton' ? map { ("--ignore", $_) } '^cache/', '/\.packlist$', '^\.bead-rollout$' : ();
+open my $out_fh, '-|', $^X, "$here/compare", "--json", @ignore, $lib{a}, $lib{b} or die "compare: $!";
+my $cmp = decode_json(do { local $/; <$out_fh> });
+close $out_fh;
 my @diff;
-push @diff, "exit" if $exit{a} ne $exit{b};
+# Carton fails by dying, so its status is perl's for a die: errno at the time (25, ENOTTY,
+# when its output isn't a terminal), else 255. Only that it failed is compared.
+my %status = $tool eq 'carton' ? map { $_ => $exit{$_} eq '0' ? 0 : 'failed' } keys %exit : %exit;
+push @diff, "exit" if $status{a} ne $status{b};
 push @diff, grep { ref $cmp->{$_} eq 'ARRAY' && /_/ && @{ $cmp->{$_} } } sort keys %$cmp;
 
 my %r = (tool => $tool, target => "@target", slug => $slug, perl => $perl, test => $test, exit => \%exit, secs => \%secs, compare => $cmp);
 
 if ($tool eq 'carton') {
-    my %snap = map { $_ => snapshot("$dir/$_/p/cpanfile.snapshot") } qw(a b);
+    my %snap = map { $_ => scalar snapshot("$dir/$_/p/cpanfile.snapshot") } qw(a b);
     my @s;
     if (!$snap{a} || !$snap{b}) {
         push @s, "snapshot only in " . ($snap{a} ? "a" : "b") if $snap{a} || $snap{b};

@@ -25,9 +25,13 @@ for my $tool (qw(cpanm cpm carton)) {
         my $dir = dirname($file);
         my @lib = map { $tool eq 'carton' ? "$dir/$_/p/local" : "$dir/$_/l" } qw(a b);
         if ($opt{recompare} && !$r->{same} && grep -d, @lib) {
-            my @ignore = $tool eq 'carton' ? map { ("--ignore", "'$_'") } '^cache/', '/\.packlist$', '^\.bead-rollout$' : ();
-            $r->{compare} = decode_json(`$^X $here/compare --json @ignore @lib`);
-            my @d = grep { $_ eq 'exit' || $_ eq 'snapshot' } @{ $r->{diff} };
+            my @ignore = $tool eq 'carton' ? map { ("--ignore", $_) } '^cache/', '/\.packlist$', '^\.bead-rollout$' : ();
+            open my $cmp, '-|', $^X, "$here/compare", "--json", @ignore, @lib or die "compare: $!";
+            $r->{compare} = decode_json(do { local $/; <$cmp> });
+            close $cmp;
+            my @d = grep { $_ eq 'snapshot' } @{ $r->{diff} };
+            my($x, $y) = map { $tool eq 'carton' && $_ ne '0' ? 'failed' : $_ } @{ $r->{exit} }{qw(a b)};
+            unshift @d, 'exit' if $x ne $y;
             push @d, grep { ref $r->{compare}{$_} eq 'ARRAY' && /_/ && @{ $r->{compare}{$_} } } sort keys %{ $r->{compare} };
             $r->{diff} = \@d;
             $r->{same} = @d ? JSON::PP::false : JSON::PP::true;

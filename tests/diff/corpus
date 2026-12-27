@@ -8,8 +8,9 @@
 # A target that already has a result in OUT is skipped, so an interrupted run picks up
 # where it stopped; REDO=1 runs them all again.
 #
-# With LOCK=FILE each batch of $JOBS pairs runs under `lockf -k FILE`, for a machine where
-# something else takes the same lock to measure timings.
+# With LOCK=FILE the pairs run under `lockf -k FILE`, $CHUNK of them for each time the lock
+# is taken (default $JOBS), for a machine where something else takes the same lock to
+# measure timings.
 #
 #   tests/diff/mirror /tmp/corpus/mirror &
 #   tests/diff/targets 260 > /tmp/corpus/top.txt
@@ -18,10 +19,26 @@
 #   TEST=1 tests/diff/corpus /tmp/corpus/out-test cpanm tests/diff/awkward.txt
 #   tests/diff/summary /tmp/corpus/out
 set -u
+zmodload zsh/parameter
+setopt extendedglob
 here=${0:A:h}
+
+# corpus --batch OUT TOOL JOBS TARGET-LINE...: the pairs of one batch, JOBS at a time
+if [[ ${1:-} == --batch ]]; then
+  out=$2 tool=$3 jobs=$4
+  shift 4
+  for t in "$@"; do
+    while (( ${#jobstates} >= jobs )); do sleep 0.1; done
+    $here/pair $out $tool ${=t} &
+  done
+  wait
+  exit 0
+fi
+
 (( $# == 3 )) || { print -u2 "usage: corpus OUT TOOL TARGETS"; exit 2 }
 out=$1 tool=$2 list=$3
 jobs=${JOBS:-3}
+chunk=${CHUNK:-$jobs}
 mkdir -p $out
 out=${out:A}
 
@@ -35,9 +52,7 @@ for line in ${(f)"$(<$list)"}; do
 done
 print "$tool: $#todo targets to run"
 
-for (( i = 1; i <= $#todo; i += jobs )); do
-  batch=(${todo[i,i+jobs-1]})
-  # one target per line; pair splits it into words
-  run=(zsh -c 'for t in "$@"; do '$here'/pair '$out' '$tool' ${=t} & done; wait' zsh $batch)
+for (( i = 1; i <= $#todo; i += chunk )); do
+  run=($0 --batch $out $tool $jobs ${todo[i,i+chunk-1]})
   if [[ -n ${LOCK:-} ]]; then lockf -k $LOCK $run; else $run; fi
 done
