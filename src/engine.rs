@@ -3728,9 +3728,11 @@ fn access_w(p: &Path) -> bool {
 /// Tarballs from the public CPAN mirror network share one cache namespace (a PAUSE path
 /// names the same file on all of them). Any other mirror (a darkpan) gets its own, keyed by
 /// its whole base URL: two on one host (https://host/teamA, https://host/teamB) may each
-/// have a different A/AU/AUTHOR/Priv-1.0.tar.gz (PER-149). One at a host's root, without
-/// credentials, keeps the host name it always had; any other is its host and path plus a
-/// hash of the whole base URL, credentials included, which never appear in the name.
+/// have a different A/AU/AUTHOR/Priv-1.0.tar.gz (PER-149). One at a host's root over https,
+/// without credentials, is named by its host; any other (another scheme, a path,
+/// credentials) is its host and path plus a hash of the whole base URL, scheme and
+/// credentials included, which never appear in the name: http://host and https://host
+/// may serve different files under one path, so they don't share.
 fn cache_namespace(uri: &str) -> String {
     let base = uri.split("/authors/id/").next().unwrap_or(uri);
     let (scheme, rest) = base.split_once("://").unwrap_or(("", base));
@@ -3744,11 +3746,11 @@ fn cache_namespace(uri: &str) -> String {
         return "cpan".into();
     }
     let path = path.trim_matches('/');
-    if path.is_empty() && userinfo.is_none() {
+    if path.is_empty() && userinfo.is_none() && scheme.eq_ignore_ascii_case("https") {
         return sanitize(&host);
     }
     let key = format!("{}://{}{host}/{path}", scheme.to_ascii_lowercase(), userinfo.map(|u| format!("{u}@")).unwrap_or_default());
-    let readable: String = sanitize(&format!("{host}/{path}")).chars().take(64).collect();
+    let readable: String = sanitize(&if path.is_empty() { host.clone() } else { format!("{host}/{path}") }).chars().take(64).collect();
     format!("{readable}-{}", crate::index::short_hash(&key))
 }
 
@@ -4230,7 +4232,11 @@ mod tests {
         }
         // a darkpan at a host's root keeps its host name
         assert_eq!(cache_namespace(&format!("https://DarkPAN.example.com{p}")), "darkpan.example.com");
-        assert_eq!(cache_namespace(&format!("http://darkpan.example.com:8080/{p}")), "darkpan.example.com_8080");
+        assert_eq!(cache_namespace(&format!("https://darkpan.example.com:8080/{p}")), "darkpan.example.com_8080");
+        // over http it's another mirror: its own namespace, not https's
+        let plain = cache_namespace(&format!("http://darkpan.example.com{p}"));
+        assert_ne!(plain, "darkpan.example.com");
+        assert!(plain.starts_with("darkpan.example.com-"), "{plain}");
         // two paths on one host don't share
         let a = cache_namespace(&format!("https://darkpan.example.com/teamA{p}"));
         let b = cache_namespace(&format!("https://darkpan.example.com/teamB{p}"));
