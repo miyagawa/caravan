@@ -44,6 +44,11 @@ impl Default for Timeouts {
     }
 }
 
+/// The main CLI's configure timeout when none is set: a Makefile.PL that compiles a library
+/// without a word (JavaScript::QuickJS) can take over cpanm's 60s while other dists build
+/// beside it. The front ends keep cpanm's.
+pub const MAIN_CLI_CONFIGURE_TIMEOUT: u64 = 300;
+
 impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Settings").field("file", &self.0.file.as_ref().map(|c| &c.path)).finish()
@@ -141,6 +146,12 @@ impl Settings {
                 test: one("install.test-timeout", "BEAD_TEST_TIMEOUT", |c| &c.test_timeout, d.test)?,
             })
         })
+    }
+
+    /// Whether BEAD_CONFIGURE_TIMEOUT or bead.toml's `configure-timeout` sets the configure
+    /// timeout (else the main CLI uses its own default, `MAIN_CLI_CONFIGURE_TIMEOUT`)
+    pub fn configure_timeout_given(&self) -> bool {
+        matches!(crate::bead_toml::env_secs("BEAD_CONFIGURE_TIMEOUT"), Ok(Some(_))) || self.file().is_some_and(|c| c.layer(&c.configure_timeout).is_some())
     }
 
     /// The step timeouts in effect (`timeouts_checked`); a bad variable a caller didn't

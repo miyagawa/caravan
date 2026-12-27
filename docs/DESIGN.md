@@ -508,7 +508,10 @@ stopped (PER-69); one that keeps printing is still stopped after three times its
 in all, and not before an hour (`runner::total_for`), so a configure step that builds a
 library and says so isn't cut off at three minutes. They're `Settings::timeouts`:
 BEAD_CONFIGURE_TIMEOUT / BEAD_BUILD_TIMEOUT / BEAD_TEST_TIMEOUT, then a project's bead.toml,
-then cpanm's 60/3600/1800; a front end's flag (`Options::configure_timeout` and the others,
+then cpanm's 60/3600/1800, except that the main CLI configures for 300s without output when
+neither sets it (`settings::MAIN_CLI_CONFIGURE_TIMEOUT`: a Makefile.PL that compiles a library
+without a word, as JavaScript::QuickJS's does, ran past 60s while other dists built beside it);
+a front end's flag (`Options::configure_timeout` and the others,
 None when not given) wins over them (`Options::timeouts`). A fetch that failed in a way that can
 pass (a 5xx or 429, a transport error, a body cut short; `http::Fail::Retry`) is tried
 `Settings::retries` more times, 1s, 3s, 9s, 27s, then 30s apart: BEAD_RETRIES, then a project's

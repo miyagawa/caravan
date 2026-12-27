@@ -278,11 +278,12 @@ fn short_to_long(c: char) -> Option<&'static str> {
 }
 
 impl Options {
-    /// The step timeouts: the command line's, else the settings' (BEAD_*_TIMEOUT, bead.toml)
+    /// The step timeouts: the command line's, else the settings' (BEAD_*_TIMEOUT, bead.toml);
+    /// with neither, the main CLI configures for up to 300s without output, the front ends 60s
     pub fn timeouts(&self) -> crate::settings::Timeouts {
         let t = self.settings.timeouts();
         crate::settings::Timeouts {
-            configure: self.configure_timeout.unwrap_or(t.configure),
+            configure: self.configure_timeout.unwrap_or(if self.ui == crate::event::Ui::MainCli && !self.settings.configure_timeout_given() { crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT } else { t.configure }),
             build: self.build_timeout.unwrap_or(t.build),
             test: self.test_timeout.unwrap_or(t.test),
         }
@@ -493,6 +494,20 @@ mod tests {
 
     fn p(a: &[&str]) -> Options {
         Options::parse_with_env(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), None).unwrap()
+    }
+
+    #[test]
+    fn configure_timeout_defaults() {
+        // tests run with no BEAD_CONFIGURE_TIMEOUT and no bead.toml
+        if std::env::var_os("BEAD_CONFIGURE_TIMEOUT").is_some() {
+            return;
+        }
+        let mut o = p(&["Foo"]);
+        assert_eq!(o.timeouts().configure, 60, "a front end keeps cpanm's");
+        o.ui = crate::event::Ui::MainCli;
+        assert_eq!(o.timeouts().configure, crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT, "the main CLI waits longer");
+        let o = Options { ui: crate::event::Ui::MainCli, ..p(&["--configure-timeout", "30", "Foo"]) };
+        assert_eq!(o.timeouts().configure, 30, "a flag wins");
     }
 
     #[test]
