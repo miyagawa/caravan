@@ -333,6 +333,7 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) 
     let (tx, rx) = std::sync::mpsc::sync_channel::<FileJob>(64);
     let rx = std::sync::Mutex::new(rx);
     let err: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
+    let queued = std::sync::atomic::AtomicUsize::new(0);
     let mut hard: Vec<(PathBuf, PathBuf)> = vec![];
     let mut links: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut link_order: Vec<PathBuf> = vec![];
@@ -345,10 +346,11 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) 
                     if let Err(e) = write_file(&job) {
                         err.lock().unwrap().get_or_insert(anyhow!("extracting {}: {e}", job.out.display()));
                     }
+                    queued.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 }
             });
         }
-        let mut st = Untar { dest, tx: if writers > 0 { Some(&tx) } else { None }, hard: &mut hard, links: &mut links, link_order: &mut link_order, warn };
+        let mut st = Untar { dest, tx: if writers > 0 { Some(&tx) } else { None }, queued: &queued, hard: &mut hard, links: &mut links, link_order: &mut link_order, warn };
         let r = st.entries(reader);
         drop(tx);
         r
@@ -412,6 +414,8 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) 
 struct Untar<'a, 'b> {
     dest: &'a Path,
     tx: Option<&'a std::sync::mpsc::SyncSender<FileJob>>,
+    /// the files sent to `tx` that aren't written yet
+    queued: &'a std::sync::atomic::AtomicUsize,
     /// hard links (target, link), both relative to dest, made after the files
     hard: &'a mut Vec<(PathBuf, PathBuf)>,
     /// symlinks (link -> target), made last
@@ -432,6 +436,8 @@ impl Untar<'_, '_> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(u64::MAX, |d| d.as_secs());
         // directories made so far: a create_dir_all per entry is a stat per path component
         let mut made: HashSet<PathBuf> = HashSet::new();
+        // the files given to the writer threads
+        let mut sent: HashSet<PathBuf> = HashSet::new();
         for entry in ar.entries()? {
             let mut entry = entry?;
             let ty = entry.header().entry_type();
@@ -500,6 +506,13 @@ impl Untar<'_, '_> {
             // the header's size is the archive's claim: a file is read to memory only when
             // it's small, and either way one cut short is an error
             let size = entry.header().size().unwrap_or(0);
+            // a path that's in the archive again is this entry's, as tar leaves it: the
+            // earlier copy, which a writer may still have, is written first
+            if sent.contains(&rel) {
+                while self.queued.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    std::thread::yield_now();
+                }
+            }
             if let Some(tx) = self.tx
                 && ty.is_file()
                 && size <= IN_MEMORY
@@ -511,9 +524,11 @@ impl Untar<'_, '_> {
                 }
                 let mode = entry.header().mode().unwrap_or(0o644);
                 let mtime = entry.header().mtime().unwrap_or(0).min(now);
+                self.queued.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if tx.send(FileJob { out, data, mode, mtime }).is_err() {
                     bail!("extracting {}: writer stopped", rel.display());
                 }
+                sent.insert(rel);
                 continue;
             }
             entry.unpack(&out).with_context(|| format!("extracting {}", rel.display()))?;
