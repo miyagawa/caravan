@@ -6,7 +6,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use File::Find ();
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 
@@ -26,7 +25,7 @@ my $leaks = sub {
     is_deeply \@found, [], "no file has the credentials ($what)";
 };
 
-$app->cmd($bead, "cpanm", "-L", "lib", @urls);
+$app->run("cpanm", "-L", "lib", @urls);
 isnt $app->exit_code, 0, "the clones fail";
 my $out = $app->stdout . $app->stderr;
 unlike $out, qr/s3cretPW|t0kenVALUE/, "not on the terminal" or diag $out;
@@ -36,13 +35,13 @@ $leaks->("cpanm");
 
 {
     local $ENV{BEAD_EVENTS} = "json";
-    $app->cmd($bead, "cpanm", "-L", "lib", $urls[0]);
+    $app->run("cpanm", "-L", "lib", $urls[0]);
 }
 unlike $app->stdout . $app->stderr, qr/s3cretPW/, "not in the JSON events" or diag $app->stdout;
 like $app->stdout, qr/"event":"started"/, "events were printed";
 
 $app->write_cpanfile("requires 'Priv', git => '$urls[0]';\n");
-$app->cmd($bead, "install", "-v");
+$app->run("install", "-v");
 isnt $app->exit_code, 0, "the install fails";
 unlike $app->stdout . $app->stderr, qr/s3cretPW/, "bead install doesn't show it" or diag $app->stderr;
 $leaks->("bead install");

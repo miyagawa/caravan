@@ -37,7 +37,7 @@ sub build_log { my $app = shift; scalar $app->dir->child(".state/bead-home/build
 
 subtest 'default, piped: the summary and the changes on stderr' => sub {
     my $app = project();
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     is $app->stdout, "", "nothing on stdout";
     like $app->stderr, qr/\AInstalled 1 dist in \S+ \(built 1\)\n \+ Bead-OutLv 0\.01\n\z/, "one summary, one change" or diag $app->stderr;
     unlike $app->stderr, qr/Successfully installed|Built|Configuring|Working on|bead-raw-output-marker/, "no line per dist";
@@ -49,25 +49,25 @@ subtest 'default, piped: the summary and the changes on stderr' => sub {
 
 subtest '-q: nothing when it works' => sub {
     my $app = project();
-    $app->cmd_ok($bead, "install", "-q");
+    $app->run_ok("install", "-q");
     is $app->stdout . $app->stderr, "", "silent";
     like build_log($app), qr/bead-raw-output-marker/, "build.log still has it all";
-    $app->cmd_ok($bead, "add", "-q", $other);
+    $app->run_ok("add", "-q", $other);
     is $app->stdout . $app->stderr, "", "add -q";
-    $app->cmd_ok($bead, "update", "-q");
+    $app->run_ok("update", "-q");
     is $app->stdout . $app->stderr, "", "update -q";
-    $app->cmd_ok($bead, "remove", "-q", "Bead::OutOther");
+    $app->run_ok("remove", "-q", "Bead::OutOther");
     is $app->stdout . $app->stderr, "", "remove -q";
     # before the command too, as cargo takes it
-    $app->cmd_ok($bead, "-q", "add", $other);
+    $app->run_ok("-q", "add", $other);
     is $app->stdout . $app->stderr, "", "bead -q add";
-    $app->cmd_ok($bead, "--quiet", "remove", "Bead::OutOther");
+    $app->run_ok("--quiet", "remove", "Bead::OutOther");
     is $app->stdout . $app->stderr, "", "bead --quiet remove";
 };
 
 subtest '-v: the steps, without the commands\' output' => sub {
     my $app = project();
-    $app->cmd_ok($bead, "install", "-v");
+    $app->run_ok("install", "-v");
     like $app->stderr, qr/^Configuring Bead-OutLv-0\.01 \.\.\. OK$/m, "the step lines";
     like $app->stderr, qr/^Built Bead-OutLv-0\.01$/m, "a build, said as one";
     unlike $app->stderr, qr/bead-raw-output-marker/, "not the commands' output";
@@ -77,38 +77,38 @@ subtest '-v: the steps, without the commands\' output' => sub {
 
 subtest '-vv: and the commands\' output' => sub {
     my $app = project();
-    $app->cmd_ok($bead, "install", "-vv");
+    $app->run_ok("install", "-vv");
     like $app->stdout . $app->stderr, qr/bead-raw-output-marker/, "the output of Makefile.PL";
     like build_log($app), qr/bead-raw-output-marker/, "teed into build.log";
     $app = project();
-    $app->cmd_ok($bead, "install", "-v", "-v");
+    $app->run_ok("install", "-v", "-v");
     like $app->stdout . $app->stderr, qr/bead-raw-output-marker/, "-v -v is -vv";
 };
 
 subtest 'a failure: the cause, the tail and the log, the hint with -v' => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::OutBroken', url => 'file://$broken';\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/^error: Bead::OutBroken .* failed to build\n  build log: \S+build\.log$/m, "the cause and the run's build.log";
     like $app->stderr, qr/^  \| .*this dist does not build/m, "the log tail";
     unlike $app->stderr, qr/BEAD_DISABLE/, "no troubleshooting hint by default";
-    $app->cmd($bead, "install", "-v");
+    $app->run("install", "-v");
     like $app->stderr, qr/BEAD_DISABLE=all/, "-v gives it";
-    $app->cmd($bead, "install", "-q");
+    $app->run("install", "-q");
     like $app->stderr, qr/^error: Bead::OutBroken/m, "-q: still the error";
 };
 
 subtest 'bead lib install: the summary names the place and perl, -v says it first' => sub {
     my $app = cli(clean => 1);
     my $lib = File::Temp::tempdir(CLEANUP => 1);
-    $app->cmd_ok($bead, "lib", "install", "-l", $lib, $good);
+    $app->run_ok("lib", "install", "-l", $lib, $good);
     unlike $app->stderr, qr/Installing into/, "nothing up front";
     like $app->stderr, qr/^Installed 1 dist into \Q$lib\E \(perl 5\.\d+\.\d+\)$/m, "the summary: where, and the perl's version";
     unlike $app->stderr, qr/Successfully|Configuring/;
-    $app->cmd_ok($bead, "lib", "install", "-q", "--reinstall", "-l", $lib, $good);
+    $app->run_ok("lib", "install", "-q", "--reinstall", "-l", $lib, $good);
     is $app->stdout . $app->stderr, "", "-q: no header, summary or shell hints";
-    $app->cmd_ok($bead, "lib", "install", "-v", "--reinstall", "-l", $lib, $good);
+    $app->run_ok("lib", "install", "-v", "--reinstall", "-l", $lib, $good);
     like $app->stderr, qr/^Installing into \Q$lib\E for perl 5\.\d+\.\d+ \(\S+\)$/m, "-v: the perl's path";
 };
 

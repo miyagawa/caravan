@@ -9,7 +9,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 local $ENV{BEAD_NO_AUDIT} = 1;
@@ -46,11 +45,11 @@ index_of(
 
 # the dists build with Tiny 2; then the cpanfile holds Tiny below 2
 $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Bead::Test::Builder';\nrequires 'Bead::Test::Configurer';\nrequires 'Bead::Test::Runner';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 for my $case (['Builder', ' to build'], ['Configurer', ' to configure'], ['Runner', '']) {
     my ($name, $purpose) = @$case;
     $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Bead::Test::$name';\nrequires 'Bead::Test::Tiny', '< 2';\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0, "install with $name fails";
     like $app->stderr, qr/^error: no version of Bead::Test::Tiny satisfies every requirement on it:\n  < 2 +the cpanfile\n  >= 2 +required by Bead-Test-$name-1$purpose\n/m, "required by $name" . ($purpose || ", with no phase: it's needed to run") or diag $app->stderr;
 }

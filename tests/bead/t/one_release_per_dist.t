@@ -10,7 +10,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 my $snapshot = sub { $dir->child('cpanfile.snapshot')->slurp };
@@ -40,26 +39,26 @@ release("Bead-Test-Strict-1", 'Bead::Test::Strict', 1, ['Bead::Test::Tiny' => 2]
 
 index_of(['Bead::Test::Loose', 1, 'Bead-Test-Loose-1'], ['Bead::Test::Tiny', 1, 'Bead-Test-Tiny-1']);
 $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Bead::Test::Loose';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $snapshot->(), qr/^  Bead-Test-Tiny-1$/m, "the snapshot pins Tiny-1";
 
 # Tiny 2 is out, and Strict needs it
 index_of(['Bead::Test::Loose', 1, 'Bead-Test-Loose-1'], ['Bead::Test::Strict', 1, 'Bead-Test-Strict-1'], ['Bead::Test::Tiny', 2, 'Bead-Test-Tiny-2']);
 $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Bead::Test::Loose';\nrequires 'Bead::Test::Strict';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $snapshot->(), qr/^  Bead-Test-Tiny-2$/m, "Tiny-2 for Strict";
 unlike $snapshot->(), qr/^  Bead-Test-Tiny-1$/m, "and Tiny-1 is gone";
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::Tiny", "-e", 'print $Bead::Test::Tiny::VERSION');
+$app->run_ok("exec", "perl", "-MBead::Test::Tiny", "-e", 'print $Bead::Test::Tiny::VERSION');
 is $app->stdout, "2", "Tiny 2 loads";
 
 # again, with the snapshot that has Tiny-2: nothing changes
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $snapshot->(), qr/^  Bead-Test-Tiny-2$/m, "a second install keeps it";
 
 # the cpanfile pins Tiny-1: no release satisfies Strict and the pin
 $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Bead::Test::Loose';\nrequires 'Bead::Test::Strict';\nrequires 'Bead::Test::Tiny', dist => 'LOCAL/Bead-Test-Tiny-1.tar.gz';\n");
 my $before = $snapshot->();
-$app->cmd($bead, "install");
+$app->run("install");
 isnt $app->exit_code, 0, "install with the pin fails";
 like $app->stderr, qr/no version of Bead::Test::Tiny satisfies every requirement on it/, "names the module";
 like $app->stderr, qr/>= 2\s+required by Bead-Test-Strict-1/, "and who needs which range";

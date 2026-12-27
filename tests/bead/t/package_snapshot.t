@@ -11,7 +11,6 @@ use Bead::Test::CLI 'bead';
 use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 $ENV{$_} = "http://127.0.0.1:9" for qw(http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY);
 delete @ENV{qw(no_proxy NO_PROXY)};
 my $other = $^O eq 'MSWin32' ? 'linux' : 'MSWin32';
@@ -38,13 +37,13 @@ $mirror->child('modules')->mkpath;
 gzip \$index => $mirror->child('modules/02packages.details.txt.gz')->stringify or die $GzipError;
 
 $app->write_cpanfile("mirror 'file://$mirror';\nrequires 'Bead::Test::PkgHere';\nrequires 'Bead::Test::PkgThere';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 # only $other needs PkgThere now: the snapshot keeps it
 $app->write_cpanfile("mirror 'file://$mirror';\nrequires 'Bead::Test::PkgHere';\nif (\$^O eq '$other') { requires 'Bead::Test::PkgThere' }\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-PkgThere-1$/m, "the snapshot keeps ${other}'s pin";
 
-$app->cmd_ok($bead, "package");
+$app->run_ok("package");
 like $app->stdout, qr/^Packaged 2 dists /m, "both packaged" or diag $app->stdout, $app->stderr;
 for my $name (qw(Bead-Test-PkgHere Bead-Test-PkgThere)) {
     ok -f $dir->child("vendor/cache/authors/id/L/LO/LOCAL/$name-1.tar.gz"), "$name is in vendor/cache";
@@ -59,7 +58,7 @@ ok !-e $dir->child('.state/cache/dists'), "read from the file: mirror, not the d
 # gone from the mirror: say where it was looked for; bead install wouldn't bring it back
 $dir->child('vendor')->remove_tree;
 $authors->child('Bead-Test-PkgThere-1.tar.gz')->remove;
-$app->cmd($bead, "package");
+$app->run("package");
 isnt $app->exit_code, 0, "an archive its mirror lacks fails";
 like $app->stderr, qr/L\/LO\/LOCAL\/Bead-Test-PkgThere-1\.tar\.gz not found in .*, nor on its mirror \(file:\/\/\Q$mirror\E\/?\)$/m, "naming its mirror" or diag $app->stderr;
 unlike $app->stderr, qr/Run `bead install`/, "not a hint that doesn't help";

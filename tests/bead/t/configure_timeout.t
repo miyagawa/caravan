@@ -9,7 +9,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 
 my $app = cli(clean => 1);
 for my $d (["Slow-Steady", 'for (1..12) { print "probe $_\n"; select undef, undef, undef, 0.25 }'], ["Slow-Silent", 'sleep 3'], ["Slow-Hush", 'sleep 3']) {
@@ -21,21 +20,21 @@ for my $d (["Slow-Steady", 'for (1..12) { print "probe $_\n"; select undef, unde
     $app->write_file("$name-0.01/Makefile.PL", "use ExtUtils::MakeMaker;\n\$| = 1;\n$code;\nWriteMakefile(NAME => '$mod', VERSION => '0.01');\n");
 }
 
-$app->cmd($bead, "cpanm", "--configure-timeout", 2, "-L", "lib", "./Slow-Steady-0.01");
+$app->run("cpanm", "--configure-timeout", 2, "-L", "lib", "./Slow-Steady-0.01");
 is $app->exit_code, 0, "a configure printing every quarter second runs past a 2s timeout" or diag $app->stderr;
 
-$app->cmd($bead, "cpanm", "--configure-timeout", 2, "-L", "lib", "./Slow-Silent-0.01");
+$app->run("cpanm", "--configure-timeout", 2, "-L", "lib", "./Slow-Silent-0.01");
 isnt $app->exit_code, 0, "a silent configure is stopped";
 like $app->stderr . $app->stdout, qr/Configure failed for .*Slow-Silent/;
 
 {
     local $ENV{BEAD_CONFIGURE_TIMEOUT} = 2;
-    $app->cmd($bead, "cpanm", "-L", "lib", "./Slow-Silent-0.01");
+    $app->run("cpanm", "-L", "lib", "./Slow-Silent-0.01");
     like $app->stderr . $app->stdout, qr/Timed out \(no output for 2s\)/, "BEAD_CONFIGURE_TIMEOUT sets the front end's";
-    $app->cmd($bead, "cpanm", "--configure-timeout", 10, "-L", "lib", "./Slow-Silent-0.01");
+    $app->run("cpanm", "--configure-timeout", 10, "-L", "lib", "./Slow-Silent-0.01");
     is $app->exit_code, 0, "--configure-timeout wins over it" or diag $app->stderr;
     local $ENV{BEAD_CONFIGURE_TIMEOUT} = "2m";
-    $app->cmd($bead, "cpanm", "-L", "lib", "./Slow-Silent-0.01");
+    $app->run("cpanm", "-L", "lib", "./Slow-Silent-0.01");
     isnt $app->exit_code, 0, "a bad BEAD_CONFIGURE_TIMEOUT is an error";
     like $app->stderr, qr/BEAD_CONFIGURE_TIMEOUT must be a number of seconds/;
 }
@@ -46,18 +45,18 @@ $app->write_cpanfile("requires 'Slow::Hush', url => 'file:Slow-Hush-0.01.tar.gz'
 $app->write_file('bead.toml', "[install]\nconfigure-timeout = 2\n");
 {
     local $ENV{BEAD_TRACE} = 1;
-    $app->cmd($bead, "install");
+    $app->run("install");
 }
 isnt $app->exit_code, 0, "bead.toml's configure-timeout stops a silent configure" or diag $app->stderr;
 like $app->stderr, qr/^\[trace [^\]]*\] setting install.configure-timeout = 2 \(\S+bead\.toml:2\)$/m, "traced from bead.toml's line";
 like $app->stderr . $app->stdout, qr/no output for 2s/ or diag $app->stderr . $app->stdout;
 {
     local $ENV{BEAD_CONFIGURE_TIMEOUT} = 10;
-    $app->cmd($bead, "install");
+    $app->run("install");
     is $app->exit_code, 0, "BEAD_CONFIGURE_TIMEOUT wins over bead.toml" or diag $app->stderr;
 }
 $app->write_file('bead.toml', "[install]\nconfigure-timeout = \"2m\"\n");
-$app->cmd($bead, "install");
+$app->run("install");
 like $app->stderr, qr/bead\.toml:2: install\.configure-timeout must be a number of seconds/, "a bad value is an error naming the line";
 
 done_testing;

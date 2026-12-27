@@ -11,7 +11,6 @@ use File::Find ();
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 local $ENV{BEAD_NO_AUDIT} = 1;
 
 # touch, true, chmod and mkdir that say they ran, first in PATH: what make runs for a
@@ -136,7 +135,7 @@ sub build {
     $app->write_cpanfile("requires '$dist->{module}', url => 'file://$dist->{tarball}';\n");
     $ran->remove;
     local $ENV{BEAD_DISABLE} = $disable if defined $disable;
-    $app->cmd($bead, 'install');
+    $app->run('install');
     is $app->exit_code, 0, "$dist->{name} builds" . (defined $disable ? " with BEAD_DISABLE=$disable" : "") or diag $app->stderr;
     my $artifact = $app->repo->find($dist->{module}, "0");
     ok $artifact, "$dist->{name} has a build" or return ([], {});

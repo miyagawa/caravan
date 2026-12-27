@@ -86,21 +86,21 @@ is $app->stdout, "isolated\n", "exec perl -T";
 
 # the harness's BEAD_HOME has no whitespace: PERL5OPT carries -I<runtime> too, so a perl
 # started with PERL5LIB cleared still loads Bead::Isolate (the project's modules are gone)
-$app->cmd($bead, "install");
+$app->run("install");
 is $app->exit_code, 0, "install, BEAD_HOME without a space" or diag $app->stderr;
-$app->cmd($bead, "exec", "--", "sh", "-c", q{env -u PERL5LIB perl -e 'print $INC{"Bead/Isolate.pm"} ? "isolated\n" : "not\n"; print grep(/site_perl/, @INC) ? "site\n" : "nosite\n"'});
+$app->run("exec", "--", "sh", "-c", q{env -u PERL5LIB perl -e 'print $INC{"Bead/Isolate.pm"} ? "isolated\n" : "not\n"; print grep(/site_perl/, @INC) ? "site\n" : "nosite\n"'});
 is $app->exit_code, 0 or diag $app->stderr;
 is $app->stdout, "isolated\nnosite\n", "PERL5LIB cleared: PERL5OPT alone loads Bead::Isolate";
-$app->cmd($bead, "exec", "--", "perl", "-e", 'print "$ENV{PERL5OPT}\n"');
+$app->run("exec", "--", "perl", "-e", 'print "$ENV{PERL5OPT}\n"');
 like $app->stdout, qr/^-I\S+ -MBead::Isolate$/, "PERL5OPT has -I<runtime>";
 
 # the runtime is on @INC once, wherever it comes from
 my $runtimes = q{print scalar(grep m{/runtime/}, @INC), "\n"};
-$app->cmd($bead, "exec", "--", "perl", "-e", $runtimes);
+$app->run("exec", "--", "perl", "-e", $runtimes);
 is $app->stdout, "1\n", "exec perl: the runtime once on \@INC";
-$app->cmd($bead, "exec", "--", "perl", "-T", "-e", $runtimes);
+$app->run("exec", "--", "perl", "-T", "-e", $runtimes);
 is $app->stdout, "1\n", "exec perl -T: once";
-$app->cmd($bead, "exec", "--", "sh", "-c", "perl -e '$runtimes'");
+$app->run("exec", "--", "sh", "-c", "perl -e '$runtimes'");
 is $app->stdout, "1\n", "a perl the command starts: once";
 
 # a ':' can't be on PERL5LIB

@@ -18,7 +18,7 @@ subtest 'at a Git root: cpanfile and the missing .gitignore lines' => sub {
     $app->cmd_ok("git", "init", "-q", ".");
     $app->write_file("app.pl", "1;\n");
     $app->write_file(".gitignore", "*.o\nlocal/");
-    $app->cmd_ok($bead, "add", "Try::Tiny");
+    $app->run_ok("add", "Try::Tiny");
     like $app->stderr, qr/\ACreated cpanfile\nAdded \.bead\/ to \.gitignore\nAdding Try::Tiny to cpanfile\n/, "says what it created";
     like $app->dir->child('cpanfile')->slurp, qr/^requires 'Try::Tiny';$/m;
     is $app->dir->child('.gitignore')->slurp, "*.o\nlocal/\n.bead/\n", "only .bead/ appended";
@@ -42,20 +42,20 @@ subtest 'a failed add removes what it created' => sub {
     $broken->child('Makefile.PL')->spew("die 'no';\n");
     $broken->child('lib/Bead/Test/Broken.pm')->spew(qq{package Bead::Test::Broken;\nour \$VERSION = "1";\n1;\n});
     $broken->child('META.json')->spew(qq({"name":"Bead-Test-Broken","version":"1","meta-spec":{"version":2}}\n));
-    $app->cmd($bead, "add", "$broken");
+    $app->run("add", "$broken");
     isnt $app->exit_code, 0, "add fails";
     like $app->stderr, qr/Created cpanfile\nCreated \.gitignore with local\/ and \.bead\//;
     like $app->stderr, qr/Removed cpanfile, .*\.gitignore/;
     ok !$app->dir->child($_)->exists, "no $_ left" for qw(cpanfile .gitignore cpanfile.snapshot .bead);
 
     $app->write_file(".gitignore", "*.o\n");
-    $app->cmd($bead, "add", "$broken");
+    $app->run("add", "$broken");
     isnt $app->exit_code, 0, "add fails";
     is $app->dir->child('.gitignore')->slurp, "*.o\n", ".gitignore restored";
     ok !$app->dir->child('cpanfile')->exists, "no cpanfile left";
 
     # a name no index has is found out before anything's created
-    $app->cmd($bead, "add", "No::Such::Module::Bead");
+    $app->run("add", "No::Such::Module::Bead");
     isnt $app->exit_code, 0, "add fails";
     is $app->stderr, "error: No::Such::Module::Bead isn't on CPAN\n", "before it starts a project" or diag $app->stderr;
     is $app->dir->child('.gitignore')->slurp, "*.o\n";
@@ -100,7 +100,7 @@ subtest 'an interrupted add removes what it created' => sub {
 
 subtest 'an empty directory, without Git' => sub {
     my $app = cli();
-    $app->cmd_ok($bead, "add", "Try::Tiny");
+    $app->run_ok("add", "Try::Tiny");
     like $app->stderr, qr/\ACreated cpanfile\nAdding/, "only the cpanfile";
     ok !$app->dir->child('.gitignore')->exists, "no .gitignore outside Git";
     like $app->dir->child('cpanfile')->slurp, qr/^requires 'Try::Tiny';$/m;
@@ -109,7 +109,7 @@ subtest 'an empty directory, without Git' => sub {
 subtest 'not empty, not a Git root, or $HOME: points to bead init' => sub {
     my $app = cli();
     $app->write_file(".envrc", "\n");
-    $app->cmd($bead, "add", "Try::Tiny");
+    $app->run("add", "Try::Tiny");
     isnt $app->exit_code, 0, "a dotfile makes the directory non-empty";
     like $app->stderr, qr/needs a project.*Git root or in an empty directory.*bead init/s;
     ok !$app->dir->child('cpanfile')->exists;
@@ -125,7 +125,7 @@ subtest 'not empty, not a Git root, or $HOME: points to bead init' => sub {
 subtest 'bead init still makes an empty cpanfile' => sub {
     my $app = cli();
     $app->cmd_ok("git", "init", "-q", ".");
-    $app->cmd_ok($bead, "init");
+    $app->run_ok("init");
     like $app->stderr, qr/Created cpanfile\nCreated \.gitignore with local\/ and \.bead\//;
     unlike $app->dir->child('cpanfile')->slurp, qr/requires/;
     is $app->dir->child('.gitignore')->slurp, "local/\n.bead/\n";
@@ -134,7 +134,7 @@ subtest 'bead init still makes an empty cpanfile' => sub {
 subtest 'bead init inside another project refuses, unless --force' => sub {
     my $app = cli();
     $app->cmd_ok("git", "init", "-q", ".");
-    $app->cmd_ok($bead, "init");
+    $app->run_ok("init");
     my $sub = $app->dir->child('sub/dir');
     $sub->mkpath;
     my $root = $app->dir->realpath;

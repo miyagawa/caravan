@@ -10,7 +10,6 @@ use Bead::Test::CLI 'bead';
 plan skip_all => "no git" unless `git --version` =~ /git/;
 delete local $ENV{PERL_CPANM_OPT};
 
-my $bead = Bead::Test::bead_bin();
 my $one = cli(clean => 1);
 my $repo = $one->dir->child('Gc-Dist.git');
 
@@ -38,7 +37,7 @@ git("branch", "fix");
 # the main CLI
 sub bead_ok {
     my($app, @args) = @_;
-    $app->cmd($bead, @args);
+    $app->run(@args);
     local $Test::Builder::Level = $Test::Builder::Level + 1;
     is $app->exit_code, 0, "bead @args" or diag $app->stderr;
 }
@@ -170,7 +169,7 @@ subtest '--frozen with a snapshot for another ref' => sub {
     my $two = cli(clean => 1);
     $two->write_cpanfile("requires 'Bead::Test::Gc', git => 'file://$repo', ref => 'main';\n");
     $two->write_file('cpanfile.snapshot', $snapshot);
-    $two->cmd($bead, "install", "--frozen");
+    $two->run("install", "--frozen");
     isnt $two->exit_code, 0, "fails";
     like $two->stderr, qr/cpanfile\.snapshot has Bead::Test::Gc from file:\S+ 'fix' at \w+, and the cpanfile asks for file:\S+ 'main'/;
 };

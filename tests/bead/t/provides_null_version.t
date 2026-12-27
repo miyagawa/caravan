@@ -8,7 +8,6 @@ use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 
 my $mirror = Path::Tiny->tempdir;
 my $authors = $mirror->child('authors/id/N/NU/NULL');
@@ -43,7 +42,7 @@ gzip \$text => $mirror->child('modules/02packages.details.txt.gz')->stringify or
 
 my $app = cli(clean => 1);
 $app->write_cpanfile("mirror 'file://$mirror';\nrequires 'Bead::Test::NullVer';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 my $snap = $app->dir->child('cpanfile.snapshot')->slurp;
 like $snap, qr{^      Bead::Test::NullVer::Inner undef$}m, "a null provides version is undef in the snapshot" or diag $snap;
 like $snap, qr{^      Bead::Test::NullVer 1$}m, "the versioned package keeps its version";

@@ -11,11 +11,10 @@ use Bead::Test::CLI 'bead';
 use JSON::PP;
 use Path::Tiny;
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 
 $app->write_cpanfile("requires 'Try::Tiny', '< 0.32';\nrequires 'Test::Fatal';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 
 my $feeds = Path::Tiny->tempdir;
 $feeds->child('release.json')->spew(<<'JSON');
@@ -53,7 +52,7 @@ id = "CPANSA-Nope-1"
 reason = "long gone"
 TOML
 
-$app->cmd($bead, "audit");
+$app->run("audit");
 is $app->exit_code, 1, "the others are still open";
 unlike $app->stdout, qr/^  CPANSA-Try-Tiny-9001/m, "the acknowledged advisory isn't listed";
 like $app->stdout, qr/^  CPANSA-Try-Tiny-9002/m, "another advisory on the same dist is";
@@ -63,7 +62,7 @@ like $app->stdout, qr/^1 advisory acknowledged in bead\.toml: CPANSA-Try-Tiny-90
 like $app->stderr, qr{^! \S+/bead\.toml:11: audit\.ignore CPANSA-Nope-1 matches no advisory affecting cpanfile\.snapshot}m, "a stale entry warns";
 unlike $app->stderr, qr/CPANSA-Try-Tiny-9001|CPANSA-Test-Fatal-9001/, "only that one";
 
-$app->cmd($bead, "audit", "--json");
+$app->run("audit", "--json");
 is $app->exit_code, 1;
 my $j = decode_json($app->stdout);
 is_deeply $j->{acknowledged}, [{id => "CPANSA-Try-Tiny-9001", dist => "Try-Tiny", version => "0.31", pathname => $j->{acknowledged}[0]{pathname}, reason => "patched in our Try-Tiny 0.31", until => undef}], "--json lists the acknowledged ones";
@@ -72,7 +71,7 @@ is_deeply [sort @ids], ["CPANSA-Test-Fatal-9001", "CPANSA-Try-Tiny-9002"], "and 
 my ($fatal) = grep { $_->{id} eq "CPANSA-Test-Fatal-9001" } map { @{$_->{advisories}} } @{$j->{affected}};
 is $fatal->{acknowledgement_expired}, "2020-01-01";
 
-$app->cmd($bead, "list", "--outdated");
+$app->run("list", "--outdated");
 like $app->stdout, qr/^ +! 1 advisory \(1 low\) affects 0\.31; 0\.3\d+ is affected too$/m, "list --outdated leaves the acknowledged one out"
   or diag $app->stdout;
 
@@ -89,21 +88,21 @@ reason = "not used"
 id = "CPANSA-Test-Fatal-9001"
 reason = "not used"
 TOML
-$app->cmd($bead, "audit");
+$app->run("audit");
 is $app->exit_code, 0, "acknowledged advisories don't fail the audit" or diag $app->stdout . $app->stderr;
 like $app->stdout, qr/^No open advisories for the \d+ dists in cpanfile\.snapshot\n3 advisories acknowledged in bead\.toml: /m;
 is $app->stderr, "", "no warning";
 
-$app->cmd($bead, "audit", "--fix");
+$app->run("audit", "--fix");
 is $app->exit_code, 0, "nor --fix";
 like $app->stdout, qr/^No dist in cpanfile\.snapshot is affected by an open advisory\n3 advisories acknowledged/m;
 
-$app->cmd($bead, "list", "--outdated");
+$app->run("list", "--outdated");
 unlike $app->stdout, qr/!/, "no advisory notes in list --outdated" or diag $app->stdout;
 
 # a reason is required
 $toml->spew("[[audit.ignore]]\nid = \"CPANSA-Try-Tiny-9001\"\n");
-$app->cmd($bead, "audit");
+$app->run("audit");
 is $app->exit_code, 2;
 like $app->stderr, qr{\S+/bead\.toml:2: audit\.ignore entry CPANSA-Try-Tiny-9001 has no reason}, "missing reason: file and line";
 

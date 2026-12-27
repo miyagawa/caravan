@@ -6,14 +6,13 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 
 subtest 'bead test-deps' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");
 
-    $app->cmd_ok($bead, "install");
-    $app->cmd_ok($bead, "test-deps", "Try::Tiny");
+    $app->run_ok("install");
+    $app->run_ok("test-deps", "Try::Tiny");
     like $app->stdout, qr/Testing Try-Tiny-\S+ \.\.\. OK/;
     like $app->stdout, qr/^All 1 passed$/m;
 
@@ -21,10 +20,10 @@ subtest 'bead test-deps' => sub {
     ok -d $logdir, "log dir";
     ok !grep(-d, glob "$logdir/*"), "workspaces of passing suites are removed";
 
-    $app->cmd_ok($bead, "test-deps", "-q", "Try::Tiny");
+    $app->run_ok("test-deps", "-q", "Try::Tiny");
     is $app->stdout, "", "-q: nothing when every suite passes";
 
-    $app->cmd($bead, "test-deps", "No::Such::Module");
+    $app->run("test-deps", "No::Such::Module");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/no test suite for No::Such::Module/;
 };
@@ -32,10 +31,10 @@ subtest 'bead test-deps' => sub {
 subtest 'carmel test-deps is an unknown command, as in Carmel' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");
-    $app->cmd($bead, "carmel", "test-deps");
+    $app->run("carmel", "test-deps");
     is $app->exit_code, 255;
     is $app->stderr, "Can't find command 'test-deps': run `carmel help` to see the list of commands.\n";
-    $app->cmd($bead, "carmel", "help");
+    $app->run("carmel", "help");
     is $app->exit_code, 1, "carmel help exits 1, as Carmel's pod2usage(1)";
     unlike $app->stdout, qr/test-deps/, "carmel help doesn't list it";
 };

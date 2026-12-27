@@ -110,7 +110,7 @@ requires 'Bead::Test::PrefCtx';
 CF
 $app->cmd_ok(@bead, "install");
 # at -p1 it would patch Bead/Test/PrefCtx.pm, which isn't there
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::PrefCtx", "-e", 'print $Bead::Test::PrefCtx::PATCHED');
+$app->run_ok("exec", "perl", "-MBead::Test::PrefCtx", "-e", 'print $Bead::Test::PrefCtx::PATCHED');
 is $app->stdout, "1", "the context diff applied";
 
 $app->write_cpanfile(<<"CF");

@@ -11,7 +11,6 @@ use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 use JSON::PP ();
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 my %env = $app->_env;
@@ -99,12 +98,12 @@ my $pp_repo = qr{/builds/[^/]+-pp/};
 
 subtest 'an XS dist with a pure-Perl fallback' => sub {
     $app->write_cpanfile("requires 'Bead::Test::PPFallback';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     my $b = $build_of->('Bead-Test-PPFallback');
     unlike $b, $pp_repo, "a plain install: the usual artifact repository";
     ok -e $so->($b, 'PPFallback', 'Bead::Test::PPFallback'), "... and a compiled build";
 
-    $app->cmd($bead, "install", "--pure-perl");
+    $app->run("install", "--pure-perl");
     is $app->exit_code, 0, "--pure-perl" or diag $app->stderr;
     my $pp = $build_of->('Bead-Test-PPFallback');
     like $pp, $pp_repo, "... builds into the -pp artifact repository";
@@ -114,36 +113,36 @@ subtest 'an XS dist with a pure-Perl fallback' => sub {
     is $env_json->()->{pure_perl}, JSON::PP::true, "env.json records it";
     is $env_json->()->{pure_perl_from}, 'explicit';
 
-    $app->cmd_ok($bead, "run", "perl", "-MBead::Test::PPFallback", "-e", 'print $INC{"Bead/Test/PPFallback.pm"}');
+    $app->run_ok("run", "perl", "-MBead::Test::PPFallback", "-e", 'print $INC{"Bead/Test/PPFallback.pm"}');
     unlike $app->stderr, qr/installing the project first/, "bead run keeps the command line's choice";
     like $app->stdout, $pp_repo;
 
-    $app->cmd_ok($bead, "run", "--with", "Bead::Test::PPTool", "perl", "-MBead::Test::PPTool", "-e", 'print $INC{"Bead/Test/PPTool.pm"}');
+    $app->run_ok("run", "--with", "Bead::Test::PPTool", "perl", "-MBead::Test::PPTool", "-e", 'print $INC{"Bead/Test/PPTool.pm"}');
     like $app->stdout, $pp_repo, "bead run --with: the extras are pure-Perl builds too";
 
-    $app->cmd_ok($bead, "add", "Bead::Test::PPTool");
+    $app->run_ok("add", "Bead::Test::PPTool");
     like $build_of->('Bead-Test-PPFallback'), $pp_repo, "so does bead add";
     like $build_of->('Bead-Test-PPTool'), $pp_repo;
-    $app->cmd_ok($bead, "remove", "Bead::Test::PPTool");
+    $app->run_ok("remove", "Bead::Test::PPTool");
 
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     is $build_of->('Bead-Test-PPFallback'), $b, "a plain bead install goes back to the compiled build";
     unlike $app->stderr, qr/\bbuilt\b/i, "... reused, not built again" or diag $app->stderr;
     unlike $app->stderr, qr/pure-Perl/, "... a compiled install's summary doesn't say pure-Perl";
     is $env_json->()->{pure_perl}, JSON::PP::false;
 
-    $app->cmd_ok($bead, "install", "--pure-perl");
+    $app->run_ok("install", "--pure-perl");
     is $build_of->('Bead-Test-PPFallback'), $pp, "and --pure-perl reuses the pure-Perl one";
     like $app->stderr, qr/^Up to date \(1 dist, pure-Perl\)$/m, "... up to date, pure-Perl" or diag $app->stderr;
 };
 
 subtest 'a Build.PL dist' => sub {
     $app->write_cpanfile("requires 'Bead::Test::MBFallback';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     my $b = $build_of->('Bead-Test-MBFallback');
     unlike $b, $pp_repo;
     ok -e $so->($b, 'MBFallback', 'Bead::Test::MBFallback'), "a plain install: compiled";
-    $app->cmd($bead, "install", "--pure-perl");
+    $app->run("install", "--pure-perl");
     is $app->exit_code, 0, "--pure-perl" or diag $app->stderr;
     my $pp = $build_of->('Bead-Test-MBFallback');
     like $pp, $pp_repo, "... into the -pp artifact repository";
@@ -158,7 +157,7 @@ subtest 'BEAD_PURE_PERL=0 over the shell\'s, with nothing built yet' => sub {
         $cold->write_cpanfile("requires 'Bead::Test::PPFallback';\nrequires 'Bead::Test::MBFallback';\n");
         local $ENV{$var} = $var eq 'PERL_MM_OPT' ? "PUREPERL_ONLY=1" : "--pureperl-only";
         local $ENV{BEAD_PURE_PERL} = 0;
-        $cold->cmd($bead, "install");
+        $cold->run("install");
         is $cold->exit_code, 0, "$var's pure-Perl, BEAD_PURE_PERL=0" or diag $cold->stderr;
         my $env = JSON::PP::decode_json($cold->dir->child('.bead/env.json')->slurp);
         for my $d (qw(PPFallback MBFallback)) {
@@ -171,7 +170,7 @@ subtest 'BEAD_PURE_PERL=0 over the shell\'s, with nothing built yet' => sub {
     my $cold = cli(clean => 1);
     $cold->write_cpanfile("requires 'Bead::Test::PPFallback';\nrequires 'Bead::Test::MBFallback';\n");
     local $ENV{BEAD_PURE_PERL} = 1;
-    $cold->cmd($bead, "install");
+    $cold->run("install");
     is $cold->exit_code, 0, "BEAD_PURE_PERL=1, nothing built yet" or diag $cold->stderr;
     my $env = JSON::PP::decode_json($cold->dir->child('.bead/env.json')->slurp);
     for my $d (qw(PPFallback MBFallback)) {
@@ -185,7 +184,7 @@ subtest 'BEAD_PURE_PERL=0 over the shell\'s, with nothing built yet' => sub {
 subtest 'an XS-only dist' => sub {
     $app->write_cpanfile("requires 'Bead::Test::PPFallback';\nrequires 'Bead::Test::XSOnly';\n");
     my $warning = qr{^! Bead-Test-XSOnly has no pure-Perl build: it compiled XS \(blib/arch/auto/Bead/Test/XSOnly/XSOnly\.\Q$dlext\E\)$}m;
-    $app->cmd($bead, "install", "--pure-perl");
+    $app->run("install", "--pure-perl");
     is $app->exit_code, 0, "installs in a pure-Perl install" or diag $app->stderr;
     like $app->stderr, $warning, "... with a warning naming the dist and its extension" or diag $app->stderr;
     unlike $app->stderr, qr/PPFallback has no/, "... only the one that compiled";
@@ -194,45 +193,45 @@ subtest 'an XS-only dist' => sub {
     ok !-e $so->($build_of->('Bead-Test-PPFallback'), 'PPFallback', 'Bead::Test::PPFallback'), "... the others stay pure-Perl";
     like $dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-XSOnly-1$/m, "... and in the snapshot";
 
-    $app->cmd_ok($bead, "install", "--pure-perl");
+    $app->run_ok("install", "--pure-perl");
     like $app->stderr, $warning, "its cached pure-Perl build is checked too";
 
-    $app->cmd($bead, "install", "-q", "--pure-perl");
+    $app->run("install", "-q", "--pure-perl");
     unlike $app->stderr, qr/has no pure-Perl build/, "-q: no warning";
 
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     unlike $app->stderr, qr/has no pure-Perl build/, "a compiled install says nothing";
 
-    $app->cmd($bead, "install", "--allow-xs");
+    $app->run("install", "--allow-xs");
     isnt $app->exit_code, 0, "--allow-xs is gone";
     like $app->stderr, qr/unexpected argument '--allow-xs'/, "... an unknown option" or diag $app->stderr;
 };
 
 subtest 'bead.toml, and bead run after it changes' => sub {
     $app->write_cpanfile("requires 'Bead::Test::PPFallback';\nrequires 'Bead::Test::XSOnly';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     unlike $build_of->('Bead-Test-PPFallback'), $pp_repo, "compiled";
 
     $dir->child('bead.toml')->spew("[install]\npure-perl = true\n");
-    $app->cmd($bead, "exec", "perl", "-e1");
+    $app->run("exec", "perl", "-e1");
     like $app->stderr, qr/bead\.toml's pure-perl asks for pure-Perl builds since the last `bead install`/, "bead exec says the install is out of date" or diag $app->stderr;
-    $app->cmd_ok($bead, "run", "perl", "-e1");
+    $app->run_ok("run", "perl", "-e1");
     like $app->stderr, qr/^bead run: bead\.toml's pure-perl asks for pure-Perl builds, and the last install has compiled ones; installing the project first.*pure-Perl\)$/m, "bead run installs again" or diag $app->stderr;
     like $build_of->('Bead-Test-PPFallback'), $pp_repo, "... pure-Perl";
     is $env_json->()->{pure_perl_from}, 'bead.toml';
 
-    $app->cmd_ok($bead, "run", "perl", "-e1");
+    $app->run_ok("run", "perl", "-e1");
     unlike $app->stderr, qr/installing the project first/, "then it's up to date";
 
-    $app->cmd($bead, "install", "--no-pure-perl");
+    $app->run("install", "--no-pure-perl");
     is $app->exit_code, 0, "--no-pure-perl overrides bead.toml" or diag $app->stderr;
     unlike $build_of->('Bead-Test-PPFallback'), $pp_repo;
 
     $dir->child('bead.toml')->spew("[install]\npure-perl = true\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     like $app->stderr, qr/^! Bead-Test-XSOnly has no pure-Perl build/m, "bead.toml's pure-perl: the warning too";
     $dir->child('bead.toml')->remove;
-    $app->cmd_ok($bead, "run", "perl", "-e1");
+    $app->run_ok("run", "perl", "-e1");
     like $app->stderr, qr/^bead run: the last install has pure-Perl builds, and nothing asks for them now; installing/m, "bead.toml gone: compiled again" or diag $app->stderr;
     unlike $build_of->('Bead-Test-PPFallback'), $pp_repo;
 };
@@ -241,14 +240,14 @@ subtest "the shell's PUREPERL_ONLY, and BEAD_PURE_PERL" => sub {
     $app->write_cpanfile("requires 'Bead::Test::PPFallback';\n");
     {
         local $ENV{PERL_MM_OPT} = "PUREPERL_ONLY=1";
-        $app->cmd($bead, "install");
+        $app->run("install");
         is $app->exit_code, 0, "PERL_MM_OPT=PUREPERL_ONLY=1" or diag $app->stderr;
         like $build_of->('Bead-Test-PPFallback'), $pp_repo, "... into the -pp artifact repository";
         ok !-e $so->($build_of->('Bead-Test-PPFallback'), 'PPFallback', 'Bead::Test::PPFallback'), "... pure-Perl";
         is $env_json->()->{pure_perl_from}, 'PERL_MM_OPT';
 
         local $ENV{BEAD_PURE_PERL} = 0;
-        $app->cmd($bead, "install");
+        $app->run("install");
         is $app->exit_code, 0, "BEAD_PURE_PERL=0 wins over PERL_MM_OPT's PUREPERL_ONLY=1" or diag $app->stderr;
         unlike $build_of->('Bead-Test-PPFallback'), $pp_repo, "... compiled";
         is $env_json->()->{pure_perl_from}, 'BEAD_PURE_PERL';
@@ -260,33 +259,33 @@ subtest "the shell's PUREPERL_ONLY, and BEAD_PURE_PERL" => sub {
     $app->write_cpanfile("requires 'Bead::Test::PPFallback';\nrequires 'Bead::Test::XSOnly';\n");
     {
         local $ENV{PERL_MB_OPT} = "--pureperl-only";
-        $app->cmd_ok($bead, "install");
+        $app->run_ok("install");
         like $app->stderr, qr/^! Bead-Test-XSOnly has no pure-Perl build/m, "PERL_MB_OPT=--pureperl-only: pure-Perl, with the warning";
         is $env_json->()->{pure_perl_from}, 'PERL_MB_OPT';
     }
     {
         local $ENV{BEAD_PURE_PERL} = 1;
-        $app->cmd($bead, "install");
+        $app->run("install");
         is $app->exit_code, 0, "BEAD_PURE_PERL=1" or diag $app->stderr;
         like $build_of->('Bead-Test-PPFallback'), $pp_repo;
         is $env_json->()->{pure_perl_from}, 'BEAD_PURE_PERL';
     }
-    $app->cmd_ok($bead, "show", "Bead::Test::PPFallback");
+    $app->run_ok("show", "Bead::Test::PPFallback");
     like $app->stdout, $pp_repo, "BEAD_PURE_PERL unset: bead show reads the build the install has";
-    $app->cmd_ok($bead, "list");
+    $app->run_ok("list");
     like $app->stdout, qr/Bead-Test-PPFallback|Bead::Test::PPFallback/, "... and so does bead list" or diag $app->stderr;
-    $app->cmd_ok($bead, "run", "perl", "-e1");
+    $app->run_ok("run", "perl", "-e1");
     like $app->stderr, qr/nothing asks for them now; installing/, "BEAD_PURE_PERL unset: bead run installs again";
 };
 
 subtest 'bead lib install' => sub {
     my $lib = File::Temp::tempdir(CLEANUP => 1);
-    $app->cmd($bead, "lib", "install", "--pure-perl", "-L", $lib, "Bead::Test::PPFallback");
+    $app->run("lib", "install", "--pure-perl", "-L", $lib, "Bead::Test::PPFallback");
     is $app->exit_code, 0, "--pure-perl" or diag $app->stderr;
     ok -f "$lib/lib/perl5/Bead/Test/PPFallback.pm", "... installs";
     ok !glob("$lib/lib/perl5/*/auto/Bead/Test/PPFallback/*.$dlext"), "... with no compiled extension";
 
-    $app->cmd($bead, "lib", "install", "--pure-perl", "-L", $lib, "Bead::Test::XSOnly");
+    $app->run("lib", "install", "--pure-perl", "-L", $lib, "Bead::Test::XSOnly");
     is $app->exit_code, 0, "an XS-only dist installs" or diag $app->stderr;
     like $app->stderr, qr/^! Bead-Test-XSOnly has no pure-Perl build: it compiled XS/m, "... with the warning";
     ok glob("$lib/lib/perl5/*/Bead/Test/XSOnly.pm"), "... and is installed, compiled (in the arch directory)";
@@ -294,7 +293,7 @@ subtest 'bead lib install' => sub {
     my $lib2 = File::Temp::tempdir(CLEANUP => 1);
     {
         local $ENV{PERL_MM_OPT} = "PUREPERL_ONLY=1";
-        $app->cmd($bead, "lib", "install", "-L", $lib2, "Bead::Test::XSOnly");
+        $app->run("lib", "install", "-L", $lib2, "Bead::Test::XSOnly");
         is $app->exit_code, 0, "the shell's PUREPERL_ONLY=1 counts as --pure-perl" or diag $app->stderr;
         like $app->stderr, qr/Bead-Test-XSOnly has no pure-Perl build/;
     }
@@ -303,11 +302,11 @@ subtest 'bead lib install' => sub {
 subtest 'bead lib install over a compiled install' => sub {
     my $lib = File::Temp::tempdir(CLEANUP => 1);
     my $loads = sub { scalar `$^X -I$lib/lib/perl5 -MConfig -e 'use lib "$lib/lib/perl5/\$Config{archname}"; require Bead::Test::PPFallback; print \$INC{"Bead/Test/PPFallback.pm"}'` };
-    $app->cmd_ok($bead, "lib", "install", "-L", $lib, "Bead::Test::PPFallback");
+    $app->run_ok("lib", "install", "-L", $lib, "Bead::Test::PPFallback");
     ok glob("$lib/lib/perl5/*/auto/Bead/Test/PPFallback/*.$dlext"), "a compiled install";
     like $loads->(), qr{/lib/perl5/[^/]+/Bead/Test/PPFallback\.pm$}, "... loads from the arch directory";
 
-    $app->cmd($bead, "lib", "install", "--pure-perl", "-L", $lib, "Bead::Test::PPFallback");
+    $app->run("lib", "install", "--pure-perl", "-L", $lib, "Bead::Test::PPFallback");
     is $app->exit_code, 0, "--pure-perl over it" or diag $app->stderr;
     unlike $app->stderr, qr/is up to date/, "... the compiled install doesn't count as installed" or diag $app->stderr;
     like $app->stderr, qr/^Installed 1 dist into .* \(perl [^,]+, pure-Perl\)$/m, "... the pure-Perl build replaces it, and the summary says so" or diag $app->stderr;
@@ -316,17 +315,17 @@ subtest 'bead lib install over a compiled install' => sub {
     is $loads->(), "$lib/lib/perl5/Bead/Test/PPFallback.pm", "... so the pure-Perl one loads";
     ok glob("$lib/lib/perl5/*/auto/Bead/Test/PPFallback/.packlist"), "... with its .packlist";
 
-    $app->cmd_ok($bead, "lib", "install", "--pure-perl", "-L", $lib, "Bead::Test::PPFallback");
+    $app->run_ok("lib", "install", "--pure-perl", "-L", $lib, "Bead::Test::PPFallback");
     like $app->stderr, qr/is up to date/, "then it's up to date" or diag $app->stderr;
 };
 
 subtest 'a local directory built both ways' => sub {
     my $src = $dir->child('build/Bead-Test-PPFallback-1');
     my $lib = File::Temp::tempdir(CLEANUP => 1);
-    $app->cmd_ok($bead, "lib", "install", "-L", $lib, "$src");
+    $app->run_ok("lib", "install", "-L", $lib, "$src");
     ok glob("$lib/lib/perl5/*/auto/Bead/Test/PPFallback/*.$dlext"), "compiled";
     my $lib2 = File::Temp::tempdir(CLEANUP => 1);
-    $app->cmd($bead, "lib", "install", "--pure-perl", "-L", $lib2, "$src");
+    $app->run("lib", "install", "--pure-perl", "-L", $lib2, "$src");
     is $app->exit_code, 0, "--pure-perl" or diag $app->stderr;
     unlike $app->stderr, qr/has no pure-Perl build/, "... the first build's extension isn't in it" or diag $app->stderr;
     ok !glob("$lib2/lib/perl5/*/auto/Bead/Test/PPFallback/*.$dlext"), "... nor installed";
@@ -335,7 +334,7 @@ subtest 'a local directory built both ways' => sub {
 
 subtest 'bead tool install' => sub {
     my $tools = $home->child('tools');
-    $app->cmd($bead, "tool", "install", "--pure-perl", "Bead::Test::PPTool");
+    $app->run("tool", "install", "--pure-perl", "Bead::Test::PPTool");
     is $app->exit_code, 0, "--pure-perl" or diag $app->stderr;
     my $tool = JSON::PP::decode_json($tools->child('Bead-Test-PPTool/tool.json')->slurp);
     is $tool->{pure_perl}, JSON::PP::true, "tool.json records it";
@@ -344,14 +343,14 @@ subtest 'bead tool install' => sub {
     $app->cmd($home->child('bin/pptool'));
     like $app->stdout, qr/pptool ok/, "the command runs";
 
-    $app->cmd($bead, "tool", "install", "--pure-perl", "Bead::Test::PPTool");
+    $app->run("tool", "install", "--pure-perl", "Bead::Test::PPTool");
     like $app->stderr, qr/is already installed/, "installing it again the same way";
-    $app->cmd($bead, "tool", "upgrade", "Bead::Test::PPTool");
+    $app->run("tool", "upgrade", "Bead::Test::PPTool");
     is $app->exit_code, 0, "tool upgrade" or diag $app->stderr;
     $env = JSON::PP::decode_json($tools->child('Bead-Test-PPTool/.bead/env.json')->slurp);
     ok !grep(!/$pp_repo/, @{ $env->{inc} }), "... keeps it pure-Perl";
 
-    $app->cmd($bead, "tool", "install", "Bead::Test::PPTool");
+    $app->run("tool", "install", "Bead::Test::PPTool");
     is $app->exit_code, 0, "without --pure-perl: installs it again" or diag $app->stderr;
     $env = JSON::PP::decode_json($tools->child('Bead-Test-PPTool/.bead/env.json')->slurp);
     ok !grep(/$pp_repo/, @{ $env->{inc} }), "... with compiled builds";

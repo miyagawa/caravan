@@ -8,18 +8,17 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 my $snap = sub { $app->dir->child('cpanfile.snapshot')->slurp };
 local $ENV{BEAD_COOLDOWN_NOW} = 1798049356 + 86400;
 
 # Apache::LogFormat::Compiler builds with Module::Build::Tiny: a build-only dependency
 $app->write_cpanfile("requires 'JSON::MaybeXS';\nrequires 'Apache::LogFormat::Compiler';\n");
-$app->cmd($bead, "install", "--cooldown", "3d");
+$app->run("install", "--cooldown", "3d");
 is $app->exit_code, 0, "install --cooldown" or diag $app->stderr;
 like $snap->(), qr/^  Cpanel-JSON-XS-4\.85$/m, "the cooldown holds 4.86 back";
 
-$app->cmd($bead, "update", "--cooldown", "3d", "--cooldown-exempt", "Cpanel::JSON::XS", "Cpanel::JSON::XS");
+$app->run("update", "--cooldown", "3d", "--cooldown-exempt", "Cpanel::JSON::XS", "Cpanel::JSON::XS");
 is $app->exit_code, 0, "update --cooldown-exempt X X" or diag $app->stderr;
 like $snap->(), qr/^  Cpanel-JSON-XS-4\.86$/m, "takes the release the cooldown held back";
 like $app->stderr, qr/^ ~ Cpanel-JSON-XS 4\.85 -> 4\.86$/m;

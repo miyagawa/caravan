@@ -6,7 +6,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 my $dir = $app->dir;
 my $site = $dir->child('site');
@@ -27,14 +26,14 @@ $root->child('lib/Bead/Test/Hook.pm')->spew(qq{package Bead::Test::Hook;\nour \$
 system("tar", "-C", $dir->child('build'), "-czf", $dir->child('Bead-Test-Hook-1.tar.gz'), "Bead-Test-Hook-1") == 0 or die;
 my $dist = $dir->child('Bead-Test-Hook-1.tar.gz')->stringify;
 
-$app->cmd($bead, "lib", "install", "-l", "copied", $dist);
+$app->run("lib", "install", "-l", "copied", $dist);
 is $app->exit_code, 0 or diag $app->stderr;
 ok $dir->child('copied/lib/perl5/Bead/Test/Hook.pm')->exists, "lib install copies the build";
 ok !$dir->child('copied/lib/perl5/Bead-Test-Hook.installed')->exists, "... and doesn't run its make install";
 
 for my $opt (qw(-l -L)) {
     my $to = "with$opt";
-    $app->cmd($bead, "lib", "install", "--use-install-command", $opt, $to, $dist, "Try::Tiny");
+    $app->run("lib", "install", "--use-install-command", $opt, $to, $dist, "Try::Tiny");
     is $app->exit_code, 0 or diag $app->stderr;
     my $lib = $dir->child("$to/lib/perl5");
     ok $lib->child('Bead/Test/Hook.pm')->exists, "--use-install-command $opt DIR installs into DIR";
@@ -44,20 +43,20 @@ for my $opt (qw(-l -L)) {
     like $perllocal && Path::Tiny::path($perllocal)->slurp, qr/Bead::Test::Hook/, "... which writes perllocal.pod";
     my @meta = glob("$lib/*/.meta/Bead-Test-Hook-1/install.json");
     ok @meta, "... and the install record";
-    $app->cmd_ok($bead, "lib", "list", "-l", $to);
+    $app->run_ok("lib", "list", "-l", $to);
     like $app->stdout, qr/^Bead::Test::Hook \(1\)$/m, "lib list shows it";
     like $app->stdout, qr/^Try::Tiny \(/m, "... and the other";
-    $app->cmd_ok($bead, "lib", "uninstall", "-l", $to, "Bead::Test::Hook", "Try::Tiny");
+    $app->run_ok("lib", "uninstall", "-l", $to, "Bead::Test::Hook", "Try::Tiny");
     ok !$lib->child('Bead/Test/Hook.pm')->exists, "lib uninstall removes what make install's .packlist lists";
     ok !$lib->child('Try/Tiny.pm')->exists, "... for each";
 }
 
 # BEAD_TEST_SITE_DIR, standing in for the site library, is an install base
-$app->cmd($bead, "lib", "install", "--use-install-command", $dist);
+$app->run("lib", "install", "--use-install-command", $dist);
 is $app->exit_code, 0 or diag $app->stderr;
 ok $site->child('lib/perl5/Bead-Test-Hook.installed')->exists, "--use-install-command into the site library";
 
-$app->cmd_ok($bead, "lib", "install", "--help");
+$app->run_ok("lib", "install", "--help");
 like $app->stdout, qr/--use-install-command/, "lib install --help lists --use-install-command";
 
 done_testing;

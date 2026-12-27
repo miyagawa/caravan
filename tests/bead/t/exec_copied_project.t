@@ -19,7 +19,7 @@ system("tar", "czf", "$dir.tar.gz", "-C", $src, "Bead-Copied-0.01") == 0 or die;
 
 my $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Bead::Copied', url => 'file://$dir.tar.gz';\n");
-$app->cmd_ok($bead, "install", "--local");
+$app->run_ok("install", "--local");
 ok -e $app->dir->child("local/lib/perl5/Bead/Copied.pm"), "local/ is rolled out";
 
 # a second checkout: the project's files, its .bead/ and its local/

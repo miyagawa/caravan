@@ -9,7 +9,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 
 my $perl = Bead::Test::old_perl() or plan skip_all => "needs a perl older than 5.12 (BEAD_TEST_OLD_PERL)";
-my $bead = Bead::Test::bead_bin();
 my $bin = File::Basename::dirname($perl);
 my $why = qr/perl 5\.\d+\.\d+ \(\Q$perl\E\) is too old for bead: it needs perl 5\.12 or newer \(5\.24 or newer is supported\)$/;
 # bead's own commands say error:, the front ends as before
@@ -19,7 +18,7 @@ my $front_refused = qr/^(?:! )?$why/m;
 my $refuses = sub {
     my($app, $what, @cmd) = @_;
     local $Test::Builder::Level = $Test::Builder::Level + 1;
-    $app->cmd($bead, @cmd);
+    $app->run(@cmd);
     isnt $app->exit_code, 0, "$what fails";
     my $re = $cmd[0] =~ /^(?:cpanm|cpm|carmel|carton)$/ ? $front_refused : $refused;
     like $app->stderr, $re, "$what names the perl and the minimum" or diag $app->stdout, $app->stderr;
@@ -61,12 +60,12 @@ subtest 'given with --perl or BEAD_PERL, or first on PATH' => sub {
 
 subtest 'bead perl' => sub {
     my $app = cli();
-    $app->cmd($bead, 'perl', 'pin', $perl);
+    $app->run('perl', 'pin', $perl);
     isnt $app->exit_code, 0, "pin fails";
     like $app->stderr, $refused, "naming the perl and the minimum";
     ok !$app->dir->child('.perl-version')->exists, "and pins nothing";
 
-    $app->cmd($bead, 'perl', 'install', '5.10');
+    $app->run('perl', 'install', '5.10');
     isnt $app->exit_code, 0, "install 5.10 fails";
     like $app->stderr, qr/perl 5\.10 is too old for bead: it needs perl 5\.12 or newer/, "before downloading";
 };

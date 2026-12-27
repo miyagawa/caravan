@@ -8,7 +8,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);   # no build cached from another run
 my $dir = $app->dir;
 
@@ -37,10 +36,10 @@ requires 'Bead::Test::DarkPinned::Part', dist => 'LOCAL/Bead-Test-DarkPinned-1.t
     env => { BEAD_TEST_PIN_ENV => 'set' };
 CF
 
-$app->cmd_ok($bead, 'install');
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::DarkPinned::Part", "-e", 'print $Bead::Test::DarkPinned::Part::FROM');
+$app->run_ok('install');
+$app->run_ok("exec", "perl", "-MBead::Test::DarkPinned::Part", "-e", 'print $Bead::Test::DarkPinned::Part::FROM');
 is $app->stdout, "darkpan", "built from the module's own mirror";
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::DarkPinned::Part", "-e", 'print $Bead::Test::DarkPinned::Part::ENV');
+$app->run_ok("exec", "perl", "-MBead::Test::DarkPinned::Part", "-e", 'print $Bead::Test::DarkPinned::Part::ENV');
 is $app->stdout, "set", "with the module's env";
 
 done_testing;

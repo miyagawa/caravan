@@ -7,7 +7,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);   # no build cached from another run
 my $dir = $app->dir;
 
@@ -39,10 +38,10 @@ CF
 $dir->child('app')->mkpath;
 symlink "../common/cpanfile", $dir->child('app/cpanfile') or die $!;
 
-$app->cmd_in_dir('app', $bead, 'install');
+$app->run_in_dir('app', 'install');
 is $app->exit_code, 0, "installs from the mirrors next to the real cpanfile" or diag $app->stderr;
 for my $m (qw(Bead::Test::Mirrored Bead::Test::Optioned)) {
-    $app->cmd_in_dir('app', $bead, "exec", "perl", "-M$m", "-e", "print \$${m}::VERSION");
+    $app->run_in_dir('app', "exec", "perl", "-M$m", "-e", "print \$${m}::VERSION");
     is $app->stdout, "1", "$m from its mirror";
 }
 

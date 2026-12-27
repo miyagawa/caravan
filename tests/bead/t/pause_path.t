@@ -12,7 +12,6 @@ use Digest::SHA;
 use IO::Compress::Gzip qw(gzip $GzipError);
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 
 my $mirror = Path::Tiny->tempdir;
 
@@ -44,7 +43,7 @@ my %beta = map { $_ => $release->('BETA', $_) } qw(Bead-Test-Twin Bead-Test-Cart
 
 my $author = sub {
     my($app, $pkg) = @_;
-    $app->cmd_ok($bead, "exec", "--", "perl", "-M$pkg", "-e", "print \$${pkg}::AUTHOR");
+    $app->run_ok("exec", "--", "perl", "-M$pkg", "-e", "print \$${pkg}::AUTHOR");
     return $app->stdout;
 };
 
@@ -54,7 +53,7 @@ my $moved = sub {
     my $app = cli(clean => 1);
     $index->($astra{$name});
     $app->write_cpanfile("mirror 'file://$mirror';\nrequires '$astra{$name}{pkg}';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     is $author->($app, $astra{$name}{pkg}), "ASTRA";
     $index->($beta{$name});
     my $snap = $app->dir->child('cpanfile.snapshot');
@@ -65,7 +64,7 @@ my $moved = sub {
 subtest 'frozen, with the snapshot.sha256' => sub {
     my $app = $moved->('Bead-Test-Twin');
     $app->dir->child('cpanfile.snapshot.sha256')->spew("$beta{'Bead-Test-Twin'}{sha}  $beta{'Bead-Test-Twin'}{path}\n");
-    $app->cmd_ok($bead, "install", "--frozen");
+    $app->run_ok("install", "--frozen");
     is $author->($app, $beta{'Bead-Test-Twin'}{pkg}), "BETA", "the snapshot's author's release is built";
 };
 
@@ -74,12 +73,12 @@ subtest 'frozen, a Carton snapshot (no snapshot.sha256)' => sub {
     $app->dir->child('cpanfile.snapshot.sha256')->remove;
     # the mirror is an index ahead of CPAN: an archive could come from either, and without
     # the hashes --frozen can't tell (PER-239)
-    $app->cmd($bead, "install", "--frozen");
+    $app->run("install", "--frozen");
     isnt $app->exit_code, 0, "two indexes: the hashes are needed";
     like $app->stderr, qr/there's no \S+cpanfile\.snapshot\.sha256, and with --frozen an install from more than one package index needs it/ or diag $app->stderr;
     # the mirror as the default index, which replaces CPAN: one index, the snapshot says which release
     $app->write_file('bead.toml', qq{[[index]]\nname = "pan"\nurl = "file://$mirror"\ndefault = true\n});
-    $app->cmd_ok($bead, "install", "--frozen");
+    $app->run_ok("install", "--frozen");
     is $author->($app, $beta{'Bead-Test-Carton'}{pkg}), "BETA";
 };
 
@@ -88,10 +87,10 @@ subtest 'a dist pin keeps its author' => sub {
     my($a, $b) = ($astra{'Bead-Test-Pinned'}, $beta{'Bead-Test-Pinned'});
     $index->($a);
     $app->write_cpanfile("mirror 'file://$mirror';\nrequires '$a->{pkg}';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     is $author->($app, $a->{pkg}), "ASTRA";
     $app->write_cpanfile("mirror 'file://$mirror';\nrequires '$b->{pkg}', dist => 'BETA/Bead-Test-Pinned-1.tar.gz';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     is $author->($app, $b->{pkg}), "BETA", "the pinned author's release, not the build of ASTRA's";
     like $app->dir->child('cpanfile.snapshot')->slurp, qr{pathname: B/BE/BETA/Bead-Test-Pinned-1\.tar\.gz};
 };

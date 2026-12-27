@@ -11,7 +11,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 local $ENV{BEAD_NO_AUDIT} = 1;
 
 sub release {
@@ -43,7 +42,7 @@ sub project {
     $index->([qw(Bead::Test::Tiny 1 Bead-Test-Tiny-1)]);
 
     $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Bead::Test::Tiny', '== 1';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Tiny-1$/m, "the snapshot pins Tiny-1";
     # Tiny 2 is out, and Strict needs it
     $index->([qw(Bead::Test::Strict 1 Bead-Test-Strict-1)], [qw(Bead::Test::Tiny 2 Bead-Test-Tiny-2)]);
@@ -62,21 +61,21 @@ sub check {
 
 subtest 'bead add' => sub {
     my $app = project();
-    $app->cmd_ok($bead, "add", "Bead::Test::Strict");
+    $app->run_ok("add", "Bead::Test::Strict");
     check($app, "bead add");
 };
 
 subtest 'bead install' => sub {
     my $app = project();
     $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Bead::Test::Tiny';\nrequires 'Bead::Test::Strict';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     check($app, "bead install");
 };
 
 subtest 'bead carmel install' => sub {
     my $app = project();
     $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Bead::Test::Tiny';\nrequires 'Bead::Test::Strict';\n");
-    $app->cmd_ok($bead, "carmel", "install");
+    $app->run_ok("carmel", "install");
     unlike $app->stderr, qr/Can't find an artifact/, "no missing artifact";
     check($app, "carmel install");
 };

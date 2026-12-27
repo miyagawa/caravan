@@ -7,7 +7,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 
@@ -22,21 +21,21 @@ sub archive {
     system("tar", "-C", $dir->child('build'), "-czf", $dir->child("vendor/Uc-Dist-0.01.tar.gz"), "Uc-Dist-0.01") == 0 or die;
 }
 my $says = sub {
-    $app->cmd($bead, "exec", "perl", "-MBead::Test::Uc", "-e", 'print Bead::Test::Uc->says');
+    $app->run("exec", "perl", "-MBead::Test::Uc", "-e", 'print Bead::Test::Uc->says');
     $app->stdout;
 };
 
 archive("one");
 $app->write_cpanfile("requires 'Bead::Test::Uc', url => 'file:vendor/Uc-Dist-0.01.tar.gz';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $says->(), "one";
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $app->stdout . $app->stderr, qr/all reused|^Up to date/m, "the same archive isn't built again" or diag $app->stdout, $app->stderr;
 
 archive("two");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $says->(), "two", "a cpanfile url's archive with other bytes is built again";
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $app->stdout . $app->stderr, qr/all reused|^Up to date/m, "once";
 
 # as a URL on the command line: each install downloads it, and the build that's kept is the
@@ -44,7 +43,7 @@ like $app->stdout . $app->stderr, qr/all reused|^Up to date/m, "once";
 my $url = "file://" . $dir->child("vendor/Uc-Dist-0.01.tar.gz")->realpath;
 my $lib = sub {
     my $to = shift;
-    $app->cmd($bead, "cpm", "install", "-L", $to, $url);
+    $app->run("cpm", "install", "-L", $to, $url);
     is $app->exit_code, 0, "cpm install -L $to URL" or diag $app->stdout, $app->stderr;
     $dir->child("$to/lib/perl5/Bead/Test/Uc.pm")->slurp;
 };

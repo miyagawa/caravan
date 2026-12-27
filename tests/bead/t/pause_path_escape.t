@@ -12,7 +12,6 @@ use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Socket::INET;
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $state = $app->dir->child('.state');   # BEAD_CACHE_DIR is .state/cache
 my $files = Path::Tiny->tempdir;          # what the server serves, by file name
@@ -69,7 +68,7 @@ $victim->spew("my notes\n");
 my $install = sub {
     my($module) = @_;
     $app->write_cpanfile("mirror 'http://127.0.0.1:$port/';\nrequires '$module';\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
 };
 
 $install->('Bead::Test::Fine');
@@ -84,7 +83,7 @@ for my $module (qw(Bead::Test::Escape Bead::Test::Victim Bead::Test::Abs)) {
 
 # a cpanfile's dist, and a snapshot's pathname, that isn't one is an error naming it
 $app->write_cpanfile("mirror 'http://127.0.0.1:$port/';\nrequires 'Bead::Test::Escape', dist => 'LOCAL/../../../../evil/Bead-Test-Escape-1.tar.gz';\n");
-$app->cmd($bead, "install");
+$app->run("install");
 isnt $app->exit_code, 0, "a bad dist => fails";
 like $app->stderr, qr{Invalid PAUSE path "LOCAL/\.\./\.\./\.\./\.\./evil/Bead-Test-Escape-1\.tar\.gz"}, "naming it" or diag $app->stderr;
 
@@ -99,7 +98,7 @@ DISTRIBUTIONS
     requirements:
       ExtUtils::MakeMaker 0
 SNAP
-$app->cmd($bead, "install");
+$app->run("install");
 isnt $app->exit_code, 0, "a bad snapshot pathname fails";
 like $app->stderr, qr{Bead-Test-Fine-1's pathname: Invalid PAUSE path "L/LO/LOCAL/\.\./}, "naming it" or diag $app->stderr;
 $app->dir->child('cpanfile.snapshot')->remove;

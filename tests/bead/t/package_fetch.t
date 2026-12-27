@@ -13,7 +13,6 @@ use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Socket::INET;
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $state = $app->dir->child('.state');   # BEAD_CACHE_DIR is .state/cache
 my $files = Path::Tiny->tempdir;          # what the server serves, by file name
@@ -50,19 +49,19 @@ if (!$pid) {
 END { kill 'TERM', $pid if $pid }
 
 $app->write_cpanfile("mirror 'http://127.0.0.1:$port/teamA/';\nrequires 'Bead::Test::Ns';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 my $dists = $state->child('cache/dists');
 my $cached = sub { grep { $_->basename eq 'Bead-Test-Ns-1.tar.gz' } @{ $dists->visit(sub { push @{$_[1]{f}}, $_[0] }, { recurse => 1 })->{f} || [] } };
 my @before = $cached->();
 is scalar(@before), 1, "cached by the install";
 $dists->remove_tree({ safe => 0 });
 
-$app->cmd($bead, "package", "--cached");
+$app->run("package", "--cached");
 isnt $app->exit_code, 0, "--cached with nothing cached fails";
 like $app->stderr, qr/L\/LO\/LOCAL\/Bead-Test-Ns-1\.tar\.gz not found in .*run without it/, "and says to run without --cached";
 ok !$cached->(), "downloading nothing";
 
-$app->cmd_ok($bead, "package");
+$app->run_ok("package");
 my $vendored = $app->dir->child('vendor/cache/authors/id/L/LO/LOCAL/Bead-Test-Ns-1.tar.gz');
 is(Digest::SHA->new(256)->addfile($vendored->stringify, "b")->hexdigest, $real, "bead package fetched the archive");
 is_deeply [ map "$_", $cached->() ], [ map "$_", @before ], "into the mirror's namespace";
@@ -70,7 +69,7 @@ is_deeply [ map "$_", $cached->() ], [ map "$_", @before ], "into the mirror's n
 # the mirror now serves other bytes at that path: the lock's hash refuses them
 $files->child("Bead-Test-Ns-1.tar.gz")->spew_raw("not the archive that was locked\n");
 $dists->remove_tree({ safe => 0 });
-$app->cmd($bead, "package");
+$app->run("package");
 isnt $app->exit_code, 0, "an archive that doesn't match the lock fails";
 like $app->stderr, qr/Bead-Test-Ns-1\.tar\.gz has sha256 \w+, but \S+cpanfile\.snapshot\.sha256 says \Q$real\E/, "naming both hashes";
 ok !$cached->(), "and isn't cached";

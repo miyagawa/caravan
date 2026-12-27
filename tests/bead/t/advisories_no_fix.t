@@ -8,11 +8,10 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use Path::Tiny;
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 
 $app->write_cpanfile("requires 'Try::Tiny', '< 0.32';\nrequires 'Test::Fatal';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 
 my $feeds = Path::Tiny->tempdir;
 $feeds->child('release.json')->spew(<<'JSON');
@@ -32,19 +31,19 @@ local $ENV{BEAD_AUDIT_RELEASE_URL} = "file://" . $feeds->child('release.json');
 local $ENV{BEAD_AUDIT_FEED_URL} = "file://" . $feeds->child('live.json');
 delete local $ENV{BEAD_NO_AUDIT};
 
-$app->cmd($bead, "list", "--outdated");
+$app->run("list", "--outdated");
 is $app->exit_code, 1;
 like $app->stdout, qr/^ +! 1 advisory \(1 high\) affects 0\.31; 0\.3\d+ fixes it$/m, "the outdated row keeps its note";
 like $app->stdout, qr/^! 1 dist has advisories with no fixed release yet \(see `bead audit`\)$/m, "one line for the rest";
 unlike $app->stdout, qr/Affected, with no newer release|Test-Fatal/, "no section listing them";
 
-$app->cmd($bead, "update");
+$app->run("update");
 like $app->stdout, qr/^Still affected \(see `bead audit`\):\n  Try-Tiny 0\.31: 1 advisory \(1 high\); 0\.3\d+ fixes them: held back by the cpanfile's Try::Tiny < 0\.32/m, "a fixable one keeps its own line"
   or diag $app->stdout . $app->stderr;
 like $app->stdout, qr/^! 1 dist has advisories with no fixed release yet \(see `bead audit`\)$/m;
 unlike $app->stdout, qr/no newer release yet|Test-Fatal/;
 
-$app->cmd($bead, "audit");
+$app->run("audit");
 is $app->exit_code, 1;
 like $app->stdout, qr/Test-Fatal/, "bead audit lists every one";
 like $app->stdout, qr/Try-Tiny/;

@@ -9,7 +9,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 delete local $ENV{BEAD_PERL};
 
 subtest "evaluated once by install, never by exec or run while env.json is current" => sub {
@@ -20,7 +19,7 @@ subtest "evaluated once by install, never by exec or run while env.json is curre
     my $evaluations = sub {
         my @args = @_;
         $count->remove;
-        $app->cmd($bead, @args);
+        $app->run(@args);
         is $app->exit_code, 0, "bead @args succeeds" or diag $app->stderr;
         $count->exists ? scalar(() = $count->slurp =~ /x/g) : 0;
     };
@@ -54,25 +53,25 @@ subtest "--cpanfile FILE's requires 'perl' picks the perl" => sub {
 
     $app->write_cpanfile("");
     $app->write_file("cpanfile.worker", "requires 'perl', '5.098';\n");
-    $app->cmd($bead, "install", "--cpanfile", "cpanfile.worker");
+    $app->run("install", "--cpanfile", "cpanfile.worker");
     is $app->exit_code, 0, "install --cpanfile cpanfile.worker" or diag $app->stderr;
     like $app->stderr, qr{cpanfile requires perl 5\.098: using 5\.98\.0\.1}, "on the perl its requires 'perl' picks" or diag $app->stderr;
-    $app->cmd($bead, "exec", "--cpanfile", "cpanfile.worker", "which", "perl");
+    $app->run("exec", "--cpanfile", "cpanfile.worker", "which", "perl");
     like $app->stdout, qr{perls/5\.98\.0\.1/bin/perl$}m, "and exec --cpanfile runs it" or diag $app->stderr;
 
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     unlike $app->stderr, qr/requires perl/, "the root cpanfile has no requires 'perl': the PATH perl";
-    $app->cmd($bead, "exec", "which", "perl");
+    $app->run("exec", "which", "perl");
     unlike $app->stdout, qr{perls/5\.98\.0\.1/}, "for exec too" or diag $app->stderr;
 
     # the other way around: the root's requirement isn't the worker's
     $app->write_cpanfile("requires 'perl', '5.999';\n");
     $app->write_file("cpanfile.worker", "");
     local $ENV{BEAD_NO_PERL_DOWNLOAD} = 1;
-    $app->cmd($bead, "install", "--cpanfile", "cpanfile.worker");
+    $app->run("install", "--cpanfile", "cpanfile.worker");
     is $app->exit_code, 0, "the root's requires 'perl' doesn't stop the worker's install" or diag $app->stderr;
     unlike $app->stderr, qr/5\.999/, "nor is it mentioned";
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0, "the root's own install fails on it";
     like $app->stderr, qr/cpanfile requires perl 5\.999/, "naming it" or diag $app->stderr;
 };

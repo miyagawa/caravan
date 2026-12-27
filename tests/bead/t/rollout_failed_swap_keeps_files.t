@@ -9,7 +9,6 @@ use Bead::Test::CLI 'bead';
 
 plan skip_all => "root ignores directory permissions" if $> == 0;
 
-my $bead = Bead::Test::bead_bin();
 my $src = File::Temp::tempdir(CLEANUP => 1);
 sub dist {
     my ($name) = @_;
@@ -27,7 +26,7 @@ $app->write_cpanfile(<<"CF");
 requires 'Bead::SwapRun', url => 'file://$d{Run}';
 on develop => sub { requires 'Bead::SwapDev', url => 'file://$d{Dev}' };
 CF
-$app->cmd_ok($bead, "install", "--local");
+$app->run_ok("install", "--local");
 my $local = $app->dir->child("local");
 my $mine = $local->child("bin/mine");
 $mine->parent->mkpath;
@@ -35,7 +34,7 @@ $mine->spew("#!/bin/sh\necho mine\n");
 
 # a rollout of another set (so it isn't skipped), into a local/ whose entries can't be renamed
 chmod 0555, $local or die $!;
-$app->cmd($bead, "install", "--local", "--with-develop");
+$app->run("install", "--local", "--with-develop");
 chmod 0755, $local or die $!;
 isnt $app->exit_code, 0, "the rollout fails: local/ is read-only";
 ok -e $mine, "local/bin/mine is still there after the failed rollout";

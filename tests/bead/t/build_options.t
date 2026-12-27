@@ -5,7 +5,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 my $dir = $app->dir;
 
@@ -26,7 +25,7 @@ $dir->child('vendor')->mkpath;
 system("tar", "-C", $dir->child('build'), "-czf", $dir->child('vendor/Bead-Test-Opts-1.tar.gz'), "Bead-Test-Opts-1") == 0 or die;
 
 my $seen = sub {
-    $app->cmd_ok($bead, "exec", "perl", "-MBead::Test::Opts", "-e", 'print "$Bead::Test::Opts::ARGS|$Bead::Test::Opts::ENV"');
+    $app->run_ok("exec", "perl", "-MBead::Test::Opts", "-e", 'print "$Bead::Test::Opts::ARGS|$Bead::Test::Opts::ENV"');
     $app->stdout;
 };
 
@@ -35,20 +34,20 @@ requires 'Bead::Test::Opts', url => 'vendor/Bead-Test-Opts-1.tar.gz',
   configure_args => 'SEEN=one',
   env => { BEAD_TEST_OPT => 'from-env' };
 CF
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $seen->(), "SEEN=one|from-env", "configure_args reach Makefile.PL, env its steps";
 
 # other options are another build; the first stays in the artifact repository
 $app->write_cpanfile(<<'CF');
 requires 'Bead::Test::Opts', url => 'vendor/Bead-Test-Opts-1.tar.gz', configure_args => 'SEEN=two';
 CF
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $seen->(), "SEEN=two|", "changed options: rebuilt";
 
 $app->write_cpanfile(<<'CF');
 requires 'Bead::Test::Opts', url => 'vendor/Bead-Test-Opts-1.tar.gz';
 CF
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $seen->(), "|", "no options: a plain build, not one made with options";
 
 $app->write_cpanfile(<<'CF');
@@ -56,7 +55,7 @@ requires 'Bead::Test::Opts', url => 'vendor/Bead-Test-Opts-1.tar.gz',
   configure_args => 'SEEN=one',
   env => { BEAD_TEST_OPT => 'from-env' };
 CF
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 unlike $app->stdout, qr/built/, "back to the first options: their build is reused";
 is $seen->(), "SEEN=one|from-env";
 like $dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Opts-1$/m, "the snapshot names the dist as usual";
@@ -70,7 +69,7 @@ requires 'Bead::Test::Opts', url => 'vendor/opts-checkout',
   configure_args => 'SEEN=dir',
   env => { BEAD_TEST_OPT => 'dir-env' };
 CF
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $seen->(), "SEEN=dir|dir-env", "a directory's build gets the options too";
 
 done_testing;

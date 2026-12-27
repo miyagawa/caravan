@@ -9,7 +9,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use Bead::Test::Web;
 
-my $bead = Bead::Test::bead_bin();
 my $web = Bead::Test::Web->new;
 $web->release('Bead-Test-Sib', '1.0', packages => { 'Bead::Test::Sib::Escape' => '1.0' });
 $web->release('Bead-Test-Sib', '2.0', packages => { 'Bead::Test::Sib::Escape' => '2.0' });
@@ -19,12 +18,12 @@ my $mirror = $web->mirror;
 
 my $app = cli(clean => 1);
 $app->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::User';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Sib-2\.0$/m, "the newest release is built first";
 
 $app->dir->child('cpanfile.snapshot')->remove;
 $app->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::Sib', '== 1.0';\nrequires 'Bead::Test::User';\n");
-$app->cmd($bead, "install");
+$app->run("install");
 is $app->exit_code, 0, "an exact pin of the older release installs on the first run" or diag $app->stderr;
 unlike $app->stderr, qr/no release of Bead::Test::Sib satisfies/, "... with no false 'no release' error";
 my $snap = $app->dir->child('cpanfile.snapshot');
@@ -34,7 +33,7 @@ ok !($snap->exists && $snap->slurp =~ /^  Bead-Test-Sib-2\.0$/m), "... and not t
 # an upper bound rules the newest release out the same way
 $app->dir->child('cpanfile.snapshot')->remove;
 $app->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::Sib', '< 2';\nrequires 'Bead::Test::User';\n");
-$app->cmd($bead, "install");
+$app->run("install");
 is $app->exit_code, 0, "an upper bound below the newest release installs on the first run" or diag $app->stderr;
 ok $snap->exists && $snap->slurp =~ /^  Bead-Test-Sib-1\.0$/m && $snap->slurp !~ /^  Bead-Test-Sib-2\.0$/m, "... the release that fits, for both packages";
 

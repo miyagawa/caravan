@@ -6,7 +6,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 
 sub dist {
     my ($dir, $module, $version) = @_;
@@ -32,7 +31,7 @@ __END__
 data line
 PL
     chmod 0755, $app->dir->child("t1.pl");
-    $app->cmd($bead, "run", "./t1.pl", "a");
+    $app->run("run", "./t1.pl", "a");
     is $app->exit_code, 0, "a last statement of undef with a stale errno is no failure" or diag $app->stderr;
     is $app->stdout, "run: ./t1.pl a\ndata line\n", "caller is false, and DATA reads after __END__";
     unlike $app->stderr, qr/No such file/;
@@ -45,10 +44,10 @@ subtest "a block's relative urls are next to the script" => sub {
         dist($dir, 'Bead::Test::RelUrl', $d eq 'one' ? '1' : '2');
         $dir->child('app.pl')->spew("=begin cpanfile\n\nrequires 'Bead::Test::RelUrl', url => 'file:vendor/Bead-Test-RelUrl-1';\n\n=end cpanfile\n\n=cut\n\n" . 'use Bead::Test::RelUrl; print "$Bead::Test::RelUrl::VERSION\n";' . "\n");
     }
-    $app->cmd($bead, "run", "one/app.pl");
+    $app->run("run", "one/app.pl");
     is $app->exit_code, 0 or diag $app->stderr;
     is $app->stdout, "1\n", "the dist next to the script";
-    $app->cmd($bead, "run", "two/app.pl");
+    $app->run("run", "two/app.pl");
     is $app->exit_code, 0 or diag $app->stderr;
     is $app->stdout, "2\n", "the same block in another directory is another environment";
 };
@@ -56,11 +55,11 @@ subtest "a block's relative urls are next to the script" => sub {
 subtest "bead's -q and -v before the script" => sub {
     my $app = cli(clean => 1);
     $app->write_file("s.pl", "=for cpanfile Try::Tiny\n\n=cut\n\n" . 'print "args=@ARGV\n";' . "\n");
-    $app->cmd($bead, "run", "-q", "s.pl", "-q", "-v");
+    $app->run("run", "-q", "s.pl", "-q", "-v");
     is $app->exit_code, 0 or diag $app->stderr;
     is $app->stdout, "args=-q -v\n", "after the script, they're the script's";
     unlike $app->stderr, qr/Installed|Unrecognized switch/, "-q: the install says nothing";
-    $app->cmd($bead, "run", "-v", "--refresh", "s.pl");
+    $app->run("run", "-v", "--refresh", "s.pl");
     is $app->exit_code, 0 or diag $app->stderr;
     is $app->stdout, "args=\n";
 };

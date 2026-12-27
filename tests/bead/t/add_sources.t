@@ -6,7 +6,6 @@ use Bead::Test::CLI 'bead';
 
 plan skip_all => "no git" unless `git --version` =~ /git/;
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 my $dir = $app->dir;
 
@@ -26,9 +25,9 @@ $dir->child('vendor')->mkpath;
 system("tar", "-C", $dir->child('build'), "-czf", $dir->child('vendor/Bead-Test-Src-1.tar.gz'), "Bead-Test-Src-1") == 0 or die;
 
 $app->write_cpanfile("# deps\n");
-$app->cmd_ok($bead, "add", "./vendor/Bead-Test-Src-1.tar.gz");
+$app->run_ok("add", "./vendor/Bead-Test-Src-1.tar.gz");
 is $dir->child('cpanfile')->slurp, "# deps\nrequires 'Bead::Test::Src', url => 'file:vendor/Bead-Test-Src-1.tar.gz';\n", "url relative to the cpanfile";
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::Src", "-e", 'print $Bead::Test::Src::VERSION');
+$app->run_ok("exec", "perl", "-MBead::Test::Src", "-e", 'print $Bead::Test::Src::VERSION');
 is $app->stdout, "1";
 
 # a git repo whose name isn't its module's: the guess fails, the cpanfile is restored
@@ -41,35 +40,35 @@ dist_files($repo, 'Bead-Test-Gt', 'Bead::Test::Gt', '2');
 system(@git, "commit", "-qam", "two") == 0 or die;
 
 my $before = $dir->child('cpanfile')->slurp;
-$app->cmd($bead, "add", "file://$repo\@v1");
+$app->run("add", "file://$repo\@v1");
 isnt $app->exit_code, 0, "a wrong guess fails";
 like $app->stderr, qr/Gt::Dist was guessed from \S+'s name; .* bead add Its::Module=/, "and says how to name it";
 is $dir->child('cpanfile')->slurp, $before, "the cpanfile is restored";
 
 # named, with --ref
-$app->cmd_ok($bead, "add", "--ref", "v1", "Bead::Test::Gt=file://$repo");
+$app->run_ok("add", "--ref", "v1", "Bead::Test::Gt=file://$repo");
 like $dir->child('cpanfile')->slurp, qr/^requires 'Bead::Test::Gt', git => 'file:\/\/\Q$repo\E', ref => 'v1';$/m;
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::Gt", "-e", 'print $Bead::Test::Gt::VERSION');
+$app->run_ok("exec", "perl", "-MBead::Test::Gt", "-e", 'print $Bead::Test::Gt::VERSION');
 is $app->stdout, "1", "the ref's version";
 
 # adding it again replaces the line
 chomp(my $head = `git -C $repo rev-parse HEAD`);
-$app->cmd_ok($bead, "add", "Bead::Test::Gt=file://$repo\@$head");
+$app->run_ok("add", "Bead::Test::Gt=file://$repo\@$head");
 my $cf = $dir->child('cpanfile')->slurp;
 is(() = $cf =~ /Bead::Test::Gt/g, 1, "one line for the module");
 like $cf, qr/ref => '$head'/;
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::Gt", "-e", 'print $Bead::Test::Gt::VERSION');
+$app->run_ok("exec", "perl", "-MBead::Test::Gt", "-e", 'print $Bead::Test::Gt::VERSION');
 is $app->stdout, "2", "the new ref's build, not the stored v1 (PER-90)";
 
 # a source edited by hand works the same, and back again: v1's build is from tag v1
 my $text = $dir->child('cpanfile')->slurp;
 $text =~ s/ref => '$head'/ref => 'v1'/;
 $dir->child('cpanfile')->spew($text);
-$app->cmd_ok($bead, "install");
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::Gt", "-e", 'print $Bead::Test::Gt::VERSION');
+$app->run_ok("install");
+$app->run_ok("exec", "perl", "-MBead::Test::Gt", "-e", 'print $Bead::Test::Gt::VERSION');
 is $app->stdout, "1", "the ref in the cpanfile decides";
 
-$app->cmd($bead, "add", "./vendor/Nope-1.tar.gz");
+$app->run("add", "./vendor/Nope-1.tar.gz");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/no such file/;
 

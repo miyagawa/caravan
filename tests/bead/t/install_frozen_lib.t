@@ -13,18 +13,18 @@ my $app = cli();
 $app->cmd_ok("git", "init", "-q", ".");
 $app->write_cpanfile("requires 'Try::Tiny';\n");
 
-$app->cmd($bead, "install", "--frozen", "--local");
+$app->run("install", "--frozen", "--local");
 isnt $app->exit_code, 0, "no snapshot: install --frozen --local fails";
 like $app->stderr, qr/bead install --frozen installs cpanfile\.snapshot, and there's none here/, "... and says so";
 ok !$app->dir->child('cpanfile.snapshot')->exists, "... without writing one";
 ok !$app->dir->child('local')->exists, "... or local/";
 
-$app->cmd($bead, "install");
+$app->run("install");
 is $app->exit_code, 0 or diag $app->stderr;
 my $snap = $app->dir->child('cpanfile.snapshot')->slurp_raw;
 my $lock = $app->dir->child('cpanfile.snapshot.sha256')->slurp_raw;
 
-$app->cmd($bead, "install", "--frozen", "--local");
+$app->run("install", "--frozen", "--local");
 is $app->exit_code, 0 or diag $app->stderr;
 ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "install --frozen --local fills local/";
 ok $app->dir->child('local/.bead-rollout')->exists, "... and marks it";
@@ -48,14 +48,14 @@ ok !$app->dir->child('sub/.bead')->exists;
 is $app->dir->child('cpanfile.snapshot')->slurp_raw, $snap, "snapshot still untouched";
 
 # another directory isn't taken (PER-207)
-$app->cmd($bead, "install", "--frozen", "-L", "extlib");
+$app->run("install", "--frozen", "-L", "extlib");
 is $app->exit_code, 2, "install --frozen -L DIR is refused";
 like $app->stderr, qr/doesn't take -L extlib.*bead install --local/s, "... and points to --local";
 ok !$app->dir->child('extlib')->exists;
 
 # a requirement the snapshot doesn't have
 $app->write_cpanfile("requires 'Try::Tiny';\nrequires 'Hash::MultiValue';\n");
-$app->cmd($bead, "install", "--frozen", "--local");
+$app->run("install", "--frozen", "--local");
 isnt $app->exit_code, 0, "changed cpanfile: install --frozen --local fails";
 like $app->stderr, qr/Hash::MultiValue \(required by the cpanfile\) isn't in cpanfile\.snapshot/;
 is $app->dir->child('cpanfile.snapshot')->slurp_raw, $snap, "snapshot byte-identical";
@@ -63,13 +63,13 @@ is $app->dir->child('cpanfile.snapshot.sha256')->slurp_raw, $lock, "lock byte-id
 ok !$app->dir->child('local/lib/perl5/Hash/MultiValue.pm')->exists, "local/ not changed";
 
 # modules are refused
-$app->cmd($bead, "install", "--frozen", "--local", "Hash::MultiValue");
+$app->run("install", "--frozen", "--local", "Hash::MultiValue");
 is $app->exit_code, 2, "install --frozen --local Foo fails";
 like $app->stderr, qr/takes no modules.*bead add Hash::MultiValue/s, "... and points to bead add";
 
 # the old deploy command points to the new one
 for my $args (["rollout"], ["rollout", "extlib"], ["help", "rollout"]) {
-    $app->cmd($bead, @$args);
+    $app->run(@$args);
     is $app->exit_code, 2, "bead @$args fails";
     like $app->stderr, qr/\Aerror: bead rollout is now `bead install --frozen --local`/m, "... and points to install"
         or diag $app->stderr;

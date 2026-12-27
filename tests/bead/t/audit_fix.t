@@ -7,39 +7,38 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 my $snap = sub { $app->dir->child('cpanfile.snapshot')->slurp };
 
 # within the range
 $app->write_cpanfile("requires 'Plack';\n");
-$app->cmd_ok($bead, "install");
-$app->cmd_ok($bead, "update", 'Plack@1.0030');
-$app->cmd($bead, "audit");
+$app->run_ok("install");
+$app->run_ok("update", 'Plack@1.0030');
+$app->run("audit");
 is $app->exit_code, 1, "Plack 1.0030 is affected";
-$app->cmd($bead, "audit", "--fix");
+$app->run("audit", "--fix");
 is $app->exit_code, 0, "nothing is left open" or diag $app->stdout . $app->stderr;
 unlike $snap->(), qr/^  Plack-1\.0030$/m, "--fix takes the release that fixes it";
 like $app->stdout, qr/^Advisories fixed by this update:\n  Plack 1\.0030 -> \S+: \d+ advisor/m;
-$app->cmd($bead, "audit", "--fix");
+$app->run("audit", "--fix");
 like $app->stdout, qr/^No dist in cpanfile\.snapshot is affected/m, "nothing to fix";
 
 # the cpanfile pins it below the fix
 $app->write_cpanfile("requires 'Plack', '== 1.0030';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $snap->(), qr/^  Plack-1\.0030$/m;
-$app->cmd($bead, "audit", "--fix");
+$app->run("audit", "--fix");
 is $app->exit_code, 1, "still open";
 like $app->stdout, qr/^No fix to take now$/m;
 like $app->stdout, qr/Plack 1\.0030: .* held back by the cpanfile's Plack == 1\.0030; `bead add 'Plack>=\S+'` to take it/, "the bead add line";
 is $app->dir->child('cpanfile')->slurp, "requires 'Plack', '== 1.0030';\n", "the cpanfile is left alone";
 
-$app->cmd($bead, "audit", "--fix", "--force");
+$app->run("audit", "--fix", "--force");
 is $app->exit_code, 0, "--force" or diag $app->stdout . $app->stderr;
 unlike $app->dir->child('cpanfile')->slurp, qr/== 1\.0030/, "--force widens the range";
 unlike $snap->(), qr/^  Plack-1\.0030$/m, "and takes the fix";
 
-$app->cmd($bead, "audit", "--force");
+$app->run("audit", "--force");
 isnt $app->exit_code, 0, "--force needs --fix";
 
 done_testing;

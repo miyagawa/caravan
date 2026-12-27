@@ -6,7 +6,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 my $dir = $app->dir;
 
@@ -39,7 +38,7 @@ for my $run ([ alt => $alt, $orig ], [ orig => $orig, $alt ]) {
     my ($first, @dists) = @$run;
     for my $n (1 .. 2) {
         my $to = "lib-$first-$n";
-        $app->cmd($bead, "lib", "install", "-l", $to, @dists);
+        $app->run("lib", "install", "-l", $to, @dists);
         is $app->exit_code, 0 or diag $app->stderr;
         is who($to), $first, "lib install: the first target's copy ($first, run $n)";
         my @w = $app->stderr =~ /$warning/g;
@@ -52,14 +51,14 @@ for my $run ([ alt => $alt, $orig ], [ orig => $orig, $alt ]) {
 }
 
 # --use-install-command: each make install overwrites the one before, so the last one's is used
-$app->cmd($bead, "lib", "install", "--use-install-command", "-l", "make-install", $alt, $orig);
+$app->run("lib", "install", "--use-install-command", "-l", "make-install", $alt, $orig);
 is $app->exit_code, 0 or diag $app->stderr;
 my @w = $app->stderr =~ /$warning/;
 is $w[2], who('make-install') eq 'alt' ? 'Alt-Bead-Test-Clash-1' : 'Bead-Test-Clash-1', "--use-install-command names the copy that's in place" or diag $app->stderr;
 
 # bead cpanm installs each dist as it's built, as cpanm does: the "!" line names the one
 # installed last, whose copy is in place
-$app->cmd($bead, "cpanm", "-L", "cpanm", $alt, $orig);
+$app->run("cpanm", "-L", "cpanm", $alt, $orig);
 is $app->exit_code, 0 or diag $app->stderr;
 @w = $app->stderr =~ /$warning/;
 is $w[2], who('cpanm') eq 'alt' ? 'Alt-Bead-Test-Clash-1' : 'Bead-Test-Clash-1', "cpanm names the copy that's in place" or diag $app->stderr;
@@ -72,16 +71,16 @@ $dir->child('app/cpanfile')->spew(<<"CPANFILE");
 requires 'Alt::Bead::Test::Clash', url => 'file:../Alt-Bead-Test-Clash-1.tar.gz';
 requires 'Bead::Test::Clash', url => 'file:../Bead-Test-Clash-1.tar.gz';
 CPANFILE
-$app->cmd_in_dir('app', $bead, 'install');
+$app->run_in_dir('app', 'install');
 is $app->exit_code, 0 or diag $app->stderr;
 @w = $app->stderr =~ /$warning/;
 ok @w, "bead install warns" or diag $app->stderr;
-$app->cmd_in_dir('app', $bead, "exec", "perl", "-MBead::Test::Clash", "-e", 'print $Bead::Test::Clash::WHO');
+$app->run_in_dir('app', "exec", "perl", "-MBead::Test::Clash", "-e", 'print $Bead::Test::Clash::WHO');
 my $exec = $app->stdout;
 is $w[2], $exec eq 'alt' ? 'Alt-Bead-Test-Clash-1' : 'Bead-Test-Clash-1', "... naming the copy bead exec loads";
-$app->cmd_in_dir('app', $bead, 'install');
+$app->run_in_dir('app', 'install');
 unlike $app->stderr, qr/installed by both/, "a no-op install doesn't warn again";
-$app->cmd_in_dir('app', $bead, 'install', '--local');
+$app->run_in_dir('app', 'install', '--local');
 is $app->exit_code, 0 or diag $app->stderr;
 is who('app/local'), $exec, "local/ has the copy bead exec loads";
 

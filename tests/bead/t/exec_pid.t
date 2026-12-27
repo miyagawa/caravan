@@ -11,7 +11,7 @@ my $bead = Bead::Test::bead_bin();
 
 my $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Try::Tiny';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 
 sub started_pid {
     my @cmd = @_;

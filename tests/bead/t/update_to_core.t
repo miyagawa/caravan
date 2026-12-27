@@ -11,7 +11,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $core = $Module::CoreList::version{$]}{'Text::Abbrev'};
 plan skip_all => "Text::Abbrev isn't core in this perl" unless defined $core;
 
@@ -48,15 +47,15 @@ my @rest = (['Bead::Test::Dev', 1, 'Bead-Test-Dev-1'], ['Bead::Test::User', 1, '
 index_of(['Text::Abbrev', 9, 'Text-Abbrev-9'], @rest);
 
 $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Text::Abbrev';\nrequires 'Bead::Test::Dev';\nrequires 'Bead::Test::User';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 unlike $snapshot->(), qr/Text-Abbrev/, "install leaves it to core";
 
-$app->cmd_ok($bead, "update", "Text::Abbrev");
+$app->run_ok("update", "Text::Abbrev");
 like $snapshot->(), qr/^  Text-Abbrev-9$/m, "naming it pins the darkpan's 9";
 
 # core's version is the darkpan's latest now, so @$core is found there
 index_of(['Text::Abbrev', $core, "Text-Abbrev-$core"], @rest);
-$app->cmd_ok($bead, "update", "Text::Abbrev\@$core");
+$app->run_ok("update", "Text::Abbrev\@$core");
 unlike $snapshot->(), qr/Text-Abbrev/, "\@$core is core's: the pin of 9 goes, though Bead-Test-User requires it";
 like $snapshot->(), qr/^  Bead-Test-Dev-1$/m, "the other pin stays";
 
@@ -67,31 +66,31 @@ my $restore = sub { for my $i (0..$#files) { defined $saved[$i] ? $files[$i]->sp
 index_of(['Text::Abbrev', $core, "Text-Abbrev-$core"], ['Bead::Test::Dev', 2, 'Bead-Test-Dev-2-TRIAL'], $rest[1]);
 my $note = qr/^Bead::Test::Dev 2 is a developer release: using Bead-Test-Dev-2-TRIAL$/m;
 
-$app->cmd_ok($bead, "update", 'Bead::Test::Dev@2');
+$app->run_ok("update", 'Bead::Test::Dev@2');
 like $app->stderr, $note, "update to an exact version that's a TRIAL says so";
 is scalar(() = $app->stderr =~ /$note/g), 1, "once";
 like $snapshot->(), qr/^  Bead-Test-Dev-2-TRIAL$/m, "and uses it";
-$app->cmd_ok($bead, "update", 'Bead::Test::Dev@2');
+$app->run_ok("update", 'Bead::Test::Dev@2');
 unlike $app->stderr, qr/developer release/, "already pinned: no note";
 
 # bead add Foo@V writes `== V`, which picks the TRIAL too; -q leaves the note out
 $restore->();
-$app->cmd_ok($bead, "add", "-q", 'Bead::Test::Dev@2');
+$app->run_ok("add", "-q", 'Bead::Test::Dev@2');
 unlike $app->stderr, qr/developer release/, "add -q: no note";
 like $dir->child('cpanfile')->slurp, qr/^requires 'Bead::Test::Dev', '== 2';$/m, "add writes == 2";
 $restore->();
-$app->cmd_ok($bead, "add", 'Bead::Test::Dev@2');
+$app->run_ok("add", 'Bead::Test::Dev@2');
 like $app->stderr, $note, "add: an exact version that's a TRIAL says so";
 is scalar(() = $app->stderr =~ /$note/g), 1, "once";
 
 # an install that changes nothing doesn't repeat it
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 unlike $app->stderr, qr/developer release/, "a no-op install: no note";
 
 # the front ends stay silent, as cpanm and Carmel do
 $restore->();
 $dir->child('cpanfile')->spew($dir->child('cpanfile')->slurp =~ s/^requires 'Bead::Test::Dev';$/requires 'Bead::Test::Dev', '== 2';/mr);
-$app->cmd_ok($bead, "carmel", "install");
+$app->run_ok("carmel", "install");
 unlike $app->stderr . $app->stdout, qr/developer release/, "bead carmel install: no note";
 like $snapshot->(), qr/^  Bead-Test-Dev-2-TRIAL$/m, "though it uses it";
 

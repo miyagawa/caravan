@@ -52,7 +52,7 @@ subtest 'a url that 404s: asked once, and the error says so' => sub {
     $seen->remove;
     my $app = cli(clean => 1);
     my $url = "http://127.0.0.1:$port/authors/id/L/LO/LOCAL/Bead-Test-Nope-1.0.tar.gz";
-    $app->cmd($bead, "add", $url);
+    $app->run("add", $url);
     isnt $app->exit_code, 0, "the add fails";
     like $app->stderr, qr{^error: Bead::Test::Nope \(from \Q$url\E\) couldn't be fetched: .*not found \(HTTP 404\)$}m, "the cause" or diag $app->stderr;
     unlike $app->stderr, qr/failed to build|guessed from/, "not a build failure, nor the name's";
@@ -63,7 +63,7 @@ subtest 'a url that 404s: asked once, and the error says so' => sub {
 subtest 'an archive the mirror has lost' => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::Test::Gone';\n");
-    $app->cmd($bead, "install", "--default-index", "http://127.0.0.1:$port/");
+    $app->run("install", "--default-index", "http://127.0.0.1:$port/");
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^error: Bead::Test::Gone couldn't be fetched: http://127\.0\.0\.1:$port/authors/id/L/LO/LOCAL/Bead-Test-Gone-1\.tar\.gz: not found \(HTTP 404\)$}m or diag $app->stderr;
     unlike $app->stderr, qr/failed to build/;
@@ -72,7 +72,7 @@ subtest 'an archive the mirror has lost' => sub {
 subtest 'a repository that does not clone' => sub {
     my $app = cli(clean => 1);
     my $repo = Path::Tiny->tempdir->child('no-such-repo.git');
-    $app->cmd($bead, "add", "file://$repo");
+    $app->run("add", "file://$repo");
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^error: no::such::repo \(from file://\Q$repo\E\) couldn't be fetched: cloning .* failed: fatal: .*$}m, "git's error" or diag $app->stderr;
     my @lines = grep /fatal:/, split /\n/, $app->stderr;
@@ -84,13 +84,13 @@ subtest 'an index that is not there: not "not on CPAN"' => sub {
     local $ENV{BEAD_RETRIES} = 0;   # refused on purpose: retries only wait
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::Test::Gone';\n");
-    $app->cmd($bead, "install", "--default-index", "http://127.0.0.1:1/");
+    $app->run("install", "--default-index", "http://127.0.0.1:1/");
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^error: can't look Bead::Test::Gone up: the index http://127\.0\.0\.1:1 can't be read: http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: .*Connection}m or diag $app->stderr;
     unlike $app->stderr, qr/isn't on|mirror-only is set/;
 
     # cpanm's front end says it at its default level too
-    $app->cmd($bead, "cpanm", "-L", "lib", "--mirror", "http://127.0.0.1:1/", "--mirror-only", "Bead::Test::Gone");
+    $app->run("cpanm", "-L", "lib", "--mirror", "http://127.0.0.1:1/", "--mirror-only", "Bead::Test::Gone");
     isnt $app->exit_code, 0;
     like $app->stdout . $app->stderr, qr{^! Couldn't reach any source to look Bead::Test::Gone up:\n!   http://127\.0\.0\.1:1/modules/02packages\.details\.txt\.gz: }m or diag $app->stdout, $app->stderr;
     like $app->stdout . $app->stderr, qr{^! Couldn't find module or a distribution Bead::Test::Gone$}m;
@@ -100,7 +100,7 @@ subtest 'an index ahead of CPAN that is not there: the lookup fails, CPAN is not
     local $ENV{BEAD_RETRIES} = 0;
     my $app = cli();
     $app->write_cpanfile("mirror 'http://127.0.0.1:1/';\nrequires 'Bead::Test::Gone';\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^error: can't look Bead::Test::Gone up: the index http://127\.0\.0\.1:1 can't be read: }m, "names the index" or diag $app->stderr;
     unlike $app->stderr, qr/Looking modules up on CPAN|isn't on CPAN/, "no fallback to CPAN";
@@ -109,7 +109,7 @@ subtest 'an index ahead of CPAN that is not there: the lookup fails, CPAN is not
 subtest 'a default index that is up: not a network error' => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::Test::Elsewhere';\n");
-    $app->cmd($bead, "install", "--default-index", "http://127.0.0.1:$port/");
+    $app->run("install", "--default-index", "http://127.0.0.1:$port/");
     isnt $app->exit_code, 0;
     is $app->stderr, "error: Bead::Test::Elsewhere isn't on the index http://127.0.0.1:$port, which replaces public CPAN\n";
 };
@@ -119,7 +119,7 @@ subtest 'a project install says why a fetch failed once, in the error' => sub {
     my $app = cli(clean => 1);
     my $url = "http://127.0.0.1:1/Bead-Test-Nope-1.0.tar.gz";
     $app->write_cpanfile("requires 'Bead::Test::Nope', url => '$url';\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^error: Bead::Test::Nope \(from \Q$url\E\) couldn't be fetched: }m, "the error says why" or diag $app->stderr;
     my @lines = grep /Connection|refused/i, split /\n/, $app->stderr;
@@ -127,7 +127,7 @@ subtest 'a project install says why a fetch failed once, in the error' => sub {
     unlike $app->stderr, qr/^! Failed to fetch distribution/m;
 
     # -v: each url's own line says why, the step's summary only that it failed
-    $app->cmd($bead, "install", "-v");
+    $app->run("install", "-v");
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^! Failed to fetch distribution \Q$url\E$}m, "-v: the summary without the reason" or diag $app->stderr;
     @lines = grep /Connection|refused/i, split /\n/, $app->stderr;
@@ -143,7 +143,7 @@ subtest "a dependency the engine found that didn't fetch: the error says why" =>
     local $ENV{BEAD_TEST_WEB} = $web->dir;
     my $app = cli(clean => 1);
     $app->write_cpanfile("mirror '" . $web->mirror . "';\nrequires 'Bead::Test::Parent';\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0;
     like $app->stderr, qr{^error: Bead::Test::Child couldn't be fetched: \S+/Bead-Test-Child-1\.0\.tar\.gz: no such file$}m, "the cause" or diag $app->stderr;
     like $app->stderr, qr{^error: Bead-Test-Parent-1\.0 \(for Bead::Test::Parent\) wasn't built: what it needs failed \(Bead::Test::Child\)$}m;
@@ -154,19 +154,19 @@ subtest "a dependency the engine found that didn't fetch: the error says why" =>
 subtest 'urls named once' => sub {
     local $ENV{BEAD_RETRIES} = 0;
     my $app = cli(clean => 1);
-    $app->cmd($bead, "cpanm", "-L", "lib", "--mirror", "http://127.0.0.1:$port/private/", "--mirror-only", "Bead::Test::Gone");
+    $app->run("cpanm", "-L", "lib", "--mirror", "http://127.0.0.1:$port/private/", "--mirror-only", "Bead::Test::Gone");
     like $app->stdout . $app->stderr, qr{^!   http://127\.0\.0\.1:$port/private/modules/02packages\.details\.txt\.gz: 401 Unauthorized$}m, "an index's 401 names the url" or diag $app->stdout, $app->stderr;
 
     my $url = "http://127.0.0.1:$port/private/Bead-Test-Nope-1.0.tar.gz";
-    $app->cmd($bead, "cpanm", "-L", "lib", $url);
+    $app->run("cpanm", "-L", "lib", $url);
     like $app->stdout . $app->stderr, qr{^! Failed to fetch distribution \Q$url\E: 401 Unauthorized$}m, "a url target's error says it once" or diag $app->stdout, $app->stderr;
     $url = "http://127.0.0.1:1/Bead-Test-Nope-1.0.tar.gz";
-    $app->cmd($bead, "cpanm", "-L", "lib", $url);
+    $app->run("cpanm", "-L", "lib", $url);
     my @twice = grep { my @n = /\Q$url\E/g; @n > 1 } split /\n/, $app->stdout . $app->stderr;
     is_deeply \@twice, [], "a connection error too: no line names it twice" or diag $app->stdout, $app->stderr;
 
     my $missing = Path::Tiny->tempdir->child('Bead-Test-Nope-1.0.tar.gz');
-    $app->cmd($bead, "cpanm", "-L", "lib", "file://$missing");
+    $app->run("cpanm", "-L", "lib", "file://$missing");
     like $app->stdout . $app->stderr, qr{^! Failed to fetch distribution file://\Q$missing\E: no such file$}m, "a missing file: archive" or diag $app->stdout, $app->stderr;
 };
 

@@ -7,7 +7,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 local $ENV{BEAD_NO_AUDIT} = 1;
@@ -32,7 +31,7 @@ $nomy->child('Makefile.PL')->spew("use ExtUtils::MakeMaker; WriteMakefile(NAME =
 system("tar", "-C", $dir->child('build'), "-czf", $dir->child("NoMy-0.01.tar.gz"), "NoMy-0.01") == 0 or die;
 for my $v ([], ['-v']) {
     my $lib = File::Temp::tempdir(CLEANUP => 1);
-    $app->cmd_ok($bead, qw(lib install --reinstall -L), $lib, @$v, '-i', "file://$dir/darkpan", $dir->child("NoMy-0.01.tar.gz"));
+    $app->run_ok(qw(lib install --reinstall -L), $lib, @$v, '-i', "file://$dir/darkpan", $dir->child("NoMy-0.01.tar.gz"));
     my @warned = $app->stderr =~ /^! NoMy-0\.01: No MYMETA file is found after configure/mg;
     is scalar(@warned), 1, "bead lib install @$v: the missing MYMETA is said once" or diag $app->stderr;
 }

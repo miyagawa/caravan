@@ -8,7 +8,6 @@ use File::Temp ();
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 
 my $src = File::Temp::tempdir(CLEANUP => 1);
 sub dist {
@@ -32,7 +31,7 @@ my $needs  = dist("Bead-NeedsBroken", "0.01", undef, ["Bead::Broken"]);
 
 my $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Bead::Broken', url => 'file://$broken';\nrequires 'Bead::NeedsBroken', url => 'file://$needs';\n");
-$app->cmd($bead, "install");
+$app->run("install");
 isnt $app->exit_code, 0;
 my $err = $app->stderr;
 like $err, qr/^error: Bead::Broken \(from \S+Bead-Broken-0\.01\.tar\.gz\) failed to build\n  build log: /m, "its own build failed: the log";
@@ -51,7 +50,7 @@ unlike $err, qr/--force|-f\b/, "a configure failure suggests no --force";
 my $nomake = dist("Bead-NoMake", "0.01", "use ExtUtils::MakeMaker; WriteMakefile(NAME => 'Bead::NoMake', VERSION => '0.01');\nsub MY::postamble { qq{pure_all ::\n\tfalse\n} }\n");
 $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Bead::NoMake', url => 'file://$nomake';\n");
-$app->cmd($bead, "install");
+$app->run("install");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/^! Installing Bead::NoMake failed\. See \S+ for details\.$/m, "a build failure: no --force" or diag $app->stderr;
 like $app->stderr, qr/^error: Bead::NoMake \(from \S+\) failed to build$/m;
@@ -67,7 +66,7 @@ my $tfail = dist("Bead-TestFails", "0.01");
 }
 $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Bead::TestFails', url => 'file://$tfail';\n");
-$app->cmd($bead, "install", "-t");
+$app->run("install", "-t");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/^! Bead::TestFails's tests failed\. See \S+ for details\. Retry with -f to install it anyway\.$/m, "failed tests: -f" or diag $app->stderr;
 like $app->stderr, qr/^error: Bead::TestFails \(from \S+\) didn't install: its tests failed \(-f installs it anyway\)$/m, "... not 'failed to build'";
@@ -77,14 +76,14 @@ unlike $app->stderr, qr/failed to build|--force/;
 $app = cli(clean => 1);
 $app->write_cpanfile("");
 $app->write_file("bead.toml", "[install]\ntest = true\n");
-$app->cmd($bead, "add", "Bead::TestFails=$tfail");
+$app->run("add", "Bead::TestFails=$tfail");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/^! Bead::TestFails's tests failed\. See \S+ for details\.$/m, "bead add: no -f" or diag $app->stderr;
 unlike $app->stderr, qr/-f\b|--force/;
 
 $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Bead::TestFails', url => 'file://$tfail';\n");
-$app->cmd($bead, "install", "-t", "-f");
+$app->run("install", "-t", "-f");
 is $app->exit_code, 0, "-f installs it" or diag $app->stderr;
 
 done_testing;

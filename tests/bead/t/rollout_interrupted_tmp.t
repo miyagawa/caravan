@@ -21,7 +21,7 @@ system("tar", "czf", "$dir.tar.gz", "-C", $src, "Bead-Big-0.01") == 0 or die;
 
 my $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Bead::Big', url => 'file://$dir.tar.gz';\n");
-$app->cmd_ok($bead, "carmel", "install");
+$app->run_ok("carmel", "install");
 
 my %env = $app->_env;
 my $leftovers = sub { grep { -e } glob($app->dir . "/.local.tmp-* " . $app->dir . "/.local.old-*") };
@@ -57,7 +57,7 @@ for my $try (1 .. 20) {
 plan skip_all => "no rollout could be interrupted in time" unless $caught;
 
 pass "a rollout was interrupted by SIGINT";
-$app->cmd_ok($bead, "carmel", "rollout");
+$app->run_ok("carmel", "rollout");
 is_deeply [map { Path::Tiny->new($_)->basename } $leftovers->()], [], "nothing of the interrupted rollout is left next to local/";
 ok -e $app->dir->child("local/lib/perl5/Bead/Big.pm"), "and local/ is rolled out";
 

@@ -11,7 +11,6 @@ use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 
 my $mirror = Path::Tiny->tempdir;
 my $authors = $mirror->child('authors/id/Y/YA/YAML');
@@ -57,28 +56,28 @@ gzip \$text => $mirror->child('modules/02packages.details.txt.gz')->stringify or
 my $app = cli(clean => 1);
 $app->write_cpanfile("mirror 'file://$mirror';\nrequires 'Bead::Test::YamlOnly';\n");
 
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 # the artifact: the build dir with blib/meta/install.json
 my($built) = grep { $_->basename eq 'Bead-Test-YamlOnly-1' && $_->child('blib/meta/install.json')->exists }
     map { Path::Tiny::path($_) } sort keys %{ $app->dir->child('.state/bead-home')->visit(sub { $_[1]{$_} = 1 if $_->is_dir }, { recurse => 1 }) };
 ok $built && $built->child('MYMETA.yml')->exists, "the artifact keeps the configure's MYMETA.yml";
 ok $built && $built->child('blib/meta/MYMETA.json')->exists, "and its blib/meta has it as MYMETA.json";
 like $app->dir->child('cpanfile.snapshot')->slurp, qr{Bead-Test-YamlOnly-1\n.*?requirements:\n(?:.*\n)*?\s+Bead::Test::YamlDep 0}s, "the snapshot has its runtime requires";
-$app->cmd_ok($bead, "exec", "--", "perl", "-MBead::Test::YamlOnly", "-e", "1");
+$app->run_ok("exec", "--", "perl", "-MBead::Test::YamlOnly", "-e", "1");
 
 subtest 'an artifact saved without the converted MYMETA.json' => sub {
     $built->child('blib/meta/MYMETA.json')->remove;
     $app->dir->child('cpanfile.snapshot')->remove;
     $app->dir->child('local')->remove_tree({ safe => 0 });
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     like $app->dir->child('cpanfile.snapshot')->slurp, qr{Bead::Test::YamlDep 0}, "the snapshot has its requires from MYMETA.yml";
-    $app->cmd_ok($bead, "exec", "--", "perl", "-MBead::Test::YamlOnly", "-e", "1");
+    $app->run_ok("exec", "--", "perl", "-MBead::Test::YamlOnly", "-e", "1");
 };
 
 subtest 'cpm install' => sub {
     my $cpm = cli(clean => 1);
     for my $lib (qw(fresh reused)) {
-        $cpm->cmd_ok($bead, "cpm", "install", "--mirror-only", "--mirror", "file://$mirror", "-L", $lib, "Bead::Test::YamlOnly");
+        $cpm->run_ok("cpm", "install", "--mirror-only", "--mirror", "file://$mirror", "-L", $lib, "Bead::Test::YamlOnly");
         ok $cpm->dir->child("$lib/lib/perl5/Bead/Test/YamlDep.pm")->exists, "$lib: the runtime dep is installed"
             or diag $cpm->stderr;
     }

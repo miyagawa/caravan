@@ -36,7 +36,7 @@ $app->write_cpanfile(<<"CF");
 requires 'Bead::Test::Twice', url => 'file:Bead-Test-Twice-1.tar.gz';
 requires 'Bead::Test::Twice::Other', url => '$url';
 CF
-$app->cmd($bead, 'install', '-v');
+$app->run('install', '-v');
 is $app->exit_code, 0, "bead install installs it" or diag $app->stderr;
 my @configured = $app->stderr =~ /^(Configuring Bead-Test-Twice-1)/mg;
 is scalar(@configured), 1, "configured once" or diag $app->stderr;

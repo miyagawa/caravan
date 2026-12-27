@@ -10,7 +10,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use Bead::Test::Web;
 
-my $bead = Bead::Test::bead_bin();
 # 2026-01-02 12:00 UTC: a release uploaded on 2026-01-01 may be 12 hours old
 local $ENV{BEAD_COOLDOWN_NOW} = 1767355200;
 
@@ -18,7 +17,7 @@ sub install {
     my($mirror, $module) = @_;
     my $app = cli(clean => 1);
     $app->write_cpanfile("mirror '$mirror';\nrequires '$module';\n");
-    $app->cmd($bead, "install", "--cooldown", "1d");
+    $app->run("install", "--cooldown", "1d");
     is $app->exit_code, 0, "install --cooldown" or diag $app->stdout, $app->stderr;
     ($app, $app->dir->child('cpanfile.snapshot')->slurp);
 }
@@ -39,7 +38,7 @@ $web->release('Bead-Test-Unlisted', '2.0', undated => 1);
         my($app, $snapshot) = install($mirror, 'Bead::Test::Old');
         like $snapshot, qr/^  Bead-Test-Old-2\.0$/m, "dated by CHECKSUMS: taken";
         unlike $app->stdout . $app->stderr, qr/Skipping/, "nothing skipped" or diag $app->stdout, $app->stderr;
-        $app->cmd($bead, "list", "--outdated", "--cooldown", "1d");
+        $app->run("list", "--outdated", "--cooldown", "1d");
         unlike $app->stdout, qr/Bead-Test-Old/, "not outdated" or diag $app->stdout, $app->stderr;
     };
 

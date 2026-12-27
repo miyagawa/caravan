@@ -7,7 +7,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 $app->cmd_ok("git", "init", "-q", ".");
 $app->write_cpanfile(<<'CF');
@@ -26,21 +25,21 @@ my $in = sub {
     join ",", grep { $app->dir->child("$dir/lib/perl5/$pm{$_}")->exists } qw(runtime phase feature);
 };
 my $exec = sub {
-    $app->cmd($bead, "exec", "perl", "-e", 'print join ",", map { eval "require $_; 1" ? "yes" : "no" } qw(Try::Tiny Hash::MultiValue Class::Accessor::Lite)');
+    $app->run("exec", "perl", "-e", 'print join ",", map { eval "require $_; 1" ? "yes" : "no" } qw(Try::Tiny Hash::MultiValue Class::Accessor::Lite)');
     $app->stdout;
 };
 
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 my $said = $app->stderr;
 is $exec->(), "yes,yes,no", "the feature isn't chosen; the test phase is still on \@INC";
 like $said, qr/^ \+ Class-Accessor-Lite \S+ \(feature test, not selected\)$/m, "the summary says the feature's dist isn't on \@INC" or diag $said;
 like $said, qr/^ \+ Hash-MultiValue \S+$/m, "... and not a test phase one's";
 like $said, qr/^ \+ Try-Tiny \S+$/m;
 
-$app->cmd_ok($bead, "install", "--feature", "test", "--local");
+$app->run_ok("install", "--feature", "test", "--local");
 is $in->("local"), "runtime,feature", "--feature test: its requirements go into local/, the test phase doesn't";
 
-$app->cmd_ok($bead, "install", "--local", "--with-test");
+$app->run_ok("install", "--local", "--with-test");
 is $in->("local"), "runtime,phase", "--with-test: the test phase, not the feature";
 
 done_testing;

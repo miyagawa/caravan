@@ -10,7 +10,6 @@ use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Socket::INET;
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 my $root = Path::Tiny->tempdir;
 my $log = Path::Tiny->tempfile;
 
@@ -69,7 +68,7 @@ my ($port, $pid) = serve($root, $log, $other);
 END { kill 'TERM', grep $_, $pid, $other_pid }
 
 my $app = cli(clean => 1);
-$app->cmd_ok($bead, 'cpanm', '-L', 'lib', '--mirror', "http://alice:s3cret\@127.0.0.1:$port", '--mirror-only', 'Bead::Test::Moved');
+$app->run_ok('cpanm', '-L', 'lib', '--mirror', "http://alice:s3cret\@127.0.0.1:$port", '--mirror-only', 'Bead::Test::Moved');
 my @lines = $log->lines({ chomp => 1 });
 ok scalar(grep m{^$port \S+\.tar\.gz Basic }, @lines), "the mirror got the login" or diag explain \@lines;
 my ($redirected) = grep m{^$other \S+\.tar\.gz }, @lines;

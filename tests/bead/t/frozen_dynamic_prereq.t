@@ -19,7 +19,7 @@ WriteMakefile(NAME => "Bead::Test::Dyn", VERSION_FROM => "lib/Bead/Test/Dyn.pm",
 PL
 system("tar", "-C", $dir->child('build'), "-czf", $dir->child('Bead-Test-Dyn-1.tar.gz'), "Bead-Test-Dyn-1") == 0 or die;
 $app->write_cpanfile("requires 'Bead::Test::Dyn', url => 'file:Bead-Test-Dyn-1.tar.gz';\n");
-$app->cmd($bead, "install");
+$app->run("install");
 is $app->exit_code, 0 or diag $app->stderr;
 unlike $dir->child('cpanfile.snapshot')->slurp, qr/Test::Fatal/, "the snapshot has no Test::Fatal";
 

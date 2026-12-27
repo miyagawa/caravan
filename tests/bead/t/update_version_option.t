@@ -5,13 +5,12 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 $app->write_cpanfile("# nothing\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 
 for my $cmd (["update", "--version"], ["update", "--version", "Some::Module"], ["diff", "--version"], ["test-deps", "--version"]) {
-    $app->cmd($bead, @$cmd);
+    $app->run(@$cmd);
     unlike $app->stdout, qr/Carmel version/, "bead @$cmd doesn't print Carmel's version";
     isnt $app->exit_code, 0, "bead @$cmd fails" or diag $app->stdout, $app->stderr;
 }

@@ -5,7 +5,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 
 # a dist that resolves and fails to build: an add that gets past the name checks, to the
 # install, and fails there
@@ -19,8 +18,8 @@ sub failing_dist {
 
 subtest 'bead add / remove' => sub {
     my $app = cli();
-    my $run_ok = sub { $app->cmd_ok($bead, @_) };
-    my $run_fails = sub { $app->cmd($bead, @_); isnt $app->exit_code, 0, "bead @_ fails" };
+    my $run_ok = sub { $app->run_ok(@_) };
+    my $run_fails = sub { $app->run(@_); isnt $app->exit_code, 0, "bead @_ fails" };
 
     $run_fails->("add", "Hash::MultiValue~>= 0.10");
     like $app->stderr, qr/write the range right after the name: 'Hash::MultiValue>=0\.10'/;
@@ -32,7 +31,7 @@ subtest 'bead add / remove' => sub {
     like $cpanfile, qr/^requires 'File::pushd', '>= 1.0, < 2';$/m;
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/Hash-MultiValue-/;
 
-    $app->cmd_ok($bead, "exec", "perl", "-MHash::MultiValue", "-e", "print 'ok'");
+    $app->run_ok("exec", "perl", "-MHash::MultiValue", "-e", "print 'ok'");
     is $app->stdout, "ok";
 
     $run_ok->("add", "--test", "Test::Fatal");
@@ -53,8 +52,8 @@ subtest 'bead add / remove' => sub {
 
 subtest 'a cpanfile that isn\'t UTF-8 (PER-116)' => sub {
     my $app = cli();
-    my $run_ok = sub { $app->cmd_ok($bead, @_) };
-    my $run_fails = sub { $app->cmd($bead, @_); isnt $app->exit_code, 0, "bead @_ fails" };
+    my $run_ok = sub { $app->run_ok(@_) };
+    my $run_fails = sub { $app->run(@_); isnt $app->exit_code, 0, "bead @_ fails" };
     # Perl source needn't be UTF-8: a Latin-1 comment must survive an edit, byte for byte
     $app->dir->child('cpanfile')->spew_raw("# caf\xe9 dependencies\nrequires 'Try::Tiny';\n");
     $run_ok->("add", "Hash::MultiValue");
@@ -71,7 +70,7 @@ subtest 'carmel add / remove are unknown commands, as in Carmel' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");
     for my $cmd (qw(add remove rm)) {
-        $app->cmd($bead, "carmel", $cmd, "Hash::MultiValue");
+        $app->run("carmel", $cmd, "Hash::MultiValue");
         is $app->exit_code, 255, "carmel $cmd dies, as Carmel's unknown command does";
         is $app->stderr, "Can't find command '$cmd': run `carmel help` to see the list of commands.\n";
     }
@@ -80,7 +79,7 @@ subtest 'carmel add / remove are unknown commands, as in Carmel' => sub {
     $app->dir->child('vendor/prefs')->mkpath;
     $app->dir->child('vendor/prefs/broken.yml')->spew("---\nmatch: [unclosed\n");
     for my $cmd (qw(add remove test-deps)) {
-        $app->cmd($bead, "carmel", $cmd, "Hash::MultiValue");
+        $app->run("carmel", $cmd, "Hash::MultiValue");
         is $app->exit_code, 255, "carmel $cmd with a broken recipe file";
         is $app->stderr, "Can't find command '$cmd': run `carmel help` to see the list of commands.\n";
     }

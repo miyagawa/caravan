@@ -8,7 +8,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $src = cli();
 my $root = $src->dir;
 
@@ -32,16 +31,16 @@ my $two = archive('Two', 'Bead::Test::UrlTwo');
 
 my $a = cli();
 $a->write_cpanfile("requires 'Bead::Test::UrlOne', url => '$one';\n");
-$a->cmd_ok($bead, "install");
+$a->run_ok("install");
 my $b = cli();
 $b->write_cpanfile("requires 'Bead::Test::UrlTwo', url => '$two';\n");
-$b->cmd_ok($bead, "install");
+$b->run_ok("install");
 
-$b->cmd($bead, "exec", "perl", "-MBead::Test::UrlTwo", "-e", "print Bead::Test::UrlTwo->from");
+$b->run("exec", "perl", "-MBead::Test::UrlTwo", "-e", "print Bead::Test::UrlTwo->from");
 is $b->stdout, "Two", "the second project has its own URL's build" or diag $b->stderr;
-$a->cmd($bead, "exec", "perl", "-MBead::Test::UrlOne", "-e", "print Bead::Test::UrlOne->from");
+$a->run("exec", "perl", "-MBead::Test::UrlOne", "-e", "print Bead::Test::UrlOne->from");
 is $a->stdout, "One", "and the first project still has its own" or diag $a->stderr;
-$a->cmd_ok($bead, "install");
+$a->run_ok("install");
 unlike $a->stdout . $a->stderr, qr/built 1/, "which it doesn't build again";
 
 # both in one project: one run fetches and unpacks two v1.0.tar.gz. Two dists, by their
@@ -49,8 +48,8 @@ unlike $a->stdout . $a->stderr, qr/built 1/, "which it doesn't build again";
 my $three = archive('Three', 'Bead::Test::UrlThree', 'App-Other');
 my $c = cli(clean => 1);
 $c->write_cpanfile("requires 'Bead::Test::UrlOne', url => '$one';\nrequires 'Bead::Test::UrlThree', url => '$three';\n");
-$c->cmd_ok($bead, "install");
-$c->cmd($bead, "exec", "perl", "-MBead::Test::UrlOne", "-MBead::Test::UrlThree", "-e", "print Bead::Test::UrlOne->from, Bead::Test::UrlThree->from");
+$c->run_ok("install");
+$c->run("exec", "perl", "-MBead::Test::UrlOne", "-MBead::Test::UrlThree", "-e", "print Bead::Test::UrlOne->from, Bead::Test::UrlThree->from");
 is $c->stdout, "OneThree", "two URLs with one file name in one install" or diag $c->stderr;
 like $c->dir->child('cpanfile.snapshot')->slurp, qr/^  App-Other-1\.0$/m, "named by their META";
 

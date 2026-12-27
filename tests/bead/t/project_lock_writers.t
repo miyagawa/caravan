@@ -9,10 +9,9 @@ use Time::HiRes qw(time sleep);
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Try::Tiny', '== 0.31';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 my $lockfile = $app->dir->child('.bead/lock');
 ok -e $lockfile, "install made the lock file";
 
@@ -36,7 +35,7 @@ sub hold_lock {
 for my $cmd (["test-deps"], ["audit", "--fix", "--offline"]) {
     my $pid = hold_lock(2);
     my $t = time;
-    $app->cmd($bead, @$cmd);
+    $app->run(@$cmd);
     my $took = time - $t;
     waitpid $pid, 0;
     like $app->stderr, qr/waiting for another bead to finish installing this project/, "bead @$cmd waits for the lock" or diag $app->stderr;
@@ -45,7 +44,7 @@ for my $cmd (["test-deps"], ["audit", "--fix", "--offline"]) {
 
 {
     my $pid = hold_lock(2);
-    $app->cmd($bead, "audit", "--offline");
+    $app->run("audit", "--offline");
     unlike $app->stderr, qr/waiting for another bead/, "bead audit (no --fix) doesn't wait";
     kill 'TERM', $pid;
     waitpid $pid, 0;

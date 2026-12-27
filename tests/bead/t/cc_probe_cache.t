@@ -5,7 +5,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 
 my $app = cli(clean => 1);
 my $mark = $app->dir->child("mark.txt");
@@ -21,9 +20,9 @@ WriteMakefile(NAME => 'Probe::Use', VERSION => '0.01');
 PL
 local $ENV{BEAD_TEST_MARK} = "$mark";
 # the probe runs in the background: give it a run to finish, then it's cached
-$app->cmd_ok($bead, "cpm", "install", "-L", "lib", "./Probe-Use-0.01");
+$app->run_ok("cpm", "install", "-L", "lib", "./Probe-Use-0.01");
 sleep 2;
-$app->cmd_ok($bead, "cpm", "install", "--reinstall", "-L", "lib", "./Probe-Use-0.01");
+$app->run_ok("cpm", "install", "--reinstall", "-L", "lib", "./Probe-Use-0.01");
 my @lines = $mark->lines({ chomp => 1 });
 like $lines[-1], qr{Bead/HasCompiler\.pm 1$}, "the second configure gets bead's answer";
 

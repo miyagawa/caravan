@@ -18,9 +18,9 @@ subtest 'upgrading a core module' => sub {
     plan skip_all => "core Time::Local is already 1.35 or newer" if $core{'Time::Local'} >= 1.35;
     my $app = cli();
     $app->write_cpanfile("requires 'Time::Local', '1.35';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Time-Local-1\.35$/m, "the upgrade is in the snapshot";
-    $app->cmd_ok($bead, "exec", "perl", "-MTime::Local", "-e", 'print $Time::Local::VERSION');
+    $app->run_ok("exec", "perl", "-MTime::Local", "-e", 'print $Time::Local::VERSION');
     is $app->stdout, "1.35", "exec loads it ahead of core";
 };
 
@@ -29,7 +29,7 @@ subtest 'upgrading a core module' => sub {
 subtest 'a core-satisfied requirement is quiet' => sub {
     my $app = cli(clean => 1);   # an empty build cache: a cached build would hide a rebuild
     $app->write_cpanfile("requires 'Digest::SHA';\nrequires 'Carp';\nrequires 'Try::Tiny';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     unlike $app->stdout . $app->stderr, qr/up to date|You have|Digest-SHA|Carp-/, "nothing said or built for core modules";
     unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/^  (?:Digest-SHA|Carp)-/m, "and nothing in the snapshot";
 };
@@ -39,13 +39,13 @@ subtest 'a core-satisfied requirement is quiet' => sub {
 subtest 'a core module this perl has too old' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Carp', '1.22';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/Carp/, "core-satisfied: not in the snapshot";
 
     # as if deploying on an older perl: the cpanfile now wants more than this core has
     my $newer = sprintf "%.2f", $core{Carp} + 0.5;
     $app->write_cpanfile("requires 'Carp', '$newer';\n");
-    $app->cmd($bead, "install", "--frozen");
+    $app->run("install", "--frozen");
     isnt $app->exit_code, 0, "--frozen refuses";
     like $app->stderr, qr/Carp >= \Q$newer\E .*doesn't record core modules, and this perl's core has Carp \Q$core{Carp}\E/, "and says why";
 };
@@ -56,7 +56,7 @@ subtest 'a core module this perl has too old' => sub {
 subtest 'core satisfies it: the first install keeps core, not CPAN\'s latest' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Time::Local';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/Time-Local/, "not in the snapshot";
 };
 
@@ -65,10 +65,10 @@ subtest 'core satisfies it: the first install keeps core, not CPAN\'s latest' =>
 subtest 'core in every perl the cpanfile allows' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'Carp', '1.22';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     my ($pin) = $app->dir->child('cpanfile.snapshot')->slurp =~ /^  (Carp-[\d.]+)$/m;
     ok $pin, "Carp is pinned";
-    $app->cmd_ok($bead, "exec", "perl", "-MCarp", "-e", 'print "Carp-$Carp::VERSION"');
+    $app->run_ok("exec", "perl", "-MCarp", "-e", 'print "Carp-$Carp::VERSION"');
     is $app->stdout, $pin, "exec loads the pin, not core's Carp";
 };
 
@@ -93,12 +93,12 @@ subtest 'an empty artifact repository builds what the oldest perl lacks, in one 
 subtest 'a release needing a newer perl than the cpanfile allows' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '== 3.24';\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0, "the lock fails";
     like $app->stderr, qr/HTML-Tagset-3\.24 needs perl 5\.010001; to keep an older release: requires 'HTML::Tagset', '< 3\.24'/, "naming the release and a way out";
     ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
     $app->write_cpanfile("requires 'perl', '5.010001';\nrequires 'HTML::Tagset', '== 3.24';\n");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
 };
 
 # PER-35: with no version that rules it out, the lock takes the newest release that runs on

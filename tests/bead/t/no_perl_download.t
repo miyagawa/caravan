@@ -5,14 +5,13 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 $app->write_cpanfile("requires 'Try::Tiny';\n");
 $app->write_file('.perl-version', "5.6.2\n");
 
 {
     local $ENV{BEAD_NO_PERL_DOWNLOAD} = 1;
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0, "install fails";
     like $app->stderr, qr/perl 5\.6\.2 isn't installed and BEAD_NO_PERL_DOWNLOAD is set/, "and says why";
     unlike $app->stderr, qr/installing it/, "without trying a download";

@@ -7,7 +7,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $d = $app->dir->child('vendor/Ld');
 $d->child('lib/Bead/Test')->mkpath;
@@ -22,31 +21,31 @@ my $write = sub {
     utime $t, $t, "$pm" or die $!;
 };
 my $says = sub {
-    $app->cmd($bead, "exec", "perl", "-MBead::Test::Ld", "-e", 'print Bead::Test::Ld->says, " ", $INC{"Bead/Test/Ld.pm"}');
+    $app->run("exec", "perl", "-MBead::Test::Ld", "-e", 'print Bead::Test::Ld->says, " ", $INC{"Bead/Test/Ld.pm"}');
     $app->stdout;
 };
 
 $write->("0.01", "one");
 $app->write_cpanfile("requires 'Bead::Test::Ld', url => 'file:vendor/Ld';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $says->(), qr/^one /;
 
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $app->stdout . $app->stderr, qr/all reused|Nothing to install|up to date/i, "an unchanged directory isn't built again" or diag $app->stdout, $app->stderr;
 
 $write->("0.01", "two");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $says->(), qr/^two /, "an edit is built, at the same version";
 
 # rolled out: the lib follows a rebuild at the same path
-$app->cmd_ok($bead, "install", "--local");
+$app->run_ok("install", "--local");
 like $says->(), qr{^two .*/local/lib/perl5/}, "exec loads the rolled-out lib";
 $write->("0.01", "three");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $says->(), qr{^three .*/local/lib/perl5/}, "which a rebuild at the same path refreshes";
 
 $write->("0.02", "four");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $says->(), qr{^four .*/local/lib/perl5/}, "and a new version";
 like $app->dir->child('cpanfile.snapshot')->slurp, qr/Bead::Test::Ld 0\.02/;
 

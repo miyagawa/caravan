@@ -16,7 +16,7 @@ $app->cmd_ok("git", "init", "-q", ".");
 
 # (bead add here would start a project at this Git root: add_new_project.t)
 for my $cmd (["install"], ["exec", "perl", "-e1"], ["package"]) {
-    $app->cmd($bead, @$cmd);
+    $app->run(@$cmd);
     isnt $app->exit_code, 0, "no project: bead $cmd->[0] fails";
     like $app->stderr, qr/needs a project.*\n.*bead init/s, "... and points to bead init";
     if ($cmd->[0] eq "exec") {
@@ -26,19 +26,19 @@ for my $cmd (["install"], ["exec", "perl", "-e1"], ["package"]) {
     }
 }
 # bead run doesn't need one: a script outside a project gets its own environment (PER-72)
-$app->cmd($bead, "run", "-e", "print qq{core\n}");
+$app->run("run", "-e", "print qq{core\n}");
 is $app->stdout, "core\n", "no project: bead run runs with core modules";
-$app->cmd($bead, "run", "--refresh", "-e", "print qq{core\n}");
+$app->run("run", "--refresh", "-e", "print qq{core\n}");
 is $app->stdout, "core\n";
 unlike $app->stderr, qr/Installed 0 dists|Up to date/, "... with no summary of an environment with no modules" or diag $app->stderr;
 ok !$app->dir->child('cpanfile')->exists, "bead run doesn't create a cpanfile";
 
-$app->cmd($bead, "install", "-L", "extlib", "File::pushd");
+$app->run("install", "-L", "extlib", "File::pushd");
 isnt $app->exit_code, 0, "install with modules fails";
 like $app->stderr, qr/bead lib install -l extlib File::pushd/, "... and points to bead lib install";
 
 $app->write_cpanfile("requires 'Try::Tiny';\n");
-$app->cmd($bead, "install", "Try::Tiny");
+$app->run("install", "Try::Tiny");
 isnt $app->exit_code, 0, "in a project, install Foo fails";
 like $app->stderr, qr/bead add Try::Tiny/, "... and points to bead add";
 
@@ -60,22 +60,22 @@ $app->cmd("sh", "-c", "cd sub && exec $bead exec perl -MTry::Tiny -e 'print qq{o
 is $app->stdout, "ok", "exec works from a subdirectory" or diag $app->stderr;
 
 $app->dir->child('local')->remove_tree({ safe => 0 });
-$app->cmd($bead, "install", "--local");
+$app->run("install", "--local");
 is $app->exit_code, 0 or diag $app->stderr;
 ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "--local copies the project";
 like $app->stderr, qr/^Copied \d+ dists? into /m;
 like $app->stderr, qr/^(Installed|Up to date)[^\n]*\n(?: [-+~][^\n]*\n)*Copied /m, "the copy is said after the summary" or diag $app->stderr;
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $app->stderr, qr/\AUp to date \(\d+ dists?\)\n\z/, "a no-op install says it's up to date, and no more" or diag $app->stderr;
-$app->cmd_ok($bead, "update");
+$app->run_ok("update");
 like $app->stderr, qr/\AUp to date \(\d+ dists?\)\n\z/, "... so does a no-op update" or diag $app->stderr;
 
-$app->cmd($bead, "cpm", "install", "-L", "extlib", "File::pushd");
+$app->run("cpm", "install", "-L", "extlib", "File::pushd");
 is $app->exit_code, 0 or diag $app->stderr;
 ok $app->dir->child('extlib/lib/perl5/File/pushd.pm')->exists, "bead cpm install -L DIR Foo installs Foo into DIR";
 unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/File-pushd/, "... without changing the snapshot";
 
-$app->cmd($bead, "add", "Cookie::Baker");
+$app->run("add", "Cookie::Baker");
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->dir->child('cpanfile')->slurp, qr/^requires 'Cookie::Baker';$/m, "bead add adds";
 

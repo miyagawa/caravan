@@ -8,7 +8,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 
@@ -34,7 +33,7 @@ for my $name (qw(one two)) {
 
 # built from a mirror's index
 $app->write_cpanfile("mirror 'file:one';\nrequires 'Bead::Test::UrlPause';\n");
-$app->cmd_ok($bead, 'install');
+$app->run_ok('install');
 
 # another project pins the release by a url on another mirror
 my $other = cli(clean => 1);
@@ -42,18 +41,18 @@ $other->dir->child('.state')->remove_tree({ safe => 0 });
 symlink $dir->child('.state'), $other->dir->child('.state') or die $!;
 my $url = "file://" . $dir->child('two/authors/id/L/LO/LOCAL/Bead-Test-UrlPause-1.tar.gz');
 $other->write_cpanfile("requires 'Bead::Test::UrlPause', url => '$url';\n");
-$other->cmd($bead, 'install');
+$other->run('install');
 is $other->exit_code, 0, "a url to the PAUSE release installs" or diag $other->stdout, $other->stderr;
 like $other->stdout . $other->stderr, qr/all reused|^Up to date/m, "with the build of it there is";
 like $other->dir->child('cpanfile.snapshot')->slurp, qr{pathname: L/LO/LOCAL/Bead-Test-UrlPause-1\.tar\.gz};
-$other->cmd($bead, "exec", "perl", "-MBead::Test::UrlPause", "-e", 'print $Bead::Test::UrlPause::VERSION');
+$other->run("exec", "perl", "-MBead::Test::UrlPause", "-e", 'print $Bead::Test::UrlPause::VERSION');
 is $other->stdout, "1";
 
 # and the other way: built by the url first, then asked for by name
 my $third = cli(clean => 1);
 $third->write_cpanfile("requires 'Bead::Test::UrlPause', url => '$url';\n");
-$third->cmd_ok($bead, 'install');
-$third->cmd_ok($bead, 'install');
+$third->run_ok('install');
+$third->run_ok('install');
 like $third->stdout . $third->stderr, qr/all reused|^Up to date/m, "a build made from the url is the pin's";
 
 done_testing;

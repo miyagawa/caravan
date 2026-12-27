@@ -25,9 +25,9 @@ my $probe = 'print join(",", map { eval "require $_; 1" ? $_ : () } qw(Try::Tiny
 
 subtest 'alternating installs and execs' => sub {
     my $app = project();
-    $app->cmd($bead, "install");
+    $app->run("install");
     is $app->exit_code, 0 or diag $app->stderr;
-    $app->cmd($bead, "install", "--cpanfile", "cpanfile.dev");
+    $app->run("install", "--cpanfile", "cpanfile.dev");
     is $app->exit_code, 0 or diag $app->stderr;
     ok $app->dir->child('cpanfile.snapshot')->exists, "the default's snapshot";
     ok $app->dir->child('cpanfile.dev.snapshot')->exists, "and FILE.snapshot";
@@ -38,79 +38,79 @@ subtest 'alternating installs and execs' => sub {
     my $dev_env = $app->dir->child('.bead/projects/cpanfile.dev/env.json')->slurp;
 
     for my $round (1, 2) {
-        $app->cmd($bead, "exec", "perl", "-e", $probe);
+        $app->run("exec", "perl", "-e", $probe);
         is $app->stdout, "Try::Tiny\n", "round $round: exec has the default's modules";
         is $app->stderr, "", "... and nothing to warn about";
-        $app->cmd($bead, "exec", "--cpanfile", "cpanfile.dev", "perl", "-e", $probe);
+        $app->run("exec", "--cpanfile", "cpanfile.dev", "perl", "-e", $probe);
         is $app->stdout, "Class::Tiny\n", "round $round: exec --cpanfile has the other's";
         is $app->stderr, "";
-        $app->cmd($bead, "exec", "--cpanfile=cpanfile.dev", "--", "perl", "-e", $probe);
+        $app->run("exec", "--cpanfile=cpanfile.dev", "--", "perl", "-e", $probe);
         is $app->stdout, "Class::Tiny\n", "--cpanfile=FILE, then --";
         {
             local $ENV{PERL_CARMEL_CPANFILE} = "cpanfile.dev";
-            $app->cmd($bead, "exec", "perl", "-e", $probe);
+            $app->run("exec", "perl", "-e", $probe);
             is $app->stdout, "Class::Tiny\n", "PERL_CARMEL_CPANFILE names it too";
         }
 
-        $app->cmd($bead, "run", "-e", $probe);
+        $app->run("run", "-e", $probe);
         is $app->stdout, "Try::Tiny\n";
         unlike $app->stderr, $notice, "round $round: run doesn't reinstall the default";
-        $app->cmd($bead, "run", "--cpanfile", "cpanfile.dev", "-e", $probe);
+        $app->run("run", "--cpanfile", "cpanfile.dev", "-e", $probe);
         is $app->stdout, "Class::Tiny\n";
         unlike $app->stderr, $notice, "... nor the other";
 
-        $app->cmd($bead, "install", "--cpanfile", "cpanfile.dev");
+        $app->run("install", "--cpanfile", "cpanfile.dev");
         is $app->exit_code, 0;
-        $app->cmd($bead, "install");
+        $app->run("install");
         is $app->exit_code, 0;
         is $app->dir->child('.bead/env.json')->slurp, $default_env, "round $round: switching back leaves the default's state as it was";
         is $app->dir->child('.bead/projects/cpanfile.dev/env.json')->slurp, $dev_env, "... and the other's";
     }
 
-    $app->cmd($bead, "list", "--cpanfile", "cpanfile.dev");
+    $app->run("list", "--cpanfile", "cpanfile.dev");
     like $app->stdout, qr/Class::Tiny/, "list --cpanfile";
     unlike $app->stdout, qr/Try::Tiny/;
-    $app->cmd($bead, "show", "--cpanfile", "cpanfile.dev", "Class::Tiny");
+    $app->run("show", "--cpanfile", "cpanfile.dev", "Class::Tiny");
     is $app->exit_code, 0, "show --cpanfile" or diag $app->stderr;
 
     # add and remove edit the file named, and install it
-    $app->cmd($bead, "add", "--cpanfile", "cpanfile.dev", "Hash::MultiValue");
+    $app->run("add", "--cpanfile", "cpanfile.dev", "Hash::MultiValue");
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->dir->child('cpanfile.dev')->slurp, qr/Hash::MultiValue/, "add --cpanfile edits that file";
     unlike $app->dir->child('cpanfile')->slurp, qr/Hash::MultiValue/, "... not the project's cpanfile";
     like $app->dir->child('cpanfile.dev.snapshot')->slurp, qr/Hash-MultiValue-/;
     unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/Hash-MultiValue-/;
-    $app->cmd($bead, "exec", "perl", "-e", "require Hash::MultiValue");
+    $app->run("exec", "perl", "-e", "require Hash::MultiValue");
     isnt $app->exit_code, 0, "the default's exec doesn't have it";
-    $app->cmd($bead, "remove", "--cpanfile", "cpanfile.dev", "Hash::MultiValue");
+    $app->run("remove", "--cpanfile", "cpanfile.dev", "Hash::MultiValue");
     is $app->exit_code, 0 or diag $app->stderr;
     unlike $app->dir->child('cpanfile.dev')->slurp, qr/Hash::MultiValue/, "remove --cpanfile";
 
     # a changed file: exec says which, and what to run
     $app->write_file("cpanfile.dev", "requires 'Class::Tiny';\nrequires 'Hash::MultiValue';\n");
-    $app->cmd($bead, "exec", "--cpanfile", "cpanfile.dev", "perl", "-e1");
+    $app->run("exec", "--cpanfile", "cpanfile.dev", "perl", "-e1");
     like $app->stderr, qr/cpanfile\.dev has changed since the last `bead install --cpanfile cpanfile\.dev`/;
-    $app->cmd($bead, "exec", "perl", "-e1");
+    $app->run("exec", "perl", "-e1");
     is $app->stderr, "", "the default's exec doesn't warn about the other file";
 };
 
 subtest 'never another file\'s environment' => sub {
     my $app = project();
-    $app->cmd_ok($bead, "install");
-    $app->cmd($bead, "exec", "--cpanfile", "cpanfile.dev", "perl", "-e", $probe);
+    $app->run_ok("install");
+    $app->run("exec", "--cpanfile", "cpanfile.dev", "perl", "-e", $probe);
     isnt $app->exit_code, 0, "the other file isn't installed: exec fails";
     like $app->stderr, qr/cpanfile\.dev in this project isn't installed yet .*run `bead install --cpanfile cpanfile\.dev` first/;
     is $app->stdout, "", "... rather than run with the default's modules";
 
-    $app->cmd($bead, "exec", "--cpanfile", "nope", "perl", "-e1");
+    $app->run("exec", "--cpanfile", "nope", "perl", "-e1");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/--cpanfile nope: there's no /, "a missing file is an error";
 
-    $app->cmd($bead, "run", "--cpanfile", "cpanfile.dev", "-e", $probe);
+    $app->run("run", "--cpanfile", "cpanfile.dev", "-e", $probe);
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->stderr, qr/^bead run: the project isn't installed yet; installing the project first, writing cpanfile\.dev\.snapshot/m;
     is $app->stdout, "Class::Tiny\n", "run --cpanfile installs that file first";
-    $app->cmd($bead, "run", "-e", $probe);
+    $app->run("run", "-e", $probe);
     is $app->stdout, "Try::Tiny\n";
     unlike $app->stderr, $notice, "and the default stays installed";
 };
@@ -118,25 +118,25 @@ subtest 'never another file\'s environment' => sub {
 subtest 'from a subdirectory' => sub {
     my $app = project();
     $app->dir->child('sub')->mkpath;
-    $app->cmd_in_dir('sub', $bead, "install");
+    $app->run_in_dir('sub', "install");
     is $app->exit_code, 0 or diag $app->stderr;
-    $app->cmd_in_dir('sub', $bead, "install", "--cpanfile", "../cpanfile.dev");
+    $app->run_in_dir('sub', "install", "--cpanfile", "../cpanfile.dev");
     is $app->exit_code, 0 or diag $app->stderr;
     ok $app->dir->child('.bead/projects/cpanfile.dev/env.json')->exists, "the state is at the project's root";
     ok !$app->dir->child('sub/.bead')->exists, "... not in the subdirectory";
     my $default_env = $app->dir->child('.bead/env.json')->slurp;
     for my $round (1, 2) {
-        $app->cmd_in_dir('sub', $bead, "exec", "--cpanfile", "../cpanfile.dev", "perl", "-e", $probe);
+        $app->run_in_dir('sub', "exec", "--cpanfile", "../cpanfile.dev", "perl", "-e", $probe);
         is $app->stdout, "Class::Tiny\n", "round $round: exec --cpanfile ../FILE";
-        $app->cmd_in_dir('sub', $bead, "exec", "perl", "-e", $probe);
+        $app->run_in_dir('sub', "exec", "perl", "-e", $probe);
         is $app->stdout, "Try::Tiny\n", "round $round: exec from the subdirectory";
         {
             local $ENV{PERL_CARMEL_CPANFILE} = "../cpanfile.dev";
-            $app->cmd_in_dir('sub', $bead, "run", "-e", $probe);
+            $app->run_in_dir('sub', "run", "-e", $probe);
             is $app->stdout, "Class::Tiny\n", "a relative PERL_CARMEL_CPANFILE is from where bead runs";
             unlike $app->stderr, $notice;
         }
-        $app->cmd_in_dir('sub', $bead, "run", "-e", $probe);
+        $app->run_in_dir('sub', "run", "-e", $probe);
         unlike $app->stderr, $notice, "round $round: no reinstall";
     }
     is $app->dir->child('.bead/env.json')->slurp, $default_env, "the default's state is as it was";
@@ -167,34 +167,34 @@ SH
 
 subtest 'a rollout clash is refused' => sub {
     my $app = project();
-    $app->cmd_ok($bead, "install");
-    $app->cmd_ok($bead, "install", "--cpanfile", "cpanfile.dev");
-    $app->cmd($bead, "install", "--frozen", "--local");
+    $app->run_ok("install");
+    $app->run_ok("install", "--cpanfile", "cpanfile.dev");
+    $app->run("install", "--frozen", "--local");
     is $app->exit_code, 0 or diag $app->stderr;
     is $app->dir->child('local/.bead-cpanfile')->slurp, "cpanfile\n", "the rollout records its cpanfile";
 
-    $app->cmd($bead, "install", "--frozen", "--local", "--cpanfile", "cpanfile.dev");
+    $app->run("install", "--frozen", "--local", "--cpanfile", "cpanfile.dev");
     isnt $app->exit_code, 0, "another cpanfile's rollout into local/ fails";
     like $app->stderr, qr/local holds the modules copied from cpanfile; not replacing them with cpanfile\.dev's\. A project has one local\//;
     ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "local/ is as it was";
     ok !$app->dir->child('local/lib/perl5/Class/Tiny.pm')->exists;
 
     # an install of the other file leaves local/ alone, and its exec doesn't use it
-    $app->cmd($bead, "install", "--cpanfile", "cpanfile.dev");
+    $app->run("install", "--cpanfile", "cpanfile.dev");
     is $app->exit_code, 0 or diag $app->stderr;
     ok !$app->dir->child('local/lib/perl5/Class/Tiny.pm')->exists, "install --cpanfile doesn't sync another's local/";
 
     # no directory of its own for the other file (PER-207)
-    $app->cmd($bead, "install", "--frozen", "--cpanfile", "cpanfile.dev", "-L", "extlib");
+    $app->run("install", "--frozen", "--cpanfile", "cpanfile.dev", "-L", "extlib");
     is $app->exit_code, 2, "install --cpanfile FILE -L DIR is refused";
     ok !$app->dir->child('extlib')->exists;
 
-    $app->cmd($bead, "install", "--frozen", "--local");
+    $app->run("install", "--frozen", "--local");
     is $app->exit_code, 0, "the default's own rollout still updates" or diag $app->stderr;
 
     # local/ goes to the other file once it's removed
     $app->dir->child('local')->remove_tree({ safe => 0 });
-    $app->cmd($bead, "install", "--frozen", "--local", "--cpanfile", "cpanfile.dev");
+    $app->run("install", "--frozen", "--local", "--cpanfile", "cpanfile.dev");
     is $app->exit_code, 0, "with local/ gone, the other cpanfile's --local takes it" or diag $app->stderr;
     is $app->dir->child('local/.bead-cpanfile')->slurp, "cpanfile.dev\n";
     ok $app->dir->child('local/lib/perl5/Class/Tiny.pm')->exists;

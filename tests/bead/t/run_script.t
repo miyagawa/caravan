@@ -16,42 +16,42 @@ my $probe = 'print eval { require Try::Tiny; 1 } ? "Try::Tiny $Try::Tiny::VERSIO
 # outside a project
 my $app = cli(clean => 1);
 $app->write_file("app.pl", $block->("requires 'Try::Tiny', '0.30';\n") . "$probe\n");
-$app->cmd($bead, "run", "app.pl", "a", "b");
+$app->run("run", "app.pl", "a", "b");
 is $app->exit_code, 0 or diag $app->stderr;
 is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=a b\n", "the block's modules, and only those; stdout is the script's";
 like $app->stderr, qr/Try-Tiny/, "the install reports on stderr";
 ok !$app->dir->child("cpanfile")->exists && !$app->dir->child(".bead")->exists, "nothing written next to the script";
 
-$app->cmd($bead, "run", "app.pl");
+$app->run("run", "app.pl");
 is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "a second run";
 is $app->stderr, "", "a second run uses the cached environment";
 
-$app->cmd($bead, "run", "--refresh", "app.pl");
+$app->run("run", "--refresh", "app.pl");
 is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n";
 like $app->stderr, qr/^Installed \d+ dists? in /m, "--refresh resolves again";
 
-$app->cmd($bead, "run", "--with", "Class::Tiny", "app.pl");
+$app->run("run", "--with", "Class::Tiny", "app.pl");
 is $app->stdout, "Try::Tiny 0.32\nClass::Tiny\nargs=\n", "--with adds to the block";
 
 # =for cpanfile, compact: one line, or a paragraph
 $app->write_file("one.pl", "=for cpanfile Try::Tiny>=0.30 Class::Tiny\n\n=cut\n\n$probe\n");
-$app->cmd($bead, "run", "one.pl");
+$app->run("run", "one.pl");
 is $app->exit_code, 0 or diag $app->stderr;
 is $app->stdout, "Try::Tiny 0.32\nClass::Tiny\nargs=\n", "=for cpanfile on one line";
 $app->write_file("para.pl", "=for cpanfile\nTry::Tiny >= 0.30, < 1\n\n=cut\n\n$probe\n");
-$app->cmd($bead, "run", "para.pl");
+$app->run("run", "para.pl");
 is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "=for cpanfile as a paragraph, a range with spaces";
 
 $app->write_file("plain.pl", "$probe\n");
-$app->cmd($bead, "run", "plain.pl");
+$app->run("run", "plain.pl");
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->stdout, qr/^no Try::Tiny$/m, "outside a project, a script without a block gets core modules only";
 
-$app->cmd($bead, "run", "--with", "Try::Tiny==0.31", "-e", 'print "$Try::Tiny::VERSION\n" if require Try::Tiny');
+$app->run("run", "--with", "Try::Tiny==0.31", "-e", 'print "$Try::Tiny::VERSION\n" if require Try::Tiny');
 is $app->stdout, "0.31\n", "--with a version range, with -e";
 
 $app->write_file("exit.pl", $block->("") . "exit 3;\n");
-$app->cmd($bead, "run", "exit.pl");
+$app->run("run", "exit.pl");
 is $app->exit_code, 3, "the script's exit code";
 
 # the shebang form: perl would hand a #! that isn't perl's back to it, so bead loads the script itself
@@ -69,12 +69,12 @@ like $app->stdout, qr{^\./tool \S+\nTry::Tiny 0\.32\nno Class::Tiny\nargs=x\n\z}
 # inside a project: a block wins over the project; a plain script is the project's (--with alone adds to the project: run_with_project.t)
 my $proj = cli();
 $proj->write_cpanfile("requires 'Class::Tiny';\n");
-$proj->cmd_ok($bead, "install");
+$proj->run_ok("install");
 $proj->write_file("app.pl", $block->("requires 'Try::Tiny';\n") . "$probe\n");
-$proj->cmd($bead, "run", "app.pl");
+$proj->run("run", "app.pl");
 is $proj->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "in a project, a script's block is its environment, without the project's modules";
 $proj->write_file("plain.pl", "$probe\n");
-$proj->cmd($bead, "run", "plain.pl");
+$proj->run("run", "plain.pl");
 is $proj->stdout, "no Try::Tiny\nClass::Tiny\nargs=\n", "a plain script runs with the project's modules";
 
 done_testing;

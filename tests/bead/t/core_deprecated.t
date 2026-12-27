@@ -10,7 +10,6 @@ use Bead::Test::CLI 'bead';
 use Config;
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 
 require Text::Abbrev;
 plan skip_all => "Text::Abbrev isn't in this perl's own lib"
@@ -31,14 +30,14 @@ local $ENV{PERL5OPT} = "-I$wrap/lib -MBeadTestDeprecate";
 # a cache of its own: bead caches each perl's Module::CoreList answers
 my $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Text::Abbrev';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Text-Abbrev-1\.02$/m, "the snapshot pins it";
 
-$app->cmd_ok($bead, "exec", "perl", "-MText::Abbrev", "-e", 'print $INC{"Text/Abbrev.pm"}');
+$app->run_ok("exec", "perl", "-MText::Abbrev", "-e", 'print $INC{"Text/Abbrev.pm"}');
 unlike $app->stdout, qr/^\Q$Config{privlibexp}\E/, "exec loads the project's copy, not core's" or diag $app->stdout;
 like $app->stdout, qr/Text\/Abbrev\.pm$/;
 
 # --frozen installs it from the snapshot
-$app->cmd_ok($bead, "install", "--frozen");
+$app->run_ok("install", "--frozen");
 
 done_testing;

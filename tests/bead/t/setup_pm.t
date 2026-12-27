@@ -5,12 +5,11 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 my $dir = $app->dir;
 
 $app->write_cpanfile("requires 'Try::Tiny', '== 0.30';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 ok -f $dir->child('.bead/Bead/Setup.pm'), "install writes it";
 
 my $perl = sub {
@@ -28,7 +27,7 @@ is scalar(`cd $dir && $^X -I.bead app.pl 2>&1`), "0.30";
 
 # it follows the snapshot
 $app->write_cpanfile("requires 'Try::Tiny', '== 0.31';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $perl->('require Try::Tiny; print $Try::Tiny::VERSION'), "0.31", "rewritten by the next install";
 
 done_testing;

@@ -7,12 +7,11 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 
 my $app = cli(clean => 1);
 my $snapfile = $app->dir->child('cpanfile.snapshot');
 $app->write_cpanfile("requires 'Test::Fatal';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 
 my $snap = $snapfile->slurp;
 like $snap, qr/^  Test-Fatal-/m, "Test-Fatal is pinned";
@@ -30,18 +29,18 @@ $snap =~ s/^(  Test-Fatal-\S+\n(?:    .*\n)*?    requirements:\n)/$1      Class:
 $snapfile->spew($snap);
 
 for my $run (1, 2) {
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     unlike $app->stdout, qr/Class-Method-Modifiers/, "run $run: nothing installs it here";
     my $now = $snapfile->slurp;
     like $now, qr/^  Class-Method-Modifiers-2\.15$/m, "run $run: the other platform's pin stays";
     like $now, qr/^  Test-Fatal-\S+\n(?:    .*\n)*?      Class::Method::Modifiers 2\.15$/m, "run $run: and so does the edge to it";
 }
 
-$app->cmd_ok($bead, "install", "--frozen");
+$app->run_ok("install", "--frozen");
 
 # the cpanfile drops Test::Fatal: what only it reached goes too
 $app->write_cpanfile("requires 'Try::Tiny';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 unlike $snapfile->slurp, qr/Class-Method-Modifiers/, "a dropped requirement lets it go";
 
 done_testing;

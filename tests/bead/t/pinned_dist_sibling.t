@@ -56,7 +56,7 @@ sub version_in {
 }
 
 my $lib = File::Temp::tempdir(CLEANUP => 1);
-$app->cmd_ok($bead, qw(lib install -L), $lib, @mirror, 'Bead::Test::Pair@1', 'Bead::Test::Pair::Util');
+$app->run_ok(qw(lib install -L), $lib, @mirror, 'Bead::Test::Pair@1', 'Bead::Test::Pair::Util');
 is_deeply dists($lib), ['Bead-Test-Pair-1'], "bead lib install: one release of the dist" or diag $app->stderr;
 is version_in($lib, 'Bead::Test::Pair::Util'), 1, "Pair::Util from Pair-1";
 
@@ -66,7 +66,7 @@ is_deeply dists($lib), ['Bead-Test-Pair-1', 'Bead-Test-PairUser-1'], "bead cpm i
 is version_in($lib, 'Bead::Test::Pair::Util'), 1, "Pair::Util from Pair-1";
 
 $lib = File::Temp::tempdir(CLEANUP => 1);
-$app->cmd_ok($bead, qw(lib install -L), $lib, @mirror, 'Bead::Test::Pair@1', 'Bead::Test::Pair::Extra');
+$app->run_ok(qw(lib install -L), $lib, @mirror, 'Bead::Test::Pair@1', 'Bead::Test::Pair::Extra');
 ok -f "$lib/lib/perl5/Bead/Test/Pair/Extra.pm", "a package Pair-1 lacks comes from Pair-2" or diag $app->stderr;
 
 done_testing;

@@ -38,15 +38,15 @@ subtest 'BEAD_DEFAULT_INDEX: bead lib install' => sub {
     # a directory, taken against the working directory
     local $ENV{BEAD_DEFAULT_INDEX} = "envpan";
     my $lib = File::Temp::tempdir(CLEANUP => 1);
-    $app->cmd($bead, 'lib', 'install', '-L', $lib, 'Bead::Test::EnvMirrored');
+    $app->run('lib', 'install', '-L', $lib, 'Bead::Test::EnvMirrored');
     is $app->exit_code, 0, "installs from BEAD_DEFAULT_INDEX" or diag $app->stderr;
     ok -f "$lib/lib/perl5/Bead/Test/EnvMirrored.pm";
 
-    $app->cmd($bead, 'lib', 'install', '--default-index', $dir->child('otherpan'), '-L', $lib, 'Bead::Test::EnvMirrored');
+    $app->run('lib', 'install', '--default-index', $dir->child('otherpan'), '-L', $lib, 'Bead::Test::EnvMirrored');
     isnt $app->exit_code, 0, "--default-index wins over it";
     like $app->stderr, qr/Couldn't find module or a distribution Bead::Test::EnvMirrored/ or diag $app->stderr;
 
-    $app->cmd($bead, 'lib', 'install', '-i', $dir->child('otherpan'), '-L', $lib, 'Bead::Test::EnvOther', 'Bead::Test::EnvMirrored');
+    $app->run('lib', 'install', '-i', $dir->child('otherpan'), '-L', $lib, 'Bead::Test::EnvOther', 'Bead::Test::EnvMirrored');
     is $app->exit_code, 0, "-i adds an index ahead of the default" or diag $app->stderr;
     ok -f "$lib/lib/perl5/Bead/Test/EnvOther.pm";
 };
@@ -55,9 +55,9 @@ subtest 'BEAD_INDEX and BEAD_DEFAULT_INDEX: a project' => sub {
     local $ENV{BEAD_DEFAULT_INDEX} = "envpan";
     local $ENV{BEAD_INDEX} = $dir->child('otherpan')->stringify;
     $app->write_cpanfile("requires 'Bead::Test::EnvMirrored';\nrequires 'Bead::Test::EnvOther';\n");
-    $app->cmd($bead, 'install');
+    $app->run('install');
     is $app->exit_code, 0, "installs from both" or diag $app->stderr;
-    $app->cmd($bead, "exec", "perl", "-MBead::Test::EnvMirrored", "-MBead::Test::EnvOther", "-e", 'print $Bead::Test::EnvMirrored::VERSION');
+    $app->run("exec", "perl", "-MBead::Test::EnvMirrored", "-MBead::Test::EnvOther", "-e", 'print $Bead::Test::EnvMirrored::VERSION');
     is $app->stdout, "1";
 };
 
@@ -79,7 +79,7 @@ subtest 'BEAD_MIRROR and BEAD_MIRROR_ONLY are gone' => sub {
     $app->cmd("env", "BEAD_MIRROR=envpan", $bead, 'cpanm', '-L', $lib, 'Bead::Test::EnvMirrored');
     is $app->exit_code, 2, "bead cpanm too";
     like $app->stdout . $app->stderr, qr/BEAD_MIRROR is gone: name the mirror with --mirror URL/ or diag $app->stdout, $app->stderr;
-    $app->cmd($bead, 'lib', 'install', '--mirror', 'envpan', '-L', $lib, 'Bead::Test::EnvMirrored');
+    $app->run('lib', 'install', '--mirror', 'envpan', '-L', $lib, 'Bead::Test::EnvMirrored');
     isnt $app->exit_code, 0;
     like $app->stderr, qr/bead lib install --mirror is gone: -i URL \(--index\)/ or diag $app->stderr;
 };
@@ -87,7 +87,7 @@ subtest 'BEAD_MIRROR and BEAD_MIRROR_ONLY are gone' => sub {
 subtest 'the front ends: their own --mirror' => sub {
     local $ENV{BEAD_DEFAULT_INDEX} = "envpan";
     my $lib = File::Temp::tempdir(CLEANUP => 1);
-    $app->cmd($bead, 'cpanm', '-n', '--mirror-only', '--mirror', $dir->child('otherpan'), '-L', $lib, 'Bead::Test::EnvOther');
+    $app->run('cpanm', '-n', '--mirror-only', '--mirror', $dir->child('otherpan'), '-L', $lib, 'Bead::Test::EnvOther');
     is $app->exit_code, 0, "--mirror" or diag $app->stdout, $app->stderr;
     ok -f "$lib/lib/perl5/Bead/Test/EnvOther.pm";
     $app->cmd("env", "-u", "CI", $bead, 'cpm', 'install', '--mirror-only', '--mirror', $dir->child('otherpan'), '-L', $lib, 'Bead::Test::EnvOther');

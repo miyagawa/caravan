@@ -6,7 +6,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 
@@ -22,19 +21,19 @@ my $text = "File: 02packages.details.txt\nLine-Count: 1\n\n" . sprintf("%-40s %s
 gzip \$text => $dir->child('darkpan/modules/02packages.details.txt.gz')->stringify or die $GzipError;
 
 $app->write_cpanfile("requires 'Bead::Test::OwnMirror', mirror => 'file:darkpan';\n");
-$app->cmd($bead, "install");
+$app->run("install");
 is $app->exit_code, 0 or diag $app->stderr;
 like $dir->child('cpanfile.snapshot')->slurp, qr{pathname: L/LO/LOCAL/Bead-Test-OwnMirror-1\.tar\.gz}, "found on the module's mirror";
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::OwnMirror", "-e", 'print $Bead::Test::OwnMirror::VERSION');
+$app->run_ok("exec", "perl", "-MBead::Test::OwnMirror", "-e", 'print $Bead::Test::OwnMirror::VERSION');
 is $app->stdout, "1";
 
 # nothing built or downloaded yet (another machine): the snapshot's release downloads from
 # that mirror too
 $dir->child('.state')->remove_tree({ safe => 0 });
 $dir->child('local')->remove_tree({ safe => 0 });
-$app->cmd($bead, "install");
+$app->run("install");
 is $app->exit_code, 0 or diag $app->stderr;
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::OwnMirror", "-e", 'print $Bead::Test::OwnMirror::VERSION');
+$app->run_ok("exec", "perl", "-MBead::Test::OwnMirror", "-e", 'print $Bead::Test::OwnMirror::VERSION');
 is $app->stdout, "1";
 
 done_testing;

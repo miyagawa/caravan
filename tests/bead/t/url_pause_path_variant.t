@@ -12,7 +12,6 @@ use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Socket::INET;
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 my $files = Path::Tiny->tempdir;
 my $seen = $files->child('requests');
 my $path = 'authors/id/L/LO/LOCAL/Bead-Test-UrlVar-1.tar.gz';
@@ -70,31 +69,31 @@ sub project {
 }
 sub from {
     my $p = shift;
-    $p->cmd($bead, "exec", "perl", "-MBead::Test::UrlVar", "-e", "print Bead::Test::UrlVar->from");
+    $p->run("exec", "perl", "-MBead::Test::UrlVar", "-e", "print Bead::Test::UrlVar->from");
     $p->stdout;
 }
 sub asked { $seen->exists ? scalar(grep m{Bead-Test-UrlVar}, $seen->lines) : 0 }
 
 # the release, from a mirror's index; then another host's archive of that name
 $app->write_cpanfile("mirror 'file:$one';\nrequires 'Bead::Test::UrlVar';\n");
-$app->cmd_ok($bead, 'install');
+$app->run_ok('install');
 my $c = project();
 $c->write_cpanfile("requires 'Bead::Test::UrlVar', url => '$host/other/$path';\n");
-$c->cmd_ok($bead, 'install');
+$c->run_ok('install');
 is from($c), "other", "the other host's archive has its own build";
 is asked(), 1, "fetched once";
-$c->cmd_ok($bead, 'install');
+$c->run_ok('install');
 is asked(), 1, "and not again: the download cache has it";
 
 subtest "the url's build isn't the release's to anyone else" => sub {
     # only the other host's archive has this module: the mirror's index doesn't know it
     my $g = project();
     $g->write_cpanfile("mirror 'file:$one';\nrequires 'Bead::Test::UrlVarExtra';\n");
-    $g->cmd($bead, 'install');
+    $g->run('install');
     isnt $g->exit_code, 0, "a module only the url's archive has isn't found by name" or diag $g->stdout, $g->stderr;
     my $h = project();
     $h->write_cpanfile("mirror 'file:$one';\nrequires 'Bead::Test::UrlVar';\n");
-    $h->cmd_ok($bead, 'install');
+    $h->run_ok('install');
     is from($h), "one", "and the release by name is the release";
 };
 
@@ -103,20 +102,20 @@ subtest '--cached asks no host' => sub {
     # another host
     my $k = project();
     $k->write_cpanfile("mirror 'file:$one';\nrequires 'Bead::Test::UrlVar';\n");
-    $k->cmd_ok($bead, 'install');
-    $k->cmd_ok($bead, 'package');
+    $k->run_ok('install');
+    $k->run_ok('package');
     ok $k->dir->child("vendor/cache/$path")->is_file, "vendor/cache has the archive";
     $k->write_cpanfile("requires 'Bead::Test::UrlVar', url => '$host/same/$path';\n");
     $k->dir->child('local')->remove_tree({ safe => 0 });
     my $before = asked();
-    $k->cmd($bead, 'install', '--cached');
+    $k->run('install', '--cached');
     is $k->exit_code, 0, "installs with the archive in vendor/cache" or diag $k->stdout, $k->stderr;
     is from($k), "one";
     is asked(), $before, "without a request to the url's host";
     # nor when the archive is nowhere: the build isn't taken for the url's unchecked
     $k->dir->child("vendor/cache/$path")->remove;
     $k->dir->child('local')->remove_tree({ safe => 0 });
-    $k->cmd($bead, 'install', '--cached');
+    $k->run('install', '--cached');
     isnt $k->exit_code, 0, "with the archive nowhere, it fails";
     is asked(), $before, "and still asks no host" or diag $k->stdout, $k->stderr;
 };

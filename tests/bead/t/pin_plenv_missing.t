@@ -7,7 +7,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use Config;
 
-my $bead = Bead::Test::bead_bin();
 
 my $app = cli(clean => 1);
 my $state = $app->dir->child(".state");
@@ -26,7 +25,7 @@ chmod 0755, $plenv->child("shims/perl");
 $app->write_file(".perl-version", "5.99\n");
 local $ENV{PLENV_ROOT} = "$plenv";
 local $ENV{PATH} = "$plenv/shims:$ENV{PATH}";
-$app->cmd($bead, "cpanm", "-L", "local", "Try::Tiny");
+$app->run("cpanm", "-L", "local", "Try::Tiny");
 is $app->exit_code, 0, "bead cpanm runs on bead's pinned perl" or diag $app->stderr;
 unlike $app->stderr, qr/failed to report its configuration/;
 ok $app->dir->child("local/lib/perl5/Try/Tiny.pm")->exists;

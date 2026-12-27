@@ -7,7 +7,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 
 my $app = cli(clean => 1);
 $app->write_cpanfile(<<'CF');
@@ -18,27 +17,27 @@ feature 'tf', 'Test::Fatal' => sub {
 CF
 my $snap = sub { $app->dir->child('cpanfile.snapshot')->slurp };
 my $has = sub {
-    $app->cmd($bead, "exec", "perl", "-e", 'print eval { require Test::Fatal; 1 } ? "yes" : "no"');
+    $app->run("exec", "perl", "-e", 'print eval { require Test::Fatal; 1 } ? "yes" : "no"');
     $app->stdout;
 };
 
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $snap->(), qr/^  Test-Fatal-/m, "the snapshot pins the feature";
 is $has->(), "no", "but it isn't installed";
 
-$app->cmd_ok($bead, "install", "--feature", "tf");
+$app->run_ok("install", "--feature", "tf");
 is $has->(), "yes", "--feature tf";
 
-$app->cmd_ok($bead, "update");
+$app->run_ok("update");
 is $has->(), "yes", "bead update keeps it";
 
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $has->(), "no", "a plain bead install drops it";
 
-$app->cmd_ok($bead, "install", "--all-features");
+$app->run_ok("install", "--all-features");
 is $has->(), "yes", "--all-features";
 
-$app->cmd($bead, "install", "--feature", "nope");
+$app->run("install", "--feature", "nope");
 isnt $app->exit_code, 0, "an unknown feature";
 like $app->stderr, qr/^error: the cpanfile has no feature .nope. \(its features: tf\)$/m, "in the main CLI's style" or diag $app->stderr;
 

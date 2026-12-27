@@ -68,7 +68,7 @@ is scalar(@runs), 1, "Bead-Test-Counted-1 was configured once";
 like $dir->child('b.err')->slurp, qr/Waiting for another process building Bead-Test-Counted-1/, "b waited for a's build";
 like $dir->child('b.err')->slurp, qr/Using prebuilt Bead-Test-Counted-1/, "b used a's artifact";
 for my $p (qw(a b)) {
-    $app->cmd_in_dir($p, $bead, "exec", "perl", "-MBead::Test::Counted", "-e", 'print $Bead::Test::Counted::VERSION');
+    $app->run_in_dir($p, "exec", "perl", "-MBead::Test::Counted", "-e", 'print $Bead::Test::Counted::VERSION');
     is $app->stdout, "1", "$p has it";
 }
 my @lib = map { $_->children } grep { -d } map { $_->children } $dir->child('.state/bead-home/builds')->children;

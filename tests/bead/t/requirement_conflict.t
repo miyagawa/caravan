@@ -14,7 +14,6 @@ use File::Temp ();
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 
 # what the run left in the project: the harness's .state and the project lock aside
 my $files = sub {
@@ -31,7 +30,7 @@ my $fails = sub {
     my($cf, $args, $msg, $name) = @_;
     my $app = cli(clean => 1);
     $app->write_cpanfile($cf);
-    $app->cmd($bead, @$args);
+    $app->run(@$args);
     isnt $app->exit_code, 0, "$name: fails";
     like $app->stderr, $msg, "$name: says why";
     is $files->($app), "cpanfile", "$name: writes nothing" or diag $app->stderr;
@@ -89,7 +88,7 @@ my $needs = dist("Bead-NeedsConflict", "use ExtUtils::MakeMaker; WriteMakefile(N
 {
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::Conflict', url => 'file://$conflict_dist';\nrequires 'Bead::NeedsConflict', url => 'file://$needs';\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0, "a dist's conflicting phases: fails";
     my $err = $app->stderr;
     my $msg = qr/Bead-Conflict-0\.01: conflicting requirements for Bead::Nowhere: build requires >= 2, and runtime requires == 1\.0 \(exact specification 1\.0 outside of range '2'\)/;

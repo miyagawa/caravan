@@ -16,10 +16,10 @@ $managed->child("perl")->spew("#!/bin/sh\nexec $^X \"\$@\"\n");
 chmod 0755, $managed->child("perl");
 
 $app->write_cpanfile("requires 'perl', '5.098';\nrequires 'Try::Tiny';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 $app->dir->child("sub")->mkpath;
 
-$app->cmd($bead, "exec", "which", "perl");
+$app->run("exec", "which", "perl");
 like $app->stdout, qr{perls/5\.98\.0\.1/bin/perl$}m, "exec at the root: the perl the cpanfile requires";
 # cmd_in_dir's environment puts BEAD_HOME under the directory it runs in: keep the project's
 $app->cmd_in_dir("sub", "env", "BEAD_HOME=" . $app->dir->child(".state/bead-home"), $bead, "exec", "which", "perl");

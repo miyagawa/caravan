@@ -5,7 +5,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 my $dir = $app->dir;
 
@@ -29,22 +28,22 @@ $dir->child('common/cpanfile')->spew("requires 'Bead::Test::Fu', url => 'file:pa
 $dir->child('app')->mkpath;
 symlink "../common/cpanfile", $dir->child('app/cpanfile') or die $!;
 
-$app->cmd_in_dir('app', $bead, 'install');
+$app->run_in_dir('app', 'install');
 is $app->exit_code, 0, "installs from the url next to the real cpanfile, %20 decoded" or diag $app->stderr;
-$app->cmd_in_dir('app', $bead, "exec", "perl", "-MBead::Test::Fu", "-e", 'print $Bead::Test::Fu::VERSION');
+$app->run_in_dir('app', "exec", "perl", "-MBead::Test::Fu", "-e", 'print $Bead::Test::Fu::VERSION');
 is $app->stdout, "1";
 
 # bead add writes the url relative to the real cpanfile, %-encoded
-$app->cmd_in_dir('app', $bead, 'add', "../common/patches/my dists/Bead-Test-Ba-1.tar.gz");
+$app->run_in_dir('app', 'add', "../common/patches/my dists/Bead-Test-Ba-1.tar.gz");
 is $app->exit_code, 0, "bead add a path with a space" or diag $app->stderr;
 ok -l $dir->child('app/cpanfile'), "the cpanfile is still a link";
 like $dir->child('common/cpanfile')->slurp, qr{^requires 'Bead::Test::Ba', url => 'file:patches/my%20dists/Bead-Test-Ba-1\.tar\.gz';$}m;
-$app->cmd_in_dir('app', $bead, "exec", "perl", "-MBead::Test::Ba", "-e", 'print $Bead::Test::Ba::VERSION');
+$app->run_in_dir('app', "exec", "perl", "-MBead::Test::Ba", "-e", 'print $Bead::Test::Ba::VERSION');
 is $app->stdout, "1";
 
 # an encoded slash names no file
 $dir->child('common/cpanfile')->spew("requires 'Bead::Test::Fu', url => 'file:patches%2Fmy%20dists/Bead-Test-Fu-1.tar.gz';\n");
-$app->cmd_in_dir('app', $bead, 'install');
+$app->run_in_dir('app', 'install');
 isnt $app->exit_code, 0, "%2F is refused";
 like $app->stderr, qr/Bead::Test::Fu: .*%2F/;
 

@@ -110,7 +110,7 @@ my $with = sub { $ENV{BEAD_DISTROPREFS} = $_[0] ? "$prefs" : "$none" };
 my $out = sub { $app->stdout . $app->stderr };
 
 my $seen = sub {
-    $app->cmd_ok($bead, "exec", "perl", "-MBead::Test::PrefOpts", "-e", 'print "$Bead::Test::PrefOpts::ARGS|$Bead::Test::PrefOpts::ENV"');
+    $app->run_ok("exec", "perl", "-MBead::Test::PrefOpts", "-e", 'print "$Bead::Test::PrefOpts::ARGS|$Bead::Test::PrefOpts::ENV"');
     $app->stdout;
 };
 
@@ -120,27 +120,27 @@ requires 'Bead::Test::PrefOpts';
 CF
 
 $with->(0);
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $seen->(), "|", "no prefs: a plain build";
 unlike $out->(), qr/distroprefs/;
 
 $with->(1);
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $out->(), qr/Applying distroprefs opts\.yml\[0\] to Bead-Test-PrefOpts-1/, "says which document applies";
 like $out->(), qr/a recipe for PrefOpts/, "prints its comment";
 like $out->(), qr/distroprefs opts\.yml\[0\]: bead ignores cpanconfig/, "what bead doesn't do is reported";
 is $seen->(), "SEEN=pref|pl-env", "pl.args and pl.env reach Makefile.PL: the plain build isn't reused";
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::PrefDep", "-e", "1");
+$app->run_ok("exec", "perl", "-MBead::Test::PrefDep", "-e", "1");
 my $snapshot = $dir->child('cpanfile.snapshot')->slurp;
 like $snapshot, qr/^  Bead-Test-PrefDep-1$/m, "depends adds a requirement, which the snapshot has";
 unlike $snapshot, qr/distroprefs|SEEN/, "the snapshot doesn't record the prefs";
 
 $with->(0);
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 is $seen->(), "|", "without the prefs: the plain build again, not the one made with them";
 
 $with->(1);
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 unlike $out->(), qr/installed Bead-Test-PrefOpts|Building Bead-Test-PrefOpts/i, "with them again: their build is reused";
 is $seen->(), "SEEN=pref|pl-env";
 
@@ -150,16 +150,16 @@ is $seen->(), "SEEN=pref|pl-env";
     $app->write_file('bead.toml', "[install]\ndistroprefs = [\"cpan/prefs\"]\n");
     {
         local $ENV{BEAD_TRACE} = 1;
-        $app->cmd_ok($bead, "install");
+        $app->run_ok("install");
     }
     like $app->stderr, qr/^\[trace [^\]]*\] setting install\.distroprefs = \[\/\S+\/cpan\/prefs\] \(\S+bead\.toml:2\)$/m, "traced, made absolute";
     is $seen->(), "SEEN=pref|pl-env", "bead.toml's distroprefs apply";
     {
         local $ENV{BEAD_DISTROPREFS} = "$none";
-        $app->cmd_ok($bead, "install");
+        $app->run_ok("install");
         is $seen->(), "|", "BEAD_DISTROPREFS replaces bead.toml's";
     }
-    $app->cmd($bead, "cpanm", "--mirror", "file://$mirror", "--mirror-only", "-L", "$dir/cpanm-toml", "Bead::Test::PrefOpts");
+    $app->run("cpanm", "--mirror", "file://$mirror", "--mirror-only", "-L", "$dir/cpanm-toml", "Bead::Test::PrefOpts");
     isnt $app->exit_code, 0, "bead cpanm ignores bead.toml's distroprefs: the test fails";
     $dir->child('bead.toml')->remove;
 }
@@ -179,26 +179,26 @@ mirror 'file://$mirror';
 requires 'Bead::Test::PrefPatch';
 CF
 $with->(0);
-$app->cmd($bead, "install");
+$app->run("install");
 isnt $app->exit_code, 0, "unpatched, it doesn't configure";
 $with->(1);
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $out->(), qr/Applying distroprefs patch\.yml\[0\] to Bead-Test-PrefPatch-1/;
-$app->cmd_ok($bead, "exec", "perl", "-MBead::Test::PrefPatch", "-e", "1");
+$app->run_ok("exec", "perl", "-MBead::Test::PrefPatch", "-e", "1");
 
 # disabled: not even fetched
 $app->write_cpanfile(<<"CF");
 mirror 'file://$mirror';
 requires 'Bead::Test::PrefOff';
 CF
-$app->cmd($bead, "install");
+$app->run("install");
 isnt $app->exit_code, 0, "a disabled dist fails";
 like $out->(), qr/Bead-Test-PrefOff-1 is disabled by distroprefs patch\.yml\[1\]/;
 
 # BEAD_DISABLE=distroprefs turns them off
 {
     local $ENV{BEAD_DISABLE} = "distroprefs";
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
 }
 
 # the project's committed vendor/prefs, with its patch in vendor/patches: read first, with no
@@ -216,27 +216,27 @@ $dir->child('.bead')->remove_tree;
 $dir->child('cpanfile.snapshot')->remove;
 {
     local $ENV{BEAD_DISTROPREFS} = "";
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     # only the patched build exists (unpatched, it doesn't configure): reusing it is the
     # recipe applying
-    $app->cmd_ok($bead, "exec", "perl", "-MBead::Test::PrefPatch", "-e", "1");
+    $app->run_ok("exec", "perl", "-MBead::Test::PrefPatch", "-e", "1");
     $app->write_cpanfile(<<"CF");
 mirror 'file://$mirror';
 requires 'Bead::Test::PrefOff';
 CF
-    $app->cmd($bead, "install");
+    $app->run("install");
     like $out->(), qr/Bead-Test-PrefOff-1 is disabled by distroprefs patch\.yml\[1\]/, "its disabled document too";
     $dir->child('vendor/prefs/old.dd')->spew("\$VAR1 = [];\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     like $out->(), qr/bead reads only YAML distroprefs; skipping .*old\.dd/, "a Data::Dumper file is reported, not read";
 
     # a YAML file that doesn't parse stops the install, even when nothing is built
     $dir->child('vendor/prefs/broken.yml')->spew("---\nmatch: [unclosed\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0, "a broken recipe file is an error";
     like $app->stderr, qr{^error: distroprefs file \S+/vendor/prefs/broken\.yml can't be read: YAML: .*line \d+.*\nFix it, or move it out of the prefs directory\.$}m, "naming the file" or diag $app->stderr;
     $dir->child('vendor/prefs/broken.yml')->remove;
-    $app->cmd($bead, "install");
+    $app->run("install");
     like $out->(), qr/Bead-Test-PrefOff-1 is disabled/, "without it, the install goes on as before";
 }
 
@@ -249,18 +249,18 @@ CF
     for my $cmd ([ "lib", "install", "-L", "$lib/lib", "-i", "file://$mirror" ],
                  [ "cpanm", "-L", "$lib/cpanm", "--mirror", "file://$mirror", "--mirror-only" ],
                  [ "cpm", "install", "-L", "$lib/cpm", "--resolver", "02packages,file://$mirror" ]) {
-        $app->cmd($bead, @$cmd, "Bead::Test::PrefOff");
+        $app->run(@$cmd, "Bead::Test::PrefOff");
         is $app->exit_code, 0, "bead $cmd->[0]: installed" or diag $out->();
         unlike $out->(), qr/distroprefs/, "bead $cmd->[0]: no recipe applies";
     }
-    $app->cmd($bead, "install");
+    $app->run("install");
     like $out->(), qr/Bead-Test-PrefOff-1 is disabled by distroprefs patch\.yml\[1\]/, "the project's install still follows them";
 
     # Carton and Carmel find the cpanfile from a subdirectory, walking up: the project's
     # recipes come with it
     $dir->child('sub')->mkpath;
     for my $front ("carmel", "carton") {
-        $app->cmd_in_dir("sub", $bead, $front, "install");
+        $app->run_in_dir("sub", $front, "install");
         isnt $app->exit_code, 0, "bead $front install from a subdirectory: the disabled dist isn't built";
         like $out->(), qr/Bead-Test-PrefOff-1 is disabled by distroprefs patch\.yml\[1\]/, "bead $front install from a subdirectory follows vendor/prefs";
     }

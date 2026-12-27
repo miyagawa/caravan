@@ -13,8 +13,8 @@ my $bead = Bead::Test::bead_bin();
 my $app = cli();
 # Test::Fatal requires Try::Tiny: a dist the cpanfile doesn't name
 $app->write_cpanfile("requires 'Test::Fatal';\n");
-$app->cmd_ok($bead, "install");
-$app->cmd_ok($bead, "update", 'Try::Tiny@0.28');
+$app->run_ok("install");
+$app->run_ok("update", 'Try::Tiny@0.28');
 like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.28$/m, "pinned back";
 
 # the harness sets BEAD_HOME for each command: env sets the empty one after it

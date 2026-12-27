@@ -9,7 +9,6 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 my $path = 'authors/id/L/LO/LOCAL/Bead-Test-UrlHost-1.tar.gz';
@@ -37,7 +36,7 @@ $one->child($path)->copy($same->child($path));
 
 sub from {
     my $p = shift;
-    $p->cmd($bead, "exec", "perl", "-MBead::Test::UrlHost", "-e", "print Bead::Test::UrlHost->from");
+    $p->run("exec", "perl", "-MBead::Test::UrlHost", "-e", "print Bead::Test::UrlHost->from");
     $p->stdout;
 }
 sub project {
@@ -49,34 +48,34 @@ sub project {
 
 # built from a mirror's index
 $app->write_cpanfile("mirror 'file:one';\nrequires 'Bead::Test::UrlHost';\n");
-$app->cmd_ok($bead, 'install');
+$app->run_ok('install');
 is from($app), "one";
 
 # the same archive at another host's url: the build there is
 my $b = project();
 $b->write_cpanfile("requires 'Bead::Test::UrlHost', url => 'file://$same/$path';\n");
-$b->cmd_ok($bead, 'install');
+$b->run_ok('install');
 unlike $b->stdout . $b->stderr, qr/built 1/, "the same archive on another host is the build there is";
 is from($b), "one";
 
 # another archive under the same PAUSE path: its own build
 my $c = project();
 $c->write_cpanfile("requires 'Bead::Test::UrlHost', url => 'file://$other/$path';\n");
-$c->cmd_ok($bead, 'install');
+$c->run_ok('install');
 is from($c), "other", "another host's archive of the same name is built, not taken for the release";
 is from($app), "one", "and the release's build is as it was";
-$c->cmd_ok($bead, 'install');
+$c->run_ok('install');
 unlike $c->stdout . $c->stderr, qr/built 1/, "which isn't built again";
 is from($c), "other";
 
 # a new project asking for each gets each
 my $d = project();
 $d->write_cpanfile("requires 'Bead::Test::UrlHost', url => 'file://$same/$path';\n");
-$d->cmd_ok($bead, 'install');
+$d->run_ok('install');
 is from($d), "one", "the release's build still answers its own archive";
 my $e = project();
 $e->write_cpanfile("requires 'Bead::Test::UrlHost', url => 'file://$other/$path';\n");
-$e->cmd_ok($bead, 'install');
+$e->run_ok('install');
 unlike $e->stdout . $e->stderr, qr/built 1/, "and the other archive's build is found again";
 is from($e), "other";
 

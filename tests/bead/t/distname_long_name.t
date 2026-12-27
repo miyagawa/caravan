@@ -16,7 +16,7 @@ is $app->exit_code, 0, "debug distname exits 0" or diag substr($app->stderr, 0, 
 like $app->stdout, qr/^M\/MI\/MIYAGAWA\/Plack-1\.0047\.tar\.gz\tMIYAGAWA\t.*\tPlack\t1\.0047$/m, "and goes on to the next path";
 
 $app->write_file('big.snapshot', "# carton snapshot format: version 1.0\nDISTRIBUTIONS\n  Foo-1.0\n    pathname: $path\n    provides:\n      Foo 1.0\n    requirements:\n");
-$app->cmd($bead, "debug", "snapshot", "big.snapshot");
+$app->run("debug", "snapshot", "big.snapshot");
 ok $app->exit_code == 0 || $app->exit_code == 1, "debug snapshot reads it or refuses it, without a crash (exit " . $app->exit_code . ")" or diag substr($app->stderr, 0, 300);
 
 done_testing;

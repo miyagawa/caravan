@@ -9,7 +9,6 @@ use Config;
 use Bead::Test::CLI 'bead';
 
 delete $ENV{BEAD_TEST_SITE_DIR};
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 my $dir = $app->dir;
 
@@ -31,12 +30,12 @@ my $sitelib = $Config{installsitelib};
 my $marker = "$sitelib/Bead-Test-SiteHook.installed";
 unlink $marker;
 
-$app->cmd($bead, "lib", "install", "--perl", $^X, $dist);
+$app->run("lib", "install", "--perl", $^X, $dist);
 is $app->exit_code, 0 or diag $app->stderr;
 ok -e "$sitelib/Bead/Test/SiteHook.pm", "lib install copies into the site library";
 ok !-e $marker, "... without running make install";
 
-$app->cmd($bead, "lib", "install", "--perl", $^X, "--use-install-command", $dist);
+$app->run("lib", "install", "--perl", $^X, "--use-install-command", $dist);
 is $app->exit_code, 0 or diag $app->stderr;
 ok -e "$sitelib/Bead/Test/SiteHook.pm", "--use-install-command installs into the site library";
 ok -e $marker, "... running the dist's make install";
@@ -44,9 +43,9 @@ ok -e "$Config{installsitearch}/auto/Bead/Test/SiteHook/.packlist", "... which w
 my $perllocal = "$Config{installarchlib}/perllocal.pod";
 ok -e $perllocal && do { open my $fh, '<', $perllocal; local $/; <$fh> =~ /Bead::Test::SiteHook/ }, "... and perllocal.pod, as make install does";
 
-$app->cmd_ok($bead, "lib", "list", "--perl", $^X);
+$app->run_ok("lib", "list", "--perl", $^X);
 like $app->stdout, qr/^Bead::Test::SiteHook \(1\)$/m, "lib list shows it";
-$app->cmd_ok($bead, "lib", "uninstall", "--perl", $^X, "Bead::Test::SiteHook");
+$app->run_ok("lib", "uninstall", "--perl", $^X, "Bead::Test::SiteHook");
 ok !-e "$sitelib/Bead/Test/SiteHook.pm", "lib uninstall removes it";
 unlink $marker;
 

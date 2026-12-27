@@ -15,7 +15,6 @@ use IO::Socket::INET;
 use JSON::PP;
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $state = $app->dir->child('.state');   # BEAD_CACHE_DIR is .state/cache
 my $files = Path::Tiny->tempdir;          # what the server serves, by file name
@@ -53,7 +52,7 @@ END { kill 'TERM', $pid if $pid }
 
 # team A's mirror, a path on a host that has others
 $app->write_cpanfile("mirror 'http://127.0.0.1:$port/teamA/';\nrequires 'Bead::Test::Ns';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 
 my $dists = $state->child('cache/dists');
 my @ours = grep { $_->basename eq 'Bead-Test-Ns-1.tar.gz' } @{ $dists->visit(sub { push @{$_[1]{f}}, $_[0] }, { recurse => 1 })->{f} || [] };
@@ -73,12 +72,12 @@ my $meta = decode_json($json->slurp);
 delete $meta->{sha256};
 $json->spew(encode_json($meta));
 $app->dir->child('cpanfile.snapshot.sha256')->remove;
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $app->dir->child('cpanfile.snapshot.sha256')->slurp, qr/^\Q$real\E  L\/LO\/LOCAL\/Bead-Test-Ns-1\.tar\.gz$/m, "locked with team A's archive's hash";
 
 # no hash in the lock: vendor/cache gets team A's archive
 $app->dir->child('cpanfile.snapshot.sha256')->remove;
-$app->cmd_ok($bead, "package");
+$app->run_ok("package");
 my $vendored = $app->dir->child('vendor/cache/authors/id/L/LO/LOCAL/Bead-Test-Ns-1.tar.gz');
 is(Digest::SHA->new(256)->addfile($vendored->stringify, "b")->hexdigest, $real, "bead package copies team A's archive");
 

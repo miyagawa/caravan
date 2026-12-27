@@ -28,7 +28,7 @@ my $broken = dist("Bead-Broken", "0.01", "die 'this dist does not build';\n");
 
 my $app = cli(clean => 1);
 $app->write_cpanfile("requires 'Try::Tiny', '== 0.31';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 
 my @state = ("cpanfile.snapshot", "cpanfile.snapshot.sha256", ".bead/env.json");
 my %before = map { $_ => scalar $app->dir->child($_)->slurp_raw } grep { $app->dir->child($_)->exists } @state;
@@ -43,7 +43,7 @@ my $more = "requires 'Try::Tiny', '== 0.31';\nrequires 'Class::Tiny', '== 1.008'
 
 # a requirement that doesn't build
 $app->write_cpanfile("requires 'Try::Tiny', '== 0.31';\nrequires 'Bead::Broken', url => 'file://$broken';\n");
-$app->cmd($bead, "install");
+$app->run("install");
 isnt $app->exit_code, 0, "an install with a dist that doesn't build fails";
 $unchanged->("a build failed");
 
@@ -51,7 +51,7 @@ $unchanged->("a build failed");
 # be rewritten in place before the snapshot's temp file failed
 $app->write_cpanfile($more);
 chmod 0555, $app->dir->stringify or die;
-$app->cmd($bead, "install");
+$app->run("install");
 my ($code, $err) = ($app->exit_code, $app->stderr);
 chmod 0755, $app->dir->stringify;
 isnt $code, 0, "an install that can't write the snapshot fails";
@@ -80,7 +80,7 @@ like $app->stderr, qr/Class-Tiny-1\.008/, "at the rollout" or diag $app->stderr;
 $unchanged->("the rollout failed");
 
 # and once it can, the install writes all three
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 like $app->dir->child('cpanfile.snapshot')->slurp, qr/Class-Tiny-1\.008/, "the snapshot has the new dist";
 like $app->dir->child('cpanfile.snapshot.sha256')->slurp, qr/Class-Tiny-1\.008\.tar\.gz/, "the .sha256 too";
 

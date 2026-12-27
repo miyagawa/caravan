@@ -11,7 +11,6 @@ use Bead::Test::CLI 'bead';
 
 plan skip_all => "root ignores directory permissions" if $> == 0;
 
-my $bead = Bead::Test::bead_bin();
 my $src = File::Temp::tempdir(CLEANUP => 1);
 sub dist {
     my ($name) = @_;
@@ -29,7 +28,7 @@ $app->write_cpanfile(<<"CF");
 requires 'Bead::ScopeRun', url => 'file://$d{Run}';
 on develop => sub { requires 'Bead::ScopeDev', url => 'file://$d{Dev}' };
 CF
-$app->cmd_ok($bead, "install", "--local");
+$app->run_ok("install", "--local");
 my $dir = $app->dir;
 my $local = $dir->child("local");
 $local->child("bin")->mkpath;
@@ -65,14 +64,14 @@ $old->child(".bead-rollout-scratch")->spew("old");
 $old->child("bin/restored")->spew("restored\n");
 
 chmod 0555, $local or die $!;
-$app->cmd($bead, "install", "--local", "--with-develop");
+$app->run("install", "--local", "--with-develop");
 chmod 0755, $local or die $!;
 isnt $app->exit_code, 0, "the old entries can't be put back: local/ is read-only";
 like $app->stderr, qr/can't put back what an interrupted install moved out of .*local/i, "which the error says";
 like $app->stderr, qr/\.local\.old-999/, "naming where they are";
 ok -e $old->child("bin/restored"), "and they are still there";
 
-$app->cmd_ok($bead, "install", "--local", "--with-develop");
+$app->run_ok("install", "--local", "--with-develop");
 ok -e $local->child("lib/perl5/Bead/ScopeDev.pm"), "the rollout is done";
 ok -e $local->child("bin/restored"), "the old entries went back first";
 ok !-e $old, "and their directory is gone";

@@ -9,7 +9,6 @@ use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 
 my $mirror = Path::Tiny->tempdir;
 my $authors = $mirror->child('authors/id/I/IS/ISO');
@@ -39,12 +38,12 @@ gzip \$text => $mirror->child('modules/02packages.details.txt.gz')->stringify or
 
 my $app = cli(clean => 1);
 $app->write_cpanfile("mirror 'file://$mirror';\nrequires 'Bead::Test::Isolated';\n");
-$app->cmd_ok($bead, "install");
+$app->run_ok("install");
 
 my $shell = Path::Tiny->tempdir;
 $shell->child('BeadTestShellOpt.pm')->spew(qq{package BeadTestShellOpt;\n\$ENV{BEAD_TEST_SHELL_PERL5OPT_SEEN} = 1;\n1;\n});
 local $ENV{PERL5OPT} = "-I$shell -MBeadTestShellOpt";
-$app->cmd_ok($bead, "test-deps", "Bead::Test::Isolated");
+$app->run_ok("test-deps", "Bead::Test::Isolated");
 like $app->stdout, qr/Testing Bead-Test-Isolated-1 \.\.\. OK/ or do {
     my($log) = $app->stdout =~ /see (\S+)/;
     diag $app->stdout, $log ? Path::Tiny::path($log)->slurp : '';

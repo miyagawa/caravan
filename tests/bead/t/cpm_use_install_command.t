@@ -6,7 +6,6 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 my $site = $dir->child('site');
@@ -27,7 +26,7 @@ $root->child('lib/Bead/Test/CpmHook.pm')->spew(qq{package Bead::Test::CpmHook;\n
 system("tar", "-C", $dir->child('build'), "-czf", $dir->child('Bead-Test-CpmHook-1.tar.gz'), "Bead-Test-CpmHook-1") == 0 or die;
 my $dist = $dir->child('Bead-Test-CpmHook-1.tar.gz')->stringify;
 
-$app->cmd($bead, "cpm", "install", "-L", "mine", "--use-install-command", $dist);
+$app->run("cpm", "install", "-L", "mine", "--use-install-command", $dist);
 is $app->exit_code, 0 or diag $app->stderr;
 my $lib = $dir->child('mine/lib/perl5');
 ok $lib->child('Bead/Test/CpmHook.pm')->exists, "the module is in -L DIR";
@@ -35,7 +34,7 @@ ok $lib->child('Bead-Test-CpmHook.installed')->exists, "put there by the dist's 
 ok !$site->child('lib/perl5/Bead/Test/CpmHook.pm')->exists, "and nothing went to the site library";
 ok !$site->child('lib/perl5/Bead-Test-CpmHook.installed')->exists, "its marker neither";
 
-$app->cmd($bead, "cpm", "install", "-g", "--use-install-command", $dist);
+$app->run("cpm", "install", "-g", "--use-install-command", $dist);
 is $app->exit_code, 0 or diag $app->stderr;
 ok $site->child('lib/perl5/Bead-Test-CpmHook.installed')->exists, "-g: into the site library";
 
