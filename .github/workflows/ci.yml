@@ -9,6 +9,10 @@ on:
         description: "Also run the test job on macOS (billed at about 10x Linux)"
         type: boolean
         default: false
+      windows:
+        description: "Also run the Windows job (billed at 2x Linux): build, clippy, unit tests, one install"
+        type: boolean
+        default: false
 
 # the perl that cpanm's site-lib tests install into: a skaji/relocatable-perl release
 # (tests/bin/build-scratch-perl)
@@ -21,6 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 # A run started by hand runs on macOS too only when its macos input is checked.
+# The windows job runs only when its windows input is checked.
 
 jobs:
   # One job: build, clippy,
@@ -132,6 +137,47 @@ jobs:
         with:
           path: tests/.tmp/cache
           key: test-downloads-${{ github.run_id }}-${{ strategy.job-index }}
+
+  # The Windows port's first checks, only when a run is started by hand with windows checked:
+  # the build, clippy, the unit tests, and one install with the image's own perl
+  # (Strawberry Perl, C:\Strawberry, with its gcc and gmake). The integration suites don't
+  # run on Windows yet. Each step runs even when an earlier one fails, to see them all.
+  windows:
+    name: build, clippy, unit tests, one install (windows-latest)
+    if: ${{ inputs.windows }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: the perl on PATH
+        continue-on-error: true
+        run: |
+          Get-Command perl, gmake, gcc | Format-Table Name, Source
+          perl -V:archname -V:version -V:make -V:cc
+      - run: cargo build --release
+      - run: cargo clippy --release -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo test --release
+        if: ${{ !cancelled() }}
+      - run: target\release\bead.exe --version
+        if: ${{ !cancelled() }}
+      - run: target\release\bead.exe cpanm -l local Try::Tiny
+        if: ${{ !cancelled() }}
+      - name: build logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-windows
+          path: |
+            ~/.cpanm/work/**/build.log
+            ~/.bead/work/**/build.log
+          if-no-files-found: ignore
+          include-hidden-files: true
 
   # The carmel, cpm and bead suites on the oldest supported perl and the newest, with the
   # test job's build (no Rust toolchain here). It runs when that job's suites fail too.
