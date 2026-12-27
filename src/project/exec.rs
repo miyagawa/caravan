@@ -111,9 +111,12 @@ impl Runner {
         })?;
         let j: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow!("reading {}: {e}\n", env.display()))?;
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
-        let base = j["base"].as_str().unwrap_or(".").to_string();
+        // where the project is now, not env.json's `base`: a copy of the project (a second
+        // checkout, a container's COPY) has its own local/
+        let local_dir = std::path::absolute(ctx.in_root("local")).unwrap_or_else(|_| ctx.in_root("local"));
+        let base = local_dir.parent().map_or_else(|| ".".to_string(), |d| d.display().to_string());
         let inc = strs(&j["inc"]);
-        let local = rolled_out_for(&project, &ctx.in_root("local")).then(|| format!("{base}/local"));
+        let local = rolled_out_for(&project, &local_dir).then(|| local_dir.display().to_string());
         crate::project_state::warn_exec(ctx, &j);
         let requires_perl = crate::project_state::recorded_requires_perl(ctx, &j);
         // a pin the cpanfile's `requires 'perl'` rules out fails here, as the install does
