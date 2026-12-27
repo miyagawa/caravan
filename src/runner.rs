@@ -593,6 +593,7 @@ mod tests {
     /// a step that never stops printing still times out, after TOTAL_FACTOR times its
     /// timeout (and TOTAL_FLOOR, zero in tests), and the grandchild it started goes with it
     #[test]
+    #[cfg(unix)]
     fn chatty_hang_times_out() {
         let dir = std::env::temp_dir().join(format!("bead-runner-chatty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -608,6 +609,40 @@ mod tests {
         let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert!(!platform::pid_alive(pid), "the grandchild ignoring SIGTERM was killed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// the same with no shell, so on Windows too: a perl that never stops printing times
+    /// out, the perl it started ends with it, and what it printed is in the log meanwhile
+    #[test]
+    fn chatty_perl_times_out() {
+        let dir = std::env::temp_dir().join(format!("bead-runner-chatty-perl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("build.log");
+        let log = Logger::new(&path, true, false, crate::event::Ui::Compat).unwrap();
+        // system(1, ...) is Windows perl's spawn-and-return, whose value is the process id
+        let script = r#"
+            binmode STDOUT; $| = 1;
+            my @sleeper = ($^X, '-e', 'sleep 30');
+            my $pid = $^O eq 'MSWin32' ? system(1, @sleeper) : fork // die qq(fork: $!);
+            exec @sleeper if !$pid;
+            open my $f, '>', 'pid' or die qq(pid: $!);
+            print $f $pid; close $f;
+            while (1) { print qq(still going\n); select undef, undef, undef, 0.1 }
+        "#;
+        let spec = Spec { argv: Argv::List(vec!["perl".into(), "-e".into(), script.into()]), cwd: dir.clone(), env: vec![], env_remove: vec![], interactive: false, stdin: false };
+        let started = std::time::Instant::now();
+        std::thread::scope(|sc| {
+            let h = sc.spawn(|| run(&log, &spec, Some(Duration::from_secs(1))));
+            std::thread::sleep(Duration::from_millis(2000));
+            assert!(std::fs::read_to_string(&path).unwrap().starts_with("still going\n"), "in the log before the step ends");
+            assert!(matches!(h.join().unwrap(), Outcome::TimedOut));
+        });
+        let took = started.elapsed();
+        assert!(took >= Duration::from_secs(3) && took < Duration::from_secs(10), "{took:?}");
+        let pid: u32 = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!platform::pid_alive(pid), "the perl it started ended with it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -641,6 +676,7 @@ mod tests {
     /// a step's output is in build.log as it arrives, not when its pipe closes, and
     /// what a process it left running prints after it's done goes in too
     #[test]
+    #[cfg(unix)]
     fn output_streams_into_the_log() {
         let dir = std::env::temp_dir().join(format!("bead-runner-stream-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

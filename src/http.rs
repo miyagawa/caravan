@@ -31,7 +31,8 @@ struct Via {
 /// `file://localhost/abs` and `file:rel`, and bead's `file://rel` (relative too, where URI
 /// sees a host). `?query`, `#fragment` and a segment's `;params` are cut; `%XX` is decoded,
 /// an invalid escape (`%zz`) left as it is. An encoded `/` or NUL names no file: an error.
-/// None for a url that isn't `file:`.
+/// None for a url that isn't `file:`. On Windows `file:///C:/dir/x` is `C:/dir/x`, and
+/// `file:////server/share/x` the UNC path.
 pub fn file_url_path(url: &str) -> Option<Result<PathBuf>> {
     let rest = url.get(..5).filter(|s| s.eq_ignore_ascii_case("file:")).map(|_| &url[5..])?;
     let rest = rest.strip_prefix("//localhost").filter(|r| r.starts_with('/')).unwrap_or(rest);
@@ -70,18 +71,56 @@ fn decode_path(path: &str) -> Result<PathBuf> {
     #[cfg(unix)]
     return Ok(PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out)));
     #[cfg(not(unix))]
-    return Ok(PathBuf::from(String::from_utf8_lossy(&out).into_owned()));
+    return Ok(PathBuf::from(drive_path(&String::from_utf8_lossy(&out))));
+}
+
+/// Whether `s` starts with a drive (`C:`) that a `/` or nothing follows
+fn starts_with_drive(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b.get(2), None | Some(b'/'))
+}
+
+/// A `file:` url's path as Windows names the file: `/C:/dir/x` is `C:/dir/x`
+#[cfg_attr(unix, allow(dead_code))]
+fn drive_path(path: &str) -> &str {
+    path.strip_prefix('/').filter(|p| starts_with_drive(p)).unwrap_or(path)
+}
+
+/// A Windows path as a url spells it: `/` between its parts, and none of the `\\?\` that
+/// canonicalize puts in front
+#[cfg_attr(unix, allow(dead_code))]
+fn windows_slashes(path: &str) -> String {
+    let s = path.replace('\\', "/");
+    match (s.strip_prefix("//?/UNC/"), s.strip_prefix("//?/")) {
+        (Some(unc), _) => format!("//{unc}"),
+        (None, Some(rest)) => rest.to_string(),
+        (None, None) => s,
+    }
+}
+
+/// What follows `file://` for a Windows path: `/C:/dir/x` for `C:\dir\x`, `//server/share/x`
+/// for `\\server\share\x` (which `file_url_path` reads back as they were); a path with
+/// neither is as on Unix
+#[cfg_attr(unix, allow(dead_code))]
+fn windows_url_path(path: &str) -> String {
+    let s = windows_slashes(path);
+    if starts_with_drive(&s) { format!("/{s}") } else { s }
 }
 
 /// A path %-encoded for a url, as URI::file encodes it: what isn't a letter, a digit or one
-/// of `-._~!$&'()*+,=:@/` (so a space, `%`, `?`, `#`, `;` and non-ASCII bytes are)
+/// of `-._~!$&'()*+,=:@/` (so a space, `%`, `?`, `#`, `;` and non-ASCII bytes are). On
+/// Windows the path's `\` are the url's `/`.
 pub fn encode_path(path: &Path) -> String {
     #[cfg(unix)]
     let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
     #[cfg(not(unix))]
-    let bytes = path.to_string_lossy().into_owned().into_bytes();
+    let bytes = windows_slashes(&path.to_string_lossy()).into_bytes();
+    encode_bytes(&bytes)
+}
+
+fn encode_bytes(bytes: &[u8]) -> String {
     let mut s = String::new();
-    for b in bytes {
+    for &b in bytes {
         if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,=:@/".contains(&b) {
             s.push(b as char);
         } else {
@@ -91,9 +130,12 @@ pub fn encode_path(path: &Path) -> String {
     s
 }
 
-/// `file:///abs`, encoded, for an absolute path
+/// `file:///abs`, encoded, for an absolute path; on Windows `file:///C:/dir/x` for `C:\dir\x`
 pub fn file_url(path: &Path) -> String {
-    format!("file://{}", encode_path(path))
+    #[cfg(unix)]
+    return format!("file://{}", encode_path(path));
+    #[cfg(not(unix))]
+    return format!("file://{}", encode_bytes(windows_url_path(&path.to_string_lossy()).as_bytes()));
 }
 
 /// Whether NO_PROXY's entries take in a url's host (`rest`: what follows `scheme://`): `*`
@@ -157,7 +199,7 @@ fn no_proxy_matches(entries: &[String], rest: &str, scheme: &str) -> bool {
 
 /// rustls with the root certificates built into bead, and those the system trusts as well
 /// (a company's CA, a TLS-inspecting proxy's; cpm #249): the PEM file `$SSL_CERT_FILE`
-/// names and the directories of PEM files `$SSL_CERT_DIR` lists (colon-separated), as
+/// names and the directories of PEM files `$SSL_CERT_DIR` lists (as PATH lists its own), as
 /// OpenSSL reads them, else the platform's store (`Verifier`). A file or directory that
 /// can't be read, or holds no certificate, is said once and left out.
 fn tls_config() -> std::sync::Arc<rustls::ClientConfig> {
@@ -894,6 +936,44 @@ mod tests {
         assert_eq!(super::file_url_path(&super::file_url(p)).unwrap().unwrap(), p);
     }
 
+    /// a Windows path and its url: a drive, a UNC share, what canonicalize returns
+    #[test]
+    fn windows_file_urls() {
+        let url = |p: &str| format!("file://{}", super::encode_bytes(super::windows_url_path(p).as_bytes()));
+        assert_eq!(url(r"C:\Users\me\a b\Foo-1.0.tar.gz"), "file:///C:/Users/me/a%20b/Foo-1.0.tar.gz");
+        assert_eq!(url("C:/pan"), "file:///C:/pan");
+        assert_eq!(url(r"C:\"), "file:///C:/");
+        assert_eq!(url(r"\\?\C:\pan\authors"), "file:///C:/pan/authors");
+        assert_eq!(url(r"\\server\share\pan"), "file:////server/share/pan");
+        assert_eq!(url(r"\\?\UNC\server\share\pan"), "file:////server/share/pan");
+        assert_eq!(url(r"\proj\patches/x.tar.gz"), "file:///proj/patches/x.tar.gz");
+        assert_eq!(super::windows_slashes(r"vendor\A-1.tar.gz"), "vendor/A-1.tar.gz");
+        // read back
+        assert_eq!(super::drive_path("/C:/pan/authors"), "C:/pan/authors");
+        assert_eq!(super::drive_path("/c:"), "c:");
+        assert_eq!(super::drive_path("C:/pan"), "C:/pan");
+        assert_eq!(super::drive_path("//server/share/pan"), "//server/share/pan");
+        for unix in ["/abs/x", "/C:x/y", "/ab:/x", "rel/C:/x", "/1:/x"] {
+            assert_eq!(super::drive_path(unix), unix);
+        }
+    }
+
+    /// on Windows itself: a path's url names the same file again
+    #[test]
+    #[cfg(windows)]
+    fn windows_paths_round_trip() {
+        use std::path::Path;
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let url = super::file_url(&dir);
+        assert!(url.starts_with("file:///") && !url.contains('\\') && !url.contains("%5C") && !url.contains('?'), "{url}");
+        let back = super::file_url_path(&url).unwrap().unwrap();
+        assert!(back.is_absolute() && back.is_dir(), "{}", back.display());
+        assert_eq!(back.canonicalize().unwrap(), dir);
+        assert_eq!(super::file_url(Path::new(r"C:\pan\a b")), "file:///C:/pan/a%20b");
+        assert_eq!(super::file_url_path("file:///C:/pan/a%20b").unwrap().unwrap(), Path::new(r"C:\pan\a b"));
+        assert_eq!(super::encode_path(Path::new(r"vendor\A-1.tar.gz")), "vendor/A-1.tar.gz");
+    }
+
     /// An index published with a Last-Modified older than the copy (a private
     /// mirror synced with `rsync -t`) is still fetched: the copy's validators are the
     /// server's, not its download time. A copy with none is fetched whole; a 304 keeps it
@@ -1145,7 +1225,9 @@ mod tests {
         let started = std::time::Instant::now();
         let e = http.get("http://example.invalid/x").unwrap_err().to_string();
         assert!(e.contains("through the proxy HTTP_PROXY=http://127.0.0.1:1"), "{e}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(1), "a refused proxy isn't tried again: {:?}", started.elapsed());
+        // (Windows takes 2s to say a local port refused the connection)
+        let once = std::time::Duration::from_secs(if cfg!(windows) { 3 } else { 1 });
+        assert!(started.elapsed() < once, "a refused proxy isn't tried again: {:?}", started.elapsed());
 
         let (port, server) = gzip_server(1, b"direct");
         let got = http_with(&[("ALL_PROXY", "http://127.0.0.1:1"), ("NO_PROXY", "example.com, 127.0.0.1")]).get(&format!("http://127.0.0.1:{port}/x")).unwrap();
@@ -1240,7 +1322,8 @@ mod tests {
         std::fs::copy(&ca, certs.join("corp-ca.pem")).unwrap();
         let mut roots = builtin();
         let env = |dirs: String| move |k: &str| (k == "SSL_CERT_DIR").then(|| std::ffi::OsString::from(dirs.clone()));
-        assert!(super::add_named_roots(&mut roots, env(format!("/nonexistent:{}", certs.display()))), "named: no platform store");
+        let listed = std::env::join_paths([std::path::Path::new("/nonexistent"), &certs]).unwrap();
+        assert!(super::add_named_roots(&mut roots, env(listed.to_string_lossy().into_owned())), "named: no platform store");
         assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len() + 1);
         assert!(verify(&super::Verifier::new(roots, Box::new(Vec::new), provider.clone()), "localhost").is_ok());
         let empty = dir.join("empty");

@@ -609,7 +609,7 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
         assert_eq!(rt.get("Plack").unwrap(), "1.0");
         assert_eq!(rt.get("DBI").unwrap(), ">= 1.0, < 2.0");
         assert_eq!(rt.get("Moo").unwrap(), "2.004");
-        assert!(rt.contains_key("IO::Pty"));
+        assert_eq!(rt.contains_key("IO::Pty"), std::env::consts::OS != "windows", "an `if ($^O ...)` is this perl's");
         assert_eq!(rt.get("Foo").unwrap(), "0.5", "the last line for a module wins, as in Module::CPANfile");
         assert_eq!(cf.prereqs.get("test", "requires").unwrap().get("Test::More").unwrap(), "0.98");
         assert!(cf.prereqs.get("develop", "requires").unwrap().contains_key("Perl::Critic"));

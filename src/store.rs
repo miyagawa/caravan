@@ -1872,7 +1872,8 @@ mod perl_version_tests {
     }
 }
 
-#[cfg(test)]
+// ELF files and libtool's .la files are Unix's
+#[cfg(all(test, unix))]
 mod elf_tests {
     use super::elf_rpath_edits;
 
@@ -1971,7 +1972,7 @@ mod elf_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod la_tests {
     use super::fix_staging_paths;
 

@@ -1906,7 +1906,11 @@ mod tests {
         assert_eq!(parse("metadb,http://db.example/v1.0,http://mirror.example"), at("http://db.example/v1.0", "http://mirror.example"));
         assert_eq!(parse("metadb,,http://mirror.example"), at(DEFAULT_CPANMETADB, "http://mirror.example"), "an empty URI is the default");
         assert_eq!(parse("metadb,http://db.example/,http://mirror.example,more"), at("http://db.example/", "http://mirror.example"));
-        // a mirror that isn't http(s) is a directory, which must exist
+        // a mirror that isn't http(s) is a directory, which must exist (as cpm on Unix
+        // names it and says it's missing)
+        if !cfg!(unix) {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("bead-metadb-mirror-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let real = dir.canonicalize().unwrap();

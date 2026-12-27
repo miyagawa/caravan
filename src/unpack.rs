@@ -399,7 +399,7 @@ fn untar(reader: Box<dyn Read>, dest: &Path, warn: &mut Vec<String>, par: bool) 
         }
         for rel in bad {
             let out = dest.join(&rel);
-            std::fs::remove_file(&out).with_context(|| format!("removing {}", out.display()))?;
+            platform::remove_link(&out).with_context(|| format!("removing {}", out.display()))?;
             warn.push(format!("not unpacked: {} (a symlink to {}, outside the archive)", rel.display(), links[&rel].display()));
         }
     }
@@ -808,7 +808,8 @@ mod tests {
         let f = tmp.join(name);
         std::fs::write(&f, bytes).unwrap();
         let dir = super::unpack(&f, &tmp.join("out"), &crate::settings::Settings::env()).unwrap();
-        let w = super::take_warnings(&dir);
+        // (a warning names an entry as the OS writes the path: with `\` on Windows)
+        let w = super::take_warnings(&dir).into_iter().map(|w| if cfg!(windows) { w.replace('\\', "/") } else { w }).collect();
         (dir, w)
     }
 

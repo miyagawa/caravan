@@ -575,9 +575,13 @@ fn failures_text(failures: &[(String, String)], tails: bool, hint: bool, prefix:
 
 /// A path under $HOME as ~/...
 pub fn tilde(p: &str) -> String {
-    match std::env::var("HOME").ok().filter(|h| h.len() > 1) {
+    tilde_under(p, std::env::var("HOME").ok())
+}
+
+fn tilde_under(p: &str, home: Option<String>) -> String {
+    match home.filter(|h| h.len() > 1) {
         Some(h) if p == h => "~".into(),
-        Some(h) if p.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('/')) => format!("~{}", &p[h.len()..]),
+        Some(h) if p.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with(std::path::is_separator)) => format!("~{}", &p[h.len()..]),
         _ => p.to_string(),
     }
 }
@@ -1353,6 +1357,8 @@ mod tests {
         assert_eq!(main_cli_report_text(&Event::Installed { n: 2, into: "/x/l", kept: 0, perl: None, pure_perl: true }).unwrap().0, "Installed 2 dists into /x/l (pure-Perl)\n");
         let dists = [("Foo-1.0".to_string(), vec![std::path::PathBuf::from("lib/perl5/Foo.pm")])];
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Each };
+        assert_eq!(report_text(&ev, true).unwrap().0, format!("Installing Foo-1.0 to /x/local\nInstalling {}\n", Path::new("/x/local").join("lib/perl5/Foo.pm").display()));
+        #[cfg(unix)]
         assert_eq!(report_text(&ev, true).unwrap().0, "Installing Foo-1.0 to /x/local\nInstalling /x/local/lib/perl5/Foo.pm\n");
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Count };
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Copied 1 dist into /x/local\n");
@@ -1404,8 +1410,15 @@ mod tests {
         unsafe { std::env::set_var("CLICOLOR_FORCE", "1") };
         assert!(color_ok(false));
         unsafe { std::env::remove_var("CLICOLOR_FORCE") };
-        let home = std::env::var("HOME").unwrap();
+        // (Windows has no HOME until bead's main sets it)
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/me".into());
+        let tilde = |p: &str| tilde_under(p, Some(home.clone()));
+        #[cfg(unix)]
+        assert_eq!(super::tilde(&format!("{home}/perl5")), "~/perl5");
         assert_eq!(tilde(&format!("{home}/perl5")), "~/perl5");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(tilde(&format!("{home}{sep}perl5")), format!("~{sep}perl5"));
+        assert_eq!(tilde(&home), "~");
         assert_eq!(tilde(&format!("{home}x/perl5")), format!("{home}x/perl5"));
         assert_eq!(tilde("/opt/perl5"), "/opt/perl5");
     }

@@ -248,7 +248,14 @@ fn maybe_abs(p: &str) -> String {
 /// trailing `/` goes
 pub fn mirror_url(m: &str) -> String {
     let m = m.trim_end_matches('/');
-    if m.starts_with('/') { format!("file://{m}") } else { m.to_string() }
+    if m.starts_with('/') {
+        format!("file://{m}")
+    } else if std::path::Path::new(m).is_absolute() {
+        // a path with a drive (Windows)
+        crate::http::file_url(std::path::Path::new(m.trim_end_matches('\\')))
+    } else {
+        m.to_string()
+    }
 }
 
 /// cpanm's load_argv_from_fh: targets a line, split on whitespace, with what follows a

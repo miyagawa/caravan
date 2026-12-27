@@ -608,10 +608,10 @@ impl Engine {
         let log = Logger::new(&log_path, opts.quiet, opts.verbose, opts.ui)?;
         let log = if opts.cpanm_log { log.in_blocks() } else { log };
         let latest = home.join("latest-build");
-        let _ = std::fs::remove_file(&latest);
+        let _ = crate::platform::remove_link(&latest);
         let _ = crate::platform::symlink_dir(&base, &latest);
         let final_log = home.join("build.log");
-        let _ = std::fs::remove_file(&final_log);
+        let _ = crate::platform::remove_link(&final_log);
         let _ = crate::platform::symlink(&log_path, &final_log);
 
         let picker = picker.unwrap_or_else(|| Arc::new(Picker::from_options(&opts, paths.cache_dir.clone())));
@@ -707,7 +707,7 @@ impl Engine {
             // a dist unpacked again (an older release, another archive of the same name):
             // the name stands for the last one, as cpanm's directory would
             if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
-                let _ = std::fs::remove_file(&link);
+                let _ = crate::platform::remove_link(&link);
             }
             if crate::platform::symlink_dir(rel, &link).is_ok() {
                 return name.to_string_lossy().into_owned();
@@ -4469,6 +4469,11 @@ fn prune_work_dirs(work: &Path, days: u64) {
         return;
     }
     let Some(cutoff) = std::time::SystemTime::now().checked_sub(Duration::from_secs(days * 86400)) else { return };
+    prune_work_dirs_before(work, cutoff);
+}
+
+/// Remove the work directories last changed before `cutoff`
+fn prune_work_dirs_before(work: &Path, cutoff: std::time::SystemTime) {
     let Ok(rd) = std::fs::read_dir(work) else { return };
     for e in rd.flatten() {
         let name = e.file_name();
@@ -4620,13 +4625,20 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a.file_name().unwrap().to_string_lossy(), format!("1000.{}", std::process::id()));
         assert_eq!(b.file_name().unwrap().to_string_lossy(), format!("1000.{}.1", std::process::id()));
-        // both are pruned as runs' directories
-        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86400);
-        for d in [&a, &b] {
-            std::fs::File::open(d).unwrap().set_modified(old).unwrap();
-        }
+        // both are pruned as runs' directories, once they're old
         std::fs::create_dir(w.join("keep")).unwrap();
         prune_work_dirs(&w, 1);
+        assert_eq!(std::fs::read_dir(&w).unwrap().count(), 3, "a day hasn't passed");
+        // (a directory's date can't be set through std on Windows)
+        #[cfg(unix)]
+        {
+            let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86400);
+            for d in [&a, &b] {
+                std::fs::File::open(d).unwrap().set_modified(old).unwrap();
+            }
+            prune_work_dirs(&w, 1);
+        }
+        prune_work_dirs_before(&w, std::time::SystemTime::now() + Duration::from_secs(3600));
         let left: Vec<String> = std::fs::read_dir(&w).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(left, ["keep"]);
         let _ = std::fs::remove_dir_all(&w);

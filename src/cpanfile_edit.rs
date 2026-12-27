@@ -903,7 +903,7 @@ mod tests {
     /// What isn't one plain statement is refused, naming its line
     #[test]
     fn refused() {
-        let e = add_err("requires 'A';\nrequires 'X', '0.014' if $^O ne 'MSWin32';\n", "X>=0.016");
+        let e = add_err("requires 'A';\nrequires 'X', '0.014' if $^O ne 'VMS';\n", "X>=0.016");
         assert!(e.starts_with("cpanfile:2: bead can't edit X there") && e.ends_with("change it by hand"), "{e}");
         assert!(add_err("requires $_ for qw(X Y);\n", "X@2").starts_with("cpanfile:1: "));
         assert!(add_err("requires 'A'; requires 'X';\n", "X@2").starts_with("cpanfile:1: "), "two statements on a line");

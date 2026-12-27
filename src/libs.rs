@@ -634,12 +634,14 @@ mod tests {
 
     #[test]
     fn inside_roots() {
-        let lib = Path::new("/d/lib/perl5");
-        let bin = Path::new("/d/bin");
-        assert!(inside(Path::new("/d/lib/perl5/Foo.pm"), &[lib, bin]));
-        assert!(inside(Path::new("/d/bin/foo"), &[lib, bin]));
-        assert!(!inside(Path::new("/d/lib/perl5/../../etc/passwd"), &[lib, bin]));
-        assert!(!inside(Path::new("/usr/lib/Foo.pm"), &[lib, bin]));
+        // an absolute path has a drive on Windows
+        let abs = |p: &str| std::path::PathBuf::from(format!("{}{p}", if cfg!(windows) { "C:" } else { "" }));
+        let (lib, bin) = (abs("/d/lib/perl5"), abs("/d/bin"));
+        let (lib, bin) = (lib.as_path(), bin.as_path());
+        assert!(inside(&abs("/d/lib/perl5/Foo.pm"), &[lib, bin]));
+        assert!(inside(&abs("/d/bin/foo"), &[lib, bin]));
+        assert!(!inside(&abs("/d/lib/perl5/../../etc/passwd"), &[lib, bin]));
+        assert!(!inside(&abs("/usr/lib/Foo.pm"), &[lib, bin]));
         assert!(!inside(Path::new("d/lib/perl5/Foo.pm"), &[lib, bin]));
     }
 }

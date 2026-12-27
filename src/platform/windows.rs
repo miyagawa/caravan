@@ -47,6 +47,16 @@ pub fn init() {
     }
 }
 
+/// The user's home directory: HOME (which `init` sets), or the profile directory itself
+/// where `init` hasn't run
+pub fn home() -> Option<String> {
+    std::env::var("HOME").ok().filter(|h| !h.is_empty()).or_else(|| std::env::var("USERPROFILE").ok().filter(|p| !p.is_empty()))
+}
+
+/// Whether a program here reads and writes a file as text, changing its line ends, unless
+/// it's told not to (`patch --binary`)
+pub const TEXT_MODE_FILES: bool = true;
+
 /// Run `main` on a stack as deep as bead expects: the main thread has 1 MB here, against
 /// Unix's 8, so it runs on a thread that has as much
 pub fn with_main_stack<T: Send>(main: impl FnOnce() -> T + Send) -> T {
@@ -579,11 +589,30 @@ pub fn writable(p: &Path) -> bool {
     std::fs::OpenOptions::new().append(true).open(p).is_ok()
 }
 
+/// A link's target as Windows follows it: with `\` between its parts (a link whose target
+/// has a `/`, as an archive's has, is made and then leads nowhere)
+fn backslashed(target: &Path) -> PathBuf {
+    match target.to_str() {
+        Some(s) => PathBuf::from(s.replace('/', "\\")),
+        None => target.to_path_buf(),
+    }
+}
+
+/// Remove a link `symlink` or `symlink_dir` made: one to a directory (a symbolic link or a
+/// junction) is removed as a directory is, any other as a file
+pub fn remove_link(link: impl AsRef<Path>) -> std::io::Result<()> {
+    let link = link.as_ref();
+    match std::fs::remove_file(link) {
+        Err(e) if std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) => std::fs::remove_dir(link).map_err(|_| e),
+        r => r,
+    }
+}
+
 /// A link at `link` to the directory `target` (which needn't be there yet). A symbolic
 /// link when Windows lets this user make one (Developer Mode, or an elevated shell); else
 /// a junction, which needs no privilege.
 pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
-    let (target, link) = (target.as_ref(), link.as_ref());
+    let (target, link) = (&backslashed(target.as_ref()), link.as_ref());
     std::os::windows::fs::symlink_dir(target, link).or_else(|_| junction::create(std::path::absolute(link.parent().unwrap_or(Path::new("")).join(target))?, link))
 }
 
@@ -592,7 +621,7 @@ pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io:
 /// link or, where there can't be one (another volume, a filesystem without them), a copy.
 /// Nothing that's at `link` already is replaced.
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
-    let (target, link) = (target.as_ref(), link.as_ref());
+    let (target, link) = (&backslashed(target.as_ref()), link.as_ref());
     let full = link.parent().unwrap_or(Path::new("")).join(target);
     if full.is_dir() {
         return symlink_dir(target, link);

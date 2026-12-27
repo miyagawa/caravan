@@ -889,6 +889,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn detect_refuses_what_isnt_perl() {
         // a shell given `-e SCRIPT` echoes the script in its error: not shown
         let e = Perl::detect(Path::new("/bin/sh")).unwrap_err().to_string();

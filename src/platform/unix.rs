@@ -31,6 +31,15 @@ pub fn init() {
     }
 }
 
+/// The user's home directory, as the environment names it
+pub fn home() -> Option<String> {
+    std::env::var("HOME").ok()
+}
+
+/// Whether a program here reads and writes a file as text, changing its line ends, unless
+/// it's told not to (`patch --binary`)
+pub const TEXT_MODE_FILES: bool = false;
+
 /// Run `main` on a stack as deep as bead expects: the main thread's, here
 pub fn with_main_stack<T: Send>(main: impl FnOnce() -> T + Send) -> T {
     main()
@@ -355,6 +364,11 @@ pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Res
 /// `symlink`, for a target that is, or will be, a directory (Windows has to be told)
 pub fn symlink_dir(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
+}
+
+/// Remove a symlink, whatever it's to (Windows removes one to a directory as a directory)
+pub fn remove_link(link: impl AsRef<Path>) -> std::io::Result<()> {
+    std::fs::remove_file(link)
 }
 
 pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {

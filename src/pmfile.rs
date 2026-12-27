@@ -28,7 +28,8 @@ pub fn list_files(dir: &Path) -> Vec<String> {
                 }
                 walk(base, &p, out);
             } else if let Ok(rel) = p.strip_prefix(base) {
-                out.push(rel.to_string_lossy().into_owned());
+                // with `/` on every OS: these are a dist's names for its files, as META has them
+                out.push(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
             }
         }
     }

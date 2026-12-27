@@ -619,7 +619,8 @@ mod tests {
         let out = std::process::Command::new(perl).arg("-e").arg(RUN_SCRIPT).arg(&f).arg("a").output().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{} a\nmain\ndata\n", f.display()));
+        // (a perl on Windows ends its lines with \r\n)
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), format!("{} a\nmain\ndata\n", f.display()));
         assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 

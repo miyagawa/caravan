@@ -353,7 +353,7 @@ pub(crate) struct CpanfileArg {
 }
 
 fn home_dir() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+    PathBuf::from(platform::home().unwrap_or_else(|| ".".into()))
 }
 
 /// The candidate a mistyped command or option most likely meant: the nearest within two
@@ -1919,9 +1919,11 @@ mod tests {
         use std::ffi::OsStr;
         let cwd = std::path::Path::new("/start");
         assert_eq!(super::home_var_value(OsStr::new(""), Some(cwd)), None);
-        assert_eq!(super::home_var_value(OsStr::new("relhome"), Some(cwd)).unwrap(), "/start/relhome");
-        assert_eq!(super::home_var_value(OsStr::new("./a/../b"), Some(cwd)).unwrap(), "/start/./a/../b");
+        assert_eq!(super::home_var_value(OsStr::new("relhome"), Some(cwd)).unwrap(), cwd.join("relhome"));
+        assert_eq!(super::home_var_value(OsStr::new("./a/../b"), Some(cwd)).unwrap(), cwd.join("./a/../b"));
         assert_eq!(super::home_var_value(OsStr::new("/abs/home"), Some(cwd)).unwrap(), "/abs/home");
+        #[cfg(unix)]
+        assert_eq!(super::home_var_value(OsStr::new("./a/../b"), Some(cwd)).unwrap(), "/start/./a/../b");
     }
 
     #[test]

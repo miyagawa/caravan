@@ -578,7 +578,8 @@ fn is_context_hunk_header(rest: &str) -> bool {
 const PATCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Apply the recipe's patches in `dir`, in order, with `patch -N -t [--fuzz=3] -pN` as
-/// CPAN.pm does, except that it never asks: `-t` (GNU and BSD alike) answers patch's
+/// CPAN.pm does (and GNU patch's `--binary` on Windows, where it would otherwise read the
+/// patch as text and refuse one whose lines end in LF), except that it never asks: `-t` (GNU and BSD alike) answers patch's
 /// questions (a file it can't find, a patch that looks reversed) with "skip", stdin is
 /// /dev/null, and a patch that runs past [`PATCH_TIMEOUT`] is killed. `log` gets each
 /// command and its output. Err says which patch failed and why.
@@ -613,6 +614,10 @@ pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), 
         let mut args = vec!["-N".to_string(), "-t".to_string()];
         if gnu {
             args.push("--fuzz=3".into());
+            // a patch and the file it changes are bytes, their line ends as they are
+            if crate::platform::TEXT_MODE_FILES {
+                args.push("--binary".into());
+            }
         }
         args.push(strip_level(&body, dir).into());
         log(&format!("Applying patch {}\n  {} {}\n", path.display(), bin.display(), args.join(" ")));
@@ -860,7 +865,8 @@ mod tests {
         let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
         assert!(a.patches.iter().all(|x| x.sha256.is_some()), "{:?}", a.patches);
         let log = Mutex::new(String::new());
-        apply_patches(&a, &src, &|s| log.lock().unwrap().push_str(s)).unwrap();
+        let r = apply_patches(&a, &src, &|s| log.lock().unwrap().push_str(s));
+        assert_eq!(r, Ok(()), "{}", log.lock().unwrap());
         assert!(std::fs::read_to_string(src.join("lib/Foo.pm")).unwrap().contains("$X = 2"));
         assert_eq!(std::fs::read_to_string(src.join("README")).unwrap(), "new\n");
         // applied already: patch -N refuses, and that's a failure
@@ -903,7 +909,9 @@ mod tests {
         std::fs::write(prefs.join("f.yml"), "---\nmatch:\n  distribution: 'Foo-'\npatches: [ctx.patch]\n---\nmatch:\n  distribution: 'Bar-'\npatches: [gone.patch]\n").unwrap();
         let p = Prefs::load(&[prefs]);
         let a = p.for_pathname(Some("A/AB/ABC/Foo-1.tar.gz"), &perl()).unwrap();
-        apply_patches(&a, &src, &|_| {}).unwrap();
+        let log = Mutex::new(String::new());
+        let r = apply_patches(&a, &src, &|s| log.lock().unwrap().push_str(s));
+        assert_eq!(r, Ok(()), "{}", log.lock().unwrap());
         assert!(std::fs::read_to_string(src.join("lib/Foo.pm")).unwrap().contains("$X = 2"));
         let b = p.for_pathname(Some("A/AB/ABC/Bar-1.tar.gz"), &perl()).unwrap();
         let t = std::time::Instant::now();
