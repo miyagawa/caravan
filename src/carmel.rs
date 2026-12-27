@@ -573,8 +573,14 @@ pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
     MAIN_CLI.store(true, std::sync::atomic::Ordering::Relaxed);
     let args: Vec<String> = args.iter().filter(|a| !matches!(a.as_str(), "-v" | "-vv" | "-q" | "--quiet" | "--verbose" | "--no-verbose" | "--noverbose")).cloned().collect();
     let a = parse_add(&args, &cwd().join("cpanfile")).map_err(die)?;
-    // a name no index has starts no project either
-    App::new(false, Ctx::default()).check_add_names(&a.specs).map_err(die)
+    // a name no index has starts no project either; looked up as the project to be started
+    // here would: with its bead.toml (its indexes, a default that replaces CPAN)
+    let root = cwd();
+    let toml = crate::bead_toml::load(&root).map_err(|e| {
+        crate::print_error(&e);
+        ExitCode::from(2)
+    })?;
+    App::new(false, Ctx::project_at(&root, None, toml)).check_add_names(&a.specs).map_err(die)
 }
 
 /// A local dist's main module, from its META (a directory, or an archive unpacked into a

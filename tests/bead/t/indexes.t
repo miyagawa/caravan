@@ -132,6 +132,20 @@ subtest 'the first index that lists a module owns it' => sub {
     is $version->($app, 'Bead::Test::Shared'), "1.2", "CPAN's 1.4 isn't taken";
 };
 
+# a Git root with bead.toml and no cpanfile: `bead add` looks the name up in the project's
+# indexes before it starts the project, not on public CPAN
+subtest 'bead add starting a project looks names up in its bead.toml indexes' => sub {
+    my $app = cli(clean => 1);
+    $app->dir->child('cpanfile')->remove;
+    $app->cmd_ok("git", "init", "-q", ".");
+    $app->write_file('bead.toml', qq{[[index]]\nname = "corp"\nurl = "$corp/"\ndefault = true\n});
+    $net_seen->spew("");
+    $app->cmd(@offline, $bead, "add", "Bead::Test::Corp");
+    is $app->exit_code, 0, "the default index has it" or diag $app->stderr;
+    like $app->dir->child('cpanfile')->slurp, qr/^requires 'Bead::Test::Corp';$/m;
+    is_deeply $public->(), [], "nothing public asked" or diag @{$public->()};
+};
+
 subtest 'a default index replaces public CPAN' => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("requires 'Bead::Test::Public';\nrequires 'perl', '5.008001';\n");
