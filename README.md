@@ -1687,3 +1687,10 @@ tests/bin/prove bead -- -r t    # bead's own integration tests
 
 The other compatibility suites are `cpanm`, `carton` and `cpm`; `tests/bin/prove` with no
 suite runs all five. See [tests/README.md](tests/README.md). Benchmarks are in `bench/`.
+
+## License
+
+Licensed under either of the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option. The test suites
+adapted from cpanm, Carton, Carmel and cpm keep those distributions' terms, the
+same as Perl itself: see [tests/LICENSE.md](tests/LICENSE.md).
