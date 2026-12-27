@@ -54,7 +54,13 @@ pub(crate) fn set_named(arg: Option<&str>) -> Result<(), String> {
 }
 
 fn from_env() -> Option<(PathBuf, bool)> {
-    std::env::var("PERL_CARMEL_CPANFILE").ok().filter(|p| !p.is_empty()).map(|p| (absolute_cpanfile(&p), false))
+    cpanfile_env().map(|p| (absolute_cpanfile(&p), false))
+}
+
+/// PERL_CARMEL_CPANFILE, when it names a file: Carmel tests it for truth, so an empty one
+/// or `0` is as good as unset
+pub(crate) fn cpanfile_env() -> Option<String> {
+    std::env::var("PERL_CARMEL_CPANFILE").ok().filter(|p| !p.is_empty() && p != "0")
 }
 
 /// The cpanfile named for this run, if one was

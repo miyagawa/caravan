@@ -663,7 +663,7 @@ impl App {
             if let Some(p) = &c.cpanfile {
                 return p.clone();
             }
-        } else if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE") {
+        } else if let Some(p) = crate::project_state::cpanfile_env() {
             return PathBuf::from(p);
         }
         project_cpanfile().unwrap_or_else(|| PathBuf::from("cpanfile"))
@@ -3477,7 +3477,7 @@ fn snapshot_packages(s: &Snapshot, first_wins: bool) -> BTreeMap<String, (Option
 
 /// The project's cpanfile: here or in a parent directory (what `bead add` edits)
 pub fn project_cpanfile() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("PERL_CARMEL_CPANFILE") {
+    if let Some(p) = crate::project_state::cpanfile_env() {
         return Some(PathBuf::from(p));
     }
     let mut cur = cwd();
