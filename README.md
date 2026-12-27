@@ -698,8 +698,8 @@ statements from all sections. Another dependency may keep it in the
 snapshot. Both commands run `bead install` and restore the original cpanfile
 if installation fails or is interrupted (Ctrl-C). `bead add` checks its
 arguments before it changes anything, and looks each module up: a name no
-index has fails with nothing written, and the error suggests close names on
-CPAN (`error: Plak::Requst isn't on CPAN; did you mean Plack::Request?`). Both change only a line that holds one
+index has fails with nothing written (`error: Plak::Requst isn't on CPAN`).
+Both change only a line that holds one
 plain statement such as `requires 'Foo', '1.0';` (a comment may follow). For a
 module declared in a loop, with `if` after it, or over several lines, they name
 the line and leave the cpanfile for you to change by hand. They also read the

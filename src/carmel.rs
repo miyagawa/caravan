@@ -2046,9 +2046,8 @@ impl App {
 
     /// The main CLI's `bead add`: each module named without a source is looked up before the
     /// cpanfile is touched (by an App that's thrown away after: what it reads is from before
-    /// the edit), and one no index has fails the add with nothing written, with the
-    /// names on CPAN closest to it (one MetaCPAN search, only then). An index that couldn't
-    /// be read isn't a miss: the install says so.
+    /// the edit), and one no index has fails the add with nothing written. An index that
+    /// couldn't be read isn't a miss: the install says so.
     pub(super) fn check_add_names(&self, specs: &[crate::cpanfile_edit::Spec]) -> Result<()> {
         if !is_main_cli() {
             return Ok(());
@@ -2058,13 +2057,7 @@ impl App {
             if m == "perl" || self.lookups().latest(m).is_some() || self.core().contains_key(m) || self.lookup_failure(m).is_some() {
                 continue;
             }
-            let e = self.explain_missing(m, "0", self.mirror().as_deref());
-            // public CPAN is among the indexes: a CPAN name is a fair suggestion
-            let near = if !self.index_set().is_some_and(|s| s.replaces_cpan()) && !self.ctx.cached { crate::cooldown::similar_modules(&self.http, m) } else { vec![] };
-            match near.as_slice() {
-                [] => errors.push_str(&e),
-                _ => errors.push_str(&format!("{}; did you mean {}?\n", e.trim_end(), near.join(" or "))),
-            }
+            errors.push_str(&self.explain_missing(m, "0", self.mirror().as_deref()));
         }
         if errors.is_empty() { Ok(()) } else { Err(anyhow!("{errors}")) }
     }

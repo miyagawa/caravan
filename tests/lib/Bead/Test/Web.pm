@@ -1,8 +1,7 @@
 package Bead::Test::Web;
 # A directory standing in for CPAN and the services bead asks about releases: a mirror
 # (cpan.metacpan.org/, with 02packages), MetaCPAN's release API (fastapi.metacpan.org/v1/release/)
-# with its search (fastapi.metacpan.org/v1/release/_search: the developer releases), its file
-# search (fastapi.metacpan.org/v1/file/_search: `module_search`) and
+# with its search (fastapi.metacpan.org/v1/release/_search: the developer releases) and
 # cpanmetadb's history (cpanmetadb.plackperl.org/v1.0/history/). bead reads it in place of
 # the real ones with BEAD_TEST_WEB=DIR (each host a subdirectory).
 #
@@ -98,16 +97,6 @@ sub _checksums {
     $f->parent->mkpath;
     $f->spew("0&&<<''; # this PGP-signed message is also valid perl\n-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n"
         . "# CHECKSUMS file written by a test\n\$cksum = {\n$body};\n__END__\n-----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----\n");
-}
-
-# MetaCPAN's file search (fastapi.metacpan.org/v1/file/_search) answers with these module
-# names, whatever it's asked: `bead add`'s suggestions for a name no index has
-sub module_search {
-    my($self, @names) = @_;
-    my $f = $self->{dir}->child('fastapi.metacpan.org/v1/file/_search');
-    $f->parent->mkpath;
-    my @hits = map +{ _source => { module => [ { name => $_ } ] } }, @names;
-    $f->spew(JSON::PP->new->encode({ hits => { hits => \@hits, total => scalar @hits } }));
 }
 
 # MetaCPAN can't be reached: its host's directory is a file, which can't be read from

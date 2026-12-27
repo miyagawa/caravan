@@ -1339,9 +1339,7 @@ root.
 `bead add` looks up each module it's given without a source before it edits the cpanfile
 (`App::check_add_names`, by an App of its own: the add's App reads the cpanfile after the
 edit), and before it starts a project. A name no index has fails the add with nothing
-written; unless an index replaces CPAN, one MetaCPAN file search (fuzzy on the latest
-releases' module names, `cooldown::similar_modules`) gives the error up to three names
-within two edits. An index that can't be read isn't a miss: the install says so.
+written. An index that can't be read isn't a miss: the install says so.
 
 `bead add` outside a project starts one (PER-137) when the current directory is a Git root
 (`.git` here) or empty (no entries but `.git`; dotfiles count), and isn't `$HOME`; not with
