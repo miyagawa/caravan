@@ -247,6 +247,7 @@ pub(crate) struct Picker {
     dev_modules: Vec<String>,
     cpanmetadb: String,
     resolvers: Vec<Lookup>,
+    default_resolvers: Option<bool>,
     /// the pins' index, as the log names it (`--mirror-index`'s file, "cpanfile.snapshot")
     pins_name: Mutex<Option<String>>,
     /// `Options::strict_pins_no_dev`
@@ -342,6 +343,7 @@ impl Picker {
             dev_modules: opts.dev_modules.clone(),
             cpanmetadb: opts.cpanmetadb.clone(),
             resolvers: opts.resolvers.clone(),
+            default_resolvers: opts.default_resolvers,
             pins_name: Mutex::new(opts.mirror_index.clone()),
             owners: Default::default(),
             strict_pins_no_dev: opts.strict_pins_no_dev,
@@ -523,9 +525,12 @@ impl Picker {
         if !self.resolvers.is_empty() {
             v.extend(self.resolvers.iter().cloned());
             // Fixed pins some modules; everything else is looked up as usual
-            if !self.resolvers.iter().all(|r| matches!(r, Lookup::Fixed(_))) {
+            if self.default_resolvers.is_none() && !self.resolvers.iter().all(|r| matches!(r, Lookup::Fixed(_))) {
                 return v;
             }
+        }
+        if self.default_resolvers == Some(false) {
+            return v;
         }
         if self.mirror_first
             && let Some(m) = self.mirrors.first()

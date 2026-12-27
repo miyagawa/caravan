@@ -79,6 +79,9 @@ pub struct Options {
     pub no_staging: bool,
     /// an explicit lookup order (cpm's `--resolver`); empty: cpanm's
     pub resolvers: Vec<crate::engine::Lookup>,
+    /// whether the usual lookups come after `resolvers`: Some(false), never, even with no
+    /// resolver; Some(true), always; None, unless a resolver that isn't a set of pins is given
+    pub default_resolvers: Option<bool>,
     /// --perl: the perl to install for
     pub perl: Option<String>,
     pub local_lib: Option<String>,
@@ -186,6 +189,7 @@ impl Default for Options {
             store_install: false,
             no_staging: false,
             resolvers: vec![],
+            default_resolvers: None,
             perl: None,
             local_lib: None,
             self_contained: false,

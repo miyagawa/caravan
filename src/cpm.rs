@@ -25,13 +25,19 @@ pub fn main(argv: &[String]) -> ExitCode {
             println!("cpm (bead {}) {}", env!("CARGO_PKG_VERSION"), crate::NAME);
             ExitCode::SUCCESS
         }
-        Some("help" | "--help" | "-h") | None => {
+        Some("help" | "--help" | "-h") => {
             print!("{}", crate::help::front_end_help("cpm"));
             ExitCode::SUCCESS
         }
+        // cpm dies on these: exit 255
+        None | Some("" | "0") => {
+            eprintln!("Need subcommand, try `cpm --help`");
+            ExitCode::from(255)
+        }
         Some(c) => {
-            eprintln!("Unknown command: '{c}'. Run `cpm help` to show help.");
-            ExitCode::from(1)
+            let message = if c.starts_with('-') { "Missing subcommand".to_string() } else { format!("Unknown subcommand '{c}'") };
+            eprintln!("{message}, try `cpm --help`");
+            ExitCode::from(255)
         }
     }
 }
@@ -48,39 +54,25 @@ fn install(args: &[String]) -> ExitCode {
     // don't change what dependencies pull in
     let mut with: std::collections::BTreeMap<&str, bool> =
         [("requires", true), ("recommends", false), ("suggests", false), ("configure", true), ("build", true), ("test", true), ("runtime", true), ("develop", true)].into_iter().collect();
-    let (mut phase_set, mut rel_set) = (false, false);
     // cpm's own output: -v is its lines' detail, not the build commands' output
     let (mut verbose, mut progress, mut color) = (false, "auto".to_string(), None);
-    let mut it = args.iter().peekable();
-    // after `--`, every argument is a module (Getopt::Long's end of options, as cpm's)
-    let mut options_done = false;
-    let mut positional: Vec<String> = vec![];
-    while let Some(arg) = it.next() {
-        if options_done || arg == "--" {
-            if std::mem::replace(&mut options_done, true) {
-                positional.push(arg.clone());
-            }
-            continue;
-        }
-        let (k, inline) = match arg.split_once('=') {
-            Some((k, v)) if k.starts_with("--") => (k, Some(v.to_string())),
-            _ => (arg.as_str(), None),
-        };
-        let mut val = || inline.clone().or_else(|| it.next().cloned());
+    let (mut top_level_phase, mut top_level_relationship) = (None, None);
+    // as Getopt::Long: every bad option is reported, then the command exits 1
+    let (opts, positional, mut bad) = getopt(args);
+    let mut positional = positional;
+    for (name, value) in opts {
+        let k = name.as_str();
         macro_rules! need {
             () => {
-                match val() {
-                    Some(v) => v,
-                    None => return usage(&format!("{k} needs a value")),
-                }
+                value.unwrap_or_default()
             };
         }
         match k {
-            "-L" | "--local-lib-contained" => local = need!(),
-            "-g" | "--global" => a.global = true,
+            "--local-lib-contained" => local = need!(),
+            "--global" => a.global = true,
             // bead's own: the perl to install for (a path or a version)
             "--perl" => a.perl = Some(need!()),
-            "-w" | "--workers" => a.jobs = need!().parse().ok(),
+            "--workers" => a.jobs = need!().parse().ok(),
             "--test" => a.test = true,
             "--no-test" => a.test = false,
             "--cpmfile" => dep_file = Some(DepFile::Cpmfile(need!())),
@@ -89,10 +81,13 @@ fn install(args: &[String]) -> ExitCode {
             "--final-install" => match need!().as_str() {
                 "all" => x.final_install_all = true,
                 "runtime" => x.final_install_all = false,
-                v => return usage(&format!("--final-install: use runtime or all, not {v}")),
+                v => {
+                    eprintln!("Unknown --final-install mode '{v}' (expected: runtime, all)");
+                    bad = true;
+                }
             },
             "--snapshot" => snapshot = need!(),
-            "-r" | "--resolver" => {
+            "--resolver" => {
                 let spec = need!();
                 // `snapshot`: the snapshot's packages, looked up where it's listed
                 if spec.eq_ignore_ascii_case("snapshot") {
@@ -111,16 +106,16 @@ fn install(args: &[String]) -> ExitCode {
                 a.reinstall = true;
                 x.reinstall_from_builds = true;
             }
-            "--pp" | "--pureperl" | "--pureperl-only" => x.pure_perl = true,
+            "--pp" => x.pure_perl = true,
             "--man-pages" => x.man_pages = true,
             "--feature" => a.features.push(need!()),
             "--show-build-log-on-failure" => a.show_logs = true,
-            "-v" | "--verbose" => verbose = true,
+            "--verbose" => verbose = true,
             "--progress" => match need!().as_str() {
                 p @ ("auto" | "tty" | "plain") => progress = p.to_string(),
                 p => {
                     eprintln!("Unknown --progress mode '{p}' (expected: auto, tty, plain)");
-                    return ExitCode::from(2);
+                    bad = true;
                 }
             },
             "--color" => color = Some(true),
@@ -128,28 +123,25 @@ fn install(args: &[String]) -> ExitCode {
             "--configure-timeout" => x.configure_timeout = need!().parse().ok(),
             "--build-timeout" => x.build_timeout = need!().parse().ok(),
             "--test-timeout" => x.test_timeout = need!().parse().ok(),
-            "--with-all" => with.values_mut().for_each(|v| *v = true),
-            "--top-level-phase" | "--top-level-relationship" => {
-                let phases = k == "--top-level-phase";
-                let known: &[&str] = if phases { &["configure", "build", "test", "runtime", "develop"] } else { &["requires", "recommends", "suggests"] };
-                let set = if phases { &mut phase_set } else { &mut rel_set };
-                if !*set {
-                    known.iter().for_each(|n| *with.get_mut(n).unwrap() = false);
-                    *set = true;
-                }
-                for n in need!().split(',').map(str::trim) {
-                    match with.get_mut(n).filter(|_| known.contains(&n)) {
-                        Some(v) => *v = true,
-                        None => return usage(&format!("{k}: unknown {}: {n}", if phases { "phase" } else { "relationship" })),
-                    }
-                }
+            "--with-all" => {
+                eprintln!("{k} is deprecated; use --top-level-phase and/or --top-level-relationship instead.");
+                with.values_mut().for_each(|v| *v = true)
             }
+            // the last one given counts, and replaces what the deprecated options chose
+            "--top-level-phase" => top_level_phase = Some(need!()),
+            "--top-level-relationship" => top_level_relationship = Some(need!()),
             "--home" => {
                 need!();
             }
             "--no-static-install" => x.no_static_install = true,
-            "--prebuilt" | "--no-prebuilt" | "--retry" | "--no-retry" | "--show-progress" | "--no-show-progress" | "--exclude-vendor"
-            | "--no-exclude-vendor" | "--static-install" => {}
+            "--static-install" => x.no_static_install = false,
+            "--use-install-command" => x.use_install_command = true,
+            "--no-use-install-command" => x.use_install_command = false,
+            "--default-resolvers" => x.default_resolvers = Some(true),
+            "--no-default-resolvers" => x.default_resolvers = Some(false),
+            // cpm's own machinery, which bead has no counterpart of
+            "--prebuilt" | "--no-prebuilt" | "--retry" | "--no-retry" | "--show-progress" | "--no-show-progress" | "--exclude-vendor" | "--no-exclude-vendor"
+            | "--report-perl-version" | "--no-report-perl-version" | "--http-backend" => {}
             "--target-perl" => x.target_perl = Some(need!()),
             "--experimental-config" => {
                 if let Err(e) = experimental_config(&need!()) {
@@ -161,23 +153,34 @@ fn install(args: &[String]) -> ExitCode {
                 eprintln!("{k} isn't supported by bead's cpm");
                 return ExitCode::from(2);
             }
-            "-h" | "--help" => {
+            "--help" => {
                 print!("{}", crate::help::front_end_help("cpm"));
                 return ExitCode::SUCCESS;
             }
-            k if k.starts_with("--with-") || k.starts_with("--without-") => {
+            _ => {
                 let on = k.starts_with("--with-");
                 let name = k.trim_start_matches("--with-").trim_start_matches("--without-");
-                match with.get_mut(name) {
-                    Some(v) => {
-                        eprintln!("{k} is deprecated; use --top-level-phase and/or --top-level-relationship instead.");
-                        *v = on
-                    }
-                    None => return usage(&format!("Unknown option: {}", k.trim_start_matches('-'))),
+                eprintln!("{k} is deprecated; use --top-level-phase and/or --top-level-relationship instead.");
+                *with.get_mut(name).expect("a phase or relationship: the only other options") = on;
+            }
+        }
+    }
+    if bad {
+        return ExitCode::from(1);
+    }
+    for (given, phases) in [(top_level_phase, true), (top_level_relationship, false)] {
+        let Some(given) = given else { continue };
+        let known: &[&str] = if phases { &["configure", "build", "test", "runtime", "develop"] } else { &["requires", "recommends", "suggests"] };
+        known.iter().for_each(|n| *with.get_mut(n).unwrap() = false);
+        for n in given.split(',') {
+            match with.get_mut(n).filter(|_| known.contains(&n)) {
+                Some(v) => *v = true,
+                // cpm dies here
+                None => {
+                    eprintln!("Unknown --top-level-{} '{n}' (expected: {})", if phases { "phase" } else { "relationship" }, known.join(", "));
+                    return ExitCode::from(255);
                 }
             }
-            k if k.starts_with('-') && k != "-" => return usage(&format!("Unknown option: {}", k.trim_start_matches('-'))),
-            _ => positional.push(arg.clone()),
         }
     }
     // `-` first: the modules are read from stdin, the rest of the arguments ignored, as cpm
@@ -227,7 +230,7 @@ fn install(args: &[String]) -> ExitCode {
     };
     if a.global && x.target_perl.is_some() {
         eprintln!("--target-perl option conflicts with --global option");
-        return ExitCode::from(2);
+        return ExitCode::from(255);
     }
     if !a.global {
         a.local_lib = Some(local);
@@ -401,9 +404,154 @@ fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(St
     anyhow::bail!("There's no cpm.yml or cpanfile here (or a static META.json, Build.PL or Makefile.PL) to install from")
 }
 
-fn usage(msg: &str) -> ExitCode {
-    eprintln!("{msg}\nRun `cpm install --help` for the options.");
-    ExitCode::from(2)
+/// What a `cpm install` option takes
+#[derive(Clone, Copy, PartialEq)]
+enum Takes {
+    Nothing,
+    /// `!`: --no-NAME and --noNAME turn it off
+    Negatable,
+    Str,
+    Int,
+}
+
+/// cpm install's options, as App::cpm::CLI gives them to Getopt::Long: the names (a
+/// one-letter name is the short option), and what each takes. The first long name is the
+/// one `getopt` reports. `perl`, `sudo` and `h|help` are bead's own.
+const OPTIONS: &[(&[&str], Takes)] = {
+    use Takes::*;
+    &[
+        (&["L", "local-lib-contained"], Str),
+        (&["color"], Negatable),
+        (&["g", "global"], Nothing),
+        (&["mirror"], Str),
+        (&["v", "verbose"], Nothing),
+        (&["w", "workers"], Int),
+        (&["target-perl"], Str),
+        (&["test"], Negatable),
+        (&["cpanfile"], Str),
+        (&["cpmfile"], Str),
+        (&["metafile"], Str),
+        (&["snapshot"], Str),
+        (&["r", "resolver"], Str),
+        (&["default-resolvers"], Negatable),
+        (&["mirror-only"], Nothing),
+        (&["dev"], Nothing),
+        (&["man-pages"], Nothing),
+        (&["home"], Str),
+        (&["retry"], Negatable),
+        (&["exclude-vendor"], Negatable),
+        (&["configure-timeout"], Int),
+        (&["build-timeout"], Int),
+        (&["test-timeout"], Int),
+        (&["final-install"], Str),
+        (&["progress"], Str),
+        (&["show-progress"], Negatable),
+        (&["prebuilt"], Negatable),
+        (&["reinstall"], Nothing),
+        (&["pp", "pureperl", "pureperl-only"], Nothing),
+        (&["static-install"], Negatable),
+        (&["use-install-command"], Negatable),
+        (&["report-perl-version"], Negatable),
+        (&["top-level-phase"], Str),
+        (&["top-level-relationship"], Str),
+        (&["with-all"], Nothing),
+        (&["with-requires"], Nothing),
+        (&["without-requires"], Nothing),
+        (&["with-recommends"], Nothing),
+        (&["without-recommends"], Nothing),
+        (&["with-suggests"], Nothing),
+        (&["without-suggests"], Nothing),
+        (&["with-configure"], Nothing),
+        (&["without-configure"], Nothing),
+        (&["with-build"], Nothing),
+        (&["without-build"], Nothing),
+        (&["with-test"], Nothing),
+        (&["without-test"], Nothing),
+        (&["with-runtime"], Nothing),
+        (&["without-runtime"], Nothing),
+        (&["with-develop"], Nothing),
+        (&["without-develop"], Nothing),
+        (&["feature"], Str),
+        (&["show-build-log-on-failure"], Nothing),
+        (&["experimental-config"], Str),
+        (&["http-backend"], Str),
+        (&["perl"], Str),
+        (&["sudo"], Nothing),
+        (&["h", "help"], Nothing),
+    ]
+};
+
+/// `args` read as Getopt::Long reads them for cpm (`no_auto_abbrev no_ignore_case bundling`):
+/// long options take `--name value` or `--name=value`, one-letter options bundle after one
+/// dash with a value right behind its letter or in the next argument (`-gv`, `-w4`,
+/// `-Llocal`), options and modules mix, and `--` ends the options. Each option comes back
+/// as `--NAME` (or `--no-NAME`), NAME its first long name, with its value; then the other
+/// arguments; then whether an option was refused, each said on stderr as Getopt::Long does.
+fn getopt(args: &[String]) -> (Vec<(String, Option<String>)>, Vec<String>, bool) {
+    let long = |name: &str| OPTIONS.iter().find(|(names, _)| names.iter().any(|n| n.len() > 1 && *n == name));
+    let short = |c: char| OPTIONS.iter().find(|(names, _)| names.iter().any(|n| n.len() == 1 && n.starts_with(c)));
+    let canonical = |names: &[&str]| format!("--{}", names.iter().find(|n| n.len() > 1).unwrap_or(&names[0]));
+    let (mut opts, mut rest, mut bad) = (vec![], vec![], false);
+    let mut it = args.iter();
+    // an option's value: what's behind it in the same argument, else the next argument
+    let value = |typed: &str, takes: Takes, inline: Option<&str>, it: &mut std::slice::Iter<String>| -> Option<String> {
+        let Some(v) = inline.map(str::to_string).or_else(|| it.next().cloned()) else {
+            eprintln!("Option {typed} requires an argument");
+            return None;
+        };
+        let digits = v.strip_prefix(['-', '+']).unwrap_or(&v);
+        if takes == Takes::Int && (digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit())) {
+            eprintln!("Value \"{v}\" invalid for option {typed} (number expected)");
+            return None;
+        }
+        Some(v)
+    };
+    while let Some(arg) = it.next() {
+        if arg == "--" {
+            rest.extend(it.by_ref().cloned());
+        } else if let Some(body) = arg.strip_prefix("--") {
+            let (name, inline) = body.split_once('=').map_or((body, None), |(n, v)| (n, Some(v)));
+            let negated = name.strip_prefix("no-").or_else(|| name.strip_prefix("no")).and_then(long).filter(|(_, t)| *t == Takes::Negatable);
+            match (long(name), negated) {
+                (Some((names, takes @ (Takes::Str | Takes::Int))), _) => match value(name, *takes, inline, &mut it) {
+                    Some(v) => opts.push((canonical(names), Some(v))),
+                    None => bad = true,
+                },
+                (Some(_), _) | (None, Some(_)) if inline.is_some() => {
+                    eprintln!("Option {name} does not take an argument");
+                    bad = true;
+                }
+                (Some((names, _)), _) => opts.push((canonical(names), None)),
+                (None, Some((names, _))) => opts.push((canonical(names).replacen("--", "--no-", 1), None)),
+                (None, None) => {
+                    eprintln!("Unknown option: {name}");
+                    bad = true;
+                }
+            }
+        } else if let Some(bundle) = arg.strip_prefix('-').filter(|b| !b.is_empty()) {
+            let mut chars = bundle.char_indices();
+            while let Some((i, c)) = chars.next() {
+                match short(c) {
+                    Some((names, takes @ (Takes::Str | Takes::Int))) => {
+                        let behind = &bundle[i + c.len_utf8()..];
+                        match value(&c.to_string(), *takes, (!behind.is_empty()).then_some(behind), &mut it) {
+                            Some(v) => opts.push((canonical(names), Some(v))),
+                            None => bad = true,
+                        }
+                        break;
+                    }
+                    Some((names, _)) => opts.push((canonical(names), None)),
+                    None => {
+                        eprintln!("Unknown option: {c}");
+                        bad = true;
+                    }
+                }
+            }
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    (opts, rest, bad)
 }
 
 /// Split like a POSIX shell (ExtUtils::Helpers::split_like_shell): whitespace separates
@@ -489,6 +637,21 @@ pub(crate) fn implicit_install_base(mm_opt: Option<&str>, mb_opt: Option<&str>) 
 
 #[cfg(test)]
 mod install_base_tests {
+    #[test]
+    fn getopt_as_cpm_reads_it() {
+        let run = |args: &[&str]| {
+            let (opts, rest, bad) = getopt(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            (opts.into_iter().map(|(n, v)| v.map_or(n.clone(), |v| format!("{n}={v}"))).collect::<Vec<_>>().join(" "), rest.join(" "), bad)
+        };
+        assert_eq!(run(&["-gv", "-w4", "-Llocal", "Foo", "-w", "2", "--workers=3"]), ("--global --verbose --workers=4 --local-lib-contained=local --workers=2 --workers=3".into(), "Foo".into(), false));
+        assert_eq!(run(&["--notest", "--no-color", "--test", "--pureperl-only", "--", "-g"]), ("--no-test --no-color --test --pp".into(), "-g".into(), false));
+        // not negatable, an abbreviation, another case, a long name after one dash
+        for bad in [&["--no-dev"][..], &["--verb"], &["-G"], &["-pp"], &["-w", "x"], &["--workers"], &["--global=1"]] {
+            assert!(run(bad).2, "{bad:?}");
+        }
+        assert_eq!(run(&["-", "-x", "A"]), (String::new(), "- A".into(), true));
+    }
+
     use super::*;
 
     #[test]

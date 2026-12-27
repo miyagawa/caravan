@@ -87,6 +87,9 @@ pub(crate) struct InstallExtra {
     pub cpanfile: Option<cpanfile::CpanFile>,
     /// `requires 'perl', ...` of that cpanfile
     pub perl_req: Option<String>,
+    /// cpm's --[no-]default-resolvers: whether the usual lookups follow `--resolver`'s
+    /// (None: as `Options::default_resolvers`)
+    pub default_resolvers: Option<bool>,
     /// cpm's `--resolver snapshot`: the snapshot's packages, for its Lookup::Pins
     pub resolver_pins: Option<index::PackagesIndex>,
     /// a cpanfile with nothing to install but its perl requirement: said once that's checked
@@ -226,6 +229,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         mirror_only: a.mirror_only,
         indexes: x.indexes.take(),
         resolvers,
+        default_resolvers: x.default_resolvers,
         install_types: rels.iter().map(|r| r.to_string()).collect(),
         features: a.features.iter().map(|f| (f.clone(), true)).chain(a.all_features.then(|| ("__all".to_string(), true))).collect(),
         // the perl found above is the one; the engine looks only for cpm's -L
