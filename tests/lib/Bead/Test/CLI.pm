@@ -212,7 +212,7 @@ sub find {
     my $pushd = File::pushd::pushd $cli->dir;
 
     my $path;
-    if (Bead::Test::is_bead()) {
+    if (Bead::Test::is_bead() || $cli->tool eq 'bead') {
         # bead's test hook: prints the build-cache dir of the newest build matching.
         chomp($path = `"@{[Bead::Test::bead_bin()]}" debug find-build "$module" "$req"`);
     } else {

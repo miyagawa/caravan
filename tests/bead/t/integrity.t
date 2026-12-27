@@ -19,7 +19,8 @@ $lock->spew($bad);
 $app->dir->child('.bead')->remove_tree;
 $app->run_fails("install");
 like $app->stderr, qr/was built from an archive with sha256/;
-ok !-e $app->dir->child('.bead/env.json'), "nothing written";
+ok !-e $app->dir->child('.bead/Bead/Setup.pm'), "nothing written: no Bead/Setup.pm";
+ok !-e $app->dir->child('.bead/env.json'), "and no env.json";
 
 $lock->spew($good);
 $app->run_ok("install");

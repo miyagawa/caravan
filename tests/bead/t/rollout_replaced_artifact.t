@@ -51,5 +51,7 @@ ok $app->dir->child('local/lib/perl5/Try/Tiny.pm')->exists, "local/ has Try::Tin
 # bead exec loads from the artifact repository: perl itself reads local/
 $app->cmd($^X, "-Ilocal/lib/perl5", "-e", "use Try::Tiny 1");
 like $app->stderr, qr/Try::Tiny .* 0\.11/, "perl -Ilocal/lib/perl5 loads the 0.11 in local/";
+$app->cmd($^X, "-Ilocal/lib/perl5", "-MTry::Tiny", "-e", 'print "$Try::Tiny::VERSION $INC{q{Try/Tiny.pm}}\n"');
+is $app->stdout, "0.11 local/lib/perl5/Try/Tiny.pm\n", "from local/, not the perl's site lib" or diag $app->stderr;
 
 done_testing;

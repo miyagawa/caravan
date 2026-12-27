@@ -17,7 +17,10 @@ my $cached = $state->child('cache/dists/cpan/E/ET/ETHER/Try-Tiny-0.30.tar.gz');
 ok -s $cached, "the archive is cached" or diag `find $state/cache`;
 my $good = $cached->slurp_raw;
 
-my $built = sub { grep { -d "$_/Try-Tiny-0.30/blib" } glob($state->child("bead-home/builds") . "/*/*") };
+my $built = sub {
+    my $builds = $state->child('bead-home/builds');
+    grep { -d $_->child('Try-Tiny-0.30/blib') } map { $_->is_dir ? $_->children : () } $builds->is_dir ? $builds->children : ();
+};
 
 my $spoil = sub {
     $cached->spew_raw("<html><body>502 Bad Gateway</body></html>\n");

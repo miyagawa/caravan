@@ -17,12 +17,14 @@ $app->run_ok("install");
 # some toolchains link the bundle with no LC_RPATH at all, so it can't find @rpath/libtidy
 # even in the artifact repository (seen on GitHub's macOS runners): nothing for a rollout to rewrite
 $app->run("exec", "perl", "-MHTML::T5", "-e", "print q{ok}");
-if ($app->stdout ne "ok") {
+if ($app->exit_code != 0 && $app->stderr =~ /libtidy/ && $app->stderr =~ /Library not loaded|image not found|cannot open shared object file/) {
     diag $app->stderr;
     pass "skipped: HTML::T5 doesn't load from the artifact repository here either";
     done_testing;
     exit;
 }
+is $app->exit_code, 0, "bead exec loads HTML::T5 from the artifact repository" or diag $app->stderr;
+is $app->stdout, "ok";
 $app->run_ok("install", "--local");
 
 my $name = $^O eq 'darwin' ? 'T5.bundle' : 'T5.so';
