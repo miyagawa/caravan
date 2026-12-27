@@ -410,7 +410,7 @@ pub struct Engine {
     rejected: Mutex<HashMap<PathBuf, String>>,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     /// checkout directory -> its clone (`git_clone`), or why it failed
-    git_clones: Mutex<HashMap<PathBuf, Arc<OnceLock<Result<Dist, String>>>>>,
+    git_clones: Mutex<HashMap<(String, Option<String>, Option<String>), Arc<OnceLock<Result<Dist, String>>>>>,
     fetch_sem: Arc<Semaphore>,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
     /// system, and the one a build is waiting on comes out last
@@ -1865,14 +1865,8 @@ impl Engine {
         // the URL may have credentials: they're masked wherever it's shown, and not in the
         // directory's name, which the build's output shows
         let shown = mask_uri_passwords(url);
-        let name = if shown == url { sanitize(url) } else { format!("{}-{}", sanitize(&shown).replace("_____", ""), crate::index::short_hash(url)) };
-        let at = match commit.or(rev) {
-            Some(w) if sanitize(w) == w => format!("+{w}"),
-            Some(w) => format!("+{}", crate::index::short_hash(w)),
-            None => String::new(),
-        };
-        let dir = self.base.join(format!(".git-{name}{at}"));
-        let cell = self.git_clones.lock().unwrap().entry(dir.clone()).or_default().clone();
+        let cell = self.git_clones.lock().unwrap().entry(git_clone_key(url, rev, commit)).or_default().clone();
+        let dir = self.base.join(git_clone_dir(url, &shown, rev, commit));
         // Err: why it failed, for each task that asks
         let cloned = cell.get_or_init(|| self.git_clone_into(job, url, &shown, rev, commit, &dir).ok_or_else(|| take_fetch_error().unwrap_or_default()));
         match cloned {
@@ -3845,6 +3839,19 @@ impl Engine {
 
 }
 
+/// What names one checkout: the repository's URL as given and the commit or ref asked for
+fn git_clone_key(url: &str, rev: Option<&str>, commit: Option<&str>) -> (String, Option<String>, Option<String>) {
+    (url.to_string(), rev.map(str::to_string), commit.map(str::to_string))
+}
+
+/// The work directory's name for a checkout: the URL (as shown, `shown`) made a file name,
+/// for the reader, and a hash of the key itself, since two URLs can make the same name
+fn git_clone_dir(url: &str, shown: &str, rev: Option<&str>, commit: Option<&str>) -> String {
+    let key = format!("{url}\0{}\0{}", rev.unwrap_or_default(), commit.unwrap_or_default());
+    let name = if shown == url { sanitize(url) } else { sanitize(shown).replace("_____", "") };
+    format!(".git-{name}-{}", crate::index::short_hash(&key))
+}
+
 /// What a dist without a CPAN name is built from, the same for a path and a `file:` url
 /// naming one archive: its git repository and ref, its directory or file (real path), else
 /// its url
@@ -4486,6 +4493,23 @@ mod tests {
         assert_eq!(parse_module_args("DBI~> 1.0, <= 2.0"), ("DBI".into(), Some("> 1.0, <= 2.0".into())));
         assert_eq!(parse_module_args("Foo"), ("Foo".into(), None));
         assert_eq!(parse_module_args("git://x/y.git@abc").1, None);
+    }
+
+    /// two repositories whose URLs make the same file name, and two refs of one, each have
+    /// their own checkout; a login in the URL isn't in the directory's name
+    #[test]
+    fn git_checkouts_dont_share_a_directory() {
+        let dir = |url: &str, rev: Option<&str>, commit: Option<&str>| git_clone_dir(url, &mask_uri_passwords(url), rev, commit);
+        let (a, b) = ("/tmp/a-b/c.git", "/tmp/a-b_c.git");
+        assert_eq!(sanitize(a), sanitize(b));
+        assert_ne!(dir(a, None, None), dir(b, None, None));
+        assert_ne!(git_clone_key(a, None, None), git_clone_key(b, None, None));
+        assert_ne!(dir(a, Some("v1"), None), dir(a, Some("v2"), None));
+        assert_ne!(dir(a, Some("v1"), None), dir(a, None, Some("v1")));
+        assert_ne!(dir(a, Some("a/b"), None), dir(a, Some("a_b"), None));
+        assert_eq!(dir(a, Some("v1"), None), dir(a, Some("v1"), None));
+        let login = dir("https://me:secret@git.example.com/r.git", None, None);
+        assert!(!login.contains("secret"), "{login}");
     }
 
     #[test]
