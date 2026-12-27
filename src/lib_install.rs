@@ -157,6 +157,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                 ExitCode::from(1)
             })
     };
+    // cpm -g found an active local::lib's install base
+    let mut implicit_base = false;
     // (layout, the lib that counts as installed, its name, self-contained, and whether the
     // layout is made again once the engine has its perl, which knows the archname)
     let (layout, final_lib, where_, self_contained, rebase) = if let Some(dest) = &lib_dest {
@@ -189,6 +191,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                 eprintln!("! Can't write to {base} (the install base PERL_MM_OPT / PERL_MB_OPT give).");
                 return ExitCode::from(1);
             }
+            implicit_base = true;
             (l, Some(base.clone()), base, false, false)
         } else {
             match store::Layout::site(&perl) {
@@ -357,7 +360,13 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // one at a time, dependencies first, as cpanm installs; then the install record, as
         // cpm does after a real install. A build with no Makefile or Build (a static
         // install) is copied.
-        let base = lib_dest.as_ref().and_then(|d| d.final_lib()).map(std::path::PathBuf::from);
+        // the install base: bead lib install's, cpm's -L DIR, or the local::lib cpm -g found;
+        // none for a perl's site library
+        let base = match &lib_dest {
+            Some(d) => d.final_lib(),
+            None => final_lib.clone().filter(|_| self_contained || !a.global || implicit_base || store::test_site_dir().is_some()),
+        }
+        .map(std::path::PathBuf::from);
         let order = graph.runtime_order(&nodes, provider);
         // each install overwrites what an earlier one wrote: the last one's copy is used
         let dirs: Vec<&std::path::Path> = order.iter().map(|&i| node(i).path.as_path()).collect();
