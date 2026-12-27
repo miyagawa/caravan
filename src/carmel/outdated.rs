@@ -288,11 +288,11 @@ impl App {
                 if phases.is_empty() {
                     phases.push("runtime".into());
                 }
-                // the declaration keeps where it comes from (`mirror =>`, a pin to an index)
-                let opts = kept_options(pkg, cf.options.get(pkg.as_str()))?;
                 for p in phases {
+                    // only the declaration's version changes: where it comes from (`mirror =>`,
+                    // a pin to an index) stays as it's written
                     let mut spec = crate::cpanfile_edit::parse_spec(&format!("{pkg}>={latest}")).map_err(|e| anyhow!("{e:#}\n"))?;
-                    spec.opts = opts.clone();
+                    spec.keep_source = true;
                     match by_phase.iter_mut().find(|(q, _)| *q == p) {
                         Some((_, specs)) if !specs.iter().any(|s| s.module == spec.module) => specs.push(spec),
                         Some(_) => {}
@@ -322,24 +322,6 @@ impl App {
 }
 
 /// The package `bead update` takes a snapshot dist by: the one named after the dist, or its first
-/// A declaration's options, as `bead audit --fix` writes them back when it widens its range
-fn kept_options(pkg: &str, o: Option<&crate::cpanfile::ModuleOptions>) -> Result<Vec<(String, String)>> {
-    let Some(o) = o else { return Ok(vec![]) };
-    if !o.env.is_empty() {
-        bail!("{pkg}'s requirement has env => {{ ... }}, which bead can't write back: widen its range in the cpanfile by hand\n");
-    }
-    let mut out = vec![];
-    for (k, v) in [("dist", &o.dist), ("mirror", &o.mirror), ("url", &o.url), ("git", &o.git), ("ref", &o.git_ref), ("configure_args", &o.configure_args)] {
-        if let Some(v) = v {
-            out.push((k.to_string(), v.clone()));
-        }
-    }
-    if o.dev {
-        out.push(("dev".into(), "1".into()));
-    }
-    Ok(out)
-}
-
 impl App {
     /// The package whose index a snapshot dist's releases come from: one of its packages the
     /// main CLI pins to an index (that index has the dist's releases, whichever package names

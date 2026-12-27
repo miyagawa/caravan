@@ -346,7 +346,8 @@ subtest 'a developer release is asked of MetaCPAN only for what CPAN owns' => su
 subtest 'a broken line on an index is an error, not absence' => sub {
     my $bad = Path::Tiny->tempdir;
     $bad->child('modules')->mkpath;
-    my $text = "File: 02packages.details.txt\nLine-Count: 2\n\n" . sprintf("%-40s %s  %s\n", 'Bead::Test::Public', '1.0', '../bad.tar.gz') . "Bead::Test::Pinned 1.0\n";
+    # with a good line too: an index of only broken ones is no index at all (below)
+    my $text = "File: 02packages.details.txt\nLine-Count: 3\n\n" . sprintf("%-40s %s  %s\n", 'Bead::Test::Public', '1.0', '../bad.tar.gz') . "Bead::Test::Pinned 1.0\nBead::Test::Other 1.0 B/BE/BEADTEST/Bead-Test-Other-1.0.tar.gz\n";
     gzip \$text => $bad->child('modules/02packages.details.txt.gz')->stringify or die $GzipError;
     my $app = cli(clean => 1);
     for my $m ('Bead::Test::Public', 'Bead::Test::Pinned') {
@@ -472,8 +473,33 @@ subtest "--frozen checks a cached build against the lock before a build runs its
     $app->cmd($bead, "install", "--frozen", "--default-index", $cpan);
     isnt $app->exit_code, 0, "refused";
     like $app->stderr, qr/Bead-Test-Probe-1\.0\.tar\.gz has no hash in cpanfile\.snapshot\.sha256/ or diag $app->stderr;
-    unlike $app->stderr, qr/couldn't be fetched/, "not called a failed download";
+    unlike $app->stderr, qr/couldn't be fetched|Failed to fetch/, "not called a failed download";
     ok !-e $probe_ran, "Probe's cached build never ran";
+};
+
+subtest "a cached build from another archive is replaced by one from the locked archive" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$corp/';\nrequires 'Bead::Test::Loader';\n");
+    $app->cmd_ok($bead, "install", "--default-index", $cpan);
+    my $find = sub { map Path::Tiny::path($_), grep length, split /\n/, `find '@{[ $app->dir->child('.state') ]}' -type d -name '$_[0]'` };
+    my($probe) = grep -f "$_/blib/meta/install.json", $find->('Bead-Test-Probe-1.0');
+    ok $probe, "Probe is built" or return;
+    # the cached Probe now says it's from other bytes, and its code is another's
+    my $bad = $sentinel_dir->child('bad-probe');
+    my $json = $probe->child('blib/meta/install.json');
+    (my $j = $json->slurp) =~ s/"sha256"\s*:\s*"[0-9a-f]+"/"sha256":"@{[ '0' x 64 ]}"/ or die "no sha256 in $json";
+    $json->spew($j);
+    $probe->child('blib/lib/Bead/Test/Probe.pm')->spew(qq{package Bead::Test::Probe;\nour \$VERSION = "1.0";\nopen my \$f, ">>", "$bad"; close \$f;\n1;\n});
+    $probe_ran->remove;
+    $app->dir->child('local')->remove_tree({ safe => 0 });
+    $_->remove_tree({ safe => 0 }) for $find->('Bead-Test-Loader-1.0');
+    $app->cmd($bead, "install", "--frozen", "--default-index", $cpan);
+    is $app->exit_code, 0, "built again from the locked archive" or diag $app->stderr;
+    ok !-e $bad, "the cached build's code never ran";
+    ok -e $probe_ran, "the rebuilt Probe's did";
+    my $lock = $app->dir->child('cpanfile.snapshot.sha256')->slurp;
+    my($want) = $lock =~ /^([0-9a-f]{64})\s+\S*Bead-Test-Probe-1\.0\.tar\.gz$/m or $lock =~ /Bead-Test-Probe-1\.0\.tar\.gz\S*\s+([0-9a-f]{64})/;
+    like $json->slurp, qr/\Q$want\E/, "and it replaced the cached one in the store" or diag $lock;
 };
 
 subtest "a cached build by another PAUSE author doesn't stand in, at any version" => sub {
@@ -495,6 +521,22 @@ subtest "a cached build by another PAUSE author doesn't stand in, at any version
     $app->cmd_ok("env", "BEAD_HOME=$home", $bead, "install", "--default-index", $cpan);
     is_deeply $snapshot_paths->($app), [$mine], "the owner's archive" or diag $app->dir->child('cpanfile.snapshot')->slurp;
     ok +(grep m{/\Q$mine\E$}, @{$asked->($corp_seen)}), "downloaded from the corp index";
+
+    # bead update: the snapshot has Upd 1.0, the private index 1.2, and a build of public
+    # CPAN's 1.4 by the same author is cached; the update takes the index's 1.2
+    my $priv = Bead::Test::Web->new;
+    $priv->release('Bead-Test-Upd', '1.0');
+    my $owned = cli(clean => 1);
+    $owned->write_cpanfile("mirror '@{[ $priv->mirror ]}';\nmirror '$cpan';\nrequires 'Bead::Test::Upd';\n");
+    $owned->cmd_ok("env", "BEAD_HOME=$home", $bead, "install");
+    $priv->release('Bead-Test-Upd', '1.2');
+    $web->release('Bead-Test-Upd', '1.4');
+    my $public = cli(clean => 1);
+    $public->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Upd';\n");
+    $public->cmd_ok("env", "BEAD_HOME=$home", $bead, "install");
+    like $public->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Upd-1\.4$/m;
+    $owned->cmd_ok("env", "BEAD_HOME=$home", $bead, "update", "Bead::Test::Upd");
+    like $owned->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Upd-1\.2$/m, "the release the private index lists" or diag $owned->dir->child('cpanfile.snapshot')->slurp;
 };
 
 subtest "a cold --frozen install doesn't ask the indexes, even for dev => 1" => sub {
@@ -514,13 +556,15 @@ subtest 'an index with no line that lists a release is no index' => sub {
     my $bad = Path::Tiny->tempdir;
     pan($bad);
     $bad->child('modules/02packages.details.txt.gz')->remove;
-    my $text = "File: 02packages.details.txt\n\nBead::Test::Pinned 1.0\n";
-    gzip \$text => $bad->child('modules/02packages.details.txt.gz')->stringify or die $GzipError;
-    my $app = cli(clean => 1);
-    $app->write_cpanfile("mirror 'file://$bad';\nmirror '$cpan';\nrequires 'Bead::Test::Public';\n");
-    $app->cmd($bead, "install");
-    isnt $app->exit_code, 0, "a truncated index isn't passed over";
-    like $app->stderr, qr/has no packages/ or diag $app->stderr;
+    for my $line ("Bead::Test::Pinned 1.0", "Bead::Test::Pinned 1.0 ../bad.tar.gz") {
+        my $text = "File: 02packages.details.txt\n\n$line\n";
+        gzip \$text => $bad->child('modules/02packages.details.txt.gz')->stringify or die $GzipError;
+        my $app = cli(clean => 1);
+        $app->write_cpanfile("mirror 'file://$bad';\nmirror '$cpan';\nrequires 'Bead::Test::Public';\n");
+        $app->cmd($bead, "install");
+        isnt $app->exit_code, 0, "$line: the index isn't passed over";
+        like $app->stderr, qr/has no packages/ or diag $app->stderr;
+    }
 };
 
 subtest 'list --outdated goes by the pinned package of a dist' => sub {
@@ -570,6 +614,10 @@ subtest 'command line index options' => sub {
     $app->cmd($bead, "install", "-i", "--frozen");
     is $app->exit_code, 2, "-i doesn't take the next option";
     like $app->stderr, qr/-i needs an index URL \(or a directory\), not the option --frozen/;
+    $app->cmd($bead, "install", "-i", "--default-index=https://alice:FAKEPASS\@pan.example/?token=FAKEQUERY");
+    is $app->exit_code, 2;
+    like $app->stderr, qr/not the option --default-index;/;
+    unlike $app->stderr, qr/FAKE/, "the option's value isn't shown";
     $app->cmd($bead, "install", "--default-index", "--", "x");
     is $app->exit_code, 2, "nor --";
     $app->cmd($bead, "install", "--default-index", "$proxy/?token=FAKE1", "--default-index", "$corp/?token=FAKE2");

@@ -1033,7 +1033,11 @@ fn take_indexes(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
                 Some(v) => Some(v.clone()),
                 // `-i --frozen`: the next option isn't taken for the index
                 None => match it.next() {
-                    Some(v) if v.starts_with('-') => return Err(format!("{what} needs an index URL (or a directory), not the option {v}; a directory whose name starts with - goes as {what}=DIR")),
+                    // the option's name only: an inline value may hold a login
+                    Some(v) if v.starts_with('-') => {
+                        let opt = v.split('=').next().unwrap_or(&v);
+                        return Err(format!("{what} needs an index URL (or a directory), not the option {opt}; a directory whose name starts with - goes as {what}=DIR"));
+                    }
                     v => v,
                 },
             };

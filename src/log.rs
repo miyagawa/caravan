@@ -377,7 +377,8 @@ pub fn mask_uri_passwords(s: &str) -> String {
     while let Some(i) = rest.find("://") {
         out.push_str(&rest[..i + 3]);
         rest = &rest[i + 3..];
-        let end = rest.find(|c: char| c == '/' || c.is_whitespace()).unwrap_or(rest.len());
+        // the authority ends at the path, the query or the fragment (a `@` in a query isn't a login)
+        let end = rest.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(rest.len());
         let authority = &rest[..end];
         if let Some(at) = authority.rfind('@') {
             let userinfo = &authority[..at];
@@ -408,7 +409,12 @@ pub fn mask_uri_passwords(s: &str) -> String {
 /// a query is a password as much as one in the userinfo. For traces and the index
 /// diagnostics, where a URL may come from the command line or the environment.
 pub fn redact_uri(s: &str) -> String {
-    let s = mask_uri_passwords(s);
+    mask_queries(&mask_uri_passwords(s))
+}
+
+/// Each URL's query values and fragment masked (`?token=*****#*****`)
+fn mask_queries(s: &str) -> String {
+    let s = s.to_string();
     if !s.contains("://") {
         return s;
     }
@@ -457,13 +463,15 @@ pub fn strip_userinfo(s: &str) -> String {
     while let Some(i) = rest.find("://") {
         out.push_str(&rest[..i + 3]);
         rest = &rest[i + 3..];
-        let end = rest.find(|c: char| c == '/' || c.is_whitespace()).unwrap_or(rest.len());
+        // the authority ends at the path, the query or the fragment (a `@` in a query isn't a login)
+        let end = rest.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(rest.len());
         let authority = &rest[..end];
         out.push_str(authority.rfind('@').map_or(authority, |at| &authority[at + 1..]));
         rest = &rest[end..];
     }
     out.push_str(rest);
-    out
+    // and a token in a query is a password as much as one in the userinfo
+    mask_queries(&out)
 }
 
 /// A value that looks like a token or a key (one long word of letters and digits, as
@@ -507,6 +515,8 @@ mod tests {
         // not ASCII before the URL
         assert_eq!(super::redact_uri("\u{3000}https://pan.example/?t=x"), "\u{3000}https://pan.example/?t=*****");
         assert_eq!(super::redact_uri("名https://pan/?t=x"), "名https://pan/?t=*****");
+        // a `@` in the query isn't a login
+        assert_eq!(super::redact_uri("https://pan.example?token=alice@FAKE"), "https://pan.example?token=*****");
     }
 
     use super::*;
@@ -516,6 +526,7 @@ mod tests {
         assert_eq!(strip_userinfo("--mirror https://alice:s3cret@host/pan -n"), "--mirror https://host/pan -n");
         assert_eq!(strip_userinfo("https://ghp_TOKEN@github.com/a/b.git and ssh://git@h/x"), "https://github.com/a/b.git and ssh://h/x");
         assert_eq!(strip_userinfo("no url, a@b"), "no url, a@b");
+        assert_eq!(strip_userinfo("https://alice:pw@pan/?token=t0k#f x"), "https://pan/?token=*****#***** x");
         let env = [
             ("PERL_CPANM_OPT", "--notest --mirror http://u:p@m/"),
             ("BEAD_GITHUB_TOKEN", "x"),

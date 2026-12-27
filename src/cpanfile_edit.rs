@@ -12,6 +12,9 @@ pub struct Spec {
     pub version: Option<String>,
     /// where it comes from, if not CPAN's index: `url`, `dist`, `git`, `ref` (PER-82)
     pub opts: Vec<(String, String)>,
+    /// replacing a declaration: only its version changes, the rest of it is kept as written
+    /// (`bead audit --fix --force` widening a range keeps `mirror => ...`)
+    pub keep_source: bool,
 }
 
 /// A `bead add` argument that names where a dist comes from rather than a module
@@ -109,7 +112,7 @@ pub fn parse_spec(s: &str) -> Result<Spec> {
     {
         bail!("{module}: {e}");
     }
-    Ok(Spec { module: module.to_string(), version: version.filter(|v| !v.is_empty() && v != "0"), opts: vec![] })
+    Ok(Spec { module: module.to_string(), version: version.filter(|v| !v.is_empty() && v != "0"), opts: vec![], keep_source: false })
 }
 
 /// `>=1.0,<2` -> `>= 1.0, < 2`, CPAN::Meta's spelling
@@ -279,6 +282,23 @@ fn plain(line: &str) -> Option<Plain<'_>> {
 }
 
 impl Plain<'_> {
+    /// The declaration on `line` with `version` in place of its own (none: without one), its
+    /// module and options as they're written
+    fn with_version(&self, line: &str, version: Option<&str>) -> String {
+        let src = |k: usize| &line[self.args[k].1.0..self.args[k].1.1];
+        let has_version = self.args.len() > 1 && matches!(self.args[1].0, Lit::Str(_) | Lit::Num(_)) && self.fat.get(1) != Some(&true);
+        let first_opt = if has_version { 2 } else { 1 };
+        let mut l = format!("{} {}", self.keyword, src(0));
+        if let Some(v) = version {
+            l.push_str(&format!(", {}", quote(v)));
+        }
+        if first_opt < self.args.len() {
+            l.push_str(&format!(", {}", &line[self.args[first_opt].1.0..self.args[self.args.len() - 1].1.1]));
+        }
+        l.push(';');
+        l
+    }
+
     /// A declaration's module: a quoted name, then an optional version, then `key => value`
     /// options; barewords only as keys
     fn module(&self) -> Option<&str> {
@@ -446,7 +466,8 @@ fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, Spec)], rem
         // the phase's declaration in effect (the last one perl made): rewritten
         if let Some(d) = decls.current.iter().filter(mine).rfind(|d| d.module == spec.module) {
             let (l, p) = editable(d)?;
-            plans.entry(l).or_default().replace = Some(format!("{}{}{}", p.indent, requires_stmt(p.keyword, spec), p.tail));
+            let stmt = if spec.keep_source { p.with_version(body[l - 1], spec.version.as_deref()) } else { requires_stmt(p.keyword, spec) };
+            plans.entry(l).or_default().replace = Some(format!("{}{stmt}{}", p.indent, p.tail));
             continue;
         }
         let stmt = requires_stmt("requires", spec);
@@ -685,7 +706,7 @@ mod tests {
 
     #[test]
     fn specs() {
-        assert_eq!(spec("Plack"), Spec { module: "Plack".into(), version: None, opts: vec![] });
+        assert_eq!(spec("Plack"), Spec { module: "Plack".into(), version: None, opts: vec![], keep_source: false });
         assert_eq!(spec("Plack@1.0047").version.as_deref(), Some("== 1.0047"));
         assert_eq!(spec("Plack>=1.0,<2").version.as_deref(), Some(">= 1.0, < 2"));
         assert_eq!(spec("Plack >= 1.0, < 2").version.as_deref(), Some(">= 1.0, < 2"));
@@ -745,6 +766,27 @@ mod tests {
     }
     fn remove(text: &str, m: &str) -> Result<String, String> {
         ed(text, &[], &[m])
+    }
+
+    /// `bead audit --fix --force`: the version alone changes; where the module comes from
+    /// stays as written (a variable, which perl reads, isn't a plain statement to edit)
+    #[test]
+    fn keep_source() {
+        let keep = |text: &str, s: &str| {
+            let mut sp = spec(s);
+            sp.keep_source = true;
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!("bead-keep-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("cpanfile");
+            std::fs::write(&f, text).unwrap();
+            let r = edit(&f, text, &crate::perl::which("perl").unwrap(), &[("runtime".into(), sp)], &[]);
+            let _ = std::fs::remove_dir_all(&dir);
+            r
+        };
+        assert_eq!(keep("requires 'Foo', '< 2', mirror => 'https://pan.example/';  # pinned\n", "Foo>=2").unwrap(), "requires 'Foo', '2', mirror => 'https://pan.example/';  # pinned\n");
+        assert_eq!(keep("requires \"Foo\" => mirror => 'pan';\n", "Foo>=2").unwrap(), "requires \"Foo\", '2', mirror => 'pan';\n");
+        assert!(keep("requires 'Foo', '< 2', mirror => $ENV{PAN};\n", "Foo>=2").is_err());
     }
 
     #[test]

@@ -1701,6 +1701,10 @@ impl App {
                 }
                 engine.require_hashes();
             }
+            // with package indexes, a cached build is checked before a build uses it
+            if is_main_cli() && self.index_set().is_some_and(|s| s.is_custom()) {
+                engine.check_cached_builds();
+            }
             engine.set_integrity(read_integrity(&self.integrity_path())?);
         }
         Ok(Builder { engine, tmp, counted: 0 })
@@ -1773,7 +1777,7 @@ impl App {
             let src = self.cpanfile().ok().and_then(|cf| cf.options.get(module).and_then(|o| o.url.clone().or_else(|| o.git.clone()).or_else(|| o.dist.clone())));
             let from = src.map(|s| format!(" (from {})", crate::log::mask_uri_passwords(&s))).unwrap_or_default();
             // it arrived, but cpanfile.snapshot.sha256 doesn't let it in
-            if let Some(why) = why.split("; ").find_map(|w| w.strip_prefix(crate::engine::REFUSED)) {
+            if let Some(why) = why.strip_prefix(crate::engine::REFUSED) {
                 return format!("error: {module}{from} wasn't installed: {why}\n");
             }
             let why = if why.is_empty() { String::new() } else { format!(": {why}") };
@@ -1804,6 +1808,24 @@ impl App {
             return e;
         }
         let req = Requirement::parse(req).unwrap_or_default();
+        // the main CLI's --frozen: the snapshot says which release it is; no index is asked
+        // to explain it (PER-239)
+        if self.frozen.get() && is_main_cli() {
+            let Some(name) = self.snapshot().ok().flatten().and_then(|s| s.find_module(module).map(|d| d.name.clone())) else {
+                return format!("error: {module} isn't in cpanfile.snapshot, and --frozen installs only what it pins\n");
+            };
+            if let Some(deps) = self.bailed.borrow().get(&name) {
+                let deps: Vec<&str> = deps.iter().map(|d| d.strip_suffix(" failed").unwrap_or(d)).collect();
+                if let Some(e) = self.explain_frozen_unpinned(&name, &deps) {
+                    return e;
+                }
+                return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
+            }
+            return match self.build_failure.borrow().as_ref() {
+                Some(log) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", log.display()),
+                None => format!("error: {name} (for {module}) didn't install\n"),
+            };
+        }
         // --cached and mirror-only: the mirror is the only source the Picker lists;
         // explaining must not go elsewhere
         let latest = self.lookups().latest(module);
@@ -1951,7 +1973,7 @@ impl App {
         self.verify_edit(&path, old.as_ref().map_or("", |o| o.text.as_str()), &text, &changes, "add")?;
         for s in &specs {
             let v = s.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
-            let from = s.opts.first().map(|(_, v)| format!(" from {v}")).unwrap_or_default();
+            let from = s.opts.first().map(|(_, v)| format!(" from {}", crate::log::redact_uri(v))).unwrap_or_default();
             if is_main_cli() {
                 crate::event::say(&format!("Adding {}{v}{from} to {}", s.module, path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
             } else {
@@ -2041,7 +2063,7 @@ impl App {
             Some(m) => (m, false),
             None => (found.ok_or_else(|| anyhow!("Can't tell which module {src} provides: name it, as in bead add Foo::Bar={src}\n"))?, guess),
         };
-        Ok((crate::cpanfile_edit::Spec { module, version: None, opts }, guess))
+        Ok((crate::cpanfile_edit::Spec { module, version: None, opts, keep_source: false }, guess))
     }
 
     /// `remove MODULE...`: drop their requires lines from the cpanfile, then install.
@@ -2365,7 +2387,10 @@ impl App {
                         for pkg in a.provides().keys() {
                             missing.borrow_mut().map.remove(pkg);
                         }
-                        checks.push(a.package().to_string());
+                        // a package the dist provides that's pinned to an index: that index has
+                        // its releases, whichever package names them (PER-239)
+                        let pinned = self.index_set().and_then(|set| a.provides().keys().find(|p| set.pin(p).is_some()).cloned());
+                        checks.push(pinned.unwrap_or_else(|| a.package().to_string()));
                     },
                     &mut |m, v, _| missing.borrow_mut().add(m, v),
                 )?;

@@ -1041,29 +1041,39 @@ Tracked in Linear (team PER) from now on; this is the snapshot at the time of th
   release from it alone; public CPAN's from www.cpan.org, cpan.metacpan.org, BackPAN; a
   snapshot's (index unknown) from the indexes in order, the default last. Only the default
   (built in, or named and public) gets the archive chain; a listed or pinned index, public
-  or not, serves its own, and a pinned release (`Dist::exclusive`, a `dist =>` under a
-  `[sources]` pin too) gets no lookup service's host and no www.cpan.org fallback either. With any index but the default, `--frozen` requires
+  or not, serves its own, and such a release (`Dist::exclusive`: a listed index's, a pin's,
+  a `dist =>` under a `[sources]` pin, a walk's pick of a pinned module) gets no lookup
+  service's host and no www.cpan.org fallback either. With any index but the default, `--frozen` requires
   cpanfile.snapshot.sha256 and an entry for every archive, checked by the engine when the
-  archive is fetched (`Engine::require_hashes`), before any of its code runs; a build in
-  the artifact repository is checked the same way before a build that needs it gets it on
-  PERL5LIB (`Engine::passes_lock`: one that doesn't pass is built again from a checked
-  download); a refusal is reported as one (`engine::REFUSED`), not as a failed download;
+  archive is fetched (`Engine::require_hashes`), before any of its code runs. With any
+  index configured, a build in the artifact repository is checked against the lock before
+  a build that needs it gets it on PERL5LIB (`Engine::passes_lock`: its recorded hash, or
+  for a build from before bead recorded one, the cached archive's; without a hash, refused
+  only where hashes are required); one that doesn't pass is built again from a checked
+  download, and that build replaces it in the store. Without indexes nothing changes: the
+  project's check after the install is the one it always was. A refusal is reported as one
+  (`engine::REFUSED`), not as a failed download;
   `BEAD_NO_INTEGRITY=1` turns that off with the rest. A broken 02packages line for a module
   (`PackagesIndex::lookup_checked`: no path, or not a PAUSE path) is an error on the index
   that lists it, not absence, in the lookahead too; an index with no usable line at all
   (`PackagesIndex::is_empty`) is a failed download. A pinned module, or one an index other
-  than public CPAN owns, takes no build from the artifact repository by another PAUSE
-  author (the listed archive itself when the latest is wanted), no developer release from
-  MetaCPAN and no older release from elsewhere for the cooldown or the perl ceiling, the
+  than public CPAN owns, takes no build from the artifact repository but one of the
+  archive its index lists (by PAUSE path, in any walk; a release the snapshot locks is the
+  Snapshot source's), no developer release from MetaCPAN and no older release from elsewhere for the cooldown or the perl ceiling, the
   pin to a public host included. A developer release is looked for only after the snapshot,
-  the cpanfile's own source and an index pin, and only when one was asked for. The public
+  the cpanfile's own source and an index pin, only when one was asked for, and never with
+  a strict snapshot (--frozen); explaining a failed --frozen install asks no index. Outside
+  the latest, ownership is asked only of an index that could own a module ahead of the
+  public default (`Picker::private_owner`), so a project with only explicit indexes reads
+  no public 02packages for it. The public
   default's 02packages that can't be read is an error for the main CLI's "latest" (`bead
   list --outdated`, `bead update`), not "nothing newer"; a front end's mirror stays best
   effort. `-i`/`--default-index` don't take an option as their value (`-i=DIR` for a
   directory named like one); `bead lib install`/`bead tool install` `--mirror` and
   `--mirror-only` are errors naming them; `bead tool upgrade --all` hands them to each
-  tool's upgrade. `bead audit --fix --force` widens a range keeping the declaration's
-  options (`mirror =>`, `dist =>`, ...) and saves no index to bead.toml. Index
+  tool's upgrade. `bead audit --fix --force` changes only the version of the declaration
+  it widens (`Spec::keep_source`), keeping the rest as written, and saves no index to
+  bead.toml. Index
   URLs in traces and diagnostics have their passwords and query values masked
   (`log::redact_uri`). The download cache stays keyed by mirror namespace and PAUSE path
   (`cache_namespace`; a host root is named by its host only over https without a login, so

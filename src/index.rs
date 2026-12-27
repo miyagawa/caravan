@@ -93,12 +93,14 @@ impl PackagesIndex {
         PackagesIndex::new(map, None)
     }
 
-    /// No line that lists a release: none at all, or only broken ones (no version or no
-    /// path), so the index can't be the one it should be (a truncated download)
+    /// No line that lists a release: none at all, or only broken ones (no version, no path,
+    /// or one that isn't a PAUSE path), so the index can't be the one it should be (a
+    /// truncated or corrupt download)
     pub fn is_empty(&self) -> bool {
+        let usable = |p: &str| !p.is_empty() && crate::dist::check_pause_path(p).is_ok();
         match &self.sorted {
-            Some(t) => !t.map.as_bytes().get(t.body..).unwrap_or_default().split(|&b| b == b'\n').any(|l| l.split(|&b| b == b'\t').nth(2).is_some_and(|p| !p.is_empty())),
-            None => self.map.values().all(|(_, p)| p.is_empty()),
+            Some(t) => !t.map.as_bytes().get(t.body..).unwrap_or_default().split(|&b| b == b'\n').any(|l| l.split(|&b| b == b'\t').nth(2).and_then(|p| std::str::from_utf8(p).ok()).is_some_and(usable)),
+            None => !self.map.values().any(|(_, p)| usable(p)),
         }
     }
 
@@ -528,6 +530,7 @@ mod table_tests {
         let text = "File: 02packages.details.txt\n\nFoo 1\nBar\n";
         assert!(PackagesIndex::parse(text).is_empty());
         assert!(!PackagesIndex::parse("File: x\n\nFoo 1\nBar 1 A/AU/AUTHOR/Bar-1.tar.gz\n").is_empty());
+        assert!(PackagesIndex::parse("File: x\n\nFoo 1 ../bad.tar.gz\n").is_empty(), "no PAUSE path");
         let dir = std::env::temp_dir().join(format!("bead-table-broken-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let gz = dir.join("02packages.details.txt.gz");

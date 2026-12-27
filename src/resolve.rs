@@ -871,12 +871,6 @@ pub(crate) fn same_pause_path(a: &str, b: &str) -> bool {
     a == b || crate::dist::expand_pause_path(a) == crate::dist::expand_pause_path(b)
 }
 
-/// The PAUSE author whose directory a PAUSE path is in (`CORP` of `C/CO/CORP/Foo-1.tar.gz`)
-pub(crate) fn pause_author(path: &str) -> Option<String> {
-    let p = crate::dist::expand_pause_path(path);
-    p.split('/').nth(2).filter(|a| !a.is_empty() && p.split('/').count() > 3).map(str::to_string)
-}
-
 pub(crate) fn accepts_all(reqs: &Requirements, provides: &BTreeMap<String, Option<String>>) -> bool {
     provides.iter().all(|(pkg, v)| reqs.accepts_module(pkg, v.as_deref().filter(|s| !s.is_empty()).unwrap_or("0")))
 }

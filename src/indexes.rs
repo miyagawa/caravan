@@ -111,6 +111,12 @@ impl IndexSet {
         self.searched().next().is_some() || !self.pins.is_empty()
     }
 
+    /// Whether `url` is an index in the list (not the default)
+    pub fn listed(&self, url: &str) -> bool {
+        let url = url.trim_end_matches('/');
+        self.list.iter().any(|i| i.url == url)
+    }
+
     /// Any index besides public CPAN: a list, a default or a pin
     pub fn is_custom(&self) -> bool {
         !self.list.is_empty() || self.default.is_some() || !self.pins.is_empty()
@@ -152,7 +158,7 @@ impl IndexSet {
         let mut out: Vec<String> = match from.map(|f| f.trim_end_matches('/')) {
             // public CPAN as the default (the built-in one, or one named as the default):
             // its archive chain, so a release purged from CPAN is still on BackPAN
-            Some(u) if u == self.default_url() && !self.replaces_cpan() => default_chain(),
+            Some(u) if u == self.default_url() && !self.replaces_cpan() && !self.listed(u) => default_chain(),
             // any index in the list, or a pin, whatever its host: that index alone
             Some(u) => return vec![u.to_string()],
             None => self.searched().map(|i| i.url.clone()).chain(default_chain()).collect(),
@@ -371,21 +377,14 @@ pub fn toml_with_indexes(old: &str, urls: &[String], config: &crate::bead_toml::
     if added.is_empty() {
         return Ok(None);
     }
-    // before the first [[index]] header, at the start of its line; else at the end
-    // a header line as TOML reads it: `[[index]]`, `  [[ index ]]`, `[["index"]]`
-    let header = |l: &str| {
-        let t: String = l.split('#').next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
-        t == "[[index]]" || t == "[[\"index\"]]" || t == "[['index']]"
-    };
-    let mut at = 0;
-    let mut first = None;
-    for l in old.split_inclusive('\n') {
-        if header(l) {
-            first = Some(at);
-            break;
-        }
-        at += l.len();
-    }
+    // before the first [[index]] header, at the start of its line; else at the end. Where
+    // the header is comes from the parse (its first key's line, any spelling of the header:
+    // `[[ index ]]`, `[["\u0069ndex"]]`): the nearest table header above that key
+    let lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let first = config.indexes.iter().map(|e| e.line).min().and_then(|key_line| {
+        let h = (1..key_line.min(lines.len() + 1)).rev().find(|&l| lines[l - 1].trim_start().starts_with('['))?;
+        Some(lines[..h - 1].iter().map(|l| l.len()).sum::<usize>())
+    });
     let text = match first {
         Some(i) => format!("{}{added}{}", &old[..i], &old[i..]),
         None if old.is_empty() => added.trim_end().to_string() + "\n",
@@ -541,6 +540,9 @@ mod tests {
         let spaced = "[ install ]\ntest = true\n\n  [[ index ]]\nname = \"x\"\nurl = \"https://x/\"\n";
         let new = toml_with_indexes(spaced, &urls, &cfg(spaced), &[]).unwrap().unwrap();
         assert_eq!(cfg(&new).indexes.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["pan.corp", "x"], "before a spaced header too");
+        let escaped = "[install]\ntest = true\n\n[[\"\\u0069ndex\"]] # old\nname = \"x\"\nurl = \"https://x/\"\n";
+        let new = toml_with_indexes(escaped, &urls, &cfg(escaped), &[]).unwrap().unwrap();
+        assert_eq!(cfg(&new).indexes.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["pan.corp", "x"], "before an escaped header");
         assert_eq!(toml_with_indexes("[install]\ntest = true", &urls, &cfg(""), &[]).unwrap().unwrap(), "[install]\ntest = true\n\n[[index]]\nname = \"pan.corp\"\nurl = \"https://pan.corp/\"\n");
         let e = toml_with_indexes("", &["https://alice:s3cret@pan.corp/".to_string()], &cfg(""), &[]).unwrap_err();
         assert!(e.contains(".netrc") && !e.contains("s3cret"), "{e}");

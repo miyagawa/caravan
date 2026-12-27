@@ -105,6 +105,8 @@ thread_local! {
     static URGENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// why this thread's last download or clone failed (fetch_module, git_clone)
     static FETCH_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// why this thread's last fetched archive was refused (`refused`)
+    static FETCH_REFUSED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Leads a fetch error that is a refusal, not a failed download: the archive arrived but
@@ -113,6 +115,16 @@ pub const REFUSED: &str = "refused: ";
 
 fn fetch_failed(e: String) {
     FETCH_ERROR.with(|f| *f.borrow_mut() = Some(mask_uri_passwords(&e)));
+}
+
+/// The archive arrived, but the lock turned it down: why (already said to the job), in
+/// place of a fetch error
+fn refused(why: &str) {
+    FETCH_REFUSED.with(|f| *f.borrow_mut() = Some(mask_uri_passwords(why)));
+}
+
+fn take_refusal() -> Option<String> {
+    FETCH_REFUSED.with(|f| f.borrow_mut().take())
 }
 
 fn take_fetch_error() -> Option<String> {
@@ -391,6 +403,8 @@ pub struct Engine {
     /// every CPAN archive must have its hash in `integrity`: one without is refused before
     /// anything in it runs (`bead install --frozen` from more than one index, PER-239)
     require_hashes: std::sync::atomic::AtomicBool,
+    /// check a build in the artifact repository against the lock before using it (`passes_lock`)
+    check_cached: std::sync::atomic::AtomicBool,
     task_parents: Mutex<HashMap<TaskId, TaskId>>,
     fetch_sem: Arc<Semaphore>,
     /// unpacks at once: ~130 cached tarballs unpacking together contend for the file
@@ -604,6 +618,7 @@ impl Engine {
             scan_nodes: Mutex::new(vec![]),
             integrity: OnceLock::new(),
             require_hashes: Default::default(),
+            check_cached: Default::default(),
             task_parents: Mutex::new(HashMap::new()),
             fetch_sem: picker.gate.clone(),
             picker,
@@ -1447,6 +1462,12 @@ impl Engine {
                 None => self.fetch_module(&mut w.job, &mut dist),
             };
             let Some(dir) = dir else {
+                // refused, not failed: the job said why already
+                if let Some(why) = take_refusal() {
+                    let _ = take_fetch_error();
+                    self.fetch_failed.lock().unwrap().insert(module.to_string(), format!("{REFUSED}{why}"));
+                    return Next::Done(w, DepOutcome::Failed);
+                }
                 let why = take_fetch_error().unwrap_or_default();
                 let name = if dist.distvname.is_empty() { dist.uris.first().map(|u| mask_uri_passwords(u)).unwrap_or_default() } else { dist.distvname.clone() };
                 // a url target's one cause names the url the message already does
@@ -1588,35 +1609,43 @@ impl Engine {
 
     fn prebuilt(&self, dist: &Dist) -> Option<PathBuf> {
         if let Some(dir) = &dist.prebuilt {
-            return Some(dir.clone()).filter(|d| self.passes_lock(d));
+            return Some(dir.clone()).filter(|d| self.passes_lock(d, dist));
         }
         let repo = self.opts.artifact_repo.as_ref()?;
         if !self.reuses_artifact(dist) {
             return None;
         }
         let dir = crate::store::artifact_dir(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname).ok()?;
-        dir.join("blib/meta/install.json").is_file().then_some(dir).filter(|d| self.passes_lock(d))
+        dir.join("blib/meta/install.json").is_file().then_some(dir).filter(|d| self.passes_lock(d, dist))
     }
 
-    /// Whether a build in the artifact repository may be used as it is, against
-    /// cpanfile.snapshot.sha256: built from the archive the lock hashes, or, with the hashes
-    /// required (--frozen, more than one index), from one it has a hash for. One that isn't is
-    /// built again from a download, which is checked, before a build that needs it can run
-    /// its code (on PERL5LIB). A build from no PAUSE release (git, a directory) isn't locked
-    /// by hash.
-    fn passes_lock(&self, dir: &Path) -> bool {
-        let Some(lock) = self.integrity.get() else { return true };
-        let required = self.require_hashes.load(std::sync::atomic::Ordering::Relaxed);
-        if lock.is_empty() && !required {
+    /// The main CLI with package indexes (PER-239): whether a build in the artifact
+    /// repository may be used as it is, against cpanfile.snapshot.sha256, before a build that
+    /// needs it gets it on PERL5LIB. Built from the archive the lock hashes (one built before
+    /// bead recorded hashes: by the archive in the download cache, as the project's check
+    /// after the install has it), or, with the hashes required (--frozen, more than one
+    /// index), from one it has a hash for. One that doesn't pass is built again from a
+    /// download, which is checked, and that build replaces it (`import`). A build from no
+    /// PAUSE release (git, a directory) isn't locked by hash. Without indexes, nothing is
+    /// checked here: the project's check after the install is the one it always was.
+    fn passes_lock(&self, dir: &Path, dist: &Dist) -> bool {
+        if !self.check_cached.load(std::sync::atomic::Ordering::Relaxed) {
             return true;
         }
+        let Some(lock) = self.integrity.get() else { return true };
+        let required = self.require_hashes.load(std::sync::atomic::Ordering::Relaxed);
         let Ok(a) = crate::store::Artifact::load(dir) else { return false };
         if a.pathname().is_empty() {
             return true;
         }
-        match lock.get(&crate::dist::expand_pause_path(a.pathname())) {
-            Some(want) => a.sha256() == Some(want.as_str()),
-            None => !required,
+        let Some(want) = lock.get(&crate::dist::expand_pause_path(a.pathname())) else { return !required };
+        match a.sha256() {
+            Some(got) => got == want,
+            // an older build: the archive it was made from, if the download cache has it
+            None => match dist.uris.iter().filter_map(|u| self.cache_entry(dist, u)).find(|f| f.is_file()) {
+                Some(f) => crate::perls::sha256_file(&f).is_ok_and(|got| &got == want),
+                None => !required,
+            },
         }
     }
 
@@ -1721,6 +1750,12 @@ impl Engine {
     }
 
     /// Refuse a CPAN archive `set_integrity`'s hashes don't list
+    /// The main CLI with package indexes: builds in the artifact repository are checked
+    /// against the lock before they're used (`passes_lock`)
+    pub fn check_cached_builds(&self) {
+        self.check_cached.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn require_hashes(&self) {
         self.require_hashes.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1880,6 +1915,7 @@ impl Engine {
         let uris = if dist.exclusive { dist.uris.clone() } else { with_cpan_fallback(&dist.uris) };
         // why each url failed, for the dist's error
         let mut causes: Vec<String> = vec![];
+        let _ = take_refusal();
         let r = self.fetch_module_from(job, dist, uris, &mut causes);
         if r.is_none() {
             fetch_failed(causes.join("; "));
@@ -1949,7 +1985,7 @@ impl Engine {
                         {
                             let why = format!("{name} has no hash in cpanfile.snapshot.sha256, and with --frozen an install from more than one package index needs every archive's: refusing to build it. Run `bead install` without --frozen to write it, and commit it");
                             job.fail(&why, true);
-                            causes.push(format!("{REFUSED}{why}"));
+                            refused(&why);
                             return None;
                         }
                         if let Some(p) = &dist.pathname
@@ -1963,7 +1999,7 @@ impl Engine {
                             }
                             let why = format!("{name} doesn't match cpanfile.snapshot.sha256 (expected {want}, got {got}). The archive changed since it was locked; refusing to install it");
                             job.fail(&why, true);
-                            causes.push(format!("{REFUSED}{why}"));
+                            refused(&why);
                             return None;
                         }
                         dist.sha256 = Some(got);
@@ -1972,7 +2008,7 @@ impl Engine {
                     Err(e) if dist.pathname.as_ref().is_some_and(|p| self.require_hashes.load(std::sync::atomic::Ordering::Relaxed) || self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))) => {
                         let why = format!("Can't hash {name} to check it against cpanfile.snapshot.sha256: {e}; refusing to install it");
                         job.fail(&why, true);
-                        causes.push(format!("{REFUSED}{why}"));
+                        refused(&why);
                         return None;
                     }
                     Err(e) => self.log.log(&format!("! hashing {}: {e}\n", file.display())),
@@ -3169,7 +3205,10 @@ impl Engine {
         // built at the same moment, which it may be installing from)
         // and so does a build from an archive at a URL or a path whose bytes have changed
         let changed = dist.pathname.is_none() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| crate::store::import_replaces(&d, dist.sha256.as_deref()));
-        let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, changed || !self.reuses_artifact(dist))?;
+        // a build there that the lock turned down (`passes_lock`): this one, from a checked
+        // download, takes its place
+        let rejected = dist.pathname.is_some() && crate::store::artifact_dir(repo, &owner, &distvname).is_ok_and(|d| d.join("blib/meta/install.json").is_file() && !self.passes_lock(&d, dist));
+        let (artifact, ours) = crate::store::import(dir, repo, &owner, &distvname, copy, changed || rejected || !self.reuses_artifact(dist))?;
         if !ours {
             self.log.log(&format!("-> using the artifact {} another process imported first\n", artifact.display()));
         }
