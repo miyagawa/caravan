@@ -35,6 +35,10 @@ impl Engine {
             job.diag(&format!("  {f}\n"), false);
         }
         job.diag("\n", false);
+        // -f doesn't ask (cpanm's ask_permission)
+        if !self.opts.force && !prompt_bool(&format!("Are you sure you want to uninstall {module}?"), "y") {
+            return false;
+        }
         job.diag("\n", false);
         let mut failed = 0;
         for f in &files {
@@ -108,6 +112,30 @@ impl Engine {
                 .any(|d| !d.is_empty() && path_under(file, d))
         }
     }
+}
+
+/// cpanm's prompt_bool: the question and its default on stdout, and whether the answer read
+/// from stdin is `y`. The default is the answer to an empty line, to the end of input, and,
+/// unasked, when stdin isn't a terminal and has nothing left to read.
+fn prompt_bool(question: &str, default: &str) -> bool {
+    use std::io::{BufRead, IsTerminal, Write};
+    use std::os::unix::fs::FileTypeExt;
+    let stdin = std::io::stdin();
+    // a terminal on both ends, or stdout going to a pipe (not a file or a device)
+    let out_kind = std::fs::metadata("/dev/stdout").map(|m| m.file_type());
+    let is_tty = stdin.is_terminal() && (std::io::stdout().is_terminal() || !out_kind.is_ok_and(|t| t.is_file() || t.is_char_device()));
+    let mut input = stdin.lock();
+    if !is_tty && input.fill_buf().map_or(true, |b| b.is_empty()) {
+        return default.eq_ignore_ascii_case("y");
+    }
+    print!("{question} [{default}] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    if input.read_line(&mut answer).unwrap_or(0) == 0 {
+        println!();
+    }
+    let answer = answer.trim_end_matches(['\n', '\r']);
+    (if answer.is_empty() { default } else { answer }).eq_ignore_ascii_case("y")
 }
 
 /// Whether `file` is in `dir`, by path components: /tmp/l doesn't hold /tmp/lib2/x (cpanm
