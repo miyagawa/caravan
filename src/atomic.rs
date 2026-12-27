@@ -44,13 +44,20 @@ fn sync_dir(dir: &Path) {
     }
 }
 
-/// The file a write to `path` replaces: the one a symbolic link names (a snapshot kept in a
-/// shared directory), so the link stays and its target is what changes
-fn link_target(path: &Path) -> std::borrow::Cow<'_, Path> {
-    match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).map_or(path.into(), Into::into),
-        _ => path.into(),
+/// The file a write through `path` replaces: the one a symbolic link names (a snapshot
+/// kept in a shared directory), so the link stays and its target is what changes. A link
+/// to a file that isn't there yet names where it's made; a relative target is the link's
+/// directory's.
+fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    let mut at = path.to_path_buf();
+    // as the kernel: so many links, then it's a loop
+    for _ in 0..40 {
+        match std::fs::read_link(&at) {
+            Ok(to) => at = at.parent().unwrap_or(Path::new("")).join(to),
+            Err(_) => return Ok(at),
+        }
     }
+    Err(std::io::Error::other(format!("{}: too many levels of symbolic links", path.display())))
 }
 
 /// The temp file for `path` with `bytes`, with the permissions of the file it replaces
@@ -63,10 +70,10 @@ fn write_replacement(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<P
 }
 
 /// Replace `path` with `bytes` atomically: a temp file beside it, renamed over it. With
-/// `sync`, the data is on disk before the rename, and the rename after it. The file a
-/// symbolic link names is replaced, not the link, and a replaced file's permissions are kept.
+/// `sync`, the data is on disk before the rename, and the rename after it. `path` itself is
+/// replaced, a symbolic link too (`publish` writes through one where asked), and a replaced
+/// file's permissions are kept.
 pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>, sync: bool) -> std::io::Result<()> {
-    let path = &*link_target(path);
     let tmp = write_replacement(path, bytes.as_ref(), sync)?;
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
@@ -84,7 +91,10 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>, sync: bool) -> std::io
 /// file as it was; a file whose content is already `bytes` is left alone (and its mtime).
 /// Put the file that makes the others count last: a crash between renames leaves the
 /// earlier ones new and the later ones old.
-pub fn publish(files: &[(&Path, &[u8])], sync: bool) -> std::io::Result<()> {
+///
+/// A path in `through_links` that's a symbolic link is written through: the file it names
+/// is replaced (or made), and the link stays. Any other path is replaced itself.
+pub fn publish(files: &[(&Path, &[u8])], through_links: &[&Path], sync: bool) -> std::io::Result<()> {
     let changed: Vec<&(&Path, &[u8])> = files.iter().filter(|(p, b)| std::fs::read(p).ok().as_deref() != Some(*b)).collect();
     let mut temps: Vec<(PathBuf, PathBuf)> = vec![];
     let cleanup = |temps: &[(PathBuf, PathBuf)]| {
@@ -93,9 +103,10 @@ pub fn publish(files: &[(&Path, &[u8])], sync: bool) -> std::io::Result<()> {
         }
     };
     for (path, bytes) in &changed {
-        let path = link_target(path);
-        match write_replacement(&path, bytes, sync) {
-            Ok(t) => temps.push((t, path.into_owned())),
+        let target = if through_links.contains(path) { link_target(path) } else { Ok(path.to_path_buf()) };
+        let path = target.as_deref().unwrap_or(path);
+        match target.as_ref().map_err(|e| std::io::Error::new(e.kind(), e.to_string())).and_then(|p| write_replacement(p, bytes, sync)) {
+            Ok(t) => temps.push((t, path.to_path_buf())),
             Err(e) => {
                 cleanup(&temps);
                 return Err(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())));
@@ -270,15 +281,45 @@ mod tests {
         let (a, b) = (d.join("a"), d.join("b"));
         std::fs::write(&a, "old a").unwrap();
         std::fs::write(&b, "old b").unwrap();
-        publish(&[(&a, b"new a"), (&b, b"new b")], true).unwrap();
+        publish(&[(&a, b"new a"), (&b, b"new b")], &[], true).unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "new a");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "new b");
 
         // the second file's temp can't be written (its directory is gone): neither changes
         let c = d.join("gone").join("c");
-        assert!(publish(&[(&a, b"newer a"), (&c, b"c")], false).is_err());
+        assert!(publish(&[(&a, b"newer a"), (&c, b"c")], &[], false).is_err());
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "new a");
         assert_eq!(names(&d), ["a", "b"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// only a path `publish` is told to write through is written through its link, one
+    /// whose file isn't there yet included; any other write replaces the link itself
+    #[test]
+    fn links_are_followed_only_where_asked() {
+        let d = dir("links");
+        std::fs::create_dir_all(d.join("shared")).unwrap();
+        let (kept, snap, state) = (d.join("shared/kept"), d.join("snapshot"), d.join("state"));
+        std::fs::write(&kept, "theirs").unwrap();
+        std::os::unix::fs::symlink("shared/kept", &state).unwrap();
+        // a relative link to a file that doesn't exist yet
+        std::os::unix::fs::symlink("shared/snapshot", &snap).unwrap();
+        publish(&[(&snap, b"pins"), (&state, b"state")], &[&snap], false).unwrap();
+        assert!(std::fs::symlink_metadata(&snap).unwrap().file_type().is_symlink(), "the snapshot's link stays");
+        assert_eq!(std::fs::read_to_string(d.join("shared/snapshot")).unwrap(), "pins");
+        assert!(std::fs::symlink_metadata(&state).unwrap().file_type().is_file(), "a file not written through replaces its link");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "theirs", "and what the link named is untouched");
+
+        let cache = d.join("cache");
+        std::os::unix::fs::symlink("shared/kept", &cache).unwrap();
+        write_atomic(&cache, "mine", false).unwrap();
+        assert!(std::fs::symlink_metadata(&cache).unwrap().file_type().is_file());
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "theirs");
+
+        let (a, b) = (d.join("a"), d.join("b"));
+        std::os::unix::fs::symlink("b", &a).unwrap();
+        std::os::unix::fs::symlink("a", &b).unwrap();
+        assert!(publish(&[(&a, b"x")], &[&a], false).is_err(), "a loop of links is an error");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -289,7 +330,7 @@ mod tests {
         std::fs::write(&a, "same").unwrap();
         let before = std::fs::metadata(&a).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        publish(&[(&a, b"same")], false).unwrap();
+        publish(&[(&a, b"same")], &[], false).unwrap();
         assert_eq!(std::fs::metadata(&a).unwrap().modified().unwrap(), before);
         let _ = std::fs::remove_dir_all(&d);
     }

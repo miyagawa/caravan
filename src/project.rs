@@ -367,6 +367,9 @@ my %seen;\n\
 #[derive(Default)]
 struct Publication {
     files: Vec<(PathBuf, Vec<u8>)>,
+    /// the files written through a symbolic link: the snapshot, which a project may keep in
+    /// a shared directory
+    through_links: Vec<PathBuf>,
 }
 
 impl Publication {
@@ -384,7 +387,8 @@ impl Publication {
             std::fs::create_dir_all(d)?;
         }
         let files: Vec<(&Path, &[u8])> = self.files.iter().map(|(p, b)| (p.as_path(), b.as_slice())).collect();
-        crate::atomic::publish(&files, true)?;
+        let through: Vec<&Path> = self.through_links.iter().map(PathBuf::as_path).collect();
+        crate::atomic::publish(&files, &through, true)?;
         Ok(())
     }
 }
@@ -2745,6 +2749,7 @@ impl App {
         kept.extend(self.keep_other_platform_pins(&mut snap));
         self.stage_integrity(artifacts, &kept, publication)?;
         publication.add(self.snapshot_path(), snap.emit());
+        publication.through_links.push(self.snapshot_path());
         Ok(snap)
     }
 
