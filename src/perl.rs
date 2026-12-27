@@ -307,9 +307,12 @@ impl Perl {
         }
         // what stays on @INC: a core module found there doesn't need a vendor dir
         let kept: Vec<&String> = self.inc.iter().filter(|d| !hide.contains(d) && !vendor.contains(d)).collect();
-        let files: Vec<String> = core.into_iter().map(|m| format!("{}.pm", m.replace("::", "/"))).collect();
+        // its .pm, or its XS library (auto/List/Util/): a split install can keep the .pm in
+        // vendorlib and the library in vendorarch, and the .pm loads it from @INC
+        let files: Vec<(String, String)> = core.into_iter().map(|m| (format!("{}.pm", m.replace("::", "/")), format!("auto/{}", m.replace("::", "/")))).collect();
+        let has = |d: &str, (pm, auto): &(String, String)| Path::new(d).join(pm).is_file() || Path::new(d).join(auto).is_dir();
         for v in vendor {
-            let holds_core = files.iter().any(|f| Path::new(&v).join(f).is_file() && !kept.iter().any(|k| Path::new(k).join(f).is_file()));
+            let holds_core = files.iter().any(|f| has(&v, f) && !kept.iter().any(|k| has(k, f)));
             if !holds_core {
                 hide.push(v);
             }
@@ -867,6 +870,16 @@ mod tests {
         // one with a core module only it has (Fedora's packaged Scalar::Util) stays
         let fedora = perl(&[("privlibexp", d("core")), ("vendorarchexp", d("fedora")), ("sitelibexp", d("site"))], &[d("site"), d("fedora"), d("core")]);
         assert_eq!(fedora.hidden_inc(&core), vec![d("site")]);
+        // a split install: the core module's .pm in vendorlib, its XS library in vendorarch;
+        // both stay
+        for (dir, file) in [("vlib", "List/Util.pm"), ("varch", "auto/List/Util/Util.bundle")] {
+            let f = t.join(dir).join(file);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, "1;\n").unwrap();
+        }
+        let core: Vec<String> = ["strict", "List::Util"].map(String::from).to_vec();
+        let split = perl(&[("privlibexp", d("core")), ("vendorlibexp", d("vlib")), ("vendorarchexp", d("varch")), ("sitelibexp", d("site"))], &[d("site"), d("varch"), d("vlib"), d("core")]);
+        assert_eq!(split.hidden_inc(&core), vec![d("site")]);
         let _ = std::fs::remove_dir_all(&t);
     }
 

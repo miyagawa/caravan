@@ -1573,7 +1573,8 @@ line before it says what it removed, so that goes on a line of its own.
   project or not.
   `install` writes `.bead/env.json` (the artifacts' lib and script dirs, and the perl's
   dirs to hide: `Perl::hidden_inc`, the site dirs and the vendor dirs, Apple's Extras
-  included, but not a vendor dir that's the core library or has a core module no other
+  included, but not a vendor dir that's the core library or has a core module, its `.pm`
+  or its `auto/` XS library (a split vendorlib/vendorarch install), that no other kept
   @INC dir has, as Fedora's packaged dual-life modules). exec sets PERL5LIB and PATH from
   it, plus `PERL5OPT=-MBead::Isolate`, an eight-line module that takes them off @INC so
   nothing outside the snapshot loads.

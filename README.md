@@ -1548,8 +1548,10 @@ other projects.
 perl's core modules remain available. bead removes `site_perl`, where
 globally installed modules live, from `@INC`, and the vendor directories where
 an OS packages CPAN modules for its perl, such as macOS's
-`/System/Library/Perl/Extras` (a vendor directory that holds core modules,
-as Fedora's does, stays). That holds for `-M` switches
+`/System/Library/Perl/Extras`. A vendor directory stays when it holds a core
+module (its `.pm` or its compiled part) that no directory left on `@INC` has, as
+Fedora's does for the core modules it packages apart from perl; the rest of that
+directory then stays visible too. That holds for `-M` switches
 and taint-mode (`-T`) scripts when bead starts the perl. A perl your program
 starts itself, such as `$^X -MFoo`, can still load Foo from `site_perl` with
 its own `-M`, though a `require` in its code can't.
