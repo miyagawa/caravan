@@ -20,7 +20,8 @@ const HELP: &str = "Usage: cpm install [options] [module ...]   (bead's cpm-comp
        cpm install [options] -               the modules from stdin, one or more a line
 
   -L, --local-lib-contained DIR   install into DIR (default: local)
-  -g, --global                    install into the perl's site library
+  -g, --global                    install into the perl's site library (or a local::lib's
+                                  install base, from PERL_MM_OPT / PERL_MB_OPT)
       --perl PERL                 the perl to install for: a path or a version (bead's own)
   -w, --workers N                 parallel jobs (default: CPU count)
       --test / --no-test          run tests (default: no)
@@ -430,4 +431,102 @@ fn dependency_file(file: Option<DepFile>, a: &InstallArgs) -> anyhow::Result<(St
 fn usage(msg: &str) -> ExitCode {
     eprintln!("{msg}\nRun `cpm install --help` for the options.");
     ExitCode::from(2)
+}
+
+/// Split like a POSIX shell (ExtUtils::Helpers::split_like_shell): whitespace separates
+/// words; single quotes, double quotes and backslashes quote.
+fn split_like_shell(s: &str) -> Vec<String> {
+    let mut words = vec![];
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                in_word = true;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    cur.push(c);
+                }
+            }
+            '"' => {
+                in_word = true;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some(n @ ('"' | '\\' | '$' | '`')) => cur.push(n),
+                            Some(n) => {
+                                cur.push('\\');
+                                cur.push(n);
+                            }
+                            None => cur.push('\\'),
+                        },
+                        c => cur.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            c => {
+                in_word = true;
+                cur.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(cur);
+    }
+    words
+}
+
+/// The install base an active local::lib gives (cpm's implicit_install_base): PERL_MM_OPT's
+/// INSTALL_BASE=DIR, then PERL_MB_OPT's --install_base DIR, which wins, as in cpm.
+pub(crate) fn implicit_install_base(mm_opt: Option<&str>, mb_opt: Option<&str>) -> Option<String> {
+    let mut base = None;
+    for w in split_like_shell(mm_opt.unwrap_or("")) {
+        if let Some(b) = w.strip_prefix("INSTALL_BASE=").filter(|b| !b.is_empty()) {
+            base = Some(b.to_string());
+        }
+    }
+    let mut it = split_like_shell(mb_opt.unwrap_or("")).into_iter();
+    while let Some(w) = it.next() {
+        if w == "--install_base" {
+            if let Some(b) = it.next() {
+                base = Some(b);
+            }
+        } else if let Some(b) = w.strip_prefix("--install_base=").filter(|b| !b.is_empty()) {
+            base = Some(b.to_string());
+        }
+    }
+    base
+}
+
+#[cfg(test)]
+mod install_base_tests {
+    use super::*;
+
+    #[test]
+    fn implicit_install_base_from_local_lib() {
+        assert_eq!(implicit_install_base(None, None), None);
+        assert_eq!(implicit_install_base(Some("INSTALL_BASE=/home/u/perl5"), None).as_deref(), Some("/home/u/perl5"));
+        // local::lib's PERL_MB_OPT quotes the path
+        assert_eq!(implicit_install_base(None, Some("--install_base \"/home/u/my perl5\"")).as_deref(), Some("/home/u/my perl5"));
+        assert_eq!(implicit_install_base(None, Some("--install_base=/b")).as_deref(), Some("/b"));
+        assert_eq!(implicit_install_base(Some("INSTALL_BASE=/a"), Some("--install_base /b")).as_deref(), Some("/b"));
+        assert_eq!(implicit_install_base(Some("INSTALLDIRS=site"), Some("--installdirs site")), None);
+        assert_eq!(split_like_shell(r#"a 'b c' "d\"e" f\ g"#), vec!["a", "b c", "d\"e", "f g"]);
+    }
 }

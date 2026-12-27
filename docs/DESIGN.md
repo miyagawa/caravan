@@ -1715,7 +1715,8 @@ beforehand (`runner::undo_on_signal`; `.bead/` by fork and exec of `rm -rf`).
   `.perl-version`, no cpanfile `requires 'perl'`; `bead cpm install -g` uses it too);
   `-l` and the site library aren't self-contained, `-L` is; an unwritable site library
   (lib, arch, bin or script dir) is refused before building, with no `~/perl5` fallback
-  (cpm -g keeps cpm's); a directory with `.bead-rollout` or `.carmel` is refused (the next
+  (cpm -g refuses one too, as cpm has no fallback, and installs into an active local::lib's
+  install base, `cpm::implicit_install_base`, as cpm does); a directory with `.bead-rollout` or `.carmel` is refused (the next
   project install replaces it); under sudo with a `~/.bead` of another user's it refuses
   (root-owned files in their artifact repository). The shell's `PERL5LIB`, `PERL_MM_OPT`,
   `PERL_MB_OPT` and `PERL_LOCAL_LIB_ROOT` are removed from bead's environment first, so

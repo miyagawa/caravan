@@ -422,7 +422,7 @@ pub(crate) struct InstallArgs {
     /// Library directory to install into (self-contained, like cpanm -L); in a project, the
     /// project's modules are copied into it
     local_lib: Option<String>,
-    /// Install into the perl's site library (or ~/perl5 if that isn't writable), like cpm -g
+    /// Install into the perl's site library, or an active local::lib's install base, like cpm -g
     global: bool,
     /// Run each distribution's tests while installing (off by default; see `bead test-deps`)
     test: bool,
@@ -1320,16 +1320,31 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             Ok(p) => p,
             Err(code) => return code,
         };
-        let r = match store::Layout::site(&perl).filter(|l| l.writable()) {
-            Some(l) => {
-                let w = l.lib.display().to_string();
-                (l, store::test_site_dir().map(|d| d.to_string_lossy().into_owned()), w, false, false)
+        // as cpm -g: into an active local::lib's install base (PERL_MM_OPT / PERL_MB_OPT),
+        // else into the perl's site library. Unlike cpanm, cpm has no ~/perl5 fallback.
+        let base = cpm::implicit_install_base(std::env::var("PERL_MM_OPT").ok().as_deref(), std::env::var("PERL_MB_OPT").ok().as_deref());
+        let r = if let Some(base) = base {
+            let base = std::path::absolute(options::expand_tilde(&base)).map(|p| p.to_string_lossy().into_owned()).unwrap_or(base);
+            let l = store::Layout::base(std::path::Path::new(&base), &perl.archname);
+            if !l.writable() {
+                eprintln!("! Can't write to {base} (the install base PERL_MM_OPT / PERL_MB_OPT give).");
+                return ExitCode::from(1);
             }
-            None => {
-                let home = options::expand_tilde("~/perl5");
-                eprintln!("! Can't write to {}: installing modules to {home}", perl.cfg("installsitelib"));
-                eprintln!("! Use them with: PERL5LIB={home}/lib/perl5 PATH={home}/bin:$PATH");
-                (store::Layout::base(std::path::Path::new(&home), &perl.archname), Some(home.clone()), home, false, false)
+            (l, Some(base.clone()), base, false, false)
+        } else {
+            match store::Layout::site(&perl) {
+                Some(l) if l.writable() => {
+                    let w = l.lib.display().to_string();
+                    (l, store::test_site_dir().map(|d| d.to_string_lossy().into_owned()), w, false, false)
+                }
+                l => {
+                    let site = l.map(|l| l.lib.display().to_string()).unwrap_or_else(|| perl.cfg("installsitelib").to_string());
+                    eprintln!(
+                        "! Can't write to {site} (the site library of {}).\n! Install into a directory, into a local::lib (PERL_MM_OPT), or into a perl of your own:\n!   cpm install -L DIR MODULE\n!   bead perl install 5.44 && cpm install -g --perl 5.44 MODULE",
+                        perl.path.display()
+                    );
+                    return ExitCode::from(1);
+                }
             }
         };
         found_perl = Some(perl);

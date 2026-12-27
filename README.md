@@ -1372,8 +1372,10 @@ bead cpm install -g Plack
 for this. These take cpanm's and cpm's options instead. The first two install
 into `mylib/`. `bead cpanm` runs the distribution's install step and `-n` skips
 tests. `bead cpm` reuses builds across projects and skips tests by default. Use
-`-g` for the perl's site library, with `~/perl5` as a fallback if it's
-unwritable, as cpm does. `bead cpm install -g` uses the perl on `PATH` (or
+`-g` for the perl's site library, or, as cpm does, for an active local::lib's
+install base (`INSTALL_BASE=` in `PERL_MM_OPT`, `--install_base` in
+`PERL_MB_OPT`). An unwritable site library is an error before anything builds,
+with no `~/perl5` fallback (that's cpanm's). `bead cpm install -g` uses the perl on `PATH` (or
 `--perl`, `BEAD_PERL`), not a project's pinned one.
 
 ### Keep existing commands

@@ -129,6 +129,34 @@ $app->write_cpanfile("requires 'perl', '5.099';\n");
     ok $site->child('lib/perl5/Try/Tiny.pm')->exists, "bead cpm install -g in a project too";
 }
 
+# cpm -g as cpm does it: an active local::lib's install base wins over the site library
+{
+    my $base = $dir->child('llbase');
+    local $ENV{PERL_MM_OPT} = "INSTALL_BASE=$base";
+    local $ENV{PERL_MB_OPT} = qq{--install_base "$base"};
+    $app->cmd($bead, "cpm", "install", "-g", "Test::Needs");
+    is $app->exit_code, 0 or diag $app->stderr;
+    ok $base->child('lib/perl5/Test/Needs.pm')->exists, "cpm install -g installs into PERL_MM_OPT's INSTALL_BASE";
+    ok !$site->child('lib/perl5/Test/Needs.pm')->exists, "... not the site library";
+}
+# and an unwritable site library is refused before building: no ~/perl5 fallback
+{
+    my $ro = $dir->child('rosite');
+    $ro->mkpath;
+    chmod 0555, "$ro";
+    my $home = $dir->child('fakehome');
+    local $ENV{BEAD_TEST_SITE_DIR} = "$ro";
+    local $ENV{HOME} = "$home";
+    $app->cmd($bead, "cpm", "install", "-g", "Try::Tiny");
+    is $app->exit_code, 1, "cpm install -g into an unwritable site library fails";
+    like $app->stderr, qr/^! Can't write to \Q$ro\E\S* \(the site library of .+\)\.$/m, "... naming the site library";
+    like $app->stderr, qr/-L DIR.*\n.*bead perl install/s, "... and suggesting -L DIR or a perl of one's own";
+    like $app->stderr, qr/local::lib \(PERL_MM_OPT\)/, "... or a local::lib";
+    unlike $app->stderr, qr/DONE|installed\./, "... before building anything";
+    ok !$home->child('perl5')->exists, "... and installs nothing into ~/perl5";
+    chmod 0755, "$ro";
+}
+
 $app->cmd($bead, "install", "-g", "Try::Tiny");
 isnt $app->exit_code, 0, "bead install -g Foo fails";
 like $app->stderr, qr/bead lib install Try::Tiny/, "... and points to bead lib install";
