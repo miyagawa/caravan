@@ -3,7 +3,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 
 my $app = cli();
@@ -16,10 +16,10 @@ like $lock->slurp, qr{^[0-9a-f]{64}  E/ET/ETHER/Try-Tiny-[\d.]+\.tar\.gz$}m, "th
 my $good = $lock->slurp;
 (my $bad = $good) =~ s/^([0-9a-f])/$1 eq '0' ? '1' : '0'/e;
 $lock->spew($bad);
-$app->dir->child('.carmel')->remove_tree;
+$app->dir->child('.bead')->remove_tree;
 $app->run_fails("install");
 like $app->stderr, qr/was built from an archive with sha256/;
-ok !-e $app->dir->child('.carmel/MySetup.pm'), "nothing written";
+ok !-e $app->dir->child('.bead/env.json'), "nothing written";
 
 $lock->spew($good);
 $app->run_ok("install");

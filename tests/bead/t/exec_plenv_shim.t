@@ -7,7 +7,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 use Path::Tiny ();
 use Cwd ();
 
@@ -187,9 +187,9 @@ my $carmel = cli(clean => 1);
 $carmel->write_cpanfile("");
 {
     local @ENV{keys %plenv} = values %plenv;
-    $carmel->run_ok("install");
+    $carmel->run_ok("carmel", "install");
     $carmel->write_file("show.pl", $show);
-    $carmel->run_ok("exec", "perl", "show.pl");
+    $carmel->run_ok("carmel", "exec", "perl", "show.pl");
     like $carmel->stdout, qr/^shim /, "carmel exec runs the shim";
 }
 

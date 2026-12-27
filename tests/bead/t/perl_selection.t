@@ -5,7 +5,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 use Path::Tiny;
 use JSON::PP ();
 
@@ -31,7 +31,7 @@ subtest "requires 'perl' no perl meets, with BEAD_NO_PERL_DOWNLOAD" => sub {
     # a dead mirror: nothing here may reach the network
     $app->write_cpanfile("mirror 'http://127.0.0.1:9/';\nrequires 'perl', '5.999';\nrequires 'Try::Tiny';\n");
     local $ENV{BEAD_NO_PERL_DOWNLOAD} = 1;
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0, "install fails";
     like $app->stderr, qr/cpanfile requires perl 5\.999, and no installed perl satisfies it \(considered: \d+\.\d+\.\d+ \(/, "naming the requirement and the perls considered, as 5.x.y" or diag $app->stderr;
     unlike $app->stderr, qr/\b5\.0\d{5}\b/, "no 5.034001-style version";
@@ -45,7 +45,7 @@ subtest "requires 'perl', '5.36': what it means, in the error" => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("mirror 'http://127.0.0.1:9/';\nrequires 'perl', '5.36';\n");
     local $ENV{BEAD_NO_PERL_DOWNLOAD} = 1;
-    $app->cmd($bead, "install");
+    $app->run("install");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/cpanfile requires perl 5\.36 \(5\.36 is 5\.360 as a decimal version; for perl 5\.36 write 5\.036 or v5\.36\.0\), and no installed perl satisfies it/ or diag $app->stderr;
 };
@@ -53,19 +53,19 @@ subtest "requires 'perl', '5.36': what it means, in the error" => sub {
 subtest "bead perl X --help prints help and does nothing else" => sub {
     my $app = cli(clean => 1);
     for my $args (["install", "--help"], ["install", "-h"], ["install", "5.40", "--help"], ["list", "--help"], ["pin", "--help"], ["pin", "5.40", "-h"], ["find", "--help"], ["uninstall", "--help"]) {
-        $app->cmd($bead, "perl", @$args);
+        $app->run("perl", @$args);
         is $app->exit_code, 0, "bead perl @$args succeeds" or diag $app->stderr;
         like $app->stdout, qr/^Usage: bead perl \Q$args->[0]\E\b/m, "and prints that command's help";
     }
-    $app->cmd_ok($bead, "help", "perl", "install");
+    $app->run_ok("help", "perl", "install");
     like $app->stdout, qr/^Usage: bead perl install \[OPTIONS\] \[VERSION\]$/m, "bead help perl install too";
-    $app->cmd_ok($bead, "perl", "--help");
+    $app->run_ok("perl", "--help");
     like $app->stdout, qr/^Usage: bead perl \[COMMAND\]$/m, "bead perl --help lists the commands";
     like $app->stdout, qr/^  install +Download a ready-to-use perl/m;
     ok !$app->dir->child(".state/bead-home/perls")->exists, "no perl is installed";
     ok !$app->dir->child(".state/cache/perls-releases.json")->exists, "nothing is fetched";
     ok !$app->dir->child(".perl-version")->exists, "nothing is pinned";
-    $app->cmd($bead, "perl", "install", "--bogus");
+    $app->run("perl", "install", "--bogus");
     isnt $app->exit_code, 0, "an unknown option is refused";
     like $app->stderr, qr/unexpected argument '--bogus' found/;
 };
@@ -73,25 +73,25 @@ subtest "bead perl X --help prints help and does nothing else" => sub {
 subtest "a pin or BEAD_PERL that names no perl is refused" => sub {
     my $app = cli(clean => 1);
     for my $bad ("abc", "6", "") {
-        $app->cmd($bead, "perl", "pin", $bad);
+        $app->run("perl", "pin", $bad);
         isnt $app->exit_code, 0, "bead perl pin '$bad' fails";
         like $app->stderr, qr/"\Q$bad\E" isn't a perl version/, "naming it" or diag $app->stderr;
     }
     ok !$app->dir->child(".perl-version")->exists, "nothing is pinned";
 
     # said as bead init --perl says it
-    $app->cmd_ok($bead, "perl", "pin", "system");
+    $app->run_ok("perl", "pin", "system");
     like $app->stderr, qr/\APinned perl system in \.perl-version$/m;
-    $app->cmd_ok($bead, "perl", "pin", $^X);
+    $app->run_ok("perl", "pin", $^X);
     like $app->stderr, qr/\APinned perl \Q$^X\E in \.perl-version$/m, "a path once";
     $app->dir->child(".perl-version")->remove;
 
     $app->write_cpanfile("");
-    $app->cmd_ok($bead, "install");
+    $app->run_ok("install");
     for my $bad ("abc", "/bin/sh", "/nonexistent/perl") {
         local $ENV{BEAD_PERL} = $bad;
         for my $cmd (["perl", "find"], ["exec", "perl", "-e", "print qq{ran\\n}"], ["install"]) {
-            $app->cmd($bead, @$cmd);
+            $app->run(@$cmd);
             isnt $app->exit_code, 0, "BEAD_PERL=$bad: bead @$cmd[0,1] fails";
             like $app->stderr, qr/BEAD_PERL=\Q$bad\E: /, "naming it" or diag $app->stderr;
             unlike $app->stdout, qr/^ran$/m, "and runs nothing";
@@ -99,11 +99,11 @@ subtest "a pin or BEAD_PERL that names no perl is refused" => sub {
     }
     {
         local $ENV{BEAD_PERL} = "system";
-        $app->cmd($bead, "exec", "perl", "-e", "print qq{ran\\n}");
+        $app->run("exec", "perl", "-e", "print qq{ran\\n}");
         like $app->stdout, qr/^ran$/m, "BEAD_PERL=system still works" or diag $app->stderr;
     }
     $app->write_file(".perl-version", "abc\n");
-    $app->cmd($bead, "exec", "perl", "-e", "print qq{ran\\n}");
+    $app->run("exec", "perl", "-e", "print qq{ran\\n}");
     isnt $app->exit_code, 0, "a .perl-version naming no perl fails exec";
     like $app->stderr, qr/the perl pinned in \S+\.perl-version: "abc" isn't a perl version/, "naming the file and the value" or diag $app->stderr;
 };
@@ -115,9 +115,9 @@ subtest "a release wins over its release candidate" => sub {
     $app->run_ok("install");
     like $app->stderr, qr{cpanfile requires perl == v?5\.98\.0: using 5\.98\.0 \(}, "the release" or diag $app->stderr;
     unlike $app->stderr, qr/RC2/, "not the release candidate";
-    $app->cmd($bead, "perl", "find", "5.98");
+    $app->run("perl", "find", "5.98");
     like $app->stdout, qr{versions/5\.98\.0/bin/perl$}m, "bead perl find 5.98 too" or diag $app->stderr;
-    $app->cmd($bead, "perl", "find", "5.98.0-RC2");
+    $app->run("perl", "find", "5.98.0-RC2");
     like $app->stdout, qr{versions/5\.98\.0-RC2/bin/perl$}m, "the candidate only by its name" or diag $app->stderr;
     $plenv->child("versions/$_")->remove_tree for "5.98.0", "5.98.0-RC2";
 };
@@ -125,7 +125,7 @@ subtest "a release wins over its release candidate" => sub {
 subtest "bead perl list: the system perl's version, and the perls bead won't simply pick" => sub {
     my $app = cli(clean => 1);
     fake_perl($plenv->child("versions/$_")) for "5.98.0", "5.98.0-RC2", "5.8.9";
-    $app->cmd_ok($bead, "perl", "list");
+    $app->run_ok("perl", "list");
     my $out = $app->stdout;
     like $out, qr{^  5\.98\.0 +plenv +\S+/5\.98\.0/bin/perl$}m, "a release, as it is" or diag $out;
     like $out, qr{^  5\.98\.0-RC2 +plenv +\S+  \(release candidate: used only by its full name\)$}m, "a release candidate, marked";
@@ -134,14 +134,14 @@ subtest "bead perl list: the system perl's version, and the perls bead won't sim
     # * marks the pinned perl, pinned by version, as system, or by path
     {
         local $ENV{BEAD_PERL} = "system";
-        $app->cmd_ok($bead, "perl", "list");
+        $app->run_ok("perl", "list");
         like $app->stdout, qr{^\* system +PATH }m, "a system pin marks the PATH perl" or diag $app->stdout;
         unlike $app->stdout, qr{^\* 5\.98\.0 }m;
         $ENV{BEAD_PERL} = $plenv->child("versions/5.98.0/bin/perl")->stringify;
-        $app->cmd_ok($bead, "perl", "list");
+        $app->run_ok("perl", "list");
         like $app->stdout, qr{^\* 5\.98\.0 +plenv }m, "a path pin marks that perl" or diag $app->stdout;
         $ENV{BEAD_PERL} = "5.98.0";
-        $app->cmd_ok($bead, "perl", "list");
+        $app->run_ok("perl", "list");
         like $app->stdout, qr{^\* 5\.98\.0 +plenv }m, "a version pin marks it" or diag $app->stdout;
         like $app->stdout, qr{^  system }m;
     }
@@ -150,7 +150,7 @@ subtest "bead perl list: the system perl's version, and the perls bead won't sim
 
 subtest "bead perl find and install say what to run next" => sub {
     my $app = cli(clean => 1);
-    $app->cmd($bead, "perl", "find");
+    $app->run("perl", "find");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/no perl pinned here \(no \.perl-version\): pin one with `bead perl pin VERSION`/, "find with no pin suggests bead perl pin" or diag $app->stderr;
     # a fresh release list: nothing is fetched
@@ -158,7 +158,7 @@ subtest "bead perl find and install say what to run next" => sub {
     $list->parent->mkpath;
     my @assets = map +{ name => "perl-$_.tar.gz", browser_download_url => "file:///nonexistent.tar.gz" }, qw(darwin-arm64 darwin-amd64 linux-arm64 linux-amd64);
     $list->spew(JSON::PP::encode_json([{ tag_name => "5.98.0.0", prerelease => JSON::PP::false, draft => JSON::PP::false, assets => \@assets }]));
-    $app->cmd($bead, "perl", "install", "5.96");
+    $app->run("perl", "install", "5.96");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/no relocatable-perl release for 5\.96 on this platform: `bead perl list --available` lists them/, "a version with no release points at the list" or diag $app->stderr;
     # a front end's download of a pinned perl keeps its message

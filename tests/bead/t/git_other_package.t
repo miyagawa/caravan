@@ -5,7 +5,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 
@@ -63,7 +63,7 @@ unlike $app->dir->child("cpanfile.snapshot")->slurp, qr{LOCAL/Bead-Test-Gp-1}, "
 $app->run_ok("exec", "perl", "-MBead::Test::GpUser", "-e", 'print "$Bead::Test::Gp::Extra::FROM\n"');
 is $app->stdout, "git\n", "bead exec loads the pinned build";
 
-$app->run_ok("rollout");
+$app->run_ok("install", "--local");
 like $app->dir->child('local/lib/perl5/Bead/Test/Gp/Extra.pm')->slurp, qr/FROM = "git"/, "rollout copies the pinned build";
 
 done_testing;

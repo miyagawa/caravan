@@ -3,33 +3,32 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli();
 $app->write_cpanfile("requires 'Try::Tiny', '< 0.31';\nrequires 'File::pushd';\n");
 
-$app->cmd($bead, "update");
+$app->run("update");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/run `bead install` first/;
 
-$app->cmd($bead, "install");
+$app->run("install");
 is $app->exit_code, 0 or diag $app->stderr;
-$app->run_ok("update", 'Try::Tiny@0.28');    # carmel update pins it back
+$app->run_ok("update", 'Try::Tiny@0.28');    # Foo@VERSION pins it back
 like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.28$/m;
 
-$app->cmd($bead, "update", "Try::Tiny");
+$app->run("update", "Try::Tiny");
 is $app->exit_code, 0 or diag $app->stderr;
 my $snap = $app->dir->child('cpanfile.snapshot')->slurp;
 like $snap, qr/^  Try-Tiny-0\.30$/m, "newest within the cpanfile's < 0.31, not the latest";
 like $app->stderr, qr/^ ~ Try-Tiny 0\.28 -> 0\.30$/m;
 
-$app->cmd($bead, "update");
+$app->run("update");
 is $app->exit_code, 0;
 is $app->dir->child('cpanfile.snapshot')->slurp, $snap, "nothing to update";
 
-$app->cmd($bead, "update", "No::Such::Module");
+$app->run("update", "No::Such::Module");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/No::Such::Module is not found in cpanfile or cpanfile\.snapshot/;
 
@@ -38,14 +37,14 @@ like $app->stderr, qr/No::Such::Module is not found in cpanfile or cpanfile\.sna
 {
     my $app = cli();
     $app->write_cpanfile("requires 'Data::Printer', '== 1.001000';\n");
-    $app->cmd($bead, "install");
+    $app->run("install");
     is $app->exit_code, 0 or diag $app->stderr;
     $app->write_cpanfile("requires 'Data::Printer::Common';\n");
-    $app->cmd($bead, "update", "Data::Printer::Common");
+    $app->run("update", "Data::Printer::Common");
     is $app->exit_code, 0 or diag $app->stderr;
     unlike $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Data-Printer-1\.001000$/m;
     like $app->stderr, qr/^ ~ Data-Printer 1\.001000 -> /m;
-    $app->cmd($bead, "update", "Data::Printer::Common");
+    $app->run("update", "Data::Printer::Common");
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->stderr, qr/^Data::Printer::Common is up to date: Data-Printer-\S+ is the newest release$/m;
 }

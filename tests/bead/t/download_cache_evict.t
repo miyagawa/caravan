@@ -4,7 +4,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 
 # its own cache and build repository: the shared ones are in use by the other tests
@@ -17,6 +17,8 @@ my $cached = $state->child('cache/dists/cpan/E/ET/ETHER/Try-Tiny-0.30.tar.gz');
 ok -s $cached, "the archive is cached" or diag `find $state/cache`;
 my $good = $cached->slurp_raw;
 
+my $built = sub { grep { -d "$_/Try-Tiny-0.30/blib" } glob($state->child("bead-home/builds") . "/*/*") };
+
 my $spoil = sub {
     $cached->spew_raw("<html><body>502 Bad Gateway</body></html>\n");
     $state->child('bead-home/builds')->remove_tree({ safe => 0 });
@@ -26,7 +28,8 @@ subtest 'an archive that fails to unpack' => sub {
     local $ENV{BEAD_NO_INTEGRITY} = 1;
     $spoil->();
     $app->run_ok("install");
-    like $app->stdout, qr/installed Try-Tiny-0\.30/;
+    like $app->stderr, qr/^Installed 1 dist .*\(built 1\)$/m, "Try-Tiny-0.30 is built again";
+    ok $built->(), "its artifact is back in the repository";
     is $cached->slurp_raw, $good, "the cache has the good archive again";
 };
 
@@ -34,7 +37,8 @@ subtest 'an archive that fails its hash' => sub {
     ok -e $app->dir->child('cpanfile.snapshot.sha256'), "the hash is locked";
     $spoil->();
     $app->run_ok("install");
-    like $app->stdout, qr/installed Try-Tiny-0\.30/;
+    like $app->stderr, qr/^Installed 1 dist .*\(built 1\)$/m, "Try-Tiny-0.30 is built again";
+    ok $built->(), "its artifact is back in the repository";
     is $cached->slurp_raw, $good, "the cache has the good archive again";
 };
 

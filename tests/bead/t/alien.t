@@ -5,7 +5,7 @@
 use strict;
 use Test::More;
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 plan skip_all => "macOS and Linux only" unless $^O eq 'darwin' || $^O eq 'linux';
 plan skip_all => "needs readelf" if $^O eq 'linux' && !grep { -x "$_/readelf" } split /:/, $ENV{PATH};
@@ -23,7 +23,7 @@ if ($app->stdout ne "ok") {
     done_testing;
     exit;
 }
-$app->run_ok("rollout");
+$app->run_ok("install", "--local");
 
 my $name = $^O eq 'darwin' ? 'T5.bundle' : 'T5.so';
 my ($bundle) = grep /\Q$name\E$/, map { chomp; $_ } `find @{[ $app->dir ]}/local -name $name`;
