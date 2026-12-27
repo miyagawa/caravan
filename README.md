@@ -461,4 +461,6 @@ Installing Dist::Zilla and its dependencies from scratch took **4.2 seconds** wi
 
 ## License
 
+Copyright (c) 2026 Tatsuhiko Miyagawa.
+
 Licensed under either of the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. The test suites adapted from cpanm, Carton, Carmel and cpm keep those distributions' terms, the same as Perl itself: see [tests/LICENSE.md](tests/LICENSE.md).

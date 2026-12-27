@@ -127,6 +127,7 @@ fn page(title: &str, section: &str, name: &str, intro: &str, entries: Vec<(Strin
     crate::help::text_to_roff(&mut r, outro);
     r.control("SH", ["SEE ALSO"]);
     r.text([roman(if section == "5" { "bead(1), bead-env(7), bead-install(1)" } else { "bead(1), bead-toml(5)" })]);
+    crate::help::copyright_sections(&mut r);
     crate::help::title_line(title, section) + &r.to_roff()
 }
 

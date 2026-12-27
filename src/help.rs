@@ -575,9 +575,22 @@ pub(crate) fn man_page(path: &[&str]) -> String {
     see.push(format!("{}-toml(5)", crate::NAME));
     see.push(format!("{}-env(7)", crate::NAME));
     roff.text([roman(see.join(", "))]);
+    copyright_sections(&mut roff);
     out.extend(roff.to_roff().into_bytes());
     String::from_utf8_lossy(&out).into_owned()
 }
+
+/// The man pages' AUTHOR and COPYRIGHT sections, from Cargo.toml's authors and license
+pub(crate) fn copyright_sections(roff: &mut clap_mangen::roff::Roff) {
+    use clap_mangen::roff::roman;
+    roff.control("SH", ["AUTHOR"]);
+    roff.text([roman(env!("CARGO_PKG_AUTHORS").replace(':', ", "))]);
+    roff.control("SH", ["COPYRIGHT"]);
+    roff.text([roman(COPYRIGHT)]);
+}
+
+/// The copyright notice of the man pages and `bead --version`'s long form
+pub(crate) const COPYRIGHT: &str = "Copyright (c) 2026 Tatsuhiko Miyagawa. Licensed under either of the MIT License or the Apache License, Version 2.0, at your option.";
 
 /// A man page's `.TH` line (after the definition of `\\*(Aq`), with an empty date (roff leaves an empty argument out, which
 /// would shift the source into the date's place)
@@ -1196,6 +1209,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bead-man-{}", std::process::id()));
         let files = super::generate_man(&dir).unwrap();
         let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        for f in &files {
+            let page = std::fs::read_to_string(f).unwrap();
+            assert!(page.contains(".SH AUTHOR") && page.contains(".SH COPYRIGHT") && page.contains("Tatsuhiko Miyagawa"), "{}", f.display());
+        }
         let root = super::command();
         for cmd in root.get_subcommands().filter(|c| super::has_page(c)) {
             assert!(names.contains(&format!("bead-{}.1", cmd.get_name())), "{}", cmd.get_name());
