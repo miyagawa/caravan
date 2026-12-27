@@ -8,6 +8,9 @@
 # everything stands in for the internet, so what it saw is what would have left the
 # machine.
 use strict;
+# Checks against hosts that refuse or fail on purpose need no retries; fetch_failures.t
+# tests those.
+$ENV{BEAD_RETRIES} = 0;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'carmel';
