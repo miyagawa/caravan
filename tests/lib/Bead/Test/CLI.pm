@@ -7,6 +7,7 @@ package Bead::Test::CLI;
 #   use Bead::Test::CLI 'carmel', removes_artifacts => 1;
 #   use Bead::Test::CLI 'bead';     # bead's main CLI: ->run("install") runs `bead install`
 #   my $app = cli(own_home => 1);   # its own BEAD_HOME (builds, build.log), shared downloads
+#   my $app = cli(own_log => 1);    # its own BEAD_HOME for build.log, the run's shared builds
 #
 # The test files of a run share one state dir per tool (see _env). A file that deletes
 # an artifact from it (`$app->repo->find(...)->path->remove_tree`) says so with
@@ -37,7 +38,16 @@ sub cli {
     warn "Temp directory: ", $cli->dir, "\n" if $ENV{NO_CLEANUP};
     # a home of its own, as cpanminus's harness gives each test file: every build is made
     # here, and build.log is this test's
-    $cli->{home} = $cli->dir->child(".bead-home") if $cli->{own_home};
+    $cli->{home} = $cli->dir->child(".bead-home") if $cli->{own_home} || $cli->{own_log};
+    # own_log: build.log (and the work dirs) are this test's, but the builds are the shared
+    # state dir's, as for a plain cli(): for a test that reads its build.log and doesn't
+    # care whether the dists it needs are built now or were built by an earlier file
+    if ($cli->{own_log} && !$cli->{own_home} && !$cli->{clean}) {
+        my $shared = Path::Tiny->new(Bead::Test::TestCLI::_shared_state($TOOL))->child("bead-home/builds");
+        $shared->mkpath;
+        $cli->{home}->mkpath;
+        symlink "$shared", $cli->{home}->child("builds") or die "symlink: $!";
+    }
     $cli;
 }
 

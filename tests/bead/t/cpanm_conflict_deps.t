@@ -8,8 +8,9 @@ use Bead::Test::CLI 'bead';
 use Bead::Test::LibDir;
 
 # ported: the original first uninstalled both from the site lib; a fresh -L lib has neither
-# own_home: the build.log is this test's
-my $app = cli(own_home => 1);
+# own_log: the build.log is this test's (the dependencies' builds are shared: what's checked
+# is how the requirement is resolved)
+my $app = cli(own_log => 1);
 my $lib = $app->dir->child("lib");
 
 # ported: --skip-installed is the default
