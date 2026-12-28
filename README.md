@@ -4,7 +4,7 @@ A fast CPAN installer and Perl project manager, written in Rust.
 
 Caravan builds distributions in parallel, shares builds across projects, and downloads ready-to-use perls when you need them. It reads and writes the same `cpanfile` and `cpanfile.snapshot` as Carton and Carmel.
 
-[Highlights](#highlights) · [Installation](#installation) · [Features](#features) · [Everyday tasks](#everyday-tasks) · [Advanced topics](#advanced-topics) · [Aliases](#aliases-for-cpanm-cpm-carton-and-carmel) · [Speed](#speed) · [FAQ](#faq) · [License](#license)
+[Highlights](#highlights) · [Speed](#speed) · [Installation](#installation) · [Features](#features) · [Everyday tasks](#everyday-tasks) · [Advanced topics](#advanced-topics) · [Aliases](#aliases-for-cpanm-cpm-carton-and-carmel) · [FAQ](#faq) · [License](#license)
 
 ## Highlights
 
@@ -18,7 +18,19 @@ Caravan builds distributions in parallel, shares builds across projects, and dow
 - Checks dependencies against the CPAN Security Group's advisories, and can hold back fresh releases for a [cooldown](#release-cooldown).
 - Includes [`cpanm`, `cpm`, `carton`, and `carmel` aliases](#the-cpanm-and-carton-aliases) that run those tools' common commands as Caravan's, to make moving over easy.
 - Runs on macOS and Linux.
-- Written by Tatsuhiko Miyagawa, the author of cpanm, Carton, and Carmel.
+
+Caravan is maintained by Tatsuhiko Miyagawa, the author of cpanm, Carton, and Carmel.
+
+## Speed
+
+Installing Dist::Zilla and its dependencies from scratch took **3.4 seconds** with `caravan install`: 17 times faster than `cpanm -L` and about 5 times faster than `cpm`. These measurements used an Apple M5 Max (18 CPUs), perl 5.34.1 for every tool, and tests off. Each time is the median of three runs.
+
+| Seconds | caravan install | cpanm -L | cpm | carmel |
+|---|---:|---:|---:|---:|
+| Nothing downloaded or built | 3.4 | 58.2 | 17.9 | 60.2 |
+| Fresh checkout, already built | < 0.1 | 58.2\* | 2.1 | 0.5 |
+
+\* cpanm doesn't reuse builds, so it builds everything again. Times are rounded to 0.1 seconds.
 
 ## Installation
 
@@ -687,17 +699,6 @@ Run `caravan install` in an existing checkout, commit the new `cpanfile.snapshot
 | `carton bundle` or `carmel package` | `caravan package` |
 
 Note: pass `--all-features` to match Carton's feature behaviour, and `--with-test --with-develop` with `--local` to include test and develop modules like Carton and `carmel rollout`. `local/` gets runtime modules only: `carmel rollout` also copied the modules your dependencies need to configure and build, and Caravan leaves those out. `caravan install --local` takes over a `local/` that Carton or `cpanm -L` filled; from then on Caravan replaces `local/lib/perl5` as a whole, so don't add files there by hand.
-
-## Speed
-
-Installing Dist::Zilla and its dependencies from scratch took **3.4 seconds** with `caravan install`: 17 times faster than `cpanm -L` and about 5 times faster than `cpm`. These measurements used an Apple M5 Max (18 CPUs), perl 5.34.1 for every tool, and tests off. Each time is the median of three runs.
-
-| Seconds | caravan install | cpanm -L | cpm | carmel |
-|---|---:|---:|---:|---:|
-| Nothing downloaded or built | 3.4 | 58.2 | 17.9 | 60.2 |
-| Fresh checkout, already built | < 0.1 | 57.4\* | 2.1 | 0.5 |
-
-\* cpanm does not reuse builds. Times are rounded to 0.1 seconds.
 
 ## Contributing
 
