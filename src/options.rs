@@ -72,8 +72,6 @@ pub struct Options {
     /// `disable`, `perl.download`, the cooldown and the timeouts: a main CLI project's
     /// (`Ctx::settings`), else the command line's and the environment's
     pub settings: crate::settings::Settings,
-    /// the targets, typed (`crate::target`)
-    pub targets: Vec<crate::engine::Target>,
     pub jobs: usize,
 }
 
@@ -109,7 +107,6 @@ impl Default for Options {
             prefs_project: None,
             prefs_dirs: None,
             settings: crate::settings::Settings::env(),
-            targets: vec![],
             jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
         }
     }

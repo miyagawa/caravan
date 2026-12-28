@@ -730,12 +730,7 @@ impl Engine {
 
     // ---- top level --------------------------------------------------------------
 
-    /// Install the command line's targets
-    pub fn execute(&self) -> BuildReport {
-        self.build_targets(self.opts.targets.clone())
-    }
-
-    /// Install `targets`. An engine can be asked again: what it resolved, built or failed
+    /// Build `targets`. An engine can be asked again: what it resolved, built or failed
     /// before stands, and only what's new is worked on.
     pub fn build_targets(&self, targets: Vec<Target>) -> BuildReport {
         crate::trace::mark(|| "engine run".into());

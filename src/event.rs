@@ -5,23 +5,17 @@
 //! which writes each one to build.log (always cpanm's text, whatever the terminal shows)
 //! and hands it to the logger's [`Sink`]:
 //!
-//! - [`Cpanm`]: cpanm's terminal lines ("Configuring Foo-1.0 ... OK", "! ..."), which the
-//!   cpanm, Carmel and Carton front ends print, each with its tool's -q and -v; and
-//!   the main CLI with -v (the step lines) or -vv (and the commands' output);
-//! - [`cpm::Cpm`]: cpm's lines ("DONE build Foo-1.0", "FAIL configure Foo-1.0", "N
-//!   distributions installed."), or its terminal progress, for the cpm front end, which
-//!   turns it on with [`cpm::set_mode`];
-//! - [`Live`]: the main CLI on a terminal: one status line redrawn in place
-//!   ("Building 12/131 · Moose, DBI"), cleared when the run ends;
-//! - [`Plain`]: the main CLI otherwise (piped, CI, -q): no line per dist, only
-//!   warnings and errors;
+//! - [`Cpanm`]: cpanm's terminal lines ("Configuring Foo-1.0 ... OK", "! ..."), with -v
+//!   (the step lines) or -vv (and the commands' output);
+//! - [`Live`]: on a terminal: one status line redrawn in place ("Building 12/131 · Moose,
+//!   DBI"), cleared when the run ends;
+//! - [`Plain`]: otherwise (piped, CI, -q): no line per dist, only warnings and errors;
 //! - [`Json`]: one JSON object per line, for tests (`BEAD_EVENTS=json` on stdout in place
 //!   of the terminal lines, or `BEAD_EVENTS=json:FILE` appended to FILE next to them).
 //!
-//! The main CLI sets its [`Verbosity`] once (-q, default, -v, -vv); the front ends
-//! leave it unset. Whatever it is, build.log gets every event and every command's output.
-//! The main CLI prints progress, summaries and diagnostics on stderr; stdout is for
-//! the data a command was asked for (list, tree, show).
+//! A command sets its [`Verbosity`] once (-q, default, -v, -vv). Whatever it is, build.log
+//! gets every event and every command's output. Progress, summaries and diagnostics go to
+//! stderr; stdout is for the data a command was asked for (list, tree, show).
 //!
 //! The renderer is chosen once per logger, so the cost per event is one virtual call; a
 //! JSON object is only built when JSON is on.
@@ -32,8 +26,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
-/// How much the main CLI prints. The front ends (cpanm, cpm, Carmel, Carton) follow
-/// their own tool's -q and -v and leave it unset.
+/// How much a command prints
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verbosity {
     /// -q: errors only

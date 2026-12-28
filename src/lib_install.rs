@@ -117,7 +117,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         install_types: rels.iter().map(|r| r.to_string()).collect(),
         features: a.features.iter().map(|f| (f.clone(), true)).chain(a.all_features.then(|| ("__all".to_string(), true))).collect(),
         verbose: a.verbose,
-        targets: a.targets,
         dev_release: x.dev,
         pure_perl: x.pure_perl,
         replace_compiled: x.pure_perl,
@@ -136,7 +135,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let report = engine.execute();
+    let report = engine.build_targets(a.targets);
     trace::mark(|| "engine done".into());
     let ok = report.ok();
     if a.dry_run || a.look {
