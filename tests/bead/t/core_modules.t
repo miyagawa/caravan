@@ -98,7 +98,7 @@ subtest 'a release needing a newer perl than the cpanfile allows' => sub {
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '== 3.24';\n");
     $app->run("install");
     isnt $app->exit_code, 0, "the lock fails";
-    like $app->stderr, qr/HTML-Tagset-3\.24 needs perl 5\.010001; to keep an older release: requires 'HTML::Tagset', '< 3\.24'/, "naming the release and a way out";
+    like $app->stderr, qr/HTML-Tagset-3\.24 needs perl 5\.010001; to skip it: requires 'HTML::Tagset', '< 3\.24'/, "naming the release and a way out";
     ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
     $app->write_cpanfile("requires 'perl', '5.010001';\nrequires 'HTML::Tagset', '== 3.24';\n");
     $app->run_ok("install");
@@ -126,7 +126,7 @@ subtest 'the newest needs a newer perl' => sub {
     my $fails = sub {
         my($what) = @_;
         isnt $app->exit_code, 0, "$what: the lock fails";
-        like $app->stderr, qr/^  HTML-Tagset-3\.24 needs perl 5\.010001; to keep an older release: requires 'HTML::Tagset', '< 3\.24';$/m, "$what: naming the release and a way out" or diag $app->stderr;
+        like $app->stderr, qr/^  HTML-Tagset-3\.24 needs perl 5\.010001; to skip it: requires 'HTML::Tagset', '< 3\.24';$/m, "$what: naming the release and a way out" or diag $app->stderr;
         unlike $app->stderr, qr/HTML-Tagset-3\.2[02]/, "$what: no older release is tried";
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$what: no snapshot is written";
     };
@@ -143,7 +143,7 @@ subtest 'the newest needs a newer perl' => sub {
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '< 3.24';\n");
     $run->("install");
     isnt $app->exit_code, 0, "< 3.24: fails";
-    like $app->stderr, qr/^  HTML-Tagset-3\.22 needs perl 5\.010001; to keep an older release: requires 'HTML::Tagset', '< 3\.22';$/m, "on 3.22" or diag $app->stderr;
+    like $app->stderr, qr/^  HTML-Tagset-3\.22 needs perl 5\.010001; to skip it: requires 'HTML::Tagset', '< 3\.22';$/m, "on 3.22" or diag $app->stderr;
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'HTML::Tagset', '< 3.22';\n");
     $run->("install");
     is $app->exit_code, 0, "< 3.22: the lock takes 3.20" or diag $app->stderr;
@@ -197,7 +197,7 @@ subtest "requires 'perl': core as that perl has it" => sub {
     $old->write_cpanfile("requires 'perl', '5.008';\nrequires 'HTTP::Tinyish';\n");
     $old->run("install");
     isnt $old->exit_code, 0, "5.8.0: HTTP::Tinyish doesn't run on it";
-    like $old->stderr, qr/^  HTTP-Tinyish-\S+ needs perl \S+; to keep an older release: requires 'HTTP::Tinyish', '< \S+';$/m or diag $old->stderr;
+    like $old->stderr, qr/^  HTTP-Tinyish-\S+ needs perl \S+; to skip it: requires 'HTTP::Tinyish', '< \S+';$/m or diag $old->stderr;
     unlike $old->stderr, qr/^ \+ HTTP-Tiny/m, "neither HTTP::Tiny nor HTTP::Tinyish is installed";
     ok !$old->dir->child('cpanfile.snapshot')->exists, "and no snapshot is written";
 };

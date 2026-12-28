@@ -1390,7 +1390,7 @@ impl Engine {
             // a release that needs a newer perl than the cpanfile's requires 'perl' fails, by
             // its build's MYMETA here, else by the archive's META once it's fetched
             if let Some(p) = self.prebuilt(&dist)
-                && !self.picker.check_perl(&mut w.job, module, &dist, crate::store::load_meta(&p).and_then(|m| meta_perl(&m)))
+                && !self.picker.check_perl(&mut w.job, module, &dist, crate::store::load_meta(&p).as_ref())
             {
                 return Next::Done(w, DepOutcome::Failed);
             }
@@ -1481,7 +1481,7 @@ impl Engine {
                 self.fetch_failed.lock().unwrap().insert(module.to_string(), why);
                 return Next::Done(w, DepOutcome::Failed);
             };
-            if !self.picker.check_perl(&mut w.job, module, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).and_then(|(_, m)| meta_perl(&m))) {
+            if !self.picker.check_perl(&mut w.job, module, &dist, Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).as_ref()) {
                 return Next::Done(w, DepOutcome::Failed);
             }
             dir
@@ -1975,7 +1975,7 @@ impl Engine {
 
     /// the releases that failed, unbuilt, for needing a newer perl than the cpanfile's
     /// requires 'perl': distvname => (the module, its version there, the perl its META needs)
-    pub fn perl_too_new(&self) -> BTreeMap<String, (String, String, String)> {
+    pub(crate) fn perl_too_new(&self) -> BTreeMap<String, crate::resolve::TooNew> {
         self.picker.perl_too_new()
     }
 
@@ -4329,7 +4329,7 @@ fn save_mymeta(dir: &Path, blib_meta: &Path) -> Result<()> {
 }
 
 /// The perl `meta` needs to configure, build or run: the highest of them, as written
-fn meta_perl(meta: &Meta) -> Option<String> {
+pub(crate) fn meta_perl(meta: &Meta) -> Option<String> {
     let prereqs = &meta.prereqs;
     ["configure", "build", "runtime"]
         .iter()

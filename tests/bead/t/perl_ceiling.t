@@ -9,6 +9,7 @@ use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 use Bead::Test::Web;
+use Path::Tiny ();
 
 my $web = Bead::Test::Web->new;
 $web->release('Bead-Test-Ceiling', '1.0');
@@ -29,10 +30,10 @@ my $mirror = $web->mirror;
 my $cpanfile = sub { "mirror '$mirror';\nrequires 'perl', '5.008001';\n" . join "", map "requires $_;\n", @_ };
 my $too_new = sub {
     my($dist, $module, $v, $perl) = @_;
-    qr/^  \Q$dist\E needs perl \Q$perl\E; to keep an older release: requires '\Q$module\E', '< \Q$v\E';$/m;
+    qr/^  \Q$dist\E needs perl \Q$perl\E; to skip it: requires '\Q$module\E', '< \Q$v\E';$/m;
 };
 my $allows = qr/^error: the cpanfile's requires 'perl' allows perl 5\.008001, and$/m;
-my $fix = qr/^Add that to the cpanfile, or raise requires 'perl'\.$/m;
+my $fix = qr/^Change the cpanfile so \(an older release may need a newer perl too\), or raise requires 'perl'\.$/m;
 
 subtest "bead install: the newest needs a newer perl than the cpanfile's" => sub {
     my $app = cli(clean => 1);
@@ -80,13 +81,67 @@ subtest "bead install: a build of a release that needs a newer perl than the cpa
     ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
 };
 
+subtest "bead install: a build the walk takes and a release the engine fetches, in one list" => sub {
+    my $app = cli(clean => 1);
+    $app->run_ok("lib", "install", "-L", "l", "Bead::Test::CeilMid\@2.0");
+    $app->write_cpanfile($cpanfile->("'Bead::Test::CeilMid'", "'Bead::Test::CeilLate'"));
+    $app->run("install");
+    isnt $app->exit_code, 0, "fails";
+    like $app->stderr, $too_new->('Bead-Test-CeilMid-2.0', 'Bead::Test::CeilMid', '2.0', '5.010'), "the build" or diag $app->stderr;
+    like $app->stderr, $too_new->('Bead-Test-CeilLate-2.0', 'Bead::Test::CeilLate', '2.0', '5.999'), "and the fetched release" or diag $app->stderr;
+    is scalar(() = $app->stderr =~ /^error: the cpanfile's requires 'perl'/mg), 1, "in one list";
+};
+
+subtest "bead install: a pin another machine's snapshot keeps that needs a newer perl" => sub {
+    $web->release('Bead-Test-CeilPlain', '1.0');
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$mirror';\nrequires 'perl', '5.010';\nrequires 'Bead::Test::CeilPlain';\nrequires 'Bead::Test::CeilMid';\n");
+    $app->run_ok("install");
+    # as if CeilPlain asked for CeilMid on another OS: the snapshot keeps its pin
+    my $snapshot = $app->dir->child('cpanfile.snapshot');
+    my $text = $snapshot->slurp;
+    $text =~ s/^(  Bead-Test-CeilPlain-1\.0\n(?:    .*\n)*?    requirements:\n)/$1      Bead::Test::CeilMid 0\n/m or die "no requirements in:\n$text";
+    $snapshot->spew($text);
+    $app->write_cpanfile($cpanfile->("'Bead::Test::CeilPlain'"));
+    $app->run("install");
+    isnt $app->exit_code, 0, "the cpanfile's perl lowered: fails";
+    like $app->stderr, qr/^error: cpanfile\.snapshot isn't written: the cpanfile's requires 'perl' allows perl 5\.008001, and$/m or diag $app->stderr;
+    like $app->stderr, $too_new->('Bead-Test-CeilMid-2.0', 'Bead::Test::CeilMid', '2.0', '5.010'), "naming the kept pin" or diag $app->stderr;
+    is $snapshot->slurp, $text, "the snapshot is as it was";
+};
+
+subtest "bead install: git sources that need a newer perl" => sub {
+    plan skip_all => "no git" unless `git --version` =~ /git/;
+    my @repos;
+    for my $n (qw(GitA GitB)) {
+        my $repo = Path::Tiny->tempdir;
+        my %files = (
+            'Makefile.PL' => qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "Bead::Test::Ceil$n", VERSION => "1.0");\n},
+            'META.json' => qq{{"name":"Bead-Test-Ceil$n","version":"1.0","meta-spec":{"version":2},"abstract":"t","author":["t"],"license":["perl_5"],"release_status":"stable","dynamic_config":0,"prereqs":{"runtime":{"requires":{"perl":"5.999"}}}}\n},
+            "lib/Bead/Test/Ceil$n.pm" => qq{package Bead::Test::Ceil$n;\nour \$VERSION = "1.0";\n1;\n},
+        );
+        for (keys %files) { $repo->child($_)->parent->mkpath; $repo->child($_)->spew($files{$_}) }
+        my @git = ("git", "-C", "$repo", "-c", "user.name=t", "-c", "user.email=t\@t");
+        system(@git, "init", "-q") == 0 && system(@git, "add", "-A") == 0 && system(@git, "commit", "-qm", "one") == 0 or die;
+        push @repos, [ $n, $repo ];
+    }
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("requires 'perl', '5.008001';\n" . join "", map "requires 'Bead::Test::Ceil$_->[0]', git => 'file://$_->[1]';\n", @repos);
+    $app->run("install");
+    isnt $app->exit_code, 0, "fails";
+    for my $n (qw(GitA GitB)) {
+        like $app->stderr, qr/^  Bead-Test-Ceil$n-1\.0 needs perl 5\.999; change the cpanfile's source for Bead::Test::Ceil$n \(its dist, url, git ref or path\)$/m, "$n: named by its META, with what to change" or diag $app->stderr;
+    }
+    unlike $app->stderr, qr/'< '/, "no empty version";
+};
+
 subtest "bead install with no requires 'perl': the newest needs a newer perl" => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::Ceiling';\n");
     $app->run("install", "-v");
     isnt $app->exit_code, 0, "fails: it doesn't run on this perl";
     like $app->stderr, qr/^(?:Fetching|Configuring|Building) .*Bead-Test-Ceiling-2\.0/m, "after trying 2.0";
-    like $app->stderr, qr/^error: Bead-Test-Ceiling-2\.0 \(for Bead::Test::Ceiling\) needs perl 5\.999, and the perl in use is \Q$version\E\. To keep an older release, add requires 'Bead::Test::Ceiling', '< 2\.0' to the cpanfile$/m, "says why, and the line that fixes it" or diag $app->stderr;
+    like $app->stderr, qr/^error: Bead-Test-Ceiling-2\.0 \(for Bead::Test::Ceiling\) needs perl 5\.999, and the perl in use is \Q$version\E\. To skip it, add requires 'Bead::Test::Ceiling', '< 2\.0' to the cpanfile \(an older release may need a newer perl too\)$/m, "says why, and the line that fixes it" or diag $app->stderr;
     ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
 };
 

@@ -340,6 +340,23 @@ pub(crate) struct Constraint {
     pub(crate) why: String,
 }
 
+/// A release that needs a newer perl than the cpanfile's requires 'perl', for the error
+/// that lists them (`App::perl_too_new_error`)
+#[derive(Clone, Debug)]
+pub(crate) struct TooNew {
+    /// the release, as its name and version say (Foo-2.0)
+    pub(crate) name: String,
+    /// a module of it, for the cpanfile line that skips it
+    pub(crate) module: String,
+    /// that module's version there ("" when it's not known)
+    pub(crate) version: String,
+    /// the perl its META (or MYMETA) needs
+    pub(crate) want: String,
+    /// the cpanfile takes it from a dist, url, git repository or path: a `< V` can't
+    /// skip it, its source has to change
+    pub(crate) pinned: bool,
+}
+
 /// The releases among `artifacts` that need a newer perl than `min`, and the perl each needs
 pub(crate) fn too_new_for_perl<'b>(artifacts: &[&'b Artifact], min: &Version) -> Vec<(&'b Artifact, String)> {
     artifacts.iter().filter_map(|a| Some((*a, artifact_perl_too_new(a, min)?))).collect()

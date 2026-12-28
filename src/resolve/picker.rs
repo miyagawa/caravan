@@ -234,9 +234,8 @@ pub(crate) struct Picker {
     snapshot_pins: Mutex<HashMap<String, Found>>,
     /// module -> the build the walk picked for it, and the module's version there
     picks: Mutex<HashMap<String, (PathBuf, String)>>,
-    /// the releases that failed for needing a newer perl than the ceiling: distvname =>
-    /// (the module it was for, its version there, the perl its META needs)
-    perl_too_new: Mutex<BTreeMap<String, (String, String, String)>>,
+    /// the releases that failed for needing a newer perl than the ceiling, by name
+    perl_too_new: Mutex<BTreeMap<String, super::TooNew>>,
     /// the list core is counted by (`perl::core_count`): `--target-perl`'s perl, a
     /// project's `requires 'perl'` floor (the list `App::core` gives the walk), or for any
     /// other self-contained lib this perl's own. Unset where what's installed in perl's
@@ -407,7 +406,7 @@ impl Picker {
         self.snapshot_pins.lock().unwrap().extend(pins);
     }
 
-    pub(crate) fn perl_too_new(&self) -> BTreeMap<String, (String, String, String)> {
+    pub(crate) fn perl_too_new(&self) -> BTreeMap<String, super::TooNew> {
         self.perl_too_new.lock().unwrap().clone()
     }
 
@@ -1456,16 +1455,26 @@ impl Picker {
         }
     }
 
-    /// Whether `dist` runs on the perl ceiling, by `want`, its requirement on perl from its
-    /// own META (or its build's MYMETA). When it needs a newer perl, `job` fails saying so,
-    /// and the release is remembered for the project's error (`perl_too_new`): no older
-    /// release is looked for, as which perl one needs is known only from its archive.
-    pub(crate) fn check_perl(&self, job: &mut Job, module: &str, dist: &Dist, want: Option<String>) -> bool {
+    /// Whether `dist` runs on the perl ceiling, by `meta`, its own META (or its build's
+    /// MYMETA). When it needs a newer perl, `job` fails saying so, and the release is
+    /// remembered for the project's error (`perl_too_new`): no older release is looked for,
+    /// as which perl one needs is known only from its archive.
+    pub(crate) fn check_perl(&self, job: &mut Job, module: &str, dist: &Dist, meta: Option<&crate::meta::Meta>) -> bool {
         let Some(ceiling) = self.ceiling.get() else { return true };
-        let Some(want) = want.filter(|w| perl_too_new(w, ceiling)) else { return true };
-        let version = dist.module_version.clone().filter(|v| !v.is_empty() && v != "undef").unwrap_or_else(|| dist.version.clone());
-        job.fail(&format!("{} needs perl {want}, and the cpanfile's requires 'perl' allows {}", dist.distvname, ceiling.canonical()), true);
-        self.perl_too_new.lock().unwrap().entry(dist.distvname.clone()).or_insert_with(|| (module.to_string(), version, want));
+        let Some(meta) = meta else { return true };
+        let Some(want) = crate::engine::meta_perl(meta).filter(|w| perl_too_new(w, ceiling)) else { return true };
+        let known = |v: &Option<String>| v.clone().filter(|v| !v.is_empty() && v != "undef");
+        // a git checkout or a directory has no CPAN name: its META's
+        let name = match (&dist.distvname, meta.name.is_empty()) {
+            (n, _) if !n.is_empty() => n.clone(),
+            (_, false) if !meta.version.is_empty() => format!("{}-{}", meta.name, meta.version),
+            (_, false) => meta.name.clone(),
+            (_, true) => module.to_string(),
+        };
+        let version = known(&dist.module_version).or_else(|| known(&Some(dist.version.clone()))).or_else(|| known(&Some(meta.version.clone()))).unwrap_or_default();
+        let pinned = dist.source != crate::dist::Source::Cpan || dist.dir.is_some() || self.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some());
+        job.fail(&format!("{name} needs perl {want}, and the cpanfile's requires 'perl' allows {}", ceiling.canonical()), true);
+        self.perl_too_new.lock().unwrap().entry(name.clone()).or_insert_with(|| super::TooNew { name, module: module.to_string(), version, want, pinned });
         false
     }
 }
