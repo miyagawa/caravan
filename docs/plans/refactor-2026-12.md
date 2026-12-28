@@ -70,6 +70,8 @@ Three clusters of `impl App` methods and free functions have nothing to do with 
 2. **One flag for "a project's builder".** `no_summary`, `fetch_failures_explained`, `quiet_satisfied_targets`, `pin_configure_deps` and `strict_pins_no_dev` become `Options::project`.
 3. **Split `engine.rs` by job.** The state machine (tasks, release, dependencies, the build's stages) stays. Out go: `engine/git.rs` (git sources), `engine/fetch.rs` (downloads, the download cache, vendor/cache archives), `engine/steps.rs` (the commands a build runs: environment, configure, make, test, the install command), `engine/workdir.rs` (work directories and per-dist logs).
 4. **Split `project.rs` by job.** `project/rollout.rs`, `project/package.rs`, `project/explain.rs`.
+5. **Split `store.rs` by job** (added while working: the same shape as the two above). The artifact repository stays; `store/rollout.rs` takes the install into a lib (`Layout`, the ExtUtils::Install copy, file clashes) and `store/relink.rs` the rewriting of paths baked into built files.
+6. **One default for the configure timeout** (added while working). `Settings::timeouts` answered cpanm's 60s and `Options::timeouts` replaced it with 300, from when the front ends kept cpanm's. `Timeouts::default` says 300. This one is a fix, not only a move: `BEAD_TRACE` reported the default as 60, and the man pages named `--configure-timeout (front ends)`, an option the aliases refuse.
 
 Each is a commit (or a few) that builds, passes clippy with `-D warnings`, the unit tests and the adjacent integration tests. No command, output, exit code, file or snapshot byte changes: the removed branches can't be reached from any command line, and the moves are moves.
 

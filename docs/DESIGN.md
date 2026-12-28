@@ -111,7 +111,9 @@ netrc.rs                ~/.netrc / $NETRC login lookup for mirrors
 unpack.rs               tar.gz / tar.bz2 / tar / zip extraction with path sanitising and parallel writes
 runner.rs               subprocess execution with controlled env, idle/total timeouts, signal handling
 static_install.rs       x_static_install: 1 builds without Build.PL/Makefile.PL
-store.rs                artifact repository, local::lib layout (Layout), rollout, build locks, file clash checks
+store.rs                artifact repository: artifacts and their manifests, import, build locks
+store/rollout.rs        installing artifacts into a lib: Layout, the ExtUtils::Install copy, file clash checks
+store/relink.rs         paths baked into built files (Mach-O, ELF, .la), rewritten for where they end up
 perl.rs                 target perl probe (%Config, @INC, version, core_count, hidden_inc, plenv_choice)
 perls.rs                bead perl management, relocatable-perl downloads, .perl-version pins
 version.rs              version.pm parsing and comparison
