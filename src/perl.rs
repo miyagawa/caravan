@@ -410,7 +410,14 @@ pub struct CoreList {
 // (a cpanfile's `requires 'perl'`, read as CPAN::Meta reads it: 5.36 is 5.360), the modules core
 // in that perl, this one and every stable perl in between or after it that Module::CoreList
 // knows, each at its lowest version among them.
+//
+// A list that covers this perl (its own, a target that is this perl, or a range) leaves out
+// the extensions this perl was built without: those Config's known_extensions has and its
+// extensions doesn't (DB_File without Berkeley DB, GDBM_File, Win32 on Unix), and their
+// Foo::* submodules. Module::CoreList lists them anyway, and they aren't there.
+// $KNOWN_EXT and $BUILT_EXT stand in for Config's two lists when set (the tests).
 const CORELIST: &str = r#"
+our ($KNOWN_EXT, $BUILT_EXT);
 my $v = $]+0;
 my $range;
 if (@ARGV) {
@@ -441,6 +448,28 @@ if ($range) {
         }
     }
     $h = \%floor;
+}
+if ($range or $v == $]+0) {
+    require Config;
+    my $known = defined $KNOWN_EXT ? $KNOWN_EXT : $Config::Config{known_extensions};
+    my $built = defined $BUILT_EXT ? $BUILT_EXT : $Config::Config{extensions};
+    my $mod = sub { map { (my $m = $_) =~ s{[/-]}{::}g; $m } @_ };
+    my %built = map { $_ => 1 } split ' ', ($built || '');
+    my %gone = map { $_ => 1 } $mod->(grep { !$built{$_} } split ' ', ($known || ''));
+    if (%gone) {
+        # a built extension under one that isn't (Foo::Bar built, Foo not) stays
+        my %here = map { $_ => 1 } $mod->(keys %built);
+        my %h = %$h;
+        for my $m (keys %h) {
+            my $top = $m;
+            while (1) {
+                last if $here{$top};
+                if ($gone{$top}) { delete $h{$m}; last }
+                $top =~ s/::[^:]+$// or last;
+            }
+        }
+        $h = \%h;
+    }
 }
 for my $m (keys %$h) {
     my $d = eval { Module::CoreList::is_deprecated($m, $v) } ? 1 : 0;
@@ -492,7 +521,7 @@ impl CoreList {
         });
         let mut h = std::hash::DefaultHasher::new();
         std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname, target, &installed), &mut h);
-        let file = crate::cache_dir().join("perl").join(format!("corelist5-{:016x}.tsv", std::hash::Hasher::finish(&h)));
+        let file = crate::cache_dir().join("perl").join(format!("corelist6-{:016x}.tsv", std::hash::Hasher::finish(&h)));
         let text = match std::fs::read_to_string(&file) {
             Ok(t) if t.starts_with("KNOWN\t1") => t,
             _ => {
@@ -959,6 +988,35 @@ mod tests {
         assert!(line.ends_with("\t1"), "{line:?}");
         let line = text.lines().find(|l| l.starts_with("strict\t")).unwrap();
         assert!(line.ends_with("\t0"), "{line:?}");
+    }
+
+    /// an extension this perl was built without isn't core here, nor its submodules: one it
+    /// was built with is
+    #[test]
+    fn corelist_leaves_out_extensions_not_built() {
+        let run = |prelude: &str, args: &[&str]| {
+            let out = Command::new("perl").arg("-e").arg(prelude).arg("-e").arg(CORELIST).args(args).env_remove("PERL5LIB").output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let has = |text: &str, m: &str| text.lines().any(|l| l.starts_with(&format!("{m}\t")));
+        let fake = r#"our $KNOWN_EXT = "DB_File Hash/Util Fcntl"; our $BUILT_EXT = "Fcntl";"#;
+        let text = run(fake, &[]);
+        if !text.starts_with("KNOWN\t1") {
+            return;
+        }
+        assert!(has(&run("", &[]), "Hash::Util::FieldHash"), "core, with Config's lists");
+        assert!(!has(&text, "DB_File"), "not built: not core");
+        assert!(!has(&text, "Hash::Util"));
+        assert!(!has(&text, "Hash::Util::FieldHash"), "nor its submodules");
+        assert!(has(&text, "Fcntl"), "built: core");
+        let text = run(r#"our $KNOWN_EXT = "Hash/Util Hash/Util/FieldHash"; our $BUILT_EXT = "Hash/Util/FieldHash";"#, &[]);
+        assert!(!has(&text, "Hash::Util"));
+        assert!(has(&text, "Hash::Util::FieldHash"), "a built extension under one that isn't");
+        assert!(has(&text, "strict"));
+        // this perl and later ones: this perl hasn't got it
+        assert!(!has(&run(fake, &["5.012+"]), "DB_File"));
+        // another perl's list is that perl's
+        assert!(has(&run(fake, &["5.012"]), "DB_File"));
     }
 
     #[test]
