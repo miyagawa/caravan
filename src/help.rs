@@ -774,7 +774,9 @@ pub(crate) const INSTALL_LONG: &str = "Install the modules in the cpanfile, at t
 bead keeps the versions that still fit the cpanfile and writes the snapshot when
 it needs to. Use bead add to add a module and bead update to get newer versions.
 Builds come from bead's build cache when they're there. bead install doesn't
-run dependencies' tests; bead test-deps runs their suites.
+run dependencies' tests; bead test-deps runs their suites. With lock-test-deps =
+true in bead.toml, the snapshot also pins what those tests need (--frozen
+doesn't build it).
 
 Commit cpanfile, cpanfile.snapshot and cpanfile.snapshot.sha256 (the archives'
 checksums), and .perl-version if you pin a perl.

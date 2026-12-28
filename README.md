@@ -231,7 +231,7 @@ bead remove DBD::SQLite          # Remove from all sections and reinstall (or be
 
 - **`init`**: Creates an empty `cpanfile` and updates `.gitignore` at a Git root. It never overwrites an existing `cpanfile` or `.perl-version`. Inside another project it refuses unless you pass `-f` / `--force`. See `man bead-init`.
 - **`add`**: Adds requirements, installs them, and updates `cpanfile.snapshot`. Adding an existing module replaces its requirement in that section. `add` and `remove` edit plain one-line requirements; for anything else they name the line for you to change by hand. Use `--test`, `--develop`, `--build`, `--configure`, or `--phase NAME` to choose a section (project installs use `runtime`, `test`, and `develop`). Pass `--no-test` to skip distribution tests if `bead.toml` enables them. Restores `cpanfile` if the install fails. See `man bead-add`.
-- **`remove`**: Removes `requires`, `recommends`, and `suggests` lines for each module across all sections, then reinstalls. A module stays in the snapshot if another dependency needs it. Supports `--test` and `--no-test`. See `man bead-remove`.
+- **`remove`**: Removes `requires`, `recommends`, and `suggests` lines for each module across all sections, then reinstalls. A module stays in the snapshot if another dependency needs it. See `man bead-remove`.
 
 ### Install, list, update, and diff (`install`, `list`, `update`, `diff`)
 
@@ -240,17 +240,17 @@ bead install                     # Install, keeping the snapshot's versions that
 bead install --frozen            # CI: exactly the snapshot's versions, or fail
 bead install --local             # Also copy runtime modules into local/
 bead install --feature mysql     # Enable a cpanfile feature (repeat for more)
-bead install -t                  # Run tests for distributions built this time
 ```
 
 - **`install`**: Installs the cpanfile's modules, keeping the versions in `cpanfile.snapshot` that still fit and updating the snapshot as needed. It reuses builds from `~/.bead/builds/`. The snapshot covers every feature; only selected features go on `@INC`. Common flags:
   - `--frozen`: never change the snapshot. It fails if the snapshot is missing or doesn't satisfy the cpanfile, and without `cpanfile.snapshot.sha256` it warns that the archives aren't checked.
   - `--local`: also copy the runtime modules into `local/` (add `--with-test` or `--with-develop` to copy those phases too).
   - `--cached`: take CPAN archives only from `vendor/cache`, made by `bead package`, and download none, for offline installs.
-  - `-t` / `--test`, `--no-test`: run or skip the tests of the distributions built.
   - `-j N` / `--jobs N`: build N at a time (default: the CPU count).
   - `--feature NAME`, `--all-features`, `--no-features`: choose the cpanfile's features.
   - `--show-logs` / `--no-show-logs`: show or hide the end of a failed build's log.
+
+  `bead install` doesn't run the dependencies' tests: `bead test-deps` does.
 
   See `man bead-install`.
 
@@ -268,7 +268,7 @@ bead diff --code=Plack,URI       # Show source diffs for specific modules
 ```
 
 - **`list`**: Prints every distribution in the project. `--outdated` checks for newer releases, explains what holds any back, and reports security advisories. `--dev` also shows TRIAL releases newer than the pinned and newest stable versions, without changing the exit status. See `man bead-list`.
-- **`update`**: Installs newer versions allowed by `cpanfile`, updates `cpanfile.snapshot`, and checks security advisories. With module names, updates only those modules and what they need. A module satisfied by core perl stays on core unless you name it. Supports `--test` and `--no-test`. See `man bead-update`.
+- **`update`**: Installs newer versions allowed by `cpanfile`, updates `cpanfile.snapshot`, and checks security advisories. With module names, updates only those modules and what they need. A module satisfied by core perl stays on core unless you name it. See `man bead-update`.
 - **`diff`**: Lists added, removed, and changed distributions, security advisory changes, and changelog entries. Pass `--no-changes` to skip changelogs, or `--code[=MODULE,...]` to view source diffs instead. See `man bead-diff`.
 
 ### Run scripts and commands (`run`, `exec`)
@@ -280,7 +280,7 @@ bead run --with Data::Printer script.pl
 bead exec -- prove -lr t
 ```
 
-- **`run`**: Runs a `.pl`/`.t` file, a file with a Perl `#!` line, perl switches (`-e`, `-M`), or any command. In a project, it installs first when `cpanfile`, `cpanfile.snapshot`, or the perl has changed. Pass `--frozen` to refuse snapshot changes, or `--test` / `--no-test` to control build tests. Put bead options before the script name. See `man bead-run`.
+- **`run`**: Runs a `.pl`/`.t` file, a file with a Perl `#!` line, perl switches (`-e`, `-M`), or any command. In a project, it installs first when `cpanfile`, `cpanfile.snapshot`, or the perl has changed. Pass `--frozen` to refuse snapshot changes. Put bead options before the script name. See `man bead-run`.
   - **Ad-hoc modules:** `--with MODULE` (repeatable) adds modules for this run only, without touching `cpanfile` or the project's pins. It takes what `bead add` takes: a name, `Foo@1.0`, a range, `Foo/Bar.pm`, or a module from a source (`Foo@./dir`, `Foo@dist:AUTHOR/Foo-1.0.tar.gz`, `Foo@git+https://…#ref`). A relative path is from the current directory.
   - **Standalone scripts:** Add a `=for cpanfile` (or `=begin cpanfile` … `=end cpanfile`) POD block or pass `--script` to give a script its own isolated environment in `~/.bead/scripts/`, even inside a project. Run `bead run --refresh script.pl` to check for newer versions.
 
@@ -325,10 +325,20 @@ bead audit --fix                 # Upgrade to fixed versions within cpanfile lim
 bead audit --fix --force         # Also change cpanfile limits that alone block a fix
 bead test-deps                   # Run test suites of all dependencies
 bead test-deps -j 2 --timeout 300 Plack URI
+bead test-deps --frozen           # CI, with lock-test-deps: only what the snapshot pins
 ```
 
 - **`audit`**: Checks `cpanfile.snapshot` against the CPAN Security Group's advisories and exits 1 if any remain open. Use `--json` for machine output or `--offline` to read the local cache (`--fix` ignores both). `bead update` and `bead list --outdated` run this check too (set `BEAD_NO_AUDIT=1` to skip those; `bead audit` always runs). Acknowledge false positives with `[[audit.ignore]]` in `bead.toml`. See `man bead-audit`.
-- **`test-deps`**: Runs dependency test suites against the project's pinned versions, including reused builds. Options: `-j N` / `--jobs N`, `--timeout SECONDS` (default: 1800), and `-q` to print only the failures. Records extra test-only modules in `cpanfile.snapshot`. `bead install` keeps them; a full `bead update` drops them, and the next `bead test-deps` resolves them again. See `man bead-test-deps`.
+- **`test-deps`**: Runs dependency test suites against the project's pinned versions, including reused builds. `bead install` doesn't run them. Options: `-j N` / `--jobs N`, `--timeout SECONDS` (default: 1800, or `test-timeout` in `bead.toml`), and `-q` to print only the failures. The modules only the tests need are resolved for that run, against the project's versions, and `cpanfile.snapshot` isn't written. See `man bead-test-deps`.
+
+  To pin them, set `lock-test-deps = true` under `[install]` in `bead.toml` (or `export BEAD_LOCK_TEST_DEPS=1`):
+
+  - `bead install` and `bead update` also resolve what each dependency's tests require and pin it in `cpanfile.snapshot`, at one version of each module. A test requirement can raise a pin, and one that conflicts with another requirement fails the install.
+  - Those modules stay off `@INC` for `bead exec` and `bead run`, and out of `local/`.
+  - `bead test-deps` runs the suites with the pinned set. It installs first when the project is out of date, as `bead run` does.
+  - `bead install --frozen` skips the test-only modules, so deploys don't build them. `bead test-deps --frozen` builds them, and fails if a test requirement isn't pinned.
+  - A pin only another OS's tests need is kept by `bead install`; a full `bead update` drops it, and that OS's next install adds it again.
+  - Turn the setting off, and the next `bead install` drops the test-only pins.
 
 ### Package for offline installs (`package`)
 
@@ -499,7 +509,7 @@ Commit a `bead.toml` next to `cpanfile` to share defaults for the main CLI's pro
 cooldown = "3d"
 cooldown-exempt = ["My::Internal"]
 features = ["postgres"]
-test = true
+lock-test-deps = true
 pure-perl = true
 
 [[index]]
@@ -612,7 +622,7 @@ For per-distribution build flags, add `configure_args` and `env` to the `require
 | `cpanm -f Plack` | `bead lib install --reinstall -t -f Plack` |
 | `--mirror URL`; `--mirror-only` or `--from URL` | `-i URL`; `--default-index URL` |
 | `-v`, `-q` | `-vv`, `-q` |
-| `cpanm --installdeps .` | `bead install -t`, with `-L local`: `--local` (it needs a `cpanfile`); `-n` is `--no-test` |
+| `cpanm --installdeps .` | `bead install`, with `-L local`: `--local` (it needs a `cpanfile`). Dependency tests don't run: use `bead test-deps` |
 | `--perl`, `-j`, `--cooldown`, `--dev`, `--pp`, `--with-feature`, `--with-recommends` | the same `bead lib install` options (`--pp` is `--pure-perl`) |
 
 Targets are cpanm's: modules, `AUTHOR/Dist-1.0.tar.gz`, paths, archive URLs, and `URL.git@ref`. A bare word is a module name even when a file has its name. `PERL_CPANM_OPT` is read, and with no targets on the command line they're read from stdin (`cpan-outdated -p | bead cpanm`). The tests of a build bead reuses from `~/.bead/builds/` aren't run again.

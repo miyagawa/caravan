@@ -66,11 +66,11 @@ src/resolve/
                re-queues the module (PER-117 today). Not SAT: no search over alternatives,
                a conflict is an error with provenance
   graph.rs     ResolvedGraph (today's GraphRec) and its projections:
-                 snapshot        save_snapshot, keep_test_pins, keep_other_platform_pins
+                 snapshot        stage_snapshot, keep_other_platform_pins, keep_test_orphans
                  configure/build env of a dist (its configure/build edges' closure)
                  install closure (cpm --final-install, bead install -L, carton local/)
                  exec / rollout closure (env.json, MySetup)
-                 test-deps overlay (PER-75)
+                 test-deps: dependency closure + what its tests need (PER-250)
 ```
 
 The engine keeps scheduling, fetching and building. It asks the worklist for a pick
@@ -368,7 +368,7 @@ Each step keeps the four suites green on its own.
    in range '2'") name what's on disk. (That mode went with the front ends: every engine
    builds into the artifact repository now, and `unsatisfied_deps` is gone.)
 
-   `keep_other_platform_pins` and `keep_test_pins`
+   `keep_other_platform_pins` and `keep_test_orphans` (`keep_test_pins`, when this was written)
    still walk the old snapshot's recorded requirements (one walk now, `keep_reached`): the
    entries they keep are ones this run resolved nothing to, so the run's graph has no node
    or edge for them. Reading them from the graph needs nodes that are snapshot entries
@@ -389,7 +389,8 @@ Each step keeps the four suites green on its own.
    **Decided against** (looked at again once the Picker and the worklist were in). What
    it would take, and what it would buy:
 
-   - The writer can't take one graph. `bead test-deps` writes the snapshot from two walks
+   - The writer can't take one graph. (As it was then: `bead test-deps` no longer writes
+     the snapshot, see "Test edges" below.) `bead test-deps` writes the snapshot from two walks
      (the project's, then the test requirements' with `test_deps` set: no "latest" floor,
      no ceiling), as a list with the second's builds appended; a writer that takes a graph
      needs a merge of two graphs first, which nothing else wants.
@@ -450,6 +451,33 @@ Each step keeps the four suites green on its own.
    with the line that keeps an older one (`Picker::check_perl`, `Engine::perl_too_new`). What
    it saved (an older release found without asking) didn't pay for the guessing, which was
    wrong whenever MetaCPAN lagged the index or didn't know the release.
+
+## Test edges (PER-250)
+
+`bead test-deps` used to write its test requirements into the snapshot from a second walk,
+and `keep_test_pins` carried those entries through later installs. Both are gone. The test
+requirements are edges of the one graph now, walked only with `[install] lock-test-deps`:
+
+- `Resolver::test_edges` adds a second stage to `walk`. When the queue is empty, each
+  node's MYMETA test requirements are asked with `phase::TEST` (`queue_test_requirements`),
+  as its other requirements are after its build, and the walk continues. Nodes first
+  reached in that stage don't have their own test requirements asked. Stage 1 is untouched,
+  so the order of what the project needs, and with it @INC and the snapshot's order, is the
+  same with the setting on or off.
+- The worklist treats a test requirement like any other: merged into `wanted`, a stale
+  pick is replaced in the next pass, a conflict names the asker ("required by Foo-1.0 to
+  test").
+- `Edge::test_only` marks an edge asked only by tests. `runtime_closure` and
+  `dependency_closure` (configure, build and runtime) don't follow it; `full_closure` does.
+  Test-only nodes are the difference, and nothing stores it.
+- `Resolver::own_roots`: with test edges, root requirements that aren't the cpanfile's
+  (an update's minimums) narrow `wanted` and aren't walked as roots.
+- Without the setting, `bead test-deps` resolves the test requirements for the run with
+  the snapshot as a lock it can't change (`Locked`, as `bead run --with`), and writes
+  nothing.
+- `keep_test_orphans` keeps the old snapshot's test-only entries another OS pinned: it
+  reads the old snapshot's recorded requirements, as `keep_other_platform_pins` does, for
+  the same reason (this run's graph has no node for them).
 
 ## Risks
 
