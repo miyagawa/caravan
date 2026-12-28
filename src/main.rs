@@ -731,6 +731,8 @@ fn absolute_sources(args: Vec<String>) -> Vec<String> {
             out.extend(it);
             break;
         }
+        // Foo/Bar.pm@./x: the module as perl names its file
+        let a = target::module_file(&a).into_owned();
         let (named, src) = match a.split_once('@') {
             Some((m, s)) if module_name::is_package(m) => (format!("{m}@"), s),
             _ => (String::new(), a.as_str()),

@@ -48,7 +48,7 @@ pub(crate) struct LibWhere {
 
 #[derive(clap::Args)]
 pub(crate) struct LibInstallArgs {
-    /// Modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2') or sources: a path (./x, ../x, /x, ~/x), dist:AUTHOR/FILE, an http(s) archive URL, git+URL[#REF]; MODULE@SOURCE takes the module from one
+    /// Modules (Foo::Bar or Foo/Bar.pm, Foo@1.2, 'Foo>=1.0,<2') or sources: a path (./x, ../x, /x, ~/x), dist:AUTHOR/FILE, an http(s) archive URL, git+URL[#REF]; MODULE@SOURCE takes the module from one
     #[arg(required = true, value_name = "MODULE")]
     targets: Vec<String>,
     /// Install into the local::lib DIR; the perl's site library counts as installed too
@@ -116,7 +116,7 @@ pub(crate) struct LibInstallArgs {
 
 #[derive(clap::Args)]
 pub(crate) struct LibLookArgs {
-    /// A module (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2') or a source: a path (./x, ../x, /x, ~/x), dist:AUTHOR/FILE, an http(s) archive URL, git+URL[#REF]; MODULE@SOURCE takes the module from one
+    /// A module (Foo::Bar or Foo/Bar.pm, Foo@1.2, 'Foo>=1.0,<2') or a source: a path (./x, ../x, /x, ~/x), dist:AUTHOR/FILE, an http(s) archive URL, git+URL[#REF]; MODULE@SOURCE takes the module from one
     #[arg(value_name = "MODULE")]
     target: String,
     /// perl to look up the release for (its version decides which releases fit)

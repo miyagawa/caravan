@@ -265,6 +265,26 @@ fn module(arg: &str) -> Result<Target, String> {
     crate::cpanfile_edit::parse_spec(arg).map(|s| Target::Module { name: s.module, version: s.version }).map_err(|e| format!("{e:#}"))
 }
 
+/// `arg` with a module written as perl names its file (`Foo/Bar.pm`, as in "Can't locate
+/// Foo/Bar.pm in @INC") as the module (`Foo::Bar`), keeping what follows an `@`. Not a
+/// path (`./x.pm`), nor `lib/Foo/Bar.pm`, which would be `lib::Foo::Bar`.
+pub fn module_file(arg: &str) -> std::borrow::Cow<'_, str> {
+    let (head, tail) = match arg.find('@') {
+        Some(i) => arg.split_at(i),
+        None => (arg, ""),
+    };
+    let Some(stem) = head.strip_suffix(".pm") else { return arg.into() };
+    if path_shaped(head) || stem.starts_with("lib/") || stem.contains(':') {
+        return arg.into();
+    }
+    let name = stem.replace('/', "::");
+    if stem.split('/').all(|p| !p.is_empty()) && crate::module_name::is_package(&name) {
+        format!("{name}{tail}").into()
+    } else {
+        arg.into()
+    }
+}
+
 /// `Foo@SOURCE`, as npm's `name@spec`: the module, and what follows the first `@`, when
 /// that isn't a version (a digit, or `v` and a digit: `Foo@1.2`, `Foo@v1.2.3`). Only the
 /// first `@` splits: `Foo@git+git@host:me/Foo.git`.
@@ -311,6 +331,7 @@ fn equals_hint(arg: &str) -> Option<String> {
 /// A `bead lib install` / `bead lib look` argument: a module, a source on its own, or
 /// `Foo@SOURCE`, a source that must provide Foo
 pub fn parse_lib(arg: &str) -> Result<Target, String> {
+    let arg = &*module_file(arg);
     if let Some(h) = equals_hint(arg) {
         return Err(h);
     }
@@ -326,6 +347,7 @@ pub fn parse_lib(arg: &str) -> Result<Target, String> {
 /// A `bead add` argument: a module, or `Foo@SOURCE`. `add_hint`: the module a source given
 /// alone most likely provides, for the error (read from a local dist's META).
 pub fn parse_add(arg: &str, add_hint: impl Fn(&Source) -> Option<String>) -> Result<(Target, Option<Source>), String> {
+    let arg = &*module_file(arg);
     if let Some(h) = equals_hint(arg) {
         return Err(h);
     }
@@ -469,7 +491,17 @@ mod tests {
         assert!(matches!(src("git+git@github.com:me/Foo.git"), Source::Git { .. }), "a user@ before the host isn't a ref");
         // cpanm's file name for a module
         assert_eq!(err("lib/Foo/Bar.pm"), "lib/Foo/Bar.pm: write it as a module: Foo::Bar");
-        assert_eq!(err("Foo/Bar.pm"), "Foo/Bar.pm: write it as a module: Foo::Bar");
+        // a module as perl names its file
+        assert_eq!(parse_lib("Foo/Bar.pm"), Ok(Target::Module { name: "Foo::Bar".into(), version: None }));
+        assert_eq!(parse_lib("Foo.pm"), Ok(Target::Module { name: "Foo".into(), version: None }));
+        assert_eq!(parse_lib("Foo/Bar.pm@1.0"), parse_lib("Foo::Bar@1.0"));
+        assert!(matches!(parse_lib("Foo/Bar.pm@."), Ok(Target::Named { ref name, source: Source::Dir(_) }) if name == "Foo::Bar"));
+        assert_eq!(module_file("Foo/Bar.pm"), "Foo::Bar");
+        assert_eq!(module_file("lib/Foo/Bar.pm"), "lib/Foo/Bar.pm");
+        assert_eq!(module_file("./Foo/Bar.pm"), "./Foo/Bar.pm");
+        assert_eq!(module_file("Foo//Bar.pm"), "Foo//Bar.pm");
+        assert_eq!(module_file("Foo-Bar/Baz.pm"), "Foo-Bar/Baz.pm");
+        assert_eq!(err("/x/Foo.pm"), "/x/Foo.pm: write it as a module: x::Foo");
         assert_eq!(err("./lib/Foo/Bar.pm"), "./lib/Foo/Bar.pm: write it as a module: Foo::Bar");
         assert_eq!(err("file:///tmp/x.tar.gz"), "file:///tmp/x.tar.gz: a local archive or directory is written as a path: /tmp/x.tar.gz");
         assert!(err("git+https://host/repo#").contains("no ref after #"));

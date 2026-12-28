@@ -108,7 +108,27 @@ usage_error(["lib", "install", "https://example.org/Foo.git"], qr{a repository n
 usage_error(["lib", "install", "https://example.org/Foo.git\@v1"], qr{a repository needs git\+ before it: git\+https://example\.org/Foo\.git#v1$}m, "an https repository\@REF");
 usage_error(["lib", "install", "git+https://example.org/Foo.git\@v1"], qr{write the ref after #: git\+https://example\.org/Foo\.git#v1$}m, "git+URL\@REF");
 usage_error(["lib", "install", "Foo\@https://example.org/Foo.git\@v1"], qr{Foo\@git\+https://example\.org/Foo\.git#v1$}m, "Foo\@URL.git\@REF");
-usage_error(["lib", "install", "Bead/Test/Tg.pm"], qr{Bead/Test/Tg\.pm: write it as a module: Bead::Test::Tg$}m, "a module's file");
+# a module as perl names its file (Can't locate Foo/Bar.pm in @INC)
+# whether or not that file is here: the parser never looks
+$app->run("lib", "install", "-n", "-v", "Try::Tiny");
+my $as_module = $app->stdout . $app->stderr;
+like $as_module, qr{Try-Tiny-}, "lib install -n -v Try::Tiny" or diag $as_module;
+for my $here (0, 1) {
+    if ($here) {
+        $dir->child('Bead/Test')->mkpath;
+        $dir->child('Bead/Test/Tg.pm')->spew("die;\n");
+        $dir->child('Try')->mkpath;
+        $dir->child('Try/Tiny.pm')->spew("die;\n");
+    }
+    my $where = $here ? "with the file here" : "with no such file";
+    $app->run("lib", "install", "-n", "Bead/Test/Tg.pm\@./build/Bead-Test-Tg-1");
+    is $app->exit_code, 0, "lib install -n Foo/Bar.pm\@SOURCE, $where" or diag $app->stderr;
+    unlike $app->stderr, qr/doesn't seem to provide/, "... is Bead::Test::Tg" or diag $app->stderr;
+    $app->run("lib", "install", "-n", "-v", "Try/Tiny.pm");
+    is $app->exit_code, 0, "lib install -n Foo/Bar.pm, $where" or diag $app->stderr;
+    is $app->stdout . $app->stderr, $as_module, "... is Try::Tiny from the index";
+}
+$dir->child($_)->remove_tree for qw(Bead Try);
 usage_error(["lib", "install", "lib/Bead/Test/Tg.pm"], qr{lib/Bead/Test/Tg\.pm: write it as a module: Bead::Test::Tg$}m, "a module's file under lib/");
 usage_error(["lib", "install", "dist:"], qr{dist: needs a PAUSE path}, "an empty dist:");
 usage_error(["lib", "install", "Foo~1.0"], qr{'Foo>=1\.0'}, "cpanm's ~RANGE");
@@ -154,6 +174,10 @@ add_error("lib/Bead/Test/Tg.pm", qr{write it as a module: Bead::Test::Tg$}m, "a 
 add_error("Bead::Test::Tg\@lib", qr{lib isn't a version or a source}, "MODULE\@lib, with lib/ here");
 # the source is built with a warning; the project's install then hasn't got the module
 add_error("Try::Tiny\@./build/Bead-Test-Tg-1", qr{^warning: \S*build/Bead-Test-Tg-1 doesn't seem to provide Try::Tiny \(it provides Bead::Test::Tg\)\n(?s:.*)^error: Try::Tiny \(from \S+\) didn't install$}m, "a source that doesn't provide the module");
+$app->run_in_dir('build/Bead-Test-Tg-1', "add", "Bead/Test/Tg.pm\@.");
+is $app->exit_code, 0, "add Foo/Bar.pm\@." or diag $app->stderr;
+like $dir->child('cpanfile')->slurp, qr{^requires 'Bead::Test::Tg', url => 'file:build/Bead-Test-Tg-1';$}m, "... writes the module's name";
+unlike $dir->child('cpanfile')->slurp, qr{Tg\.pm}, "... never its file";
 $app->run_in_dir('build/Bead-Test-Tg-1', "add", "Bead::Test::Tg\@.");
 is $app->exit_code, 0, "add MODULE\@." or diag $app->stderr;
 like $dir->child('cpanfile')->slurp, qr{^requires 'Bead::Test::Tg', url => 'file:build/Bead-Test-Tg-1';$}m, "... the directory, relative to the cpanfile";
@@ -166,6 +190,13 @@ $app->run_ok("add", "Try::Tiny==0.31");
 like $dir->child('cpanfile')->slurp, qr{^requires 'Try::Tiny', '== 0\.31';$}m, "MODULE==VERSION is an exact version";
 $app->run_ok("add", "Try::Tiny\@0.30");
 like $dir->child('cpanfile')->slurp, qr{^requires 'Try::Tiny', '== 0\.30';$}m, "MODULE\@VERSION too";
+
+# whether or not a Try/Tiny.pm is here: the module
+$dir->child('Try')->mkpath;
+$dir->child('Try/Tiny.pm')->spew("die;\n");
+$app->run_ok("add", "Try/Tiny.pm");
+like $dir->child('cpanfile')->slurp, qr{^requires 'Try::Tiny';$}m, "add Foo/Bar.pm writes Foo::Bar, with Foo/Bar.pm here";
+$dir->child('Try')->remove_tree;
 
 # `lib` with lib/ here: the pragma
 $app->run_ok("add", "lib");
