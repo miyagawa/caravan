@@ -122,12 +122,15 @@ cpanfile.rs             cpanfile evaluation via embedded pure-Perl shim and --li
 cpanfile_edit.rs        surgical cpanfile edits for bead add / remove / audit --fix, with verification
 target.rs               the main CLI's target grammar (modules, paths, dist:, git+, URLs, Foo@SOURCE) and the aliases' (`legacy`), typed
 snapshot.rs             cpanfile.snapshot parser and emitter (Carton/Carmel format + git commit pathnames)
-project.rs              App: project operations (resolve, build, snapshot, rollout, list, tree, package)
+project.rs              App: project operations (resolve, build, snapshot, add/remove/update, list, tree)
 project/main_cli.rs     main CLI project command dispatch, locking, errors, and exit codes
 project/diff.rs         bead diff (dist, Changes, and source diffs)
 project/exec.rs         bead exec/run environment setup and plenv shim bypass
+project/explain.rs      why a resolve failed: where a module was looked for, frozen pins, the perl ceiling
 project/integrity.rs    cpanfile.snapshot.sha256 generation and verification
 project/outdated.rs     bead list --outdated [--dev] and bead audit [--fix]
+project/package.rs      bead package, vendor/cache archives and its 02packages index
+project/rollout.rs      the copy into local/: marks, takeover check, atomic swap, recovery
 project/test_deps.rs    bead test-deps parallel dependency test runner
 lib_install.rs          installing modules into a lib (bead lib install and bead lib look)
 libs.rs                 bead lib install/list/uninstall and the packlist reader
