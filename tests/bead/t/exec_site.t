@@ -98,11 +98,4 @@ is $app->stdout, "child\n", "a child perl sees the project";
     is $s->stdout, "isolated\nok\n", "run --with: -M modules load with site_perl already off \@INC";
 }
 
-# bead carmel exec: Carmel's runtime, untouched
-my $carmel = cli();
-$carmel->write_cpanfile("requires 'Try::Tiny';\n");
-$carmel->run_ok("carmel", "install");
-$carmel->run_ok("carmel", "exec", "perl", "-e", 'print $INC{"Bead/Isolate.pm"} ? "bead\n" : "carmel\n"');
-is $carmel->stdout, "carmel\n", "bead carmel exec doesn't get Bead::Isolate";
-
 done_testing;

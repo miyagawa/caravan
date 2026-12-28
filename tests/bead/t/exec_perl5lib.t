@@ -1,6 +1,5 @@
 # bead: bead exec/run leave the shell's PERL5LIB (a ~/perl5 local::lib) out, so a module the
-# cpanfile doesn't declare can't load; BEAD_KEEP_PERL5LIB=1 keeps it. bead carmel exec appends
-# it, as Carmel does.
+# cpanfile doesn't declare can't load; BEAD_KEEP_PERL5LIB=1 keeps it.
 use strict;
 use Test::More;
 use Path::Tiny;
@@ -63,16 +62,6 @@ $app->write_file("app.pl", "$probe;\n");
     $app->run("run", $dir->child("s.pl")->stringify);
     is $app->exit_code, 0 or diag $app->stderr;
     is $app->stdout, "isolated\nproject\n", "script environment";
-}
-
-# bead carmel exec: appended after the project's, as Carmel does
-my $carmel = cli();
-$carmel->write_cpanfile("requires 'Try::Tiny';\n");
-$carmel->run_ok("carmel", "install");
-{
-    local $ENV{PERL5LIB} = $shell_lib;
-    $carmel->run_ok("carmel", "exec", "perl", "-e", $probe);
-    is $carmel->stdout, "leak\nproject\n", "bead carmel exec keeps it";
 }
 
 done_testing;

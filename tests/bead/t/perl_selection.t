@@ -162,12 +162,11 @@ subtest "bead perl find and install say what to run next" => sub {
     $app->run("perl", "install", "5.96");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/no relocatable-perl release for 5\.96 on this platform: `bead perl list --available` lists them/, "a version with no release points at the list" or diag $app->stderr;
-    # a front end's download of a pinned perl keeps its message
+    # bead install's download of a perl it's given names the version too
     $app->write_cpanfile("mirror 'http://127.0.0.1:9/';\nrequires 'Try::Tiny';\n");
-    $app->cmd("env", "BEAD_PERL=5.96", $bead, "carmel", "install");
-    isnt $app->exit_code, 0;
-    like $app->stderr, qr/no relocatable-perl release for 5\.96 on this platform/ or diag $app->stderr;
-    unlike $app->stderr, qr/bead perl list --available/, "with no hint about bead perl list";
+    $app->cmd("env", "BEAD_PERL=5.96", $bead, "install");
+    isnt $app->exit_code, 0, "bead install with BEAD_PERL=5.96 fails";
+    like $app->stderr, qr/no relocatable-perl release for 5\.96 on this platform/, "naming the version" or diag $app->stderr;
 };
 
 # requires 'perl' isn't a dist to install or count (from Carmel's t/perl_count.t)

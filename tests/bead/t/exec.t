@@ -1,5 +1,5 @@
 # bead: bead exec uses .bead/env.json and Bead::Isolate (site_perl off @INC), not
-# Carmel's .carmel/MySetup.pm; bead carmel keeps Carmel's runtime.
+# Carmel's .carmel/MySetup.pm.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -56,13 +56,5 @@ $app->run("run", "-MTry::Tiny", "-e", $probe);
 is $app->stdout, "isolated\n", "run -e";
 $app->run("run", "--", "sh", "-c", 'perl -e "' . "print qq{ok\\n}" . '"');
 is $app->stdout, "ok\n", "run CMD is exec";
-
-# bead carmel install: Carmel's runtime, as before
-my $carmel = cli();
-$carmel->write_cpanfile("requires 'Try::Tiny';\n");
-$carmel->run_ok("carmel", "install");
-ok $carmel->dir->child('.carmel/MySetup.pm')->exists, "bead carmel writes .carmel/MySetup.pm";
-$carmel->run_ok("carmel", "exec", "perl", "-e", 'print $INC{"Carmel/Setup.pm"} ? "carmel\n" : "none\n"');
-like $carmel->stdout, qr/^carmel$/m;
 
 done_testing;

@@ -33,15 +33,6 @@ like $app->stdout, qr/\AURI \([\d.]+\)\n/, "--invert starts at the module";
 like $app->stdout, qr/^ the cpanfile \(requires URI >= 1\.60\)$/m, "the cpanfile asks for it";
 like $app->stdout, qr/^ Cookie::Baker \(0\.14\) \(requires URI::Escape\)$/m, "and Cookie::Baker does";
 
-# Carmel's tree takes no arguments: the whole tree, whatever is given
-$app->run_ok("carmel", "install");
-$app->run_ok("carmel", "tree");
-my $whole = $app->stdout;
-for my $args (["Cookie::Baker"], ["--invert", "URI"], ["-i", "URI"]) {
-    $app->run_ok("carmel", "tree", @$args);
-    is $app->stdout, $whole, "carmel tree @$args prints the whole tree";
-}
-
 $app->run_ok("show", "URI");
 like $app->stdout, qr/^URI \([\d.]+\) in \S+URI-[\d.]+$/m;
 
