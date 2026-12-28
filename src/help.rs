@@ -765,7 +765,9 @@ build cache (~/.bead/builds/ by default). Project commands look for a cpanfile
 here or in a parent directory, up to the Git root; --cpanfile FILE names
 another.
 
--q (quiet) and -v / -vv (verbose) go before or after the command: bead -q install.
+The commands that install (install, add, remove, update, test-deps, run, lib
+install) take -q (quiet) and -v / -vv (verbose), before or after the command
+name: bead -q install. lib look takes -v.
 For existing scripts, you can symlink cpanm, cpm, carton or carmel to bead.
 
 Run bead help COMMAND, or man bead-COMMAND, for each command's options.";
