@@ -15,6 +15,7 @@
 //! retries = 2
 //! index-max-age = "1h"
 //! pure-perl = true
+//! lock-test-deps = true
 //!
 //! [perl]
 //! download = false
@@ -87,6 +88,8 @@ pub struct Config {
     pub index_max_age: Option<Setting<u64>>,
     /// install pure-Perl builds (PUREPERL_ONLY=1 / --pureperl-only)
     pub pure_perl: Option<Setting<bool>>,
+    /// installs pin the dependencies' test requirements in cpanfile.snapshot
+    pub lock_test_deps: Option<Setting<bool>>,
     pub perl_download: Option<Setting<bool>>,
     pub keep_perl5lib: Option<Setting<bool>>,
     /// `[[audit.ignore]]`: the advisories the project acknowledges, in file order
@@ -167,6 +170,7 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
             ("retries", "BEAD_RETRIES"),
             ("index-max-age", "BEAD_INDEX_MAX_AGE"),
             ("pure-perl", "BEAD_PURE_PERL"),
+            ("lock-test-deps", "BEAD_LOCK_TEST_DEPS"),
         ],
     ),
     ("perl", &[("download", "BEAD_NO_PERL_DOWNLOAD")]),
@@ -199,7 +203,7 @@ fn not_taken(table: Option<&str>, key: &str) -> String {
     match (table, key) {
         (_, "no-integrity" | "integrity" | "no-verify") => "bead.toml can't turn off integrity checks".to_string(),
         (_, "force") => "bead.toml can't make failed tests install".to_string(),
-        (Some("install"), "test") => "install.test is gone: bead install doesn't test dependencies; bead test-deps does".to_string(),
+        (Some("install"), "test") => "install.test is gone: bead install doesn't test dependencies; bead test-deps does, and lock-test-deps = true pins what their tests need".to_string(),
         (Some("audit"), "disable" | "off" | "skip" | "enable" | "enabled" | "fail-on") | (None, "no-audit") => {
             "bead.toml can't turn off the audit: [[audit.ignore]] acknowledges one advisory, with a reason".to_string()
         }
@@ -514,6 +518,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                 },
                 ("install", "show-logs") => flag(&mut c.show_logs, &mut errors),
                 ("install", "pure-perl") => flag(&mut c.pure_perl, &mut errors),
+                ("install", "lock-test-deps") => flag(&mut c.lock_test_deps, &mut errors),
                 ("install", "configure-timeout" | "build-timeout" | "test-timeout") => match val {
                     DeValue::Integer(i) if let Ok(n) = u64::from_str_radix(i.as_str(), i.radix()) => {
                         let s = Some(Setting { value: n, line: kline });
@@ -641,8 +646,11 @@ mod tests {
 
     #[test]
     fn pure_perl_keys() {
-        let c = p("[install]\npure-perl = true\n").unwrap();
+        let c = p("[install]\npure-perl = true\nlock-test-deps = true\n").unwrap();
         assert_eq!(c.pure_perl, Some(Setting { value: true, line: 2 }));
+        assert_eq!(c.lock_test_deps, Some(Setting { value: true, line: 3 }));
+        let e = p("[install]\nlock-test-deps = 1\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:2: install.lock-test-deps must be true or false, not an integer");
         let e = p("[install]\npure-perl = \"yes\"\n").unwrap_err();
         assert_eq!(e, "/p/bead.toml:2: install.pure-perl must be true or false, not a string");
     }
@@ -662,7 +670,7 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 14);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 15);
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
         assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));
         assert_eq!(c.build_timeout.map(|s| s.value), Some(0));
@@ -696,7 +704,7 @@ mod tests {
     #[test]
     fn unknown_and_refused_keys() {
         let e = p("[install]\npure-perl = true\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl");
+        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps");
         let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
         assert!(e.ends_with("; [perl] takes download"), "{e}");

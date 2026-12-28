@@ -56,6 +56,7 @@ pub(crate) struct Ctx {
     pub(crate) distroprefs: OnceLock<Vec<PathBuf>>,
     pub(crate) show_logs: OnceLock<Option<bool>>,
     pub(crate) keep_perl5lib: OnceLock<bool>,
+    pub(crate) lock_test_deps: OnceLock<bool>,
     /// worked out once per install: whether it takes pure-Perl builds only
     pub(crate) pure_perl: OnceLock<PurePerl>,
 }
@@ -265,6 +266,19 @@ impl Ctx {
     /// A bead.toml setting, for `pick`
     fn file<T: Clone>(&self, get: impl Fn(&crate::bead_toml::Config) -> &Option<crate::bead_toml::Setting<T>>) -> Option<(T, String)> {
         self.toml().and_then(|c| c.layer(get(c)))
+    }
+
+    /// Whether installs pin the dependencies' test requirements in cpanfile.snapshot:
+    /// BEAD_LOCK_TEST_DEPS, else bead.toml's `lock-test-deps`, else not. A main CLI
+    /// project's only: a script's environment and the one `bead run --with` adds to a
+    /// project (which reads the project's bead.toml) never do.
+    pub(crate) fn lock_test_deps(&self) -> bool {
+        *self.lock_test_deps.get_or_init(|| {
+            if self.toml.is_none() || self.locked.is_some() {
+                return false;
+            }
+            crate::bead_toml::pick("install.lock-test-deps", true, [Self::env_bool("BEAD_LOCK_TEST_DEPS"), self.file(|c| &c.lock_test_deps)], false, bool::to_string)
+        })
     }
 
     /// BEAD_TEST used to turn on dependency tests in a main CLI project install. A project

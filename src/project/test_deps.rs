@@ -62,6 +62,13 @@ impl App {
             let _ = self.test_lock.set(lock);
         }
         let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), Some(&why))?.paths();
+        // what the suites use that the project doesn't pin
+        if !self.ctx.lock_test_deps() && !crate::event::errors_only() {
+            let pinned = graph.paths();
+            if test_arts.iter().any(|p| !pinned.contains(p)) {
+                println!("Test requirements resolved for this run only; lock-test-deps = true in bead.toml pins them");
+            }
+        }
 
         let repo = self.repo();
         let find = |p: &PathBuf| repo.by_path(p);

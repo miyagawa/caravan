@@ -152,6 +152,8 @@ pub(crate) enum Stale {
     /// the install inherited pure-Perl builds or compiled ones, and the shell, BEAD_PURE_PERL
     /// or bead.toml now asks for the other (true: pure-Perl now; and what asks)
     PurePerl(bool, &'static str),
+    /// lock-test-deps isn't what the last install had (true: on now)
+    LockTestDeps(bool),
 }
 
 impl Stale {
@@ -169,6 +171,8 @@ impl Stale {
             Stale::PurePerl(true, from) => format!("{} asks for pure-Perl builds, and the last install has compiled ones", crate::context::pure_perl_source(from)),
             Stale::PurePerl(false, "default") => "the last install has pure-Perl builds, and nothing asks for them now".into(),
             Stale::PurePerl(false, from) => format!("{} turns pure-Perl builds off since the last install", crate::context::pure_perl_source(from)),
+            Stale::LockTestDeps(true) => "lock-test-deps is on, and the last install didn't pin test requirements".into(),
+            Stale::LockTestDeps(false) => "lock-test-deps is off since the last install".into(),
         }
     }
 }
@@ -204,6 +208,11 @@ pub(crate) fn check(ctx: &Ctx, env: Option<&serde_json::Value>, perl: bool) -> O
         if now != pp.on {
             return Some(Stale::PurePerl(now, from));
         }
+    }
+    // an env.json without it is from an install that didn't pin test requirements
+    let locks = ctx.lock_test_deps();
+    if env["lock_test_deps"].as_bool().unwrap_or(false) != locks {
+        return Some(Stale::LockTestDeps(locks));
     }
     // the cpanfile is as installed, so its `requires 'perl'` is as env.json recorded it
     if perl && let Some((version, arch, p, _)) = crate::project::other_perl_given(ctx, &env["perl"], requires_in(env)) {
@@ -269,6 +278,8 @@ pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
         }
         Some(Stale::PurePerl(true, from)) => format!("{} asks for pure-Perl builds", crate::context::pure_perl_source(from)),
         Some(Stale::PurePerl(false, _)) => "pure-Perl builds are no longer asked for".into(),
+        Some(Stale::LockTestDeps(true)) => "lock-test-deps has been turned on".into(),
+        Some(Stale::LockTestDeps(false)) => "lock-test-deps has been turned off".into(),
         _ => return,
     };
     let flag = p.flag();

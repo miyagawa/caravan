@@ -18,7 +18,7 @@ pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
         if args[0] != "audit" || args.iter().any(|a| a == "--fix") {
             ctx.warn_bead_test();
         }
-        let _ = (ctx.distroprefs(), ctx.show_logs());
+        let _ = (ctx.distroprefs(), ctx.show_logs(), ctx.lock_test_deps());
     }
     dispatch(ctx, args)
 }

@@ -20,7 +20,7 @@ my ($before, $sums_before) = ($snap->(), $sums->());
 $app->run_ok("test-deps", "Cookie::Baker");
 like $app->stdout, qr/^Testing Cookie-Baker-[\d.]+ \.\.\. OK/m, "its suite runs, with Test::Time" or diag $app->stdout, $app->stderr;
 like $app->stdout, qr/^All 1 passed$/m;
-unlike $app->stdout, qr/Pinned/;
+like $app->stdout, qr/^Test requirements resolved for this run only; lock-test-deps = true in bead\.toml pins them$/m, "it says the snapshot doesn't pin them";
 is $snap->(), $before, "cpanfile.snapshot is as it was";
 is $sums->(), $sums_before, "and its .sha256";
 

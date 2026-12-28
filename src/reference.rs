@@ -59,6 +59,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     user(Some("BEAD_FEATURES"), Some("install.features"), "--feature, --all-features, --no-features", "none", "The cpanfile features to install (comma-separated in the environment). Empty selects none. The main CLI's project commands only."),
     Setting { env: Some("BEAD_TEST"), toml: None, flags: "", default: "", doc: "Project installs don't run dependencies' tests. Run bead test-deps.", kind: Kind::Removed },
     user(Some("BEAD_PURE_PERL"), Some("install.pure-perl"), "--pure-perl, --no-pure-perl", "off, unless PUREPERL_ONLY=1 is in PERL_MM_OPT", "1 (true) builds without compiled XS where a distribution can. It overrides PUREPERL_ONLY=1 in PERL_MM_OPT (or --pureperl-only in PERL_MB_OPT), which turns pure-Perl on when it's unset. The main CLI's project commands only."),
+    user(Some("BEAD_LOCK_TEST_DEPS"), Some("install.lock-test-deps"), "", "off", "1 (true) makes bead install and bead update pin what the dependencies' tests need in cpanfile.snapshot, for bead test-deps to run their suites with; 0 (false) doesn't, and the next install drops those entries. Set it in bead.toml, so everyone who installs the project agrees; the variable is for one CI job. --frozen installs skip the test-only modules. The main CLI's project commands only."),
     // building
     user(Some("BEAD_DISTROPREFS"), Some("install.distroprefs"), "", "vendor/prefs only", "More directories of CPAN.pm distroprefs, read after the project's vendor/prefs: colon-separated in the environment (such as ~/.cpan/prefs), a list relative to bead.toml's directory in bead.toml."),
     user(Some("BEAD_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, comma-separated: all turns them all off, distroprefs stops reading distroprefs, plenv-shim stops bead pointing plenv at the project's perl. Set but empty clears bead.toml's list. docs/DESIGN.md lists the other names."),
@@ -200,8 +201,8 @@ CI, the same defaults for the main CLI's settings. Commit it with the project.
   cooldown = \"3d\"
   cooldown-exempt = [\"My::Internal\"]
   features = [\"postgres\"]
-  test = true
   pure-perl = true
+  lock-test-deps = true
 
   [[index]]
   name = \"corp\"

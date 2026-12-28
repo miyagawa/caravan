@@ -102,7 +102,7 @@ subtest 'unknown and refused keys' => sub {
         like $app->stderr, $re, $name;
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$name: nothing installed";
     };
-    $fails->("[install]\npure-perl = false\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl$}m, "an unknown key");
+    $fails->("[install]\npure-perl = false\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl, lock-test-deps$}m, "an unknown key");
     $fails->("[install]\nno-integrity = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off integrity checks}, "no-integrity");
     $fails->("[install]\npure-perl = false\nforce = true\n", qr{\S+/bead\.toml:3: bead\.toml can't make failed tests install$}m, "force");
     $fails->("[audit]\ndisable = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off the audit}, "audit suppression");
@@ -111,6 +111,7 @@ subtest 'unknown and refused keys' => sub {
     $fails->("[perl]\ndownload = true\nversion = \"5.40\"\n", qr{^error: \S+/bead\.toml:3: unknown key `perl\.version`: \.perl-version pins the perl.*; \[perl\] takes download$}m, "an unknown key in [perl]");
     $fails->("[exec]\nkeep-perl5lib = \"yes\"\n", qr{\S+/bead\.toml:2: exec\.keep-perl5lib must be true or false, not a string}, "a bad value in [exec]");
     $fails->("[install]\nshow-logs = \"yes\"\n", qr{\S+/bead\.toml:2: install\.show-logs must be true or false, not a string}, "a bad value");
+    $fails->("[install]\nlock-test-deps = \"on\"\n", qr{\S+/bead\.toml:2: install\.lock-test-deps must be true or false, not a string}, "a bad lock-test-deps");
     $fails->("[install\n", qr{\S+/bead\.toml:1: }, "a TOML error");
 
     $app->run("exec", "perl", "-e1");
@@ -161,7 +162,7 @@ subtest 'no install-time tests: install.test, the test options and BEAD_TEST' =>
     $app->write_file('bead.toml', "[install]\ntest = true\n");
     $app->run("install");
     is $app->exit_code, 2, "install.test";
-    like $app->stderr, qr{^error: \S+/bead\.toml:2: install\.test is gone: bead install doesn't test dependencies; bead test-deps does$}m;
+    like $app->stderr, qr{^error: \S+/bead\.toml:2: install\.test is gone: bead install doesn't test dependencies; bead test-deps does, and lock-test-deps = true pins what their tests need$}m;
 };
 
 subtest 'BEAD_FEATURES: between the command line and bead.toml' => sub {
