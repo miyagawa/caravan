@@ -1,7 +1,10 @@
+# bead: dists whose provides are odd (a package named after its file, a stale META)
+# install, and their snapshot reads back. From Carmel's t/bad_provides.t.
 use strict;
 use Test::More;
 use Path::Tiny;
-use Bead::Test::CLI 'carmel';
+use Bead::Test;
+use Bead::Test::CLI 'bead';
 
 # https://github.com/miyagawa/Carmel/issues/89
 subtest 'Time::Piece::MySQL' => sub {
@@ -13,6 +16,10 @@ requires 'Test::MockTime';
 EOF
 
     $app->run_ok('install');
+    like $app->snapshot->find('Time::Piece::MySQL')->name, qr/^Time-Piece-MySQL-[\d.]+$/, "Time-Piece-MySQL is in the snapshot";
+    like $app->snapshot->find('Test::MockTime')->name, qr/^Test-MockTime-[\d.]+$/, "Test-MockTime is in the snapshot";
+    $app->run_ok('exec', 'perl', '-MTime::Piece::MySQL', '-MTest::MockTime', '-e', 'print "ok"');
+    is $app->stdout, "ok", "exec loads both";
 };
 
 # https://github.com/miyagawa/Carmel/issues/71
@@ -28,6 +35,9 @@ EOF
     local $TODO = "Proc-PID-File-Fcntl 1.01 doesn't compile where implicit declarations are errors"
       unless implicit_decl_ok();
     $app->run_ok('install');
+    my $entry = eval { $app->snapshot->find('Proc::PID::File::Fcntl') };
+    like $entry && $entry->name, qr/^Proc-PID-File-Fcntl-[\d.]+$/, "Proc-PID-File-Fcntl is in the snapshot";
+    $app->run_ok('exec', 'perl', '-MProc::PID::File::Fcntl', '-e', 'print "ok"');
 };
 
 # https://github.com/miyagawa/Carmel/issues/109
@@ -44,7 +54,11 @@ EOF
     my $snapshot = $app->dir->child('cpanfile.snapshot')->slurp;
     unlike $snapshot, qr/\.pm /, "no file names as packages";
     like $snapshot, qr/^      Net::SNMP::Util::OID /m;
+    like $app->snapshot->find('Net::SNMP::Util')->name, qr/^Net-SNMP-Util-[\d.]+$/, "the snapshot reads back";
     $app->run_ok('install');
+    $app->run_ok('install', '--frozen');
+    $app->run_ok('exec', 'perl', '-MNet::SNMP::Util::OID', '-e', 'print "ok"');
+    is $app->stdout, "ok", "exec loads Net::SNMP::Util::OID";
 };
 
 sub implicit_decl_ok {

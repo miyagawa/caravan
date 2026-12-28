@@ -1,6 +1,9 @@
+# bead: a configure requirement (Module::Build::Tiny) that's also a runtime one keeps
+# the snapshot's version. From Carmel's t/merge_config.t.
 use strict;
 use Test::More;
-use Bead::Test::CLI 'carmel';
+use Bead::Test;
+use Bead::Test::CLI 'bead';
 
 subtest 'merge configure dependencies' => sub {
     my $app = cli();
@@ -41,12 +44,16 @@ requires 'Module::Build::Tiny';
 EOF
 
     $app->run_ok("install");
-    like $app->stdout, qr/Complete/;
-    
+    is $app->snapshot->find('Module::Build::Tiny')->name, "Module-Build-Tiny-0.038", "the snapshot keeps Module-Build-Tiny-0.038";
+    ok $app->snapshot->find('CPAN::Test::Dummy::Perl5::VersionQV'), "and adds VersionQV";
+
     $app->run_ok("list");
 
-    like $app->stdout, qr/Module::Build::Tiny \(0\.038\)/
+    like $app->stdout, qr/^Module::Build::Tiny \(0\.038\)$/m
       or diag $app->stderr;
+
+    $app->run_ok("exec", "perl", "-MModule::Build::Tiny", "-e", 'print Module::Build::Tiny->VERSION');
+    is $app->stdout, "0.038", "exec loads Module::Build::Tiny 0.038";
 };
 
 done_testing;

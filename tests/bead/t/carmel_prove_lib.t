@@ -1,6 +1,9 @@
+# bead: `bead exec prove -l t` runs a project's tests with its lib/ and its modules.
+# From Carmel's t/prove_lib.t.
 use strict;
 use Test::More;
-use Bead::Test::CLI 'carmel';
+use Bead::Test;
+use Bead::Test::CLI 'bead';
 
 subtest 'prove -l' => sub {
     my $app = cli();
