@@ -1509,7 +1509,7 @@ impl Engine {
             }
             if let Some(prebuilt) = self.prebuilt(&dist) {
                 w.job.build_lock = None;
-                if self.pinned(module) {
+                if self.any_named() {
                     let provides = crate::store::Artifact::load(&prebuilt).map(|a| a.provides().keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
                     self.named_check(module, &dist, provides, vec![prebuilt.join("blib/lib"), prebuilt.join("blib/arch")]);
                 }
@@ -1587,13 +1587,14 @@ impl Engine {
         };
         // a source named for the module: what it has (META's provides, else its packages,
         // or the module's file, indexed or not), before it's built or looked at. One that
-        // may make the module in its build (a .pm.PL, no lib/) is checked after the build
-        if self.pinned(module) {
+        // may make the module in its build (a .pm.PL, no lib/) is checked after the build.
+        // Each source is recorded, named or not, for the other names it's given
+        if self.any_named() {
             let meta = Meta::load_first(&dir, &["META.json", "META.yml"]).map(|(_, m)| m).unwrap_or_default();
             let provides: Vec<String> = self.provides_for(&dir, &meta).into_keys().collect();
             let has = has_module_file(&dir.join("lib"), module) || has_module_file(&dir, module);
-            if !has && !provides.iter().any(|p| p == module) && may_generate_modules(&dir) {
-                w.provides_after = self.opts.cmd != Cmd::Look;
+            if self.opts.cmd != Cmd::Look && (!self.pinned(module) || !has && !provides.iter().any(|p| p == module)) && may_generate_modules(&dir) {
+                w.provides_after = Some(Box::new((provides, dist.clone())));
             } else {
                 self.named_check(module, &dist, provides, vec![dir.join("lib"), dir.clone()]);
             }
@@ -1630,6 +1631,12 @@ impl Engine {
 
     /// A source is named for `module`: by the main CLI's project cpanfile (dist, url or
     /// git), or by `bead lib install Foo@SOURCE`
+    /// Whether any source is named for a module in this run (`pinned`)
+    fn any_named(&self) -> bool {
+        !self.picker.typed.lock().unwrap().is_empty()
+            || (self.opts.fetch_failures_explained && self.picker.cpanfile.get().is_some_and(|cf| cf.options.values().any(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some())))
+    }
+
     fn pinned(&self, module: &str) -> bool {
         (crate::module_name::is_package(module) && self.picker.typed.lock().unwrap().contains_key(module))
             || (self.opts.fetch_failures_explained && self.picker.cpanfile.get().and_then(|cf| cf.options.get(module)).is_some_and(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some()))
@@ -1646,7 +1653,9 @@ impl Engine {
             (None, None) => dist.distvname.clone(),
         };
         let known = NamedSource { name, provides, roots };
-        known.warn_unless(module);
+        if self.pinned(module) {
+            known.warn_unless(module);
+        }
         let key = if dist.distvname.is_empty() { source_key(dist) } else { Some(dist.distvname.clone()) };
         if let Some(key) = key {
             let mut n = self.named.lock().unwrap();
@@ -1654,6 +1663,14 @@ impl Engine {
                 known.warn_unless(&m);
             }
             n.known.insert(key, known);
+        }
+    }
+
+    /// A source to check after its build, for a task ending without one: checked by what it
+    /// had before, so the other names waiting on it hear
+    fn named_unbuilt(&self, w: &Work) {
+        if let (Some(after), Some(dir)) = (&w.provides_after, &w.dir) {
+            self.named_check(&w.module, &after.1, after.0.clone(), vec![dir.join("lib"), dir.clone()]);
         }
     }
 
@@ -3339,9 +3356,9 @@ impl Engine {
             return Next::Done(w, DepOutcome::Failed);
         };
         // a named source that may have made the module in its build: did it?
-        if installed && w.provides_after {
+        if installed && let Some(after) = w.provides_after.take() {
             let found: Vec<String> = provides.as_ref().map(|p| p.keys().cloned().collect()).unwrap_or_default();
-            self.named_check(stuff, dist, found, vec![dir.join("blib/lib"), dir.join("blib/arch")]);
+            self.named_check(stuff, &after.1, found, vec![dir.join("blib/lib"), dir.join("blib/arch")]);
         }
         let outcome = if installed && self.opts.test_only {
             job.ok("");

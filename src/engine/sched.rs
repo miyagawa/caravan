@@ -340,6 +340,8 @@ impl Engine {
                         panic!("BEAD_TEST_PANIC_DONE {}", work.module);
                     }
                     let id = work.id;
+                    // a source checked after its build that didn't get one
+                    self.named_unbuilt(&work);
                     // its build lock goes before its waiters do
                     drop(work);
                     self.task_done(id, outcome);
@@ -430,9 +432,11 @@ pub(super) struct Work {
     /// `store::note_installed`
     pub install_seq: u64,
     pub build: Option<Box<Build>>,
-    /// a source named for the module may make it in its build (a `.pm.PL`, no lib/): the
-    /// build's output is checked for it (`Engine::named_provides`)
-    pub provides_after: bool,
+    /// a source that may make modules in its build (a `.pm.PL`, no lib/), with what it has
+    /// before: the build's output is checked for a module named for it (`Engine::named_check`),
+    /// else what it had when the task ends without one
+    /// (the release as it was then, which names the source to the other names)
+    pub provides_after: Option<Box<(Vec<String>, Dist)>>,
 }
 
 impl Work {
@@ -460,7 +464,7 @@ impl Work {
             prebuilt: None,
             install_seq: 0,
             build: None,
-            provides_after: false,
+            provides_after: None,
         }
     }
 }

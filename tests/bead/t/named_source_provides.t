@@ -89,6 +89,23 @@ for my $order (["Bead::Test::Tw\@$two", "Bead::Test::Tw::Gone\@$two"], ["Bead::T
     is_deeply \@w, ["Bead::Test::Tw::Gone"], "... warns once, for the name it hasn't got" or diag $app->stderr;
 }
 
+# the source given bare too: the named one is checked whichever is built first
+for my $order ([$two, "Bead::Test::Tw::Gone\@$two"], ["Bead::Test::Tw::Gone\@$two", $two], [$gen, "Bead::Test::Gn::Nope\@$gen"], ["Bead::Test::Gn::Nope\@$gen", $gen]) {
+    $app->run("lib", "install", "-j", "1", "-l", "l9", "--reinstall", @$order);
+    is $app->exit_code, 0, "@$order" or diag $app->stderr;
+    my @w = $app->stderr =~ /doesn't seem to provide (\S+)/g;
+    is scalar(@w), 1, "... warns once" or diag $app->stderr;
+    like $w[0] // '', qr/::(Gone|Nope)$/, "... for the name it hasn't got";
+}
+
+# a source checked after its build, whose build fails: the other names still hear
+my $broken = dist('Bead-Test-Bk', undef,
+    'Makefile.PL' => qq{die "broken";\n},
+    'lib/Bead/Test/Bk/Made.pm.PL' => "1;\n");
+$app->run("lib", "install", "-j", "1", "-l", "l10", $broken, "Bead::Test::Bk::Gone\@$broken");
+isnt $app->exit_code, 0, "a source whose build fails";
+like $app->stderr, qr{doesn't seem to provide Bead::Test::Bk::Gone}, "... the name waiting on it is checked" or diag $app->stderr;
+
 # an archive URL with authors/id/ in it that isn't a PAUSE path: a plain archive URL
 my $tarball = $dir->child('Bead-Test-Np-1.tar.gz');
 system("tar", "-C", $dir->child('src'), "-czf", $tarball, "Bead-Test-Np-1") == 0 or die;
