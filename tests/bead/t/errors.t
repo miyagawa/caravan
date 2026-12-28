@@ -32,6 +32,7 @@ subtest 'a git URL or a path as the module name' => sub {
     $app->run("install");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/^error: \Q$url\E is a git URL, not a module name\. Name the module and give the URL with git:\n  requires 'Your::Module', git => '\Q$url\E';$/m or diag $app->stderr;
+    unlike $app->stderr, qr/artifact/, "... and nothing about artifacts (Carton #99)";
     $app->write_cpanfile("requires '/none/Foo-1.0.tar.gz';\n");
     $app->run("install");
     isnt $app->exit_code, 0;
@@ -41,7 +42,11 @@ subtest 'a git URL or a path as the module name' => sub {
 subtest 'a snapshot that does not parse' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");
-    for my $text ("garbage line here\n", "", "<<<<<<< HEAD\n") {
+    # the last two from Carton's snapshot.t: a format version it doesn't know, and a field
+    # it doesn't know
+    for my $text ("garbage line here\n", "", "<<<<<<< HEAD\n",
+                  "# carton snapshot format: version 111\n",
+                  "# carton snapshot format: version 1.0\nDISTRIBUTIONS\n  Foo-Bar-1\n    unknown: foo\n") {
         $app->write_file("cpanfile.snapshot", $text);
         $app->run("install");
         isnt $app->exit_code, 0;
