@@ -128,6 +128,11 @@ sub _env {
     $env{PERL_CPANM_HOME}  = "$state/cpanm-home";
     $env{BEAD_CACHE_DIR} = $self->{clean} ? "$state/cache" : ($ENV{BEAD_CACHE_DIR} || Bead::Test::state_dir("cache"));
     $env{PERL5LIB}         = Bead::Test::clean_perl5lib();
+    # the compiler probe's answer is the run's shared one, also in a clean cache: the probe
+    # compiles and links a test object (cc and ld, ~0.3 CPU-s), and its answer is keyed by
+    # the perl, its mtime and the compiler, so a clean cache would only find the same
+    # answer again. cli(clean => 1, cc_probe => 1) keeps it in the test's cache, to test it.
+    $env{BEAD_TEST_CC_PROBE_DIR} = Bead::Test::state_dir("cache") if $self->{clean} && !$self->{cc_probe};
     %env;
 }
 

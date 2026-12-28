@@ -6,7 +6,7 @@ use Bead::Test;
 use Bead::Test::CLI 'bead';
 
 
-my $app = cli(clean => 1);
+my $app = cli(clean => 1, cc_probe => 1);   # the probe answers into this test's own cache
 my $mark = $app->dir->child("mark.txt");
 $app->dir->child("Probe-Use-0.01/lib/Probe")->mkpath;
 $app->write_file("Probe-Use-0.01/lib/Probe/Use.pm", "package Probe::Use;\nour \$VERSION = '0.01';\n1;\n");

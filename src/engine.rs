@@ -682,7 +682,9 @@ impl Engine {
         ));
         e.bootstrap_local_lib();
         e.log.log(&e.run_header());
-        let cc_cache_dir = e.cache_dir.clone();
+        // BEAD_TEST_CC_PROBE_DIR (bead's own tests): where the probe's answer is kept, so tests
+        // with a cache of their own share one answer instead of compiling for it each time
+        let cc_cache_dir = std::env::var_os("BEAD_TEST_CC_PROBE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| e.cache_dir.clone());
         e.start_cc_probe(&cc_cache_dir);
         Ok(e)
     }
