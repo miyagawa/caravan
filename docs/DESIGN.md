@@ -10,9 +10,8 @@ These are decisions. Each one is in force. Change one deliberately, never as a s
 
 ### Scope and compatibility
 
-- **Two kinds of command line.** The main CLI (`bead <subcommand>`, uv/npm style) has its own ergonomics and defaults and doesn't have to be compatible with any tool. The front ends (`bead cpanm`, `bead cpm`, `bead carmel`, `bead carton`, or symlinks with those names) take their tools' commands, options and exit codes.
-- **Scope.** cpanm, Carmel and Carton are covered in full, with the exceptions listed under "Front ends and intentional differences". cpm is a thin shim: `cpm install` and its common options, with no plugins and no alternative builder engines.
-- **The front ends behave like upstream.** For the same inputs a front end installs the same distributions at the same versions into the same paths with the same exit status, and its features behave the same. The baselines are cpanm 1.7907, Carmel 0.9.2 and cpm 1.0; `tests/README.md` names the upstream commits the suites are ported from. Every difference is listed under "Front ends and intentional differences". A difference that isn't listed there is a bug.
+- **One command line, and aliases.** The main CLI (`bead <subcommand>`, uv/npm style) has its own ergonomics and defaults and doesn't have to be compatible with any tool. `bead cpanm`, `bead cpm`, `bead carmel` and `bead carton` (or symlinks with those names) are aliases (`src/alias.rs`): each turns its tool's common commands and options into a main-CLI command line and runs it, and refuses the rest (exit 2) with a message naming the main-CLI form. They make moving over easy; they don't promise the old tools' behaviour or output.
+- **Scope.** The main CLI does the jobs of cpanm, Carton, Carmel and cpm. The aliases keep each tool's common commands: cpanm's installs and `--installdeps .`, `cpm install`, `carton install`/`exec`/`list`/`tree`, `carmel install`/`exec`/`rollout` (each alias's `--help` has the table).
 - **Logs and output are not part of parity.** Behaviour is. The ported test suites check behaviour.
 - **Format compatibility is a hard requirement.** bead reads and writes full `Module::CPANfile` syntax and the Carton/Carmel `cpanfile.snapshot` format, byte-for-byte where the order is defined. A project can switch between bead, Carmel and Carton in either direction without regenerating a file. bead writes no snapshot field the others don't understand.
 
@@ -30,7 +29,6 @@ These are decisions. Each one is in force. Change one deliberately, never as a s
 - **Project installs don't run dependency tests.** `bead install` skips them unless `--test` (or `BEAD_TEST`, or `bead.toml`) asks. `bead cpanm` keeps cpanm's default and runs them.
 - **Static install only on `x_static_install: 1`.** Only a dist whose META.json or META.yml says so is built without its `Makefile.PL` / `Build.PL`. Never infer it from a simple `Makefile.PL` or a copy-only Makefile: those heuristics lost scripts and files when compared with cpanm on real dists. bead's speed comes from scheduling and from reusing artifacts.
 - **Only the runtime closure is installed.** Configure, build and test dependencies are built and are on `@INC` while their dependents build. They aren't copied into a lib.
-- **`bead cpanm` keeps real installs.** It runs each dist's own install target, because that is what cpanm users expect (sudo, `INSTALL_BASE`, custom install hooks).
 - **A new requirement takes the index's latest.** In an install, a requirement the snapshot doesn't pin resolves to the newest acceptable release of the index that applies, not to whichever satisfying build happens to be in the artifact repository. The repository never decides a project's versions.
 - **CPAN requirements are merged strictly.** A conflict or an unreadable version in the user's `cpanfile` or in one dist's own META is an error, not something to paper over.
 
@@ -71,8 +69,7 @@ Main CLI commands (`bead --help` lists all options):
 | `perl list/install/pin/find/uninstall` | `plenv` / `perlbrew` | Manage prebuilt `relocatable-perl` installations and `.perl-version` pins |
 
 - `bead install Foo`, `bead install -L DIR` and `bead install -g Foo` are errors (exit 2) that point to `bead add`, `bead lib install` and `bead tool install`. `bead rollout` is an error (exit 2) that points to `bead install --local`: Carmel's `rollout` builds nothing and dies on a missing artifact, and the main CLI's command does more.
-- `bead carmel` also provides Carmel-only commands (`look`, `index`, `rollout`, `export`, `env`, `find`).
-- `bead tree` walks the resolved graph (`ResolvedGraph::tree_lines`) from each `cpanfile` requirement at the top level. It shows each dist once under the first dist that requires it and marks non-runtime edges `[configure]`, `[build]` or `[test]`. `bead carmel tree` prints Carmel's resolver walk order and ignores arguments.
+- `bead tree` walks the resolved graph (`ResolvedGraph::tree_lines`) from each `cpanfile` requirement at the top level. It shows each dist once under the first dist that requires it and marks non-runtime edges `[configure]`, `[build]` or `[test]`.
 - Version ranges in the main CLI attach directly to the module name (`'Foo>=1.0,<2'`). `Foo~RANGE` works in `bead cpanm` and `bead cpm`.
 - `--test` / `--no-test` turn dependency tests on or off for `install`, `update`, `remove`, `run` and `audit --fix`. `add` takes only `--no-test` for that: `add --test` selects the test phase.
 
@@ -83,7 +80,8 @@ Main CLI commands (`bead --help` lists all options):
 One crate under `src/`:
 
 ```
-main.rs                 main CLI (clap); selects a front end from argv[0] or first argument
+main.rs                 main CLI (clap); runs an alias's translation first (argv[0] or first argument)
+alias.rs                bead cpanm/cpm/carton/carmel: their arguments as a main-CLI command line
 front.rs                Front enum (Main, Cpanm, Cpm, Carmel, Carton): front-end wording and behaviour
 help.rs                 clap definitions for custom-parsed commands, man page generation, front-end help
 reference.rs            single table of BEAD_* env vars and bead.toml keys (renders man pages, tested)
@@ -188,6 +186,8 @@ bead runs on macOS and Linux. It compiles for Windows (`x86_64-pc-windows-gnu` a
 - **Not done, and not said:** paths handled as strings with `/` (`starts_with('/')` as the test for an absolute path or for "this argument is a path", `~`, messages that join a path with `/`), `.bat` wrappers for installed scripts, `#!` handling, the plenv lookups, the test suites' harness.
 
 ### Front ends and layering
+
+The old front ends' command lines (`cpanm.rs`, `cpm.rs`, `carmel.rs`, `carton.rs`, `options.rs`'s parser, `cpmfile.rs` and `event/cpm.rs`) are no longer reached: `main.rs` runs every front-end name through `alias.rs`. What follows describes the layering they still have in the code.
 
 `front::Front` (`src/front.rs`) has five variants: `Main`, `Cpanm`, `Cpm`, `Carmel`, and `Carton`. `main.rs` determines the active `Front` from `argv` once and passes it down. The engine does not know which front end is running.
 
