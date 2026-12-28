@@ -1,17 +1,19 @@
-# bead cpanm: an archive is fetched once: a path on a mirror names one archive for good,
-# as on CPAN, so the download cache's copy is used again, --reinstall included. A mirror
-# that published another archive under the same path is asked again once the cached copy
-# is removed from $BEAD_CACHE_DIR/dists, the way the README and DESIGN.md give.
+# bead: an archive is fetched once: a path on an index (--default-index URL) names one
+# archive for good, as on CPAN, so the download cache's copy is used again, --reinstall
+# included. An index that published another archive under the same path is asked again
+# once the cached copy is removed from $BEAD_CACHE_DIR/dists and the dist is rebuilt with
+# bead lib install --reinstall (its build is reused until then), as the README and
+# DESIGN.md give; a project's cpanfile.snapshot.sha256 then names the changed archive.
 use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
 use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Socket::INET;
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 my $root = Path::Tiny->tempdir;
 my $log = Path::Tiny->tempfile;
 
@@ -69,10 +71,12 @@ my ($port, $pid) = serve($root, $log);
 END { kill 'TERM', $pid if $pid }
 
 my $app = cli(clean => 1);
-my @cpanm = ($bead, 'cpanm', '--mirror', "http://127.0.0.1:$port", '--mirror-only');
+my @install = ('lib', 'install', '--default-index', "http://127.0.0.1:$port");
 my $marker = sub { $app->dir->child("$_[0]/lib/perl5/Bead/Test/Again.pm")->slurp =~ /marker \{ "(\w+)"/ ? $1 : '' };
-$app->cmd_ok(@cpanm, '-L', 'one', 'Bead::Test::Again');
+$app->run_ok(@install, '-L', 'one', 'Bead::Test::Again');
 is $marker->('one'), 'before';
+is installed($app->dir->child('one'))->{'Bead-Test-Again-1'}{pathname}, 'L/LO/LOCAL/Bead-Test-Again-1.tar.gz';
+is scalar(grep m{ /authors/id/L/LO/LOCAL/Bead-Test-Again-1\.tar\.gz }, $log->lines), 1, "fetched from the index";
 
 release($root, 'Again', 'after');
 my %env = $app->_env;
@@ -82,13 +86,46 @@ $dists->visit(sub { push @cached, $_[0] if $_[0]->basename eq 'Bead-Test-Again-1
 is scalar(@cached), 1, "the archive is in $dists, under its mirror and PAUSE path" or diag explain [ map "$_", @cached ];
 like "$cached[0]", qr{/L/LO/LOCAL/Bead-Test-Again-1\.tar\.gz$};
 
-$app->cmd_ok(@cpanm, '-L', 'two', 'Bead::Test::Again');
+$app->run_ok(@install, '-L', 'two', 'Bead::Test::Again');
 is $marker->('two'), 'before', "the cached archive is installed, not the one published since";
+is scalar(grep m{ /authors/id/L/LO/LOCAL/Bead-Test-Again-1\.tar\.gz }, $log->lines), 1, "and the index wasn't asked for it";
+$app->run_ok(@install, '-L', 'two', '--reinstall', 'Bead::Test::Again');
+is $marker->('two'), 'before', "--reinstall builds it again from the cached archive";
+is scalar(grep m{ /authors/id/L/LO/LOCAL/Bead-Test-Again-1\.tar\.gz }, $log->lines), 1, "still without asking the index";
 
 $dists->remove_tree;
-$app->cmd_ok(@cpanm, '-L', 'three', 'Bead::Test::Again');
-is $marker->('three'), 'after', "with the cache's dists removed, the mirror's archive is fetched";
-$app->cmd_ok(@cpanm, '-L', 'one', '--reinstall', 'Bead::Test::Again');
-is $marker->('one'), 'after', "and --reinstall installs it";
+$app->run_ok(@install, "-L", "three", "Bead::Test::Again");
+is $marker->('three'), 'before', "with the cache's dists removed, the build made from the first archive is still used";
+is scalar(grep m{ /authors/id/L/LO/LOCAL/Bead-Test-Again-1\.tar\.gz }, $log->lines), 1, "and the index isn't asked";
+$app->run_ok(@install, '-L', 'one', '--reinstall', 'Bead::Test::Again');
+is $marker->('one'), 'after', "--reinstall builds it again, from the index's archive";
+is scalar(grep m{ /authors/id/L/LO/LOCAL/Bead-Test-Again-1\.tar\.gz }, $log->lines), 2, "fetched once since the cached copy was removed";
+
+# a project: its install uses the build too, until that's removed (`bead show` names it)
+release($root, 'Proj', 'before');
+my $proj = cli(clean => 1);
+$proj->write_cpanfile("mirror 'http://127.0.0.1:$port';\nrequires 'Bead::Test::Proj';\n");
+$proj->run_ok("install");
+my $proj_marker = sub { $proj->run_ok("exec", "perl", "-MBead::Test::Proj", "-e", "print Bead::Test::Proj::marker()"); $proj->stdout };
+my $proj_fetches = sub { scalar grep m{ /authors/id/L/LO/LOCAL/Bead-Test-Proj-1\.tar\.gz }, $log->lines };
+is $proj_marker->(), 'before', "a project";
+release($root, 'Proj', 'after');
+my %proj_env = $proj->_env;
+Path::Tiny::path($proj_env{BEAD_CACHE_DIR})->child('dists')->remove_tree;
+$proj->run_ok("install");
+is $proj_marker->(), 'before', "the project's install uses the build made from the first archive";
+is $proj_fetches->(), 1, "and doesn't ask the index";
+# rebuilt with bead lib install --reinstall (the same index): the project's builds are
+# that build, and the checksum the project recorded for the old archive names the change
+$proj->run_ok("lib", "install", "--default-index", "http://127.0.0.1:$port", "-L", "rebuild", "--reinstall", "Bead::Test::Proj");
+is $proj_fetches->(), 2, "--reinstall fetches the index's archive";
+$proj->run_fails("install");
+like $proj->stderr, qr/the artifact Bead-Test-Proj-1 was built from an archive with sha256 \w+, but \S+cpanfile\.snapshot\.sha256 says/, "the project's checksum catches the republished archive";
+# accepted: its line in cpanfile.snapshot.sha256 removed
+my $sums = $proj->dir->child("cpanfile.snapshot.sha256");
+$sums->spew(grep !m{ L/LO/LOCAL/Bead-Test-Proj-1\.tar\.gz$}, $sums->lines);
+$proj->run_ok("install");
+is $proj_marker->(), 'after', "with its line removed, the project uses the new build";
+like $sums->slurp, qr{^\w{64}  L/LO/LOCAL/Bead-Test-Proj-1\.tar\.gz$}m, "and records the new archive's checksum";
 
 done_testing;
