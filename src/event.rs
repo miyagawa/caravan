@@ -293,8 +293,6 @@ pub enum Via<'a> {
     MetaCPAN,
     /// a mirror's 02packages (URL, passwords masked)
     Mirror(&'a str),
-    /// a 02packages file on disk
-    File(&'a Path),
 }
 
 impl Via<'_> {
@@ -304,7 +302,6 @@ impl Via<'_> {
             Via::MetaDB => "metadb",
             Via::MetaCPAN => "metacpan",
             Via::Mirror(_) => "mirror",
-            Via::File(_) => "file",
         }
     }
 }
@@ -802,7 +799,6 @@ impl Json {
                 let mut v = json!({"event": "resolving", "module": module, "via": via.kind()});
                 match via {
                     Via::Pins(s) | Via::Mirror(s) => v["source"] = (*s).into(),
-                    Via::File(p) => v["source"] = p.display().to_string().into(),
                     Via::MetaDB | Via::MetaCPAN => {}
                 }
                 v

@@ -420,31 +420,14 @@ pub(crate) fn pause_path_ok(source: &str, package: &str, distfile: &str) -> bool
     }
 }
 
-/// What a CPAN MetaDB said about a package
-pub enum MetaDbAnswer {
-    Found(Found),
-    /// it has no such package (a 404), or no usable line for it: the url asked
-    Missing(String),
-    /// its history has these versions, none within the range: the versions, the url asked
-    Unsatisfied(Vec<String>, String),
-}
-
 /// CPAN MetaDB lookup. With a version range, scan the package history. (BEAD_TEST_WEB stands
 /// a directory in for cpanmetadb, as for MetaCPAN: `cooldown::web`.)
 /// `newest_first`: a tie goes to the newest history line (cpm), not the oldest (Menlo).
 pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str>, newest_first: bool) -> Result<Option<Found>> {
-    Ok(match ask_cpanmetadb(http, base, package, range, newest_first)? {
-        MetaDbAnswer::Found(f) => Some(f),
-        _ => None,
-    })
-}
-
-/// `search_cpanmetadb`, with why there's no answer when there's none
-pub fn ask_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str>, newest_first: bool) -> Result<MetaDbAnswer> {
     let base = format!("{}/", base.trim_end_matches('/'));
     if let Some(range) = range {
         let url = format!("{base}history/{package}");
-        let Some(text) = http.get_string(&crate::cooldown::web(&url))? else { return Ok(MetaDbAnswer::Missing(url)) };
+        let Some(text) = http.get_string(&crate::cooldown::web(&url))? else { return Ok(None) };
         let req = Requirement::parse(range).unwrap_or_default();
         let mut found: Vec<(Version, String, String)> = vec![];
         for line in text.lines() {
@@ -464,7 +447,7 @@ pub fn ask_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str
         for (vo, v, f) in sorted {
             if req.accepts(&vo) {
                 let is_latest = latest.as_deref() == Some(f.as_str());
-                return Ok(MetaDbAnswer::Found(Found {
+                return Ok(Some(Found {
                     package: package.to_string(),
                     version: Some(v),
                     download_uri: if is_latest { None } else { Some(format!("https://backpan.perl.org/authors/id/{f}")) },
@@ -472,17 +455,10 @@ pub fn ask_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str
                 }));
             }
         }
-        // as cpm lists them: newest line first, each version once
-        let mut versions: Vec<String> = vec![];
-        for (_, v, _) in found.into_iter().rev() {
-            if !versions.contains(&v) {
-                versions.push(v);
-            }
-        }
-        Ok(MetaDbAnswer::Unsatisfied(versions, url))
+        Ok(None)
     } else {
         let url = format!("{base}package/{package}");
-        let Some(text) = http.get_string(&crate::cooldown::web(&url))? else { return Ok(MetaDbAnswer::Missing(url)) };
+        let Some(text) = http.get_string(&crate::cooldown::web(&url))? else { return Ok(None) };
         let mut distfile = None;
         let mut version = None;
         for line in text.lines() {
@@ -492,10 +468,7 @@ pub fn ask_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str
                 version = Some(v.trim().trim_matches(['\'', '"']).to_string());
             }
         }
-        Ok(match distfile.filter(|d| pause_path_ok("CPAN MetaDB", package, d)) {
-            Some(d) => MetaDbAnswer::Found(Found { package: package.to_string(), version, distfile: d, download_uri: None }),
-            None => MetaDbAnswer::Missing(url),
-        })
+        Ok(distfile.filter(|d| pause_path_ok("CPAN MetaDB", package, d)).map(|d| Found { package: package.to_string(), version, distfile: d, download_uri: None }))
     }
 }
 

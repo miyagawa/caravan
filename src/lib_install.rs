@@ -31,9 +31,6 @@ pub(crate) struct InstallArgs {
     pub(crate) mirror: Vec<String>,
     /// Only use the mirror(s), not cpanmetadb/MetaCPAN
     pub(crate) mirror_only: bool,
-    /// Where to look modules up, in order (repeatable, like cpm): 02packages[,URL],
-    /// metadb, metacpan. Default: MetaDB, MetaCPAN, then the mirrors' 02packages
-    pub(crate) resolver: Vec<String>,
     /// perl to build with, a version or a path (default: $BEAD_PERL, .perl-version, a perl
     /// satisfying the cpanfile's `requires 'perl'`, then the perl in PATH)
     pub(crate) perl: Option<String>,
@@ -127,22 +124,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     // Like `carmel rollout`: build everything into the artifact repository through a staging lib,
     // then install only the targets' runtime closure into the lib. Configure/build-only
     // dependencies (and test modules some dists misdeclare as build requires) stay out.
-    let default_mirror = a.mirror.first().cloned().unwrap_or_else(|| "https://www.cpan.org/".to_string());
-    let mut resolvers = vec![];
-    for spec in &a.resolver {
-        match engine::Lookup::parse(spec, &default_mirror) {
-            Ok(l) => resolvers.push(l),
-            // as cpm dies: the message alone, and perl's exit status
-            Err(crate::resolve::picker::BadResolver { msg, status: Some(status) }) => {
-                eprintln!("{msg}");
-                return ExitCode::from(status);
-            }
-            Err(e) => {
-                eprintln!("! {}", e.msg);
-                return ExitCode::from(2);
-            }
-        }
-    }
     let mut rels = vec!["requires"];
     if a.with_recommends {
         rels.push("recommends");
@@ -209,7 +190,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         mirrors: a.mirror,
         mirror_only: a.mirror_only,
         indexes: x.indexes.take(),
-        resolvers,
+        resolvers: vec![],
         default_resolvers: x.default_resolvers,
         install_types: rels.iter().map(|r| r.to_string()).collect(),
         features: a.features.iter().map(|f| (f.clone(), true)).chain(a.all_features.then(|| ("__all".to_string(), true))).collect(),
