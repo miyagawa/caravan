@@ -23,7 +23,7 @@ $app->run_ok("lib", "list", "-l", "lib");
 unlike $app->stdout, qr/Hash::MultiValue/, "bead lib list doesn't show it";
 
 SKIP: {
-    skip "root can remove a read-only directory's files", 6 if $> == 0;
+    skip "root can remove a read-only directory's files", 8 if $> == 0;
     $app->run_ok("lib", "install", "-L", "lib", "Hash::MultiValue");
     chmod 0555, "$lib/Hash" or die $!;
     $app->run("lib", "uninstall", "-l", "lib", "Hash::MultiValue");
@@ -31,14 +31,11 @@ SKIP: {
     isnt $app->exit_code, 0, "a file that couldn't be removed fails the uninstall";
     like $app->stderr, qr/MultiValue\.pm: Permission denied/, "naming the file";
     unlike $app->stderr, qr/^Removed /m, "not uninstalled";
-    {
-        # bead lib uninstall removes the .packlist and the record though a file stayed, so
-        # the retry says "no .packlist: bead can't tell which files are its"
-        local $TODO = "bead lib uninstall removes the .packlist when a file can't be removed";
-        ok +(() = glob("$lib/*/auto/Hash/MultiValue/.packlist")), "the .packlist stays, to uninstall again";
-        $app->run("lib", "uninstall", "-l", "lib", "Hash::MultiValue");
-        is $app->exit_code, 0, "which then works" or diag $app->stderr;
-    }
+    ok +(() = glob("$lib/*/auto/Hash/MultiValue/.packlist")), "the .packlist stays, to uninstall again";
+    ok +(() = glob("$lib/*/.meta/Hash-MultiValue-*")), "and the record";
+    $app->run("lib", "uninstall", "-l", "lib", "Hash::MultiValue");
+    is $app->exit_code, 0, "which then works" or diag $app->stderr;
+    ok !-e "$lib/Hash/MultiValue.pm", "... and removes the file";
 }
 
 done_testing;

@@ -643,7 +643,7 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             continue;
         }
         let mut failed = false;
-        for f in &gone {
+        for f in gone.iter().filter(|f| *f != packlist) {
             if let Err(e) = std::fs::remove_file(f)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
@@ -651,8 +651,18 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
                 failed = true;
             }
         }
-        for d in &r.meta {
-            let _ = std::fs::remove_dir_all(d);
+        // a file that stayed: the .packlist and the record stay too, so the uninstall can
+        // be run again once it's fixed
+        if !failed {
+            if let Err(e) = std::fs::remove_file(packlist)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::print_error(format!("{}: {e}", packlist.display()));
+                failed = true;
+            }
+            for d in &r.meta {
+                let _ = std::fs::remove_dir_all(d);
+            }
         }
         // directories the removal left empty, up to the destination's own
         for f in &gone {
