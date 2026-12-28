@@ -25,6 +25,17 @@ $app->write_cpanfile("requires 'Test::Fatal';\nrequires 'Try::Tiny', dist => 'ET
 $app->run_ok("install");
 is $version->(), "0.29", "dist => picks the release";
 like $dir->child('cpanfile.snapshot.sha256')->slurp, qr{^[0-9a-f]{64}  E/ET/ETHER/Try-Tiny-0\.29\.tar\.gz$}m, "and its digest is recorded";
+like $dir->child('cpanfile.snapshot')->slurp, qr{^  Try-Tiny-0\.29\n    pathname: E/ET/ETHER/Try-Tiny-0\.29\.tar\.gz$}m, "and the snapshot pins it by its PAUSE path";
+
+# a version and a dist (from Carton's xt/cli/dist.t)
+my $pinned = cli();
+$pinned->write_cpanfile("requires 'Try::Tiny', '0.29',\n  dist => 'ETHER/Try-Tiny-0.29.tar.gz';\n");
+$pinned->run_ok("install");
+$pinned->run_ok("list");
+like $pinned->stdout, qr/^Try::Tiny \(0\.29\)$/m, "a version and dist =>: list has 0.29";
+$pinned->run_ok("exec", "perl", "-MTry::Tiny", "-e", 'print $Try::Tiny::VERSION');
+is $pinned->stdout, "0.29", "... exec loads it";
+like $pinned->dir->child('cpanfile.snapshot')->slurp, qr{^    pathname: E/ET/ETHER/Try-Tiny-0\.29\.tar\.gz$}m, "... the snapshot has ETHER's release";
 
 # a patched tarball committed with the project
 my $build = $dir->child('build/Try-Tiny-0.32');

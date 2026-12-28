@@ -170,4 +170,16 @@ subtest "bead perl find and install say what to run next" => sub {
     unlike $app->stderr, qr/bead perl list --available/, "with no hint about bead perl list";
 };
 
+# a requires 'perl' the perl in use meets (from Carton's xt/cli/perl.t): the install goes ahead
+subtest "requires 'perl', '5.8.5': the perl in use meets it" => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.8.5';\nrequires 'Hash::MultiValue';\n");
+    $app->run_ok("install");
+    like $app->dir->child("cpanfile.snapshot")->slurp, qr/^  Hash-MultiValue-[\d.]+$/m, "the snapshot pins Hash::MultiValue";
+    $app->run_ok("list");
+    like $app->stdout, qr/^Hash::MultiValue \([\d.]+\)$/m, "list has it";
+    $app->run_ok("exec", "perl", "-MHash::MultiValue", "-e", 'print "ok"');
+    is $app->stdout, "ok", "exec loads it";
+};
+
 done_testing;

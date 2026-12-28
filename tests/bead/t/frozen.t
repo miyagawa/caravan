@@ -76,4 +76,22 @@ like $carton->stderr, qr/^Up to date \(3 dists\)$/m, "a second install: nothing 
 is_deeply [ $carton->dir->child("cpanfile.snapshot")->slurp =~ /^  (\S+)$/mg ],
     [qw(CPAN-DistnameInfo-0.12 Distribution-Metadata-0.04 JSON-2.90)], "the snapshot keeps its versions";
 
+# local/ comes back from the snapshot (from Carton's xt/cli/freeze.t): with local/ removed,
+# install --local puts the pinned version back, not a newer one
+my $freeze = cli();
+$freeze->write_cpanfile("requires 'Try::Tiny', '== 0.11';\n");
+$freeze->run_ok("install", "--local");
+my $freeze_local = $freeze->dir->child("local");
+is installed_version($freeze_local, "Try-Tiny"), "0.11", "install --local: Try-Tiny 0.11 in local/";
+$freeze->run_ok("list");
+like $freeze->stdout, qr/^Try::Tiny \(0\.11\)$/m, "list: Try::Tiny 0.11";
+my $freeze_snap = $freeze->dir->child("cpanfile.snapshot")->slurp_raw;
+$freeze->clean_local;
+$freeze->write_cpanfile("requires 'Try::Tiny';\n");
+$freeze->run_ok("install", "--local");
+is installed_version($freeze_local, "Try-Tiny"), "0.11", "local/ removed and the cpanfile loosened: install --local puts the snapshot's 0.11 back";
+$freeze->run_ok("list");
+like $freeze->stdout, qr/^Try::Tiny \(0\.11\)$/m, "list: still 0.11";
+is $freeze->dir->child("cpanfile.snapshot")->slurp_raw, $freeze_snap, "the snapshot is as it was";
+
 done_testing;

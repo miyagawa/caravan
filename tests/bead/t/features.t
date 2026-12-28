@@ -70,4 +70,22 @@ isnt $pushd, "none", "--feature foo: File::pushd is on \@INC";
 ok(version->parse($pushd) < version->parse("1.014"), "--feature foo: File::pushd < 1.014 ($pushd)");
 isnt $dss, "none", "and Data::Section::Simple";
 
+# Carton installs every feature and takes `--without NAME` (from xt/cli/without.t): the main
+# CLI pins every feature and puts one on @INC only when it's chosen, --frozen too
+my $stream = cli();
+$stream->write_cpanfile("requires 'Try::Tiny';\n\nfeature 'stream' => sub {\n  requires 'Stream::Buffered', '== 0.01';\n};\n");
+my $sb = sub {
+    $stream->run_ok("exec", "perl", "-e", 'print eval { require Stream::Buffered; Stream::Buffered->VERSION } // "none"');
+    $stream->stdout;
+};
+$stream->run_ok("install");
+like $stream->dir->child('cpanfile.snapshot')->slurp, qr/^  Stream-Buffered-0\.01$/m, "the snapshot pins the feature's Stream-Buffered-0.01";
+is $sb->(), "none", "a plain install (Carton's --without stream) leaves it off \@INC";
+$stream->run_ok("install", "--frozen", "--feature", "stream");
+is $sb->(), "0.01", "install --frozen --feature stream: Stream::Buffered 0.01";
+$stream->run_ok("install", "--frozen", "--all-features");
+is $sb->(), "0.01", "--frozen --all-features too";
+$stream->run_ok("install", "--frozen");
+is $sb->(), "none", "and --frozen without it leaves it off again";
+
 done_testing;

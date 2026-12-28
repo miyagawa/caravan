@@ -200,4 +200,28 @@ subtest 'a rollout clash is refused' => sub {
     ok $app->dir->child('local/lib/perl5/Class/Tiny.pm')->exists;
 };
 
+# a project with only another cpanfile (from Carton's xt/cli/cpanfile.t): --cpanfile or an
+# absolute PERL_CARMEL_CPANFILE (Carton's PERL_CARTON_CPANFILE) names it, it gets
+# FILE.snapshot and no cpanfile.snapshot, and list, exec and install --frozen use it
+subtest 'only another cpanfile' => sub {
+    for my $how ("--cpanfile", "env") {
+        my $app = cli();
+        $app->cmd_ok("git", "init", "-q", ".");
+        $app->write_file('cpanfile.foo', "requires 'Try::Tiny', '== 0.11';\n");
+        my $abs = $app->dir->child('cpanfile.foo')->absolute->stringify;
+        local $ENV{PERL_CARMEL_CPANFILE} = $how eq "env" ? $abs : undef;
+        my @opt = $how eq "env" ? () : ("--cpanfile", "cpanfile.foo");
+        $app->run_ok("install", @opt);
+        ok !$app->dir->child('cpanfile.snapshot')->exists, "$how: no cpanfile.snapshot";
+        ok $app->dir->child('cpanfile.foo.snapshot')->exists, "$how: cpanfile.foo.snapshot";
+        like $app->dir->child('cpanfile.foo.snapshot')->slurp, qr/^  Try-Tiny-0\.11$/m, "$how: ... pinning Try-Tiny-0.11";
+        $app->run_ok("install", "--frozen", @opt);
+        local $ENV{PERL_CARMEL_CPANFILE} = $abs;
+        $app->run_ok("list");
+        like $app->stdout, qr/^Try::Tiny \(0\.11\)$/m, "$how: list with PERL_CARMEL_CPANFILE";
+        $app->run_ok("exec", "perl", "-MTry::Tiny", "-e", 'print $Try::Tiny::VERSION');
+        is $app->stdout, "0.11", "$how: exec loads Try::Tiny 0.11";
+    }
+};
+
 done_testing;

@@ -17,7 +17,7 @@ $app->cmd_ok("git", "init", "-q", ".");
 # (bead add here would start a project at this Git root: add_new_project.t)
 for my $cmd (["install"], ["exec", "perl", "-e1"], ["package"]) {
     $app->run(@$cmd);
-    isnt $app->exit_code, 0, "no project: bead $cmd->[0] fails";
+    is $app->exit_code, 2, "no project: bead $cmd->[0] fails";
     like $app->stderr, qr/needs a project.*\n.*bead init/s, "... and points to bead init";
     if ($cmd->[0] eq "exec") {
         like $app->stderr, qr/^  bead run COMMAND +run it without a project/m, "... and bead exec to bead run" or diag $app->stderr;
@@ -58,6 +58,19 @@ ok !$app->dir->child('sub/local')->exists;
 
 $app->cmd("sh", "-c", "cd sub && exec $bead exec perl -MTry::Tiny -e 'print qq{ok}'");
 is $app->stdout, "ok", "exec works from a subdirectory" or diag $app->stderr;
+# list, install --frozen (carton check) and install from a subdirectory too (from Carton's
+# xt/cli/subdir.t)
+$app->run_in_dir('sub', "list");
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout, qr/^Try::Tiny \([\d.]+\)$/m, "list works from a subdirectory";
+my $sub_snap = $app->dir->child('cpanfile.snapshot')->slurp_raw;
+$app->run_in_dir('sub', "install", "--frozen");
+is $app->exit_code, 0, "install --frozen from a subdirectory: the snapshot satisfies the cpanfile" or diag $app->stderr;
+$app->run_in_dir('sub', "install");
+is $app->exit_code, 0, "install from a subdirectory" or diag $app->stderr;
+like $app->stderr, qr/^Up to date \(\d+ dists?\)$/m, "... has the root's project up to date" or diag $app->stderr;
+is $app->dir->child('cpanfile.snapshot')->slurp_raw, $sub_snap, "... and leaves its snapshot alone";
+ok !$app->dir->child('sub/cpanfile.snapshot')->exists && !$app->dir->child('sub/.bead')->exists, "... writing nothing in the subdirectory";
 
 $app->dir->child('local')->remove_tree({ safe => 0 });
 $app->run("install", "--local");

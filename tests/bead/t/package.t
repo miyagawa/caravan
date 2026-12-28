@@ -78,4 +78,19 @@ $opts->run("install", "--cached");
 isnt $opts->exit_code, 0;
 is $opts->stderr, "error: vendor/cache has no $tt_name, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add it\n", "a build with other options isn't the snapshot's" or diag $opts->stderr;
 
+# a pinned release (from Carton's xt/cli/bundle.t): vendor/cache has that archive at its
+# PAUSE path, and the index lists it there
+my $pinned = cli();
+$pinned->write_cpanfile("requires 'Try::Tiny', '== 0.12';\n");
+$pinned->run_ok("install");
+$pinned->run_ok("package");
+ok -f $pinned->dir->child("vendor/cache/authors/id/D/DO/DOY/Try-Tiny-0.12.tar.gz"), "vendor/cache has Try-Tiny-0.12 at its PAUSE path";
+my $index = `gzip -dc @{[ $pinned->dir ]}/vendor/cache/modules/02packages.details.txt.gz`;
+like $index, qr/^Written-By:\s+\S+ v\d/m, "the index names its writer, as Carton::Index does";
+TODO: {
+    local $TODO = "bead package writes Written-By: Carmel v<bead's version>";
+    like $index, qr/^Written-By:\s+bead v/m, "... which is bead";
+}
+like $index, qr{^Try::Tiny\s+0\.12\s+D/DO/DOY/Try-Tiny-0\.12\.tar\.gz$}m, "and lists Try::Tiny 0.12 there";
+
 done_testing;

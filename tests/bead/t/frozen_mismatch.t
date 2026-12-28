@@ -3,6 +3,7 @@
 # change, and warns when there's no cpanfile.snapshot.sha256 to check the archives against.
 use strict;
 use Test::More;
+use version;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
@@ -74,6 +75,67 @@ subtest 'no snapshot' => sub {
     $app->run("install", "--frozen");
     is $app->exit_code, 1;
     like $app->stderr, qr/bead install --frozen installs cpanfile\.snapshot, and there's none here/;
+};
+
+# Carton's `carton check` (xt/cli/check.t) is `bead install --frozen`: it passes while the
+# snapshot satisfies the cpanfile, fails naming the pin when it doesn't, and a requirement no
+# release meets fails a plain install too, leaving the snapshot as it was
+subtest 'carton check, as install --frozen' => sub {
+    my $c = cli();
+    my $snapshot = sub { $c->dir->child('cpanfile.snapshot')->slurp };
+    my $loaded = sub {
+        $c->run_ok("exec", "perl", "-MTry::Tiny", "-e", 'print $Try::Tiny::VERSION');
+        $c->stdout;
+    };
+    $c->write_cpanfile("requires 'Try::Tiny', '== 0.11';\n");
+    $c->run_ok("install");
+    $c->run_ok("install", "--frozen");
+    $c->run_ok("list");
+    like $c->stdout, qr/^Try::Tiny \(0\.11\)$/m, "list: Try::Tiny 0.11";
+    like $snapshot->(), qr/^  Try-Tiny-0\.11$/m, "the snapshot pins it";
+    is $loaded->(), "0.11", "exec loads it";
+
+    $c->write_cpanfile("requires 'Try::Tiny', '0.16';\n");
+    $c->run("install", "--frozen");
+    is $c->exit_code, 1, "a newer minimum: --frozen fails";
+    like $c->stderr, qr/cpanfile\.snapshot pins Try-Tiny-0\.11, and the cpanfile needs Try::Tiny >= 0\.16, so it can't be installed with --frozen/;
+    like $snapshot->(), qr/^  Try-Tiny-0\.11$/m, "... leaving the pin";
+    # (a TODO in Carton: its exec doesn't check the lock)
+    $c->run("exec", "perl", "-e1");
+    like $c->stderr, qr/cpanfile has changed since the last `bead install`/, "exec says the cpanfile changed" or diag $c->stderr;
+
+    $c->run_ok("install");
+    my ($new) = $snapshot->() =~ /^  Try-Tiny-(\S+)$/m;
+    ok $new && version->parse($new) >= version->parse("0.16"), "install moves the pin to >= 0.16 ($new)";
+    $c->run_ok("install", "--frozen");
+    $c->run_ok("list");
+    like $c->stdout, qr/^Try::Tiny \(\Q$new\E\)$/m, "list: the new version";
+    is $loaded->(), $new, "exec loads it";
+
+    $c->write_cpanfile("requires 'Try::Tiny', '10.00';\n");
+    my $before = $snapshot->();
+    $c->run("install", "--frozen");
+    is $c->exit_code, 1, "no release meets it: --frozen fails";
+    like $c->stderr, qr/^error: cpanfile\.snapshot pins Try-Tiny-\Q$new\E, and the cpanfile needs Try::Tiny >= 10\.00, which no release of Try::Tiny satisfies/m or diag $c->stderr;
+    $c->run("install");
+    isnt $c->exit_code, 0, "... and so does a plain install";
+    like $c->stderr, qr/^error: no release of Try::Tiny satisfies >= 10\.00 \(the latest is \Q$new\E\)$/m, "... naming the module" or diag $c->stderr;
+    is $snapshot->(), $before, "... leaving the snapshot";
+    $c->run("install", "--frozen");
+    is $c->exit_code, 1, "still unsatisfied after the failed install";
+
+    # a downgrade: the pinned version is newer than the cpanfile's exact one
+    $c->write_cpanfile("requires 'Try::Tiny', '== 0.11';\n");
+    $c->run("install", "--frozen");
+    is $c->exit_code, 1, "an exact older version: --frozen fails";
+    like $c->stderr, qr/cpanfile\.snapshot pins Try-Tiny-\Q$new\E, and the cpanfile needs Try::Tiny == 0\.11, so it can't be installed with --frozen/ or diag $c->stderr;
+
+    # an unused module (a TODO in Carton, which can't detect it): a plain install drops it
+    $c->write_cpanfile("");
+    $c->run_ok("install");
+    $c->run_ok("list");
+    is $c->stdout, "", "nothing is listed once the cpanfile needs nothing";
+    unlike $snapshot->(), qr/Try-Tiny/, "and the snapshot drops it";
 };
 
 done_testing;

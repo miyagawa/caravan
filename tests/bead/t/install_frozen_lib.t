@@ -6,6 +6,8 @@ use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use JSON::PP ();
+use Path::Tiny ();
 
 
 my $bead = Bead::Test::bead_bin();
@@ -75,5 +77,20 @@ for my $args (["rollout"], ["rollout", "extlib"], ["help", "rollout"]) {
         or diag $app->stderr;
 }
 is $app->dir->child('cpanfile.snapshot')->slurp_raw, $snap, "snapshot untouched by all that";
+
+# local/ has the install records Carton builds cpanfile.snapshot from (from Carton's
+# install_meta test): install.json with the dist, its PAUSE path and what it provides, and
+# MYMETA.json beside it
+my $meta = cli();
+$meta->write_cpanfile("requires 'Try::Tiny', '== 0.12';\n");
+$meta->run_ok("install", "--local");
+my ($record) = glob $meta->dir . "/local/lib/perl5/*/.meta/Try-Tiny-0.12/install.json";
+ok $record && -f $record, "install.json in local/'s .meta";
+my $json = $record ? JSON::PP::decode_json(Path::Tiny::path($record)->slurp_raw) : {};
+is $json->{dist}, "Try-Tiny-0.12";
+is $json->{pathname}, "D/DO/DOY/Try-Tiny-0.12.tar.gz";
+ok exists $json->{provides}{"Try::Tiny"}, "provides Try::Tiny";
+(my $mymeta = $record // "") =~ s/install\.json$/MYMETA.json/;
+ok -f $mymeta, "MYMETA.json beside it";
 
 done_testing;
