@@ -1,16 +1,18 @@
-# bead: `bead cpm install` prints what cpm 1.1.7 prints, all on stderr: a DONE line per dist
-# built or tested (or reused: tests/cpm/t/30_prebuilt.t), a FAIL line per failure with its phase, "N distributions
-# installed.", and after a failure where build.log is (or the log itself with
-# --show-build-log-on-failure); -v adds every step with the process id and its time;
-# --progress tty draws the worker lines and prints a DONE install line per dist
+# bead: what `bead lib install` reports, all on stderr, next to what it installed: the
+# dists built (and tested with -t) are installed and counted; a failure names the dist
+# and its phase (configure, test, a module that doesn't resolve), the other targets are
+# still installed, and it says where the build log is, or prints its end with --show-logs;
+# -v adds each dist's steps without the build's own output. A cpanfile url is installed
+# and recorded by its url, a relative file: one made absolute (PER-195). From what
+# tests/bead/t/cpm_output.t checked through `bead cpm install`.
 use strict;
 use Test::More;
-use File::Temp ();
 use Cwd ();
+use Path::Tiny ();
+use File::Temp ();
 use Bead::Test;
 use Bead::Test::CLI 'bead';
-
-my $bead = Bead::Test::bead_bin();
+use Bead::Test::LibDir;
 
 my $src = File::Temp::tempdir(CLEANUP => 1);
 sub dist {
@@ -18,16 +20,15 @@ sub dist {
     (my $module = $name) =~ s/-/::/g;
     (my $path = $module) =~ s{::}{/}g;
     my $dir = "$src/$name-$version";
-    system("mkdir", "-p", "$dir/lib/" . ($path =~ m{(.*)/} ? $1 : ""), "$dir/t") == 0 or die;
     my %all = (
-        "lib/$path.pm" => "package $module; our \$VERSION = '$version'; 1;\n",
+        "lib/$path.pm" => "package $module;\nour \$VERSION = '$version';\n1;\n",
         "Makefile.PL" => "use ExtUtils::MakeMaker; WriteMakefile(NAME => '$module', VERSION => '$version');\n",
-        "t/ok.t" => "use Test::More tests => 1; ok 1;\n",
+        "t/ok.t" => "use Test::More tests => 1; ok 1, 'the test ran';\n",
         %file,
     );
     for my $f (keys %all) {
-        open my $fh, ">", "$dir/$f" or die "$dir/$f: $!";
-        print $fh $all{$f};
+        Path::Tiny::path("$dir/$f")->parent->mkpath;
+        Path::Tiny::path("$dir/$f")->spew($all{$f});
     }
     system("tar", "czf", "$src/$name-$version.tar.gz", "-C", $src, "$name-$version") == 0 or die;
     "$src/$name-$version.tar.gz";
@@ -37,108 +38,100 @@ my $other  = dist("Bead-CpmOther", "0.02");
 my $broken = dist("Bead-CpmBroken", "0.01", "Makefile.PL" => "die 'this dist does not configure';\n");
 my $flunks = dist("Bead-CpmFlunks", "0.01", "t/ok.t" => "use Test::More tests => 1; ok 0, 'this test fails';\n");
 
-sub cpm {
-    my ($app, @args) = @_;
-    my $lib = File::Temp::tempdir(CLEANUP => 1);
-    $app->cmd("env", "-u", "CI", $bead, "cpm", "install", "-L", $lib, @args);
-    $lib;
-}
+# what's in LIB: { dist => version }
+sub dists { my $i = installed($_[0]); +{ map { $i->{$_}{dist} => $i->{$_}{version} } keys %$i } }
 
-# cpm names a dist given as a path by its URI
-my ($G, $O, $B, $F) = map "file://$_", $good, $other, $broken, $flunks;
-
-my $cpanm_lines = qr/^(?:--> Working on|Fetching |Configuring |Building |Successfully |---> )/m;
-
-subtest 'piped: a DONE line per dist and the count, on stderr' => sub {
+subtest 'the dists built, installed and counted, on stderr' => sub {
     my $app = cli(clean => 1);
-    my $lib = cpm($app, $good, $other);
+    my $lib = $app->dir->child("lib");
+    $app->run("lib", "install", "-L", "lib", $good, $other);
     is $app->exit_code, 0 or diag $app->stderr;
     is $app->stdout, "", "nothing on stdout";
-    my @lines = split /\n/, $app->stderr;
-    is_deeply [ sort grep /^DONE/, @lines ], [ "DONE build $G", "DONE build $O" ], "DONE build per dist" or diag $app->stderr;
-    is_deeply [ grep !/^DONE/, @lines ], [ "Installing distributions...", "2 distributions installed." ], "then the install and the count";
-    unlike $app->stderr, $cpanm_lines, "none of cpanm's lines";
-    ok -f "$lib/lib/perl5/Bead/CpmGood.pm", "installed";
+    is_deeply dists($lib), { "Bead-CpmGood-0.01" => "0.01", "Bead-CpmOther-0.02" => "0.02" }, "both installed";
+    ok module_file($lib, "Bead::CpmGood") && module_file($lib, "Bead::CpmOther"), "their modules";
+    my $log = $app->build_log;
+    like $log, qr/^Built Bead-CpmGood-0\.01$/m, "each is built";
+    like $log, qr/^Built Bead-CpmOther-0\.02$/m;
+    like $app->stderr, qr/^Installed 2 dists into \Q@{[ $lib->realpath ]}\E /m, "then the count";
 
-    cpm($app, "--test", $other, "--reinstall");
-    like $app->stderr, qr/^DONE test \Q$O\E$/m, "--test: DONE test";
+    $app->run("lib", "install", "-L", "lib", "-t", $other, "--reinstall");
+    is $app->exit_code, 0 or diag $app->stderr;
+    like $app->build_log, qr/^t\/ok\.t \.\. ok$/m, "-t: its tests run";
+    is installed_version($lib, "Bead-CpmOther"), "0.02", "and it's installed";
 };
 
-subtest 'a failure, without and with --show-build-log-on-failure' => sub {
+subtest 'a failure, without and with --show-logs' => sub {
     my $app = cli(clean => 1);
-    my $home = $app->dir->child(".state/bead-home");
-    cpm($app, $broken, $good);
+    my $lib = $app->dir->child("lib");
+    $app->run("lib", "install", "-L", "lib", "--no-show-logs", $broken, $good);
     isnt $app->exit_code, 0;
     is $app->stdout, "", "nothing on stdout";
     my $err = $app->stderr;
-    like $err, qr/\AFAIL configure \Q$B\E\n/, "the FAIL line with its phase, when it fails";
-    like $err, qr/^DONE build \Q$G\E$/m, "the other dist is built";
-    like $err, qr/^Installing distributions...\nFAIL install \Q$B\E\n1 distribution installed\.\n/m, "the failure again at the end, then the count";
-    like $err, qr/^See \Q$home\E\/build\.log for details\.\nYou may want to execute cpm with --show-build-log-on-failure,\nso that the build\.log is automatically dumped on failure\.\n\z/m, "and where the log is";
+    is_deeply dists($lib), { "Bead-CpmGood-0.01" => "0.01" }, "the other dist is installed, not the broken one";
+    ok !module_file($lib, "Bead::CpmBroken"), "nothing of it in the lib";
+    like $err, qr/^! Configure failed for Bead-CpmBroken-0\.01\. See (\S+) for details\.$/m, "the failure with its phase, and where the log is";
+    my ($log) = $err =~ /See (\S+) for details/;
+    like $log && Path::Tiny::path($log)->slurp, qr/this dist does not configure/, "which has its error";
+    like $err, qr/^error: couldn't install \Q$broken\E$/m, "the failed target at the end";
+    like $err, qr/^Installed 1 dist into /m, "and the count";
     unlike $err, qr/this dist does not configure/, "not the log itself";
-    unlike $err, $cpanm_lines, "none of cpanm's lines";
 
-    cpm($app, "--show-build-log-on-failure", $broken);
+    $app->run("lib", "install", "-L", "lib", "--show-logs", $broken);
     isnt $app->exit_code, 0;
-    like $app->stderr, qr/^FAIL install \Q$B\E\n0 distribution installed\.\n/m, "cpm's count, singular for 0";
-    like $app->stderr, qr/this dist does not configure/, "--show-build-log-on-failure: the log";
-    unlike $app->stderr, qr/^See .*build\.log/m, "instead of where it is";
+    ok !module_file($lib, "Bead::CpmBroken"), "not installed";
+    like $app->stderr, qr/^Configuring Bead-CpmBroken-0\.01 failed\. The end of its build log:$/m, "--show-logs: the end of the log";
+    like $app->stderr, qr/^  \| this dist does not configure/m, "with the error";
+    unlike $app->stderr, qr/^Installed /m, "nothing installed, no count";
 
-    cpm($app, "--test", $flunks);
+    $app->run("lib", "install", "-L", "lib", "--no-show-logs", "-t", $flunks);
     isnt $app->exit_code, 0;
-    like $app->stderr, qr/^FAIL test \Q$F\E$/m, "a test failure is in the test phase";
+    ok !module_file($lib, "Bead::CpmFlunks"), "a dist whose tests fail isn't installed";
+    like $app->stderr, qr/^! \Q$flunks\E's tests failed\. See (\S+) for details\./m, "the failure is in its tests";
+    my ($tlog) = $app->stderr =~ /tests failed\. See (\S+) for details/;
+    like $tlog && Path::Tiny::path($tlog)->slurp, qr/Failed test 'this test fails'/, "the log has the failing test";
 
-    cpm($app, "Bead::NoSuchModule");
+    $app->run("lib", "install", "-L", "lib", "Bead::NoSuchModule");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr/\AFAIL resolve Bead::NoSuchModule\n/, "a module that doesn't resolve";
-    like $app->stderr, qr/^FAIL resolve Bead::NoSuchModule\n0 distribution installed\.$/m, "and at the end";
+    like $app->stderr, qr/^! Couldn't find module or a distribution Bead::NoSuchModule$/m, "a module that doesn't resolve";
+    like $app->stderr, qr/^error: couldn't install Bead::NoSuchModule$/m, "and at the end";
+    is_deeply dists($lib), { "Bead-CpmGood-0.01" => "0.01" }, "the lib is as it was";
 };
 
-subtest '-v: every step, with the process id and its time' => sub {
+subtest '-v: each dist\'s steps' => sub {
     my $app = cli(clean => 1);
-    cpm($app, "-v", $good);
+    my $lib = $app->dir->child("lib");
+    $app->run("lib", "install", "-L", "lib", "-v", $good);
     is $app->exit_code, 0 or diag $app->stderr;
     my $err = $app->stderr;
-    like $err, qr/^\d+ DONE fetch     \(\d+\.\d{3}sec\) \Q$G\E$/m, "fetch";
-    like $err, qr/^\d+ DONE configure \(\d+\.\d{3}sec\) \Q$G\E$/m, "configure";
-    like $err, qr/^\d+ DONE build     \(\d+\.\d{3}sec\) \Q$G\E$/m, "build";
-    like $err, qr/^\d+ DONE install   \Q$G\E\n1 distribution installed\.\n\z/m, "install, then the count";
-    unlike $err, qr/^Installing distributions/m, "not the plain mode's line";
+    like $err, qr/^Fetching file:\/\/\Q@{[ Cwd::realpath($good) ]}\E \.\.\. OK$/m, "fetch";
+    like $err, qr/^Configuring Bead-CpmGood-0\.01 \.\.\. OK$/m, "configure";
+    like $err, qr/^Building Bead-CpmGood-0\.01 \.\.\. OK$/m, "build";
+    like $err, qr/^Built Bead-CpmGood-0\.01\nInstalled 1 dist into /m, "then the count";
     unlike $err, qr/Running Makefile\.PL|Writing Makefile/, "not the build's own output";
     is $app->stdout, "", "nothing on stdout";
+    is installed_version($lib, "Bead-CpmGood"), "0.01", "installed";
 };
 
-subtest '--progress tty: worker lines, then DONE install per dist' => sub {
+subtest "a cpanfile url: installed and recorded by the url, not the module (PER-195)" => sub {
     my $app = cli(clean => 1);
-    cpm($app, "--progress", "tty", "-w", "2", $good);
-    is $app->exit_code, 0 or diag $app->stderr;
-    my $err = $app->stderr;
-    unlike $err, qr/^DONE build/m, "no DONE build while the progress is up";
-    # after the progress's clearing escapes, when it was drawn (every 250ms)
-    like $err, qr/(?:^|\e\[K)DONE install \Q$G\E\n1 distribution installed\.\n\z/m, "DONE install, then the count";
-    like $err, qr/^--- \d+\/\d+ ---$/m, "the progress's count" if $err =~ /^---/m;
-};
-
-subtest '--color: cpm colours' => sub {
-    my $app = cli(clean => 1);
-    cpm($app, "--color", $good);
-    like $app->stderr, qr/^\e\[32mDONE\e\[m \e\[36mbuild\e\[m \Q$G\E$/m, "DONE green, the phase cyan";
-};
-
-subtest "a cpanfile url: named by the url, not the module (PER-195)" => sub {
-    my $app = cli(clean => 1);
-    system("cp", $other, $app->dir->child("Bead-CpmOther-0.02.tar.gz")) == 0 or die;
+    Path::Tiny::path($other)->copy($app->dir->child("Bead-CpmOther-0.02.tar.gz"));
     $app->write_cpanfile(<<"EOF");
-requires 'Bead::CpmGood', url => '$G';
+requires 'Bead::CpmGood', url => 'file://$good';
 requires 'Bead::CpmOther', url => 'file:Bead-CpmOther-0.02.tar.gz';
 EOF
-    cpm($app);
+    $app->run("install", "--local");
     is $app->exit_code, 0 or diag $app->stderr;
-    my @done = sort grep /^DONE/, split /\n/, $app->stderr;
+    my $local = $app->dir->child("local");
+    is_deeply dists($local), { "Bead-CpmGood-0.01" => "0.01", "Bead-CpmOther-0.02" => "0.02" }, "both installed";
     my $here = Cwd::realpath($app->dir->stringify);
-    is_deeply \@done, [ sort "DONE build $G", "DONE build file://$here/Bead-CpmOther-0.02.tar.gz" ],
-        "each by its url, a relative file: one made absolute (cpm takes only file://)" or diag $app->stderr;
-    unlike $app->stderr, qr{file://Bead::}, "not a URI made of the module";
+    my $i = installed($local);
+    my $good_real = Cwd::realpath($good);
+    is $i->{"Bead-CpmGood-0.01"}{source}, "file:$good_real", "each by its url";
+    is $i->{"Bead-CpmOther-0.02"}{source}, "file:$here/Bead-CpmOther-0.02.tar.gz", "a relative file: one made absolute";
+    my $snap = $app->snapshot;
+    is_deeply [ sort map $_->name, $snap->distributions ], [ "Bead-CpmGood-0.01", "Bead-CpmOther-0.02" ], "the snapshot names them by their releases"
+      or diag $app->path("cpanfile.snapshot")->slurp;
+    unlike $app->path("cpanfile.snapshot")->slurp, qr{Bead::Cpm\w+-}, "not a name made of the module";
 };
 
 done_testing;

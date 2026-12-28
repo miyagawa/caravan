@@ -1,15 +1,16 @@
-# bead: `bead cpm install` reads a relative file: mirror written in the cpanfile (`mirror
-# 'file:darkpan'`, and a module's `mirror => 'file:...'` option) from the directory of the
-# cpanfile's real path, as bead install does (t/cpanfile_file_mirror.t); --mirror on the
-# command line stays relative to the working directory
+# bead: a relative file: mirror written in the cpanfile (`mirror 'file:darkpan'`, and a
+# module's `mirror => 'file:...'` option) is read from the directory of the cpanfile's real
+# path by bead install --local too (t/cpanfile_file_mirror.t has plain bead install); an
+# index directory on bead lib install's command line stays relative to the working
+# directory. From what tests/bead/t/cpm_cpanfile_file_mirror.t checked through
+# `bead cpm install`.
 use strict;
 use Test::More;
-use File::Temp ();
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-my $bead = Bead::Test::bead_bin();
 my $app = cli(clean => 1);
 my $dir = $app->dir;
 
@@ -42,15 +43,21 @@ CF
 $dir->child('app')->mkpath;
 symlink "../common/cpanfile", $dir->child('app/cpanfile') or die $!;
 
-my $lib = File::Temp::tempdir(CLEANUP => 1);
-$app->cmd_in_dir('app', "env", "-u", "CI", $bead, 'cpm', 'install', '-L', $lib);
+$app->run_in_dir('app', 'install', '--local');
 is $app->exit_code, 0, "installs from the mirrors next to the real cpanfile" or diag $app->stderr;
-ok -f "$lib/lib/perl5/Bead/Test/CpmMirrored.pm", "the cpanfile's mirror";
-ok -f "$lib/lib/perl5/Bead/Test/CpmOptioned.pm", "a module's mirror option";
+my $local = $dir->child('app/local');
+is installed_version($local, 'Bead-Test-CpmMirrored'), "1", "the cpanfile's mirror";
+is installed($local)->{'Bead-Test-CpmMirrored-1'}{pathname}, 'L/LO/LOCAL/Bead-Test-CpmMirrored-1.tar.gz';
+ok module_file($local, 'Bead::Test::CpmMirrored');
+is installed_version($local, 'Bead-Test-CpmOptioned'), "1", "a module's mirror option";
+ok module_file($local, 'Bead::Test::CpmOptioned');
 
-# --mirror: from the working directory
-$app->cmd_in_dir('app', "env", "-u", "CI", $bead, 'cpm', 'install', '-L', $lib, '--mirror', 'file:cli%20pan', '--mirror-only', 'Bead::Test::CpmCli');
-is $app->exit_code, 0, "--mirror is relative to the working directory" or diag $app->stderr;
-ok -f "$lib/lib/perl5/Bead/Test/CpmCli.pm", "installed from it";
+# an index on the command line: from the working directory
+$app->run_in_dir('app', 'lib', 'install', '-L', 'lib', '--default-index', 'cli pan', 'Bead::Test::CpmCli');
+is $app->exit_code, 0, "--default-index DIR is relative to the working directory" or diag $app->stderr;
+my $lib = $dir->child('app/lib');
+is installed_version($lib, 'Bead-Test-CpmCli'), "1", "installed from it";
+is installed($lib)->{'Bead-Test-CpmCli-1'}{pathname}, 'L/LO/LOCAL/Bead-Test-CpmCli-1.tar.gz';
+ok module_file($lib, 'Bead::Test::CpmCli');
 
 done_testing;
