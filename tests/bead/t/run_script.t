@@ -41,6 +41,10 @@ is $app->stdout, "Try::Tiny 0.32\nClass::Tiny\nargs=\n", "=for cpanfile on one l
 $app->write_file("para.pl", "=for cpanfile\nTry::Tiny >= 0.30, < 1\n\n=cut\n\n$probe\n");
 $app->run("run", "para.pl");
 is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "=for cpanfile as a paragraph, a range with spaces";
+$app->write_file("cut.pl", "#!/usr/bin/env perl\n=for cpanfile\nTry::Tiny>=0.30\n=cut\n$probe\n");
+$app->run("run", "cut.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "=for cpanfile right after the #! line, =cut with no blank line before it";
 
 $app->write_file("plain.pl", "$probe\n");
 $app->run("run", "plain.pl");

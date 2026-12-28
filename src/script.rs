@@ -59,15 +59,16 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
 }
 
 /// The script's POD block of modules, if it has one: `=for cpanfile` (a paragraph, up to a blank
-/// line) or `=begin cpanfile` ... `=end cpanfile`, with compact specs or cpanfile lines.
+/// line or the next POD command, such as `=cut`, as perl and perldoc end it) or `=begin cpanfile` ... `=end cpanfile`, with compact specs or cpanfile lines.
 pub fn inline_block(text: &str) -> Option<String> {
     let mut lines = text.lines();
     let first = lines.find(|l| l.trim_end() == "=begin cpanfile" || l == &"=for cpanfile" || l.starts_with("=for cpanfile "))?;
     let mut raw = vec![];
     if let Some(rest) = first.strip_prefix("=for cpanfile") {
-        // a =for paragraph: the rest of its line, and the lines up to a blank one
+        // a =for paragraph: the rest of its line, and the lines up to a blank one or a POD
+        // command (`=cut` right after the block)
         raw.push(rest.trim().to_string());
-        raw.extend(lines.take_while(|l| !l.trim().is_empty()).map(String::from));
+        raw.extend(lines.take_while(|l| !l.trim().is_empty() && !l.starts_with('=')).map(String::from));
     } else {
         let mut ended = false;
         for l in lines {
@@ -678,6 +679,8 @@ mod tests {
         let para = "=for cpanfile\nDBI==3\nTry::Tiny\n\nnot this\n=cut\n";
         assert_eq!(inline_block(para).as_deref(), Some("\nrequires 'DBI', '== 3';\nrequires 'Try::Tiny';\n"));
         assert_eq!(inline_block("=for cpanfiles X\n"), None, "another format");
+        let cut = "#!/usr/bin/env perl\n=for cpanfile\nDBI==3\n=cut\nprint 1;\n";
+        assert_eq!(inline_block(cut).as_deref(), Some("\nrequires 'DBI', '== 3';\n"), "=cut with no blank line before it ends the paragraph");
     }
 
     #[test]
