@@ -21,6 +21,8 @@ like $app->stderr, $warning, "bead lib look";
     $app->run('lib', 'install', '-n', '--dev', '-L', 'lib', 'Some::Module');
     like $app->stderr, $warning, "the default index from BEAD_DEFAULT_INDEX";
 }
+$app->run('lib', 'install', '-n', '-q', '--dev', '--default-index', "file://$index", '-L', 'lib', 'Some::Module');
+unlike $app->stderr, qr/--dev/, "not with -q (errors only)";
 $app->run('lib', 'install', '-n', '--default-index', "file://$index", '-L', 'lib', 'Some::Module');
 unlike $app->stderr, qr/--dev/, "not without --dev";
 $app->run('lib', 'install', '-n', '--dev', '-i', "file://$index", '-L', 'lib', 'Some::Module');

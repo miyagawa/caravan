@@ -343,7 +343,7 @@ fn look(a: LibLookArgs) -> ExitCode {
 /// CPAN (`--default-index`, BEAD_DEFAULT_INDEX, bead.toml) leaves out: say it does nothing,
 /// as cpanm does for --mirror-only (cpanminus #340)
 fn warn_dev_unused(dev: bool, indexes: Option<&crate::indexes::IndexSet>) {
-    if dev && indexes.is_some_and(|s| s.replaces_cpan()) {
+    if dev && indexes.is_some_and(|s| s.replaces_cpan()) && !crate::event::errors_only() {
         eprintln!("! --dev has no effect with --default-index: developer releases are looked up on MetaCPAN, which the default index replaces");
     }
 }
