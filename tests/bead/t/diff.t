@@ -79,4 +79,29 @@ unlike $out, qr/^  0\.(30|29|28) /m, "not the entries older than both";
     like $app->stderr, qr/needs a project/;
 }
 
+# from Carmel's t/diff.t: no Git yet, then what `bead update` changed, from the root and from
+# a subdirectory
+{
+    my $ct = cli();
+    my $cdir = $ct->dir;
+    my @cgit = ("git", "-C", "$cdir", "-c", "user.name=t", "-c", "user.email=t\@t");
+    $ct->write_cpanfile("requires 'Class::Tiny', '== 1.006';\n");
+    $ct->run_ok("install");
+    $ct->run("diff");
+    isnt $ct->exit_code, 0, "bead diff with no Git repository fails";
+    like $ct->stderr, qr/^error: can't read \S*cpanfile\.snapshot at HEAD: not in a git repository, or not committed there$/m, "... saying it can't read the snapshot at HEAD" or diag $ct->stderr;
+
+    system(@cgit, "init", "-q") == 0 && system(@cgit, "add", ".") == 0 && system(@cgit, "commit", "-qm", "initial") == 0 or die;
+    $ct->write_cpanfile("requires 'Class::Tiny';\n");
+    $ct->run_ok("update");
+    like $ct->dir->child('cpanfile.snapshot')->slurp, qr/^  Class-Tiny-(?!1\.006\n)[\d.]+$/m, "bead update moved Class::Tiny on";
+    $ct->run_ok("diff");
+    like $ct->stdout, qr/^M Class-Tiny \(1\.006 -> [\d.]+\)$/m, "bead diff shows the update";
+
+    $cdir->child('t')->mkpath;
+    $ct->run_in_dir('t', "diff");
+    is $ct->exit_code, 0, "bead diff from a subdirectory" or diag $ct->stderr;
+    like $ct->stdout, qr/^M Class-Tiny \(1\.006 -> [\d.]+\)$/m, "... compares the root's snapshot with HEAD";
+}
+
 done_testing;

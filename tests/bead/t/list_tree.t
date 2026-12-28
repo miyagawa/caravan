@@ -45,6 +45,15 @@ for my $args (["Cookie::Baker"], ["--invert", "URI"], ["-i", "URI"]) {
 $app->run_ok("show", "URI");
 like $app->stdout, qr/^URI \([\d.]+\) in \S+URI-[\d.]+$/m;
 
+# two cpanfile requirements from one dist: show finds it by either (from Carmel's t/show.t, #5)
+my $uri = cli();
+$uri->write_cpanfile("requires 'URI';\nrequires 'URI::Escape';\n");
+$uri->run_ok("install");
+for my $m ("URI::Escape", "URI") {
+    $uri->run_ok("show", $m);
+    like $uri->stdout, qr/^URI \([\d.]+\) in \S+URI-[\d.]+$/m, "show $m: the URI dist";
+}
+
 $app->run("tree", "--invert", "No::Such::Module");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/^error: can't find a module named 'No::Such::Module' in the cpanfile dependencies$/m, "in the main CLI's style: lower case, no full stop";

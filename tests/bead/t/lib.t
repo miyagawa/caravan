@@ -5,6 +5,7 @@ use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
 
 
 my $bead = Bead::Test::bead_bin();
@@ -73,6 +74,26 @@ $app->run("lib", "install", "-l", "ll-missing", "Bead::No::Such::Module");
 is $app->exit_code, 1, "a module that isn't on CPAN fails";
 like $app->stderr, qr/^error: couldn't install Bead::No::Such::Module$/m, "... with one error naming it" or diag $app->stderr;
 unlike $app->stderr, qr/error: (?:error|!)/, "... and no doubled prefix";
+
+# a release of a module by version, built into the artifact repository as it's installed
+# (from Carmel's t/inject.t: carmel inject's prebuild is bead lib install)
+{
+    my $inj = cli(own_home => 1);
+    my $ilib = $inj->dir->child('inj');
+    $inj->run("lib", "install", "-L", "inj", "Class::Tiny");
+    is $inj->exit_code, 0 or diag $inj->stderr;
+    ok installed_version($ilib, "Class-Tiny"), "lib install Class::Tiny installs it";
+    ok glob($inj->{home}->child("builds/*/*/Class-Tiny-*")->stringify), "... built into the artifact repository";
+    $inj->run("lib", "install", "-L", "inj", 'Class::Tiny@1.006');
+    is $inj->exit_code, 0 or diag $inj->stderr;
+    is installed_version($ilib, "Class-Tiny"), "1.006", 'Class::Tiny@1.006 installs that release';
+    is installed($ilib)->{"Class-Tiny-1.006"}{pathname}, "D/DA/DAGOLDEN/Class-Tiny-1.006.tar.gz";
+    ok glob($inj->{home}->child("builds/*/DAGOLDEN/Class-Tiny-1.006")->stringify), "... and its build is in the artifact repository";
+    $inj->run("lib", "install", "-L", "inj", 'Plack@999');
+    is $inj->exit_code, 1, 'a version CPAN lacks (Plack@999) fails';
+    like $inj->stderr, qr/^error: couldn't install Plack$/m, "... with one error naming it" or diag $inj->stderr;
+    ok !module_file($ilib, "Plack"), "... installing nothing";
+}
 
 # an unwritable site library: refused before building, and no ~/perl5 fallback
 my $ro = $dir->child('ro');

@@ -170,6 +170,21 @@ subtest "bead perl find and install say what to run next" => sub {
     unlike $app->stderr, qr/bead perl list --available/, "with no hint about bead perl list";
 };
 
+# requires 'perl' isn't a dist to install or count (from Carmel's t/perl_count.t)
+subtest "requires 'perl', '5.10.1' with Path::Tiny: perl is no dist" => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.10.1';\nrequires 'Path::Tiny';\n");
+    $app->run_ok("install");
+    unlike $app->stderr, qr/\bperl\b.*(?:on CPAN|Can't find)|^ \+ perl\b/mi, "nothing looks perl up on CPAN or installs it" or diag $app->stderr;
+    like $app->stderr, qr/^ \+ Path-Tiny [\d.]+$/m, "Path::Tiny is installed";
+    my @pinned = $app->dir->child("cpanfile.snapshot")->slurp =~ /^  (\S+)$/mg;
+    ok +(grep /^Path-Tiny-/, @pinned), "the snapshot pins Path::Tiny" or diag "@pinned";
+    ok !(grep /^perl-/i, @pinned), "... and nothing for perl" or diag "@pinned";
+    $app->run_ok("list");
+    like $app->stdout, qr/^Path::Tiny \([\d.]+\)$/m, "list has Path::Tiny";
+    unlike $app->stdout, qr/^perl\b/mi, "... and nothing for perl";
+};
+
 # a requires 'perl' the perl in use meets (from Carton's xt/cli/perl.t): the install goes ahead
 subtest "requires 'perl', '5.8.5': the perl in use meets it" => sub {
     my $app = cli();

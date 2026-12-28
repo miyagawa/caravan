@@ -58,6 +58,10 @@ ok !$app->dir->child('sub/local')->exists;
 
 $app->cmd("sh", "-c", "cd sub && exec $bead exec perl -MTry::Tiny -e 'print qq{ok}'");
 is $app->stdout, "ok", "exec works from a subdirectory" or diag $app->stderr;
+# perl -V there: the project's build is on @INC (from Carmel's t/subdir.t)
+$app->run_in_dir('sub', "exec", "perl", "-V");
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stdout, qr{^ +\S+/Try-Tiny-[\d.]+/blib/lib$}m, "exec perl -V from a subdirectory lists the project's build in \@INC" or diag $app->stdout;
 # list, install --frozen (carton check) and install from a subdirectory too (from Carton's
 # xt/cli/subdir.t)
 $app->run_in_dir('sub', "list");

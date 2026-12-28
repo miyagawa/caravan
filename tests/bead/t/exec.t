@@ -18,6 +18,21 @@ is $app->exit_code, 0 or diag $app->stderr;
 ok $app->dir->child('.bead/env.json')->exists, ".bead/env.json";
 ok !$app->dir->child('.carmel')->exists, "no .carmel/";
 
+# from Carmel's t/devel.t: only the cpanfile's modules load, not the perl's site_perl (Moose,
+# if this perl has it) nor another project's build in the same artifact repository
+$app->run("exec", "--", "perl", "-e", "use Moose; warn \$INC{'Moose.pm'}");
+isnt $app->exit_code, 0, "a module the cpanfile doesn't declare doesn't load";
+like $app->stderr, qr/Can't locate Moose\.pm/;
+my $other = cli();
+$other->write_cpanfile("requires 'Class::Tiny';\n");
+$other->run("install");
+is $other->exit_code, 0 or diag $other->stderr;
+$other->run("exec", "--", "perl", "-MClass::Tiny", "-e", 'print $INC{"Class/Tiny.pm"}');
+like $other->stdout, qr{/Class-Tiny-[\d.]+/blib/lib/Class/Tiny\.pm$}, "another project's build of Class::Tiny";
+$app->run("exec", "--", "perl", "-MClass::Tiny", "-e1");
+isnt $app->exit_code, 0, "... doesn't load in this project";
+like $app->stderr, qr/Can't locate Class\/Tiny\.pm/;
+
 $app->run("exec", "--", "perl", "-MTry::Tiny", "-e", 'print $INC{"Try/Tiny.pm"}, "\n"; print grep(/site_perl/, @INC) ? "site\n" : "isolated\n"; print $INC{"Bead/Isolate.pm"} ? "hook\n" : "nohook\n"');
 is $app->exit_code, 0 or diag $app->stderr;
 like $app->stdout, qr{/blib/lib/Try/Tiny\.pm$}m, "loads from the artifact repository";

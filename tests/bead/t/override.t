@@ -37,6 +37,16 @@ $pinned->run_ok("exec", "perl", "-MTry::Tiny", "-e", 'print $Try::Tiny::VERSION'
 is $pinned->stdout, "0.29", "... exec loads it";
 like $pinned->dir->child('cpanfile.snapshot')->slurp, qr{^    pathname: E/ET/ETHER/Try-Tiny-0\.29\.tar\.gz$}m, "... the snapshot has ETHER's release";
 
+# == and a dist (from Carmel's t/dist.t)
+my $exact = cli();
+$exact->write_cpanfile("requires 'Try::Tiny', '== 0.29',\n  dist => 'ETHER/Try-Tiny-0.29.tar.gz';\n");
+$exact->run_ok("install");
+$exact->run_ok("list");
+like $exact->stdout, qr/^Try::Tiny \(0\.29\)$/m, "== and dist =>: list has 0.29";
+like $exact->dir->child('cpanfile.snapshot')->slurp, qr{^  Try-Tiny-0\.29\n    pathname: E/ET/ETHER/Try-Tiny-0\.29\.tar\.gz$}m, "... pinned to ETHER's release";
+$exact->run_ok("exec", "perl", "-MTry::Tiny", "-e", 'print $Try::Tiny::VERSION');
+is $exact->stdout, "0.29", "... exec loads it";
+
 # a patched tarball committed with the project
 my $build = $dir->child('build/Try-Tiny-0.32');
 $build->child('lib/Try')->mkpath;

@@ -21,6 +21,23 @@ unlike $snapshot->(), qr/Time-Local/, "a plain update keeps it on core, not CPAN
 $app->run_ok("update", "Time::Local");
 like $snapshot->(), qr/^  Time-Local-1\.35$/m, "naming it takes CPAN's release";
 
+# an empty snapshot first, then the requirement (from Carmel's t/update_core.t): still core's
+{
+    my $later = cli();
+    $later->write_cpanfile('');
+    $later->run_ok("install");
+    $later->write_cpanfile("requires 'Time::Local';\n");
+    $later->run_ok("install");
+    unlike $later->dir->child('cpanfile.snapshot')->slurp, qr/Time-Local/, "added to a project with a snapshot: left to core";
+    $later->run_ok("list");
+    unlike $later->stdout, qr/^Time::Local /m, "... and not listed";
+    $later->run_ok("update");
+    unlike $later->dir->child('cpanfile.snapshot')->slurp, qr/Time-Local/, "a plain update keeps it on core (Carmel's update took CPAN's)";
+    $later->run_ok("update", "Time::Local");
+    $later->run_ok("list");
+    like $later->stdout, qr/^Time::Local \(1\.35\)$/m, "naming it takes CPAN's, and list has it";
+}
+
 # pinned from CPAN now: a plain update keeps updating it
 $app->run_ok("update", 'Time::Local@1.28');
 like $snapshot->(), qr/^  Time-Local-1\.28$/m, "pinned back to 1.28";

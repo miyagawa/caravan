@@ -14,6 +14,7 @@ $ENV{BEAD_RETRIES} = 0;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir ();
 use Bead::Test::Web;
 use IO::Socket::INET;
 use Path::Tiny ();
@@ -986,6 +987,33 @@ ___
     $app->run_ok("install");
     is_deeply $pinned->($app), ['Bead-Test-Pinned-1.0'];
     is_deeply $tarballs->($asked->($proxy_seen)), ['Bead-Test-Pinned-1.0.tar.gz'], "the snapshot's archive from the cpanfile's mirror";
+};
+
+# from Carmel's t/mirror.t: a cpanfile's file: mirror of real CPAN releases serves what it lists.
+# Carmel then failed a module the mirror lacks; the main CLI asks public CPAN for it, as it
+# does for -i. (Public CPAN itself here: no BEAD_TEST_WEB, whose cpanmetadb has no package
+# lookups.)
+subtest "a cpanfile's file: mirror alone, then public CPAN for what it doesn't list" => sub {
+    delete local $ENV{BEAD_TEST_WEB};
+    my $app = cli(clean => 1);
+    Bead::Test::LibDir::cpan_index($app, "mirror",
+        "File::Which 1.21 P/PL/PLICEASE/File-Which-1.21.tar.gz",
+        "HTTP::Tiny 0.056 D/DA/DAGOLDEN/HTTP-Tiny-0.056.tar.gz",
+        "HTTP::Tinyish 0.07 M/MI/MIYAGAWA/HTTP-Tinyish-0.07.tar.gz",
+        "IPC::Run3 0.048 R/RJ/RJBS/IPC-Run3-0.048.tar.gz");
+    my $m = $app->dir->child("mirror");
+    $app->write_cpanfile("mirror 'file://$m';\nrequires 'HTTP::Tinyish';\n");
+    $app->run_ok("install");
+    my $snap = $app->dir->child('cpanfile.snapshot')->slurp;
+    like $snap, qr{^  HTTP-Tinyish-0\.07\n    pathname: M/MI/MIYAGAWA/HTTP-Tinyish-0\.07\.tar\.gz$}m, "the mirror's HTTP::Tinyish, not CPAN's newer one";
+    like $snap, qr{^  File-Which-1\.21$}m, "... and its dependencies' releases from the mirror";
+    like $snap, qr{^  IPC-Run3-0\.048$}m;
+    is $version->($app, 'HTTP::Tinyish'), "0.07", "exec loads it";
+
+    $app->write_cpanfile("mirror 'file://$m';\nrequires 'Class::Tiny';\n");
+    $app->run("install");
+    is $app->exit_code, 0, "a module the mirror doesn't list: installed from public CPAN (Carmel failed it)" or diag $app->stderr;
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr{^    pathname: D/DA/DAGOLDEN/Class-Tiny-[\d.]+\.tar\.gz$}m, "... CPAN's Class::Tiny";
 };
 
 done_testing;

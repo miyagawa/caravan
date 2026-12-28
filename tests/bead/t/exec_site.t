@@ -73,6 +73,14 @@ isnt $app->exit_code, 0, "exec perl -T -MUndeclared fails";
 $app->run("exec", "perl", "-wt", "-e", $probe);
 is $app->stdout, "isolated\nproject\n", "-t in a cluster";
 
+# prove -t on a #!perl -T test (from Carmel's t/mysetup.t, where carmel exec failed it with
+# "Insecure dependency"): it runs, with the project's modules and site_perl off @INC
+$app->write_file("taint.t", "#!perl -T\nuse Test::More;\nok \${^TAINT}, 'tainted';\nok eval { require Try::Tiny; 1 }, 'project';\nok !eval { require Undeclared; 1 }, 'isolated';\ndone_testing;\n");
+$app->run("exec", "prove", "-v", @site, "-t", "taint.t");
+is $app->exit_code, 0, "exec prove -t taint.t passes" or diag $app->stdout, $app->stderr;
+like $app->stdout, qr/^ok 1 - tainted\nok 2 - project\nok 3 - isolated$/m or diag $app->stdout;
+unlike $app->stderr, qr/Insecure dependency/;
+
 # a perl the program starts gets PERL5OPT only: its `require` is isolated, but its own -M
 # switches run before Bead::Isolate (a documented limit)
 my $child = q{print `$^X -e 'print eval { require Try::Tiny; 1 } ? "child\n" : "nochild\n"'`};

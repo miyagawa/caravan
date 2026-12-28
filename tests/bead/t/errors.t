@@ -14,6 +14,16 @@ subtest 'conflict between the cpanfile and a dependency' => sub {
     like $app->stderr, qr/^error: no version of Try::Tiny satisfies every requirement on it:\n  < 0\.07 +the cpanfile\n  >= 0\.07 +required by Test-Fatal-[\d.]+\n/m;
 };
 
+# from Carmel's t/conflict.t: a core module's range against a CPAN dependency's
+subtest 'conflict between the cpanfile and a dependency on a core module' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Path::Tiny';\nrequires 'Digest::SHA', '< 5'; # Path::Tiny requires 5.45\n");
+    $app->run("install");
+    isnt $app->exit_code, 0;
+    like $app->stderr, qr/^error: no version of Digest::SHA satisfies every requirement on it:\n  < 5 +the cpanfile\n  >= 5\.\d+ +required by Path-Tiny-[\d.]+\n/m or diag $app->stderr;
+    ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
+};
+
 subtest '!= on a dist that two cpanfile requirements come from' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'URI';\nrequires 'URI::Escape';\n");
