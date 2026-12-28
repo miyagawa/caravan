@@ -396,6 +396,19 @@ pub fn user_shell() -> Option<String> {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).or_else(|| std::env::var("COMSPEC").ok()).or_else(|| Some("cmd.exe".into()))
 }
 
+/// Run an interactive program on the console (a shell) and wait for it. Ctrl-C goes to
+/// every process on the console: meanwhile bead's handler takes it as handled, as for
+/// `exec`, so it's the shell's and doesn't end bead. (A handler, not ignoring Ctrl-C,
+/// which the shell would inherit.)
+pub fn run_interactive(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    let mut child = cmd.spawn()?;
+    let was = EXEC_WAITING.swap(true, Ordering::SeqCst);
+    set_ctrl_handler();
+    let status = child.wait();
+    EXEC_WAITING.store(was, Ordering::SeqCst);
+    status
+}
+
 /// There's no root here; an elevated shell installs as the same user
 pub fn is_root() -> bool {
     false

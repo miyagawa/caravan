@@ -1567,7 +1567,8 @@ impl Engine {
                 return Next::Done(w, DepOutcome::Failed);
             };
             job.diag(&format!("Entering {} with {shell}\n", dir.display()), true);
-            let ok = std::process::Command::new(&shell).current_dir(&dir).status().is_ok_and(|s| s.success());
+            crate::event::stop_live_line();
+            let ok = crate::platform::run_interactive(std::process::Command::new(&shell).current_dir(&dir)).is_ok_and(|s| s.success());
             return Next::Done(w, if ok { DepOutcome::Satisfied } else { DepOutcome::Failed });
         }
 
@@ -1711,9 +1712,9 @@ impl Engine {
     }
 
     /// A build of this dist may be an artifact already in the artifact repository: a CPAN
-    /// release, not a forced rebuild
+    /// release, not a forced rebuild, nor a look (a fresh unpack)
     fn reuses_artifact(&self, dist: &Dist) -> bool {
-        !self.opts.rebuild && !dist.distvname.is_empty() && dist.source == Source::Cpan
+        !self.opts.rebuild && self.opts.cmd != Cmd::Look && !dist.distvname.is_empty() && dist.source == Source::Cpan
     }
 
     /// The dist's build lock, for a CPAN release built into the artifact

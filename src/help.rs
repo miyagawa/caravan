@@ -970,6 +970,31 @@ pub(crate) const SHOW_LONG: &str = "Show which distribution provides a module, i
 bead show reads cpanfile.snapshot and the builds in ~/.bead/builds. When a build
 is missing (a fresh checkout on a new machine), run bead install first.";
 
+pub(crate) const LOOK_LONG: &str = "Open a shell in the build directory of the distribution that provides a module.
+
+bead look finds the build cpanfile.snapshot pins for the module in ~/.bead/builds
+and starts $SHELL there (%COMSPEC% on Windows), to read the source as it was
+built. The directory is the build bead installs from, shared by every project
+that uses that release: change nothing there. When the build is missing (a fresh
+checkout on a new machine), run bead install first.
+
+To look at a release outside a project, unpacked afresh: bead lib look.";
+
+pub(crate) const LIB_LOOK_LONG: &str = "Unpack a module's release in a work directory and open a shell there.
+
+bead lib look resolves the module as bead lib install does (the perl, -i and
+--default-index, --dev), fetches the release, unpacks it in a new directory
+under ~/.bead/work/ and starts $SHELL there (%COMSPEC% on Windows). Nothing is
+built or installed, and the directory stays when the shell exits.
+
+A version (Foo@1.2, 'Foo>=1.0,<2'), a PAUSE path, a URL or a tarball names
+the release. In a project, bead look opens the build the project installs from.";
+
+pub(crate) const LIB_LOOK_EXAMPLES: &str = "Examples:
+  bead lib look Plack                       The latest Plack release
+  bead lib look Plack@1.0050                That release
+  bead lib look --dev Moose                 Its newest release, a developer release too";
+
 pub(crate) const LIB_LONG: &str = "Manage CPAN modules outside a project, in a perl's site library or a local::lib.
 
 bead lib installs into the perl on your PATH (or --perl), or into a local::lib
@@ -1247,10 +1272,10 @@ mod tests {
         // the public commands, listed here and not taken from the parser, so a command
         // hidden by mistake fails
         let mut want: Vec<String> = ["bead.1", "bead-toml.5", "bead-env.7"].map(String::from).to_vec();
-        for c in ["add", "audit", "diff", "exec", "init", "install", "list", "package", "remove", "run", "show", "test-deps", "tree", "update", "lib", "perl", "tool"] {
+        for c in ["add", "audit", "diff", "exec", "init", "install", "list", "look", "package", "remove", "run", "show", "test-deps", "tree", "update", "lib", "perl", "tool"] {
             want.push(format!("bead-{c}.1"));
         }
-        for (c, subs) in [("lib", &["install", "list", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
+        for (c, subs) in [("lib", &["install", "list", "look", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
             want.extend(subs.iter().map(|s| format!("bead-{c}-{s}.1")));
         }
         let (mut got, mut want) = (names.clone(), want);

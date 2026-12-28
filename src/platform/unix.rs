@@ -136,7 +136,7 @@ pub fn unsupported(_what: &str) -> Option<String> {
 
 /// The user's shell, for the commands that start one: $SHELL
 pub fn user_shell() -> Option<String> {
-    std::env::var("SHELL").ok()
+    std::env::var("SHELL").ok().filter(|s| !s.is_empty())
 }
 
 /// Whether bead runs as root
@@ -177,6 +177,30 @@ pub fn on_interrupt(f: fn()) {
             libc::signal(sig, handle_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);
         }
     }
+}
+
+/// Run an interactive program on the terminal (a shell) and wait for it. As system(3)
+/// does, bead ignores SIGINT and SIGQUIT meanwhile: a Ctrl-C at the shell's prompt is the
+/// shell's, and doesn't end bead under it. The program gets the default handlers back.
+pub fn run_interactive(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: signal(2) is async-signal-safe, as pre_exec requires
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
+    // SAFETY: setting and restoring dispositions with signal(2)
+    let saved = unsafe { [libc::signal(libc::SIGINT, libc::SIG_IGN), libc::signal(libc::SIGQUIT, libc::SIG_IGN)] };
+    let status = child.wait();
+    unsafe {
+        libc::signal(libc::SIGINT, saved[0]);
+        libc::signal(libc::SIGQUIT, saved[1]);
+    }
+    status
 }
 
 /// In the handler: write to stderr with write(2)

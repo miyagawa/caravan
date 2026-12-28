@@ -60,11 +60,13 @@ Main CLI commands (`bead --help` lists all options):
 | `add SPEC...` / `remove MOD...` | (new) | Edit `cpanfile` (`Foo`, `Foo@1.2`, `'Foo>=1.0,<2'`), then install |
 | `update [MOD...]` | `carton update` | Update to newest versions allowed by `cpanfile` ranges |
 | `list` / `show` / `tree` / `diff` | `carmel list/show/tree/diff` | Inspect resolved dependencies, outdated releases (`list --outdated [--dev]`), and snapshot diffs |
+| `look MOD` | `carmel look` | Open `$SHELL` in the build directory of the snapshot's pinned build |
 | `audit [--fix]` | `cpan-audit` | Check snapshot against CPAN Security Group advisories; `--fix` upgrades affected dists |
 | `test-deps` | (new) | Run dependency test suites against the project's resolved set |
 | `package` | `carmel package` / `carton bundle` | Bundle archives (including build tools) into `vendor/cache` |
 | `exec -- CMD` / `run SCRIPT` | `carmel exec` / `uv run` | Run commands or scripts with `PERL5LIB`/`PATH` set to resolved artifacts (`run` installs first if stale) |
 | `lib install/list/uninstall` | `cpanm` / `-l` / `-L` / `-U` | Manage modules in a perl's site library or a `local::lib` outside any project |
+| `lib look MOD` | `cpanm --look` | Unpack a release afresh under `~/.bead/work/` and open `$SHELL` there |
 | `tool install/list/upgrade/uninstall` | `uv tool` / `pipx` | Install a distribution's executables into `~/.local/bin` in an isolated environment |
 | `perl list/install/pin/find/uninstall` | `plenv` / `perlbrew` | Manage prebuilt `relocatable-perl` installations and `.perl-version` pins |
 

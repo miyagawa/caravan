@@ -57,6 +57,9 @@ pub(crate) struct InstallArgs {
     pub(crate) dry_run: bool,
     /// with `dry_run`: each dist's requirements in the plan
     pub(crate) list_requirements: bool,
+    /// `bead lib look`: unpack the target's release afresh in a work directory and open a
+    /// shell there, as `cpanm --look` does; nothing is built or installed
+    pub(crate) look: bool,
 }
 
 /// What `bead lib install` and the cpm front end add to an install of modules
@@ -180,7 +183,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
             print_error(format!("{} doesn't say where its site library is: use -l DIR", perl.path.display()));
             return ExitCode::from(1);
         };
-        if let Err(code) = libs::preflight(dest, &perl, &layout, a.perl.is_some() || std::env::var("BEAD_PERL").is_ok_and(|v| !v.is_empty()), a.dry_run) {
+        if let Err(code) = libs::preflight(dest, &perl, &layout, a.perl.is_some() || std::env::var("BEAD_PERL").is_ok_and(|v| !v.is_empty()), a.dry_run || a.look) {
             return code;
         }
         let where_ = dest.describe(&layout);
@@ -235,7 +238,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         force: a.force,
         // bead lib install takes -f too (cpm's front end prints cpm's own lines)
         force_flag: true,
-        skip_installed: !(a.force || a.reinstall),
+        skip_installed: !(a.force || a.reinstall || a.look),
+        cmd: if a.look { options::Cmd::Look } else { options::Cmd::Install },
         rebuild: a.reinstall && !x.reinstall_from_builds,
         jobs: a.jobs.map(|j| j.max(1)).unwrap_or_else(|| options::Options::default().jobs),
         mirrors: a.mirror,
@@ -316,21 +320,21 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let report = engine.execute();
     trace::mark(|| "engine done".into());
     let ok = report.ok();
-    if a.dry_run {
-        // the plan is printed: nothing goes into the lib
+    if a.dry_run || a.look {
+        // the plan is printed, or the shell has exited: nothing goes into the lib
         drop(engine);
         let _ = std::fs::remove_dir_all(&staging);
         if !a.verbose {
             log::print_failures(if a.show_logs { Some(true) } else if a.no_show_logs { Some(false) } else { None }, &settings);
         }
         if ok {
-            if !a.quiet {
+            if !a.quiet && a.dry_run {
                 eprintln!("Dry run: nothing was installed into {}", event::tilde(&where_));
             }
             return ExitCode::SUCCESS;
         }
         let failed: Vec<&str> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.as_str()).collect();
-        fatal(format!("can't plan {}", failed.join(", ")));
+        fatal(format!("can't {} {}", if a.look { "look at" } else { "plan" }, failed.join(", ")));
         return ExitCode::from(1);
     }
     // cpm's output (src/event/cpm.rs): no log tails; after a failure, where build.log is

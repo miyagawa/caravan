@@ -3098,11 +3098,19 @@ impl App {
         Ok(())
     }
 
+    /// `look`: a shell in the build directory of the pinned build that provides `module`.
+    /// The main CLI says where first.
     fn cmd_look(&self, module: Option<&str>) -> Result<()> {
         let module = module.ok_or_else(|| anyhow!("Usage: carmel look Module\n"))?;
-        let shell = crate::platform::user_shell().ok_or_else(|| anyhow!("Can't determine shell from SHELL variable\n"))?;
+        let main = self.front.is_main();
+        let shell = crate::platform::user_shell().ok_or_else(|| if main { anyhow!("SHELL isn't set: bead look opens a shell in the build directory") } else { anyhow!("Can't determine shell from SHELL variable\n") })?;
         let dir = self.artifact_for(module)?;
-        std::process::Command::new(shell).current_dir(dir).status()?;
+        if !main {
+            std::process::Command::new(shell).current_dir(dir).status()?;
+            return Ok(());
+        }
+        eprintln!("Entering {} with {shell}", dir.display());
+        crate::platform::run_interactive(std::process::Command::new(&shell).current_dir(&dir)).map_err(|e| anyhow!("can't run {shell}: {e}"))?;
         Ok(())
     }
 

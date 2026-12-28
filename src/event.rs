@@ -1200,6 +1200,19 @@ impl Sink for Live {
     }
 }
 
+/// The status line off for the rest of the run, cleared if it's on screen: an interactive
+/// program (`bead lib look`'s shell) has the terminal now
+pub fn stop_live_line() {
+    let mut g = LIVE.lock().unwrap();
+    if let Some(st) = g.as_mut() {
+        if st.shown {
+            clear_line();
+        }
+        st.on = false;
+        st.shown = false;
+    }
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         self.finish();

@@ -191,6 +191,14 @@ enum Command {
         #[command(flatten)]
         cf: CpanfileArg,
     },
+    /// Open a shell in the build directory of the distribution that provides a module
+    #[command(long_about = help::LOOK_LONG)]
+    Look {
+        /// Module name, such as Plack::Request
+        module: String,
+        #[command(flatten)]
+        cf: CpanfileArg,
+    },
     /// Copy CPAN archives and an index into vendor/cache for use without CPAN access
     #[command(long_about = help::PACKAGE_LONG)]
     Package {
@@ -847,7 +855,7 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
     let cmd = &argv[1 + n..];
     let words = match cmd.first().map(String::as_str) {
         Some("install" | "add" | "remove" | "rm" | "update" | "test-deps" | "run") => 1,
-        Some("lib") if cmd.get(1).is_some_and(|c| c == "install") => 2,
+        Some("lib") if cmd.get(1).is_some_and(|c| c == "install" || c == "look") => 2,
         _ => return argv,
     };
     let mut out = vec![argv[0].clone()];
@@ -918,7 +926,7 @@ fn takes_indexes(argv: &[String], prog: &str) -> bool {
     }
     match argv.get(1).map(String::as_str) {
         Some("install" | "add" | "remove" | "rm" | "update" | "list" | "test-deps" | "audit" | "package" | "diff") => true,
-        Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade")),
+        Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade" | "look")),
         _ => false,
     }
 }
@@ -1045,6 +1053,7 @@ fn stripped_left(cmd: &Command) -> Option<UsageError> {
         Command::Audit { index, cooldown, .. } => (&["audit"], Some(index), Some(cooldown)),
         Command::Package { index, .. } => (&["package"], Some(index), None),
         Command::Lib { cmd: libs::LibCommand::Install(a) } => (&["lib", "install"], Some(a.index()), Some(a.cooldown())),
+        Command::Lib { cmd: libs::LibCommand::Look(a) } => (&["lib", "look"], Some(a.index()), Some(a.cooldown())),
         Command::Tool { cmd: tool::ToolCommand::Install { index, .. } } => (&["tool", "install"], Some(index), None),
         Command::Tool { cmd: tool::ToolCommand::Upgrade { index, .. } } => (&["tool", "upgrade"], Some(index), None),
         _ => return None,
@@ -1449,7 +1458,7 @@ fn real_main() -> ExitCode {
     // the cpanfile a project command acts on, before anything looks the project up
     let named = named.or_else(|| match &cli.command {
         Command::Install(ProjectInstallArgs { cf, .. }) => cf.cpanfile.clone(),
-        Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Show { cf, .. } | Command::Package { cf, .. } => cf.cpanfile.clone(),
+        Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Show { cf, .. } | Command::Look { cf, .. } | Command::Package { cf, .. } => cf.cpanfile.clone(),
         _ => None,
     });
     if let Err(e) = project_state::set_named(named.as_deref()) {
@@ -1524,6 +1533,7 @@ fn real_main() -> ExitCode {
             project::run_from_main_cli(c, a)
         }),
         Command::Show { module, .. } => in_project("show", true, |c| project::run_from_main_cli(c, vec!["show".into(), module])),
+        Command::Look { module, .. } => in_project("look", true, |c| project::run_from_main_cli(c, vec!["look".into(), module])),
         Command::Add { args } if wants_help(&args) => help::print_for(&["add"], &args),
         Command::Remove { args } if wants_help(&args) => help::print_for(&["remove"], &args),
         Command::Update { args } if wants_help(&args) => help::print_for(&["update"], &args),

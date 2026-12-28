@@ -165,17 +165,19 @@ print "$json\n";
 
 - **`exec`**: Needs a `bead install` first (or use `bead run`, which installs). Runs a command with the project's perl and scripts on `PATH` and its runtime, test, and develop modules on `@INC`. It excludes `site_perl`, OS vendor directories, and the shell's `PERL5LIB` (set `BEAD_KEEP_PERL5LIB=1` to keep `PERL5LIB`). Put `--` before the command so its options pass through. `bead exec` replaces itself with the command (same PID, signals, and exit status). See `man bead-exec`.
 
-### Inspect dependencies (`tree`, `show`)
+### Inspect dependencies (`tree`, `show`, `look`)
 
 ```sh
 bead tree                        # Full dependency tree from cpanfile
 bead tree Plack                  # Dependencies of Plack
 bead tree --invert URI           # Which requirements pull in URI?
 bead show Plack                  # Distribution, version, and build directory
+bead look Plack                  # A shell in its build directory
 ```
 
 - **`tree`**: Shows each distribution once under the first requirement that needs it, tagging build-only edges with `[configure]`, `[build]`, or `[test]`. Use `-i` / `--invert` to trace a module back to `cpanfile`. See `man bead-tree`.
 - **`show`**: Prints the distribution providing a module, its version, and its directory in `~/.bead/builds/`. Run `bead install` first if the builds are missing. See `man bead-show`.
+- **`look`**: Opens `$SHELL` in that build directory, to read the source as it was built. It's shared by every project using that release, so change nothing there. Outside a project, `bead lib look Plack` unpacks the release afresh under `~/.bead/work/` instead (`Plack@1.0050`, `--dev`, `--perl`). See `man bead-look` and `man bead-lib-look`.
 
 ### Audit and test dependencies (`audit`, `test-deps`)
 
@@ -209,6 +211,7 @@ bead lib install -l ~/perl5 Plack        # Into local::lib ~/perl5 (counts site 
 bead lib install -L extlib Plack         # Into extlib with all non-core deps
 bead lib install --perl 5.44 Plack       # Into perl 5.44 (downloaded if needed)
 bead lib list                            # List distributions in the site library (or -l DIR)
+bead lib look Plack                      # A shell in a fresh unpack of its latest release
 bead lib uninstall --dry-run Plack       # Preview removal
 bead lib uninstall Plack                 # Remove its files (not its dependencies)
 ```

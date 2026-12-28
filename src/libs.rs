@@ -19,6 +19,9 @@ pub(crate) enum LibCommand {
     /// List the distributions installed in a perl's site library or a local::lib
     #[command(long_about = crate::help::LIB_LIST_LONG)]
     List(LibWhere),
+    /// Unpack a module's latest release in a work directory and open a shell there
+    #[command(long_about = crate::help::LIB_LOOK_LONG, after_long_help = crate::help::LIB_LOOK_EXAMPLES)]
+    Look(LibLookArgs),
     /// Remove distributions from a perl's site library or a local::lib
     #[command(long_about = crate::help::LIB_UNINSTALL_LONG, after_long_help = crate::help::LIB_UNINSTALL_EXAMPLES)]
     Uninstall {
@@ -109,6 +112,36 @@ pub(crate) struct LibInstallArgs {
     cooldown: crate::help::CooldownOpts,
     #[command(flatten)]
     index: crate::help::IndexOpts,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct LibLookArgs {
+    /// A module (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE path, URL or tarball
+    #[arg(value_name = "MODULE")]
+    target: String,
+    /// perl to look up the release for (its version decides which releases fit)
+    #[arg(long, value_name = "VERSION|PATH")]
+    perl: Option<String>,
+    /// Take developer (TRIAL) releases too, where one is newer
+    #[arg(long)]
+    dev: bool,
+    /// Show each step
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
+    #[command(flatten)]
+    cooldown: crate::help::CooldownOpts,
+    #[command(flatten)]
+    index: crate::help::IndexOpts,
+}
+
+impl LibLookArgs {
+    pub(crate) fn index(&self) -> &crate::help::IndexOpts {
+        &self.index
+    }
+
+    pub(crate) fn cooldown(&self) -> &crate::help::CooldownOpts {
+        &self.cooldown
+    }
 }
 
 impl LibInstallArgs {
@@ -206,6 +239,7 @@ pub(crate) fn main(cmd: LibCommand) -> ExitCode {
     isolate_env();
     match cmd {
         LibCommand::Install(a) => install(a),
+        LibCommand::Look(a) => look(a),
         LibCommand::List(w) => match where_(&w).and_then(|(dest, perl)| list(&dest, &perl)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(e),
@@ -280,6 +314,21 @@ fn install(a: LibInstallArgs) -> ExitCode {
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(dest), use_install_command: a.use_install_command, indexes, pure_perl, pure_perl_check: pure_perl, dev: a.dev, ..Default::default() })
 }
 
+/// `bead lib look`: the engine's look (cpanm --look) for one target, with the perl, the
+/// indexes and --dev as `lib install` takes them
+fn look(a: LibLookArgs) -> ExitCode {
+    let ia = crate::lib_install::InstallArgs {
+        targets: vec![range_target(&a.target)],
+        perl: a.perl,
+        verbose: a.verbose >= 2,
+        look: true,
+        ..Default::default()
+    };
+    crate::event::set_verbosity(crate::event::Verbosity::from_flags(false, a.verbose));
+    let indexes = Some(crate::indexes::outside_project()).filter(|s| s.is_custom());
+    crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { lib_dest: Some(Dest::Site), indexes, dev: a.dev, ..Default::default() })
+}
+
 /// The main CLI's `Foo>=1.0,<2` as the engine's `Foo~>=1.0,<2`; any other target as it is
 fn range_target(t: &str) -> String {
     match t.find(['<', '>', '=', '!']) {
@@ -290,7 +339,7 @@ fn range_target(t: &str) -> String {
 
 /// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the
 /// exit code to stop with.
-pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl: bool, dry_run: bool) -> Result<(), ExitCode> {
+pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl: bool, install_nothing: bool) -> Result<(), ExitCode> {
     let where_ = dest.describe(layout);
     if let Some(dir) = dest.dir() {
         for mark in [".bead-rollout", ".carmel"] {
@@ -312,7 +361,7 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
         }
         eprintln!("! Running as root: modules installed into a system perl can change what its other programs load.");
     }
-    if !layout.writable() && !dry_run {
+    if !layout.writable() && !install_nothing {
         crate::print_error(format!(
             "can't write to {} (the site library of {})\nInstall into a local::lib, or into a perl of your own:\n  bead lib install -l ~/perl5 MODULE\n  bead perl install 5.44 && bead lib install --perl 5.44 MODULE",
             where_,
