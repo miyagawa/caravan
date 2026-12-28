@@ -524,6 +524,9 @@ struct App {
     /// the last build's modules no release of which, in the range asked, runs on the
     /// cpanfile's requires 'perl': module => (range, the lowest perl one needs)
     perl_refused: std::cell::RefCell<BTreeMap<String, (String, String)>>,
+    /// dists that weren't built because they need a newer perl than the one in use: name =>
+    /// their requirement on perl
+    perl_needed: std::cell::RefCell<BTreeMap<String, String>>,
     /// the Picker asked what's latest (`App::lookups`), and the mirrors' indexes it shares
     /// with each resolve's Picker
     lookups: OnceLock<std::sync::Arc<crate::resolve::Picker>>,
@@ -597,7 +600,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx, front: Front) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { front, ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { front, ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), cpanfile: OnceLock::new(), http, carton: None, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1440,6 +1443,7 @@ impl App {
             crate::log::print_failures(self.ctx.show_logs(), &self.ctx.settings);
         }
         *self.bailed.borrow_mut() = b.engine.bailed();
+        *self.perl_needed.borrow_mut() = b.engine.perl_needed();
         *self.tests_failed.borrow_mut() = b.engine.tests_failed();
         *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();
         *self.unreachable.borrow_mut() = b.engine.unreachable();
@@ -1581,6 +1585,9 @@ impl App {
                         if let Some(e) = self.explain_frozen_unpinned(&name, &deps) {
                             return e;
                         }
+                        if let Some(e) = self.explain_perl_too_new(&name, &f.distfile, module, &req, &v) {
+                            return e;
+                        }
                         return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
                     }
                     match self.build_failure.borrow().as_ref() {
@@ -1621,6 +1628,33 @@ impl App {
         Some(format!(
             "error: {} (required by {dist}) {is} in cpanfile.snapshot, so {they} can't be installed with --frozen: {dist} asks for {it} when it's configured here, and didn't where the snapshot was made. Run `bead install` without --frozen to add {it}, and commit the snapshot\n",
             unpinned.join(", ")
+        ))
+    }
+
+    /// The main CLI, with no `requires 'perl'` in the cpanfile (none to pick releases by):
+    /// `dist` (`module`'s release, at `version`, from `pathname`) wasn't built because it needs a newer perl
+    /// than the one in use. Says so, with the line that has releases picked for this perl,
+    /// and the newest older release that runs on it when MetaCPAN knows one.
+    fn explain_perl_too_new(&self, dist: &str, pathname: &str, module: &str, req: &Requirement, version: &str) -> Option<String> {
+        if !self.front.is_main() || self.min_perl().is_some() {
+            return None;
+        }
+        let want = self.perl_needed.borrow().get(dist)?.clone();
+        let running = Version::parse(&self.perl().version)?;
+        // the cpanfile's range for it, when it names it: `req` is what the walk wanted, the
+        // release it picked included
+        let named = self.cpanfile().ok().and_then(|cf| ["runtime", "test", "develop"].iter().find_map(|p| cf.prereqs.get(p, "requires").and_then(|r| r.get(module).cloned())));
+        let range = match named {
+            Some(r) => Some(r).filter(|r| !r.is_empty() && r != "0"),
+            None => (!req.is_any()).then(|| req.as_string()),
+        };
+        let older = crate::cooldown::older_release_for_perl(Some(self.ctx.settings.cooldown()).filter(|c| c.applies(module, Some(&crate::cooldown::dist_name(pathname)))), &self.http, &cache_dir(), module, range.as_deref(), version, &running)
+            .map(|f| format!(" ({} does)", crate::dist::DistnameInfo::new(&crate::dist::expand_pause_path(&f.distfile)).distvname))
+            .unwrap_or_default();
+        Some(format!(
+            "error: {dist} (for {module}) needs perl {want}, and the perl in use is {}. To pick releases that run on it{older}, add requires 'perl', '{}' to the cpanfile\n",
+            crate::perl::dotted(&running.canonical()),
+            running.canonical()
         ))
     }
 

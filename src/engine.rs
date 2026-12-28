@@ -442,6 +442,8 @@ pub struct Engine {
     installed_dists: AtomicUsize,
     /// dists that weren't built because their dependencies failed: name => what failed
     bailed: Mutex<BTreeMap<String, Vec<String>>>,
+    /// dists whose requirement on perl the perl in use doesn't meet: name => that requirement
+    perl_needed: Mutex<BTreeMap<String, String>>,
     /// the modules and dists whose tests failed (the main CLI says so, not "failed to build")
     tests_failed: Mutex<HashSet<String>>,
     /// modules no source could be asked about (every one failed with a network error):
@@ -679,6 +681,7 @@ impl Engine {
             install_lock: Mutex::new(()),
             installed_dists: AtomicUsize::new(0),
             bailed: Mutex::new(BTreeMap::new()),
+            perl_needed: Mutex::new(BTreeMap::new()),
             tests_failed: Mutex::new(HashSet::new()),
             unreachable: Mutex::new(BTreeMap::new()),
             fetch_failed: Mutex::new(BTreeMap::new()),
@@ -2050,6 +2053,11 @@ impl Engine {
         self.bailed.lock().unwrap().clone()
     }
 
+    /// the dists that need a newer perl than the one in use: name => their requirement on perl
+    pub fn perl_needed(&self) -> BTreeMap<String, String> {
+        self.perl_needed.lock().unwrap().clone()
+    }
+
     /// the modules and dists whose tests failed
     pub fn tests_failed(&self) -> HashSet<String> {
         self.tests_failed.lock().unwrap().clone()
@@ -2635,6 +2643,7 @@ impl Engine {
                 if dep.is_requirement() && !self.check_perl_version(&dep.version) {
                     job.diag(&format!("Needs perl {}, you have {}\n", dep.version, self.perl_version()), false);
                     fail.push("perl".to_string());
+                    self.perl_needed.lock().unwrap().insert(target.to_string(), dep.version.clone());
                 }
             } else if self.should_install(job, &dep.module, &dep.version) {
                 install.push(dep);

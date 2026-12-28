@@ -68,4 +68,20 @@ subtest "bead install: a range no release of which runs on the cpanfile's perl" 
     ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
 };
 
+subtest "bead install with no requires 'perl': the newest needs a newer perl" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::Ceiling';\n");
+    $app->cmd($bead, "install", "-v");
+    isnt $app->exit_code, 0, "fails: nothing says which perl to pick releases for";
+    like $app->stderr, qr/^(?:Fetching|Configuring|Building) .*Bead-Test-Ceiling-2\.0/m, "after trying 2.0";
+    like $app->stderr, qr/^error: Bead-Test-Ceiling-2\.0 \(for Bead::Test::Ceiling\) needs perl 5\.999, and the perl in use is \Q$version\E\. To pick releases that run on it \(Bead-Test-Ceiling-1\.0 does\), add requires 'perl', '\Q$]\E' to the cpanfile$/m, "says why, and the line that fixes it" or diag $app->stderr;
+    ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
+
+    # the line it gives
+    $app->write_cpanfile("mirror '$mirror';\nrequires 'perl', '$]';\nrequires 'Bead::Test::Ceiling';\n");
+    $app->cmd($bead, "install");
+    is $app->exit_code, 0, "with it, the install picks 1.0" or diag $app->stderr;
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Ceiling-1\.0$/m, "and pins it";
+};
+
 done_testing;
