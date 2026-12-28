@@ -39,8 +39,7 @@ requires 'HTTP::Tinyish';
 EOF
 
     $app->run_ok("install");
-    like $app->stderr, qr/^Using core HTTP::Tiny 0\.076 \(perl [\d.]+\) in place of the pinned HTTP-Tiny-0\.076$/m, "core's is used";
-    unlike $app->stderr, qr/^ [+~] HTTP-Tiny-/m, "nothing built for HTTP::Tiny";
+    unlike $app->stderr, qr/HTTP::Tiny(?!ish)|HTTP-Tiny-/, "nothing said or built for HTTP::Tiny: core's is the same version";
     ok $app->snapshot->find('HTTP::Tinyish'), "HTTP::Tinyish is in the snapshot";
     is $app->snapshot->find('HTTP::Tiny')->name, "HTTP-Tiny-0.076", "and the snapshot keeps HTTP-Tiny-0.076";
 

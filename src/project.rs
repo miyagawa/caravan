@@ -2372,7 +2372,12 @@ impl App {
             if let Some(s) = after_snapshot.as_ref().or(snapshot) {
                 for d in s.dists.iter().filter(|d| self.on_core.borrow().contains(&d.name)) {
                     let (module, core_v) = self.core_in_place(d);
-                    self.say_or_print(&format!("Using core {module} {core_v} (perl {perl}) in place of the pinned {}", d.name));
+                    // core's the same version: nothing worth saying
+                    let v = |s: &str| Version::parse(if s.is_empty() { "0" } else { s }).unwrap_or_else(Version::zero);
+                    let pinned = d.provides.get(&module).cloned().flatten().unwrap_or_default();
+                    if v(&core_v) > v(&pinned) {
+                        self.say_or_print(&format!("Using core {module} {core_v} (perl {perl}) in place of the pinned {}", d.name));
+                    }
                 }
             }
         }
