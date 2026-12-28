@@ -6,8 +6,8 @@ package Bead::Test::CLI;
 #   use Bead::Test::CLI 'carmel';   # or 'carton'
 #   use Bead::Test::CLI 'carmel', removes_artifacts => 1;
 #   use Bead::Test::CLI 'bead';     # bead's main CLI: ->run("install") runs `bead install`
-#   my $app = cli(own_home => 1);   # its own BEAD_HOME (builds, build.log), shared downloads
-#   my $app = cli(own_log => 1);    # its own BEAD_HOME for build.log, the run's shared builds
+#   my $app = cli(own_home => 1);   # its own BEAD_HOME (builds, build logs), shared downloads
+#   my $app = cli(own_log => 1);    # its own BEAD_HOME for the build logs, the run's shared builds
 #
 # The test files of a run share one state dir per tool (see _env). A file that deletes
 # an artifact from it (`$app->repo->find(...)->path->remove_tree`) says so with
@@ -103,13 +103,24 @@ sub snapshot {
     Bead::Test::Snapshot->load($self->dir->child("cpanfile.snapshot"));
 }
 
-# bead's build.log for the last command (with own_home, or clean)
+# bead's build logs for the last command (with own_home, or clean): each dist's, then the
+# run's build.log (Bead::Test::last_run_log)
 sub build_log {
     my $self = shift;
     my $home = $self->{home} || ($self->{clean} && $self->dir->child(".state/bead-home"))
       or die "build_log needs cli(own_home => 1) or cli(clean => 1)";
-    my $log = $home->child("build.log");
-    $log->exists ? $log->slurp_utf8 : '';
+    my $log = Bead::Test::last_run_log("$home");
+    utf8::decode($log);
+    $log;
+}
+
+# the last command's run directory, with its build.log and the dists' logs (undef if none)
+sub run_dir {
+    my $self = shift;
+    my $home = $self->{home} || ($self->{clean} && $self->dir->child(".state/bead-home"))
+      or die "run_dir needs cli(own_home => 1) or cli(clean => 1)";
+    my $run = Bead::Test::last_run_dir("$home");
+    $run && Path::Tiny->new($run);
 }
 
 sub clean_local {

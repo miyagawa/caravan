@@ -476,12 +476,12 @@ impl UsageError {
     }
 }
 
-/// BEAD_HOME and BEAD_CACHE_DIR made absolute against the directory bead was started in
+/// BEAD_HOME, BEAD_CACHE_DIR and BEAD_LOG_DIR made absolute against the directory bead was started in
 /// (bead and its builds change directory, and the builds get them too), and an empty one
 /// taken for unset
 fn absolute_home_vars() {
     let cwd = std::env::current_dir().ok();
-    for k in ["BEAD_HOME", "BEAD_CACHE_DIR"] {
+    for k in ["BEAD_HOME", "BEAD_CACHE_DIR", "BEAD_LOG_DIR"] {
         let Some(v) = std::env::var_os(k) else { continue };
         let fixed = home_var_value(&v, cwd.as_deref());
         if fixed.as_deref() == Some(v.as_os_str()) {
@@ -511,6 +511,12 @@ fn home_var_value(v: &std::ffi::OsStr, cwd: Option<&std::path::Path>) -> Option<
 
 pub(crate) fn bead_home() -> PathBuf {
     std::env::var_os("BEAD_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{NAME}")))
+}
+
+/// BEAD_LOG_DIR: where the runs' logs go instead of their work directories, each run's in
+/// a directory of its own
+pub(crate) fn log_dir() -> Option<PathBuf> {
+    std::env::var_os("BEAD_LOG_DIR").map(PathBuf::from)
 }
 
 pub(crate) fn cache_dir() -> PathBuf {

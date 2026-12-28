@@ -36,9 +36,9 @@ ___
     my $want = q{our $VERSION = '0.05';};
     like $file->exists ? $file->slurp_raw : '', qr{\Q$want}, "the git ref's App::ChangeShebang is in local/";
 
-    # 2nd time: everything is built and in place (a run with nothing to build leaves
-    # build.log alone, so the first run's goes)
-    $app->{home}->child("build.log")->remove;
+    # 2nd time: everything is built and in place (a run with nothing to build makes no
+    # work directory, so the first run's goes)
+    $app->{home}->child("work")->remove_tree;
     $app->run("install", "--local");
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->stderr, qr/^Up to date \(\d+ dists\)$/m, "nothing to install";
@@ -81,7 +81,7 @@ ___
         'print join " ", $Path::Class::VERSION, $Hash::MultiValue::VERSION, $Cookie::Baker::VERSION, $Try::Tiny::VERSION');
     is $app->stdout, "0.26 0.15 0.08 0.28", "each on \@INC" or diag $app->stderr;
 
-    $app->{home}->child("build.log")->remove;
+    $app->{home}->child("work")->remove_tree;
     $app->run("install");
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->stderr, qr/^Up to date \(\d+ dists\)$/m, "nothing to install";

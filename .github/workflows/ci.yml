@@ -129,7 +129,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-logs-${{ matrix.os }}
-          path: tests/.tmp/**/build.log
+          path: tests/.tmp/**/work/*/*.log
           if-no-files-found: ignore
           include-hidden-files: true
       - uses: actions/cache/save@v4
@@ -180,7 +180,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-logs-windows
-          path: ~/.bead/work/**/build.log
+          path: ~/.bead/work/*/*.log
           if-no-files-found: ignore
           include-hidden-files: true
 
@@ -238,6 +238,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-logs-perl-${{ matrix.perl }}
-          path: tests/.tmp/**/build.log
+          path: tests/.tmp/**/work/*/*.log
           if-no-files-found: ignore
           include-hidden-files: true

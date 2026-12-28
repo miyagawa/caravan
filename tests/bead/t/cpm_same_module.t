@@ -59,7 +59,6 @@ subtest reinstall => sub {
     is $app->exit_code, 0 or diag $app->stderr;
     is installed_version($lib, "Parallel-Pipes"), $latest, "Parallel-Pipes $latest is installed";
 
-    $app->{home}->child("build.log")->remove;   # so the log read below is this run's
     $app->run("lib", "install", "-L", "reinstall", "--reinstall", "Parallel::Pipes");
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->build_log, qr/^Building Parallel-Pipes-\Q$latest\E$/m, "--reinstall builds it again";

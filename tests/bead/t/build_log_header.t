@@ -16,8 +16,7 @@ mkdir "$home/pan";
 
 `$bead cpanm -n -L $home/l --mirror file://alice:hunter2\@localhost$home/pan Bead::Test::NotThere 2>&1`;
 isnt $?, 0, "the module isn't on the mirror";
-open my $fh, '<', "$home/bead/build.log" or die "build.log: $!";
-my $log = do { local $/; <$fh> };
+my $log = Bead::Test::last_run_log("$home/bead");
 
 like $log, qr{^Command line: bead cpanm -n -L \S+/l --mirror file://localhost\S+/pan Bead::Test::NotThere$}m, "the command line";
 like $log, qr{^Perl: \S*perl}m, "the perl";

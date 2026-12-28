@@ -478,6 +478,24 @@ impl Drop for Builder {
 /// A dist a rollout copied, and the files it wrote (relative to the lib)
 type RolledOutDist = (String, Vec<PathBuf>);
 
+/// The logs of a build that failed: the run's build.log, and the failed dists' own
+struct BuildFailure {
+    run: PathBuf,
+    dists: Vec<(String, PathBuf)>,
+}
+
+impl BuildFailure {
+    /// The log to point at for one of `names` (a dist, `Foo-1.0`): its own, or the one
+    /// dist's that failed, else the run's
+    fn log(&self, names: &[&str]) -> &Path {
+        names
+            .iter()
+            .find_map(|n| self.dists.iter().find(|(d, _)| d == n))
+            .or_else(|| if let [one] = &self.dists[..] { Some(one) } else { None })
+            .map_or(&self.run, |(_, p)| p)
+    }
+}
+
 struct App {
     verbose: bool,
     /// install --frozen: everything must come from cpanfile.snapshot
@@ -485,8 +503,8 @@ struct App {
     /// `install`: a requirement new to the snapshot resolves to CPAN's latest (Carmel #65);
     /// `update` pins and reuses builds
     prefer_latest: std::cell::Cell<bool>,
-    /// build.log of the last build that failed
-    build_failure: std::cell::RefCell<Option<PathBuf>>,
+    /// the logs of the last build that failed
+    build_failure: std::cell::RefCell<Option<BuildFailure>>,
     /// the last build's modules and dists whose tests failed (Engine::tests_failed)
     tests_failed: std::cell::RefCell<HashSet<String>>,
     /// the main CLI's "Copied N dists into local/", said after the install's summary
@@ -1402,7 +1420,7 @@ impl App {
         self.reload_repo();
         // remembered so that a resulting "Can't find an artifact" points at the real failure
         if !ok {
-            *self.build_failure.borrow_mut() = Some(b.engine.log_path());
+            *self.build_failure.borrow_mut() = Some(BuildFailure { run: b.engine.log_path(), dists: b.engine.failed_logs() });
         }
         b.engine.artifacts()
     }
@@ -1458,7 +1476,7 @@ impl App {
             }
             let src = crate::log::redact_uri(&src);
             return match self.build_failure.borrow().as_ref() {
-                Some(log) => format!("error: {module} (from {src}) {}\n  build log: {}\n", self.failed_how(&[module]), log.display()),
+                Some(f) => format!("error: {module} (from {src}) {}\n  build log: {}\n", self.failed_how(&[module]), f.log(&[&name]).display()),
                 // what's there now isn't the dist the snapshot pins (a directory that moved
                 // on to another version)
                 None if self.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it\n"),
@@ -1483,7 +1501,7 @@ impl App {
                 return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
             }
             return match self.build_failure.borrow().as_ref() {
-                Some(log) => format!("error: {name} (for {module}) {}\n  build log: {}\n", self.failed_how(&[module, &name]), log.display()),
+                Some(f) => format!("error: {name} (for {module}) {}\n  build log: {}\n", self.failed_how(&[module, &name]), f.log(&[&name]).display()),
                 None => format!("error: {name} (for {module}) didn't install\n"),
             };
         }
@@ -1532,7 +1550,7 @@ impl App {
                         return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
                     }
                     match self.build_failure.borrow().as_ref() {
-                        Some(log) => format!("error: {name} (for {module}) {}\n  build log: {}\n", self.failed_how(&[module, &name]), log.display()),
+                        Some(f) => format!("error: {name} (for {module}) {}\n  build log: {}\n", self.failed_how(&[module, &name]), f.log(&[&name]).display()),
                         None => format!("error: {name} (for {module}) didn't install\n"),
                     }
                 } else if self.ctx.cached {
@@ -2456,7 +2474,7 @@ impl App {
                         ));
                     }
                 }
-                let log = self.build_failure.borrow().clone();
+                let log = self.build_failure.borrow().as_ref().map(|f| f.log(&[]).to_path_buf());
                 if let Some(log) = log {
                     bail!("Can't find an artifact for {list}\nInstalling them failed. See {} for details.\n{hints}", log.display());
                 }

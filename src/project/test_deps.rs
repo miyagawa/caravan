@@ -109,7 +109,11 @@ impl App {
         let jobs = jobs.min(targets.len()).max(1);
 
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let logdir = bead_home().join("work").join(format!("test-deps-{}.{}", now, std::process::id()));
+        let run = format!("test-deps-{}.{}", now, std::process::id());
+        let workdir = bead_home().join("work").join(&run);
+        std::fs::create_dir_all(&workdir)?;
+        // BEAD_LOG_DIR: the logs there, the suites' workspaces in the work directory
+        let logdir = crate::log_dir().map_or_else(|| workdir.clone(), |d| d.join(&run));
         std::fs::create_dir_all(&logdir)?;
         if !quiet {
             println!("Testing {} {} ({} at a time); logs in {}", targets.len(), if targets.len() == 1 { "dist" } else { "dists" }, jobs, logdir.display());
@@ -144,7 +148,7 @@ impl App {
                     let log = logdir.join(format!("{name}.log"));
                     let start = std::time::Instant::now();
                     // a disposable copy: suites write into their dist dir, and artifacts are immutable
-                    let ws = logdir.join(&name);
+                    let ws = workdir.join(&name);
                     let outcome = match crate::store::copy_tree(&dir, &ws) {
                         Ok(()) => run_tests(&perl, &ws, &files, &perl5lib, &env_path, &isolate, &log, timeout),
                         Err(e) => {

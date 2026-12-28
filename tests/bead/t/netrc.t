@@ -68,7 +68,7 @@ subtest 'the login for the mirror host' => sub {
     my $app = $install->("machine example.com login bob password no\nmachine 127.0.0.1\n  login alice\n  password $password\n", 0600);
     is $app->exit_code, 0, "installed" or diag $app->stderr;
     like $app->stderr, qr{^! sending the \.netrc password for 127\.0\.0\.1 over plain http$}m, "plain http is said";
-    my $log = $app->dir->child('.state/bead-home/build.log')->slurp;
+    my $log = $app->build_log;
     unlike $log . $app->stdout . $app->stderr, qr/\Q$password\E|\Q$want\E/, "the password isn't shown";
 };
 

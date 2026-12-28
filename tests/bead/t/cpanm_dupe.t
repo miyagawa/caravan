@@ -14,7 +14,8 @@ my @dists = grep /^Email-Find-/, keys %{ installed($lib) };
 is scalar(@dists), 1, "one Email-Find installed" or diag "@dists";
 ok module_file($lib, "Email::Find");
 ok module_file($lib, "Email::Find::addrspec");
-my @built = $app->build_log =~ /^Configuring (Email-Find-\S+)$/mg;
+# the run's build.log: its timeline, where each step is once (a dist's own log has its too)
+my @built = $app->run_dir->child("build.log")->slurp =~ /^Configuring (Email-Find-\S+)$/mg;
 is scalar(@built), 1, "configured once" or diag "@built";
 
 done_testing;

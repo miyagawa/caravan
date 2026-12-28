@@ -33,7 +33,7 @@ sub project {
     $app->write_cpanfile("requires 'Bead::OutLv', url => 'file://$good';\n");
     $app;
 }
-sub build_log { my $app = shift; scalar $app->dir->child(".state/bead-home/build.log")->slurp }
+sub build_log { my $app = shift; $app->build_log }
 
 subtest 'default, piped: the summary and the changes on stderr' => sub {
     my $app = project();
@@ -90,7 +90,7 @@ subtest 'a failure: the cause, the tail and the log, the hint with -v' => sub {
     $app->write_cpanfile("requires 'Bead::OutBroken', url => 'file://$broken';\n");
     $app->run("install");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr/^error: Bead::OutBroken .* failed to build\n  build log: \S+build\.log$/m, "the cause and the run's build.log";
+    like $app->stderr, qr{^error: Bead::OutBroken .* failed to build\n  build log: \S+/Bead-OutBroken-0\.01\.log$}m, "the cause and the dist's own build log";
     like $app->stderr, qr/^  \| .*this dist does not build/m, "the log tail";
     unlike $app->stderr, qr/BEAD_DISABLE/, "no troubleshooting hint by default";
     $app->run("install", "-v");

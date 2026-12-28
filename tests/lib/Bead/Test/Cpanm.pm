@@ -52,8 +52,8 @@ END {
 _suite_copy();
 
 $ENV{PERL_CPANM_HOME} = Bead::Test::tempdir();
-# bead keeps its work dirs (and latest-build/build.log) in PERL_CPANM_HOME in cpanm
-# mode; its build cache goes to BEAD_HOME, isolated per test file like cpanm's home.
+# cpanm keeps its work dirs (and latest-build/build.log) in PERL_CPANM_HOME; bead keeps
+# them, and its build cache, in BEAD_HOME: the same dir, isolated per test file.
 $ENV{BEAD_HOME} = $ENV{PERL_CPANM_HOME};
 # downloads and the 02packages index are immutable/shared: one cache per test run
 $ENV{BEAD_CACHE_DIR} ||= Bead::Test::state_dir("cache");
@@ -111,9 +111,9 @@ sub run {
 }
 
 sub last_build_log {
-    # cpanm's, or the main CLI's (BEAD_HOME is PERL_CPANM_HOME here)
-    my $file = -e "$ENV{PERL_CPANM_HOME}/latest-build/build.log" ? "$ENV{PERL_CPANM_HOME}/latest-build/build.log" : "$ENV{BEAD_HOME}/build.log";
-    open my $log, "<", $file or return '';
+    # bead's: the last run's logs in $BEAD_HOME/work (BEAD_HOME is PERL_CPANM_HOME here)
+    return Bead::Test::last_run_log($ENV{BEAD_HOME}) if Bead::Test::is_bead();
+    open my $log, "<", "$ENV{PERL_CPANM_HOME}/latest-build/build.log" or return '';
     join '', <$log>;
 }
 

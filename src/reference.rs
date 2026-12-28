@@ -39,6 +39,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     // where bead keeps things
     user(Some("BEAD_HOME"), None, "", "~/.bead", "bead's home: builds, perls, script and tool environments, caches. A relative path is taken against the directory bead starts in; empty is unset."),
     user(Some("BEAD_CACHE_DIR"), None, "", "$BEAD_HOME/cache", "Downloads and indexes. Relative and empty as for BEAD_HOME."),
+    user(Some("BEAD_LOG_DIR"), None, "", "the run's work directory, $BEAD_HOME/work/<run>", "Where each run's build logs go: a directory of the run's own in it, with build.log (the run's header and timeline) and a log for each distribution it builds (Foo-1.0.log). For CI to keep as artifacts; bead never removes them, unlike the work directories it removes after 7 days. Relative and empty as for BEAD_HOME."),
     user(Some("BEAD_TOOL_BIN_DIR"), None, "", "$BEAD_HOME/bin when BEAD_HOME is set, else $XDG_BIN_HOME, else ~/.local/bin", "Where bead tool install puts the tools' commands."),
     // perl
     user(Some("BEAD_PERL"), None, "--perl", ".perl-version, else the perl on PATH", "The perl to use, as a version (5.44) or a path."),

@@ -95,6 +95,28 @@ sub tool_cmd {
 
 # PERL5LIB for subprocesses: the harness's own lib dirs must not leak into the tool
 # under test, or modules installed only for the test suite would look installed.
+# The last run's directory under $home/work (or, given a log directory, BEAD_LOG_DIR's):
+# the one whose build.log was written last. undef when there's none.
+sub last_run_dir {
+    my($home, %opt) = @_;
+    my $dir = $opt{log_dir} || "$home/work";
+    require Time::HiRes;
+    opendir my $dh, $dir or return undef;
+    my @runs = map { "$dir/$_" } grep { !/^\./ && -f "$dir/$_/build.log" } readdir $dh;
+    my($run) = map { $_->[0] } sort { $b->[1] <=> $a->[1] } map { [ $_, (Time::HiRes::stat("$_/build.log"))[9] ] } @runs;
+    $run;
+}
+
+# The last run's logs (last_run_dir): each dist's own log (Foo-1.0.log), by name, then the
+# run's build.log. '' when there's none.
+sub last_run_log {
+    my $run = last_run_dir(@_);
+    return '' unless $run;
+    opendir my $rh, $run or return '';
+    my @logs = ((map { "$run/$_" } sort grep { /\.log\z/ && $_ ne 'build.log' && -f "$run/$_" } readdir $rh), "$run/build.log");
+    join '', map { open my $fh, '<', $_ or die "$_: $!"; local $/; scalar <$fh> } @logs;
+}
+
 sub clean_perl5lib {
     my $lib = shift // $ENV{PERL5LIB} // '';
     join $Config{path_sep}, grep { length && !m{\Q$TESTS\E/(?:lib|\.deps)} } split /\Q$Config{path_sep}\E/, $lib;

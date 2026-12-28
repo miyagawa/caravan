@@ -4,6 +4,7 @@ use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use Path::Tiny ();
 
 
 subtest 'bead test-deps' => sub {
@@ -18,6 +19,16 @@ subtest 'bead test-deps' => sub {
     my ($logdir) = $app->stdout =~ /logs in (\S+)/;
     ok -d $logdir, "log dir";
     ok !grep(-d, glob "$logdir/*"), "workspaces of passing suites are removed";
+
+    {
+        # BEAD_LOG_DIR: the suites' logs there, in a directory of the run's own
+        my $logs = Path::Tiny->tempdir;
+        local $ENV{BEAD_LOG_DIR} = "$logs";
+        $app->run_ok("test-deps", "Try::Tiny");
+        my ($dir) = $app->stdout =~ /logs in (\S+)/;
+        like $dir, qr{^\Q$logs\E/test-deps-[\d.]+$}, "in BEAD_LOG_DIR";
+        ok scalar(glob "$dir/Try-Tiny-*.log"), "the suite's log";
+    }
 
     $app->run_ok("test-deps", "-q", "Try::Tiny");
     is $app->stdout, "", "-q: nothing when every suite passes";

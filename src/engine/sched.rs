@@ -304,6 +304,8 @@ impl Engine {
     fn run_step_of(&self, mut work: Box<Work>, cont: Cont) -> Option<Next> {
         let (id, module) = (work.id, work.module.clone());
         let _scope = TaskScope::enter(Some(id), work.urgent);
+        // its output and events go into its dist's own log, once it has one
+        let _log = crate::log::DistScope::enter(work.job.dist_log.clone());
         // the failed step's output a later step reports was kept on the thread that ran it
         let _ = runner::take_last_failure();
         if let Some(f) = work.last_failure.take() {

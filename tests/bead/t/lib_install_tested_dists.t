@@ -1,6 +1,6 @@
 # bead: with -t and parallel builds, a dist whose tests fail isn't installed and the others
-# are; build.log, which starts with bead's own line, has each dist's fetch, test step and
-# test output; a later run tests only the dists it builds.
+# are; build.log starts with bead's own line, and the build logs have each dist's fetch,
+# test step and test output; a later run tests only the dists it builds.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -8,7 +8,7 @@ use Bead::Test::CLI 'bead';
 use Bead::Test::LibDir;
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-# own_home: its builds and build.log are this test's
+# own_home: its builds and build logs are this test's
 my $app = cli(own_home => 1);
 my $lib = $app->dir->child("lib");
 
@@ -52,7 +52,7 @@ for my $d (qw(Bead-RepA Bead-RepB Bead-RepC)) {
 ok !installed_version($lib, "Bead-RepFail"), "Bead-RepFail isn't";
 
 my $log = $app->build_log;
-my ($header) = split /\n/, $log;
+my ($header) = split /\n/, $app->run_dir->child("build.log")->slurp;
 like $header, qr/^bead \(bead\) \d+\.\d+\.\d+\S* on perl 5\.\d+ built for \S+$/, "bead's own first line";
 my @dists = qw(Bead-RepA-1.0 Bead-RepB-1.0 Bead-RepC-1.0 Bead-RepFail-1.0);
 for my $d (@dists) {

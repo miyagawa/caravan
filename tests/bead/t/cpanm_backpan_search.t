@@ -25,12 +25,13 @@ $web->release('Bead-Test-Same', '2.0', packages => { 'Bead::Test::Same::Util' =>
 local $ENV{BEAD_TEST_WEB} = $web->dir;
 
 # clean: its own home and download cache, so each archive is fetched here, and the
-# build.log is this test's
+# build logs are this test's
 my $app = cli(clean => 1);
 my $lib = $app->dir->child("lib");
 my $fetches = sub {
     my ($file) = @_;
-    [ map { m{^https://([^/]+)/} ? $1 : $_ } $app->build_log =~ m{^Fetching (\S+/\Q$file\E)$}mg ];
+    # the run's build.log: its timeline, where each step is once (a dist's own log has its too)
+    [ map { m{^https://([^/]+)/} ? $1 : $_ } $app->run_dir->child("build.log")->slurp =~ m{^Fetching (\S+/\Q$file\E)$}mg ];
 };
 
 $app->run_ok("lib", "install", "-L", "lib", "Bead::Test::Chain\@1.0");

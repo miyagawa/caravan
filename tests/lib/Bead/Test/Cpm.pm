@@ -29,6 +29,7 @@ package Bead::Test::Cpm::Result {
     }
     sub log ($self) {
         return $self->{_log} if defined $self->{_log};
+        return $self->{_log} = Bead::Test::last_run_log($self->home) if Bead::Test::is_bead();
         open my $fh, "<", $self->logfile or return $self->{_log} = '';
         $self->{_log} = do { local $/; <$fh> };
     }

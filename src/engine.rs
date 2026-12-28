@@ -392,6 +392,10 @@ pub struct Engine {
     http: Http,
     pub log: Arc<Logger>,
     pub base: PathBuf,
+    /// where the run's logs go: `base`, or a directory of its own in BEAD_LOG_DIR
+    log_dir: PathBuf,
+    /// the dists' own logs so far, by file name
+    dist_logs: Mutex<HashMap<String, Arc<crate::log::DistLog>>>,
     cache_dir: PathBuf,
     /// where a module that's installed counts as there already (`have`): the lib the run
     /// installs into, then perl's own lib, or with a lib that isn't self-contained, perl's
@@ -597,19 +601,22 @@ impl Engine {
         };
         crate::sources::restrict(&sources);
 
-        // work directory and build.log, laid out like ~/.cpanm
+        // the run's work directory, laid out like ~/.cpanm's, and its logs: build.log, the
+        // run's header and timeline, and a log for each dist it builds. No link to the
+        // latest run: runs at once would race for it, and a later run would take it from
+        // the failure it pointed at. Each failure names its log instead.
         let home = paths.home.clone();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         prune_work_dirs(&home.join("work"), 7);
         let base = new_work_dir(&home.join("work"), now)?;
-        let log_path = base.join("build.log");
+        // BEAD_LOG_DIR (CI keeping the logs as artifacts): a directory of the run's own
+        // there, named as the work directory is; what's kept there is the caller's to clear
+        let log_dir = match crate::log_dir() {
+            Some(d) => new_work_dir(&d, now).with_context(|| format!("BEAD_LOG_DIR: can't make a directory in {}", d.display()))?,
+            None => base.clone(),
+        };
+        let log_path = log_dir.join("build.log");
         let log = Logger::new(&log_path, opts.verbose)?;
-        let latest = home.join("latest-build");
-        let _ = crate::platform::remove_link(&latest);
-        let _ = crate::platform::symlink_dir(&base, &latest);
-        let final_log = home.join("build.log");
-        let _ = crate::platform::remove_link(&final_log);
-        let _ = crate::platform::symlink(&log_path, &final_log);
 
         let picker = picker.unwrap_or_else(|| Arc::new(Picker::from_options(&opts, paths.cache_dir.clone())));
         let log = Arc::new(log);
@@ -647,6 +654,8 @@ impl Engine {
             http,
             log,
             base,
+            log_dir,
+            dist_logs: Mutex::new(HashMap::new()),
             cache_dir: paths.cache_dir,
             search_inc: vec![],
             perl_lib_dirs: vec![],
@@ -673,12 +682,13 @@ impl Engine {
             cpanfile_requirements: Mutex::new(None),
         };
         e.log.chat(&format!(
-            "bead ({}) {} on perl {} built for {}\nWork directory is {}\n",
+            "bead ({}) {} on perl {} built for {}\nWork directory is {}\n{}",
             crate::NAME,
             env!("CARGO_PKG_VERSION"),
             e.perl.version,
             e.perl.archname,
-            e.base.display()
+            e.base.display(),
+            if e.log_dir != e.base { format!("Logs are in {}\n", e.log_dir.display()) } else { String::new() }
         ));
         e.bootstrap_local_lib();
         e.log.log(&e.run_header());
@@ -1436,6 +1446,8 @@ impl Engine {
             if !std::mem::replace(&mut w.working, true) {
                 w.job.emit(&Event::Working { module });
             }
+            // its fetch, configure, build and tests go into its own log
+            self.open_dist_log(&mut w.job, &dist.distvname);
 
             let dir = match dist.dir.clone() {
                 // a pure-Perl build of a directory of the user's: in a clean copy of it, as a
@@ -1512,13 +1524,16 @@ impl Engine {
                 self.named_check(module, &dist, provides, vec![dir.join("lib"), dir.clone()]);
             }
         }
+        // a git repository or a directory: named once it's there
+        let name = if dist.distvname.is_empty() { dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default() } else { dist.distvname.clone() };
+        self.open_dist_log(&mut w.job, &name);
         let job = &mut w.job;
         if let Some(a) = self.pref(&dist) {
             self.announce_pref(job, &dist, &a);
             if !a.patches.is_empty() {
                 job.chat(&format!("Applying {} patch(es) from distroprefs {}\n", a.patches.len(), a.label));
                 if let Err(e) = crate::distroprefs::apply_patches(&a, &dir, &|s| self.log.log(s)) {
-                    job.fail(&format!("{e} to {} (distroprefs {}). See {} for details.", dist.distvname, a.label, self.log.path.display()), true);
+                    job.fail(&format!("{e} to {} (distroprefs {}). See {} for details.", dist.distvname, a.label, self.log.current_path().display()), true);
                     return Next::Done(w, DepOutcome::Failed);
                 }
             }
@@ -2002,8 +2017,51 @@ impl Engine {
         self.artifacts.lock().unwrap().clone()
     }
 
+    /// The run's build.log
     pub fn log_path(&self) -> PathBuf {
         self.log.path.clone()
+    }
+
+    /// The dists that failed in this run, each with its own build log
+    pub fn failed_logs(&self) -> Vec<(String, PathBuf)> {
+        self.log.failed_dists()
+    }
+
+    /// `dist`'s own log in the run's log directory (`Foo-1.0.log`), made the job's and this
+    /// thread's: what its steps log and print goes there from now on. The same file each
+    /// time the run builds the dist.
+    fn open_dist_log(&self, job: &mut Job, dist: &str) {
+        if dist.is_empty() || job.dist_log.as_ref().is_some_and(|d| d.name == dist) {
+            return;
+        }
+        let mut file = sanitize(dist);
+        // not the run's own
+        if file == "build" {
+            file.push_str("-dist");
+        }
+        file.push_str(".log");
+        let log = {
+            let mut logs = self.dist_logs.lock().unwrap();
+            match logs.get(&file) {
+                Some(l) => Some(l.clone()),
+                None => match crate::log::DistLog::open(dist, &self.log_dir.join(&file)) {
+                    Ok(l) => {
+                        let l = Arc::new(l);
+                        logs.insert(file, l.clone());
+                        Some(l)
+                    }
+                    Err(e) => {
+                        self.log.log_run(&format!("! Couldn't make a build log for {dist}: {e}\n"));
+                        None
+                    }
+                },
+            }
+        };
+        if let Some(l) = log {
+            self.log.log_run(&format!("{dist}'s build log is {}\n", l.path.display()));
+            crate::log::set_dist_log(Some(l.clone()));
+            job.dist_log = Some(l);
+        }
     }
 
     pub fn perl(&self) -> &Perl {
@@ -3047,7 +3105,7 @@ impl Engine {
                 // a target's plan is only what its META says, and the run fails; a
                 // dependency's is marked in the plan
                 if depth == 0 {
-                    job.fail(&format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, self.log.path.display()), true);
+                    job.fail(&format!("Configuring {} failed, so its plan is only what its META says. See {} for details.", b.distname, self.log.current_path().display()), true);
                     return Next::Done(w, DepOutcome::Failed);
                 }
             }
@@ -3176,7 +3234,7 @@ impl Engine {
                     "The distribution doesn't have a proper Makefile.PL/Build.PL".to_string()
                 }
             };
-            job.fail(&format!("{} See {} for details.", why, self.log.path.display()), true);
+            job.fail(&format!("{} See {} for details.", why, self.log.current_path().display()), true);
             return None;
         })
     }
@@ -3242,7 +3300,7 @@ impl Engine {
             if job.tests_failed {
                 self.tests_failed.lock().unwrap().extend([stuff.to_string(), distname.clone()]);
             }
-            let msg = failure_message(stuff, &self.log.path.display().to_string(), job.tests_failed, self.opts.force_flag);
+            let msg = failure_message(stuff, &self.log.current_path().display().to_string(), job.tests_failed, self.opts.force_flag);
             job.fail(&msg, true);
             DepOutcome::Failed
         };
@@ -4004,7 +4062,7 @@ impl Engine {
             }
         };
         let ok = self.run_install(&mut job, artifact, &meta, cmd, env, remove);
-        if ok { Ok(true) } else { Err(format!("{} install failed. See {} for details.", if mb { "./Build" } else { "make" }, self.log.path.display())) }
+        if ok { Ok(true) } else { Err(format!("{} install failed. See {} for details.", if mb { "./Build" } else { "make" }, self.log.current_path().display())) }
     }
 
 }

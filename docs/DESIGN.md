@@ -131,7 +131,7 @@ project_state.rs        .bead/env.json state and staleness checks
 audit.rs                CPAN Security Group advisory feeds, version matching, [[audit.ignore]]
 distroprefs.rs          CPAN.pm YAML distroprefs matching, patching, and build keys
 event.rs                typed Event/Step enums, verbosity/UI modes, Cpanm/Live/Plain/Json renderers
-log.rs                  build.log writer, env redaction
+log.rs                  build.log and per-dist log writers, env redaction
 sync.rs                 priority semaphore and concurrency primitives
 atomic.rs               atomic file writes, multi-file publish, file and directory flocks
 platform.rs             what differs by OS, behind one API; Windows-invalid file names, retry
@@ -233,6 +233,7 @@ Where bead does in Rust what a Perl library does for cpanm, Carton, Carmel or cp
 | Path | Contents |
 |---|---|
 | `$BEAD_HOME/builds/<perl-ver>-<arch>[-pp]/<CPANID>[@<key>]/<Dist-Ver>/` | Shared artifact repository (`~/.bead/builds/` by default) |
+| `$BEAD_HOME/work/<epoch>.<pid>/` | A run's work directory: unpacked dists, `build.log` (the run's header and timeline) and `<Dist-Ver>.log` for each dist it builds. Removed after 7 days. With `BEAD_LOG_DIR`, the logs go to `$BEAD_LOG_DIR/<epoch>.<pid>/` instead, which bead never removes. No `latest-build` or `build.log` link to the last run |
 | `$BEAD_HOME/perls/<release>/` | Managed `relocatable-perl` installations |
 | `$BEAD_HOME/perls/known-sha256.json`, `perls/.lock` | Trust-on-first-use digests and the install lock, shared by all managed perls |
 | `$BEAD_HOME/scripts/<hash>/` | Hidden project environments for inline scripts and `bead run --with` |
@@ -599,7 +600,7 @@ Support policy: 5.24 and newer is supported and run in CI (`perl::SUPPORTED_PERL
 | `[exec]` `keep-perl5lib` | `BEAD_KEEP_PERL5LIB` | `false` | Append shell `PERL5LIB` instead of dropping it |
 | `[[audit.ignore]]` | (none — `bead.toml` only) | empty | `{ id, reason, until? }` |
 
-Unknown keys fail with `path:line`. Keys that weaken security (`no-integrity`, `no-audit`, `audit.disable`, `force`) or execute commands (hooks) are explicitly refused. Per-machine and diagnostic variables (`BEAD_HOME`, `BEAD_CACHE_DIR`, `BEAD_TOOL_BIN_DIR`, `BEAD_PERL`, `BEAD_NO_AUDIT`, `BEAD_NO_INTEGRITY`, `BEAD_TRACE`, `BEAD_EVENTS`, proxies, `SSL_CERT_FILE`, `SSL_CERT_DIR`) stay out of `bead.toml`.
+Unknown keys fail with `path:line`. Keys that weaken security (`no-integrity`, `no-audit`, `audit.disable`, `force`) or execute commands (hooks) are explicitly refused. Per-machine and diagnostic variables (`BEAD_HOME`, `BEAD_CACHE_DIR`, `BEAD_LOG_DIR`, `BEAD_TOOL_BIN_DIR`, `BEAD_PERL`, `BEAD_NO_AUDIT`, `BEAD_NO_INTEGRITY`, `BEAD_TRACE`, `BEAD_EVENTS`, proxies, `SSL_CERT_FILE`, `SSL_CERT_DIR`) stay out of `bead.toml`.
 
 `Ctx` (`context.rs`) holds resolved project settings per install. Six settings needed below the project layer—`disable`, `perl_download`, `cooldown`, `timeouts`, `retries`, and `index_max_age`—are bundled in `Settings` (`settings.rs`) and handed down through `Options::settings` (non-project callers use `Settings::env()`). `Settings::check` validates the cooldown, retries, index age and timeouts: the environment's at startup, `bead.toml`'s once it's read. Nothing of a project's `bead.toml` is process-wide. Distroprefs dirs pass via `Options::prefs_dirs`.
 
@@ -614,7 +615,7 @@ Unknown keys fail with `path:line`. Keys that weaken security (`no-integrity`, `
 
 The engine doesn't print. It emits typed `event::Event` values through `log::Job` (`Resolved { module, dist, pathname, uri }`, `Working`, `Started(Step)`, `Ended`, `Failed`, `UsingArtifact`, `WaitingForBuild`, `Finished`, `Message`, plus typed lookup events `Resolving`, `ResolveFailed`, `Satisfied`). Post-engine lines (`Installed`, `Summary`, `RolledOut`, `Failures`) go through `event::report(ev)`, outside any job (job 0), and don't enter `build.log`.
 
-- **`build.log` (`log.rs`)**: Always written in `cpanm` text format, whatever the renderer. After the header, `Engine::run_header` logs redacted settings and relevant env vars (`log::env_for_log`, stripping URL credentials and secret-like values).
+- **Build logs (`log.rs`)**: Always written in `cpanm` text format, whatever the renderer. Each run has a `build.log`: after the header, `Engine::run_header` logs redacted settings and relevant env vars (`log::env_for_log`, stripping URL credentials and secret-like values), then every job's events, the run's timeline. Each dist the run builds gets its own log beside it (`log::DistLog`, `<Dist-Ver>.log`, or the directory's name for a directory or git source), opened when its fetch or build starts (`Engine::open_dist_log`) and appended to if the run builds it again. The scheduler makes the task's log current for each of its steps (`log::DistScope`, a thread-local), so `Logger::log` and `Logger::stream` (a command's output, `runner.rs`) write into the dist's log, and an event's text goes into both. Under `-j N` no dist's output interleaves with another's. A step's output is kept to its first 1 MiB and last 4 MiB (`runner.rs`). Failure messages (`See … for details`, the project errors' `build log:` line, and the `--show-logs` tail's last line) name the failing dist's log (`Logger::current_path`, `Engine::failed_logs`). No link points at the last run: runs at once would race for it, and a later run would take it from the failure it pointed at. `BEAD_LOG_DIR` puts a run's logs in a directory of its own there, for CI to upload.
 - **Renderers (`event.rs`)**:
   - `Cpanm`: `-v` (cpanm-style step lines) and `-vv` (the commands' output too), on stderr.
   - `Live`: main CLI on a terminal (`event::live_wanted`), redrawing one stderr status line every 80ms; cleared on `Sink::finish`, `event::above_line`, and signals.
@@ -663,7 +664,7 @@ Refused, with the replacement named: cpanm's `-U`, `--reinstall`, `--look`, `--i
 
 The front ends used to be reimplementations of each tool with its own wording, exit statuses and files. Running one now does what its main-CLI form does:
 
-- **Output**: the main CLI's status line and summary, not cpanm's `Successfully installed`, Carmel's `--->` lines or cpm's `DONE`; errors start with `error:`. `build.log` is written as lines arrive, not in cpanm-reporter's per-dist blocks.
+- **Output**: the main CLI's status line and summary, not cpanm's `Successfully installed`, Carmel's `--->` lines or cpm's `DONE`; errors start with `error:`. Each dist's log is written as lines arrive, not in cpanm-reporter's per-dist blocks.
 - **Exit statuses**: the main CLI's (1 for a failed install, 2 for a usage error), not Carmel's 255 or Carton's.
 - **Files**: no `.carmel/MySetup.pm`; `local/` is a main-CLI rollout (`bead install --local`), and the snapshot gets its `cpanfile.snapshot.sha256`.
 - **Resolution**: the main CLI's, with `bead.toml`, `BEAD_INDEX` and `BEAD_DEFAULT_INDEX` in effect, and releases too new for the cpanfile's `requires 'perl'` passed over (the front ends went by the running perl).

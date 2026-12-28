@@ -71,9 +71,10 @@ remain are to be rewritten the same way as each feature lands.
 ## What bead has to provide for these tests
 
 - `bead cpanm|carmel|cpm <args>`: the compatibility front ends.
-- cpanm mode: work dirs in `$PERL_CPANM_HOME`, with `latest-build/build.log` holding the
-  cpanm log lines the tests assert on (`Checking if you have ...`, `Found X ... doesn't satisfy`,
-  `installed Foo-1.0`, `Unlink: ...`, ...).
+- Build logs in `$BEAD_HOME/work/<run>/`: `build.log` and each dist's `<Dist-Ver>.log`, holding
+  the cpanm log lines the tests assert on (`Checking if you have ...`, `Found X ... doesn't satisfy`,
+  `installed Foo-1.0`, `Unlink: ...`, ...). `Bead::Test::last_run_log` reads the last run's
+  (the real cpanm's `latest-build/build.log` with `BEAD_TEST_IMPL=orig`).
 - `bead debug find-build <Module> <requirement>`: prints the build-cache directory of the
   newest build that matches (the Carmel tests use it to delete an artifact).
 - `bead carmel exec` provides a compatible `Carmel::Preload`.

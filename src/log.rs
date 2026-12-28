@@ -1,20 +1,72 @@
-//! build.log and the jobs' events. A job's events go through its Logger: their text into
-//! build.log, and to the renderer (src/event.rs) for the terminal. A command's output goes
-//! into build.log as it arrives, whole lines at a time (runner.rs), so what a step printed
-//! is there even when the step never closes its output; parallel builds' lines interleave.
+//! The build logs and the jobs' events. A run has a build.log of its own, with its header
+//! and every job's events (the run's timeline), and each dist it builds has a log of its own
+//! beside it (`DistLog`, `Foo-1.0.log`): that dist's events and the output of its commands,
+//! nothing of another dist's. A job's events go through its Logger: their text into
+//! build.log, and into the dist's log while one of its steps runs (`DistScope`), and to the
+//! renderer (src/event.rs) for the terminal. A command's output goes into the dist's log
+//! (build.log, outside a dist's step) as it arrives, whole lines at a time (runner.rs), so
+//! what a step printed is there even when the step never closes its output.
 
+use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::event::{Event, Level, Sink, Step};
+use crate::event::{Event, Failure, Level, Sink, Step};
 
-static FAILURES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static FAILURES: Mutex<Vec<Failure>> = Mutex::new(Vec::new());
 
-/// The failed steps so far: (what was being done, command and output tail).
-pub fn take_failures() -> Vec<(String, String)> {
+/// The failed steps so far: what was being done, the command and its output's tail, and
+/// the log it's in.
+pub fn take_failures() -> Vec<Failure> {
     std::mem::take(&mut *FAILURES.lock().unwrap())
+}
+
+/// One dist's build log in the run's log directory (`Foo-1.0.log`): its events and its
+/// commands' output, appended to when the run builds the dist again
+pub struct DistLog {
+    /// the dist (`Foo-1.0`)
+    pub name: String,
+    pub path: PathBuf,
+    file: Arc<Mutex<File>>,
+}
+
+impl DistLog {
+    pub fn open(name: &str, path: &Path) -> std::io::Result<DistLog> {
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        Ok(DistLog { name: name.to_string(), path: path.to_path_buf(), file: Arc::new(Mutex::new(file)) })
+    }
+}
+
+thread_local! {
+    /// The log of the dist whose step this thread runs
+    static DIST: RefCell<Option<Arc<DistLog>>> = const { RefCell::new(None) };
+}
+
+/// While it lives, this thread's output and events go into `log` (a dist's step); dropped,
+/// what was current before is again
+pub struct DistScope(Option<Arc<DistLog>>);
+
+impl DistScope {
+    pub fn enter(log: Option<Arc<DistLog>>) -> DistScope {
+        DistScope(DIST.replace(log))
+    }
+}
+
+impl Drop for DistScope {
+    fn drop(&mut self) {
+        DIST.set(self.0.take());
+    }
+}
+
+/// The dist log this thread writes into from now on, until the step's `DistScope` ends
+pub fn set_dist_log(log: Option<Arc<DistLog>>) {
+    DIST.set(log);
+}
+
+fn current_dist() -> Option<Arc<DistLog>> {
+    DIST.with_borrow(|d| d.clone())
 }
 
 /// Report the failed steps at the end of a run (event::Event::Failures): their log tails when
@@ -28,10 +80,10 @@ pub fn print_failures(force: Option<bool>, settings: &crate::settings::Settings)
         // by step: the second pass's tail differs in its work dir
         static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let mut shown = SHOWN.lock().unwrap();
-        failures.retain(|(step, _)| {
-            let new = !shown.contains(step);
+        failures.retain(|f| {
+            let new = !shown.contains(&f.step);
             if new {
-                shown.push(step.clone());
+                shown.push(f.step.clone());
             }
             new
         });
@@ -44,10 +96,13 @@ pub fn print_failures(force: Option<bool>, settings: &crate::settings::Settings)
 }
 
 pub struct Logger {
+    /// the run's build.log
     pub path: PathBuf,
     file: Arc<Mutex<File>>,
     pub verbose: bool,
     sink: Box<dyn Sink>,
+    /// the dists whose jobs failed while their log was current, and their logs
+    failed: Mutex<Vec<(String, PathBuf)>>,
 }
 
 impl Logger {
@@ -64,7 +119,17 @@ impl Logger {
 
     fn with_sink(path: &Path, verbose: bool, sink: Box<dyn Sink>) -> std::io::Result<Logger> {
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
-        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink })
+        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink, failed: Mutex::new(vec![]) })
+    }
+
+    /// The log a failure on this thread is in: the dist's whose step runs, else build.log
+    pub fn current_path(&self) -> PathBuf {
+        current_dist().map_or_else(|| self.path.clone(), |d| d.path.clone())
+    }
+
+    /// The dists that failed so far, each with its own log
+    pub fn failed_dists(&self) -> Vec<(String, PathBuf)> {
+        self.failed.lock().unwrap().clone()
     }
 
     /// The run is over: a status line is cleared, so what's printed next starts on a clean
@@ -73,9 +138,22 @@ impl Logger {
         self.sink.finish();
     }
 
-    /// Raw text into build.log only (a command's output, notes for the log), passwords in
-    /// URLs masked
+    /// Raw text into the log only (a command's output, notes for the log), passwords in
+    /// URLs masked: the dist's log during its step, else build.log
     pub fn log(&self, msg: &str) {
+        let masked = masked(msg);
+        let b = masked.as_deref().unwrap_or(msg).as_bytes();
+        match current_dist() {
+            Some(d) => {
+                let _ = d.file.lock().unwrap().write_all(b);
+            }
+            None => self.write(b),
+        }
+    }
+
+    /// Raw text into build.log, during a dist's step too (what isn't the dist's: an index
+    /// that didn't load)
+    pub fn log_run(&self, msg: &str) {
         let masked = masked(msg);
         self.write(masked.as_deref().unwrap_or(msg).as_bytes());
     }
@@ -84,10 +162,11 @@ impl Logger {
         let _ = self.file.lock().unwrap().write_all(b);
     }
 
-    /// A handle that writes into build.log from another thread, one that may outlive the
-    /// step it reads for (runner.rs: a process the step left running keeps printing)
+    /// A handle that writes into the log `log` would from another thread, one that may
+    /// outlive the step it reads for (runner.rs: a process the step left running keeps
+    /// printing)
     pub fn stream(&self) -> LogStream {
-        LogStream { file: self.file.clone() }
+        LogStream { file: current_dist().map_or_else(|| self.file.clone(), |d| d.file.clone()) }
     }
 
     /// An event: its text into build.log, and to the renderer, with passwords and tokens in
@@ -151,14 +230,28 @@ impl Logger {
     }
 
     fn emit_masked(&self, job: u64, ev: &Event) {
-        if let Event::Failed { step, msg, log: Some(tail), .. } = ev {
-            let label = step.map(Step::label).unwrap_or_else(|| msg.trim_end().to_string());
-            FAILURES.lock().unwrap().push((label, tail.to_string()));
+        let dist = current_dist();
+        if let Event::Failed { step, msg, log, .. } = ev {
+            if let Some(tail) = log {
+                let step = step.map(Step::label).unwrap_or_else(|| msg.trim_end().to_string());
+                FAILURES.lock().unwrap().push(Failure { step, tail: tail.to_string(), log: Some(self.current_path()) });
+            }
+            if let Some(d) = &dist {
+                let mut failed = self.failed.lock().unwrap();
+                if !failed.iter().any(|(n, _)| n == &d.name) {
+                    failed.push((d.name.clone(), d.path.clone()));
+                }
+            }
         }
         let mut text = String::new();
         crate::event::log_text(ev, &mut text);
         if !text.is_empty() {
-            self.log(&text);
+            // the run's timeline, and the dist's own log
+            self.log_run(&text);
+            if let Some(d) = &dist {
+                let masked = masked(&text);
+                let _ = d.file.lock().unwrap().write_all(masked.as_deref().unwrap_or(&text).as_bytes());
+            }
         }
         self.sink.emit(job, ev);
     }
@@ -172,7 +265,7 @@ impl Logger {
     }
 }
 
-/// build.log, for a step's output read on its own thread (`Logger::stream`)
+/// A dist's log (or build.log), for a step's output read on its own thread (`Logger::stream`)
 #[derive(Clone)]
 pub struct LogStream {
     file: Arc<Mutex<File>>,
@@ -207,11 +300,13 @@ pub struct Job {
     pub build_lock: Option<crate::store::BuildLock>,
     /// the dist's tests failed (and it isn't installed anyway, as -f would)
     pub tests_failed: bool,
+    /// the dist's own build log, which its steps write into once it's known
+    pub dist_log: Option<Arc<DistLog>>,
 }
 
 impl Job {
     pub fn new(log: &std::sync::Arc<Logger>) -> Job {
-        Job { log: log.clone(), id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![], pref: None, build_lock: None, tests_failed: false }
+        Job { log: log.clone(), id: crate::event::next_job_id(), step: None, closure: vec![], providers: vec![], configure_args: None, build_env: vec![], pref: None, build_lock: None, tests_failed: false, dist_log: None }
     }
 
     pub fn emit(&self, ev: &Event) {
@@ -247,7 +342,7 @@ impl Job {
     /// its output tail goes in the failure list under `step`
     pub fn record_failure(&mut self, step: &str) {
         if let Some(tail) = crate::runner::take_last_failure() {
-            FAILURES.lock().unwrap().push((step.to_string(), tail));
+            FAILURES.lock().unwrap().push(Failure { step: step.to_string(), tail, log: Some(self.log.current_path()) });
         }
     }
 

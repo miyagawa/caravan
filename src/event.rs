@@ -349,7 +349,18 @@ pub enum Event<'a> {
     RolledOut { into: &'a Path, dists: &'a [(String, Vec<std::path::PathBuf>)], lines: RolloutLines },
     /// the failed steps (what was being done, the command and its output's end) at the end of
     /// a run; `tails`: their log tails are shown; `hint`: say how to narrow it down
-    Failures { failures: &'a [(String, String)], tails: bool, hint: bool },
+    Failures { failures: &'a [Failure], tails: bool, hint: bool },
+}
+
+/// A failed step, for the list at the end of a run (`Event::Failures`)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// what was being done ("Building Foo-1.0")
+    pub step: String,
+    /// the command and its output's end
+    pub tail: String,
+    /// the build log with all of it: the dist's own
+    pub log: Option<std::path::PathBuf>,
 }
 
 /// What a rollout prints on the terminal
@@ -510,16 +521,19 @@ fn rollout_text(into: &Path, arts: &[(String, Vec<std::path::PathBuf>)], lines: 
 
 /// The failed steps' log tails, each under a header, and with `hint` how to narrow a failure
 /// down
-fn failures_text(failures: &[(String, String)], tails: bool, hint: bool) -> String {
+fn failures_text(failures: &[Failure], tails: bool, hint: bool) -> String {
     let mut out = String::new();
     if tails {
-        for (step, tail) in failures.iter() {
+        for Failure { step, tail, log } in failures.iter() {
             // a step named by its failure ("Installing the dependencies failed: Foo failed")
             // isn't failed twice
             let failed = if step.contains("failed") { "" } else { " failed" };
             out.push_str(&format!("{step}{failed}. The end of its build log:\n"));
             for l in tail.lines() {
                 out.push_str(&format!("  | {l}\n"));
+            }
+            if let Some(log) = log {
+                out.push_str(&format!("  build log: {}\n", log.display()));
             }
         }
     }
@@ -613,10 +627,10 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
 
 /// The main CLI's hint for a build that macOS's hardened runtime stopped: /usr/bin/perl
 /// won't load a library by a relative path (Term::ReadKey's tests, through blib)
-fn hardened_hint(failures: &[(String, String)]) -> Option<&'static str> {
+fn hardened_hint(failures: &[Failure]) -> Option<&'static str> {
     failures
         .iter()
-        .any(|(_, tail)| tail.contains("relative path not allowed in hardened program"))
+        .any(|f| f.tail.contains("relative path not allowed in hardened program"))
         .then_some("! macOS's /usr/bin/perl can't load this build's library (hardened runtime): use a perl of your own, `bead perl install 5.44` and `bead perl pin 5.44`\n")
 }
 
@@ -819,7 +833,7 @@ impl Json {
                 json!({"event": "rolled_out", "lib": into.display().to_string(), "dists": dists})
             }
             Event::Failures { failures, .. } => {
-                let failures: Vec<serde_json::Value> = failures.iter().map(|(step, log)| json!({"step": step, "log": log})).collect();
+                let failures: Vec<serde_json::Value> = failures.iter().map(|f| json!({"step": f.step, "log": f.tail, "log_file": f.log.as_ref().map(|p| p.display().to_string())})).collect();
                 json!({"event": "failures", "failures": failures})
             }
         };
@@ -1317,11 +1331,13 @@ mod tests {
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installing Foo-1.0 to /x/local\n", "the files with -vv only");
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Count };
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Copied 1 dist into /x/local\n");
-        let failures = [("Building Foo-1.0".to_string(), "make\nError 1\n".to_string())];
+        let f = |step: &str, tail: &str| Failure { step: step.to_string(), tail: tail.to_string(), log: None };
+        let failures = [Failure { log: Some("/w/1.2/Foo-1.0.log".into()), ..f("Building Foo-1.0", "make\nError 1\n") }];
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
-        assert_eq!(main_cli_report_text(&ev).unwrap().0, "Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n");
+        assert_eq!(main_cli_report_text(&ev).unwrap().0, "Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n  build log: /w/1.2/Foo-1.0.log\n");
         assert_eq!(Json::value(0, &ev)["failures"][0]["step"], "Building Foo-1.0");
-        let failures = [("Installing the dependencies failed: Bar failed".to_string(), "make\n".to_string())];
+        assert_eq!(Json::value(0, &ev)["failures"][0]["log_file"], "/w/1.2/Foo-1.0.log");
+        let failures = [f("Installing the dependencies failed: Bar failed", "make\n")];
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
         // a step named by its failure isn't failed twice
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installing the dependencies failed: Bar failed. The end of its build log:\n  | make\n");
@@ -1330,11 +1346,11 @@ mod tests {
         assert!(failures_text(&failures, false, true).contains("BEAD_DISABLE=all"));
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "");
         // a build macOS's hardened runtime stopped: the main CLI says to use another perl
-        let failures = [("Building Term-ReadKey-2.38".to_string(), "Can't load 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' for module Term::ReadKey: dlopen(blib/arch/auto/Term/ReadKey/ReadKey.bundle, 0x0001): tried: 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' (relative path not allowed in hardened program)\n".to_string())];
+        let failures = [f("Building Term-ReadKey-2.38", "Can't load 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' for module Term::ReadKey: dlopen(blib/arch/auto/Term/ReadKey/ReadKey.bundle, 0x0001): tried: 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' (relative path not allowed in hardened program)\n")];
         assert!(hardened_hint(&failures).is_some_and(|h| h.contains("bead perl install")));
         let ev = Event::Failures { failures: &failures, tails: false, hint: false };
         assert!(main_cli_report_text(&ev).unwrap().0.contains("macOS's /usr/bin/perl can't load"));
-        assert_eq!(hardened_hint(&[("Building Foo-1.0".to_string(), "make\nError 1\n".to_string())]), None);
+        assert_eq!(hardened_hint(&[f("Building Foo-1.0", "make\nError 1\n")]), None);
     }
 
     #[test]

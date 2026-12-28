@@ -40,7 +40,7 @@ for my $case (["Fail", 0, qr/Do not load me/], ["One", 1, qr/Can't locate t.Foo\
     my($name, $inc, $wrong) = @$case;
     my $module = "CPAN::Test::Dummy::Perl5::UseUnsafeINC::$name";
     $app->run_ok("lib", "install", "-L", "inc$inc", "-t", "--dev", $module);
-    my $log = $app->dir->child(".state/bead-home/build.log")->slurp;
+    my $log = $app->build_log;
     like $log, qr/Distribution opts in x_use_unsafe_inc: $inc/, "$name: x_use_unsafe_inc $inc";
     unlike $log, $wrong, "$name: its tests see \@INC as it asked";
     ok defined $version->("inc$inc", $module), "$name: tests pass, and it's installed";

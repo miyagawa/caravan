@@ -124,7 +124,8 @@ if step "cargo build --release" cargo build --release; then
 fi
 
 if [ "$fail" = 1 ]; then
-  find tests/.tmp -name build.log 2>/dev/null | tar -cf /out/build-logs.tar -T - 2>/dev/null
+  # each run's build.log and the dists' logs beside it
+  find tests/.tmp -path '*/work/*' -name build.log 2>/dev/null | while read -r f; do ls "${f%/build.log}"/*.log; done | tar -cf /out/build-logs.tar -T - 2>/dev/null
 fi
 if [ -d tests/.tmp/cache ]; then
   rm -rf /cache/downloads.new && cp -a tests/.tmp/cache /cache/downloads.new \

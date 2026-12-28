@@ -18,7 +18,7 @@ my $dist = sub {
     "./$name";
 };
 my $plan = sub { $app->run("lib", "install", "-L", "lib", "--dry-run", @_); $app->stdout };
-my $log = sub { $app->dir->child(".state/bead-home/build.log")->slurp };
+my $log = sub { $app->build_log };
 
 # nothing is installed, and the plan names each dist with its PAUSE path
 my $out = $plan->("Try::Tiny");

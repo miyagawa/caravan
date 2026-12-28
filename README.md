@@ -194,7 +194,7 @@ See [Aliases](#aliases-for-cpanm-cpm-carton-and-carmel) and [Switching from Cart
 
 ## Everyday tasks
 
-Project commands search for `cpanfile` in the current directory and its parents, stopping at the Git root. The commands that install (`install`, `add`, `remove`, `update`, `test-deps`, `run`, and `lib install`) take `-q` (errors only), `-v` (per-distribution steps), and `-vv` (full build output), before or after the command name (`bead -q install`). Each run's full build log is in `~/.bead/work/`, linked from `~/.bead/build.log`.
+Project commands search for `cpanfile` in the current directory and its parents, stopping at the Git root. The commands that install (`install`, `add`, `remove`, `update`, `test-deps`, `run`, and `lib install`) take `-q` (errors only), `-v` (per-distribution steps), and `-vv` (full build output), before or after the command name (`bead -q install`). Each run's build logs are in `~/.bead/work/<run>/`: `build.log` for the run, and one log for each distribution it builds, such as `DBD-SQLite-1.76.log`. A failure names its distribution's log. Set `BEAD_LOG_DIR` to put the logs somewhere else, for CI to upload.
 
 Run `bead help COMMAND` or `man bead-COMMAND` for the complete option list of any command below.
 
