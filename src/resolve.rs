@@ -328,6 +328,9 @@ pub(crate) struct Resolver<'a> {
     pub(crate) subst: std::cell::RefCell<BTreeMap<String, BTreeMap<String, String>>>,
     /// of `subst`, the dists the last pass reached and left to core
     pub(crate) on_core: std::cell::RefCell<BTreeSet<String>>,
+    /// bead update NAME's pinned modules (`App::repin`): a release is taken for them though
+    /// core satisfies the update's minimum, which rules the old pin out
+    pub(crate) repin: HashSet<String>,
 }
 
 /// A requirement on a module that nothing asked for, which narrows it wherever it's asked
@@ -919,7 +922,7 @@ impl<'a> Resolver<'a> {
                 let dv = d.provides.get(module).cloned().flatten().unwrap_or_else(|| "0".into());
                 Version::parse(&dv).unwrap_or_else(Version::zero) > Version::parse(core_v).unwrap_or_else(Version::zero)
             }
-            None => false,
+            None => self.repin.contains(module),
         }
     }
 
@@ -1055,6 +1058,7 @@ mod resolver_tests {
             keep_pins: false,
             subst: Default::default(),
             on_core: Default::default(),
+            repin: HashSet::new(),
         }
     }
 

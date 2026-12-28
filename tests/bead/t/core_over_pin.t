@@ -94,7 +94,7 @@ subtest "a pin older than this perl's core: core is used, the snapshot is kept" 
     $app->run_ok("install", "--local");
     ok !-e $app->dir->child('local/lib/perl5/Text/Balanced.pm'), "--local doesn't copy the pin";
     $app->run_ok("update");
-    is $digest->($app), $before, "bead update keeps the pin";
+    is $digest->($app), $before, "bead update with nothing newer keeps the pin";
 };
 
 subtest "no requires 'perl': a pin made on an older perl stays in the snapshot" => sub {
@@ -176,27 +176,74 @@ subtest "a requirement core's version doesn't meet keeps the pin" => sub {
     ok -e $app->dir->child('local/lib/perl5/Text/Balanced.pm'), "--local copies it";
 };
 
-subtest "bead update keeps a pin core is used in place of; naming it re-picks it" => sub {
+subtest "bead update moves a pin core is used in place of, as on any perl" => sub {
     my $app = $new->("requires 'perl', '5.008001';\nrequires 'Text::Balanced', '1.96';\n");
     $app->run_ok("install");
-    my $before = $digest->($app);
+    my $other = $copy->($app);
     $index->(qw(tb9901 tpw app cap other));
     $app->run_ok("update");
-    is $digest->($app), $before, "CPAN has 99.01: a plain update keeps 1.97, as core meets every requirement";
-    $app->run_ok("update", "Text::Balanced");
-    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Text-Balanced-99\.01$/m, "bead update Text::Balanced takes 99.01";
+    my $snap = $app->dir->child('cpanfile.snapshot')->slurp;
+    like $snap, qr/^  Text-Balanced-99\.01$/m, "CPAN has 99.01: a plain update takes it, as on the floor perl";
     is $loads->($app, "Text::Balanced"), "99.01", "newer than core: exec loads it";
     SKIP: {
-        skip "this perl's core Text::Balanced isn't newer than 2.01", 2 unless version->parse($core) > version->parse("2.01");
+        my $root = $ENV{PLENV_ROOT} || "$ENV{HOME}/.plenv";
+        my ($perl) = grep { my $v = `$_ -e 'print \$]'`; $v >= 5.024 && $v != $] } sort glob "$root/versions/5.*/bin/perl";
+        skip "needs a second perl 5.24 or newer in plenv", 1 unless $perl;
+        local $ENV{BEAD_PERL} = $perl;
+        $other->run_ok("update");
+        is $other->dir->child('cpanfile.snapshot')->slurp, $snap, "the same update on $perl writes the same snapshot";
+    }
+    SKIP: {
+        skip "this perl's core Text::Balanced isn't newer than 2.01", 4 unless version->parse($core) > version->parse("2.01");
         my $app = $new->("requires 'perl', '5.008001';\nrequires 'Text::Balanced', '1.96';\n");
         $index->(qw(tb197 tpw app cap other));
         $app->run_ok("install");
         $index->(qw(tb201 tpw app cap other));
-        $app->run_ok("update", "Text::Balanced");
-        like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Text-Balanced-2\.01$/m, "a named update takes 2.01, older than core";
+        $app->run_ok("update");
+        like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Text-Balanced-2\.01$/m, "a plain update takes 2.01, older than core";
         is $loads->($app, "Text::Balanced"), $core, "and core is still used in place of it";
+        my $before = $digest->($app);
+        $app->run_ok("update", "Text::Balanced");
+        like $app->stderr, qr/^Text::Balanced is up to date: Text-Balanced-2\.01 is the newest release/m, "naming it then: up to date" or diag $app->stderr;
+        is $digest->($app), $before, "and unchanged";
     }
     $index->(qw(tb197 tpw app cap other));
+};
+
+subtest "no requires 'perl': bead update moves the pin, though core satisfies the new minimum" => sub {
+    plan skip_all => "this perl's core Text::Balanced isn't newer than 2.01" unless version->parse($core) > version->parse("2.01");
+    my $app = $new->("requires 'perl', '5.008001';\nrequires 'Text::Balanced', '1.96';\n");
+    $app->run_ok("install");
+    # as if written on 5.8.1, where core doesn't satisfy it
+    $app->write_cpanfile("requires 'Text::Balanced', '1.96';\n");
+    my $plain = $copy->($app);
+    $index->(qw(tb201 tpw app cap other));
+    $app->run_ok("update", "Text::Balanced");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Text-Balanced-2\.01$/m, "bead update Text::Balanced pins 2.01" or diag $app->dir->child('cpanfile.snapshot')->slurp;
+    is $loads->($app, "Text::Balanced"), $core, "core is used in place of it";
+    $plain->run_ok("update");
+    like $plain->dir->child('cpanfile.snapshot')->slurp, qr/^  Text-Balanced-2\.01$/m, "so does a plain update" or diag $plain->dir->child('cpanfile.snapshot')->slurp;
+    $index->(qw(tb197 tpw app cap other));
+};
+
+subtest "bead update that leaves the pin as it is doesn't fetch it" => sub {
+    my $app = $new->("requires 'perl', '5.008001';\nrequires 'Text::Balanced', '1.96';\n");
+    $app->run_ok("install");
+    my $before = $digest->($app);
+    my $gone = $authors->child("Text-Balanced-1.97.tar.gz");
+    $gone->move("$gone.away");
+    my $cold = $copy->($app);
+    $cold->run("update", "Text::Balanced");
+    my ($named_exit, $named_err) = ($cold->exit_code, $cold->stderr);
+    my $named_digest = $digest->($cold);
+    $cold->run("update");
+    $gone->sibling("Text-Balanced-1.97.tar.gz.away")->move($gone);
+    is $named_exit, 0, "bead update Text::Balanced on a clean machine, without the pin's archive" or diag $named_err;
+    like $named_err, qr/^Text::Balanced is up to date: Text-Balanced-1\.97 is the newest release/m, "says it's up to date";
+    is $named_digest, $before, "and changes nothing";
+    is $cold->exit_code, 0, "a plain update too" or diag $cold->stderr;
+    is $digest->($cold), $before, "unchanged";
+    is $loads->($cold, "Text::Balanced"), $core, "exec loads core's";
 };
 
 subtest "a requirement the floor's core satisfies pins nothing" => sub {
