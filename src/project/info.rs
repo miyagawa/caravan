@@ -311,11 +311,6 @@ impl App {
                 if let Some(p) = &pathname {
                     info.sha256 = read_integrity(&self.integrity_path()).ok().and_then(|m| m.get(p).cloned());
                 }
-                let mut next = vec![format!("bead tree --invert {module} for each chain")];
-                if !outdated && owner.is_some() {
-                    next.push(format!("bead info --outdated {module} for newer releases"));
-                }
-                info.notes.push(next.join("; "));
             }
         }
         info.print(json, all);

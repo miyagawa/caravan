@@ -343,7 +343,6 @@ provides:   74 packages (--all)
 build:      ~/.bead/builds/5.42.3-darwin-2level/MIYAGAWA/Plack-1.0057
 local:      local/lib/perl5/Plack.pm
 sha256:     01cfe0362767
-note: bead tree --invert Plack for each chain; bead info --outdated Plack for newer releases
 ```
 
 For a module that isn't the dist's main module, the header and the provides line change:

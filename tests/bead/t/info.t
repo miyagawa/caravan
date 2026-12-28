@@ -43,7 +43,7 @@ subtest 'a pinned module' => sub {
     like $out, qr/^provides:   2 packages \(--all lists them\)$/m;
     like $out, qr{^build:      \S+/builds/\S+/BEADTEST/Bead-Test-Info-1\.0$}m;
     like $out, qr/^sha256:     [0-9a-f]{12}$/m;
-    like $out, qr/^note: bead tree --invert Bead::Test::Info for each chain; bead info --outdated Bead::Test::Info for newer releases$/m;
+    unlike $out, qr/^note:/m, "no notes for a pinned, built dist";
     is $app->stderr, "", "nothing on stderr";
 
     $app->run_ok("info", "--all", "Bead::Test::Info");
