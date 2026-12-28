@@ -1247,7 +1247,6 @@ impl App {
         };
         let defaults = crate::options::Options::default();
         let opts = crate::options::Options {
-            quiet: !self.verbose,
             jobs: po.jobs.map(|j| j.max(1)).unwrap_or(defaults.jobs),
             force: po.force,
             force_flag: po.force_flag,
@@ -1280,7 +1279,6 @@ impl App {
             rebuild,
             no_summary: true,
             // the main CLI: its output levels; -vv streams the builds' output
-            ui: crate::event::Ui::MainCli,
             // a project command's error says why (`App::explain_missing`)
             fetch_failures_explained: true,
             verbose: crate::event::verbosity() == Some(crate::event::Verbosity::Raw),
@@ -2934,7 +2932,7 @@ impl App {
     /// An event after the engine's run, rendered as the run's are (the main CLI: the
     /// status line's summary)
     fn report(&self, ev: &crate::event::Event) {
-        crate::event::report(self.verbose, crate::event::Ui::MainCli, ev);
+        crate::event::report(ev);
     }
 
     /// local/ is one cpanfile's: another of the project's cpanfiles doesn't replace it

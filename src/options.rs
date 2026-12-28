@@ -27,7 +27,6 @@ pub struct Options {
     pub force: bool,
     pub sudo: bool,
     pub verbose: bool,
-    pub quiet: bool,
     pub interactive: bool,
     pub mirrors: Vec<String>,
     pub mirror_only: bool,
@@ -106,10 +105,6 @@ pub struct Options {
     pub auto_cleanup: u64,
     /// the caller reports what was installed (the main CLI)
     pub no_summary: bool,
-    /// the main CLI's renderers, by `event::verbosity` (the status line on a terminal, a
-    /// summary otherwise, cpanm's step lines with -v), or a front end's (cpanm's lines);
-    /// and whose wording the engine's own errors take (`Ui::full_stop`)
-    pub ui: crate::event::Ui,
     /// the caller says why a fetch failed, once, after the run (a main CLI project command's
     /// error): the failed step is marked without the reason, and only where steps are shown
     pub fetch_failures_explained: bool,
@@ -154,7 +149,6 @@ impl Default for Options {
             force: false,
             sudo: false,
             verbose: false,
-            quiet: false,
             interactive: false,
             mirrors: vec![],
             mirror_only: false,
@@ -197,7 +191,6 @@ impl Default for Options {
             scan_requirements: false,
             auto_cleanup: 7,
             no_summary: false,
-            ui: crate::event::Ui::Compat,
             fetch_failures_explained: false,
             save_dists: None,
             skip_configure: false,
@@ -248,11 +241,11 @@ pub fn expand_tilde(p: &str) -> String {
 
 impl Options {
     /// The step timeouts: the command line's, else the settings' (BEAD_*_TIMEOUT, bead.toml);
-    /// with neither, the main CLI configures for up to 300s without output, the front ends 60s
+    /// with neither, a configure runs for up to 300s without output
     pub fn timeouts(&self) -> crate::settings::Timeouts {
         let t = self.settings.timeouts();
         crate::settings::Timeouts {
-            configure: self.configure_timeout.unwrap_or(if self.ui == crate::event::Ui::MainCli && !self.settings.configure_timeout_given() { crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT } else { t.configure }),
+            configure: self.configure_timeout.unwrap_or(if !self.settings.configure_timeout_given() { crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT } else { t.configure }),
             build: self.build_timeout.unwrap_or(t.build),
             test: self.test_timeout.unwrap_or(t.test),
         }
@@ -270,11 +263,9 @@ mod tests {
         if std::env::var_os("BEAD_CONFIGURE_TIMEOUT").is_some() {
             return;
         }
-        let mut o = Options::default();
-        assert_eq!(o.timeouts().configure, 60, "a front end keeps cpanm's");
-        o.ui = crate::event::Ui::MainCli;
-        assert_eq!(o.timeouts().configure, crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT, "the main CLI waits longer");
-        let o = Options { ui: crate::event::Ui::MainCli, configure_timeout: Some(30), ..Options::default() };
+        let o = Options::default();
+        assert_eq!(o.timeouts().configure, crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT, "longer than cpanm's 60s");
+        let o = Options { configure_timeout: Some(30), ..Options::default() };
         assert_eq!(o.timeouts().configure, 30, "a flag wins");
     }
 

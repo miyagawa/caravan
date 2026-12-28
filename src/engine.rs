@@ -544,7 +544,7 @@ fn lib_paths_fit(opts: &Options, home: &Path) -> Result<()> {
         libs.push((home.display().to_string(), "bead's home (BEAD_HOME)"));
     }
     match libs.into_iter().find(|(p, _)| p.contains(path_sep())) {
-        Some((p, what)) => anyhow::bail!("{p}: {what} can't have a '{sep}' in its path, which PERL5LIB would split it at. Use a directory without one{stop}", sep = path_sep(), stop = opts.ui.full_stop()),
+        Some((p, what)) => anyhow::bail!("{p}: {what} can't have a '{sep}' in its path, which PERL5LIB would split it at. Use a directory without one", sep = path_sep()),
         None => Ok(()),
     }
 }
@@ -621,7 +621,7 @@ impl Engine {
         prune_work_dirs(&home.join("work"), opts.auto_cleanup);
         let base = new_work_dir(&home.join("work"), now)?;
         let log_path = base.join("build.log");
-        let log = Logger::new(&log_path, opts.quiet, opts.verbose, opts.ui)?;
+        let log = Logger::new(&log_path, opts.verbose)?;
         let latest = home.join("latest-build");
         let _ = crate::platform::remove_link(&latest);
         let _ = crate::platform::symlink_dir(&base, &latest);
@@ -3338,7 +3338,7 @@ impl Engine {
             if job.tests_failed {
                 self.tests_failed.lock().unwrap().extend([stuff.to_string(), distname.clone()]);
             }
-            let msg = failure_message(stuff, &self.log.path.display().to_string(), self.opts.test_only, job.tests_failed, self.opts.ui == crate::event::Ui::MainCli, self.opts.force_flag);
+            let msg = failure_message(stuff, &self.log.path.display().to_string(), self.opts.test_only, job.tests_failed, self.opts.force_flag);
             job.fail(&msg, true);
             DepOutcome::Failed
         };
@@ -3590,15 +3590,10 @@ impl Engine {
             }
         }
         // (with no build script at all, the caller says that instead)
-        // cpanm says it with -v; the main CLI always, naming the dist, as its dependencies
-        // are then left out
+        // always, naming the dist, as its dependencies are then left out
         if warn && (dir.join("Makefile.PL").exists() || dir.join("Build.PL").exists()) {
-            if self.opts.ui == crate::event::Ui::MainCli {
-                let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                job.fail(&format!("{name}: No MYMETA file is found after configure, so its dependencies aren't installed. Its toolchain is too old?"), true);
-            } else {
-                job.fail("No MYMETA file is found after configure. Your toolchain is too old?", false);
-            }
+            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            job.fail(&format!("{name}: No MYMETA file is found after configure, so its dependencies aren't installed. Its toolchain is too old?"), true);
         }
         Ok(vec![])
     }
@@ -3728,11 +3723,10 @@ impl Engine {
         t.1 += 1;
     }
 
-    /// A step timed out: say why, and with the main CLI's output too, where the step's
-    /// failure alone wouldn't tell a timeout from a failure (cpanm's front end keeps it to
-    /// what -q hides, as cpanm does)
+    /// A step timed out: say why, where the step's failure alone wouldn't tell a timeout
+    /// from a failure
     fn timed_out(&self, job: &mut Job, secs: u64) {
-        job.fail(&runner::timeout_message(secs), self.opts.ui == crate::event::Ui::MainCli);
+        job.fail(&runner::timeout_message(secs), true);
     }
 
     /// Run a configure or test command (the step that runs it holds a build slot)
@@ -4445,11 +4439,7 @@ pub fn perl_too_new(want: &str, ceiling: &Version) -> bool {
 /// with --force"; the main CLI's (`main_cli`) says when the tests failed, naming -f only
 /// where the command takes it (`force_flag`), and leaves --force out of a configure or
 /// build failure, which it can't help
-fn failure_message(what: &str, log: &str, test_only: bool, tests_failed: bool, main_cli: bool, force_flag: bool) -> String {
-    if !main_cli {
-        let step = if test_only { "Testing" } else { "Installing" };
-        return format!("{step} {what} failed. See {log} for details. Retry with --force to force install it.");
-    }
+fn failure_message(what: &str, log: &str, test_only: bool, tests_failed: bool, force_flag: bool) -> String {
     if tests_failed {
         let force = if force_flag { " Retry with -f to install it anyway." } else { "" };
         return format!("{what}'s tests failed. See {log} for details.{force}");
@@ -4917,14 +4907,11 @@ mod tests {
 
     #[test]
     fn failure_message_names_force_only_for_tests() {
-        // cpanm's, as it is
-        assert_eq!(failure_message("Foo", "/l", false, false, false, false), "Installing Foo failed. See /l for details. Retry with --force to force install it.");
-        assert_eq!(failure_message("Foo", "/l", false, true, false, false), "Installing Foo failed. See /l for details. Retry with --force to force install it.");
-        // the main CLI: a build failure has no --force
-        assert_eq!(failure_message("Foo", "/l", false, false, true, true), "Installing Foo failed. See /l for details.");
+        // a build failure has no --force
+        assert_eq!(failure_message("Foo", "/l", false, false, true), "Installing Foo failed. See /l for details.");
         // failed tests, with -f where the command takes it
-        assert_eq!(failure_message("Foo", "/l", false, true, true, true), "Foo's tests failed. See /l for details. Retry with -f to install it anyway.");
-        assert_eq!(failure_message("Foo", "/l", false, true, true, false), "Foo's tests failed. See /l for details.");
+        assert_eq!(failure_message("Foo", "/l", false, true, true), "Foo's tests failed. See /l for details. Retry with -f to install it anyway.");
+        assert_eq!(failure_message("Foo", "/l", false, true, false), "Foo's tests failed. See /l for details.");
     }
 
 

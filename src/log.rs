@@ -38,9 +38,8 @@ pub fn print_failures(force: Option<bool>, settings: &crate::settings::Settings)
     }
     if !failures.is_empty() {
         let hint = settings.disable().is_empty();
-        // the same on every terminal renderer; the main CLI gives the hint with -v only
-        let ui = if crate::event::verbosity().is_some() { crate::event::Ui::MainCli } else { crate::event::Ui::Compat };
-        crate::event::report(false, ui, &Event::Failures { failures: &failures, tails, hint });
+        // the same on every terminal renderer; the hint with -v only
+        crate::event::report(&Event::Failures { failures: &failures, tails, hint });
     }
 }
 
@@ -52,10 +51,20 @@ pub struct Logger {
 }
 
 impl Logger {
-    /// `ui`: the main CLI's renderers (the status line on a terminal) or a front end's
-    pub fn new(path: &Path, quiet: bool, verbose: bool, ui: crate::event::Ui) -> std::io::Result<Logger> {
+    /// build.log at `path`, its events on the terminal as the verbosity says (the status
+    /// line on a terminal); `verbose`: a step's output is shown as it runs
+    pub fn new(path: &Path, verbose: bool) -> std::io::Result<Logger> {
+        Logger::with_sink(path, verbose, crate::event::sink())
+    }
+
+    /// build.log at `path` and nothing on the terminal
+    pub fn file_only(path: &Path, verbose: bool) -> std::io::Result<Logger> {
+        Logger::with_sink(path, verbose, Box::new(crate::event::Silent))
+    }
+
+    fn with_sink(path: &Path, verbose: bool, sink: Box<dyn Sink>) -> std::io::Result<Logger> {
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
-        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink: crate::event::sink(quiet, verbose, ui) })
+        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink })
     }
 
     /// The run is over: a status line is cleared, so what's printed next starts on a clean

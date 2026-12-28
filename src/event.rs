@@ -65,7 +65,7 @@ pub fn set_verbosity(v: Verbosity) {
     VERBOSITY.store(v as u8, Ordering::Relaxed);
 }
 
-/// The main CLI's verbosity; None for a front end
+/// The main CLI's verbosity; None before a command sets it
 pub fn verbosity() -> Option<Verbosity> {
     match VERBOSITY.load(Ordering::Relaxed) {
         1 => Some(Verbosity::Quiet),
@@ -385,49 +385,29 @@ pub fn next_job_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Whose output a renderer gives: the main CLI's (bead install, add, ...) or a compatibility
-/// front end's (bead cpanm, cpm, carmel, carton)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ui {
-    MainCli,
-    Compat,
-}
-
-impl Ui {
-    /// The full stop that ends an error message the main CLI shares with the front ends:
-    /// theirs keep it, the main CLI's style has none
-    pub fn full_stop(self) -> &'static str {
-        if self == Ui::Compat { "." } else { "" }
-    }
-}
-
-/// The renderer for a logger: BEAD_EVENTS picks JSON; else for a front end, cpanm's lines
-/// with its tool's -q and -v (`quiet`, `verbose`), or cpm's for the cpm front end; for the
-/// main CLI, by [`verbosity`]: the step lines with -v, the status line on a terminal, else
-/// [`Plain`]
-pub fn sink(quiet: bool, verbose: bool, ui: Ui) -> Box<dyn Sink> {
-    let term: Box<dyn Sink> = if ui == Ui::Compat {
-        Box::new(Cpanm::new(quiet, verbose, Ui::Compat))
-    } else {
-        match verbosity().unwrap_or(Verbosity::Normal) {
-            Verbosity::Raw => Box::new(Cpanm::new(false, true, Ui::MainCli)),
-            Verbosity::Steps => Box::new(Cpanm::new(false, false, Ui::MainCli)),
-            _ if live_wanted() => Box::new(Live::start()),
-            _ => Box::new(Plain),
-        }
+/// The renderer for a logger: BEAD_EVENTS picks JSON; else by [`verbosity`]: the step
+/// lines with -v, the status line on a terminal, else [`Plain`]
+pub fn sink() -> Box<dyn Sink> {
+    let term: Box<dyn Sink> = match verbosity().unwrap_or(Verbosity::Normal) {
+        Verbosity::Raw => Box::new(Cpanm::new(true)),
+        Verbosity::Steps => Box::new(Cpanm::new(false)),
+        _ if live_wanted() => Box::new(Live::start()),
+        _ => Box::new(Plain),
     };
     with_json(term, |s| s)
 }
 
-/// An event from a front end outside the engine's run (a summary, a rollout), rendered as the
-/// run's are
-pub fn report(verbose: bool, ui: Ui, ev: &Event) {
-    let term: Box<dyn Sink> = if ui == Ui::MainCli {
-        Box::new(Plain)
-    } else {
-        Box::new(Cpanm::new(false, verbose, Ui::Compat))
-    };
-    with_json(term, |s| s.emit(0, ev));
+/// A renderer that prints nothing: for a log no events go to (a test suite's, whose lines
+/// are only written to the file)
+pub struct Silent;
+
+impl Sink for Silent {
+    fn emit(&self, _job: u64, _ev: &Event) {}
+}
+
+/// An event outside the engine's run (a summary, a rollout), rendered as the run's are
+pub fn report(ev: &Event) {
+    with_json(Box::new(Plain) as Box<dyn Sink>, |s| s.emit(0, ev));
 }
 
 /// The terminal renderer `term`, or BEAD_EVENTS's JSON in its place or next to it
@@ -511,16 +491,6 @@ fn dists(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-/// A front end's event ([`report`]) on the terminal: the text, and whether it goes to stderr
-fn report_text(ev: &Event, verbose: bool) -> Option<(String, bool)> {
-    Some(match ev {
-        Event::Summary { dists: n, built, secs, changes, .. } => (summary_text(*n, *built, *secs, changes, false), false),
-        Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbose), false),
-        Event::Failures { failures, tails, hint } => (failures_text(failures, *tails, *hint, "---> "), true),
-        _ => return None,
-    })
-}
-
 /// "Installing Foo-1.0 to local" for each dist (and each file, `files`), or a count
 fn rollout_text(into: &Path, arts: &[(String, Vec<std::path::PathBuf>)], lines: RolloutLines, files: bool) -> String {
     let mut out = String::new();
@@ -540,16 +510,16 @@ fn rollout_text(into: &Path, arts: &[(String, Vec<std::path::PathBuf>)], lines: 
     out
 }
 
-/// The failed steps' log tails, each under a header (`prefix`: cpanm's `---> ` in the front
-/// ends, nothing in the main CLI), and with `hint` how to narrow a failure down
-fn failures_text(failures: &[(String, String)], tails: bool, hint: bool, prefix: &str) -> String {
+/// The failed steps' log tails, each under a header, and with `hint` how to narrow a failure
+/// down
+fn failures_text(failures: &[(String, String)], tails: bool, hint: bool) -> String {
     let mut out = String::new();
     if tails {
         for (step, tail) in failures.iter() {
             // a step named by its failure ("Installing the dependencies failed: Foo failed")
             // isn't failed twice
             let failed = if step.contains("failed") { "" } else { " failed" };
-            out.push_str(&format!("{prefix}{step}{failed}. The end of its build log:\n"));
+            out.push_str(&format!("{step}{failed}. The end of its build log:\n"));
             for l in tail.lines() {
                 out.push_str(&format!("  | {l}\n"));
             }
@@ -633,7 +603,7 @@ fn main_cli_report_text(ev: &Event) -> Option<(String, bool)> {
         Event::RolledOut { into, dists: arts, lines } => (rollout_text(into, arts, *lines, verbosity() == Some(Verbosity::Raw)), false),
         // how to narrow a build failure down: with -v
         Event::Failures { failures, tails, hint } => {
-            let mut text = failures_text(failures, *tails, *hint && verbose_steps(), "");
+            let mut text = failures_text(failures, *tails, *hint && verbose_steps());
             if let Some(h) = hardened_hint(failures) {
                 text.push_str(h);
             }
@@ -678,41 +648,33 @@ fn finished_text(dist: &str, how: Done) -> String {
     }
 }
 
-/// cpanm's terminal output. Jobs run in parallel, so a step's line is printed whole when
-/// the step ends ("Configuring Foo-1.0 ... OK"); with --verbose, when it starts ("... ")
+/// The main CLI's -v and -vv, in cpanm's style, on stderr: the step lines, their details
+/// and the reused builds. Jobs run in parallel, so a step's line is printed whole when the
+/// step ends ("Configuring Foo-1.0 ... OK"); with -vv (`verbose`), when it starts ("... ")
 /// and its result after the command's own output.
 pub struct Cpanm {
-    pub quiet: bool,
     pub verbose: bool,
-    /// the main CLI's -v and -vv: everything on stderr, with the step details and the reused
-    /// builds
-    ui: Ui,
     term: Mutex<()>,
 }
 
 impl Cpanm {
-    fn new(quiet: bool, verbose: bool, ui: Ui) -> Cpanm {
-        Cpanm { quiet, verbose, ui, term: Mutex::new(()) }
+    fn new(verbose: bool) -> Cpanm {
+        Cpanm { verbose, term: Mutex::new(()) }
     }
 
-    fn out(&self, msg: &str, always: bool, error: bool) {
-        if always || self.verbose || !self.quiet {
-            let _g = self.term.lock().unwrap();
-            print_to(msg, error || self.ui == Ui::MainCli);
-        }
+    fn out(&self, msg: &str) {
+        let _g = self.term.lock().unwrap();
+        print_to(msg, true);
     }
 
     fn message(&self, level: Level, text: &str) {
         match level {
-            Level::Diag { always } => self.out(text, always, false),
+            Level::Diag { .. } | Level::Detail => self.out(text),
             Level::Chat => {
                 if self.verbose {
-                    self.out(text, true, true)
+                    self.out(text)
                 }
             }
-            // the front ends print it as cpanm's diag does (unless -q); the main CLI's -v shows it
-            Level::Detail if self.ui == Ui::Compat => self.out(text, false, false),
-            Level::Detail => self.out(text, true, true),
         }
     }
 }
@@ -724,27 +686,27 @@ impl Sink for Cpanm {
             Event::Working { module } => self.message(Level::Diag { always: false }, &format!("--> Working on {module}\n")),
             Event::Started(step) => {
                 if self.verbose {
-                    self.out(&format!("{} ... ", step.label()), false, false);
+                    self.out(&format!("{} ... ", step.label()));
                 }
             }
             Event::Ended { step: Some(step), result } => {
                 if self.verbose {
-                    self.out(&format!("{result}\n"), false, false);
+                    self.out(&format!("{result}\n"));
                 } else {
-                    self.out(&format!("{} ... {result}\n", step.label()), false, false);
+                    self.out(&format!("{} ... {result}\n", step.label()));
                 }
             }
             Event::Ended { step: None, .. } => {}
-            Event::Failed { step, msg, always, .. } => {
+            Event::Failed { step, msg, .. } => {
                 if let Some(step) = step {
                     if self.verbose {
-                        self.out("FAIL\n", false, false);
+                        self.out("FAIL\n");
                     } else {
-                        self.out(&format!("{} ... FAIL\n", step.label()), false, false);
+                        self.out(&format!("{} ... FAIL\n", step.label()));
                     }
                 }
                 if !msg.is_empty() {
-                    self.out(&format!("! {msg}\n"), *always, true);
+                    self.out(&format!("! {msg}\n"));
                 }
             }
             Event::UsingArtifact { dir } => self.message(Level::Chat, &format!("Using the prebuilt artifact {}\n", dir.display())),
@@ -754,9 +716,8 @@ impl Sink for Cpanm {
             Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
             Event::Message { level, text } => self.message(*level, text),
             Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => {
-                let text = if self.ui == Ui::MainCli { main_cli_report_text(ev).map(|(t, _)| (t, true)) } else { report_text(ev, self.verbose) };
-                if let Some((text, err)) = text {
-                    self.out(&text, true, err);
+                if let Some((text, _)) = main_cli_report_text(ev) {
+                    self.out(&text);
                 }
             }
         }
@@ -1321,7 +1282,6 @@ mod tests {
         assert_eq!(main_cli_report_text(&pp).unwrap().0, "Up to date (35 dists, pure-Perl)\n");
         let pp = Event::Summary { dists: 36, runtime: 3, built: 7, secs: 1.1, changes: &[], pure_perl: true };
         assert_eq!(main_cli_report_text(&pp).unwrap().0, "Installed 36 dists in 1.10s (built 7, reused 29, pure-Perl)\n");
-        assert_eq!(report_text(&noop, false).unwrap().0, "Installed 35 dists in 39ms (all reused)\n", "the front ends keep theirs");
         let v = Json::value(0, &ev);
         assert_eq!(v["added"], serde_json::json!(["Plack 1.0057", "URI 5.40"]));
         assert_eq!(v["removed"], serde_json::json!(["URI 5.30", "Foo 1.0"]));
@@ -1351,37 +1311,33 @@ mod tests {
         assert_eq!(change_lines(&many, false), " + D03 1\n + D07 1\n … and 10 more\n");
         assert_eq!(change_lines(&many, true).lines().count(), 12);
         assert_eq!(change_lines(&many[..10], false).lines().count(), 10);
-        assert_eq!(report_text(&Event::Installed { n: 1, into: "/x/local", kept: 2, perl: None, pure_perl: false }, false), None);
         assert_eq!(main_cli_report_text(&Event::Installed { n: 2, into: "/x/local", kept: 0, perl: None, pure_perl: false }), Some(("Installed 2 dists into /x/local\n".to_string(), false)));
         assert_eq!(main_cli_report_text(&Event::Installed { n: 1, into: "/x/l", kept: 0, perl: Some("5.40.0"), pure_perl: false }).unwrap().0, "Installed 1 dist into /x/l (perl 5.40.0)\n");
         assert_eq!(main_cli_report_text(&Event::Installed { n: 1, into: "/x/l", kept: 0, perl: Some("5.40.0"), pure_perl: true }).unwrap().0, "Installed 1 dist into /x/l (perl 5.40.0, pure-Perl)\n");
         assert_eq!(main_cli_report_text(&Event::Installed { n: 2, into: "/x/l", kept: 0, perl: None, pure_perl: true }).unwrap().0, "Installed 2 dists into /x/l (pure-Perl)\n");
         let dists = [("Foo-1.0".to_string(), vec![std::path::PathBuf::from("lib/perl5/Foo.pm")])];
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Each };
-        assert_eq!(report_text(&ev, true).unwrap().0, format!("Installing Foo-1.0 to /x/local\nInstalling {}\n", Path::new("/x/local").join("lib/perl5/Foo.pm").display()));
-        #[cfg(unix)]
-        assert_eq!(report_text(&ev, true).unwrap().0, "Installing Foo-1.0 to /x/local\nInstalling /x/local/lib/perl5/Foo.pm\n");
+        assert_eq!(rollout_text(Path::new("/x/local"), &dists, RolloutLines::Each, true), format!("Installing Foo-1.0 to /x/local\nInstalling {}\n", Path::new("/x/local").join("lib/perl5/Foo.pm").display()));
+        assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installing Foo-1.0 to /x/local\n", "the files with -vv only");
         let ev = Event::RolledOut { into: Path::new("/x/local"), dists: &dists, lines: RolloutLines::Count };
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Copied 1 dist into /x/local\n");
         let failures = [("Building Foo-1.0".to_string(), "make\nError 1\n".to_string())];
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
-        assert_eq!(report_text(&ev, false).unwrap().0, "---> Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n");
+        assert_eq!(main_cli_report_text(&ev).unwrap().0, "Building Foo-1.0 failed. The end of its build log:\n  | make\n  | Error 1\n");
         assert_eq!(Json::value(0, &ev)["failures"][0]["step"], "Building Foo-1.0");
         let failures = [("Installing the dependencies failed: Bar failed".to_string(), "make\n".to_string())];
         let ev = Event::Failures { failures: &failures, tails: true, hint: false };
-        assert_eq!(report_text(&ev, false).unwrap().0, "---> Installing the dependencies failed: Bar failed. The end of its build log:\n  | make\n");
-        // the main CLI's: a plain line
+        // a step named by its failure isn't failed twice
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installing the dependencies failed: Bar failed. The end of its build log:\n  | make\n");
-        // the hint: the front ends', and the main CLI's with -v only
+        // the hint: with -v only
         let ev = Event::Failures { failures: &failures, tails: false, hint: true };
-        assert!(report_text(&ev, false).unwrap().0.contains("BEAD_DISABLE=all"));
+        assert!(failures_text(&failures, false, true).contains("BEAD_DISABLE=all"));
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "");
         // a build macOS's hardened runtime stopped: the main CLI says to use another perl
         let failures = [("Building Term-ReadKey-2.38".to_string(), "Can't load 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' for module Term::ReadKey: dlopen(blib/arch/auto/Term/ReadKey/ReadKey.bundle, 0x0001): tried: 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' (relative path not allowed in hardened program)\n".to_string())];
         assert!(hardened_hint(&failures).is_some_and(|h| h.contains("bead perl install")));
         let ev = Event::Failures { failures: &failures, tails: false, hint: false };
         assert!(main_cli_report_text(&ev).unwrap().0.contains("macOS's /usr/bin/perl can't load"));
-        assert!(!report_text(&ev, false).unwrap().0.contains("bead perl install"), "the front ends keep their tools' output");
         assert_eq!(hardened_hint(&[("Building Foo-1.0".to_string(), "make\nError 1\n".to_string())]), None);
     }
 

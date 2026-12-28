@@ -197,9 +197,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // the perl found above is the one; the engine looks only for cpm's -L
         perl: if found_perl.is_some() { None } else { a.perl },
         verbose: a.verbose,
-        quiet: a.quiet,
-        // bead lib install: the main CLI's output (the status line, a summary)
-        ui: if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat },
         argv: a.targets,
         targets: a.typed,
         dev_release: x.dev,
@@ -404,7 +401,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     // the dists that went in, not those that were to
     if !installed.is_empty() {
         let version = lib_perl.as_ref().map(|p| p.cfg("version"));
-        event::report(a.verbose, if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat }, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: version, pure_perl: x.pure_perl && x.pure_perl_check });
+        event::report(&event::Event::Installed { n: installed.len(), into: &where_, kept, perl: version, pure_perl: x.pure_perl && x.pure_perl_check });
     }
     if failed_any {
         fatal(format!("{} of {} failed to install into {}", failed, if closure.len() == 1 { "1 dist".to_string() } else { format!("{} dists", closure.len()) }, where_));

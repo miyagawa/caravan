@@ -1812,7 +1812,7 @@ mod tests {
             o.cascade_search = true;
         });
         assert_eq!(pins(&cascade), Some(false));
-        let log = Arc::new(Logger::new(&std::env::temp_dir().join(format!("bead-picker-test-{}.log", std::process::id())), true, false, crate::event::Ui::Compat).unwrap());
+        let log = Arc::new(Logger::file_only(&std::env::temp_dir().join(format!("bead-picker-test-{}.log", std::process::id())), false).unwrap());
         let found = || Some(Found { package: "Foo".into(), version: Some("1.0".into()), distfile: "A/AU/AUTHOR/Foo-1.0.tar.gz".into(), download_uri: None });
         let mut job = Job::new(&log);
         assert!(cascade.fitting(&mut job, found(), Some("2.0"), None).is_none());
@@ -1836,7 +1836,7 @@ mod tests {
 
         let p = picker(|_| {});
         p.pin_releases([("Foo".to_string(), Found { package: "Foo".into(), version: Some("1.0".into()), distfile: "A/AU/AUTHOR/Foo-1.0.tar.gz".into(), download_uri: None })]);
-        let log = Arc::new(Logger::new(&std::env::temp_dir().join(format!("bead-picker-test-pins-{}.log", std::process::id())), true, false, crate::event::Ui::Compat).unwrap());
+        let log = Arc::new(Logger::file_only(&std::env::temp_dir().join(format!("bead-picker-test-pins-{}.log", std::process::id())), false).unwrap());
         let mut job = Job::new(&log);
         let got = p.release(&mut job, &Ask { module: "Foo", version: Some("0.5"), origin: None });
         assert!(matches!(got, Ok(Pick::Dist(d)) if d.distvname == "Foo-1.0" && d.pinned));
