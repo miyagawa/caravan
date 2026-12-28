@@ -1511,6 +1511,18 @@ impl Engine {
                         }
                     }
                 }
+                // a dry run (`bead lib install -n .`) configures the user's directory to read
+                // its requirements: in a clean copy, so the checkout is left as it was
+                Some(d) if self.opts.scandeps && self.opts.format == "plan" && !d.starts_with(&self.base) => {
+                    let copy = self.base.join(format!(".plan-{}", sanitize(&d.to_string_lossy()))).join(d.file_name().unwrap_or(std::ffi::OsStr::new("dist")));
+                    match crate::store::clean_source_copy(&d, &copy) {
+                        Ok(()) => Some(copy),
+                        Err(e) => {
+                            w.job.fail(&format!("Copying {} to read its requirements failed: {e:#}", d.display()), true);
+                            return Next::Done(w, DepOutcome::Failed);
+                        }
+                    }
+                }
                 Some(d) => Some(d),
                 None => self.fetch_module(&mut w.job, &mut dist),
             };
@@ -2601,7 +2613,21 @@ impl Engine {
     fn deps_finish(&self, job: &mut Job, dw: &DepWait) -> (bool, Vec<String>) {
         let mut fail = dw.fail.clone();
         if self.opts.scandeps {
-            return (true, vec![]);
+            // cpanm --scandeps lists what it found and goes on; `bead lib install --dry-run`
+            // fails as the install would: a required module that can't be found, or the
+            // perl a dist needs (nothing installed, so the outcomes decide)
+            if self.opts.format != "plan" {
+                return (true, vec![]);
+            }
+            for r in &dw.reqs {
+                if let Some(dep) = &r.dep
+                    && dep.is_requirement()
+                    && !r.outcome().ok()
+                {
+                    fail.push(format!("{} failed", dep.module));
+                }
+            }
+            return (fail.is_empty(), fail);
         }
         if self.opts.no_staging {
             // nothing was installed anywhere: the outcomes are the answer
@@ -2913,6 +2939,18 @@ impl Engine {
                     Ok(d) => d,
                     Err(e) => {
                         job.fail(&format!("the cpanfile: {e}"), true);
+                        return Next::Done(w, DepOutcome::Failed);
+                    }
+                }
+            }
+            // a dry run's dist whose configure failed: the plan is its META's requirements,
+            // not a MYMETA the failed Makefile.PL may have left half written
+            None if self.opts.scandeps && self.opts.format == "plan" && !b.state.configured_ok && !b.skip_configure => {
+                let feats = self.features_for(&b.meta, depth);
+                match b.meta.effective_prereqs(&feats).and_then(|p| deps_from_prereqs(&p, &want_phases, &self.opts.install_types)) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        job.fail(&format!("{}: {e}", dist.distvname), true);
                         return Next::Done(w, DepOutcome::Failed);
                     }
                 }

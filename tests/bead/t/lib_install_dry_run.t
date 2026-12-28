@@ -7,6 +7,7 @@ use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use JSON::PP ();
 
 my $app = cli(clean => 1);
 my $testdist = Path::Tiny->new("../cpanm/testdist")->absolute;
@@ -81,5 +82,58 @@ unlike $log->(), qr/backpan/, "--dev doesn't search BackPAN";
 # the index it's given is where the dists come from
 $plan->("--default-index", "http://cpan.cpantesters.org", "Try::Tiny");
 like $log->(), qr/cpan\.cpantesters\.org/, "--default-index's mirror";
+
+# a directory to make a dist in, with a META.json (dynamic_config as given) and files
+my $n = 0;
+my $mkdist = sub {
+    my(%a) = @_;
+    my $d = $app->dir->child("made" . ++$n . "/$a{name}");
+    $d->child("lib")->mkpath;
+    $d->child("META.json")->spew(JSON::PP->new->canonical->encode({
+        name => $a{name}, version => "1", dynamic_config => $a{dynamic} // 0,
+        "meta-spec" => { version => 2 }, abstract => "x", author => ["x"], license => ["perl_5"], release_status => "stable",
+        prereqs => { runtime => { requires => $a{requires} } },
+    }));
+    $d->child("Makefile.PL")->spew($a{makefile_pl} // qq{use ExtUtils::MakeMaker;\nWriteMakefile(NAME => "$a{name}", VERSION => "1");\n});
+    $d;
+};
+
+# a required module that isn't anywhere, or a perl too new, fails the dry run as the
+# install would
+my $d = $mkdist->(name => "Bead-Plan-Missing", requires => { "No::Such::Module::For::Bead::Plan" => 0 });
+$plan->("-v", "$d");
+isnt $app->exit_code, 0, "a required module that can't be found fails the dry run";
+like $app->stdout, qr/^  - No::Such::Module::For::Bead::Plan \(runtime\)$/m, "the plan still lists it";
+$d = $mkdist->(name => "Bead-Plan-Perl", requires => { perl => "99.0" });
+$plan->("$d");
+isnt $app->exit_code, 0, "a perl the dist needs that this one isn't fails it too";
+
+# the dry run configures a dynamic directory target in a copy: the checkout is left as it
+# was, byte for byte
+$d = $mkdist->(name => "Bead-Plan-Inplace", dynamic => 1, requires => { "Try::Tiny" => 0 }, makefile_pl => <<'PL');
+use ExtUtils::MakeMaker;
+open my $fh, ">", "configured-here" or die; close $fh;
+WriteMakefile(NAME => "Bead-Plan-Inplace", VERSION => "1", PREREQ_PM => { "Try::Tiny" => 0 });
+PL
+$d->child("Makefile")->spew("# the user's own\n");
+my $snapshot = sub { join "\n", map { my $f = $_; "$f " . (-f $f ? Path::Tiny->new($f)->slurp_raw : "dir") } sort map { "$_" } $d->children };
+my $before = $snapshot->();
+$out = $plan->("-v", "$d");
+is $app->exit_code, 0 or diag $app->stderr;
+like $out, qr/^  - Try::Tiny\b/m, "the requirements its Makefile.PL gives";
+is $snapshot->(), $before, "the directory is byte-identical afterwards";
+
+# a configure that fails: the plan is the original META's requirements, not a MYMETA the
+# Makefile.PL left half written
+$d = $mkdist->(name => "Bead-Plan-Fails", dynamic => 1, requires => { "Try::Tiny" => 0 }, makefile_pl => <<'PL');
+open my $fh, ">", "MYMETA.json" or die;
+print $fh qq({"name":"Bead-Plan-Fails","version":"1","meta-spec":{"version":2},"prereqs":{"runtime":{"requires":{"From::Partial::Mymeta":0}}}});
+close $fh;
+die "configure fails\n";
+PL
+$out = $plan->("-v", "$d");
+isnt $app->exit_code, 0, "a target that fails to configure fails";
+like $out, qr/^  - Try::Tiny \(runtime\)$/m, "its META's requirements";
+unlike $out, qr/From::Partial::Mymeta/, "not the partial MYMETA's";
 
 done_testing;
