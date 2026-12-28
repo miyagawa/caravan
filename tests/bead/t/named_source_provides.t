@@ -1,12 +1,14 @@
-# bead: a source named for a module (Foo@SOURCE, or a cpanfile url/dist/git pin) must have
-# the module, and it's checked before the build: META's provides, the packages found, or the
-# module's .pm whatever the indexing metadata says (a partial provides, a no_index package).
-# One that may make the module in its build (a .pm.PL) is checked after it. A built dist is
-# checked by its artifact. A look checks before the shell starts.
+# bead: a source named for a module (Foo@SOURCE, or a cpanfile url/dist/git pin) that doesn't
+# seem to have the module is a warning, and the install carries on. What counts: META's
+# provides, the packages found, or the module's .pm whatever the indexing metadata says (a
+# partial provides, a no_index package). A dist that may make the module in its build (a
+# .pm.PL) is checked after it. A built dist is checked by its artifact. Each name for the same
+# source is checked. A URL with authors/id/ that isn't a PAUSE path is a plain archive URL.
 use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use IO::Socket::INET;
 
 my $app = cli();
 my $dir = $app->dir;
@@ -32,6 +34,7 @@ my $partial = dist('Bead-Test-Np', qq({"name":"Bead-Test-Np","version":"1","meta
     'lib/Bead/Test/Np.pm' => $pm->('Bead::Test::Np'), 'lib/Bead/Test/Np/Backend.pm' => $pm->('Bead::Test::Np::Backend'));
 $app->run("lib", "install", "-l", "l1", "Bead::Test::Np::Backend\@$partial");
 is $app->exit_code, 0, "a module META's partial provides leaves out" or diag $app->stderr;
+unlike $app->stderr, qr/doesn't seem to provide/, "... no warning";
 ok $dir->child('l1/lib/perl5/Bead/Test/Np/Backend.pm')->exists, "... is installed";
 
 # a package META's no_index hides
@@ -39,14 +42,16 @@ my $hidden = dist('Bead-Test-Nx', qq({"name":"Bead-Test-Nx","version":"1","meta-
     'lib/Bead/Test/Nx.pm' => $pm->('Bead::Test::Nx'), 'lib/Bead/Test/Nx/Inner.pm' => $pm->('Bead::Test::Nx::Inner'));
 $app->run("lib", "install", "-l", "l2", "Bead::Test::Nx::Inner\@$hidden");
 is $app->exit_code, 0, "a no_index package" or diag $app->stderr;
+unlike $app->stderr, qr/doesn't seem to provide/, "... no warning";
 
 # built already: the artifact's files answer, as the source's did
 $app->run("lib", "install", "-l", "l3", "Bead::Test::Np::Backend\@$partial");
 is $app->exit_code, 0, "a module from a cached artifact, not in its provides" or diag $app->stderr;
 ok $dir->child('l3/lib/perl5/Bead/Test/Np/Backend.pm')->exists;
+unlike $app->stderr, qr/doesn't seem to provide/, "... no warning";
 $app->run("lib", "install", "-l", "l3", "Bead::Test::Np::Missing\@$partial");
-isnt $app->exit_code, 0, "a module the cached artifact hasn't got";
-like $app->stderr, qr{Bead-Test-Np-1 doesn't provide Bead::Test::Np::Missing \(it provides Bead::Test::Np\)}, "... says so" or diag $app->stderr;
+is $app->exit_code, 0, "a module the cached artifact hasn't got: installs" or diag $app->stderr;
+like $app->stderr, qr{^warning: \S*src/Bead-Test-Np-1 doesn't seem to provide Bead::Test::Np::Missing \(it provides Bead::Test::Np\)$}m, "... with a warning" or diag $app->stderr;
 
 # a .pm.PL may make the module: the build is checked, not the source
 my $gen = dist('Bead-Test-Gn', undef,
@@ -55,13 +60,14 @@ my $gen = dist('Bead-Test-Gn', undef,
     'lib/Bead/Test/Gn/Made.pm.PL' => qq{open my \$f, '>', \$ARGV[-1] or die; print \$f "package Bead::Test::Gn::Made;\\nour \\\$VERSION = '1';\\n1;\\n";\n});
 $app->run("lib", "install", "-l", "l4", "Bead::Test::Gn::Made\@$gen");
 is $app->exit_code, 0, "a module its build makes" or diag $app->stderr;
+unlike $app->stderr, qr/doesn't seem to provide/, "... no warning";
 ok $dir->child('l4/lib/perl5/Bead/Test/Gn/Made.pm')->exists, "... is installed";
 $app->run("lib", "install", "-l", "l5", "Bead::Test::Gn::Nope\@$gen");
-isnt $app->exit_code, 0, "a module the build doesn't make";
-like $app->stderr, qr{doesn't provide Bead::Test::Gn::Nope}, "... is refused after the build" or diag $app->stderr;
-ok !$dir->child('l5/lib/perl5/Bead/Test/Gn.pm')->exists, "... and nothing is installed";
+is $app->exit_code, 0, "a module the build doesn't make: installs" or diag $app->stderr;
+like $app->stderr, qr{doesn't seem to provide Bead::Test::Gn::Nope}, "... with a warning after the build" or diag $app->stderr;
+ok $dir->child('l5/lib/perl5/Bead/Test/Gn.pm')->exists, "... and the dist is installed";
 
-# a look checks before the shell starts
+# a look warns, and opens the shell
 {
     my $started = $dir->child('shell-started');
     my $shell = $dir->child('shell');
@@ -69,12 +75,47 @@ ok !$dir->child('l5/lib/perl5/Bead/Test/Gn.pm')->exists, "... and nothing is ins
     chmod 0755, $shell;
     local $ENV{SHELL} = "$shell";
     $app->run("lib", "look", "Bead::Test::Np::Missing\@$partial");
-    isnt $app->exit_code, 0, "lib look Foo\@SOURCE without Foo";
-    like $app->stderr, qr{doesn't provide Bead::Test::Np::Missing}, "... says so" or diag $app->stderr;
-    ok !$started->exists, "... and the shell never starts";
-    $app->run("lib", "look", "Bead::Test::Np::Backend\@$partial");
-    is $app->exit_code, 0, "lib look Foo\@SOURCE with Foo" or diag $app->stderr;
-    ok $started->exists, "... opens the shell";
+    is $app->exit_code, 0, "lib look Foo\@SOURCE without Foo" or diag $app->stderr;
+    like $app->stderr, qr{doesn't seem to provide Bead::Test::Np::Missing}, "... warns" or diag $app->stderr;
+    ok $started->exists, "... and opens the shell";
 }
+
+# two names for one source: each is checked, whichever builds first
+my $two = dist('Bead-Test-Tw', undef, 'lib/Bead/Test/Tw.pm' => $pm->('Bead::Test::Tw'));
+for my $order (["Bead::Test::Tw\@$two", "Bead::Test::Tw::Gone\@$two"], ["Bead::Test::Tw::Gone\@$two", "Bead::Test::Tw\@$two"]) {
+    $app->run("lib", "install", "-j", "1", "-l", "l8", "--reinstall", @$order);
+    is $app->exit_code, 0, "@$order" or diag $app->stderr;
+    my @w = $app->stderr =~ /doesn't seem to provide (\S+)/g;
+    is_deeply \@w, ["Bead::Test::Tw::Gone"], "... warns once, for the name it hasn't got" or diag $app->stderr;
+}
+
+# an archive URL with authors/id/ in it that isn't a PAUSE path: a plain archive URL
+my $tarball = $dir->child('Bead-Test-Np-1.tar.gz');
+system("tar", "-C", $dir->child('src'), "-czf", $tarball, "Bead-Test-Np-1") == 0 or die;
+my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 5, ReuseAddr => 1) or die $!;
+my $port = $server->sockport;
+my $pid = fork // die $!;
+if (!$pid) {
+    while (my $c = $server->accept) {
+        my $req = <$c> // next;
+        while (my $l = <$c>) { last if $l =~ /^\r?\n$/ }
+        if ($req =~ m{^GET /authors/id/releases/Bead-Test-Np-1\.tar\.gz }) {
+            my $body = $tarball->slurp_raw;
+            print $c "HTTP/1.0 200 OK\r\nContent-Length: " . length($body) . "\r\nConnection: close\r\n\r\n$body";
+        } else {
+            print $c "HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        close $c;
+    }
+    exit 0;
+}
+END { kill 'TERM', $pid if $pid }
+my $url = "http://127.0.0.1:$port/authors/id/releases/Bead-Test-Np-1.tar.gz";
+$app->run("lib", "install", "-l", "l7", $url);
+is $app->exit_code, 0, "a non-CPAN URL with authors/id/ in it" or diag $app->stderr;
+ok $dir->child('l7/lib/perl5/Bead/Test/Np.pm')->exists, "... is installed from the URL";
+$app->write_cpanfile("requires 'Bead::Test::Np', url => '$url';\n");
+$app->run("install");
+is $app->exit_code, 0, "... and as a cpanfile url" or diag $app->stderr;
 
 done_testing;

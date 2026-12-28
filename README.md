@@ -377,7 +377,7 @@ bead add Try::Tiny@https://example.org/Try-Tiny-0.32.tar.gz     # Archive URL
 bead add Try::Tiny@git+https://github.com/me/Try-Tiny.git#fix-x # Git repo, at a ref
 ```
 
-The module name is required, and bead checks that the source provides it before building. A local source is written as a path (`./`, `../`, `/`, `~/`): a bare word is always a module, so `lib` is the lib pragma even with a `lib/` directory here, and `vendor/X.tar.gz` or `AUTHOR/X.tar.gz` is an error that suggests `./vendor/X.tar.gz` or `dist:AUTHOR/X.tar.gz`. A path is a path, not a URI: `%20` in it is literal. Git takes pip's and npm's `git+` form (`git+https://`, `git+ssh://`, `git+file://`, `git+git@host:path`), with the ref after `#`. `bead lib install` and `bead lib look` take the same sources, alone or as `MODULE@SOURCE`.
+The module name is required, and bead warns when the source doesn't seem to provide it. A local source is written as a path (`./`, `../`, `/`, `~/`): a bare word is always a module, so `lib` is the lib pragma even with a `lib/` directory here, and `vendor/X.tar.gz` or `AUTHOR/X.tar.gz` is an error that suggests `./vendor/X.tar.gz` or `dist:AUTHOR/X.tar.gz`. A path is a path, not a URI: `%20` in it is literal. Git takes pip's and npm's `git+` form (`git+https://`, `git+ssh://`, `git+file://`, `git+git@host:path`), with the ref after `#`. `bead lib install` and `bead lib look` take the same sources, alone or as `MODULE@SOURCE`.
 
 In `cpanfile`, these correspond to `dist =>`, `url => 'file:...'`, and `git => ..., ref => ...`. bead records the resolved Git commit in `cpanfile.snapshot` so `--frozen` builds the exact commit everywhere; `bead update MODULE` advances it. Local directories rebuild automatically when files change.
 

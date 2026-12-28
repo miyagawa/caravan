@@ -878,8 +878,8 @@ To take a module from somewhere other than the index, write MODULE@SOURCE. The
 SOURCE is a local directory or archive written as a path (./x, ../x, /x, ~/x),
 dist:AUTHOR/FILE for a CPAN release by PAUSE author ID, an http(s) archive URL,
 or git+URL[#REF] for a Git repository (git+https://, git+ssh://, git+file://,
-git+git@host:path). The module is required: bead checks that the source
-provides it before building. A local path is written relative to the cpanfile.
+git+git@host:path). The module is required, and bead warns when the source
+doesn't seem to provide it. A local path is written relative to the cpanfile.
 
 -i URL also saves the index in bead.toml as an [[index]], named after its host.";
 
@@ -1147,8 +1147,8 @@ ignored, so an active local::lib is used only when you name it with -l.
 A target is a module (Foo, Foo@1.2, 'Foo>=1.0,<2') or a source: a local
 directory or archive written as a path (./x, ../x, /x, ~/x), dist:AUTHOR/FILE
 for a CPAN release by PAUSE path, an http(s) archive URL, or git+URL[#REF] for a
-Git repository. MODULE@SOURCE takes the module from that source, and fails
-before building when the source doesn't provide it. A bare word is always a
+Git repository. MODULE@SOURCE takes the module from that source, with a warning
+when the source doesn't seem to provide it. A bare word is always a
 module: lib is the lib pragma even with a lib/ directory here (./lib is the
 directory).
 

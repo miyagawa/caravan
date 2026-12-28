@@ -449,6 +449,8 @@ pub struct Engine {
     unreachable: Mutex<BTreeMap<String, Vec<String>>>,
     /// modules whose archive couldn't be downloaded, or repository cloned: module => why
     fetch_failed: Mutex<BTreeMap<String, String>>,
+    /// what the sources named for modules have, by build key, and the names waiting on one
+    named: Mutex<NamedSources>,
     local_versions: Mutex<HashMap<String, Option<String>>>,
     artifacts: Mutex<Vec<PathBuf>>,
     /// artifact -> the artifacts it needs at build/run time, itself first (no-staging mode)
@@ -680,6 +682,7 @@ impl Engine {
             tests_failed: Mutex::new(HashSet::new()),
             unreachable: Mutex::new(BTreeMap::new()),
             fetch_failed: Mutex::new(BTreeMap::new()),
+            named: Mutex::new(NamedSources::default()),
             local_versions: Mutex::new(HashMap::new()),
             artifacts: Mutex::new(vec![]),
             closures: Mutex::new(HashMap::new()),
@@ -1422,6 +1425,10 @@ impl Engine {
                 match st.dists.get(&key) {
                     Some(&other) if other != id => {
                         drop(st);
+                        // a second name for the same source: checked against what it has
+                        if self.pinned(module) {
+                            self.named_wait(module, &key);
+                        }
                         w.job.chat(&format!("Already tried {}. Skipping.\n", if dist.distvname.is_empty() { module } else { &dist.distvname }));
                         return self.wait_one(w, other);
                     }
@@ -1504,10 +1511,7 @@ impl Engine {
                 w.job.build_lock = None;
                 if self.pinned(module) {
                     let provides = crate::store::Artifact::load(&prebuilt).map(|a| a.provides().keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
-                    let has = has_module_file(&prebuilt.join("blib/lib"), module) || has_module_file(&prebuilt.join("blib/arch"), module);
-                    if !self.named_provides(&mut w.job, module, &dist, &provides, has) {
-                        return Next::Done(w, DepOutcome::Failed);
-                    }
+                    self.named_check(module, &dist, provides, vec![prebuilt.join("blib/lib"), prebuilt.join("blib/arch")]);
                 }
                 if let Some(a) = &pref {
                     self.announce_pref(&mut w.job, &dist, a);
@@ -1590,8 +1594,8 @@ impl Engine {
             let has = has_module_file(&dir.join("lib"), module) || has_module_file(&dir, module);
             if !has && !provides.iter().any(|p| p == module) && may_generate_modules(&dir) {
                 w.provides_after = self.opts.cmd != Cmd::Look;
-            } else if !self.named_provides(&mut w.job, module, &dist, &provides, has) {
-                return Next::Done(w, DepOutcome::Failed);
+            } else {
+                self.named_check(module, &dist, provides, vec![dir.join("lib"), dir.clone()]);
             }
         }
         let job = &mut w.job;
@@ -1631,22 +1635,36 @@ impl Engine {
             || (self.opts.fetch_failures_explained && self.picker.cpanfile.get().and_then(|cf| cf.options.get(module)).is_some_and(|o| o.dist.is_some() || o.url.is_some() || o.git.is_some()))
     }
 
-    /// A source named for `module` has it: `provides` lists it (META's, else the packages
-    /// found, or a build's), or `has_file`, the module's .pm is there whatever the indexing
-    /// metadata says. False, and the error says what it has instead.
-    fn named_provides(&self, job: &mut Job, module: &str, dist: &Dist, provides: &[String], has_file: bool) -> bool {
-        if !self.pinned(module) || has_file || provides.iter().any(|p| p == module) {
-            return true;
+    /// What a source named for `module` has: `provides` (META's, else the packages found,
+    /// or a build's), and the directories its .pm files are under, indexed or not. A warning
+    /// when the module isn't there, for it and for each other name for the same source that
+    /// was waiting on this one (`named_wait`); the install carries on.
+    fn named_check(&self, module: &str, dist: &Dist, provides: Vec<String>, roots: Vec<PathBuf>) {
+        let name = match (&dist.dir, dist.uris.first()) {
+            (Some(d), _) => d.display().to_string(),
+            (None, Some(u)) => crate::log::redact_uri(u),
+            (None, None) => dist.distvname.clone(),
+        };
+        let known = NamedSource { name, provides, roots };
+        known.warn_unless(module);
+        let key = if dist.distvname.is_empty() { source_key(dist) } else { Some(dist.distvname.clone()) };
+        if let Some(key) = key {
+            let mut n = self.named.lock().unwrap();
+            for m in n.waiting.remove(&key).unwrap_or_default() {
+                known.warn_unless(&m);
+            }
+            n.known.insert(key, known);
         }
-        let name = if dist.distvname.is_empty() { dist.dir.as_ref().and_then(|d| d.file_name()).map(|f| f.to_string_lossy().into_owned()).or_else(|| dist.uris.first().map(|u| crate::log::redact_uri(u))).unwrap_or_default() } else { dist.distvname.clone() };
-        let mut some: Vec<&str> = provides.iter().map(String::as_str).take(5).collect();
-        if provides.len() > 5 {
-            some.push("...");
+    }
+
+    /// Another name for a source a task is already building (`key`): checked now when that
+    /// one's contents are known, else when they are (`named_check`)
+    fn named_wait(&self, module: &str, key: &str) {
+        let mut n = self.named.lock().unwrap();
+        match n.known.get(key) {
+            Some(known) => known.warn_unless(module),
+            None => n.waiting.entry(key.to_string()).or_default().push(module.to_string()),
         }
-        let why = if some.is_empty() { format!("{name} doesn't provide {module} (it provides no modules)") } else { format!("{name} doesn't provide {module} (it provides {})", some.join(", ")) };
-        job.fail(&why, !self.opts.fetch_failures_explained);
-        self.fetch_failed.lock().unwrap().insert(module.to_string(), format!("{REFUSED}{why}"));
-        false
     }
 
     // ---- artifact repository -----------------------------------------------------------
@@ -3323,10 +3341,7 @@ impl Engine {
         // a named source that may have made the module in its build: did it?
         if installed && w.provides_after {
             let found: Vec<String> = provides.as_ref().map(|p| p.keys().cloned().collect()).unwrap_or_default();
-            let has = has_module_file(&dir.join("blib/lib"), stuff) || has_module_file(&dir.join("blib/arch"), stuff);
-            if !self.named_provides(job, stuff, dist, &found, has) {
-                return Next::Done(w, DepOutcome::Failed);
-            }
+            self.named_check(stuff, dist, found, vec![dir.join("blib/lib"), dir.join("blib/arch")]);
         }
         let outcome = if installed && self.opts.test_only {
             job.ok("");
@@ -4718,6 +4733,35 @@ fn place_cached(c: &Path, dest: &Path) -> std::io::Result<()> {
     crate::platform::rename(&tmp, dest)
 }
 
+
+
+#[derive(Default)]
+struct NamedSources {
+    known: HashMap<String, NamedSource>,
+    waiting: HashMap<String, Vec<String>>,
+}
+
+/// A source named for a module, as `Engine::named_check` found it
+struct NamedSource {
+    name: String,
+    provides: Vec<String>,
+    roots: Vec<PathBuf>,
+}
+
+impl NamedSource {
+    /// A warning unless it has `module`: in `provides`, or as a .pm under one of the roots
+    fn warn_unless(&self, module: &str) {
+        if self.provides.iter().any(|p| p == module) || self.roots.iter().any(|r| has_module_file(r, module)) {
+            return;
+        }
+        let mut some: Vec<&str> = self.provides.iter().map(String::as_str).take(5).collect();
+        if self.provides.len() > 5 {
+            some.push("...");
+        }
+        let has = if some.is_empty() { "no modules".to_string() } else { some.join(", ") };
+        crate::event::warn(&format!("warning: {} doesn't seem to provide {module} (it provides {has})", self.name));
+    }
+}
 
 /// `module`'s file under `root` (`root/Foo/Bar.pm`), there whether or not META indexes it
 fn has_module_file(root: &Path, module: &str) -> bool {

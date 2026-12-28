@@ -100,11 +100,10 @@ usage_error(["lib", "install", "Bead::Test::Tg=./build/Bead-Test-Tg-1"], qr{for 
 usage_error(["lib", "install", "Try::Tiny=0.31"], qr{for a version, write Try::Tiny\@0\.31 or 'Try::Tiny==0\.31'}, "Foo=VERSION");
 usage_error(["lib", "install", "--ref", "v1", "Foo"], qr{unexpected argument '--ref'}, "no --ref");
 
-# Foo@SOURCE in bead lib: the source must provide Foo, which is checked before it's built
+# Foo@SOURCE in bead lib, without Foo in it: a warning, and the install carries on
 $app->run("lib", "install", "Try::Tiny\@./build/Bead-Test-Tg-1");
-isnt $app->exit_code, 0, "lib install Foo\@SOURCE, without Foo in it";
-like $app->stderr, qr{Bead-Test-Tg-1 doesn't provide Try::Tiny \(it provides Bead::Test::Tg\)}, "... says what it has" or diag $app->stderr;
-unlike $app->stderr, qr{Building|Configuring}, "... before it's built";
+is $app->exit_code, 0, "lib install Foo\@SOURCE, without Foo in it" or diag $app->stderr;
+like $app->stderr, qr{^warning: \S*build/Bead-Test-Tg-1 doesn't seem to provide Try::Tiny \(it provides Bead::Test::Tg\)$}m, "... warns, saying what it has" or diag $app->stderr;
 
 # ---- bead add ----------------------------------------------------------------------------
 $app->write_cpanfile("# deps\n");
@@ -133,7 +132,8 @@ add_error("Bead::Test::Tg=./build/Bead-Test-Tg-1", qr{for a source, write Bead::
 add_error("Bead::Test::Tg\@vendor/Bead-Test-Tg-1.tar.gz", qr{For a local path: Bead::Test::Tg\@\./vendor/Bead-Test-Tg-1\.tar\.gz}, "MODULE\@relative path");
 add_error("Bead::Test::Tg\@ETHER/Bead-Test-Tg-1.tar.gz", qr{Bead::Test::Tg\@\./ETHER/Bead-Test-Tg-1\.tar\.gz; for a PAUSE release: Bead::Test::Tg\@dist:ETHER/Bead-Test-Tg-1\.tar\.gz}, "MODULE\@AUTHOR/FILE, with the file there");
 add_error("Bead::Test::Tg\@lib", qr{lib isn't a version or a source}, "MODULE\@lib, with lib/ here");
-add_error("Try::Tiny\@./build/Bead-Test-Tg-1", qr{Bead-Test-Tg-1 doesn't provide Try::Tiny \(it provides Bead::Test::Tg\)}, "a source that doesn't provide the module");
+# the source is built with a warning; the project's install then hasn't got the module
+add_error("Try::Tiny\@./build/Bead-Test-Tg-1", qr{^warning: \S*build/Bead-Test-Tg-1 doesn't seem to provide Try::Tiny \(it provides Bead::Test::Tg\)\n(?s:.*)^error: Try::Tiny \(from \S+\) didn't install$}m, "a source that doesn't provide the module");
 $app->run("add", "--ref", "v1", "Foo");
 isnt $app->exit_code, 0, "no --ref";
 
@@ -147,14 +147,13 @@ like $dir->child('cpanfile')->slurp, qr{^requires 'Try::Tiny', '== 0\.30';$}m, "
 $app->run_ok("add", "lib");
 like $dir->child('cpanfile')->slurp, qr{^requires 'lib';$}m, "add lib, with lib/ here, is the pragma";
 
-# a cpanfile pin that doesn't provide its module fails before it's built
+# a cpanfile pin that doesn't provide its module: a warning, then the install's error
 $dir->child('build2/Bead-Test-Tg2-1/lib/Bead/Test')->mkpath;
 $build->child('Makefile.PL')->copy($dir->child('build2/Bead-Test-Tg2-1/Makefile.PL'));
 $build->child('lib/Bead/Test/Tg.pm')->copy($dir->child('build2/Bead-Test-Tg2-1/lib/Bead/Test/Tg.pm'));
 $app->write_cpanfile("requires 'Try::Tiny', url => 'file:build2/Bead-Test-Tg2-1';\n");
 $app->run("install");
 isnt $app->exit_code, 0, "a pin of a dist without the module";
-like $app->stderr, qr{Bead-Test-Tg2-1 doesn't provide Try::Tiny \(it provides Bead::Test::Tg\)}, "... says what it has" or diag $app->stderr;
-unlike $app->stderr, qr{Building}, "... before it's built";
+like $app->stderr, qr{^warning: \S*build2/Bead-Test-Tg2-1 doesn't seem to provide Try::Tiny \(it provides Bead::Test::Tg\)$}m, "... warns, saying what it has" or diag $app->stderr;
 
 done_testing;

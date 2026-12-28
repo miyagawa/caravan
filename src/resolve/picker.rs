@@ -818,8 +818,8 @@ impl Picker {
                         return Ok(Pick::Git { url: git.to_string(), rev: o.git_ref.map(str::to_string), commit: self.git_rev(git, o.git_ref) });
                     }
                     if let Some(url) = o.url {
-                        let d = if let Some(i) = url.find("authors/id/") {
-                            cpan_dist(job, &format!("{module}'s url"), url_path(&url[i + "authors/id/".len()..]), Some(url.to_string()), &self.mirrors)
+                        let d = if let Some(path) = cpan_url_path(url) {
+                            cpan_dist(job, &format!("{module}'s url"), path, Some(url.to_string()), &self.mirrors)
                         } else if let Some(d) = crate::http::file_url_path(url).and_then(Result::ok).filter(|p| p.is_dir()).and_then(|p| local_source(&p)) {
                             // a directory; an archive file is fetched by its url, as written
                             Some(d)
@@ -954,8 +954,8 @@ impl Picker {
         match src {
             S::Git { url, git_ref } => Some(Ok(Pick::Git { url, rev: git_ref, commit: None })),
             S::Url(u) => {
-                if let Some(i) = u.find("authors/id/") {
-                    return dist(cpan_dist(job, module, url_path(&u[i + "authors/id/".len()..]), Some(u.clone()), &self.mirrors));
+                if let Some(path) = cpan_url_path(&u) {
+                    return dist(cpan_dist(job, module, path, Some(u.clone()), &self.mirrors));
                 }
                 let mut d = Dist::empty(crate::dist::Source::Cpan);
                 d.uris = vec![u];
@@ -1849,6 +1849,14 @@ fn url_path(s: &str) -> &str {
     s.split(['?', '#']).next().unwrap_or(s)
 }
 
+/// The PAUSE path in a CPAN-shaped URL (`.../authors/id/A/AU/AUTHOR/Foo-1.0.tar.gz`):
+/// None when what follows `authors/id/` isn't one, a plain archive URL
+fn cpan_url_path(u: &str) -> Option<&str> {
+    let i = u.find("authors/id/")?;
+    let path = url_path(&u[i + "authors/id/".len()..]);
+    crate::dist::check_pause_path(path).is_ok().then_some(path)
+}
+
 /// CPAN itself (www.cpan.org, cpan.org, cpan.metacpan.org), whose 02packages is what cpanmetadb serves;
 /// any other mirror may be a DarkPAN. The mirrors' shortcut; the main CLI's indexes go by
 /// the broader `indexes::public_cpan`
@@ -2065,6 +2073,14 @@ mod tests {
 
     /// The front end's question, what's the newest release that fits, goes to the same
     /// sources: the mirrors' indexes in order, and under mirror-only nothing else
+    #[test]
+    fn cpan_shaped_urls() {
+        assert_eq!(cpan_url_path("https://x.org/authors/id/M/MI/MIYAGAWA/Plack-1.0.tar.gz?a=1"), Some("M/MI/MIYAGAWA/Plack-1.0.tar.gz"));
+        assert_eq!(cpan_url_path("https://x.org/authors/id/MIYAGAWA/Plack-1.0.tar.gz"), Some("MIYAGAWA/Plack-1.0.tar.gz"));
+        assert_eq!(cpan_url_path("https://packages.example.org/authors/id/releases/Foo-1.0.tar.gz"), None);
+        assert_eq!(cpan_url_path("https://x.org/Foo-1.0.tar.gz"), None);
+    }
+
     #[test]
     fn newest_from_the_index_sources() {
         let entry = |v: &str| PackagesIndex::from_entries([("Foo".to_string(), v.to_string(), format!("A/AU/AUTHOR/Foo-{v}.tar.gz"))]);

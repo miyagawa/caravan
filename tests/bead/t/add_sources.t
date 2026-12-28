@@ -46,7 +46,7 @@ like $app->stderr, qr/bead add needs the module name for git\+file:\S+\nhelp: be
 is $dir->child('cpanfile')->slurp, $before, "the cpanfile is untouched";
 $app->run("add", "Gt::Dist\@git+file://$repo#v1");
 isnt $app->exit_code, 0, "a repo that doesn't provide the module named";
-like $app->stderr, qr/doesn't provide Gt::Dist \(it provides Bead::Test::Gt\)/, "says what it provides" or diag $app->stderr;
+like $app->stderr, qr/^warning: \S+ doesn't seem to provide Gt::Dist \(it provides Bead::Test::Gt\)$/m, "warns, saying what it provides" or diag $app->stderr;
 is $dir->child('cpanfile')->slurp, $before, "the cpanfile is restored";
 
 # named, at a ref
