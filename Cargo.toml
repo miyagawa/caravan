@@ -14,6 +14,12 @@ repository = "https://github.com/miyagawa/caravan"
 name = "caravan"
 path = "src/main.rs"
 
+# `cargo binstall caravan-perl` takes the release's prebuilt archive (dist/build-release)
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/caravan-{ target }.tar.gz"
+bin-dir = "caravan-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
 [dependencies]
 anyhow = "1.0.105"
 bzip2-rs = "0.1.2"
