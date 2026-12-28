@@ -63,9 +63,9 @@ pub(crate) const SETTINGS: &[Setting] = &[
     user(Some("BEAD_DISTROPREFS"), Some("install.distroprefs"), "", "vendor/prefs only", "More directories of CPAN.pm distroprefs, read after the project's vendor/prefs: colon-separated in the environment (such as ~/.cpan/prefs), a list relative to bead.toml's directory in bead.toml."),
     user(Some("BEAD_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, comma-separated: all turns them all off, distroprefs stops reading distroprefs, plenv-shim stops bead pointing plenv at the project's perl. Set but empty clears bead.toml's list. docs/DESIGN.md lists the other names."),
     user(Some("BEAD_SHOW_LOGS"), Some("install.show-logs"), "--show-logs, --no-show-logs", "on when stderr isn't a terminal, and for the main CLI", "1 (true) shows the end of a failed build's log, 0 (false) hides it. bead cpanm shows it only when this is 1, and otherwise says where build.log is, as cpanm does."),
-    user(Some("BEAD_CONFIGURE_TIMEOUT"), Some("install.configure-timeout"), "--configure-timeout (front ends)", "300 (60 for the front ends)", "Seconds a configure step may go without output before bead stops it; 0 means no limit."),
-    user(Some("BEAD_BUILD_TIMEOUT"), Some("install.build-timeout"), "--build-timeout (front ends)", "3600", "Seconds a build step may go without output before bead stops it; 0 means no limit."),
-    user(Some("BEAD_TEST_TIMEOUT"), Some("install.test-timeout"), "--test-timeout (front ends)", "1800", "Seconds a test step may go without output before bead stops it; 0 means no limit."),
+    user(Some("BEAD_CONFIGURE_TIMEOUT"), Some("install.configure-timeout"), "", "300", "Seconds a configure step may go without output before bead stops it; 0 means no limit."),
+    user(Some("BEAD_BUILD_TIMEOUT"), Some("install.build-timeout"), "", "3600", "Seconds a build step may go without output before bead stops it; 0 means no limit."),
+    user(Some("BEAD_TEST_TIMEOUT"), Some("install.test-timeout"), "", "1800", "Seconds a test step may go without output before bead stops it; 0 means no limit."),
     user(Some("BEAD_RETRIES"), Some("install.retries"), "", "2", "How many more times bead tries a download or index fetch that failed in a way that can pass (a 5xx or 429 answer, a timeout, a dropped connection). 0 never tries again."),
     user(Some("BEAD_INDEX_MAX_AGE"), Some("install.index-max-age"), "", "0", "How long bead uses its copy of a package index (a mirror's 02packages) without asking the server whether it has changed: a time such as 30m or 1h, or a number of seconds. 0 asks on every run that looks modules up, with a conditional request that downloads the index only when it changed. When the server can't be reached, bead uses the copy it has and says so."),
     // checks
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn defaults_match_the_code() {
         let t = crate::settings::Timeouts::default();
-        assert_eq!(default_of("BEAD_CONFIGURE_TIMEOUT"), format!("{} ({} for the front ends)", crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT, t.configure));
+        assert_eq!(default_of("BEAD_CONFIGURE_TIMEOUT"), t.configure.to_string());
         assert_eq!(default_of("BEAD_BUILD_TIMEOUT"), t.build.to_string());
         assert_eq!(default_of("BEAD_TEST_TIMEOUT"), t.test.to_string());
         assert_eq!(default_of("BEAD_RETRIES"), crate::settings::RETRIES.to_string());
@@ -327,7 +327,7 @@ mod tests {
             let p: Vec<&str> = path.iter().map(String::as_str).collect();
             options.extend(crate::help::options(&p));
         }
-        for s in SETTINGS.iter().filter(|s| s.kind == Kind::User && !s.flags.contains("(front ends)") && !s.doc.starts_with("bead carton only")) {
+        for s in SETTINGS.iter().filter(|s| s.kind == Kind::User && !s.doc.starts_with("bead carton only")) {
             for flag in s.flags.split(", ").filter(|f| f.starts_with("--")) {
                 assert!(options.contains(flag), "{flag} ({:?}) isn't an option of any main-CLI command", s.env);
             }

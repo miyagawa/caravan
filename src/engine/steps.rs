@@ -170,9 +170,9 @@ impl Engine {
         if dir.join("Build.PL").exists() {
             job.chat("Running Build.PL\n");
             let spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
-            match self.run_step(&spec, self.opts.timeouts().configure) {
+            match self.run_step(&spec, self.opts.settings.timeouts().configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
-                Outcome::TimedOut => self.timed_out(job, self.opts.timeouts().configure),
+                Outcome::TimedOut => self.timed_out(job, self.opts.settings.timeouts().configure),
                 Outcome::Failed => {}
             }
             st.use_module_build = true;
@@ -181,9 +181,9 @@ impl Engine {
         if !st.configured_ok && dir.join("Makefile.PL").exists() {
             job.chat("Running Makefile.PL\n");
             let spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
-            match self.run_step(&spec, self.opts.timeouts().configure) {
+            match self.run_step(&spec, self.opts.settings.timeouts().configure) {
                 Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
-                Outcome::TimedOut => self.timed_out(job, self.opts.timeouts().configure),
+                Outcome::TimedOut => self.timed_out(job, self.opts.settings.timeouts().configure),
                 Outcome::Failed => {}
             }
             if st.configured_ok {
@@ -385,11 +385,11 @@ impl Engine {
             env.extend(a.env_for("make"));
         }
         let spec = self.spec(job, dir, cmd, env, args.as_ref());
-        let t = if self.opts.timeouts().build > 0 && !self.opts.verbose { Some(Duration::from_secs(self.opts.timeouts().build)) } else { None };
+        let t = if self.opts.settings.timeouts().build > 0 && !self.opts.verbose { Some(Duration::from_secs(self.opts.settings.timeouts().build)) } else { None };
         match runner::run(&self.log, &spec, t) {
             Outcome::Ok => true,
             Outcome::TimedOut => {
-                self.timed_out(job, self.opts.timeouts().build);
+                self.timed_out(job, self.opts.settings.timeouts().build);
                 false
             }
             Outcome::Failed => false,
@@ -439,11 +439,11 @@ impl Engine {
             env.extend(a.env_for("test"));
         }
         let spec = self.spec(job, dir, cmd, env, args.as_ref());
-        match self.run_step(&spec, self.opts.timeouts().test) {
+        match self.run_step(&spec, self.opts.settings.timeouts().test) {
             Outcome::Ok => true,
             other => {
                 if matches!(other, Outcome::TimedOut) {
-                    self.timed_out(job, self.opts.timeouts().test);
+                    self.timed_out(job, self.opts.settings.timeouts().test);
                 }
                 if self.opts.force {
                     job.fail(&format!("Testing {distname} failed but installing it anyway."), false);

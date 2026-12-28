@@ -598,7 +598,7 @@ Support policy: 5.24 and newer is supported and run in CI (`perl::SUPPORTED_PERL
 | `[install]` `distroprefs` | `BEAD_DISTROPREFS` | empty | Paths in `bead.toml` resolve relative to the file |
 | `[install]` `disable` | `BEAD_DISABLE` | empty | `all` or comma-separated shortcut names |
 | `[install]` `show-logs` | `BEAD_SHOW_LOGS` | auto | Append build log tails on failure. Auto: when stderr isn't a terminal or the live status line was used |
-| `[install]` `configure-timeout` | `BEAD_CONFIGURE_TIMEOUT` | `300` | Idle seconds (`MAIN_CLI_CONFIGURE_TIMEOUT`) |
+| `[install]` `configure-timeout` | `BEAD_CONFIGURE_TIMEOUT` | `300` | Idle seconds (`Timeouts::default`) |
 | `[install]` `build-timeout` | `BEAD_BUILD_TIMEOUT` | `3600` | Idle seconds |
 | `[install]` `test-timeout` | `BEAD_TEST_TIMEOUT` | `1800` | Idle seconds |
 | `[install]` `retries` | `BEAD_RETRIES` | `2` | Backoff: 1s, 3s, 9s, 27s, 30s |

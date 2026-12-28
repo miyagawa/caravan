@@ -141,28 +141,9 @@ pub fn expand_tilde(p: &str) -> String {
     p.to_string()
 }
 
-impl Options {
-    /// The step timeouts: the settings' (BEAD_*_TIMEOUT, bead.toml); without one, a
-    /// configure runs for up to 300s without output
-    pub fn timeouts(&self) -> crate::settings::Timeouts {
-        let t = self.settings.timeouts();
-        crate::settings::Timeouts { configure: if self.settings.configure_timeout_given() { t.configure } else { crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT }, ..t }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn configure_timeout_defaults() {
-        // tests run with no BEAD_CONFIGURE_TIMEOUT and no bead.toml
-        if std::env::var_os("BEAD_CONFIGURE_TIMEOUT").is_some() {
-            return;
-        }
-        let o = Options::default();
-        assert_eq!(o.timeouts().configure, crate::settings::MAIN_CLI_CONFIGURE_TIMEOUT, "longer than cpanm's 60s");
-    }
 
     #[test]
     fn mirrors() {

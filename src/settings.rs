@@ -39,16 +39,13 @@ pub struct Timeouts {
 }
 
 impl Default for Timeouts {
-    /// cpanm's
+    /// cpanm's for a build and its tests. A configure gets 300s, not cpanm's 60: a
+    /// Makefile.PL that compiles a library without a word (JavaScript::QuickJS) can take
+    /// over 60s while other dists build beside it.
     fn default() -> Timeouts {
-        Timeouts { configure: 60, build: 3600, test: 1800 }
+        Timeouts { configure: 300, build: 3600, test: 1800 }
     }
 }
-
-/// The main CLI's configure timeout when none is set: a Makefile.PL that compiles a library
-/// without a word (JavaScript::QuickJS) can take over cpanm's 60s while other dists build
-/// beside it. The front ends keep cpanm's.
-pub const MAIN_CLI_CONFIGURE_TIMEOUT: u64 = 300;
 
 impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -130,9 +127,8 @@ impl Settings {
     }
 
     /// The step timeouts: BEAD_CONFIGURE_TIMEOUT / BEAD_BUILD_TIMEOUT / BEAD_TEST_TIMEOUT,
-    /// else bead.toml's `configure-timeout` / `build-timeout` / `test-timeout`, else cpanm's
-    /// (a front end's --configure-timeout and the rest win over them: `Options::timeouts`).
-    /// An error when a variable isn't a number (`check` says so at startup)
+    /// else bead.toml's `configure-timeout` / `build-timeout` / `test-timeout`, else the
+    /// defaults. An error when a variable isn't a number (`check` says so at startup)
     fn timeouts_checked(&self) -> &Result<Timeouts, String> {
         self.0.timeouts.get_or_init(|| {
             let d = Timeouts::default();
@@ -147,12 +143,6 @@ impl Settings {
                 test: one("install.test-timeout", "BEAD_TEST_TIMEOUT", |c| &c.test_timeout, d.test)?,
             })
         })
-    }
-
-    /// Whether BEAD_CONFIGURE_TIMEOUT or bead.toml's `configure-timeout` sets the configure
-    /// timeout (else the main CLI uses its own default, `MAIN_CLI_CONFIGURE_TIMEOUT`)
-    pub fn configure_timeout_given(&self) -> bool {
-        matches!(crate::bead_toml::env_secs("BEAD_CONFIGURE_TIMEOUT"), Ok(Some(_))) || self.file().is_some_and(|c| c.layer(&c.configure_timeout).is_some())
     }
 
     /// The step timeouts in effect (`timeouts_checked`); a bad variable a caller didn't
