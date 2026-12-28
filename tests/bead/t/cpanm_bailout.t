@@ -1,0 +1,20 @@
+# bead: a dependency whose tests fail stops the dist that needs it ("Bailing out"), with
+# -t, and nothing is installed. From cpanminus's xt/bailout.t.
+use strict;
+use Test::More;
+use Bead::Test;
+use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
+
+my $app = cli(own_home => 1);
+my $lib = $app->dir->child("lib");
+$app->run("lib", "install", "-L", "lib", "-t", testdist($app, "TestDist-DepFail"));
+isnt $app->exit_code, 0, "the install fails";
+like $app->stderr, qr/^! CPAN::Test::Dummy::Perl5::Build::Fails's tests failed\./m, "the dependency's tests failed";
+like $app->stderr, qr/^! Bailing out the installation for TestDist-DepFail-0\.1\.$/m, "so the dist that needs it bails out";
+like $app->build_log, qr/Bailing out/;
+unlike $app->build_log, qr/^Building (?:and testing )?TestDist-DepFail/m, "and isn't built";
+is installed_version($lib, "TestDist-DepFail"), undef, "it isn't installed";
+is installed_version($lib, "CPAN-Test-Dummy-Perl5-Build-Fails"), undef, "nor the failed dependency";
+
+done_testing;
