@@ -56,15 +56,16 @@ pub struct CpanFile {
 }
 
 impl CpanFile {
-    /// A cpanfile is Perl, so perl evaluates it: `perl`, else the perl in PATH,
-    /// through a shim that implements Module::CPANfile's DSL with core modules only.
+    /// A cpanfile is Perl, so perl evaluates it: `perl`, else the perl in PATH (past a plenv
+    /// shim, as plenv would pick, like the other perl lookups), through a shim that
+    /// implements Module::CPANfile's DSL with core modules only.
     /// Evaluated once per process for each cpanfile and perl (`LOADED`): perl selection,
     /// the install and exec all read the same one.
     pub fn load(path: &Path, perl: Option<&Path>) -> Result<CpanFile> {
         if !path.exists() {
             bail!("reading {}: no such file", path.display());
         }
-        let Some(perl) = perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl")) else {
+        let Some(perl) = perl.map(Path::to_path_buf).or_else(|| crate::perl::which("perl").map(|p| crate::perl::resolve_plenv_shim(&p).unwrap_or(p))) else {
             bail!("reading {}: no perl to evaluate it", path.display());
         };
         if !path.is_file() {
