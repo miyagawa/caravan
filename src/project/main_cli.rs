@@ -53,7 +53,7 @@ pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
         crate::print_error(&e);
         ExitCode::from(2)
     })?;
-    App::new(false, Ctx::project_at(&root, None, toml), Front::Main).check_add_names(&a.specs).map_err(die)
+    App::new(false, Ctx::project_at(&root, None, toml)).check_add_names(&a.specs).map_err(die)
 }
 
 /// A command, for the project `ctx` names
@@ -78,7 +78,7 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         args.insert(0, c.to_string());
     }
     let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
-    let app = App::new(verbose, ctx, Front::Main);
+    let app = App::new(verbose, ctx);
     // one install at a time per project; `bead run` waits on it too. Every
     // command that writes the snapshot takes it: test-deps pins its dists there, and
     // audit --fix updates

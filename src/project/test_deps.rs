@@ -120,7 +120,7 @@ impl App {
         // bead's own: site_perl off @INC, as `bead exec` has it, so a suite only loads what
         // the project resolved (and perl's core library)
         let isolate = {
-            let rt = exec_runtime("bead", BEAD_RUNTIME, self.front)?;
+            let rt = exec_runtime("bead", BEAD_RUNTIME)?;
             let rt = rt.display().to_string();
             let perl = self.perl();
             let hide = perl.hidden_inc(self.core_names());

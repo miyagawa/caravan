@@ -32,7 +32,7 @@ impl App {
                     "the artifact {} was built from an archive with sha256 {got}, but {} says {want}. Check where the archive came from; {}\n",
                     a.distname(),
                     path.display(),
-                    self.reinstall_hint(a.package(), "from a fresh download", &path)
+                    self.reinstall_hint(&path)
                 ),
                 (Some(h), _) | (None, Some(h)) => {
                     new.insert(p.to_string(), h);
@@ -51,7 +51,7 @@ impl App {
             // hash says it's the one the snapshot was made with
             let indexes = self.index_set().is_some_and(|s| s.has_others());
             // nothing to check the archives against: say so, a CI run counts on it
-            if self.front.is_main() && !self.integrity_path().exists() {
+            if !self.integrity_path().exists() {
                 if indexes {
                     bail!(
                         "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it\n",
@@ -93,11 +93,10 @@ impl App {
             extra.sort();
             let more = if extra.len() > 1 { format!(" and {} more", extra.len() - 1) } else { String::new() };
             bail!(
-                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `{} install` without {flag} to write both again, or restore both from version control{stop}\n",
+                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `bead install` without --frozen to write both again, or restore both from version control\n",
                 self.integrity_path().display(),
                 extra[0],
                 self.snapshot_path().display(),
-                self.prog(), stop = self.front.full_stop(), flag = self.front.frozen_flag()
             );
         }
         for a in artifacts {
@@ -108,7 +107,7 @@ impl App {
                     "the artifact {} was built from {got}, but cpanfile.snapshot locks {want} and {} has its hash. {}\n",
                     a.distname(),
                     self.integrity_path().display(),
-                    capitalize(&self.reinstall_hint(a.package(), "from the snapshot's archive", &self.integrity_path()))
+                    capitalize(&self.reinstall_hint(&self.integrity_path()))
                 );
             }
         }

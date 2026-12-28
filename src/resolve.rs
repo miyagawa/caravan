@@ -1,8 +1,7 @@
 //! The resolver: which build satisfies each requirement of a project, and the graph that
 //! comes out of it (docs/RESOLVER.md).
 
-use crate::project::strip_illegal;
-use crate::front::Front;
+
 use crate::perl::Perl;
 use crate::requirements::{Requirement, Requirements};
 use crate::snapshot::{Snapshot, SnapshotDist};
@@ -184,14 +183,14 @@ pub(crate) fn split_distvname(d: &str) -> (String, Option<String>) {
 /// (`Resolver::resolve`) should never leave that, so it's an error rather than a snapshot.
 /// A stale copy of a package inside a dist counts only when nothing else meets the
 /// requirement: another artifact's copy, or `core`'s (module -> version).
-pub(crate) fn check_one_release_each(artifacts: &[&Artifact], core: &HashMap<String, String>, front: Front) -> Result<()> {
+pub(crate) fn check_one_release_each(artifacts: &[&Artifact], core: &HashMap<String, String>) -> Result<()> {
     let mut by_name: HashMap<String, &Artifact> = HashMap::new();
     for a in artifacts {
         let (name, _) = split_distvname(&a.distname());
         if let Some(b) = by_name.insert(name.clone(), a)
             && b.path != a.path
         {
-            bail!("cpanfile.snapshot isn't written: the resolver picked two releases of {name}, {} and {}. This is a bug in bead{stop}\n", b.distname(), a.distname(), stop = front.full_stop());
+            bail!("cpanfile.snapshot isn't written: the resolver picked two releases of {name}, {} and {}. This is a bug in bead\n", b.distname(), a.distname());
         }
     }
     let mut merged = Requirements::default();
@@ -272,8 +271,6 @@ impl Pin {
 }
 
 pub(crate) struct Resolver<'a> {
-    /// whose command line the resolve is for: its errors are worded for it
-    pub(crate) front: Front,
     pub(crate) repo: &'a Repository,
     pub(crate) snapshot: Option<&'a Snapshot>,
     pub(crate) core: &'a HashMap<String, String>,
@@ -763,14 +760,12 @@ impl<'a> Resolver<'a> {
                 if let Some(core_v) = self.core.get(module) {
                     let core_v = if core_v.is_empty() { "0" } else { core_v.as_str() };
                     bail!(
-                        "{module} {} (required by {by}) isn't in cpanfile.snapshot, which doesn't record core modules, and this perl's core has {module} {core_v}: an older perl than the snapshot was made with? It can't be installed with --frozen. Install without --frozen to add it to the snapshot{stop}\n",
-                        show_req(&want), stop = self.front.full_stop()
+                        "{module} {} (required by {by}) isn't in cpanfile.snapshot, which doesn't record core modules, and this perl's core has {module} {core_v}: an older perl than the snapshot was made with? It can't be installed with --frozen. Install without --frozen to add it to the snapshot\n",
+                        show_req(&want)
                     );
                 }
                 // the snapshot has it, at a version a requirement rules out: say which one
-                if self.front.is_main()
-                    && let Some(d) = self.snapshot.and_then(|s| s.find_module(module))
-                {
+                if let Some(d) = self.snapshot.and_then(|s| s.find_module(module)) {
                     let pinned = d.provides.get(module).cloned().flatten().filter(|v| !v.is_empty()).unwrap_or_else(|| "0".into());
                     let fails = work.why(module).into_iter().find(|l| !crate::engine::satisfy_version(&pinned, &l.req));
                     let msg = match fails {
@@ -791,14 +786,11 @@ impl<'a> Resolver<'a> {
                         }
                         None => format!("cpanfile.snapshot pins {}, which isn't the build the cpanfile asks for", d.name),
                     };
-                    bail!("{msg}, so it can't be installed with {flag}. Run `{} install` without {flag} to update the snapshot, and commit it\n", self.front.prog(), flag = self.front.frozen_flag());
+                    bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it\n");
                 }
-                if self.front.is_main() {
-                    // a dist's prereqs can depend on the OS or perl (dynamic_config)
-                    let hint = if by == "the cpanfile" { "" } else { ". If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds" };
-                    bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot{hint}\n");
-                }
-                bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with {flag}. Install without {flag} to update the snapshot.\n", flag = self.front.frozen_flag());
+                // a dist's prereqs can depend on the OS or perl (dynamic_config)
+                let hint = if by == "the cpanfile" { "" } else { ". If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds" };
+                bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot{hint}\n");
             }
             let q = Query { module, want: &want, dist, pin, root: &work.wanted };
             let Some(a) = self.picker.build(self, &q) else {
@@ -829,15 +821,11 @@ impl<'a> Resolver<'a> {
             let (areqs, aphases) = a.phased_requirements();
             let who = a.distname();
             for (m, new) in &areqs.map {
-                let old = work.wanted.get(m).unwrap_or("0").to_string();
                 let phases = aphases.get(m).copied().unwrap_or(0);
-                work.ask(m, new, &who, phases).map_err(|e| {
-                    if self.front.is_main() {
-                        let mut lines = work.why(m);
-                        lines.push(Asked { req: new.clone(), who: who.clone(), phases });
-                        return anyhow!("{}", self.held_hint(conflict_message(m, &lines), &lines));
-                    }
-                    anyhow!("Found conflicting requirement for {}: '{}' <=> '{}' ({}): {}\n", m, old, new, who, strip_illegal(&e))
+                work.ask(m, new, &who, phases).map_err(|_| {
+                    let mut lines = work.why(m);
+                    lines.push(Asked { req: new.clone(), who: who.clone(), phases });
+                    anyhow!("{}", self.held_hint(conflict_message(m, &lines), &lines))
                 })?;
             }
             // its requirements are next, in their order, before what's already queued
@@ -1037,8 +1025,8 @@ mod resolver_tests {
 
     fn resolver<'a>(f: &'a Fixture, repo: &'a Repository, snapshot: Option<&'a Snapshot>, core: &'a HashMap<String, String>) -> Resolver<'a> {
         Resolver {
-            front: Front::Carmel,
             repo,
+
             snapshot,
             core,
             perl: &f.perl,
@@ -1245,7 +1233,7 @@ mod resolver_tests {
         let core = HashMap::new();
         let r = resolver(&f, &repo, None, &core);
         let e = run(&r, &[("Path", "0"), ("Digest", "< 5")]).unwrap_err().to_string();
-        assert!(e.starts_with("Found conflicting requirement for Digest: '< 5' <=> '5.45' (Path-1.0)"), "{e}");
+        assert!(e.contains("no version of Digest satisfies every requirement on it") && e.contains("< 5      the cpanfile") && e.contains(">= 5.45  required by Path-1.0"), "{e}");
         // build requires count as much as runtime ones
         let f = Fixture::new("conflict-build");
         f.artifact("Path-1.0", &[("Path", "1.0")], &[], &[("Digest", "5.45")]);
@@ -1401,9 +1389,9 @@ mod resolver_tests {
         let found = run(&resolver(&f, &repo, None, &core), &[("Bundle", "0"), ("Strict", "0")]).unwrap().0;
         assert_eq!(found, vec!["Bundle-1.0", "Strict-1.0"], "Tiny left to core");
         let get = |d: &str| repo.list(d.split('-').next().unwrap()).into_iter().find(|a| a.distname() == d).unwrap();
-        assert!(check_one_release_each(&[get("Bundle-1.0"), get("Strict-1.0"), get("Tiny-2.0")], &none, Front::Main).is_ok());
-        assert!(check_one_release_each(&[get("Bundle-1.0"), get("Strict-1.0")], &core, Front::Main).is_ok());
-        let err = check_one_release_each(&[get("Bundle-1.0"), get("Strict-1.0")], &none, Front::Main).unwrap_err().to_string();
+        assert!(check_one_release_each(&[get("Bundle-1.0"), get("Strict-1.0"), get("Tiny-2.0")], &none).is_ok());
+        assert!(check_one_release_each(&[get("Bundle-1.0"), get("Strict-1.0")], &core).is_ok());
+        let err = check_one_release_each(&[get("Bundle-1.0"), get("Strict-1.0")], &none).unwrap_err().to_string();
         assert!(err.contains("Bundle-1.0 has Tiny 0.5"), "{err}");
     }
 
@@ -1434,10 +1422,10 @@ mod resolver_tests {
         let repo = f.repo();
         let get = |d: &str| repo.list(if d.starts_with("Tiny") { "Tiny" } else { "Strict" }).into_iter().find(|a| a.distname() == d).unwrap();
         let none = HashMap::new();
-        assert!(check_one_release_each(&[get("Strict-1.0"), get("Tiny-2.0")], &none, Front::Main).is_ok());
-        let err = check_one_release_each(&[get("Tiny-1.0"), get("Strict-1.0"), get("Tiny-2.0")], &none, Front::Main).unwrap_err().to_string();
+        assert!(check_one_release_each(&[get("Strict-1.0"), get("Tiny-2.0")], &none).is_ok());
+        let err = check_one_release_each(&[get("Tiny-1.0"), get("Strict-1.0"), get("Tiny-2.0")], &none).unwrap_err().to_string();
         assert!(err.contains("two releases of Tiny, Tiny-1.0 and Tiny-2.0"), "{err}");
-        let err = check_one_release_each(&[get("Tiny-1.0"), get("Strict-1.0")], &none, Front::Main).unwrap_err().to_string();
+        let err = check_one_release_each(&[get("Tiny-1.0"), get("Strict-1.0")], &none).unwrap_err().to_string();
         assert!(err.contains("Tiny-1.0 has Tiny 1.0, which doesn't satisfy"), "{err}");
         assert!(err.contains(">= 2.0  required by Strict-1.0"), "{err}");
     }

@@ -20,7 +20,6 @@ mod dist;
 mod distroprefs;
 mod engine;
 mod event;
-mod front;
 #[cfg(fuzzing)]
 pub mod fuzz;
 mod help;
@@ -1411,13 +1410,10 @@ fn real_main() -> ExitCode {
         print_error(&e);
         return ExitCode::from(2);
     }
-    let front = front::Front::named(&prog).or_else(|| argv.get(1).and_then(|c| front::Front::named(c))).unwrap_or(front::Front::Main);
-    front::set_process(front);
-    let front_end = front.is_compat();
     // BEAD_MIRROR and BEAD_MIRROR_ONLY set nothing: set (and not empty, nor
     // BEAD_MIRROR_ONLY=0), they're an error naming what replaces them
-    if (checks || front_end || argv.get(1).is_some_and(|c| matches!(c.as_str(), "package" | "diff")))
-        && let Err(e) = indexes::removed_settings(front_end)
+    if (checks || argv.get(1).is_some_and(|c| matches!(c.as_str(), "package" | "diff")))
+        && let Err(e) = indexes::removed_settings()
     {
         print_error(&e);
         return ExitCode::from(2);

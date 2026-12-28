@@ -5,12 +5,10 @@
 //! cpanfile + cpanfile.snapshot select artifacts, `.bead/env.json` records them, and `exec`
 //! puts their blib directories into @INC at runtime.
 //!
-//! [`App`] holds a command's state and its [`Front`], which says whose wording and
-//! conventions apply. [`main_cli`] parses the command lines, words their errors and maps
+//! [`App`] holds a command's state. [`main_cli`] parses the command lines, words their errors and maps
 //! their exit codes.
 
 use crate::cpanfile::CpanFile;
-use crate::front::Front;
 use crate::http::Http;
 use crate::perl::Perl;
 use crate::requirements::{Requirement, Requirements};
@@ -399,7 +397,7 @@ fn dist_changes(old: &[(String, Option<String>)], new: &[(String, Option<String>
 
 /// `run [OPTIONS] [--] COMMAND ARGS...`: what follows the command is its own (`run perl
 /// --version`), as with exec, so the options are only read before it or before `--` (`run
-/// --help` and `run -v perl x` are still the front end's). Takes the command and what
+/// --help` and `run -v perl x` are still bead's). Takes the command and what
 /// follows it off `args`.
 fn split_run_args(args: &mut Vec<String>) -> Option<Vec<String>> {
     args.iter().position(|a| !a.starts_with('-')).filter(|&i| args[i] == "run").and_then(|i| {
@@ -481,8 +479,6 @@ impl Drop for Builder {
 type RolledOutDist = (String, Vec<PathBuf>);
 
 struct App {
-    /// whose command this is: the main CLI's, Carmel's or Carton's
-    front: Front,
     verbose: bool,
     /// install --frozen: everything must come from cpanfile.snapshot
     frozen: std::cell::Cell<bool>,
@@ -575,34 +571,20 @@ enum GitRefresh {
 impl App {
     /// Another App for the same command: its project, its clock and its count of builds
     fn again(&self) -> App {
-        App { started: self.started, built: self.built.clone(), ..App::new(self.verbose, self.ctx.clone(), self.front) }
+        App { started: self.started, built: self.built.clone(), ..App::new(self.verbose, self.ctx.clone()) }
     }
 
-    /// A line of progress: the main CLI's on stderr ([`crate::event::say`]), the front
-    /// ends' on stdout, as Carmel prints it
-    fn say_or_print(&self, line: &str) {
-        if self.front.is_main() {
-            crate::event::say(line);
-        } else {
-            println!("{line}");
-        }
-    }
-
-    fn new(verbose: bool, ctx: Ctx, front: Front) -> App {
+    fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { front, ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_refused: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
         self.perl.get_or_init(|| match Perl::find_in(None, Some(&self.ctx)) {
             Ok(p) => p,
             Err(e) => {
-                if self.front.is_main() {
-                    crate::print_error(format!("{e:#}"));
-                } else {
-                    eprintln!("! {e:#}");
-                }
+                crate::print_error(format!("{e:#}"));
                 std::process::exit(1);
             }
         })
@@ -634,13 +616,7 @@ impl App {
     }
 
     fn cpanfile_path(&self) -> PathBuf {
-        if self.front.is_main() {
-            return self.ctx.project().cpanfile;
-        }
-        if let Some(p) = crate::project_state::cpanfile_env() {
-            return PathBuf::from(p);
-        }
-        project_cpanfile().unwrap_or_else(|| PathBuf::from("cpanfile"))
+        self.ctx.project().cpanfile
     }
 
     fn cpanfile(&self) -> Result<CpanFile> {
@@ -681,9 +657,6 @@ impl App {
         let p = self.snapshot_path();
         if p.exists() {
             Ok(Some(Snapshot::load(&p).map_err(|e| {
-                if !self.front.is_main() {
-                    return anyhow!("{}: {}", p.display(), e);
-                }
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 anyhow!("{}: {e}\nResolve any merge conflict in it, or restore it from Git (git checkout -- {name}). Without it, bead install picks every version again.\n", p.display())
             })?))
@@ -692,9 +665,8 @@ impl App {
         }
     }
 
-    /// cpanfile requires for runtime, test and develop, merged (as `carton`, with every
-    /// feature's and the build phase's too: the snapshot pins all of them; Carmel has no
-    /// features).
+    /// cpanfile requires for runtime, test and develop, merged, with every feature's: the
+    /// snapshot pins all of them.
     fn requirements(&self) -> Result<Requirements> {
         self.requirements_without(&[], &[])
     }
@@ -739,29 +711,20 @@ impl App {
     }
 
     /// `requirements`, leaving out the given phases and features. Kept apart, so a cpanfile
-    /// `feature 'test'` is not the test phase; `carton install --without` names
-    /// both in one list, as Carton does (`runtime_set`).
+    /// `feature 'test'` is not the test phase.
     fn requirements_without(&self, phases: &[&str], features: &[String]) -> Result<Requirements> {
         let cf = self.cpanfile()?;
-        let prereqs = if !self.is_carmel() {
-            let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !features.contains(n)).collect();
-            cf.prereqs_with(&feats)?
-        } else {
-            cf.prereqs.clone()
-        };
+        let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).filter(|n| !features.contains(n)).collect();
+        let prereqs = cf.prereqs_with(&feats)?;
         // the build phase is left to the dists' own builds
         let phases: Vec<&str> = ["runtime", "test", "develop"].into_iter().filter(|p| !phases.contains(p)).collect();
         prereqs.merged_requirements(&phases, "requires", Some("the cpanfile")).map_err(|e| anyhow!("{e}\n"))
     }
 
     /// The lowest perl the cpanfile's `requires 'perl'` allows, read as CPAN::Meta and the
-    /// perl selection (perls::for_cpanfile) read it: 5.036 or v5.36.0; 5.36 is 5.360. For
-    /// the main CLI: `bead carmel` and `bead carton` lock as Carmel and Carton do. None
+    /// perl selection (perls::for_cpanfile) read it: 5.036 or v5.36.0; 5.36 is 5.360. None
     /// without one.
     fn min_perl(&self) -> Option<Version> {
-        if !self.front.is_main() {
-            return None;
-        }
         let cf = self.cpanfile().ok()?;
         let want = cf.prereqs.get("runtime", "requires")?.get("perl")?.clone();
         Requirement::parse(&crate::store::decimal_perl_version(&want)).ok()?.minimum.filter(|v| !v.is_zero())
@@ -807,9 +770,6 @@ impl App {
     /// versions meet the requirements is the walk's to check (`Resolver::subst`).
     fn core_substitutes(&self, snap: &Snapshot) -> BTreeMap<String, BTreeMap<String, String>> {
         let mut out = BTreeMap::new();
-        if !self.front.is_main() {
-            return out;
-        }
         let run = self.running_core();
         let v = |s: Option<&str>| Version::parse(s.filter(|s| !s.is_empty()).unwrap_or("0")).unwrap_or_else(Version::zero);
         let perl = self.perl();
@@ -875,7 +835,7 @@ impl App {
             .unwrap_or_default();
         let build_opts = self.cpanfile().ok().map(|cf| cf.options.iter().filter(|(_, o)| o.build_key().is_some()).map(|(m, o)| (m.clone(), o.clone())).collect()).unwrap_or_default();
         let prefs = crate::distroprefs::for_project(self.prefs_root().as_deref(), Some(self.ctx.distroprefs()), &self.ctx.settings);
-        Resolver { front: self.front, repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.ctx.locked.as_deref().map(|l| &l.held), keep_pins: self.front.is_main() && self.core_floor().is_none(), subst: snapshot.map(|s| self.repickable(self.core_substitutes(s), s)).unwrap_or_default().into(), on_core: Default::default(), repin: self.repin.borrow().clone() }
+        Resolver { repo, snapshot, core: self.core(), perl: self.perl(), prefs, latest: false, pins, build_opts, frozen: self.frozen.get(), picked: None, deferred: HashSet::new(), unbuilt_pins: Default::default(), constraints: vec![], picker: crate::resolve::Picker::builds(), graph: Default::default(), root_why: self.ctx.locked.as_ref().map(|l| l.extras.iter().map(|m| (m.clone(), "--with".to_string())).collect()).unwrap_or_default(), held: self.ctx.locked.as_deref().map(|l| &l.held), keep_pins: self.core_floor().is_none(), subst: snapshot.map(|s| self.repickable(self.core_substitutes(s), s)).unwrap_or_default().into(), on_core: Default::default(), repin: self.repin.borrow().clone() }
     }
 
     /// The snapshot's dist built from git that provides `module`
@@ -948,20 +908,19 @@ impl App {
             if self.frozen.get() {
                 match &recorded {
                     Some(g) if !same_source => bail!(
-                        "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. {flag} builds only what the snapshot records: run `{} install` to update it{stop}\n",
+                        "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. --frozen builds only what the snapshot records: run `bead install` to update it\n",
                         g.url,
                         g.git_ref.as_deref().map(|r| format!(" '{r}'")).unwrap_or_default(),
                         crate::event::short_commit(&g.rev),
                         git_ref.map(|r| format!(" '{r}'")).unwrap_or_default(),
-                        self.prog(), stop = self.front.full_stop(), flag = self.front.frozen_flag()
                     ),
-                    None if self.snapshot_unindexed(m).is_some() => eprintln!("! cpanfile.snapshot records no commit for {m} ({shown}), as an older bead wrote it: building the commit {what} names now. Run `{} install` to record it.", self.prog()),
+                    None if self.snapshot_unindexed(m).is_some() => eprintln!("! cpanfile.snapshot records no commit for {m} ({shown}), as an older bead wrote it: building the commit {what} names now. Run `bead install` to record it."),
                     _ => {}
                 }
             }
             match crate::engine::git_ls_remote(url, git_ref) {
                 Ok(Some(c)) => {
-                    if refresh && same_source && self.front.is_main() {
+                    if refresh && same_source {
                         let was = recorded.as_ref().map(|g| g.rev.as_str()).unwrap_or_default();
                         if was == c {
                             crate::event::say(&format!("{m} is up to date: {what} of {shown} is still at {}", crate::event::short_commit(&c)));
@@ -983,7 +942,7 @@ impl App {
         Ok(())
     }
 
-    /// The Picker the front end asks what's latest, and what the newest release that fits
+    /// The Picker a project asks what's latest, and what the newest release that fits
     /// is (`bead update`'s floor, `bead outdated`, why a module is missing): the project's
     /// mirrors and the perl ceiling, no snapshot. A resolve's own Picker (`picker`) shares
     /// its indexes.
@@ -991,44 +950,17 @@ impl App {
         self.lookups.get_or_init(|| self.picker(None, self.mirror().as_deref(), false, true))
     }
 
-    /// Running as the carmel front end: neither carton's nor the main CLI
-    fn is_carmel(&self) -> bool {
-        self.front == Front::Carmel
-    }
-
-    /// The project's vendor/cache, where package (Carton's bundle) writes and
-    /// `install --cached` reads: next to the cpanfile for the main CLI, wherever the command
-    /// runs; next to the install path for Carton (Carton::Environment's vendor_cache, which
-    /// follows PERL_CARTON_PATH); in the working directory for Carmel, as its package writes
+    /// The project's vendor/cache, where package writes and `install --cached` reads: next
+    /// to the cpanfile, wherever the command runs
     fn vendor_cache(&self) -> PathBuf {
-        if self.is_carmel() {
-            return cwd().join("vendor/cache");
-        }
         std::path::absolute(self.cpanfile_path()).ok().and_then(|p| p.parent().map(|d| d.join("vendor/cache"))).unwrap_or_else(|| cwd().join("vendor/cache"))
     }
 
-    /// The command the user ran, for the commands an error suggests: `bead` for the main
-    /// CLI, `carmel` or `carton` under those front ends
-    fn prog(&self) -> &'static str {
-        self.front.prog()
+    /// What to do about `package`'s artifact: the lock at `lock` is what to check
+    fn reinstall_hint(&self, lock: &Path) -> String {
+        format!("if {} changed by mistake, restore it from version control", lock.display())
     }
 
-    /// A line of the front ends' progress, as Carmel prints it (`---> Installing
-    /// modules...`); the main CLI has its status line and summary instead
-    fn progress(&self, line: &str) {
-        if self.front.is_compat() {
-            println!("---> {line}");
-        }
-    }
-
-    /// What rebuilds `package`'s artifact `how`: Carmel's reinstall. The main CLI and
-    /// Carton have none: the lock at `lock` is what to check
-    fn reinstall_hint(&self, package: &str, how: &str, lock: &Path) -> String {
-        match self.prog() {
-            "carmel" => format!("`carmel reinstall {package}` rebuilds it {how}."),
-            _ => format!("if {} changed by mistake, restore it from version control{}", lock.display(), self.front.full_stop()),
-        }
-    }
 
     /// Why `module` couldn't be looked up, when it's the network: the engine reached no
     /// source for it, or an index to say what's latest didn't download. Not a source the
@@ -1081,9 +1013,8 @@ impl App {
     }
 
     /// What the run may contact: `bead install --cached` is offline; the main
-    /// CLI's default index, when it isn't public CPAN, replaces public CPAN's services;
-    /// a front end's mirror-only (Carmel's cpanfile mirror, Carton's
-    /// PERL_CARTON_MIRROR and --cached) keeps to its mirrors. Made the process-wide mode,
+    /// CLI's default index, when it isn't public CPAN, replaces public CPAN's services.
+    /// Made the process-wide mode,
     /// which the cooldown's and the perl ceiling's lookups go by.
     fn sources(&self) -> crate::sources::Sources {
         use crate::sources::{Mode, Sources};
@@ -1094,7 +1025,7 @@ impl App {
             Sources::for_indexes(set)
         } else if self.mirror_only() {
             // the mirrors say whether it keeps to public CPAN or a DarkPAN
-            let mirrors = self.front_end_mirrors(self.mirror().as_deref());
+            let mirrors = self.plain_mirrors(self.mirror().as_deref());
             Sources::for_mirrors(Mode::MirrorOnly, &mirrors.iter().map(String::as_str).collect::<Vec<_>>())
         } else {
             Sources::new(Mode::Normal, None)
@@ -1105,14 +1036,10 @@ impl App {
 
     /// The main CLI's package indexes (`crate::indexes`): the command line's, the
     /// environment's, then the project's (its cpanfile's `mirror` lines, its bead.toml's
-    /// `[[index]]`, and the modules pinned to one). None for a front end, whose mirrors are
-    /// its own (`mirror`), and for the main CLI with no index configured, or with --cached
-    /// (vendor/cache, offline): those take the mirrors' path. One that's
+    /// `[[index]]`, and the modules pinned to one). None with no index configured, or with
+    /// --cached (vendor/cache, offline): those take the mirrors' path. One that's
     /// wrong (a module pinned to two indexes) ends the command, as a bad cooldown does.
     pub(super) fn index_set(&self) -> Option<&crate::indexes::IndexSet> {
-        if !self.front.is_main() {
-            return None;
-        }
         let r = self.index_set.get_or_init(|| {
             let set = crate::indexes::for_run(self.cpanfile().ok().as_ref(), self.ctx.toml())?;
             if self.ctx.cached || !set.is_custom() {
@@ -1144,7 +1071,7 @@ impl App {
         resolver.resolve(&mut root, &mut |_, _| {}, &mut |m, v, _| {
             if missing_err.is_none() {
                 let hint = crate::module_name::source_as_name_hint(m).unwrap_or_default();
-                missing_err = Some(format!("Can't find an artifact for {m} => {v}\nYou need to run `{} install` first to get the modules installed and artifacts built.\n{hint}", self.prog()));
+                missing_err = Some(format!("Can't find an artifact for {m} => {v}\nYou need to run `bead install` first to get the modules installed and artifacts built.\n{hint}"));
             }
         })?;
         if let Some(e) = missing_err {
@@ -1162,14 +1089,10 @@ impl App {
     /// The runtime closure of the cpanfile's requirements in the resolved graph: what goes on
     /// @INC and into local/ (`ResolvedGraph::runtime_closure`), in the resolver's order.
     fn runtime_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
-        let reqs = if self.front.is_main() {
-            // the features bead install didn't choose stay in the artifact repository and the snapshot
-            let chosen = self.selected_features()?;
-            let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
-            self.requirements_without(&[], &left_out)?
-        } else {
-            self.requirements()?
-        };
+        // the features bead install didn't choose stay in the artifact repository and the snapshot
+        let chosen = self.selected_features()?;
+        let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
+        let reqs = self.requirements_without(&[], &left_out)?;
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 
@@ -1196,19 +1119,15 @@ impl App {
         self.cpanfile().ok().and_then(|c| c.mirrors.first().cloned())
     }
 
-    /// A front end's mirror alone: Carmel's cpanfile mirror, as cpanm's -M; Carton's
-    /// PERL_CARTON_MIRROR (with CPAN after it, `front_end_mirrors`) and --cached
+    /// The mirror alone: --cached's vendor/cache
     fn mirror_only(&self) -> bool {
-        // --cached: vendor/cache alone
-        self.ctx.cached || (!self.front.is_main() && self.mirror().is_some())
+        self.ctx.cached
     }
 
-    /// The mirrors a front end's build fetches from, in order: Carmel's cpanfile mirror
-    /// alone (as `cpanm -M`); Carton's PERL_CARTON_MIRROR, then CPAN's 02packages and
-    /// archives (cpan.metacpan.org, which has BackPAN's too), as real Carton; Carton's
-    /// --cached, vendor/cache alone; Carton's cpanfile mirror, then CPAN; else CPAN. The main
-    /// CLI's are its indexes' (`IndexSet::download_mirrors`).
-    fn front_end_mirrors(&self, mirror: Option<&str>) -> Vec<String> {
+    /// The mirrors a build fetches from without the indexes (`index_set`): --cached's
+    /// vendor/cache alone; else `mirror`, then CPAN; else CPAN. With indexes, they're the
+    /// indexes' (`IndexSet::download_mirrors`).
+    fn plain_mirrors(&self, mirror: Option<&str>) -> Vec<String> {
         match mirror {
             Some(m) if self.mirror_only() => vec![m.to_string()],
             Some(m) => vec![m.to_string(), DEFAULT_MIRROR.to_string()],
@@ -1239,7 +1158,8 @@ impl App {
         if let Some(m) = pinned {
             return vec![m];
         }
-        let Some(set) = self.index_set() else { return self.front_end_mirrors(self.mirror().as_deref()) };
+        let Some(set) = self.index_set() else { return self.plain_mirrors(self.mirror().as_deref()) };
+
         // a module the dist provides pinned to an index: that index's archive alone
         let pin = match provides {
             _ if set.pins.is_empty() => None,
@@ -1287,10 +1207,10 @@ impl App {
                 if !got.as_ref().is_ok_and(|h| h == want) {
                     let _ = std::fs::remove_file(&tmp);
                     bail!(
-                        "{} has sha256 {}, but {} says {want}. Check where the archive came from{stop}\n",
+                        "{} has sha256 {}, but {} says {want}. Check where the archive came from\n",
                         crate::log::redact_uri(&url),
                         got.map_err(|e| e.to_string()).unwrap_or_else(|e| e),
-                        self.integrity_path().display(), stop = self.front.full_stop()
+                        self.integrity_path().display()
                     );
                 }
             }
@@ -1314,7 +1234,7 @@ impl App {
         let lib = tmp.join("perl5");
 
         let po = &self.ctx.opts;
-        // the main CLI's indexes, or a front end's mirrors
+        // the indexes, or the mirrors without them
         let indexes = self.index_set().cloned().map(|mut set| {
             for (m, i) in self.update_pins.borrow().iter() {
                 set.pins.entry(m.clone()).or_insert_with(|| i.clone());
@@ -1323,7 +1243,7 @@ impl App {
         });
         let (mirrors, mirror_only, mirror_first) = match &indexes {
             Some(set) => (set.download_mirrors(), false, false),
-            None => (self.front_end_mirrors(mirror), mirror.is_some() && self.mirror_only(), mirror.is_some() && !self.mirror_only()),
+            None => (self.plain_mirrors(mirror), mirror.is_some() && self.mirror_only(), mirror.is_some() && !self.mirror_only()),
         };
         let defaults = crate::options::Options::default();
         let opts = crate::options::Options {
@@ -1348,7 +1268,7 @@ impl App {
             // the snapshot's pins are searched first (handed over in memory by `builder`);
             // past them, the mirrors, unless frozen
             mirror_index: has_snapshot.then(|| "cpanfile.snapshot".to_string()),
-            strict_pins_no_dev: self.front.is_main(),
+            strict_pins_no_dev: true,
             offline: self.ctx.cached || self.ctx.package_cached,
             // a mirror's release that doesn't fit lets CPAN's be asked, outside --frozen
             cascade_search: has_snapshot && !self.frozen.get(),
@@ -1358,15 +1278,14 @@ impl App {
             pure_perl: self.ctx.pure_perl().on,
             pin_configure_deps: true,
             rebuild,
-            no_summary: self.front.is_main(),
+            no_summary: true,
             // the main CLI: its output levels; -vv streams the builds' output
-            ui: self.front.ui(),
+            ui: crate::event::Ui::MainCli,
             // a project command's error says why (`App::explain_missing`)
-            fetch_failures_explained: self.front.is_main(),
-            verbose: self.front.is_main() && crate::event::verbosity() == Some(crate::event::Verbosity::Raw),
-            // the dists are built into the artifact repository, not installed: the main
-            // CLI says so (Carmel and Carton print cpanm's "Successfully installed")
-            store_install: self.front.is_main(),
+            fetch_failures_explained: true,
+            verbose: crate::event::verbosity() == Some(crate::event::Verbosity::Raw),
+            // the dists are built into the artifact repository, not installed, and it's said so
+            store_install: true,
             mirror_first,
             // the project's own recipes (vendor/prefs); a script's or a tool's environment
             // has none
@@ -1392,9 +1311,9 @@ impl App {
         picker.share_indexes(&self.indexes);
         picker.share_git_revs(&self.git_revs);
         if perl_ceiling && let Some(v) = self.perl_ceiling() {
-            // the front ends' ceiling is the perl in use; the main CLI's, the cpanfile's
-            let is_running_perl = !self.front.is_main();
-            picker.set_perl_ceiling(v, is_running_perl);
+            // the cpanfile's `requires 'perl'`, not the perl in use
+            picker.set_perl_ceiling(v, false);
+
         }
         std::sync::Arc::new(picker)
     }
@@ -1432,7 +1351,7 @@ impl App {
         if integrity_enabled() {
             // --frozen from more than one index: an archive is checked before its
             // Makefile.PL runs, so one without its hash never gets that far
-            if self.frozen.get() && self.front.is_main() && self.index_set().is_some_and(|s| s.has_others()) {
+            if self.frozen.get() && self.index_set().is_some_and(|s| s.has_others()) {
                 if !self.integrity_path().exists() {
                     bail!(
                         "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it\n",
@@ -1496,8 +1415,7 @@ impl App {
     /// newest and fail. Not with --frozen (the snapshot decides) or --cached (offline:
     /// vendor/cache has what it has)
     fn perl_ceiling(&self) -> Option<Version> {
-        let v = if self.front.is_main() { self.min_perl() } else { Version::parse(&self.perl().version) };
-        v.filter(|_| !self.frozen.get() && !self.ctx.cached)
+        self.min_perl().filter(|_| !self.frozen.get() && !self.ctx.cached)
     }
 
     /// How a build that left a build log failed: its tests, when they did (with -f where the
@@ -1674,7 +1592,7 @@ impl App {
     /// than the one in use. Says so, with the line that has releases picked for this perl,
     /// and the newest older release that runs on it when MetaCPAN knows one.
     fn explain_perl_too_new(&self, dist: &str, pathname: &str, module: &str, req: &Requirement, version: &str) -> Option<String> {
-        if !self.front.is_main() || self.min_perl().is_some() {
+        if self.min_perl().is_some() {
             return None;
         }
         let want = self.perl_needed.borrow().get(dist)?.clone();
@@ -1712,24 +1630,19 @@ impl App {
             match a.as_str() {
                 // Carmel #57
                 "--frozen" => self.frozen.set(true),
-                // Carmel's wording: its install takes no arguments (--frozen is #57's)
-                _ if !self.front.is_main() => bail!("Usage: carmel install\n"),
-                _ => bail!("Usage: {} install [--frozen]\n", self.prog()),
+                _ => bail!("Usage: bead install [--frozen]\n"),
             }
         }
         self.prefer_latest.set(true);
         // read once: the resolver, the --frozen check and the integrity check share it
         let snapshot = self.snapshot()?;
         if self.frozen.get() && snapshot.is_none() {
-            if self.front.is_main() {
-                bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot\n");
-            }
-            bail!("{p} install {flag} needs cpanfile.snapshot. Run `{p} install` first.\n", p = self.prog(), flag = self.front.frozen_flag());
+            bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot\n");
         }
+
         match snapshot {
             Some(s) => self.update_dependencies(self.requirements()?, Some(&s)),
             None => {
-                self.progress("Installing modules...");
                 self.update_or_install(None, &[])
             }
         }
@@ -1752,7 +1665,7 @@ impl App {
         let path = self.cpanfile_path();
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
         let a = parse_add(args, &path)?;
-        App::new(false, self.ctx.clone(), self.front).check_add_names(&a.specs)
+        App::new(false, self.ctx.clone()).check_add_names(&a.specs)
     }
 
     /// `bead add`'s edit and install, for the specs given (`bead audit --fix` widens ranges
@@ -1861,7 +1774,7 @@ impl App {
     fn verify_edit(&self, path: &Path, old: &str, new: &str, changes: &[crate::cpanfile_edit::Change], cmd: &str) -> Result<()> {
         let name = path.display().to_string();
         crate::cpanfile_edit::verify(old, new, &self.edit_perl()?.path, &name, changes)
-            .map_err(|e| anyhow!("{}{}\nbead {cmd} left {name} as it is; edit it by hand, then run bead install.\n", e.trim_end_matches('.'), self.front.full_stop()))
+            .map_err(|e| anyhow!("{}\nbead {cmd} left {name} as it is; edit it by hand, then run bead install.\n", e.trim_end_matches('.')))
     }
 
     /// The perl that reads the cpanfile for an edit: the project's, found without exiting
@@ -1956,7 +1869,7 @@ impl App {
         }
         // the edited files' indexes are checked before the install reads them, which would
         // exit on a bad one without restoring them
-        if self.front.is_main() && !self.ctx.cached {
+        if !self.ctx.cached {
             let check = || -> Result<(), String> {
                 let mut cf = CpanFile::load(path, Some(&self.perl().path)).map_err(|e| e.to_string())?;
                 cf.absolute_mirrors(path).map_err(|e| e.to_string())?;
@@ -1981,21 +1894,16 @@ impl App {
     }
 
     fn cmd_update(&self, args: &[String]) -> Result<()> {
-        if self.front.is_main()
-            && let Some(o) = args.iter().find(|a| a.starts_with('-'))
-        {
+        if let Some(o) = args.iter().find(|a| a.starts_with('-')) {
             return Err(unknown_option("update", o));
         }
-        let snapshot = self.snapshot()?.ok_or_else(|| {
-            if self.front.is_main() { anyhow!("There's no cpanfile.snapshot to update yet: run `bead install` first\n") } else { anyhow!("Can't run carmel update without snapshot. Run `carmel install` first.\n") }
-        })?;
-        self.progress("Checking updates...");
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot to update yet: run `bead install` first\n"))?;
         self.full_update.set(args.is_empty());
         // a module whose lookup asks for another release than its pin is re-picked against
         // the floor, though this perl's core satisfies it (`repick`, set as update_or_install
         // looks it up): an update gives the same snapshot on every perl
         self.update_or_install(Some(&snapshot), args)?;
-        if self.front.is_main() && crate::audit::passive_enabled() {
+        if crate::audit::passive_enabled() {
             match self.advisory_data(crate::audit::Fetch::Refresh) {
                 Ok(data) => self.report_advisories(&data, &snapshot),
                 Err(e) => eprintln!("! Can't check advisories: {e:#}"),
@@ -2044,19 +1952,17 @@ impl App {
                     return Ok(());
                 }
             }
-            // carton and bead: an update stays within the cpanfile's range rather than
-            // conflicting with it (carmel goes to the latest)
+            // an update stays within the cpanfile's range rather than conflicting with it
             let range = match &version {
-                None if !self.is_carmel() => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
+                None => requirements.get(module).filter(|r| *r != "0" && !r.is_empty()).map(String::from),
                 _ => None,
             };
             // the newest release on CPAN (or the project's mirror) that fits, and that the
             // cooldown and the perl ceiling allow
-            let found = self.lookups().newest(module, version.as_deref().or(range.as_deref()), &mut |line| self.say_or_print(line));
+            let found = self.lookups().newest(module, version.as_deref().or(range.as_deref()), &mut |line| crate::event::say(line));
             let Ok(found) = found else {
                 // no release it allows is known to run on the perl ceiling: the requirement
                 // stays as asked, and the engine or the check after the build says why
-                let unfit = matches!(found, Err(crate::resolve::picker::Unfit::Perl));
                 // mirror-only or --cached: CPAN wasn't asked, so it's not "on CPAN"
                 let sources = self.sources();
                 let place = match (self.index_set().is_some(), self.mirror().filter(|_| sources.mode != crate::sources::Mode::Normal)) {
@@ -2072,9 +1978,6 @@ impl App {
                 }
                 if let Some(v) = version {
                     bail!("Can't find {module} ({v}) {place}\n");
-                }
-                if !self.front.is_main() && !unfit {
-                    eprintln!("Can't find {module} {place}");
                 }
                 return Ok(());
             };
@@ -2092,7 +1995,7 @@ impl App {
                 // a named module the snapshot has at the newest release it can take: say so,
                 // rather than finishing with no change listed (Carton #218)
                 if pinned.is_some_and(|d| d.name == found_dist) {
-                    if in_args && self.front.is_main() {
+                    if in_args {
                         let within = range.as_deref().map(|r| format!(" the cpanfile's {r} allows")).unwrap_or_default();
                         crate::event::say(&format!("{module} is up to date: {found_dist} is the newest release{within}"));
                     }
@@ -2125,8 +2028,8 @@ impl App {
                                 self.update_pins.borrow_mut().entry(p).or_insert(i);
                             }
                         }
-                        None if self.front.is_main() => crate::event::say(&format!("{module} stays at {}: it has no version, and no package of {found_dist} has one to update to", d.name)),
-                        None => {}
+                        None => crate::event::say(&format!("{module} stays at {}: it has no version, and no package of {found_dist} has one to update to", d.name)),
+
                     }
                     return Ok(());
                 }
@@ -2232,11 +2135,7 @@ impl App {
             // update keeps on core what was on core before it: a requirement the
             // snapshot doesn't pin. One pinned from CPAN keeps updating, and naming it
             // (`bead update Time::Local`) takes CPAN's release.
-            let keep_core = match snapshot {
-                None => !self.is_carmel(),
-                Some(_) => self.front.is_main(),
-            };
-            if keep_core {
+            {
                 let core = self.core();
                 missing.map.retain(|m, want| {
                     if snapshot.is_some_and(|s| s.find_module(m).is_some()) {
@@ -2283,7 +2182,7 @@ impl App {
         let local = std::path::absolute("local")?;
         if let Some(dir) = self.ctx.rollout_local.then_some(&local) {
             self.check_rollout_owner(dir)?;
-            check_rollout_target(dir, self.front)?;
+            check_rollout_target(dir)?;
         }
         let graph = self.install(root.clone(), snapshot)?;
         crate::trace::mark(|| "resolved".into());
@@ -2291,7 +2190,7 @@ impl App {
         let arts: Vec<&Artifact> = graph.paths().iter().filter_map(|p| repo.by_path(p)).collect();
         // the main CLI's pure-Perl install: a build of it that compiled XS anyway, built now
         // or reused, is said, and installs as it is
-        if self.front.is_main() && self.ctx.pure_perl().on {
+        if self.ctx.pure_perl().on {
             crate::store::warn_compiled(&arts, self.perl().cfg("dlext"));
         }
         // the snapshot, its .sha256 and env.json are written once local/ is
@@ -2309,10 +2208,10 @@ impl App {
         // what goes on @INC and into local/: the walk over the snapshot as written, which
         // leaves to this perl's core the pins it has newer (the snapshot keeps them)
         let graph = match after_snapshot.as_ref().or(snapshot) {
-            Some(s) if self.front.is_main() => self.core_regraph(&graph, s, root)?.unwrap_or(graph),
+            Some(s) => self.core_regraph(&graph, s, root)?.unwrap_or(graph),
             _ => graph,
         };
-        if self.front.is_main() {
+        {
             let perl = crate::perl::dotted(&self.perl().version);
             if let Some(s) = after_snapshot.as_ref().or(snapshot) {
                 for d in s.dists.iter().filter(|d| self.on_core.borrow().contains(&d.name)) {
@@ -2321,14 +2220,14 @@ impl App {
                     let v = |s: &str| Version::parse(if s.is_empty() { "0" } else { s }).unwrap_or_else(Version::zero);
                     let pinned = d.provides.get(&module).cloned().flatten().unwrap_or_default();
                     if v(&core_v) > v(&pinned) {
-                        self.say_or_print(&format!("Using core {module} {core_v} (perl {perl}) in place of the pinned {}", d.name));
+                        crate::event::say(&format!("Using core {module} {core_v} (perl {perl}) in place of the pinned {}", d.name));
                     }
                 }
             }
         }
         // @INC gets only what's needed at run time; the snapshot pins everything
         let runtime: Vec<&Artifact> = self.runtime_set(&graph)?.iter().filter_map(|p| repo.by_path(p)).collect();
-        if self.front.is_main() && !self.frozen.get() {
+        if !self.frozen.get() {
             // what this run adds to the snapshot, or moves to another release: a pin from
             // before stays quiet, so a no-op install doesn't repeat it
             let had: HashSet<&str> = before.iter().map(|(d, _)| d.as_str()).collect();
@@ -2336,8 +2235,7 @@ impl App {
         }
         // the main CLI's summary, said once the rollout into local/ and the snapshot
         // are done, so a failed rollout doesn't follow "Installed N dists"
-        let mut summary = None;
-        if self.front.is_main() {
+        let summary = {
             // after the snapshot: env.json records its hash
             self.stage_env(&runtime, &mut publication)?;
             // what the snapshot now holds (test pins kept); --frozen leaves it as it
@@ -2359,25 +2257,20 @@ impl App {
                 changes
             };
             let built = self.built.get();
-            summary = Some((arts.len(), runtime.len(), built, changes));
-        }
-        let runtime: Vec<PathBuf> = runtime.iter().map(|a| a.path.clone()).collect();
+            Some((arts.len(), runtime.len(), built, changes))
+        };
         drop(repo);
         // the main CLI copies the runtime phase only, unless --with-test / --with-develop
-        let runtime = if self.front.is_main() { self.deploy_set(&graph)? } else { runtime };
-        // local/ was rolled out before; for the main CLI, from this cpanfile (another
-        // cpanfile's stays as it is)
-        let sync_local = if self.front.is_main() {
+        let runtime = self.deploy_set(&graph)?;
+        // local/ was rolled out before, from this cpanfile (another cpanfile's stays as it is)
+        let sync_local = {
             let p = self.ctx.project();
             p.default && Path::new("local/.carmel").exists() || rolled_out_for(&p, &local)
-        } else {
-            Path::new("local/.carmel").exists()
         };
         if self.ctx.rollout_local {
             self.rollout_into(local, &runtime, false)?;
         } else if sync_local {
             // local/ was rolled out before: keep it in sync (Carmel #93)
-            self.progress("Updating the rolled out local/");
             self.rollout_into(local, &runtime, false)?;
         }
         publication.publish()?;
@@ -2429,10 +2322,6 @@ impl App {
             let arts: Vec<&Artifact> = graph.artifacts().map(|(a, _)| a).collect();
             self.locked_hashes(&arts)?;
         }
-        let n = self.requirements()?.map.keys().filter(|m| m.as_str() != "perl").count();
-        if self.is_carmel() {
-            println!("---> Complete! {} cpanfile dependencies. {} modules installed.", n, graph.rec.nodes.len());
-        }
         Ok(graph)
     }
 
@@ -2468,11 +2357,10 @@ impl App {
         // for the releases of what's missing
         let picker = self.picker(snapshot, mirror.as_deref(), false, !test_deps);
         loop {
-            let (artifacts, missing, using, graph, merged, pins) = {
+            let (artifacts, missing, graph, merged, pins) = {
                 let mut merged = root.clone();
                 let mut missing = Requirements::default();
                 let mut artifacts = vec![];
-                let mut using = vec![];
                 let repo = self.repo();
                 // new requirements (all of them, without a snapshot) resolve to the latest (Carmel #65)
                 let mut resolver = self.resolver(&repo, snapshot);
@@ -2484,7 +2372,6 @@ impl App {
                 resolver.resolve(
                     &mut merged,
                     &mut |a, _| {
-                        using.push(format!("Using {} ({})", a.package(), a.version_str()));
                         artifacts.push(a.path.clone());
                     },
                     &mut |m, v, _| missing.add(m, v),
@@ -2492,7 +2379,7 @@ impl App {
                 let pins = resolver.unbuilt_pins.take();
                 *self.on_core.borrow_mut() = resolver.on_core.take();
                 let rec = resolver.graph.into_inner();
-                (artifacts, missing, using, ResolvedGraph { repo: repo.clone(), rec }, merged, pins)
+                (artifacts, missing, ResolvedGraph { repo: repo.clone(), rec }, merged, pins)
             };
             if missing.map.is_empty() && !test_deps && !self.frozen.get() && self.narrow_for_perl(&artifacts, &graph.rec, &mut root, &mut constraints, &mut deferred)? {
                 // walked again with the new constraints: the engine picks the narrowed
@@ -2501,12 +2388,6 @@ impl App {
                 continue;
             }
             if missing.map.is_empty() {
-                // Carmel prints them; Carton doesn't
-                if self.is_carmel() {
-                    for l in &using {
-                        println!("{l}");
-                    }
-                }
                 return Ok(graph);
             }
             let keys: Vec<String> = missing.map.keys().cloned().collect();
@@ -2518,19 +2399,16 @@ impl App {
                 if stalled {
                     bail!("! Couldn't build test dependencies: {}\n{}", keys.join(", "), self.unexplained_fetch_failures(&Requirements::default()).concat());
                 }
-                println!("{}Building test dependencies: {}", self.front.progress_prefix(), keys.join(", "));
+                println!("Building test dependencies: {}", keys.join(", "));
             } else if self.frozen.get()
                 && let Some(s) = snapshot
             {
                 let new: Vec<&str> = keys.iter().map(String::as_str).filter(|m| s.find_module(m).is_none()).collect();
                 if !new.is_empty() {
-                    if self.front.is_main() {
-                        bail!("{} not in cpanfile.snapshot, and --frozen installs only what it pins. Run `bead install` without --frozen to update the snapshot\n", new.join(", "));
-                    }
-                    bail!("{} not in cpanfile.snapshot (install {}). Run `{} install` to update the snapshot.\n", new.join(", "), self.front.frozen_flag(), self.prog());
+                    bail!("{} not in cpanfile.snapshot, and --frozen installs only what it pins. Run `bead install` without --frozen to update the snapshot\n", new.join(", "));
                 }
             }
-            if !test_deps && stalled && self.front.is_main() {
+            if !test_deps && stalled {
                 // the causes first: a module nothing can satisfy, before the dists that didn't
                 // build (one waiting on it shows up as "failed to build" too)
                 let mut lines: Vec<String> = missing
@@ -2575,9 +2453,8 @@ impl App {
                         let flag = "--frozen";
                         let (is, it) = if unpinned.len() > 1 { ("aren't", "them") } else { ("isn't", "it") };
                         hints.push_str(&format!(
-                            "{} (required by {dist}) {is} in cpanfile.snapshot, and {flag} doesn't add {it}: {dist} asks for {it} when it's configured here, and didn't where the snapshot was made. Run `{} install` to update the snapshot.\n",
+                            "{} (required by {dist}) {is} in cpanfile.snapshot, and {flag} doesn't add {it}: {dist} asks for {it} when it's configured here, and didn't where the snapshot was made. Run `bead install` to update the snapshot.\n",
                             unpinned.join(", "),
-                            self.prog()
                         ));
                     }
                 }
@@ -2585,12 +2462,8 @@ impl App {
                 if let Some(log) = log {
                     bail!("Can't find an artifact for {list}\nInstalling them failed. See {} for details.\n{hints}", log.display());
                 }
-                bail!(
-                    "Can't find an artifact for {list}\nYou need to run `{} install` first to get the modules installed and artifacts built.\n{hints}",
-                    self.prog()
-                );
+                bail!("Can't find an artifact for {list}\nYou need to run `bead install` first to get the modules installed and artifacts built.\n{hints}");
             }
-            self.progress(&format!("Installing new dependencies: {}", new.map.keys().cloned().collect::<Vec<_>>().join(", ")));
             asked.extend(new.map.iter().map(|(m, v)| (m.clone(), v.clone())));
             let b = match &mut builder {
                 Some(b) => b,
@@ -2609,9 +2482,6 @@ impl App {
     /// `missing`'s (whose errors say it), couldn't be fetched: the engine's fetch warning
     /// leaves the reason to these errors
     fn unexplained_fetch_failures(&self, missing: &Requirements) -> Vec<String> {
-        if !self.front.is_main() {
-            return vec![];
-        }
         let failed: Vec<String> = self.fetch_failed.borrow().keys().filter(|m| !missing.map.contains_key(*m)).cloned().collect();
         failed.iter().map(|m| self.explain_missing(m, "0", None)).collect()
     }
@@ -2623,7 +2493,7 @@ impl App {
     /// failed fetch and a cascade of dists that couldn't be built for it. An entry nothing
     /// requires any more isn't needed.
     fn check_vendor_cache(&self, snapshot: Option<&Snapshot>, root: &Requirements) -> Result<()> {
-        let (true, true, Some(s)) = (self.ctx.cached, self.front.is_main(), snapshot) else { return Ok(()) };
+        let (true, Some(s)) = (self.ctx.cached, snapshot) else { return Ok(()) };
         let base = self.vendor_cache().join("authors/id");
         let repo = self.repo();
         let r = self.resolver(&repo, Some(s));
@@ -2656,7 +2526,8 @@ impl App {
         }
         gone.sort();
         let them = if gone.len() == 1 { "it" } else { "them" };
-        bail!("vendor/cache has no {}, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add {them}{stop}\n", gone.join(", "), stop = self.front.full_stop());
+        bail!("vendor/cache has no {}, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add {them}\n", gone.join(", "));
+
     }
 
     /// A release in this pass that needs a newer perl than the cpanfile's
@@ -2713,7 +2584,7 @@ impl App {
     /// The snapshot of `artifacts` (with the test and other platforms' pins it keeps) and
     /// its .sha256, staged in `publication`; the snapshot, for what changed
     fn stage_snapshot(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<Snapshot> {
-        check_one_release_each(artifacts, self.core(), self.front)?;
+        check_one_release_each(artifacts, self.core())?;
         // a release that needs a newer perl than the cpanfile allows breaks the snapshot there
         if let Some(min) = self.min_perl() {
             let too_new: Vec<String> = too_new_for_perl(artifacts, &min)
@@ -2822,7 +2693,7 @@ impl App {
     /// dist, or any requirement of a kept one) and they still satisfy it; a full `bead update`
     /// lets them go. Returns the kept dists' pathnames, for the .sha256.
     fn keep_test_pins(&self, artifacts: &[&Artifact], snap: &mut Snapshot) -> Vec<String> {
-        if !self.front.is_main() || self.full_update.get() {
+        if self.full_update.get() {
             return vec![];
         }
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
@@ -2853,9 +2724,6 @@ impl App {
     /// nothing: this run resolved it, and an old entry it left out is one that's now on core
     /// (`bead update Time::Local@1.30` drops the 1.31 pin). Returns the kept pathnames.
     fn keep_other_platform_pins(&self, snap: &mut Snapshot) -> Vec<String> {
-        if !self.front.is_main() {
-            return vec![];
-        }
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
         // what this machine's builds require, before the union below
         let here: HashMap<String, BTreeMap<String, String>> = snap.dists.iter().map(|n| (n.name.clone(), n.requirements.clone())).collect();
@@ -2967,13 +2835,7 @@ impl App {
 
     fn cmd_tree(&self) -> Result<()> {
         let g = self.graph()?;
-        if self.front.is_main() {
-            print_tree(&g, &g.root_nodes());
-            return Ok(());
-        }
-        for (a, depth) in g.artifacts() {
-            println!("{}{} ({})", " ".repeat(depth), a.package(), a.version_str());
-        }
+        print_tree(&g, &g.root_nodes());
         Ok(())
     }
 
@@ -2993,7 +2855,7 @@ impl App {
     fn cmd_subtree(&self, module: &str) -> Result<()> {
         let g = self.graph()?;
         let Some(i) = g.find(module) else {
-            bail!("Can't find a module named '{module}' in the cpanfile dependencies{stop}\n", stop = self.front.full_stop());
+            bail!("Can't find a module named '{module}' in the cpanfile dependencies\n");
         };
         print_tree(&g, &[i]);
         Ok(())
@@ -3004,7 +2866,7 @@ impl App {
     fn cmd_tree_invert(&self, module: &str) -> Result<()> {
         let g = self.graph()?;
         let Some(target) = g.find(module) else {
-            bail!("Can't find a module named '{module}' in the cpanfile dependencies{stop}\n", stop = self.front.full_stop());
+            bail!("Can't find a module named '{module}' in the cpanfile dependencies\n");
         };
         // requirers of node i: (node or None for the cpanfile, the module asked for, its
         // requirement); a dist once, by the first of its requirements that i satisfied
@@ -3048,11 +2910,11 @@ impl App {
         let g = self.graph()?;
         g.find(module)
             .map(|i| g.rec.nodes[i].0.clone())
-            .ok_or_else(|| anyhow!("Can't find a module named '{module}' in the cpanfile dependencies{stop}\n", stop = self.front.full_stop()))
+            .ok_or_else(|| anyhow!("Can't find a module named '{module}' in the cpanfile dependencies\n"))
     }
 
     fn cmd_show(&self, module: Option<&str>) -> Result<()> {
-        let module = module.ok_or_else(|| anyhow!("Usage: carmel show Module\n"))?;
+        let module = module.ok_or_else(|| anyhow!("Usage: bead show Module\n"))?;
         let a = Artifact::load(&self.artifact_for(module)?)?;
         println!("{} ({}) in {}", a.package(), a.version_str(), a.path.display());
         Ok(())
@@ -3061,14 +2923,9 @@ impl App {
     /// `look`: a shell in the build directory of the pinned build that provides `module`.
     /// The main CLI says where first.
     fn cmd_look(&self, module: Option<&str>) -> Result<()> {
-        let module = module.ok_or_else(|| anyhow!("Usage: carmel look Module\n"))?;
-        let main = self.front.is_main();
-        let shell = crate::platform::user_shell().ok_or_else(|| if main { anyhow!("SHELL isn't set: bead look opens a shell in the build directory") } else { anyhow!("Can't determine shell from SHELL variable\n") })?;
+        let module = module.ok_or_else(|| anyhow!("Usage: bead look Module\n"))?;
+        let shell = crate::platform::user_shell().ok_or_else(|| anyhow!("SHELL isn't set: bead look opens a shell in the build directory"))?;
         let dir = self.artifact_for(module)?;
-        if !main {
-            std::process::Command::new(shell).current_dir(dir).status()?;
-            return Ok(());
-        }
         eprintln!("Entering {} with {shell}", dir.display());
         crate::platform::run_interactive(std::process::Command::new(&shell).current_dir(&dir)).map_err(|e| anyhow!("can't run {shell}: {e}"))?;
         Ok(())
@@ -3077,15 +2934,12 @@ impl App {
     /// An event after the engine's run, rendered as the run's are (the main CLI: the
     /// status line's summary)
     fn report(&self, ev: &crate::event::Event) {
-        crate::event::report(self.verbose, self.front.ui(), ev);
+        crate::event::report(self.verbose, crate::event::Ui::MainCli, ev);
     }
 
     /// local/ is one cpanfile's: another of the project's cpanfiles doesn't replace it
-    /// unasked. The owner a rollout into `base` records (None: not the main CLI).
+    /// unasked. The owner a rollout into `base` records.
     fn check_rollout_owner(&self, base: &Path) -> Result<Option<String>> {
-        if !self.front.is_main() {
-            return Ok(None);
-        }
         let p = self.ctx.project();
         if let Some(o) = rollout_owner(base)
             && o != p.name
@@ -3100,15 +2954,14 @@ impl App {
     fn rollout_into(&self, base: PathBuf, arts: &[PathBuf], force: bool) -> Result<()> {
         // cpanm's install records (`<arch>/.meta/<dist>/install.json` and MYMETA.json): Carton
         // builds cpanfile.snapshot from them, and drops every dist without one, so a project
-        // can go back to `carton install` over this local/. Carmel's rollout writes none.
-        let meta = !self.is_carmel();
-        let mark = rollout_mark(&self.perl().archname, arts, meta);
+        // can go back to `carton install` over this local/.
+        let mark = rollout_mark(&self.perl().archname, arts, true);
         let owner = self.check_rollout_owner(&base)?;
         // build next to it and swap its entries in with renames, so local/ never has a
         // half-written lib/perl5 (Carmel #67); next to the directory itself when local/ is a
         // link, so the renames stay on its file system
         let real = std::fs::canonicalize(&base).or_else(|_| std::path::absolute(&base)).unwrap_or_else(|_| base.clone());
-        // one rollout into a lib at a time, the front ends' too: the lock is on the
+        // one rollout into a lib at a time: the lock is on the
         // directory that holds the lib, so it leaves no file. Without the lock (a file system
         // that can't lock a directory) nothing is swept: what's next to the lib may be a
         // running rollout's.
@@ -3122,23 +2975,17 @@ impl App {
         if !force && std::fs::read_to_string(base.join(ROLLOUT_MARK)).is_ok_and(|m| m == mark) {
             return Ok(());
         }
-        check_rollout_target(&base, self.front)?;
+        check_rollout_target(&base)?;
         let tmp = rollout_scratch(&real, "tmp");
         make_scratch(&tmp, "tmp")?;
         let archname = self.perl().archname.clone();
         use crate::event::RolloutLines;
-        let lines = if self.is_carmel() || self.verbose {
-            RolloutLines::Each
-        } else if self.front.is_main() {
-            RolloutLines::Count
-        } else {
-            RolloutLines::Nothing
-        };
+        let lines = if self.verbose { RolloutLines::Each } else { RolloutLines::Count };
         // as Carmel's rollout: ExtUtils::Install from each artifact, no packlists
         let layout = crate::store::Layout::base(&tmp, &archname);
         let jobs: Vec<crate::store::Rollout> = arts
             .iter()
-            .map(|p| crate::store::Rollout { dir: p.clone(), packlist: None, meta: meta.then(|| layout.arch.join(".meta").join(p.file_name().unwrap_or_default())), meta_only: false })
+            .map(|p| crate::store::Rollout { dir: p.clone(), packlist: None, meta: Some(layout.arch.join(".meta").join(p.file_name().unwrap_or_default())), meta_only: false })
             .collect();
         let results = crate::store::rollout_all(&self.perl().path, &jobs, &layout, &self.ctx.settings);
         let mut done = vec![];
@@ -3166,9 +3013,6 @@ impl App {
             bail!("installing the artifacts into {} installed nothing", base.display());
         }
         std::fs::create_dir_all(&tmp)?;
-        if self.is_carmel() {
-            std::fs::write(tmp.join(".carmel"), "")?;
-        }
         std::fs::write(tmp.join(ROLLOUT_MARK), &mark)?;
         if let Some(o) = &owner {
             std::fs::write(tmp.join(ROLLOUT_OWNER), format!("{o}\n"))?;
@@ -3263,42 +3107,27 @@ impl App {
                 Some(s) => Some(s),
                 None if offline => None,
                 None => {
-                    if !self.front.is_main() {
-                        println!("Fetching {pathname}");
-                    }
                     self.fetch_archive(pathname, locked.get(&crate::dist::expand_pause_path(pathname)))?
                 }
             };
             let source = source
                 .ok_or_else(|| {
-                    if !self.front.is_main() {
-                        return anyhow!(
-                            "{} not found in {}{}.\nRun `carmel install` to fix this. If that didn't resolve the issue, try removing {}\n",
-                            pathname,
-                            cache.display(),
-                            if offline { " (with --cached, nothing is downloaded: run without it to fetch it from its mirror)" } else { ", nor on its mirrors" },
-                            cache.display()
-                        );
-                    }
                     // bead install wouldn't bring it back (its build is reused): say where
                     // it was looked for
                     if offline {
-                        return anyhow!("{pathname} not found in {} (with --cached, nothing is downloaded: run without it to fetch it from its mirror){stop}\n", cache.display(), stop = self.front.full_stop());
+                        return anyhow!("{pathname} not found in {} (with --cached, nothing is downloaded: run without it to fetch it from its mirror)\n", cache.display());
                     }
                     let mirrors: Vec<String> = self.archive_mirrors(pathname).iter().map(|m| crate::log::redact_uri(m)).collect();
                     anyhow!(
-                        "{pathname} not found in {}, nor on its mirror{} ({}){stop}\nThe snapshot pins a release its mirror no longer has: put the archive back there, or run `bead update` to pin one it has.\n",
+                        "{pathname} not found in {}, nor on its mirror{} ({})\nThe snapshot pins a release its mirror no longer has: put the archive back there, or run `bead update` to pin one it has.\n",
                         cache.display(),
                         if mirrors.len() == 1 { "" } else { "s" },
-                        mirrors.join(", "), stop = self.front.full_stop()
+                        mirrors.join(", ")
                     )
                 })?;
             copies.push((pathname.clone(), source));
         }
         for (pathname, source) in &copies {
-            if self.is_carmel() {
-                println!("Copying {pathname}");
-            }
             let dest = target.join("authors/id").join(pathname);
             std::fs::create_dir_all(dest.parent().unwrap())?;
             // a file: mirror's archive can be vendor/cache's own (with --cached, or a
@@ -3310,16 +3139,8 @@ impl App {
         }
         let index_file = target.join("modules/02packages.details.txt.gz");
         std::fs::create_dir_all(index_file.parent().unwrap())?;
-        if self.is_carmel() {
-            eprintln!("Writing {}", index_file.display());
-        }
-        // Carton::Index's generator names the tool that wrote it: the front end's, or bead
-        let generator = if self.is_carmel() {
-            "Carmel"
-        } else {
-            "bead"
-        };
-        let text = packages_index(&pkgs, &format!("{generator} v{}", env!("CARGO_PKG_VERSION")));
+        // Carton::Index's generator names the tool that wrote it
+        let text = packages_index(&pkgs, &format!("bead v{}", env!("CARGO_PKG_VERSION")));
         let f = std::fs::File::create(&index_file)?;
         let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
         std::io::Write::write_all(&mut gz, text.as_bytes())?;
@@ -3327,12 +3148,8 @@ impl App {
         for d in &unpackaged {
             eprintln!("! {d} comes from a url or git, not CPAN: it isn't in vendor/cache, and `install --cached` needs its source");
         }
-        if self.front.is_main() {
-            println!("Packaged {} dists and their index into vendor/cache", copies.len());
-            println!("Ship vendor/cache with the project (commit it, or copy it at deploy time); then `bead install --frozen --cached` installs from it, without CPAN");
-        } else {
-            println!("---> Complete! {} distributions are packaged in vendor/cache", copies.len());
-        }
+        println!("Packaged {} dists and their index into vendor/cache", copies.len());
+        println!("Ship vendor/cache with the project (commit it, or copy it at deploy time); then `bead install --frozen --cached` installs from it, without CPAN");
         Ok(())
     }
 
@@ -3389,7 +3206,7 @@ fn is_dev_release(distvname: &str) -> bool {
 /// Foo@V`'s and `bead update Foo@V`'s, or a dist's) that resolved to a developer release
 /// `new` says this run brought into the snapshot, once per module. MetaCPAN, as cpanm asks
 /// it, counts them for `== V` (Time::Local 1.31 to 1.34 are TRIALs only); cpanm and Carmel
-/// take one silently, as the front ends do.
+/// take one silently.
 fn note_dev_releases(graph: &ResolvedGraph, new: impl Fn(&str) -> bool) {
     let mut seen = HashSet::new();
     for e in graph.rec.roots.iter().chain(graph.rec.edges.iter().flatten()) {
@@ -3429,23 +3246,6 @@ fn snapshot_packages(s: &Snapshot, first_wins: bool) -> BTreeMap<String, (Option
     m
 }
 
-/// The project's cpanfile: here or in a parent directory (what `bead add` edits)
-pub fn project_cpanfile() -> Option<PathBuf> {
-    if let Some(p) = crate::project_state::cpanfile_env() {
-        return Some(PathBuf::from(p));
-    }
-    let mut cur = cwd();
-    loop {
-        let f = cur.join("cpanfile");
-        if f.is_file() {
-            return Some(f);
-        }
-        if !cur.pop() {
-            return None;
-        }
-    }
-}
-
 /// A lib a rollout may replace, checked in rollout_into for every caller (Carton's --path
 /// included) and before a command writes its lock files: missing, empty (empty
 /// directories only), or made by a rollout (`.bead-rollout`, or `.carmel` from Carmel or an
@@ -3454,10 +3254,9 @@ pub fn project_cpanfile() -> Option<PathBuf> {
 /// only files under lib/perl5/ or listed in one of its .packlists. Another file there, such
 /// as a lib/Project.pm or a bin/mine, says the directory isn't a lib, and it isn't taken
 /// over. Entries next to those (a notes.txt, the vendor/cache of Carton's --path vendor) are
-/// never the rollout's and don't count: swap_rollout leaves them alone. The same for the
-/// main CLI and the front ends: the lib is the project's local/ (or Carton's --path), which
-/// is theirs to replace.
-fn check_rollout_target(dir: &Path, front: Front) -> Result<()> {
+/// never the rollout's and don't count: swap_rollout leaves them alone. The lib is the
+/// project's local/, which is its to replace.
+fn check_rollout_target(dir: &Path) -> Result<()> {
     let names: Vec<String> = match std::fs::read_dir(dir) {
         Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -3470,9 +3269,9 @@ fn check_rollout_target(dir: &Path, front: Front) -> Result<()> {
     if !foreign.is_empty() {
         let more = if foreign.len() > 3 { ", ..." } else { "" };
         bail!(
-            "{} isn't empty and wasn't made by bead or a Perl installer (it has {}{more}); not replacing it. Move those files out, or remove it{stop}\n",
+            "{} isn't empty and wasn't made by bead or a Perl installer (it has {}{more}); not replacing it. Move those files out, or remove it\n",
             dir.display(),
-            foreign.iter().take(3).cloned().collect::<Vec<_>>().join(", "), stop = front.full_stop()
+            foreign.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
         );
     }
     Ok(())
@@ -3735,8 +3534,9 @@ pub(crate) const PROJECT_STATE_DIR: &str = ".bead";
 
 /// `bead debug find-build MODULE REQ`: the artifact repository path of the best matching artifact.
 pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
-    // read as the front ends read it: no project, no bead.toml
-    let app = App::new(false, Ctx::default(), Front::Carmel);
+    // no project, no bead.toml
+    let app = App::new(false, Ctx::default());
+
     let repo = app.repo();
     repo.find(module, req).map(|a| a.path.clone())
 }
@@ -3805,32 +3605,32 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, s).unwrap();
         };
-        assert!(check_rollout_target(&tmp, Front::Main).is_ok(), "missing");
+        assert!(check_rollout_target(&tmp).is_ok(), "missing");
         std::fs::create_dir_all(tmp.join("lib/perl5")).unwrap();
-        assert!(check_rollout_target(&tmp, Front::Main).is_ok(), "empty directories");
+        assert!(check_rollout_target(&tmp).is_ok(), "empty directories");
         // a cpanm -L or Carton lib, made somewhere else and moved here
         w("lib/perl5/Foo.pm", "");
         w("lib/perl5/darwin/auto/Foo/.packlist", "/old/local/bin/foo\n/old/local/man/man3/Foo.3pm type=file\n");
         w("bin/foo", "");
         w("man/man3/Foo.3pm", "");
         w(".DS_Store", "");
-        assert!(check_rollout_target(&tmp, Front::Main).is_ok(), "{:?}", check_rollout_target(&tmp, Front::Main));
+        assert!(check_rollout_target(&tmp).is_ok(), "{:?}", check_rollout_target(&tmp));
         w("bin/mine", "");
-        let e = check_rollout_target(&tmp, Front::Main).unwrap_err().to_string();
+        let e = check_rollout_target(&tmp).unwrap_err().to_string();
         assert!(e.contains("bin/mine") && !e.contains("bin/foo"), "{e}");
         std::fs::remove_file(tmp.join("bin/mine")).unwrap();
         w("lib/Project.pm", "");
-        assert!(check_rollout_target(&tmp, Front::Main).unwrap_err().to_string().contains("lib/Project.pm"));
+        assert!(check_rollout_target(&tmp).unwrap_err().to_string().contains("lib/Project.pm"));
         w(".bead-rollout", "");
-        assert!(check_rollout_target(&tmp, Front::Main).is_ok(), "made by a rollout");
+        assert!(check_rollout_target(&tmp).is_ok(), "made by a rollout");
         std::fs::remove_file(tmp.join(".bead-rollout")).unwrap();
         // entries next to the lib directories are left alone, so they don't count
         std::fs::remove_file(tmp.join("lib/Project.pm")).unwrap();
         w("README", "");
         w("cache/modules/02packages.details.txt", "");
-        assert!(check_rollout_target(&tmp, Front::Main).is_ok(), "{:?}", check_rollout_target(&tmp, Front::Main));
+        assert!(check_rollout_target(&tmp).is_ok(), "{:?}", check_rollout_target(&tmp));
         w("share/mine", "");
-        assert!(check_rollout_target(&tmp, Front::Main).unwrap_err().to_string().contains("share/mine"));
+        assert!(check_rollout_target(&tmp).unwrap_err().to_string().contains("share/mine"));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

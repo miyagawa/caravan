@@ -82,7 +82,6 @@ One crate under `src/`:
 ```
 main.rs                 main CLI (clap); runs an alias's translation first (argv[0] or first argument)
 alias.rs                bead cpanm/cpm/carton/carmel: their arguments as a main-CLI command line
-front.rs                Front enum (Main, Cpanm, Cpm, Carmel, Carton): front-end wording and behaviour
 help.rs                 clap definitions for custom-parsed commands, man page generation, front-end help
 reference.rs            single table of BEAD_* env vars and bead.toml keys (renders man pages, tested)
 context.rs              Ctx: per-install project context, settings, perl, and feature selection
@@ -179,22 +178,18 @@ bead runs on macOS and Linux. It compiles for Windows (`x86_64-pc-windows-gnu` a
 
 ### Front ends and layering
 
-The front ends are aliases: `main.rs` runs every front-end name (`cpanm`, `cpm`, `carton`, `carmel`, as a command or as the program's name) through `alias.rs`, which rewrites the command line into the main CLI's. Their old implementations are gone; what's left of `Front` is wording and conventions still threaded through the code.
+The front ends are aliases: `main.rs` runs every front-end name (`cpanm`, `cpm`, `carton`, `carmel`, as a command or as the program's name) through `alias.rs`, which rewrites the command line into the main CLI's before anything else reads it. Past that point nothing knows which name was typed: there's one wording and one set of conventions, the main CLI's.
 
-`front::Front` (`src/front.rs`) has five variants: `Main`, `Cpanm`, `Cpm`, `Carmel`, and `Carton`. `main.rs` determines the active `Front` from `argv` once and passes it down. The engine does not know which front end is running.
-
-| Layer | Modules | What it knows of the front end |
+| Layer | Modules | Role |
 |---|---|---|
-| Command lines | `main.rs`, `alias.rs`, `project/main_cli.rs` | Tool-specific arguments, defaults, messages, and exit codes |
-| Project & lib operations | `project.rs` + `project/*.rs`, `lib_install.rs` | `App` holds its `Front` for wording (`prog()`, `full_stop()`) and conventions (`.bead/env.json` vs `.carmel/MySetup.pm`, perl ceiling, `bead.toml` indexes); `lib_install.rs` branches on `InstallExtra::lib_dest` |
-| Resolver | `resolve.rs` | `Resolver::front`, for error wording |
-| Engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | Nothing by front-end name. `options::Options` passes policy as named fields (`ui`, `no_summary`, `store_install`, `strict_pins_no_dev`, `fetch_failures_explained`, `cpanm_log`, etc.). Reports via events and decides no exit codes |
+| Command lines | `main.rs`, `alias.rs`, `project/main_cli.rs` | Arguments, defaults, messages, and exit codes |
+| Project & lib operations | `project.rs` + `project/*.rs`, `lib_install.rs` | `App` holds a project command's state; `lib_install.rs` branches on `InstallExtra::lib_dest` |
+| Resolver | `resolve.rs` | Walks the cpanfile and snapshot over the artifact repository |
+| Engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | `options::Options` passes policy as named fields (`ui`, `no_summary`, `store_install`, `strict_pins_no_dev`, `fetch_failures_explained`, etc.). Reports via events and decides no exit codes |
 
 `project/main_cli.rs` is a child module of `project.rs` so it shares `App`'s private operations.
 
-A few places still read process-wide state instead of a handed-down value:
-- `perls.rs` (download/selection progress lines and hints) and `cpanfile.rs` (`require` typo hint) read `front::process()` (set once from `argv` via `front::set_process`; reading before that panics in debug builds).
-- `event::verbosity()` is a process-wide output setting, and `sources::restrict` sets a process-wide network mode.
+A few places read process-wide state instead of a handed-down value: `event::verbosity()` is a process-wide output setting, and `sources::restrict` sets a process-wide network mode.
 
 ### Crates and TLS
 

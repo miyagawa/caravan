@@ -83,7 +83,7 @@ impl Runner {
         // a pin the cpanfile's `requires 'perl'` rules out fails here, as the install does
         crate::perls::check_pin_requirement(Some(ctx), requires_perl.as_ref().map(|r| r.as_deref()))?;
         warn_other_perl(ctx, &j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));
-        Ok(Runner { path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME, Front::Main)?, hide_inc: strs(&j["hide_inc"]), requires_perl, ctx: ctx.clone() })
+        Ok(Runner { path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: strs(&j["hide_inc"]), requires_perl, ctx: ctx.clone() })
     }
 
     pub(super) fn env(&self) -> Vec<(String, String)> {
@@ -370,12 +370,12 @@ pub(super) const BEAD_RUNTIME: &[(&str, &str)] = &[("Bead/Isolate.pm", include_s
 /// Write a runtime's perl files once (per bead version and contents) and return the dir.
 /// The runtime exec and run put first on PERL5LIB, which perl splits on ':', so a
 /// BEAD_HOME with a colon in its path can't work there: refused, with what to do.
-pub(super) fn exec_runtime(name: &str, files: &[(&str, &str)], front: Front) -> Result<PathBuf> {
+pub(super) fn exec_runtime(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
     let dir = runtime_lib(name, files)?;
     if dir.to_string_lossy().contains(SEP) {
         bail!(
-            "bead's runtime directory {} has a '{SEP}' in its path, and perl's PERL5LIB can't hold it ('{SEP}' separates its entries){stop}\nSet BEAD_HOME to a directory without one.\n",
-            dir.display(), stop = front.full_stop()
+            "bead's runtime directory {} has a '{SEP}' in its path, and perl's PERL5LIB can't hold it ('{SEP}' separates its entries)\nSet BEAD_HOME to a directory without one.\n",
+            dir.display()
         );
     }
     Ok(dir)

@@ -357,12 +357,10 @@ pub enum Event<'a> {
 /// What a rollout prints on the terminal
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RolloutLines {
-    /// "Installing Foo-1.0 to local" for each dist (Carmel), and each file with --verbose
+    /// "Installing Foo-1.0 to local" for each dist, and each file (--verbose)
     Each,
-    /// "Copied 36 dists into local" (the main CLI)
+    /// "Copied 36 dists into local"
     Count,
-    /// nothing (Carton)
-    Nothing,
 }
 
 /// Where events go besides build.log
@@ -538,7 +536,6 @@ fn rollout_text(into: &Path, arts: &[(String, Vec<std::path::PathBuf>)], lines: 
             }
         }
         RolloutLines::Count => out = format!("Copied {} into {}\n", dists(arts.len(), "dist"), into.display()),
-        RolloutLines::Nothing => {}
     }
     out
 }

@@ -340,14 +340,9 @@ pub fn outside_project() -> IndexSet {
 }
 
 /// The settings bead no longer reads, when set: an error naming what replaces each
-pub fn removed_settings(front_end: bool) -> Result<(), String> {
+pub fn removed_settings() -> Result<(), String> {
     // BEAD_MIRROR_ONLY=0 (or empty) asked for nothing: as if unset
     let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty() && !(v == "BEAD_MIRROR_ONLY" && x == "0"));
-    // the front ends keep their own flags, and take no BEAD_INDEX
-    if front_end && (set("BEAD_MIRROR") || set("BEAD_MIRROR_ONLY")) {
-        let v = if set("BEAD_MIRROR") { "BEAD_MIRROR" } else { "BEAD_MIRROR_ONLY" };
-        return Err(format!("{v} is gone: name the mirror with --mirror URL (and --mirror-only), or PERL_CARTON_MIRROR for bead carton"));
-    }
     if set("BEAD_MIRROR_ONLY") {
         return Err(format!(
             "BEAD_MIRROR_ONLY={} is gone: set the mirror as the default index, BEAD_DEFAULT_INDEX=URL (or bead.toml's [[index]] with default = true), which replaces public CPAN",

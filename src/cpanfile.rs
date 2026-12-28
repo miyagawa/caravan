@@ -168,13 +168,12 @@ impl CpanFile {
     }
 }
 
-/// A cpanfile's evaluation that died, as an error naming the file. In the main CLI, a
+/// A cpanfile's evaluation that died, as an error naming the file. A
 /// `require 'URI';` perl couldn't load (a typo for `requires`) is said as one, not with
 /// perl's @INC
 fn eval_error(path: &Path, e: anyhow::Error) -> anyhow::Error {
     let msg = e.to_string();
-    if crate::front::process().is_main()
-        && let Some(hint) = std::fs::read_to_string(path).ok().and_then(|text| require_typo(&shown_path(path), &path.display().to_string(), &text, &msg))
+    if let Some(hint) = std::fs::read_to_string(path).ok().and_then(|text| require_typo(&shown_path(path), &path.display().to_string(), &text, &msg))
     {
         return anyhow!("{hint}");
     }
