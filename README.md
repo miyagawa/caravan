@@ -37,7 +37,7 @@ Installing Dist::Zilla and its dependencies from scratch took **3.6 seconds** wi
 Caravan runs on macOS and Linux. Install it with Cargo, Homebrew, or the install script:
 
 ```sh
-cargo install caravan                                    # From crates.io
+cargo install caravan-perl                               # From crates.io
 brew install miyagawa/tap/caravan                        # Homebrew
 curl -fsSL https://caravan.cpanmin.us/install.sh | sh    # The install script
 ```

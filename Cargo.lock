@@ -132,7 +132,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "caravan"
+name = "caravan-perl"
 version = "0.1.0"
 dependencies = [
  "anyhow",

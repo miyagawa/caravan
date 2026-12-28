@@ -1,10 +1,18 @@
 [package]
-name = "caravan"
+# the name `caravan` on crates.io belongs to another project; the command is still `caravan`
+name = "caravan-perl"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
+description = "A fast installer for Perl modules, with the cpanm, cpm, Carton and Carmel commands built in"
 license = "MIT OR Apache-2.0"
 authors = ["Tatsuhiko Miyagawa"]
+homepage = "https://caravan.cpanmin.us"
+repository = "https://github.com/miyagawa/caravan"
+
+[[bin]]
+name = "caravan"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
