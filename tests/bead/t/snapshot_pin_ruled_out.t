@@ -72,12 +72,4 @@ subtest 'bead install' => sub {
     check($app, "bead install");
 };
 
-subtest 'bead carmel install' => sub {
-    my $app = project();
-    $app->write_cpanfile("mirror 'file:darkpan';\nrequires 'Bead::Test::Tiny';\nrequires 'Bead::Test::Strict';\n");
-    $app->run_ok("carmel", "install");
-    unlike $app->stderr, qr/Can't find an artifact/, "no missing artifact";
-    check($app, "carmel install");
-};
-
 done_testing;

@@ -1,5 +1,5 @@
 # bead: `bead add` / `bead remove` edit the cpanfile's requires lines and install; a
-# failed install restores the cpanfile. The carmel front end has neither, as Carmel.
+# failed install restores the cpanfile.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -64,25 +64,6 @@ subtest 'a cpanfile that isn\'t UTF-8 (PER-116)' => sub {
     $run_fails->("add", failing_dist($app->dir));
     like $app->stderr, qr/^! Restored /m or diag $app->stderr;
     is $app->dir->child('cpanfile')->slurp_raw, $before, "restored byte for byte";
-};
-
-subtest 'carmel add / remove are unknown commands, as in Carmel' => sub {
-    my $app = cli();
-    $app->write_cpanfile("requires 'Try::Tiny';\n");
-    for my $cmd (qw(add remove rm)) {
-        $app->run("carmel", $cmd, "Hash::MultiValue");
-        is $app->exit_code, 255, "carmel $cmd dies, as Carmel's unknown command does";
-        is $app->stderr, "Can't find command '$cmd': run `carmel help` to see the list of commands.\n";
-    }
-    is $app->dir->child('cpanfile')->slurp, "requires 'Try::Tiny';\n", "the cpanfile is unchanged";
-    # a recipe file that doesn't parse is bead's to report for its own commands, not these
-    $app->dir->child('vendor/prefs')->mkpath;
-    $app->dir->child('vendor/prefs/broken.yml')->spew("---\nmatch: [unclosed\n");
-    for my $cmd (qw(add remove test-deps)) {
-        $app->run("carmel", $cmd, "Hash::MultiValue");
-        is $app->exit_code, 255, "carmel $cmd with a broken recipe file";
-        is $app->stderr, "Can't find command '$cmd': run `carmel help` to see the list of commands.\n";
-    }
 };
 
 done_testing;

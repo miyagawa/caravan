@@ -20,7 +20,7 @@ my $refuses = sub {
     local $Test::Builder::Level = $Test::Builder::Level + 1;
     $app->run(@cmd);
     isnt $app->exit_code, 0, "$what fails";
-    my $re = $cmd[0] =~ /^(?:cpanm|cpm|carmel|carton)$/ ? $front_refused : $refused;
+    my $re = $cmd[0] =~ /^(?:cpanm|cpm|carton)$/ ? $front_refused : $refused;
     like $app->stderr, $re, "$what names the perl and the minimum" or diag $app->stdout, $app->stderr;
     unlike $app->stdout . $app->stderr, qr/Building|Successfully installed/, "$what builds nothing";
 };
@@ -32,7 +32,6 @@ subtest 'pinned in .perl-version' => sub {
     $refuses->($app, $_->[0], @{$_->[1]}) for
         ['install', ['install']],
         ['run', ['run', 'perl', '-e', '1']],
-        ['carmel install', ['carmel', 'install']],
         ['carton install', ['carton', 'install']];
     ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
 

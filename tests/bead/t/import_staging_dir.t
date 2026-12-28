@@ -1,6 +1,6 @@
 # bead: a staging copy that an interrupted import left in the artifact repository
-# (`<AUTHOR>/.<Dist-Version>.tmp-<pid>`, blib/meta and all) isn't an artifact: it's not
-# listed, and an install doesn't pick it or record its name in the snapshot.
+# (`<AUTHOR>/.<Dist-Version>.tmp-<pid>`, blib/meta and all) isn't an artifact: an install
+# doesn't pick it or record its name in the snapshot.
 use strict;
 use Test::More;
 use File::Find ();
@@ -17,11 +17,6 @@ ok $art, "the artifact is in the artifact repository" or BAIL_OUT("no artifact")
 (my $staging = $art) =~ s{/Try-Tiny-0\.31\z}{/.Try-Tiny-0.31.tmp-12345};
 system("cp", "-Rp", $art, $staging) == 0 or die;
 system("rm", "-rf", $art) == 0 or die;
-
-# carmel find lists the artifact repository's artifacts of a module
-$app->run("carmel", "find", "Try::Tiny");
-is $app->exit_code, 0, "carmel find runs";
-unlike $app->stdout, qr/\.tmp-12345/, "find doesn't list the staging copy" or diag $app->stdout;
 
 # the artifact is gone: the install builds it again, rather than taking the staging copy
 $app->dir->child('cpanfile.snapshot')->remove;

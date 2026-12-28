@@ -119,7 +119,6 @@ subtest 'unknown and refused keys' => sub {
     # the front ends ignore it: a bad bead.toml changes nothing for them
     $app->write_file('bead.toml', "[install]\njobs = 4\nfeatures = [\"nope\"]\n");
     $app->run_ok("carton", "install");
-    $app->run_ok("carmel", "install");
     $app->run_ok("cpm", "install");
     $app->run_ok("cpanm", "-L", "cpanm-local", "--installdeps", ".");
     unlike $app->stderr, qr/bead\.toml/, "cpanm too";
@@ -202,13 +201,6 @@ subtest 'BEAD_TEST and BEAD_FEATURES: between the command line and bead.toml' =>
         local $ENV{BEAD_FEATURES} = "nope";
         $app->run("install");
         like $app->stderr, qr/BEAD_FEATURES: the cpanfile has no feature 'nope' \(its features: tf\)/, "an unknown feature names the variable";
-    }
-    {
-        # the front ends don't read them
-        local $ENV{BEAD_FEATURES} = "nope";
-        local $ENV{BEAD_TEST} = 1;
-        $app->run_ok("carmel", "install");
-        is $setting->($app->stderr, 'test'), "false (default)", "bead carmel install ignores BEAD_TEST";
     }
 };
 

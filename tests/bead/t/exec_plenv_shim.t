@@ -182,15 +182,4 @@ $with->({}, $bead, "run", "show.pl");
 is $ran->(), "shim - shims", "bead.toml's install.disable runs the shim";
 $app->dir->child("bead.toml")->remove;
 
-# carmel exec runs the shim, as Carmel does
-my $carmel = cli(clean => 1);
-$carmel->write_cpanfile("");
-{
-    local @ENV{keys %plenv} = values %plenv;
-    $carmel->run_ok("carmel", "install");
-    $carmel->write_file("show.pl", $show);
-    $carmel->run_ok("carmel", "exec", "perl", "show.pl");
-    like $carmel->stdout, qr/^shim /, "carmel exec runs the shim";
-}
-
 done_testing;

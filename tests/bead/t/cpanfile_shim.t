@@ -36,7 +36,5 @@ $app->write_cpanfile("requires 'Try::Tiny';\n  require 'Bead::Test::NoSuchModule
 $app->run("install");
 isnt $app->exit_code, 0, "a require that can't load fails";
 is $app->stderr, "error: cpanfile line 2: `require 'Bead::Test::NoSuchModule'`: did you mean `requires`?\n", "naming the line, and requires" or diag $app->stderr;
-$app->run("carmel", "install");
-like $app->stderr, qr/Can't locate Bead::Test::NoSuchModule in \@INC/, "the carmel front end: perl's message";
 
 done_testing;

@@ -135,9 +135,6 @@ subtest 'a new commit with the same version shows in bead diff and the summary' 
     is $one->stdout, "M Bead-Test-Gc (2: $commits)\n\nBead-Test-Gc 2: $commits: not from CPAN, no changelog to compare\n", "bead diff";
     bead_ok($one, "diff", "HEAD", "--no-changes");
     is $one->stdout, "M Bead-Test-Gc (2: $commits)\n", "bead diff REF";
-    # Carmel's diff compares versions only
-    bead_ok($one, "carmel", "diff");
-    is $one->stdout, "", "bead carmel diff: the version is the same";
 };
 
 subtest 'an older snapshot without a commit' => sub {

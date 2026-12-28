@@ -1,6 +1,5 @@
 # bead: `bead test-deps` runs the resolved set's test suites, each in a disposable copy
-# of its artifact, never inside the artifact repository. The carmel front end has no
-# test-deps, as Carmel.
+# of its artifact, never inside the artifact repository.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -26,17 +25,6 @@ subtest 'bead test-deps' => sub {
     $app->run("test-deps", "No::Such::Module");
     isnt $app->exit_code, 0;
     like $app->stderr, qr/no test suite for No::Such::Module/;
-};
-
-subtest 'carmel test-deps is an unknown command, as in Carmel' => sub {
-    my $app = cli();
-    $app->write_cpanfile("requires 'Try::Tiny';\n");
-    $app->run("carmel", "test-deps");
-    is $app->exit_code, 255;
-    is $app->stderr, "Can't find command 'test-deps': run `carmel help` to see the list of commands.\n";
-    $app->run("carmel", "help");
-    is $app->exit_code, 1, "carmel help exits 1, as Carmel's pod2usage(1)";
-    unlike $app->stdout, qr/test-deps/, "carmel help doesn't list it";
 };
 
 done_testing;

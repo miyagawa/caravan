@@ -1,11 +1,11 @@
-# bead: two `bead carton install` (or `bead carmel rollout`) at once in one project both
+# bead: two `bead install --local` (or `bead carton install`) at once in one project both
 # succeed: the swap of the new lib into local/ doesn't race
 use strict;
 use Test::More;
 use File::Temp ();
 use Path::Tiny ();
 use Bead::Test;
-use Bead::Test::CLI 'carmel';
+use Bead::Test::CLI 'bead';
 
 my $bead = Bead::Test::bead_bin();
 my $src = File::Temp::tempdir(CLEANUP => 1);
@@ -32,18 +32,17 @@ sub pair {
     (\@rc, $out);
 }
 
-for my $case (["carton install", sub { 1 }, qw(carton install)], ["carmel rollout", sub { $_[0]->cmd_ok($bead, "carmel", "install") }, qw(carmel rollout)]) {
-    my ($name, $setup, @cmd) = @$case;
+for my $cmd (["install", "--local"], ["carton", "install"]) {
+    my $name = "@$cmd";
     subtest $name => sub {
         my $app = cli(clean => 1);
         $app->write_cpanfile("requires 'Bead::RaceA', url => 'file://$d{A}';\nrequires 'Bead::RaceB', url => 'file://$d{B}';\n");
         # built once, so the rounds only roll out
-        $app->cmd_ok($bead, "carton", "install") if $cmd[0] eq "carton";
-        $setup->($app);
+        $app->cmd_ok($bead, @$cmd);
         my @failed;
         for my $round (1 .. $ROUNDS) {
             $app->clean_local;
-            my ($rc, $out) = pair($app, @cmd);
+            my ($rc, $out) = pair($app, @$cmd);
             push @failed, "round $round: exit @$rc\n$out" if grep { $_ != 0 } @$rc;
         }
         is scalar(@failed), 0, "both `bead $name` succeed in each of $ROUNDS rounds" or diag $failed[0];

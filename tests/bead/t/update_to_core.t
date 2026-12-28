@@ -87,11 +87,12 @@ is scalar(() = $app->stderr =~ /$note/g), 1, "once";
 $app->run_ok("install");
 unlike $app->stderr, qr/developer release/, "a no-op install: no note";
 
-# the front ends stay silent, as cpanm and Carmel do
+# an install that brings it in from a cpanfile edited by hand says so too
 $restore->();
 $dir->child('cpanfile')->spew($dir->child('cpanfile')->slurp =~ s/^requires 'Bead::Test::Dev';$/requires 'Bead::Test::Dev', '== 2';/mr);
-$app->run_ok("carmel", "install");
-unlike $app->stderr . $app->stdout, qr/developer release/, "bead carmel install: no note";
-like $snapshot->(), qr/^  Bead-Test-Dev-2-TRIAL$/m, "though it uses it";
+$app->run_ok("install");
+like $app->stderr, $note, "install: an exact version that's a TRIAL says so";
+is scalar(() = $app->stderr =~ /$note/g), 1, "once";
+like $snapshot->(), qr/^  Bead-Test-Dev-2-TRIAL$/m, "and uses it";
 
 done_testing;
