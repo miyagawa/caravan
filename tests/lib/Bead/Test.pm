@@ -202,6 +202,9 @@ sub site_perl_required {
         Test::More::plan(skip_all => $why);
     }
     local $ENV{BEAD_TEST_IN_SCRATCH} = 1;
+    # exec skips END, where File::Temp would remove the distroprefs dir made above: the
+    # re-exec'd test makes its own
+    rmdir $ENV{BEAD_DISTROPREFS} if $ENV{BEAD_DISTROPREFS} && !$ENV{NO_CLEANUP};
     # tests run `perl` from PATH and expect the perl they run under
     local $ENV{PATH} = File::Basename::dirname($perl) . ":$ENV{PATH}";
     exec $perl, (map "-I$_", "$TESTS/lib", "$TESTS/.deps/lib/perl5"), $0, @ARGV;

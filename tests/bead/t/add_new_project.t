@@ -37,7 +37,8 @@ subtest 'a failed add removes what it created' => sub {
     my $app = cli();
     $app->cmd_ok("git", "init", "-q", ".");
     # a dist that doesn't configure, outside the project (vendor/ would make it non-empty)
-    my $broken = Path::Tiny->tempdir->child('Bead-Test-Broken-1');
+    my $tmp = Path::Tiny->tempdir;   # kept: the dir goes when this goes
+    my $broken = $tmp->child('Bead-Test-Broken-1');
     $broken->child('lib/Bead/Test')->mkpath;
     $broken->child('Makefile.PL')->spew("die 'no';\n");
     $broken->child('lib/Bead/Test/Broken.pm')->spew(qq{package Bead::Test::Broken;\nour \$VERSION = "1";\n1;\n});
