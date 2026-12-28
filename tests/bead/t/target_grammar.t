@@ -38,6 +38,17 @@ sub usage_error {
     }
     $app->run_in_dir('build', "lib", "install", "-n", "../vendor/Bead-Test-Tg-1.tar.gz");
     is $app->exit_code, 0, "../PATH" or diag $app->stderr;
+    # . and .. are paths
+    for my $t ([qw(build/Bead-Test-Tg-1 lib install -n .)], [qw(build/Bead-Test-Tg-1 lib look .)], [qw(build/Bead-Test-Tg-1/lib lib install -n ..)], ['build/Bead-Test-Tg-1', qw(lib install -n), "Bead::Test::Tg\@."]) {
+        $app->run_in_dir(@$t);
+        is $app->exit_code, 0, "@$t" or diag $app->stderr;
+    }
+}
+{
+    local $ENV{HOME} = "";
+    $app->run("lib", "install", "-n", "~/x");
+    is $app->exit_code, 2, "~/ with no home known";
+    like $app->stderr, qr{~/x: no home directory is known for ~}, "... says so" or diag $app->stderr;
 }
 $app->run("lib", "install", "-n", "./nope");
 isnt $app->exit_code, 0, "a missing path";
@@ -93,6 +104,12 @@ usage_error(["lib", "install", "git://example.org/Foo.git"], qr{git\+git://examp
 usage_error(["lib", "install", "ssh://git\@example.org/Foo.git"], qr{git\+ssh://}, "a bare ssh://");
 usage_error(["lib", "install", "git\@github.com:me/Foo.git"], qr{git\+git\@github\.com:me/Foo\.git}, "git's user\@host:path");
 usage_error(["lib", "install", "git+https://example.org/Foo.git#"], qr{no ref after #}, "an empty ref");
+usage_error(["lib", "install", "https://example.org/Foo.git"], qr{a repository needs git\+ before it: git\+https://example\.org/Foo\.git$}m, "an https repository");
+usage_error(["lib", "install", "https://example.org/Foo.git\@v1"], qr{a repository needs git\+ before it: git\+https://example\.org/Foo\.git#v1$}m, "an https repository\@REF");
+usage_error(["lib", "install", "git+https://example.org/Foo.git\@v1"], qr{write the ref after #: git\+https://example\.org/Foo\.git#v1$}m, "git+URL\@REF");
+usage_error(["lib", "install", "Foo\@https://example.org/Foo.git\@v1"], qr{Foo\@git\+https://example\.org/Foo\.git#v1$}m, "Foo\@URL.git\@REF");
+usage_error(["lib", "install", "Bead/Test/Tg.pm"], qr{Bead/Test/Tg\.pm: write it as a module: Bead::Test::Tg$}m, "a module's file");
+usage_error(["lib", "install", "lib/Bead/Test/Tg.pm"], qr{lib/Bead/Test/Tg\.pm: write it as a module: Bead::Test::Tg$}m, "a module's file under lib/");
 usage_error(["lib", "install", "dist:"], qr{dist: needs a PAUSE path}, "an empty dist:");
 usage_error(["lib", "install", "Foo~1.0"], qr{'Foo>=1\.0'}, "cpanm's ~RANGE");
 usage_error(["lib", "install", "Foo\@stable"], qr{Foo\@stable: stable isn't a version or a source}, "Foo\@WORD");
@@ -131,9 +148,16 @@ add_error("Try::Tiny=<3", qr{did you mean 'Try::Tiny<=3'\?}, "MODULE=<VERSION");
 add_error("Bead::Test::Tg=./build/Bead-Test-Tg-1", qr{for a source, write Bead::Test::Tg\@\./build/Bead-Test-Tg-1}, "MODULE=SOURCE");
 add_error("Bead::Test::Tg\@vendor/Bead-Test-Tg-1.tar.gz", qr{For a local path: Bead::Test::Tg\@\./vendor/Bead-Test-Tg-1\.tar\.gz}, "MODULE\@relative path");
 add_error("Bead::Test::Tg\@ETHER/Bead-Test-Tg-1.tar.gz", qr{Bead::Test::Tg\@\./ETHER/Bead-Test-Tg-1\.tar\.gz; for a PAUSE release: Bead::Test::Tg\@dist:ETHER/Bead-Test-Tg-1\.tar\.gz}, "MODULE\@AUTHOR/FILE, with the file there");
+add_error("https://example.org/Foo.git\@v1", qr{help: bead add Its::Module\@git\+https://example\.org/Foo\.git#v1$}m, "URL.git\@REF");
+add_error("Foo=https://example.org/Foo.git\@v1", qr{for a source, write Foo\@git\+https://example\.org/Foo\.git#v1$}m, "MODULE=URL.git\@REF");
+add_error("lib/Bead/Test/Tg.pm", qr{write it as a module: Bead::Test::Tg$}m, "a module's file");
 add_error("Bead::Test::Tg\@lib", qr{lib isn't a version or a source}, "MODULE\@lib, with lib/ here");
 # the source is built with a warning; the project's install then hasn't got the module
 add_error("Try::Tiny\@./build/Bead-Test-Tg-1", qr{^warning: \S*build/Bead-Test-Tg-1 doesn't seem to provide Try::Tiny \(it provides Bead::Test::Tg\)\n(?s:.*)^error: Try::Tiny \(from \S+\) didn't install$}m, "a source that doesn't provide the module");
+$app->run_in_dir('build/Bead-Test-Tg-1', "add", "Bead::Test::Tg\@.");
+is $app->exit_code, 0, "add MODULE\@." or diag $app->stderr;
+like $dir->child('cpanfile')->slurp, qr{^requires 'Bead::Test::Tg', url => 'file:build/Bead-Test-Tg-1';$}m, "... the directory, relative to the cpanfile";
+$before = $dir->child('cpanfile')->slurp;
 $app->run("add", "--ref", "v1", "Foo");
 isnt $app->exit_code, 0, "no --ref";
 

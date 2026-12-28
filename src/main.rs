@@ -735,10 +735,14 @@ fn absolute_sources(args: Vec<String>) -> Vec<String> {
             Some((m, s)) if module_name::is_package(m) => (format!("{m}@"), s),
             _ => (String::new(), a.as_str()),
         };
-        // a relative path written as one (./x, ../x)
-        let relative = src.starts_with("./") || src.starts_with("../") || (cfg!(windows) && (src.starts_with(".\\") || src.starts_with("..\\")));
+        // a relative path written as one (., .., ./x, ../x)
+        let relative = matches!(src, "." | "..") || src.starts_with("./") || src.starts_with("../") || (cfg!(windows) && (src.starts_with(".\\") || src.starts_with("..\\")));
         if relative && !a.starts_with('-') {
-            let abs = cwd.join(src.strip_prefix("./").unwrap_or(src)).display().to_string();
+            let abs = match src {
+                "." => cwd.display().to_string(),
+                ".." => cwd.parent().unwrap_or(&cwd).display().to_string(),
+                _ => cwd.join(src.strip_prefix("./").unwrap_or(src)).display().to_string(),
+            };
             out.push(format!("{named}{abs}"));
         } else {
             out.push(a);

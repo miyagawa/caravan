@@ -65,11 +65,27 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-fn expand_home(p: &str) -> PathBuf {
-    match p.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
-        None => PathBuf::from(p),
+/// `p` with a leading `~/` (and `~\` on Windows) for the user's home directory
+fn expand_home(p: &str) -> Result<PathBuf, String> {
+    let rest = p.strip_prefix("~/").or_else(|| if cfg!(windows) { p.strip_prefix("~\\") } else { None });
+    match rest {
+        Some(rest) => match crate::platform::home().filter(|h| !h.is_empty()) {
+            Some(h) => Ok(PathBuf::from(h).join(rest)),
+            None => Err(format!("{p}: no home directory is known for ~")),
+        },
+        None => Ok(PathBuf::from(p)),
     }
+}
+
+/// A repository URL written without `git+` (`https://host/Foo.git`, `URL.git@REF`), as bead
+/// spells it: `git+URL[#REF]`. None: it doesn't look like one.
+fn git_respelling(url: &str) -> Option<String> {
+    if let Some(i) = url.rfind(".git@") {
+        let r = &url[i + 5..];
+        return Some(if r.is_empty() { format!("git+{}", &url[..i + 4]) } else { format!("git+{}#{r}", &url[..i + 4]) });
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.trim_end_matches('/').to_ascii_lowercase().ends_with(".git").then(|| format!("git+{url}"))
 }
 
 /// `AUTHOR/Foo-1.0.tar.gz` or `A/AU/AUTHOR/Foo-1.0.tar.gz`, as `AUTHOR/...`
@@ -98,12 +114,14 @@ fn is_repo_url(s: &str) -> bool {
 fn path_shaped(arg: &str) -> bool {
     let b = arg.as_bytes();
     let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
-    ["./", "../", "/", "~/"].iter().any(|p| arg.starts_with(p)) || (cfg!(windows) && (arg.starts_with('\\') || arg.starts_with(".\\") || arg.starts_with("..\\") || drive))
+    matches!(arg, "." | "..")
+        || ["./", "../", "/", "~/"].iter().any(|p| arg.starts_with(p))
+        || (cfg!(windows) && (arg.starts_with('\\') || arg.starts_with(".\\") || arg.starts_with("..\\") || arg.starts_with("~\\") || drive))
 }
 
 /// A local path: a directory, else an archive
 fn local(arg: &str) -> Result<Source, String> {
-    let p = expand_home(arg);
+    let p = expand_home(arg)?;
     let abs = std::path::absolute(&p).map_err(|e| format!("{arg}: {e}"))?;
     if p.is_dir() {
         Ok(Source::Dir(abs))
@@ -139,6 +157,11 @@ fn git_source(payload: &str) -> Result<Source, String> {
     if repo.is_empty() {
         return Err(format!("git+{payload}: no repository after git+"));
     }
+    // the old `URL.git@REF`: the ref goes after #
+    if let Some(i) = repo.rfind(".git@").filter(|i| repo.len() > i + 5) {
+        let (u, r) = (&repo[..i + 4], &repo[i + 5..]);
+        return Err(format!("git+{payload}: write the ref after #: git+{u}#{r}"));
+    }
     if !is_repo_url(repo) {
         return Err(format!("git+{repo} isn't a repository URL (git+https://, git+ssh://, git+git://, git+file:// or git+user@host:path)"));
     }
@@ -165,6 +188,15 @@ pub fn source(arg: &str) -> Result<Option<Source>, String> {
     if let Some(payload) = arg.strip_prefix("git+") {
         return git_source(payload).map(Some);
     }
+    // cpanm's lib/Foo/Bar.pm: a module's file names the module
+    if l.ends_with(".pm") && !l.contains("://") {
+        let rel = arg.trim_start_matches("./").replace('\\', "/");
+        let rel = rel.strip_prefix("lib/").unwrap_or(&rel);
+        let m = rel[..rel.len() - 3].split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+        if crate::module_name::is_package(&m) {
+            return Err(format!("{arg}: write it as a module: {m}"));
+        }
+    }
     if path_shaped(arg) {
         return local(arg).map(Some);
     }
@@ -172,10 +204,15 @@ pub fn source(arg: &str) -> Result<Option<Source>, String> {
         return Err(format!("{arg}: FTP isn't supported; use an http(s) URL"));
     }
     if ["http://", "https://"].iter().any(|p| l.starts_with(p) && arg.len() > p.len()) {
+        // a repository's URL would download as a web page
+        if let Some(g) = git_respelling(arg) {
+            return Err(format!("{arg}: a repository needs git+ before it: {g}"));
+        }
         return Ok(Some(Source::Url(arg.to_string())));
     }
     if ["git://", "ssh://"].iter().any(|p| l.starts_with(p)) || is_repo_url(arg) {
-        return Err(format!("{arg}: a repository needs git+ before it: git+{arg}"));
+        let g = git_respelling(arg).unwrap_or_else(|| format!("git+{arg}"));
+        return Err(format!("{arg}: a repository needs git+ before it: {g}"));
     }
     // another tool's spelling, or a misspelt one: `url+...`, `dist+...`, `drit:...`
     let word = |w: &str| w.len() >= 2 && w.bytes().all(|b| b.is_ascii_lowercase());
@@ -240,7 +277,11 @@ fn split_named(arg: &str) -> Option<(&str, &str)> {
 
 /// `Foo@SOURCE`'s source, or what to write instead
 fn named_source(m: &str, rest: &str) -> Result<Source, String> {
-    match source(rest)? {
+    let repo = |e: String| match git_respelling(rest).filter(|_| rest.contains("://") || rest.contains('@')) {
+        Some(g) if !rest.starts_with("git+") => format!("{m}@{rest}: a repository needs git+ before it: {m}@{g}"),
+        _ => e,
+    };
+    match source(rest).map_err(repo)? {
         Some(s) => Ok(s),
         // git's user@host:path, with a user that's a module name (`git`)
         None if is_repo_url(&format!("{m}@{rest}")) => Err(format!("{m}@{rest}: a repository needs git+ before it: git+{m}@{rest}")),
@@ -262,6 +303,7 @@ fn equals_hint(arg: &str) -> Option<String> {
     } else if versionish {
         format!("{arg}: for a version, write {m}@{rest} or '{m}=={rest}'")
     } else {
+        let rest = git_respelling(rest).filter(|_| rest.contains("://") || rest.contains('@')).unwrap_or_else(|| rest.to_string());
         format!("{arg}: for a source, write {m}@{rest}")
     })
 }
@@ -290,7 +332,15 @@ pub fn parse_add(arg: &str, add_hint: impl Fn(&Source) -> Option<String>) -> Res
     if let Some((m, rest)) = split_named(arg) {
         return named_source(m, rest).map(|s| (Target::Module { name: m.to_string(), version: None }, Some(s)));
     }
-    if let Some(s) = source(arg)? {
+    let src = match source(arg) {
+        // the old URL.git@REF: a repository, named as bead add writes one
+        Err(e) => match git_respelling(arg).filter(|_| !arg.starts_with("git+") && (arg.contains("://") || arg.contains('@'))) {
+            Some(g) => return Err(format!("{arg}: a repository needs git+ before it, and bead add needs the module's name\nhelp: bead add Its::Module@{g}")),
+            None => return Err(e),
+        },
+        Ok(s) => s,
+    };
+    if let Some(s) = src {
         let m = add_hint(&s).unwrap_or_else(|| "Its::Module".into());
         return Err(format!("bead add needs the module name for {arg}\nhelp: bead add {m}@{arg}"));
     }
@@ -379,7 +429,7 @@ mod tests {
         assert_eq!(src("dist:M/MI/MIYAGAWA/Plack-1.0.tar.gz"), Source::Dist("MIYAGAWA/Plack-1.0.tar.gz".into()));
         // a bare http(s) URL is an archive URL, a forge's too: never a repository
         assert_eq!(src("https://x.org/Foo-1.tar.gz"), Source::Url("https://x.org/Foo-1.tar.gz".into()));
-        assert_eq!(src("https://github.com/me/Foo.git"), Source::Url("https://github.com/me/Foo.git".into()));
+        assert_eq!(src("https://github.com/me/Foo/archive/v1.tar.gz"), Source::Url("https://github.com/me/Foo/archive/v1.tar.gz".into()));
         assert_eq!(src("git+https://github.com/me/Foo"), Source::Git { url: "https://github.com/me/Foo".into(), git_ref: None });
         assert_eq!(src("git+git@github.com:me/Foo.git#feature/foo"), Source::Git { url: "git@github.com:me/Foo.git".into(), git_ref: Some("feature/foo".into()) });
         assert_eq!(src("git+ssh://git@host/r#v1"), Source::Git { url: "ssh://git@host/r".into(), git_ref: Some("v1".into()) });
@@ -411,6 +461,16 @@ mod tests {
         assert!(err("git://host/repo").contains("git+git://host/repo"));
         assert!(err("ssh://host/repo").contains("git+ssh://host/repo"));
         assert!(err("git@github.com:me/Foo.git").contains("git+git@github.com:me/Foo.git"));
+        // a repository's URL without git+, the old spellings too
+        assert_eq!(err("https://github.com/me/Foo.git"), "https://github.com/me/Foo.git: a repository needs git+ before it: git+https://github.com/me/Foo.git");
+        assert_eq!(err("https://github.com/me/Foo.git@v1"), "https://github.com/me/Foo.git@v1: a repository needs git+ before it: git+https://github.com/me/Foo.git#v1");
+        assert_eq!(err("git://host/Foo.git@v1"), "git://host/Foo.git@v1: a repository needs git+ before it: git+git://host/Foo.git#v1");
+        assert_eq!(err("git+https://github.com/me/Foo.git@v1"), "git+https://github.com/me/Foo.git@v1: write the ref after #: git+https://github.com/me/Foo.git#v1");
+        assert!(matches!(src("git+git@github.com:me/Foo.git"), Source::Git { .. }), "a user@ before the host isn't a ref");
+        // cpanm's file name for a module
+        assert_eq!(err("lib/Foo/Bar.pm"), "lib/Foo/Bar.pm: write it as a module: Foo::Bar");
+        assert_eq!(err("Foo/Bar.pm"), "Foo/Bar.pm: write it as a module: Foo::Bar");
+        assert_eq!(err("./lib/Foo/Bar.pm"), "./lib/Foo/Bar.pm: write it as a module: Foo::Bar");
         assert_eq!(err("file:///tmp/x.tar.gz"), "file:///tmp/x.tar.gz: a local archive or directory is written as a path: /tmp/x.tar.gz");
         assert!(err("git+https://host/repo#").contains("no ref after #"));
         assert!(err("git+Foo").contains("isn't a repository URL"));
@@ -418,6 +478,7 @@ mod tests {
         assert!(err("dist:./x.tar.gz").contains("isn't a PAUSE path"));
         assert_eq!(err("ftp://mirror.example.org/Foo-1.0.tar.gz"), "ftp://mirror.example.org/Foo-1.0.tar.gz: FTP isn't supported; use an http(s) URL");
         assert_eq!(err("Foo=https://x.org/Foo-1.tar.gz"), "Foo=https://x.org/Foo-1.tar.gz: for a source, write Foo@https://x.org/Foo-1.tar.gz");
+        assert_eq!(err("Foo=https://x.org/Foo.git@v1"), "Foo=https://x.org/Foo.git@v1: for a source, write Foo@git+https://x.org/Foo.git#v1");
         assert_eq!(err("Foo=3"), "Foo=3: for a version, write Foo@3 or 'Foo==3'");
         assert_eq!(err("Foo=>3"), "Foo=>3: did you mean 'Foo>=3'?");
         assert!(err("Foo@stable").contains("isn't a version or a source"));
@@ -444,6 +505,10 @@ mod tests {
         assert_eq!(parse_lib(&format!("Foo@{}", p("fork"))), Ok(Target::Named { name: "Foo".into(), source: Source::Dir(d.join("fork")) }));
         // a module, whatever has its name here
         assert_eq!(parse_lib("lib"), Ok(Target::Module { name: "lib".into(), version: None }));
+        // . and .. are paths
+        assert!(matches!(src("."), Source::Dir(_)));
+        assert!(matches!(src(".."), Source::Dir(_)));
+        assert!(matches!(parse_lib("Foo@."), Ok(Target::Named { source: Source::Dir(_), .. })));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -475,6 +540,9 @@ mod tests {
         let e = add("Foo@ETHER/Foo-1.tar.gz").unwrap_err();
         assert!(e.contains("Foo@./ETHER/Foo-1.tar.gz") && e.contains("Foo@dist:ETHER/Foo-1.tar.gz"), "{e}");
         assert!(add("Foo@stable").unwrap_err().contains("isn't a version or a source"));
+        assert_eq!(add("https://github.com/me/Foo.git@v1").unwrap_err(), "https://github.com/me/Foo.git@v1: a repository needs git+ before it, and bead add needs the module's name\nhelp: bead add Its::Module@git+https://github.com/me/Foo.git#v1");
+        assert_eq!(add("Foo=https://github.com/me/Foo.git@v1").unwrap_err(), "Foo=https://github.com/me/Foo.git@v1: for a source, write Foo@git+https://github.com/me/Foo.git#v1");
+        assert_eq!(add("Foo@https://github.com/me/Foo.git@v1").unwrap_err(), "Foo@https://github.com/me/Foo.git@v1: a repository needs git+ before it: Foo@git+https://github.com/me/Foo.git#v1");
         let e = add("dist:ETHER/Try-Tiny-0.29.tar.gz").unwrap_err();
         assert!(e.contains("needs the module name") && e.contains("help: bead add Try::Tiny@dist:ETHER/Try-Tiny-0.29.tar.gz"), "{e}");
     }
