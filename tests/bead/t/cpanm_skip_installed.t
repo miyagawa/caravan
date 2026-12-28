@@ -23,6 +23,7 @@ is $inode->(), $before, "not installed again";
 # ported: cpanm's harness added --reinstall to every run
 $app->run_ok("lib", "install", "--reinstall", "CPAN::Test::Dummy::Perl5::Make");
 is installed_version($site, "CPAN-Test-Dummy-Perl5-Make"), "1.05";
+ok module_file($site, "CPAN::Test::Dummy::Perl5::Make"), "the module is there after the reinstall";
 isnt $inode->(), $before, "reinstalled";
 
 done_testing;

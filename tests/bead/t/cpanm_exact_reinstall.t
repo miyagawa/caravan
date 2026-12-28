@@ -49,6 +49,7 @@ ok $marked->(), "0.13 not installed again";
 $app->run_ok("lib", "install", "-L", "lib", "--reinstall", "Hash::MultiValue\@0.13");
 unlike $app->stderr, qr/is up to date/;
 is installed_version($lib, "Hash-MultiValue"), "0.13";
+ok module_file($lib, "Hash::MultiValue"), "Hash/MultiValue.pm is there after the reinstall";
 ok !$marked->(), "reinstalled Hash-MultiValue-0.13";
 
 $app->run_ok("lib", "install", "-L", "lib", "Hash::MultiValue"); # install the latest

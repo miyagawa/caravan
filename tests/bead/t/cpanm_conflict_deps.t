@@ -8,7 +8,8 @@ use Bead::Test::CLI 'bead';
 use Bead::Test::LibDir;
 
 # ported: the original first uninstalled both from the site lib; a fresh -L lib has neither
-my $app = cli();
+# own_home: the build.log is this test's
+my $app = cli(own_home => 1);
 my $lib = $app->dir->child("lib");
 
 # ported: --skip-installed is the default
@@ -23,6 +24,7 @@ is installed_version($lib, "AnyEvent-HTTP-LWP-UserAgent"), "0.10", "installed An
 # range '0.8'"; bead looks for a release that satisfies it, and finds none
 $app->run_fails("lib", "install", "-L", "lib", "Facebook::Graph\@1.0500");
 like $app->stderr, qr/AnyEvent::HTTP::LWP::UserAgent \S*0\.10 .*doesn't satisfy 0\.8/;
+like $app->build_log, qr/Checking if you have AnyEvent::HTTP::LWP::UserAgent 0\.8 \.\.\. No \(0\.10 < 0\.8\)/, "the installed 0.10 is found and judged too old";
 ok !installed_version($lib, "Facebook-Graph"), "Facebook::Graph isn't installed";
 is installed_version($lib, "AnyEvent-HTTP-LWP-UserAgent"), "0.10", "AnyEvent::HTTP::LWP::UserAgent stays 0.10";
 

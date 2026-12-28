@@ -35,6 +35,7 @@ is $inode->(), $before, "not installed again";
 
 $app->run_ok("lib", "install", @opt, "--reinstall", "Mac::Macbinary");
 is installed_version($lib, "Mac-Macbinary"), $latest;
+ok module_file($lib, "Mac::Macbinary"), "Mac/Macbinary.pm is there after the reinstall";
 isnt $inode->(), $before, "reinstalled";
 
 done_testing;

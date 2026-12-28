@@ -24,6 +24,7 @@ is $inode->(), $before, "not installed again";
 
 $app->run_ok("lib", "install", "-L", "lib", "--reinstall", "XML::SAX::ParserFactory");
 ok installed($lib)->{$dist}, "reinstalled $dist";
+ok module_file($lib, "XML::SAX::ParserFactory"), "XML/SAX/ParserFactory.pm is there after the reinstall";
 isnt $inode->(), $before, "its files installed again";
 
 done_testing;
