@@ -2875,7 +2875,7 @@ impl Engine {
 
         // a dry run's plan (`--format plan`) has the test requirements only with tests on, as
         // the install would
-        let want_phases: Vec<&str> = if self.opts.notest && (!self.opts.scandeps || self.opts.scandeps) { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
+        let want_phases: Vec<&str> = if self.opts.notest { vec!["build", "runtime"] } else { vec!["build", "test", "runtime"] };
 
         let mut deps = match &b.state.cpanfile {
             Some(cf) => {

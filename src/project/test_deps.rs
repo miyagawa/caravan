@@ -184,6 +184,7 @@ impl App {
 /// `isolate`: PERL5OPT and BEAD_HIDE_INC for Bead::Isolate, in place of the shell's PERL5OPT
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_tests(perl: &Path, dir: &Path, files: &[String], perl5lib: &str, path: &str, isolate: &[(String, String)], log: &Path, timeout: std::time::Duration) -> crate::runner::Outcome {
+    // file only: a test runner emits no typed events, so it has nothing for BEAD_EVENTS
     let Ok(logger) = crate::log::Logger::file_only(log, false) else { return crate::runner::Outcome::Failed };
     let mut argv = vec![
         perl.display().to_string(),
