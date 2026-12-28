@@ -36,8 +36,9 @@ $app->write_file("app.pl", 'use Caravan::Test::Space; use Try::Tiny; print $INC{
 
 my $home = $dir->child('state with space/caravan home');
 $home->mkpath;
-# the harness sets CARAVAN_HOME for each command: env sets this one after it
-my @env = ("env", "CARAVAN_HOME=$home");
+# the harness sets CARAVAN_HOME and CARAVAN_CACHE_DIR for each command: env sets these after
+# it. The cache is this home's own, so the compiler probe's answer is where the wait below looks.
+my @env = ("env", "CARAVAN_HOME=$home", "CARAVAN_CACHE_DIR=$home/cache");
 
 $app->cmd(@env, $caravan, "install");
 is $app->exit_code, 0, "install" or diag $app->stderr;
@@ -63,7 +64,8 @@ if ($hc->() ne '1') {
 my $cc = `$^X -MExtUtils::CBuilder -e "print ExtUtils::CBuilder->new(quiet => 1)->have_compiler ? 1 : 0" 2>/dev/null`;
 SKIP: {
     skip "this perl can't build XS: no Caravan::HasCompiler", 1 unless $cc eq '1';
-    is $hc->(), '1', "Makefile.PL ran with Caravan::HasCompiler";
+    is $hc->(), '1', "Makefile.PL ran with Caravan::HasCompiler"
+        or diag "the compiler probe's answers: ", join(", ", map { $_->basename . "=" . $_->slurp } grep { $_->basename =~ /^cc-probe-/ } (-d "$home/cache" ? $home->child('cache')->children : ())) || "none";
 }
 
 $app->cmd(@env, $caravan, "exec", "--", "perl", "-MTry::Tiny", "-e", 'print grep(/site_perl/, @INC) ? "site\n" : "isolated\n"; print "$ENV{PERL5OPT}\n"');

@@ -13,7 +13,9 @@ use Caravan::Test::LibDir;
 # https://metacpan.org/release/DANKOGAI/Encode-3.24/source/META.json#L30
 my $app = cli();
 my $lib = $app->dir->child("lib");
-$app->run("lib", "install", "-L", "lib", "ExtUtils::MakeMaker", "Encode");
+# --reinstall: both are built even when the perl's own copy is CPAN's newest (perl 5.44 has
+# ExtUtils::MakeMaker 7.78), so the two depending on each other is still what's tested
+$app->run("lib", "install", "--reinstall", "-L", "lib", "ExtUtils::MakeMaker", "Encode");
 is $app->exit_code, 0 or diag $app->stderr;
 ok module_file($lib, "ExtUtils::MakeMaker"), "ExtUtils::MakeMaker in the lib";
 ok module_file($lib, "Encode"), "Encode in the lib";
