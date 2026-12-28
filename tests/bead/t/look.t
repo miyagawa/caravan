@@ -115,4 +115,43 @@ for my $case (["lib", $lib, "lib", "look", "Try::Tiny"], ["project", $app, "look
     $out->remove;
 }
 
+# a look takes no build lock: from its shell, a `bead lib install` of the same release
+# (not built yet: a BEAD_HOME of its own) doesn't wait for it
+my $fresh_lib = cli(clean => 1);
+my $inner = $tmp->child("innersh");
+$inner->spew(<<'SH');
+#!/bin/sh
+perl -e 'alarm 120; exec @ARGV' "$BEAD_BIN" lib install -L "$LOOK_LIB" Try::Tiny@0.31 >/dev/null 2>&1
+echo "inner $?" > "$LOOK_OUT"
+SH
+chmod 0755, $inner;
+{
+    local $ENV{SHELL} = "$inner";
+    local $ENV{BEAD_BIN} = Bead::Test::bead_bin();
+    local $ENV{LOOK_LIB} = $fresh_lib->dir->child("inner")->stringify;
+    $fresh_lib->run_ok("lib", "look", "Try::Tiny\@0.31");
+    is $out->exists && $out->slurp, "inner 0\n", "an install from the look's shell finishes (no lock to wait for)";
+    ok $fresh_lib->dir->child("inner/lib/perl5/Try/Tiny.pm")->exists, "and installs";
+    $out->remove if $out->exists;
+}
+
+# two targets (bead lib look takes one; the cpanm front end's --look more): their shells
+# one after the other, never two at once
+my $one = $tmp->child("onesh");
+$one->spew(<<'SH');
+#!/bin/sh
+mkdir "$LOOK_OUT.busy" 2>/dev/null || { echo overlap >> "$LOOK_OUT"; exit 0; }
+sleep 1
+basename "$(pwd)" >> "$LOOK_OUT"
+rmdir "$LOOK_OUT.busy"
+SH
+chmod 0755, $one;
+{
+    local $ENV{SHELL} = "$one";
+    $lib->run_ok("cpanm", "--look", "Try::Tiny\@0.30", "Class::Tiny\@1.008");
+    my @seen = $out->exists ? $out->lines({ chomp => 1 }) : ();
+    is_deeply [sort @seen], ["Class-Tiny-1.008", "Try-Tiny-0.30"], "both shells ran, one at a time" or diag "@seen";
+    $out->remove if $out->exists;
+}
+
 done_testing;

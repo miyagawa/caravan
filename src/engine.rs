@@ -927,7 +927,8 @@ impl Engine {
                 st.work.want(m, v.as_deref());
             }
         }
-        let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Uninstall && targets.len() > 1
+        // a look's targets one at a time: one shell on the terminal at once
+        let parallel = self.opts.jobs > 1 && !matches!(self.opts.cmd, Cmd::Uninstall | Cmd::Look) && targets.len() > 1
             // a test hook: makes discovery order deterministic (tests/bead/t/global_merge.t)
             && std::env::var_os("BEAD_SERIAL_ROOTS").is_none();
         let outcomes: Vec<DepOutcome> = if self.opts.cmd == Cmd::Uninstall {
@@ -1736,7 +1737,9 @@ impl Engine {
     /// the task looks again in a while, holding no thread meanwhile.
     fn lock_build(&self, dist: &Dist) -> Result<Option<crate::store::BuildLock>, String> {
         let Some(repo) = self.opts.artifact_repo.as_ref() else { return Ok(None) };
-        if dist.distvname.is_empty() || dist.source != Source::Cpan {
+        // a look unpacks the release for its shell and never publishes a build: no lock,
+        // or a `bead lib install` of it (from that shell, too) would wait for the shell
+        if dist.distvname.is_empty() || dist.source != Source::Cpan || self.opts.cmd == Cmd::Look {
             return Ok(None);
         }
         let Ok(path) = crate::store::BuildLock::path(repo, &self.store_owner(dist, &dist.cpanid), &dist.distvname).map_err(|e| self.log.log(&format!("-> no build lock: {e}\n"))) else {
