@@ -486,7 +486,7 @@ pub fn search_metacpan(http: &Http, package: &str, range: Option<&str>, dev: boo
         package,
         if q.is_empty() { String::new() } else { format!("?{}", q.join("&")) }
     );
-    let Some(text) = http.get_string(&url)? else { return Ok(None) };
+    let Some(text) = http.get_string(&crate::cooldown::web(&url))? else { return Ok(None) };
     let v: serde_json::Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(_) => return Ok(None),

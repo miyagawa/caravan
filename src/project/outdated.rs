@@ -325,7 +325,7 @@ impl App {
     /// The package whose index a snapshot dist's releases come from: one of its packages the
     /// main CLI pins to an index (that index has the dist's releases, whichever package names
     /// it), else its main package
-    fn owner_package(&self, d: &SnapshotDist) -> Option<String> {
+    pub(super) fn owner_package(&self, d: &SnapshotDist) -> Option<String> {
         let pinned = self.index_set().and_then(|set| d.provides.keys().find(|p| set.pin(p).is_some()).cloned());
         pinned.or_else(|| main_package(d))
     }

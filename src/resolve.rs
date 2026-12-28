@@ -502,7 +502,7 @@ impl GraphRec {
     }
 }
 
-/// The resolved project: what tree, show, list and the rest print
+/// The resolved project: what tree, info, list and the rest print
 pub(crate) struct ResolvedGraph {
     pub(crate) repo: std::rc::Rc<Repository>,
     pub(crate) rec: GraphRec,

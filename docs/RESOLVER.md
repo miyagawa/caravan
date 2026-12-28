@@ -22,7 +22,7 @@ bead had two resolvers that decide versions, and a loop between them:
 - **Carmel's `Resolver`** (`src/carmel.rs`) walks the cpanfile over the snapshot and the
   artifact repository (`Resolver::recurse`, now `Resolver::walk`), with its own notion of core (`should_handle`),
   pins (`Pin`, `pin_for`), build keys, the "latest" floor (Carmel #65), the cooldown and
-  `--frozen`. It records `GraphRec` edges, which tree, show, list and the rest read. The walk
+  `--frozen`. It records `GraphRec` edges, which tree, info, list and the rest read. The walk
   is greedy, so `Resolver::resolve` runs it to a fixpoint: when a dist reached later rules out
   a module already picked (the snapshot's Try-Tiny-0.06 for Module::Implementation, then
   Test::Fatal's `>= 0.07`), it walks again with that module's merged requirement in from the

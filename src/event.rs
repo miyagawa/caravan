@@ -15,7 +15,7 @@
 //!
 //! A command sets its [`Verbosity`] once (-q, default, -v, -vv). Whatever it is, build.log
 //! gets every event and every command's output. Progress, summaries and diagnostics go to
-//! stderr; stdout is for the data a command was asked for (list, tree, show).
+//! stderr; stdout is for the data a command was asked for (list, tree, info).
 //!
 //! The renderer is chosen once per logger, so the cost per event is one virtual call; a
 //! JSON object is only built when JSON is on.

@@ -25,6 +25,8 @@ mod help;
 mod http;
 mod index;
 mod indexes;
+mod info;
+mod lib_info;
 mod lib_install;
 mod libs;
 mod log;
@@ -180,11 +182,30 @@ enum Command {
         #[command(flatten)]
         cf: CpanfileArg,
     },
-    /// Show which distribution provides a module, its version and where bead built it
-    #[command(long_about = help::SHOW_LONG)]
-    Show {
+    /// Describe a module as the project has it: its pin, requirements and what requires it
+    #[command(long_about = help::INFO_LONG, after_long_help = help::INFO_EXAMPLES)]
+    Info {
         /// Module name, such as Plack::Request
         module: String,
+        /// List the requirements of every phase and every package of the distribution
+        #[arg(long)]
+        all: bool,
+        /// Ask the index for a newer release and whether bead update can install it
+        #[arg(long)]
+        outdated: bool,
+        /// With --outdated, also show a newer developer (TRIAL) release on MetaCPAN
+        #[arg(long, requires = "outdated")]
+        dev: bool,
+        /// Print only the build directory
+        #[arg(long, conflicts_with_all = ["all", "outdated", "json"])]
+        path: bool,
+        /// Print the description as JSON
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        cooldown: help::CooldownOpts,
+        #[command(flatten)]
+        index: help::IndexOpts,
         #[command(flatten)]
         cf: CpanfileArg,
     },
@@ -856,7 +877,7 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
 
 /// The commands that pick versions and take `--cooldown`
 fn takes_cooldown(argv: &[String]) -> bool {
-    argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "lib" | "test-deps" | "audit"))
+    argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "info" | "lib" | "test-deps" | "audit"))
 }
 
 /// Whether the command may pick versions, so the cooldown in effect is checked at startup:
@@ -907,8 +928,8 @@ fn take_cooldown(argv: Vec<String>) -> Result<Vec<String>, String> {
 /// and `--default-index`: not `exec` and `run`, whose arguments are the command's
 fn takes_indexes(argv: &[String]) -> bool {
     match argv.get(1).map(String::as_str) {
-        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "test-deps" | "audit" | "package" | "diff") => true,
-        Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade" | "look")),
+        Some("install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "info" | "test-deps" | "audit" | "package" | "diff") => true,
+        Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade" | "look" | "info")),
         _ => false,
     }
 }
@@ -1033,6 +1054,8 @@ fn stripped_left(cmd: &Command) -> Option<UsageError> {
         Command::Install(a) => (&["install"], Some(&a.index), Some(&a.cooldown)),
         Command::List { index, cooldown, .. } => (&["list"], Some(index), Some(cooldown)),
         Command::Audit { index, cooldown, .. } => (&["audit"], Some(index), Some(cooldown)),
+        Command::Info { index, cooldown, .. } => (&["info"], Some(index), Some(cooldown)),
+        Command::Lib { cmd: libs::LibCommand::Info(a) } => (&["lib", "info"], Some(a.index()), Some(a.cooldown())),
         Command::Package { index, .. } => (&["package"], Some(index), None),
         Command::Lib { cmd: libs::LibCommand::Install(a) } => (&["lib", "install"], Some(a.index()), Some(a.cooldown())),
         Command::Lib { cmd: libs::LibCommand::Look(a) } => (&["lib", "look"], Some(a.index()), Some(a.cooldown())),
@@ -1211,7 +1234,7 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     };
     // the cooldown in effect, bead.toml's included, before anything runs; not for the
     // commands that never pick a version
-    if !matches!(cmd, "exec" | "tree" | "show" | "diff")
+    if !matches!(cmd, "exec" | "tree" | "diff")
         && let Err(e) = ctx.settings.check()
     {
         print_error(&e);
@@ -1411,7 +1434,7 @@ fn real_main() -> ExitCode {
     let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
     auto(true);
     // `bead help CMD`: its man page, else what `bead CMD --help` says
-    if argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) != Some("rollout") {
+    if argv.get(1).map(String::as_str) == Some("help") && !matches!(argv.get(2).map(String::as_str), Some("rollout" | "show")) {
         return help::help_main(&argv[2..]);
     }
     let (argv, named) = match take_cpanfile(argv) {
@@ -1426,6 +1449,10 @@ fn real_main() -> ExitCode {
         eprintln!("error: bead rollout is now `bead install --frozen --local`");
         return ExitCode::from(2);
     }
+    if argv.get(1).map(String::as_str) == Some("show") || argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) == Some("show") {
+        eprintln!("error: bead show is now `bead info`: bead info MODULE describes the module, and bead info --path MODULE prints its build directory");
+        return ExitCode::from(2);
+    }
     let cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&cli_command().get_matches_from(&argv)) {
         Ok(c) => c,
         Err(e) => e.exit(),
@@ -1438,7 +1465,7 @@ fn real_main() -> ExitCode {
     // the cpanfile a project command acts on, before anything looks the project up
     let named = named.or_else(|| match &cli.command {
         Command::Install(ProjectInstallArgs { cf, .. }) => cf.cpanfile.clone(),
-        Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Show { cf, .. } | Command::Look { cf, .. } | Command::Package { cf, .. } => cf.cpanfile.clone(),
+        Command::List { cf, .. } | Command::Audit { cf, .. } | Command::Tree { cf, .. } | Command::Info { cf, .. } | Command::Look { cf, .. } | Command::Package { cf, .. } => cf.cpanfile.clone(),
         _ => None,
     });
     if let Err(e) = project_state::set_named(named.as_deref()) {
@@ -1512,7 +1539,16 @@ fn real_main() -> ExitCode {
             }
             project::run_from_main_cli(c, a)
         }),
-        Command::Show { module, .. } => in_project("show", true, |c| project::run_from_main_cli(c, vec!["show".into(), module])),
+        Command::Info { module, all, outdated, dev, path, json, .. } => in_project("info", true, |c| {
+            let mut a = vec!["info".to_string()];
+            for (on, flag) in [(all, "--all"), (outdated, "--outdated"), (dev, "--dev"), (path, "--path"), (json, "--json")] {
+                if on {
+                    a.push(flag.into());
+                }
+            }
+            a.push(module);
+            project::run_from_main_cli(c, a)
+        }),
         Command::Look { module, .. } => in_project("look", true, |c| project::run_from_main_cli(c, vec!["look".into(), module])),
         Command::Add { args } if wants_help(&args) => help::print_for(&["add"], &args),
         Command::Remove { args } if wants_help(&args) => help::print_for(&["remove"], &args),

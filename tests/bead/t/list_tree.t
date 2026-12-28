@@ -33,22 +33,26 @@ like $app->stdout, qr/\AURI \([\d.]+\)\n/, "--invert starts at the module";
 like $app->stdout, qr/^ the cpanfile \(requires URI >= 1\.60\)$/m, "the cpanfile asks for it";
 like $app->stdout, qr/^ Cookie::Baker \(0\.14\) \(requires URI::Escape\)$/m, "and Cookie::Baker does";
 
-$app->run_ok("show", "URI");
-like $app->stdout, qr/^URI \([\d.]+\) in \S+URI-[\d.]+$/m;
+$app->run_ok("info", "URI");
+like $app->stdout, qr/\AURI [\d.]+\n/;
+like $app->stdout, qr/^build: +\S+URI-[\d.]+$/m;
+$app->run_ok("info", "--path", "URI");
+like $app->stdout, qr/\A\S+URI-[\d.]+\n\z/, "info --path: the build directory alone";
 
-# two cpanfile requirements from one dist: show finds it by either (from Carmel's t/show.t, #5)
+# two cpanfile requirements from one dist: info finds it by either (from Carmel's t/show.t, #5)
 my $uri = cli();
 $uri->write_cpanfile("requires 'URI';\nrequires 'URI::Escape';\n");
 $uri->run_ok("install");
 for my $m ("URI::Escape", "URI") {
-    $uri->run_ok("show", $m);
-    like $uri->stdout, qr/^URI \([\d.]+\) in \S+URI-[\d.]+$/m, "show $m: the URI dist";
+    $uri->run_ok("info", $m);
+    like $uri->stdout, qr/^build: +\S+URI-[\d.]+$/m, "info $m: the URI dist";
 }
 
 $app->run("tree", "--invert", "No::Such::Module");
 isnt $app->exit_code, 0;
 like $app->stderr, qr/^error: can't find a module named 'No::Such::Module' in the cpanfile dependencies$/m, "in the main CLI's style: lower case, no full stop";
-$app->run("show", "No::Such::Module");
-like $app->stderr, qr/^error: can't find a module named 'No::Such::Module' in the cpanfile dependencies$/m, "bead show too";
+$app->run("info", "No::Such::Module");
+is $app->exit_code, 1;
+like $app->stderr, qr/^error: No::Such::Module isn't in this project\. bead lib info No::Such::Module looks it up on the index\.$/m, "bead info names bead lib info";
 
 done_testing;

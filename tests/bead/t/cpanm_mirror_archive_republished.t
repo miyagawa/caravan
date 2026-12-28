@@ -101,7 +101,7 @@ $app->run_ok(@install, '-L', 'one', '--reinstall', 'Bead::Test::Again');
 is $marker->('one'), 'after', "--reinstall builds it again, from the index's archive";
 is scalar(grep m{ /authors/id/L/LO/LOCAL/Bead-Test-Again-1\.tar\.gz }, $log->lines), 2, "fetched once since the cached copy was removed";
 
-# a project: its install uses the build too, until that's removed (`bead show` names it)
+# a project: its install uses the build too, until that's removed (`bead info --path` names it)
 release($root, 'Proj', 'before');
 my $proj = cli(clean => 1);
 $proj->write_cpanfile("mirror 'http://127.0.0.1:$port';\nrequires 'Bead::Test::Proj';\n");

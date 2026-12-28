@@ -16,6 +16,9 @@ pub(crate) enum LibCommand {
     /// Install modules and their dependencies into a perl's site library or a local::lib
     #[command(long_about = crate::help::LIB_INSTALL_LONG, after_long_help = crate::help::LIB_INSTALL_EXAMPLES)]
     Install(LibInstallArgs),
+    /// Describe the release of a module that bead lib install would pick, and what's installed
+    #[command(long_about = crate::help::LIB_INFO_LONG, after_long_help = crate::help::LIB_INFO_EXAMPLES)]
+    Info(LibInfoArgs),
     /// List the distributions installed in a perl's site library or a local::lib
     #[command(long_about = crate::help::LIB_LIST_LONG)]
     List(LibWhere),
@@ -134,6 +137,48 @@ pub(crate) struct LibLookArgs {
     index: crate::help::IndexOpts,
 }
 
+#[derive(clap::Args)]
+pub(crate) struct LibInfoArgs {
+    /// A module (Foo::Bar or Foo/Bar.pm), with a version (Foo@1.2) or a range ('Foo>=1.0,<2')
+    #[arg(value_name = "MODULE")]
+    target: String,
+    /// Say what the local::lib DIR has; the perl's site library counts as installed too
+    #[arg(short = 'l', long = "local-lib", value_name = "DIR", conflicts_with = "contained")]
+    local_lib: Option<String>,
+    /// Say what DIR has, counting only DIR and core modules as installed
+    #[arg(short = 'L', long = "local-lib-contained", value_name = "DIR")]
+    contained: Option<String>,
+    /// perl whose site library to look in (with -l or -L, its archname): a version or a path
+    #[arg(long, value_name = "VERSION|PATH")]
+    perl: Option<String>,
+    /// Take developer (TRIAL) releases too, where one is newer
+    #[arg(long, hide_short_help = true)]
+    dev: bool,
+    /// Read the cached index and ask no server: no release date, no cooldown
+    #[arg(long, conflicts_with = "dev")]
+    offline: bool,
+    /// List the requirements of every phase and every package of the distribution
+    #[arg(long)]
+    all: bool,
+    /// Print the description as JSON
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    cooldown: crate::help::CooldownOpts,
+    #[command(flatten)]
+    index: crate::help::IndexOpts,
+}
+
+impl LibInfoArgs {
+    pub(crate) fn index(&self) -> &crate::help::IndexOpts {
+        &self.index
+    }
+
+    pub(crate) fn cooldown(&self) -> &crate::help::CooldownOpts {
+        &self.cooldown
+    }
+}
+
 impl LibLookArgs {
     pub(crate) fn index(&self) -> &crate::help::IndexOpts {
         &self.index
@@ -240,6 +285,14 @@ pub(crate) fn main(cmd: LibCommand) -> ExitCode {
     match cmd {
         LibCommand::Install(a) => install(a),
         LibCommand::Look(a) => look(a),
+        LibCommand::Info(a) => {
+            let dest = match (&a.local_lib, &a.contained) {
+                (Some(d), _) => Dest::Local(absolute(d)),
+                (None, Some(d)) => Dest::Contained(absolute(d)),
+                (None, None) => Dest::Site,
+            };
+            crate::lib_info::run(crate::lib_info::Args { target: a.target, perl: a.perl, dest, dev: a.dev, offline: a.offline, all: a.all, json: a.json })
+        }
         LibCommand::List(w) => match where_(&w).and_then(|(dest, perl)| list(&dest, &perl)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(e),
@@ -519,6 +572,14 @@ fn records(layout: &Layout) -> Vec<Record> {
         r.packlist = Some(p);
     }
     out.into_values().collect()
+}
+
+/// The install record of the dist that provides `module` in a destination: its kind
+/// (`install.json`, bead's and cpanm's, or `packlist`) and its Dist-1.0 when the record says
+pub(crate) fn record_of(layout: &Layout, module: &str) -> Option<(&'static str, Option<String>)> {
+    let r = records(layout).into_iter().find(|r| r.name == module || r.provides.iter().any(|p| p == module))?;
+    let kind = if !r.meta.is_empty() { "install.json" } else { "packlist" };
+    Some((kind, r.dist))
 }
 
 pub(crate) fn packlists(dir: &Path) -> Vec<PathBuf> {

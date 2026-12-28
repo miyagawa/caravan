@@ -143,7 +143,7 @@ subtest '--installdeps .' => sub {
 
 subtest 'refused options' => sub {
     my $app = cli(clean => 1);
-    for (["--scandeps", qr/Use `bead tree` or `bead show` in a project/], ["-U", qr/Use `bead lib uninstall/], ["--bogus", qr/Run `bead cpanm --help`/]) {
+    for (["--scandeps", qr/Use `bead tree` or `bead info` in a project, or `bead lib info` or/], ["-U", qr/Use `bead lib uninstall/], ["--bogus", qr/Run `bead cpanm --help`/]) {
         my ($opt, $hint) = @$_;
         $app->run("cpanm", $opt, "Bead::AcTwo");
         is $app->exit_code, 2, "$opt: exit 2";

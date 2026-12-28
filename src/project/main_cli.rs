@@ -1,4 +1,4 @@
-//! The main CLI's project commands (bead install, add, remove, update, list, tree, show,
+//! The main CLI's project commands (bead install, add, remove, update, list, tree, info,
 //! audit, diff, package, test-deps, exec): their options, the project lock, their errors
 //! and exit codes, on [`App`]'s operations.
 
@@ -7,7 +7,7 @@ use super::*;
 /// A main CLI project command: `args` is its name and its arguments
 pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
     // what reads the installed project reads the builds it was installed with
-    ctx.as_installed = args.first().is_some_and(|c| matches!(c.as_str(), "list" | "tree" | "show" | "info" | "find" | "look" | "rollout" | "package" | "test-deps"));
+    ctx.as_installed = args.first().is_some_and(|c| matches!(c.as_str(), "list" | "tree" | "info" | "find" | "look" | "rollout" | "package" | "test-deps"));
     match args.first() {
         Some(c) if takes_verbosity(c) => set_main_cli_verbosity(&args[1..]),
         // `bead run` installs what's missing first: quietly, as it does
@@ -114,6 +114,7 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         "list" if args.iter().any(|a| a == "--outdated") => app.cmd_list_outdated(args.iter().any(|a| a == "--dev")),
         "audit" => app.cmd_audit(&args),
         "tree" => app.cmd_tree_args(&args),
+        "info" => app.cmd_info(&args),
         "add" => app.cmd_add(&args),
         "remove" => app.cmd_remove(&args),
         "diff" => app.cmd_diff(&args),

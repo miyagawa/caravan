@@ -45,7 +45,7 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpanm", &["--reinstall"], ". Use `bead lib install --reinstall`."),
     ("cpanm", &["--skip-installed"], "; skipping installed modules is bead lib install's default."),
     ("cpanm", &["--skip-satisfied"], "; bead has no equivalent."),
-    ("cpanm", &["--info", "--scandeps", "--format", "--showdeps"], ". Use `bead tree` or `bead show` in a project, or `bead lib install --dry-run [-v]` outside one."),
+    ("cpanm", &["--info", "--scandeps", "--format", "--showdeps"], ". Use `bead tree` or `bead info` in a project, or `bead lib info` or `bead lib install --dry-run [-v]` outside one."),
     ("cpanm", &["--look"], ". Use `bead lib look MODULE` (in a project, `bead look MODULE`)."),
     ("cpanm", &["--self-upgrade"], "; bead has no equivalent."),
     ("cpanm", &["--interactive"], "; distroprefs can answer a dist's prompts."),
@@ -85,7 +85,6 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("carton", &["--distfile"], "; bead has no equivalent."),
     ("carton", &["exec -I"], ". Use `bead exec -- perl -Ilib ...`."),
     ("carmel", &["`carmel update`"], "; it would rewrite cpanfile.snapshot by bead's rules. Run `bead update [MODULE]`."),
-    ("carmel", &["`carmel info`"], ". Use `bead show MODULE`."),
     ("carmel", &["`carmel difftool`"], ". Use `bead diff` (two snapshots: `bead diff A B`)."),
     ("carmel", &["`carmel reinstall`"], "; in a project bead has no equivalent, and `bead lib install --reinstall` reinstalls into a lib."),
     ("carmel", &["`carmel env`", "`carmel export`"], ". Use `bead exec -- CMD`."),
@@ -522,7 +521,7 @@ fn carton(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
         },
         "list" | "tree" => words(vec![cmd.to_string()], 0),
         "bundle" => words(s(&["package"]), 0),
-        "show" => words(s(&["show"]), 1),
+        "show" => words(s(&["info"]), 1),
         c => Err(refused(t, &format!("`carton {c}`"))),
     }
 }
@@ -548,10 +547,11 @@ fn carmel(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
         Ok(out)
     };
     // the bead command of the same name, with up to `max` arguments that aren't options
-    let words = |cmd: &str, max: usize| match rest.iter().find(|a| a.starts_with('-')) {
+    // (`bead info` for carmel's show and info)
+    let words = |bead: &str, max: usize| match rest.iter().find(|a| a.starts_with('-')) {
         Some(o) => Err(refused(t, o)),
-        None if rest.len() > max => Err(usage(t, &format!("carmel {cmd} takes {} here ({}). Run `bead {cmd} --help` for the main CLI's", if max == 0 { "no arguments" } else { "one module" }, rest.join(" ")))),
-        None => Ok(with_cpanfile(std::iter::once(cmd.to_string()).chain(rest.iter().cloned()).collect(), cpanfile)),
+        None if rest.len() > max => Err(usage(t, &format!("carmel {cmd} takes {} here ({}). Run `bead {bead} --help` for the main CLI's", if max == 0 { "no arguments" } else { "one module" }, rest.join(" ")))),
+        None => Ok(with_cpanfile(std::iter::once(bead.to_string()).chain(rest.iter().cloned()).collect(), cpanfile)),
     };
     let cpanfile: Vec<String> = cpanfile.map(|f| vec!["--cpanfile".into(), f.to_string()]).unwrap_or_default();
     let with = |cmd: &[&str]| s(cmd).into_iter().chain(cpanfile.iter().cloned()).collect::<Vec<_>>();
@@ -564,7 +564,8 @@ fn carmel(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
         // Carmel's run is exec with its modules preloaded: bead exec loads them as used
         "run" => Ok(with(&["exec"]).into_iter().chain(exec(rest).into_iter().skip(1)).collect()),
         "list" | "tree" | "diff" | "package" => words(cmd, 0),
-        "show" | "look" => words(cmd, 1),
+        "show" | "info" => words("info", 1),
+        "look" => words(cmd, 1),
         c => Err(refused(t, &format!("`carmel {c}`"))),
     }
 }
@@ -626,7 +627,7 @@ mod tests {
 
     #[test]
     fn cpanm_refusals() {
-        assert_eq!(msg(cpanm_("--scandeps Foo")), "bead cpanm: --scandeps isn't supported. Use `bead tree` or `bead show` in a project, or `bead lib install --dry-run [-v]` outside one.");
+        assert_eq!(msg(cpanm_("--scandeps Foo")), "bead cpanm: --scandeps isn't supported. Use `bead tree` or `bead info` in a project, or `bead lib info` or `bead lib install --dry-run [-v]` outside one.");
         assert_eq!(msg(cpanm_("--interactive Foo")), "bead cpanm: --interactive isn't supported; distroprefs can answer a dist's prompts.");
         assert_eq!(ok(cpanm_("-n --perl=5.36 -j 8 --cooldown 7d --cooldown-exempt Foo --pp --with-feature=pg --with-recommends --dev Foo")), "lib install -j 8 --cooldown 7d --cooldown-exempt Foo --pure-perl --feature pg --perl 5.36 --with-recommends --dev Foo");
         assert!(msg(cpanm_("-n --with-develop Foo")).contains("--with-develop isn't supported here, which is for an install from a cpanfile"));
@@ -665,7 +666,7 @@ mod tests {
         assert_eq!(ok(c("exec perl -e 1")), "exec -- perl -e 1");
         assert_eq!(ok(c("list")), "list");
         assert_eq!(ok(c("tree")), "tree");
-        assert_eq!(ok(c("show Plack")), "show Plack");
+        assert_eq!(ok(c("show Plack")), "info Plack");
         assert!(msg(c("check")).contains("`bead install --frozen` installs"));
         assert_eq!(ok(c("bundle")), "package");
         assert!(msg(c("show Plack URI")).contains("takes one module"));
@@ -679,7 +680,7 @@ mod tests {
         assert_eq!(ok(f("install --cpanfile other")), "install --cpanfile other --local");
         assert_eq!(ok(f("exec perl -v")), "exec --cpanfile cpanfile.dev -- perl -v");
         assert_eq!(ok(f("list")), "list --cpanfile cpanfile.dev");
-        assert_eq!(ok(f("show Plack")), "show --cpanfile cpanfile.dev Plack");
+        assert_eq!(ok(f("show Plack")), "info --cpanfile cpanfile.dev Plack");
     }
 
     #[test]
@@ -695,7 +696,9 @@ mod tests {
         assert_eq!(ok(c("list")), "list");
         assert_eq!(ok(c("tree")), "tree");
         assert_eq!(ok(c("package")), "package");
-        assert_eq!(ok(c("show Plack")), "show Plack");
+        assert_eq!(ok(c("show Plack")), "info Plack");
+        assert_eq!(ok(c("info Plack")), "info Plack");
+        assert!(msg(c("show Plack URI")).contains("carmel show takes one module here (Plack URI). Run `bead info --help`"));
         assert_eq!(ok(c("look Plack")), "look Plack");
         assert_eq!(ok(c("run perl -v")), "exec -- perl -v");
         assert!(msg(c("list -v")).contains("-v isn't supported"));

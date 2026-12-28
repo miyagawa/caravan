@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 mod diff;
 mod exec;
 mod explain;
+mod info;
 mod integrity;
 mod main_cli;
 mod outdated;
@@ -412,7 +413,6 @@ fn command(app: &App, cmd: &str, args: &[String]) -> Option<Result<()>> {
         "install" => app.cmd_install(args),
         "update" => app.cmd_update(args),
         "list" => app.cmd_list(),
-        "show" => app.cmd_show(args.first().map(|s| s.as_str())),
         "look" => app.cmd_look(args.first().map(|s| s.as_str())),
         "package" => app.cmd_package(),
         _ => return None,
@@ -2399,27 +2399,6 @@ impl App {
         g.find(module)
             .map(|i| g.rec.nodes[i].0.clone())
             .ok_or_else(|| anyhow!("Can't find a module named '{module}' in the cpanfile dependencies\n"))
-    }
-
-    /// `show`: the build that provides `module`, or, before `bead install` has built the
-    /// snapshot here (a fresh checkout), the snapshot's dist for it
-    fn cmd_show(&self, module: Option<&str>) -> Result<()> {
-        let module = module.ok_or_else(|| anyhow!("Usage: bead show Module\n"))?;
-        let built = self.artifact_for(module);
-        if let Ok(dir) = &built {
-            let a = Artifact::load(dir)?;
-            println!("{} ({}) in {}", a.package(), a.version_str(), a.path.display());
-            return Ok(());
-        }
-        if let Some(snap) = self.snapshot().ok().flatten()
-            && let Some(d) = snap.find_module(module)
-        {
-            let version = d.provides.get(module).cloned().flatten().unwrap_or_else(|| "undef".into());
-            let from = if d.pathname.is_empty() { d.name.clone() } else { d.pathname.clone() };
-            println!("{} ({version}) from {from}, not built yet: run bead install", d.name);
-            return Ok(());
-        }
-        built.map(|_| ())
     }
 
     /// `look`: a shell in the build directory of the pinned build that provides `module`.

@@ -270,8 +270,8 @@ subtest "the shell's PUREPERL_ONLY, and BEAD_PURE_PERL" => sub {
         like $build_of->('Bead-Test-PPFallback'), $pp_repo;
         is $env_json->()->{pure_perl_from}, 'BEAD_PURE_PERL';
     }
-    $app->run_ok("show", "Bead::Test::PPFallback");
-    like $app->stdout, $pp_repo, "BEAD_PURE_PERL unset: bead show reads the build the install has";
+    $app->run_ok("info", "--path", "Bead::Test::PPFallback");
+    like $app->stdout, $pp_repo, "BEAD_PURE_PERL unset: bead info reads the build the install has";
     $app->run_ok("list");
     like $app->stdout, qr/Bead-Test-PPFallback|Bead::Test::PPFallback/, "... and so does bead list" or diag $app->stderr;
     $app->run_ok("run", "perl", "-e1");

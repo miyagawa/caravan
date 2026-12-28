@@ -7,7 +7,7 @@ use Bead::Test::CLI 'bead';
 
 my $app = cli();
 
-for my $cmd (qw(init install add remove update diff test-deps list audit tree show package exec run perl), "lib install", "tool upgrade", "perl install") {
+for my $cmd (qw(init install add remove update diff test-deps list audit tree info package exec run perl), "lib install", "lib info", "tool upgrade", "perl install") {
     my @cmd = split / /, $cmd;
     $app->run_ok(@cmd, "--help");
     like $app->stdout, qr/^Usage: bead \Q$cmd\E\b/m, "$cmd --help";

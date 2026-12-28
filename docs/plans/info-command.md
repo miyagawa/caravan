@@ -456,7 +456,8 @@ One object, snake_case keys as `audit --json` has them. Keys whose value is unkn
   "installed": null,
   "release_date": null,
   "latest": null,
-  "outdated": null
+  "outdated": null,
+  "developer_release": null
 }
 ```
 
@@ -467,6 +468,7 @@ One object, snake_case keys as `audit --json` has them. Keys whose value is unkn
 - `release_date` (lib) is `null` unless public CPAN owns the module, and under `--offline`. `latest` is `{"version", "pathname", "held_back_by": TEXT | null}`: in a project, the owning index's release from bead's cached copy (`null` with no copy), or the fresh answer with `--outdated`; in lib, the index's latest release.
 - `metadata_from` is `MYMETA.json` or `MYMETA.yml` for a build, `cpanfile.snapshot` for a project's dist that isn't built (its requirements then have `"phase": null`), and `null` when there's no build to read (lib).
 - `outdated` (project with `--outdated`) is `{"version", "update_takes_it": bool, "held_back_by"}`.
+- `developer_release` (project with `--outdated --dev`) is `{"version"}` for a TRIAL release on MetaCPAN newer than the stable ones, or `null`.
 - Home directories are written out in full in JSON (the `~` above is for this page). Credentials in index URLs are masked, as everywhere else.
 - Exit status: 0 when the module was found, 1 when it wasn't, 2 for a usage error.
 

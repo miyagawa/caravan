@@ -57,19 +57,22 @@ Main CLI commands (`bead --help` lists all options):
 | `install --frozen --local` | `carton install --deployment` | Deploy snapshot versions into `local/` |
 | `add SPEC...` / `remove MOD...` | (new) | Edit `cpanfile` (`Foo`, `Foo@1.2`, `'Foo>=1.0,<2'`), then install |
 | `update [MOD...]` | `carton update` | Update to newest versions allowed by `cpanfile` ranges |
-| `list` / `show` / `tree` / `diff` | `carmel list/show/tree/diff` | Inspect resolved dependencies, outdated releases (`list --outdated [--dev]`), and snapshot diffs |
+| `list` / `tree` / `diff` | `carmel list/tree/diff` | Inspect resolved dependencies, outdated releases (`list --outdated [--dev]`), and snapshot diffs |
+| `info MOD` | `carmel show` / `carton show` | Describe a module as the project has it: pin, metadata, requirements, what requires it, build directory (`--path` prints that alone) |
 | `look MOD` | `carmel look` | Open `$SHELL` in the build directory of the snapshot's pinned build |
 | `audit [--fix]` | `cpan-audit` | Check snapshot against CPAN Security Group advisories; `--fix` upgrades affected dists |
 | `test-deps` | (new) | Run dependency test suites against the project's resolved set |
 | `package` | `carmel package` / `carton bundle` | Bundle archives (including build tools) into `vendor/cache` |
 | `exec -- CMD` / `run SCRIPT` | `carmel exec` / `uv run` | Run commands or scripts with `PERL5LIB`/`PATH` set to resolved artifacts (`run` installs first if stale) |
 | `lib install/list/uninstall` | `cpanm` / `-l` / `-L` / `-U` | Manage modules in a perl's site library or a `local::lib` outside any project |
+| `lib info MOD` | `cpanm --info` | Describe the release an install would pick and what the destination has, without downloading it |
 | `lib look MOD` | `cpanm --look` | Unpack a release afresh under `~/.bead/work/` and open `$SHELL` there |
 | `tool install/list/upgrade/uninstall` | `uv tool` / `pipx` | Install a distribution's executables into `~/.local/bin` in an isolated environment |
 | `perl list/install/pin/find/uninstall` | `plenv` / `perlbrew` | Manage prebuilt `relocatable-perl` installations and `.perl-version` pins |
 
 - `bead install Foo`, `bead install -L DIR` and `bead install -g Foo` are errors (exit 2) that point to `bead add`, `bead lib install` and `bead tool install`. `bead rollout` is an error (exit 2) that points to `bead install --local`: Carmel's `rollout` builds nothing and dies on a missing artifact, and the main CLI's command does more.
 - `bead tree` walks the resolved graph (`ResolvedGraph::tree_lines`) from each `cpanfile` requirement at the top level. It shows each dist once under the first dist that requires it and marks non-runtime edges `[configure]`, `[build]` or `[test]`.
+- `bead info MODULE` (`project/info.rs`) describes one module from local files: the snapshot's pin and where it came from, the build's `MYMETA` (abstract, license, links, requirements by phase), the graph's edges into it (`required by`) and the pin, `core` or `not pinned` for each requirement. Its `latest` line reads the index copy in the cache and fetches nothing; `--outdated` runs the checks of `bead list --outdated` for that one dist. `bead lib info TARGET` (`lib_info.rs`) picks a release as `bead lib install` does (`Picker`, with the same index, cooldown and `--dev` rules) and asks the destination's perl what it has (`ModuleChecker`). It downloads no archive: metadata comes from a build of that release in `~/.bead/builds/`, when there is one. MetaCPAN is asked for the release date only for a release public CPAN owns, under the rule that keeps private names off public services; `--offline` reads the cached index and asks nothing. Both share `info.rs` (`Info`), which prints the text or the `--json` object. `bead show` is an error (exit 2) that names `bead info`.
 - Version ranges in the main CLI attach directly to the module name (`'Foo>=1.0,<2'`). `Foo~RANGE` works in `bead cpanm` and `bead cpm`.
 - `--test` / `--no-test` turn dependency tests on or off for `install`, `update`, `remove`, `run` and `audit --fix`. `add` takes only `--no-test` for that: `add --test` selects the test phase.
 
@@ -131,11 +134,14 @@ project/exec.rs         bead exec/run environment setup and plenv shim bypass
 project/explain.rs      why a resolve failed: where a module was looked for, frozen pins, the perl ceiling
 project/integrity.rs    cpanfile.snapshot.sha256 generation and verification
 project/outdated.rs     bead list --outdated [--dev] and bead audit [--fix]
+project/info.rs         bead info: a module's pin, requirements and requirers
 project/package.rs      bead package, vendor/cache archives and its 02packages index
 project/rollout.rs      the copy into local/: marks, takeover check, atomic swap, recovery
 project/test_deps.rs    bead test-deps parallel dependency test runner
 lib_install.rs          installing modules into a lib (bead lib install and bead lib look)
 libs.rs                 bead lib install/list/uninstall and the packlist reader
+info.rs                 what bead info and bead lib info print: the fields, the text and the JSON
+lib_info.rs             bead lib info: the release an install would pick, and what a lib has
 tool.rs                 bead tool install/list/upgrade/uninstall and launcher management
 script.rs               bead run inline script environments and --with layered project environments
 project_state.rs        .bead/env.json state and staleness checks
@@ -654,22 +660,24 @@ Anything an alias doesn't take is refused with exit 2 and a message naming the m
 | `cpm install` (no modules) | `bead install --local` (`--cpanfile`, `--with-test`, `--with-develop`, `--test`/`--no-test` pass on) |
 | `carton install [--deployment]` | `bead install --local [--frozen]` |
 | `carton exec`/`run CMD` | `bead exec -- CMD` |
-| `carton list`, `tree`, `show MODULE` | `bead list`, `tree`, `show MODULE` |
+| `carton list`, `tree` | `bead list`, `tree` |
+| `carton show MODULE` | `bead info MODULE` |
 | `carton bundle` | `bead package` |
 | `carmel install [--frozen]` | `bead install [--frozen]` |
 | `carmel rollout` | `bead install --frozen --local --with-test --with-develop` |
 | `carmel exec`/`run CMD` | `bead exec -- CMD` |
-| `carmel list`, `tree`, `diff`, `package`, `show MODULE`, `look MODULE` | the `bead` command of the same name |
+| `carmel list`, `tree`, `diff`, `package`, `look MODULE` | the `bead` command of the same name |
+| `carmel show MODULE`, `carmel info MODULE` | `bead info MODULE` |
 
 Targets are respelled as the main CLI's typed targets: `Foo~1.0` is `Foo>=1.0`, `Foo~'== 1.0'` and `Foo@1.0` are `Foo@1.0`, `./dir` and `file.tar.gz` are local paths, PAUSE paths are `dist:`, and `URL.git@REF` is `git+URL#REF`. The options each alias passes on (`alias::cpanm`, `alias::cpm`, `alias::carton`, `alias::carmel`; any other is refused):
 
 - **cpanm**: `--mirror URL` as `-i URL`; `--mirror-only` and `-M`/`--from URL` make the last mirror `--default-index` (`https://www.cpan.org/` when none is given); `-j`/`--jobs`, `--cooldown` and `--cooldown-exempt` as they are; `--pp`/`--pureperl`/`--pureperl-only` as `--pure-perl`; `--with-feature F` as `--feature F`; `--with-all-features` as `--all-features`. For module installs only: `--perl`, `--dev`, `--with-recommends`, `--with-suggests`. For `--installdeps .` only: `--with-develop`, `--cpanfile FILE`.
 - **cpm install**: `--mirror URL` as `-i URL`; `-w`/`--workers N` as `-j N`; `--cooldown`, `--cooldown-exempt` and `--feature` as they are; `--pp`/`--pureperl`/`--pureperl-only` as `--pure-perl`; `--show-build-log-on-failure` as `--show-logs`; `--test` and `--no-test`. For module installs only: `--perl`. With no modules only: `--cpanfile FILE`, `--with-test`, `--with-develop`. `--mirror-only` is refused (use `--default-index URL`), as is `Foo@dev` (use `--dev`).
-- **carton**: `install --deployment` as `--frozen`, `--cpanfile FILE` as it is; `PERL_CARTON_CPANFILE` is `--cpanfile` on every command. `exec` and `run` pass the command on; `list`, `tree` and `bundle` take no arguments, `show` one module. `bead show` answers from the snapshot when the build is missing, as `carton show` reads the snapshot.
-- **carmel**: `install` takes `--frozen`, `-v`/`--verbose` and `-q`/`--quiet`; `rollout` takes `-v` and `-q`; `exec` and `run` pass the command on; `list`, `tree`, `diff` and `package` take no arguments, `show` and `look` one module. `PERL_CARMEL_CPANFILE` is `--cpanfile` on every command.
+- **carton**: `install --deployment` as `--frozen`, `--cpanfile FILE` as it is; `PERL_CARTON_CPANFILE` is `--cpanfile` on every command. `exec` and `run` pass the command on; `list`, `tree` and `bundle` take no arguments, `show` one module (`bead info`, which answers from the snapshot when the build is missing, as `carton show` reads the snapshot).
+- **carmel**: `install` takes `--frozen`, `-v`/`--verbose` and `-q`/`--quiet`; `rollout` takes `-v` and `-q`; `exec` and `run` pass the command on; `list`, `tree`, `diff` and `package` take no arguments, `show`, `info` (both `bead info`) and `look` one module. `PERL_CARMEL_CPANFILE` is `--cpanfile` on every command.
 
 
-Refused, with the replacement named: cpanm's `-U`, `--reinstall`, `--look`, `--info`/`--scandeps`/`--showdeps`, `--sudo`, `--interactive`, `--test-only`, `--save-dists`, build arguments and timeouts, `--mirror-index`/`--cascade-search`/`--metacpan`, `--self-upgrade`; cpm's commands other than `install`, `--mirror-only`, `--resolver`/`--snapshot`, `--target-perl`, `-v`, `--reinstall`, `--use-install-command`, `--dev` and `Foo@dev`, phase options, `-` for stdin; Carton's `update`, `check` (bead has no check that installs nothing; `bead install --frozen` installs), `install --cached` (Carton falls back to CPAN for what `vendor/cache` lacks; bead's `--cached` is offline), `fatpack`, `--path`, `--without`, `PERL_CARTON_PATH` and `PERL_CARTON_MIRROR`; Carmel's `update`, `reinstall`, `env`/`export`, `find`, `index`, `inject` and `pin`. `carton update` and `carmel update` would rewrite `cpanfile.snapshot` by bead's rules (re-picking pins, core over a pin) rather than the tool's, which an old script wouldn't expect, so they name `bead update` instead. Options that did nothing upstream (`--prompt`, `--lwp`, `--verify`, cpm's `--prebuilt`, `--retry`, ...) are refused too, with "leave it out".
+Refused, with the replacement named: cpanm's `-U`, `--reinstall`, `--look`, `--info`/`--scandeps`/`--showdeps` (`bead info`, `bead lib info`), `--sudo`, `--interactive`, `--test-only`, `--save-dists`, build arguments and timeouts, `--mirror-index`/`--cascade-search`/`--metacpan`, `--self-upgrade`; cpm's commands other than `install`, `--mirror-only`, `--resolver`/`--snapshot`, `--target-perl`, `-v`, `--reinstall`, `--use-install-command`, `--dev` and `Foo@dev`, phase options, `-` for stdin; Carton's `update`, `check` (bead has no check that installs nothing; `bead install --frozen` installs), `install --cached` (Carton falls back to CPAN for what `vendor/cache` lacks; bead's `--cached` is offline), `fatpack`, `--path`, `--without`, `PERL_CARTON_PATH` and `PERL_CARTON_MIRROR`; Carmel's `update`, `reinstall`, `env`/`export`, `find`, `index`, `inject` and `pin`. `carton update` and `carmel update` would rewrite `cpanfile.snapshot` by bead's rules (re-picking pins, core over a pin) rather than the tool's, which an old script wouldn't expect, so they name `bead update` instead. Options that did nothing upstream (`--prompt`, `--lwp`, `--verify`, cpm's `--prebuilt`, `--retry`, ...) are refused too, with "leave it out".
 
 ### Where the old behaviour differed
 

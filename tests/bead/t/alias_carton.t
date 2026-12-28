@@ -75,14 +75,14 @@ subtest 'carton list and tree' => sub {
 
 subtest 'carton show and bundle' => sub {
     $app->run_ok("carton", "show", "Bead::CaTop");
-    like $app->stdout, qr/Bead-CaTop/, "bead show";
+    like $app->stdout, qr/^build: +\S+Bead-CaTop/m, "bead info";
 
     # a fresh checkout: the snapshot, nothing built
     my $fresh = cli(clean => 1);
     $fresh->write_cpanfile($app->dir->child('cpanfile')->slurp);
     $fresh->write_file('cpanfile.snapshot', $app->dir->child('cpanfile.snapshot')->slurp);
     $fresh->run_ok("carton", "show", "Bead::CaDep");
-    like $fresh->stdout, qr/^Bead-CaDep-0\.01 \(0\.01\) from \S+, not built yet: run bead install$/m, "carton show answers from the snapshot";
+    like $fresh->stdout, qr/\ABead::CaDep 0\.01\n.*^build: +not built: run bead install/ms, "carton show answers from the snapshot";
     ok !$fresh->dir->child('.bead')->exists, "and installs nothing";
 
     $app->run_ok("carton", "bundle");

@@ -700,7 +700,7 @@ status are bead's.
   carton install --deployment  bead install --frozen --local
   carton exec CMD              bead exec -- CMD
   carton list / tree           bead list / bead tree
-  carton show MODULE           bead show MODULE
+  carton show MODULE           bead info MODULE
   carton bundle                bead package
 
 --cpanfile FILE (install) and PERL_CARTON_CPANFILE are --cpanfile FILE. carton
@@ -722,7 +722,8 @@ status are bead's.
   carmel exec / run CMD        bead exec -- CMD
   carmel rollout               bead install --frozen --local --with-test --with-develop
   carmel list / tree / diff    bead list / bead tree / bead diff
-  carmel show / look MODULE    bead show / bead look MODULE
+  carmel show / info MODULE    bead info MODULE
+  carmel look MODULE           bead look MODULE
   carmel package               bead package
 
 PERL_CARMEL_CPANFILE is --cpanfile FILE. carmel update is refused: it would
@@ -947,11 +948,67 @@ pub(crate) const TREE_EXAMPLES: &str = "Examples:
   bead tree Plack         What does Plack need?
   bead tree --invert URI  Why is URI in this project?";
 
-pub(crate) const SHOW_LONG: &str = "Show which distribution provides a module, its version and where bead built it.
+pub(crate) const INFO_LONG: &str = "Describe a module as the project has it: its pin, requirements and what requires it.
 
-bead show reads cpanfile.snapshot and the builds in ~/.bead/builds. Before bead
-install has built the snapshot here (a fresh checkout on a new machine), it
-names the snapshot's distribution and says it isn't built yet.";
+bead info names the distribution that provides the module and where its pin
+came from (an index, or the cpanfile's dist, url or git source), then the
+release's abstract, license and links, its runtime requirements with the version
+the project uses for each (the pin, core, or not pinned), what in the project
+requires it, and where it's built. A module the snapshot leaves to perl's core
+is described as such.
+
+It reads local files only: the cpanfile, cpanfile.snapshot and the builds in
+~/.bead/builds. A latest line comes from the copy of the index bead already
+has, when that lists a newer release; --outdated asks the index instead, and
+says whether bead update takes the newer release or what holds it back. Before
+bead install has built the snapshot here (a fresh checkout), it shows what the
+snapshot records.
+
+--all lists the requirements of every phase and each package the distribution
+provides. --path prints only the build directory, for scripts. --json prints
+one object with every field; a field that doesn't apply is null.
+
+It exits 1 when the module isn't in the project. For a release the project
+doesn't have, or any module outside a project: bead lib info.";
+
+pub(crate) const INFO_EXAMPLES: &str = "Examples:
+  bead info Plack                     What the project has for Plack
+  bead info --outdated Plack          Is there a newer release, and can bead update take it?
+  bead info --all Plack::Request      Every phase's requirements and every package
+  cd \"$(bead info --path Plack)\"     Go to its build directory
+  bead info --json Plack              The same, as JSON";
+
+pub(crate) const LIB_INFO_LONG: &str = "Describe the release of a module that bead lib install would pick, and what's installed.
+
+bead lib info resolves the module as bead lib install does (the perl, -i and
+--default-index, --cooldown, --dev) and names the release, then says what the
+perl's site library has of the module, or the local::lib with -l or -L. A
+version (Foo@1.2) or a range ('Foo>=1.0,<2') names another release. It takes
+no sources: bead lib look unpacks one.
+
+It never downloads an archive. When ~/.bead/builds has a build of the release,
+it reads the abstract, license, links and requirements from it, and shows what
+the destination has for each requirement. Without a build it shows what the
+index has: the module's version and the distribution's path.
+
+For a release on public CPAN it asks MetaCPAN for the release date, and says
+when the index's latest release is held back by the cooldown. With
+--default-index, or for a module a private index lists, no name goes to a
+public service. --offline reads the cached copy of the index and asks no
+server: no release date, no cooldown, and only the index's latest release.
+
+Like the rest of bead lib, it ignores a project's cpanfile and bead.toml. In a
+project that sets indexes it says so first: use --default-index to keep names
+private, or bead info for the project's pin.
+
+It exits 1 when no index has the module.";
+
+pub(crate) const LIB_INFO_EXAMPLES: &str = "Examples:
+  bead lib info Moo                    The latest release, and what the perl on PATH has
+  bead lib info Moo@2.005004           That release
+  bead lib info 'Moo>=2.0,<2.005'      The newest release in a range
+  bead lib info -L extlib Moo          What the local::lib extlib has
+  bead lib info --offline --json Moo   From the cached index, as JSON";
 
 pub(crate) const LOOK_LONG: &str = "Open a shell in the build directory of the distribution that provides a module.
 
@@ -972,7 +1029,9 @@ built or installed, and the directory stays when the shell exits.
 
 A version (Foo@1.2, 'Foo>=1.0,<2') names the release, as do the sources bead
 lib install takes: ./PATH, dist:AUTHOR/FILE, an http(s) URL or git+URL[#REF].
-In a project, bead look opens the build the project installs from.";
+In a project, bead look opens the build the project installs from.
+
+To read about a release without unpacking it: bead lib info.";
 
 pub(crate) const LIB_LOOK_EXAMPLES: &str = "Examples:
   bead lib look Plack                       The latest Plack release
@@ -1276,10 +1335,10 @@ mod tests {
         // the public commands, listed here and not taken from the parser, so a command
         // hidden by mistake fails
         let mut want: Vec<String> = ["bead.1", "bead-toml.5", "bead-env.7"].map(String::from).to_vec();
-        for c in ["add", "audit", "diff", "exec", "init", "install", "list", "look", "package", "remove", "run", "show", "test-deps", "tree", "update", "lib", "perl", "tool"] {
+        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "remove", "run", "test-deps", "tree", "update", "lib", "perl", "tool"] {
             want.push(format!("bead-{c}.1"));
         }
-        for (c, subs) in [("lib", &["install", "list", "look", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
+        for (c, subs) in [("lib", &["info", "install", "list", "look", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
             want.extend(subs.iter().map(|s| format!("bead-{c}-{s}.1")));
         }
         let (mut got, mut want) = (names.clone(), want);

@@ -1,4 +1,4 @@
-# bead: `bead list` and `bead show` resolve the cpanfile against the builds, failing
+# bead: `bead list` and `bead info` resolve the cpanfile against the builds, failing
 # before the first install and when no build fits a changed requirement, and install
 # reuses a build that fits. From Carmel's t/resolver.t (its `carmel find` step is
 # declined: the build cache is checked directly).
@@ -31,8 +31,9 @@ EOF
     like $app->stderr, qr/can't find an artifact for Try::Tiny => < 0\.22$/m;
 
     $app->run_ok("install");
-    $app->run_ok("show", "Try::Tiny");
-    like $app->stdout, qr/^Try::Tiny \(0\.21\) in \S*\/Try-Tiny-0\.21$/m or diag $app->stderr;
+    $app->run_ok("info", "Try::Tiny");
+    like $app->stdout, qr/\ATry::Tiny 0\.21\n/ or diag $app->stderr;
+    like $app->stdout, qr/^build: +\S*\/Try-Tiny-0\.21$/m;
 
     # ported: `carmel find Try::Tiny` listed both builds; bead has no find
     is $try_tiny_builds->(), 2, "two builds of Try::Tiny";
@@ -45,8 +46,8 @@ EOF
     like $app->stderr, qr/^ ~ Try-Tiny 0\.21 -> 0\.\d+$/m;
     is $try_tiny_builds->(), 2, "nothing new built";
 
-    $app->run_ok("show", "Try::Tiny");
-    like $app->stdout, qr/^Try::Tiny \(0\.\d+\) in \S*\/Try-Tiny-0\.\d+$/m or diag $app->stderr;
+    $app->run_ok("info", "Try::Tiny");
+    like $app->stdout, qr/^build: +\S*\/Try-Tiny-0\.\d+$/m or diag $app->stderr;
     unlike $app->stdout, qr/Try-Tiny-0\.21/;
 };
 

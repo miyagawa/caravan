@@ -178,7 +178,7 @@ That's `bead lib install -L mylib Try::Tiny`. An option an alias doesn't take is
 
 ```console
 $ bead cpanm --scandeps Plack
-bead cpanm: --scandeps isn't supported. Use `bead tree` or `bead show` in a project, or `bead lib install --dry-run [-v]` outside one.
+bead cpanm: --scandeps isn't supported. Use `bead tree` or `bead info` in a project, or `bead lib info` or `bead lib install --dry-run [-v]` outside one.
 ```
 
 A Carton project needs no conversion. `bead carton install` is `bead install --local`, which reads the same snapshot and adds `cpanfile.snapshot.sha256`:
@@ -301,18 +301,20 @@ print "$json\n";
 
 - **`exec`**: Needs a `bead install` first (or use `bead run`, which installs). Runs a command with the project's perl and scripts on `PATH` and its runtime, test, and develop modules on `@INC`. It excludes `site_perl`, OS vendor directories, and the shell's `PERL5LIB` (set `BEAD_KEEP_PERL5LIB=1` to keep `PERL5LIB`). Put `--` before the command so its options pass through. `bead exec` replaces itself with the command (same PID, signals, and exit status). See `man bead-exec`.
 
-### Inspect dependencies (`tree`, `show`, `look`)
+### Inspect dependencies (`tree`, `info`, `look`)
 
 ```sh
 bead tree                        # Full dependency tree from cpanfile
 bead tree Plack                  # Dependencies of Plack
 bead tree --invert URI           # Which requirements pull in URI?
-bead show Plack                  # Distribution, version, and build directory
+bead info Plack                  # Its pin, requirements, and what requires it
+bead info --outdated Plack       # Is there a newer release, and can bead update take it?
+bead info --path Plack           # Just its build directory
 bead look Plack                  # A shell in its build directory
 ```
 
 - **`tree`**: Shows each distribution once under the first requirement that needs it, tagging build-only edges with `[configure]`, `[build]`, or `[test]`. Use `-i` / `--invert` to trace a module back to `cpanfile`. See `man bead-tree`.
-- **`show`**: Prints the distribution providing a module, its version, and its directory in `~/.bead/builds/`. Before `bead install` has built it, it names the snapshot's distribution instead. See `man bead-show`.
+- **`info`**: Describes a module as the project has it: the distribution and where its pin came from, the abstract, license and links, its runtime requirements with the version the project uses for each (the pin, `core`, or `not pinned`), what requires it, and its directory in `~/.bead/builds/`. It reads local files only; a `latest` line comes from the copy of the index bead already has. `--outdated` asks the index and says whether `bead update` takes the newer release or what holds it back. `--all` lists every phase's requirements and each package, `--path` prints only the build directory, and `--json` prints every field. Before `bead install` has built it, it shows what the snapshot records. It exits 1 for a module the project doesn't have: `bead lib info` describes any release. See `man bead-info`.
 - **`look`**: Opens `$SHELL` in that build directory, to read the source as it was built. It's shared by every project using that release, so change nothing there. Outside a project, `bead lib look Plack` unpacks the release afresh under `~/.bead/work/` instead (`Plack@1.0050`, `--dev`, `--perl`). See `man bead-look` and `man bead-lib-look`.
 
 ### Audit and test dependencies (`audit`, `test-deps`)
@@ -347,12 +349,15 @@ bead lib install -l ~/perl5 Plack        # Into local::lib ~/perl5 (counts site 
 bead lib install -L extlib Plack         # Into extlib with all non-core deps
 bead lib install --perl 5.44 Plack       # Into perl 5.44 (downloaded if needed)
 bead lib list                            # List distributions in the site library (or -l DIR)
+bead lib info Plack                      # The release an install would pick, and what's installed
 bead lib look Plack                      # A shell in a fresh unpack of its latest release
 bead lib uninstall --dry-run Plack       # Preview removal
 bead lib uninstall Plack                 # Remove its files (not its dependencies)
 ```
 
 `bead lib install` copies builds from `~/.bead/builds/` like `cpm`. Pass `--use-install-command` to run each distribution's own install step, like `cpanm`. Installing a module that's already there upgrades it to the newest release, which can affect other programs using that perl. bead refuses a project's `local/` (one that `bead install --local` or `carmel rollout` made), since the project's next install would replace it. Other common flags: `--reinstall`, `-t` / `--test`, `-f` / `--force`, `-j N`, `--pure-perl`, `--with-recommends`, `--with-suggests`, and `--dev` (take developer releases too). `bead lib install --dry-run` (`-n`) prints the distributions an install would build, as a tree, and installs nothing; add `-v` for each one's requirements. If the site library isn't writable, bead refuses instead of running `sudo`. See `man bead-lib` and `man bead-lib-install`.
+
+`bead lib info Plack` describes the release `bead lib install Plack` would pick (`Plack@1.0050` or `'Plack>=1.0,<1.1'` names another) and says what the site library has of it, or the `local::lib` with `-l` / `-L`. It never downloads an archive: when `~/.bead/builds/` has a build of the release, it shows the abstract, license, links and requirements from it, with what's installed for each requirement; otherwise it shows the index's fields. For a release on public CPAN it asks MetaCPAN for the release date and says when the cooldown holds the latest release back. `--offline` reads the cached index and asks no server. With `--default-index`, or for a module a private index lists, no name goes to a public service. Inside a project it still ignores the project's indexes, and says so. `--json` prints every field. See `man bead-lib-info`.
 
 ### Install CPAN commands on your PATH (`tool`)
 
@@ -633,7 +638,7 @@ Targets are cpanm's: modules, `AUTHOR/Dist-1.0.tar.gz`, paths, archive URLs, and
 | `carton install --deployment` | `bead install --frozen --local` |
 | `carton exec CMD` | `bead exec -- CMD` |
 | `carton list`, `carton tree` | `bead list`, `bead tree` |
-| `carton show MODULE` | `bead show MODULE` |
+| `carton show MODULE` | `bead info MODULE` |
 | `carton bundle` | `bead package` (writes `vendor/cache` with an index) |
 
 `carton install --cpanfile FILE` and `PERL_CARTON_CPANFILE` become `--cpanfile FILE`; the rest of bead doesn't read the variable. `carton update` is refused (exit 2): it would rewrite `cpanfile.snapshot` by bead's rules, not Carton's, so run `bead update [MODULE]` yourself. `carton check` is refused too, as bead has no check that installs nothing (`bead install --frozen` installs, and fails when the snapshot doesn't satisfy the cpanfile). So is `carton install --cached`: Carton falls back to CPAN for what `vendor/cache` lacks, while `bead install --cached --local` installs from `vendor/cache` only, offline.
@@ -646,7 +651,8 @@ Targets are cpanm's: modules, `AUTHOR/Dist-1.0.tar.gz`, paths, archive URLs, and
 | `carmel exec CMD`, `carmel run CMD` | `bead exec -- CMD` |
 | `carmel rollout` | `bead install --frozen --local --with-test --with-develop` |
 | `carmel list`, `carmel tree` | `bead list`, `bead tree` |
-| `carmel show MODULE`, `carmel look MODULE` | `bead show MODULE`, `bead look MODULE` |
+| `carmel show MODULE`, `carmel info MODULE` | `bead info MODULE` |
+| `carmel look MODULE` | `bead look MODULE` |
 | `carmel diff` | `bead diff` |
 | `carmel package` | `bead package` |
 

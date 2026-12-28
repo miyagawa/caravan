@@ -72,8 +72,8 @@ subtest 'alternating installs and execs' => sub {
     $app->run("list", "--cpanfile", "cpanfile.dev");
     like $app->stdout, qr/Class::Tiny/, "list --cpanfile";
     unlike $app->stdout, qr/Try::Tiny/;
-    $app->run("show", "--cpanfile", "cpanfile.dev", "Class::Tiny");
-    is $app->exit_code, 0, "show --cpanfile" or diag $app->stderr;
+    $app->run("info", "--cpanfile", "cpanfile.dev", "Class::Tiny");
+    is $app->exit_code, 0, "info --cpanfile" or diag $app->stderr;
 
     # add and remove edit the file named, and install it
     $app->run("add", "--cpanfile", "cpanfile.dev", "Hash::MultiValue");

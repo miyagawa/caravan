@@ -333,6 +333,12 @@ pub fn for_run(cpanfile: Option<&crate::cpanfile::CpanFile>, toml: Option<&crate
     Ok(merge(vec![cli_layer(), env_layer(), project], pins))
 }
 
+/// Whether a project sets indexes of its own (its cpanfile's `mirror` lines, its bead.toml):
+/// what `bead lib`, which reads neither, leaves out
+pub fn project_sets(cpanfile: Option<&crate::cpanfile::CpanFile>, toml: Option<&crate::bead_toml::Config>) -> bool {
+    project_layer(cpanfile, toml).map_or(true, |(l, pins)| !l.list.is_empty() || l.default.is_some() || !pins.is_empty())
+}
+
 /// The indexes of a run with no project (`bead lib install`): the command line's and the
 /// environment's
 pub fn outside_project() -> IndexSet {

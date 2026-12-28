@@ -34,7 +34,7 @@ sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 # lists it in the author's CHECKSUMS on www.cpan.org with that mtime; packages => { Pkg => V }
 # adds more packages to it (lib/Pkg.pm), files => { 'lib/X.pm' => TEXT } files of its own
 # (in place of the module's, or more, none of them indexed), requires => { Module => V }
-# runtime requirements;
+# runtime requirements; abstract => TEXT and resources => { homepage => URL, ... } go into its META;
 # pod => 1 gives the module POD, so a build with man pages makes one; static => 1 opts in to
 # static install (x_static_install); hosts => [...] the CPAN hosts whose authors/id has the
 # archive (default cpan.metacpan.org, the mirror; www.cpan.org and backpan.perl.org are the
@@ -46,7 +46,8 @@ sub release {
     my $path = join "/", substr($AUTHOR, 0, 1), substr($AUTHOR, 0, 2), $AUTHOR, "$name-$version.tar.gz";
     my $requires = { %{ $opt{requires} || {} }, $opt{perl} ? (perl => $opt{perl}) : () };
     my $meta = {
-        name => $name, version => $version, abstract => 'test', author => ['test'], license => ['perl_5'],
+        name => $name, version => $version, abstract => $opt{abstract} || 'test', author => ['test'], license => ['perl_5'],
+        $opt{resources} ? (resources => $opt{resources}) : (),
         dynamic_config => 0, release_status => 'stable',
         'meta-spec' => { version => 2 },
         prereqs => { runtime => { requires => $requires } },

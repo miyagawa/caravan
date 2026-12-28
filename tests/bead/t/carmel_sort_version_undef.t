@@ -23,10 +23,10 @@ requires 'Module::CPANfile::Environment';
 EOF
 
     $app->run_ok("install");
-    $app->run_ok("show", "Module::CPANfile");
+    $app->run_ok("info", "Module::CPANfile");
 
-    like $app->stdout, qr!^Module::CPANfile \(\d+\.\d+\) in \S*/Module-CPANfile-! or diag $app->stderr;
-    unlike $app->stdout, qr!Module::CPANfile \(1\.0002! or diag $app->stderr;
+    like $app->stdout, qr!^build: +\S*/Module-CPANfile-!m or diag $app->stderr;
+    unlike $app->stdout, qr!\AModule::CPANfile 1\.0002\n! or diag $app->stderr;
     unlike $app->snapshot->find("Module::CPANfile")->name, qr/-1\.0002$/;
 };
 

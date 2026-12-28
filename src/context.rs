@@ -46,7 +46,7 @@ pub(crate) struct Ctx {
     /// `bead run` checked (and installed) the project already: its exec needn't say it's
     /// out of date
     pub(crate) prepared: bool,
-    /// a command that reads the installed project (list, show, tree, look, package,
+    /// a command that reads the installed project (list, info, tree, look, package,
     /// test-deps): its builds are the pure-Perl or compiled ones env.json records, however
     /// that was chosen, not what the environment and bead.toml would choose now
     pub(crate) as_installed: bool,

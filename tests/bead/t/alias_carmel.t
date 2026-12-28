@@ -85,7 +85,9 @@ subtest 'the read-only commands' => sub {
     $app->run_ok("carmel", "tree");
     like $app->stdout, qr/^Bead::RoRun \(/m, "carmel tree";
     $app->run_ok("carmel", "show", "Bead::RoRun");
-    like $app->stdout, qr/Bead-RoRun/, "carmel show";
+    like $app->stdout, qr/\ABead::RoRun \S+\n/, "carmel show runs bead info";
+    $app->run_ok("carmel", "info", "Bead::RoRun");
+    like $app->stdout, qr/^build: +\S+Bead-RoRun/m, "carmel info too";
     $app->run("carmel", "diff");
     isnt $app->exit_code, 2, "carmel diff runs bead diff" or diag $app->stderr;
     $app->run_ok("carmel", "package");
