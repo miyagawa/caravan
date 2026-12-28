@@ -6,6 +6,7 @@ package Bead::Test::CLI;
 #   use Bead::Test::CLI 'carmel';   # or 'carton'
 #   use Bead::Test::CLI 'carmel', removes_artifacts => 1;
 #   use Bead::Test::CLI 'bead';     # bead's main CLI: ->run("install") runs `bead install`
+#   my $app = cli(own_home => 1);   # its own BEAD_HOME (builds, build.log), shared downloads
 #
 # The test files of a run share one state dir per tool (see _env). A file that deletes
 # an artifact from it (`$app->repo->find(...)->path->remove_tree`) says so with
@@ -34,6 +35,9 @@ sub cli {
     my $cli = Bead::Test::TestCLI->new(tool => $TOOL, clean => $ENV{TEST_CLEAN}, @_);
     $cli->dir( Path::Tiny->tempdir(CLEANUP => !$ENV{NO_CLEANUP}) );
     warn "Temp directory: ", $cli->dir, "\n" if $ENV{NO_CLEANUP};
+    # a home of its own, as cpanminus's harness gives each test file: every build is made
+    # here, and build.log is this test's
+    $cli->{home} = $cli->dir->child(".bead-home") if $cli->{own_home};
     $cli;
 }
 
@@ -88,6 +92,15 @@ sub snapshot {
     Bead::Test::Snapshot->load($self->dir->child("cpanfile.snapshot"));
 }
 
+# bead's build.log for the last command (with own_home, or clean)
+sub build_log {
+    my $self = shift;
+    my $home = $self->{home} || ($self->{clean} && $self->dir->child(".state/bead-home"))
+      or die "build_log needs cli(own_home => 1) or cli(clean => 1)";
+    my $log = $home->child("build.log");
+    $log->exists ? $log->slurp_utf8 : '';
+}
+
 sub clean_local {
     my $self = shift;
     $self->dir->child("local")->remove_tree({ safe => 0 });
@@ -101,7 +114,7 @@ sub _env {
     my %env;
     my $state = $self->{clean} ? $self->dir->child(".state")->stringify : _shared_state($self->tool);
     $env{PERL_CARMEL_REPO} = "$state/carmel-repo";
-    $env{BEAD_HOME}      = "$state/bead-home";
+    $env{BEAD_HOME}      = $self->{home} ? "$self->{home}" : "$state/bead-home";
     $env{PERL_CPANM_HOME}  = "$state/cpanm-home";
     $env{BEAD_CACHE_DIR} = $self->{clean} ? "$state/cache" : ($ENV{BEAD_CACHE_DIR} || Bead::Test::state_dir("cache"));
     $env{PERL5LIB}         = Bead::Test::clean_perl5lib();
