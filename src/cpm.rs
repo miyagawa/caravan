@@ -9,6 +9,9 @@
 //! It prints what cpm prints (src/event/cpm.rs): "DONE build Foo-1.0" per dist, "FAIL ..."
 //! per failure, or the terminal progress, and "N distributions installed.", on stderr.
 
+// stage 5b deletes this: the front ends are aliases now (src/alias.rs)
+#![allow(dead_code)]
+
 use std::path::Path;
 use std::process::ExitCode;
 

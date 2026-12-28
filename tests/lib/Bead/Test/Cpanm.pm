@@ -85,13 +85,18 @@ sub run {
         }
     }
 
-    # use metacpan's mirror in the tests
-    my @mirrors;
-    unless (grep /--mirror($|=)/, @args) {
-        @mirrors = ('--mirror', 'http://cpan.metacpan.org/');
+    # bead's cpanm alias takes only the options it translates (`bead cpanm --help`): -n,
+    # -q, and no --reinstall (each test file has a lib of its own)
+    my(@mirrors, @notest, @flags);
+    if (Bead::Test::is_bead()) {
+        @notest = $ENV{TEST} ? () : ("-n");
+        @flags = ("-q");
+    } else {
+        # use metacpan's mirror in the tests
+        @mirrors = ('--mirror', 'http://cpan.metacpan.org/') unless grep /--mirror($|=)/, @args;
+        @notest = $ENV{TEST} ? ("--no-notest") : ("--notest");
+        @flags = ("--quiet", "--reinstall");
     }
-
-    my @notest = $ENV{TEST} ? ("--no-notest") : ("--notest");
     my @cmd = Bead::Test::tool_cmd('cpanm', perl => $^X);
 
     local $ENV{PERL5LIB} = Bead::Test::clean_perl5lib();
@@ -99,14 +104,16 @@ sub run {
     local $ENV{PATH} = File::Basename::dirname($^X) . ":$ENV{PATH}";
 
     my($stdout, $stderr, $exit) = capture {
-        system(@cmd, @notest, "--quiet", "--reinstall", @mirrors, @args);
+        system(@cmd, @notest, @flags, @mirrors, @args);
     };
     ::diag($stderr) if $stderr and !$ENV{NODIAG};  # Some tests actually want stderr
     return wantarray ? ($stdout, $stderr, $exit) : $stdout;
 }
 
 sub last_build_log {
-    open my $log, "<", "$ENV{PERL_CPANM_HOME}/latest-build/build.log" or return '';
+    # cpanm's, or the main CLI's (BEAD_HOME is PERL_CPANM_HOME here)
+    my $file = -e "$ENV{PERL_CPANM_HOME}/latest-build/build.log" ? "$ENV{PERL_CPANM_HOME}/latest-build/build.log" : "$ENV{BEAD_HOME}/build.log";
+    open my $log, "<", $file or return '';
     join '', <$log>;
 }
 

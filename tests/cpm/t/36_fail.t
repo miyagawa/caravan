@@ -6,30 +6,30 @@ use Test::More;
 
 use Bead::Test::Cpm;
 
+# bead cpm install --test is bead lib install -t: a dependency whose tests fail fails the
+# dist that needs it, and neither is installed; another target installs
 with_same_local {
     cpm_install 'Module::Build';
     my $r = cpm_install '--test', 'CPAN::Test::Dummy::Perl5::Build::DepeFails';
     isnt $r->exit, 0;
-    like $r->err, qr/^FAIL test CPAN-Test-Dummy-Perl5-Build-Fails-\d\S*$/m;
-    like $r->err, qr/^FAIL install CPAN-Test-Dummy-Perl5-Build-DepeFails-\d\S*$/m;
-    like $r->err, qr/^FAIL install CPAN-Test-Dummy-Perl5-Build-Fails-\d\S*$/m;
+    ok !-f File::Spec->catfile($r->local, qw(lib perl5 CPAN Test Dummy Perl5 Build DepeFails.pm)), "the dist isn't installed";
+    ok !-f File::Spec->catfile($r->local, qw(lib perl5 CPAN Test Dummy Perl5 Build Fails.pm)), "nor its dependency whose tests fail";
+    like $r->err, qr/CPAN-Test-Dummy-Perl5-Build-Fails-\d/, "which the output names";
 };
 
 with_same_local {
     cpm_install 'Module::Build';
     my $r = cpm_install '--test', 'Data::Section::Simple', 'CPAN::Test::Dummy::Perl5::Build::DepeFails';
     isnt $r->exit, 0;
-    ok -f File::Spec->catfile($r->local, qw(lib perl5 Data Section Simple.pm));
-    like $r->err, qr/^1 distribution installed\.$/m;
+    ok -f File::Spec->catfile($r->local, qw(lib perl5 Data Section Simple.pm)), "the other target is installed";
+    ok !-f File::Spec->catfile($r->local, qw(lib perl5 CPAN Test Dummy Perl5 Build DepeFails.pm));
 };
 
-with_same_local {
-    cpm_install 'Module::Build';
-    my $r = cpm_install '--test', '--final-install=all', 'Data::Section::Simple', 'CPAN::Test::Dummy::Perl5::Build::DepeFails';
-    isnt $r->exit, 0;
-    ok -f File::Spec->catfile($r->local, qw(lib perl5 Data Section Simple.pm));
-    ok -f File::Spec->catfile($r->local, qw(lib perl5 Test Requires.pm));
-    like $r->err, qr/^2 distributions installed\.$/m;
-};
+# cpm's --final-install isn't kept
+{
+    my $r = cpm_install '--test', '--final-install=all', 'Data::Section::Simple';
+    is $r->exit >> 8, 2;
+    like $r->err, qr/^bead cpm: --final-install isn't supported; bead has no equivalent\.$/m;
+}
 
 done_testing;

@@ -14,8 +14,9 @@ EOF
     $app->run("tree");
 
     is $app->exit_code, 0;
-    like $app->stdout, qr/^HTML::Parser \(HTML-Parser-/m;
-    like $app->stdout, qr/^ HTML::Tagset \(HTML-Tagset-/m;
+    # bead: carton tree is bead tree, which names each module with its version
+    like $app->stdout, qr/^HTML::Parser \([\d.]+\)$/m;
+    like $app->stdout, qr/^ HTML::Tagset \([\d.]+\)$/m;
 }
 
 done_testing;

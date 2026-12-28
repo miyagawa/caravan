@@ -910,6 +910,7 @@ impl Engine {
     // ---- top level --------------------------------------------------------------
 
     /// Run cpanm's main loop over the targets. Returns true if all succeeded.
+    #[allow(dead_code)] // stage 5b deletes this
     pub fn run(&self) -> bool {
         self.execute().ok()
     }

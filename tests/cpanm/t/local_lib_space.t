@@ -5,8 +5,9 @@ use Test::More;
 use Bead::Test::Cpanm;
 
 my $lib = "$ENV{PERL_CPANM_HOME}/my lib";
-run '-L', $lib, './testdist/Foo-MakeMaker';
-like last_build_log, qr/Successfully installed Foo/;
+my(undef, $err, $exit) = run '-L', $lib, './testdist/Foo-MakeMaker';
+is $exit, 0 or diag $err;
+ok scalar(glob("'$lib'/lib/perl5/*/.meta/Foo-*/install.json")), "Foo's install record is in '$lib'";
 
 my @in  = glob("'$lib'/lib/perl5/Foo.pm '$lib'/lib/perl5/*/Foo.pm");
 my @out = glob("$ENV{PERL_CPANM_HOME}/my/lib/perl5/Foo.pm $ENV{PERL_CPANM_HOME}/my/lib/perl5/*/Foo.pm");

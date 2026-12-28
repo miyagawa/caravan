@@ -74,7 +74,8 @@ sub cpm_install (@argv) {
         $ENV{BEAD_HOME} = $home;
         $ENV{BEAD_EVENTS} = "json:$events";
         $ENV{BEAD_CACHE_DIR} ||= Bead::Test::state_dir("cache");
-        system @cmd, "install", "-L", $local, "--home", $home, @argv;
+        # bead's cpm alias takes no --home: BEAD_HOME is the home
+        system @cmd, "install", "-L", $local, (Bead::Test::is_bead() ? () : ("--home", $home)), @argv;
     };
     my $logfile = "$home/build.log";
     Bead::Test::Cpm::Result->new(home => $home, local => $local, out => $out, err => $err, exit => $exit, logfile => $logfile, events => $events);

@@ -1,11 +1,9 @@
 # bead: a cpanfile from a pipe (`--cpanfile <(curl ...)`, cpm's way to install from a
-# remote cpanfile, cpm #208) is read by `bead cpm install` and `bead cpanm --installdeps`, as
-# cpm and cpanm read it. It used to fail with "reading /dev/fd/N: no such file". A project
-# can't keep its cpanfile.snapshot next to a pipe, so the main CLI, carton and carmel say
-# that instead.
+# remote cpanfile, cpm #208) is refused with why: a project can't keep its
+# cpanfile.snapshot next to a pipe. It used to fail with "reading /dev/fd/N: no such
+# file". `bead cpm install --cpanfile` is bead install --local --cpanfile, and says the same.
 use strict;
 use Test::More;
-use File::Temp ();
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 use IO::Compress::Gzip qw(gzip $GzipError);
@@ -34,23 +32,13 @@ my $piped = sub {
     $app->cmd("env", "-u", "CI", "bash", "-c", qq{$bead $cmd --cpanfile <(echo "$cpanfile")});
 };
 
-my $lib = File::Temp::tempdir(CLEANUP => 1);
-$piped->("cpm install -L $lib");
-is $app->exit_code, 0, "bead cpm install reads a piped cpanfile" or diag $app->stderr;
-ok -f "$lib/lib/perl5/Bead/Test/Piped.pm", "and installs its requirements";
-
-$lib = File::Temp::tempdir(CLEANUP => 1);
-$piped->("cpanm -n -L $lib --mirror file://$dir/darkpan --mirror-only --installdeps .", "requires 'Bead::Test::Piped';");
-is $app->exit_code, 0, "bead cpanm --installdeps reads one" or diag $app->stderr;
-ok -f "$lib/lib/perl5/Bead/Test/Piped.pm", "and installs its requirements";
-
 $piped->("install");
 is $app->exit_code, 2, "bead install refuses one";
 like $app->stderr, qr/isn't a regular file.*cpanfile\.snapshot goes next to it/s, "saying why";
 unlike $app->stderr, qr/no such file/, "not that it's missing";
 
-$piped->("carton install");
-isnt $app->exit_code, 0, "bead carton install refuses one";
+$piped->("cpm install");
+is $app->exit_code, 2, "bead cpm install too";
 like $app->stderr, qr/isn't a regular file/, "saying why";
 
 done_testing;

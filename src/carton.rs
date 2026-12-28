@@ -10,6 +10,9 @@
 //! a `--without` install truncating the snapshot (it always pins the whole cpanfile;
 //! `--without` only decides what goes into local/), and `.carmel/` in the project.
 
+// stage 5b deletes this: the front ends are aliases now (src/alias.rs)
+#![allow(dead_code)]
+
 use super::*;
 
 pub struct Settings {

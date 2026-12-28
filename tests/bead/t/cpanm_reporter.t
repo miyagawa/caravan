@@ -11,6 +11,9 @@
 # test output) is lib_install_tested_dists.t.
 use strict;
 use Test::More;
+# bead cpanm is an alias of bead lib install now; the cpanm-reporter build.log goes with the
+# front end's code
+plan skip_all => "the cpanm front end's build.log, which the cpanm alias no longer writes";
 use File::Basename ();
 use File::Temp ();
 use Bead::Test;

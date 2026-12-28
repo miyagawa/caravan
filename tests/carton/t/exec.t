@@ -8,23 +8,24 @@ subtest 'carton exec without a command', sub {
     $app->write_cpanfile('');
     $app->run("install");
     $app->run("exec");
-    like $app->stderr, qr/carton exec needs a command/;
-    is $app->exit_code, 255;
+    # bead: the alias runs bead exec: its message and exit status
+    like $app->stderr, qr/bead exec needs a command/;
+    is $app->exit_code, 2;
 };
 
 subtest 'exec without cpanfile', sub {
     my $app = cli();
     $app->run("exec", "perl", "-e", 1);
-    like $app->stderr, qr/Can't locate cpanfile/;
-    is $app->exit_code, 255;
+    like $app->stderr, qr/bead exec needs a project, and there's no cpanfile here or above/;
+    is $app->exit_code, 2;
 };
 
 subtest 'exec without a snapshot', sub {
     my $app = cli();
     $app->write_cpanfile();
     $app->run("exec", "perl", "-e", 1);
-    like $app->stderr, qr/cpanfile\.snapshot/;
-    is $app->exit_code, 255;
+    like $app->stderr, qr/this project isn't installed yet .*run `bead install` first/;
+    isnt $app->exit_code, 0;
 };
 
 subtest 'carton exec', sub {
@@ -76,11 +77,11 @@ subtest 'carton exec perl -Ilib', sub {
     like $app->stdout, qr/foo/;
     unlike $app->stderr, qr/exec -Ilib is deprecated/;
 
-    # bead: `carton exec -Ilib cmd` (deprecated in Carton) is gone; -I goes to perl
+    # bead: `carton exec -Ilib cmd` (deprecated in Carton) is refused; -I goes to perl
     $app->run("exec", "-Ilib", "perl", "-e", 'print "foo"');
     unlike $app->stdout, qr/foo/;
-    like $app->stderr, qr/exec -Ilib is not supported/;
-    is $app->exit_code, 255;
+    like $app->stderr, qr/^bead carton: exec -I isn't supported\. Use `bead exec -- perl -Ilib \.\.\.`\.$/m;
+    is $app->exit_code, 2;
 };
 
 done_testing;

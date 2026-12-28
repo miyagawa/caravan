@@ -32,16 +32,17 @@ chdir "$home/cwd" or die;
 open my $f, ">", "Bead_Bare" or die; print $f "not an archive\n"; close $f;
 system("cp", "$home/dp/authors/id/B/BE/BEAD/Bead_Bare-0.01.tar.gz", ".") == 0 or die;
 
-my $out = `$bead cpanm --info --from file://$home/dp Bead_Bare 2>&1`;
-like $out, qr{^BEAD/Bead_Bare-0\.01\.tar\.gz$}m, "bead cpanm: the module" or diag $out;
+my $out = `$bead cpanm -n -L $home/c --from file://$home/dp Bead_Bare 2>&1`;
+is $?, 0, "bead cpanm: the module" or diag $out;
+like `cat $home/c/lib/perl5/*/.meta/Bead_Bare-0.01/install.json`, qr{"pathname"\s*:\s*"B/BE/BEAD/Bead_Bare-0\.01\.tar\.gz"}, "from the index";
 
 $out = `$bead lib install --default-index file://$home/dp -L $home/l Bead_Bare 2>&1`;
 is $?, 0, "bead lib install: the module" or diag $out;
 ok -f "$home/l/lib/perl5/Bead_Bare.pm";
 
-$out = `$bead cpanm -q --showdeps Bead_Bare-0.01.tar.gz 2>&1`;
+$out = `$bead cpanm -n -L $home/a --mirror-only --mirror file://$home/nowhere Bead_Bare-0.01.tar.gz 2>&1`;
 is $?, 0, "an archive name is still a file" or diag $out;
-like $out, qr/^ExtUtils::MakeMaker/m;
+ok -f "$home/a/lib/perl5/Bead_Bare.pm", "installed from it, with no index to look it up in";
 
 chdir $cwd;
 done_testing;

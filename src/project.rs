@@ -3461,6 +3461,7 @@ pub(crate) fn strip_illegal(e: &str) -> String {
 }
 
 /// cpanfile.snapshot as a package index (cpm prefers the snapshot's versions)
+#[allow(dead_code)] // stage 5b deletes this
 pub(crate) fn snapshot_index(path: &Path) -> Result<crate::index::PackagesIndex> {
     let s = Snapshot::load(path)?;
     // a package two dists provide goes to the first, as cpm's `$snapshot->find` does; one

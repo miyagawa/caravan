@@ -18,6 +18,9 @@
 //! didn't resolve), its steps are fetch, configure and build (with its tests). build.log
 //! keeps cpanm's text.
 
+// stage 5b deletes this: the front ends are aliases now (src/alias.rs)
+#![allow(dead_code)]
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};

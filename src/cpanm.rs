@@ -4,6 +4,9 @@
 //! cpanm's lines ([`event::Cpanm`]), and the exit code is cpanm's: 0, or 1 when a module
 //! failed or the arguments were wrong.
 
+// stage 5b deletes this: the front ends are aliases now (src/alias.rs)
+#![allow(dead_code)]
+
 use crate::*;
 
 const CPANM_USAGE: &str = "Usage: cpanm [options] Module [...]\n\nTry `cpanm --help` or `man cpanm` for more options.\n";

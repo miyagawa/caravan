@@ -5,6 +5,9 @@
 //! (`git`/`ref`, `url`, `dist`/`mirror`) and `dev`. It's read into the [`CpanFile`] model a
 //! cpanfile becomes, so the rest of an install treats both the same.
 
+// stage 5b deletes this: the front ends are aliases now (src/alias.rs)
+#![allow(dead_code)]
+
 use crate::cpanfile::{CpanFile, ModuleOptions};
 use crate::meta::{Feature, Prereqs};
 use anyhow::{anyhow, bail, Result};

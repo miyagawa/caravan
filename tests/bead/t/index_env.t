@@ -1,7 +1,7 @@
 # bead: BEAD_DEFAULT_INDEX replaces public CPAN, and BEAD_INDEX names indexes asked before
 # it, for bead lib install and a project alike; --default-index wins over the environment
 # (PER-239). BEAD_MIRROR and BEAD_MIRROR_ONLY are gone: set, they fail the run, naming
-# what replaces them, the front ends' --mirror for bead cpanm and bead cpm.
+# what replaces them (bead cpanm too: it runs bead lib install).
 use strict;
 use Test::More;
 use File::Temp ();
@@ -78,20 +78,18 @@ subtest 'BEAD_MIRROR and BEAD_MIRROR_ONLY are gone' => sub {
     }
     $app->cmd("env", "BEAD_MIRROR=envpan", $bead, 'cpanm', '-L', $lib, 'Bead::Test::EnvMirrored');
     is $app->exit_code, 2, "bead cpanm too";
-    like $app->stdout . $app->stderr, qr/BEAD_MIRROR is gone: name the mirror with --mirror URL/ or diag $app->stdout, $app->stderr;
+    like $app->stderr, qr/^error: BEAD_MIRROR is gone: BEAD_DEFAULT_INDEX=URL replaces public CPAN/m or diag $app->stdout, $app->stderr;
     $app->run('lib', 'install', '--mirror', 'envpan', '-L', $lib, 'Bead::Test::EnvMirrored');
     isnt $app->exit_code, 0;
     like $app->stderr, qr/bead lib install --mirror is gone: -i URL \(--index\)/ or diag $app->stderr;
 };
 
-subtest 'the front ends: their own --mirror' => sub {
+subtest 'the cpanm alias: --mirror-only --mirror URL wins over the environment' => sub {
     local $ENV{BEAD_DEFAULT_INDEX} = "envpan";
     my $lib = File::Temp::tempdir(CLEANUP => 1);
     $app->run('cpanm', '-n', '--mirror-only', '--mirror', $dir->child('otherpan'), '-L', $lib, 'Bead::Test::EnvOther');
     is $app->exit_code, 0, "--mirror" or diag $app->stdout, $app->stderr;
     ok -f "$lib/lib/perl5/Bead/Test/EnvOther.pm";
-    $app->cmd("env", "-u", "CI", $bead, 'cpm', 'install', '--mirror-only', '--mirror', $dir->child('otherpan'), '-L', $lib, 'Bead::Test::EnvOther');
-    is $app->exit_code, 0, "bead cpm" or diag $app->stderr;
 };
 
 # a file:// index is read again each run, whatever its mtime: a module added to it since

@@ -1,0 +1,173 @@
+# bead cpanm, the cpanm alias: each cpanm form it keeps runs the main CLI's command
+# (bead lib install, or bead install for --installdeps .), checked by what it installed.
+# PERL_CPANM_OPT and targets on stdin go through the same translation; any other option
+# is refused, exit 2, naming the main-CLI form. bead run as `cpanm` (a symlink) is the
+# alias too.
+use strict;
+use Test::More;
+use Path::Tiny ();
+use IO::Compress::Gzip qw(gzip $GzipError);
+use Bead::Test;
+use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
+
+my $src = Path::Tiny->tempdir;
+sub dist {
+    my ($name, $version, %opt) = @_;
+    (my $module = $name) =~ s/-/::/g;
+    (my $path = $module) =~ s{::}{/}g;
+    my $dir = $src->child("$name-$version");
+    my $prereq = $opt{prereq} ? "PREREQ_PM => { '$opt{prereq}' => 0 }," : "";
+    my %all = (
+        "lib/$path.pm" => "package $module;\nour \$VERSION = '$version';\n1;\n",
+        "Makefile.PL" => "use ExtUtils::MakeMaker; WriteMakefile(NAME => '$module', VERSION => '$version', $prereq);\n",
+        "t/ok.t" => $opt{test} || "use Test::More tests => 1; ok 1;\n",
+    );
+    for my $f (keys %all) {
+        $dir->child($f)->parent->mkpath;
+        $dir->child($f)->spew($all{$f});
+    }
+    system("tar", "czf", "$src/$name-$version.tar.gz", "-C", $src, "$name-$version") == 0 or die;
+    "$src/$name-$version.tar.gz";
+}
+my $two    = dist("Bead-AcTwo", "0.02");
+my $three  = dist("Bead-AcThree", "0.03", prereq => "Bead::AcTwo");
+my $flunks = dist("Bead-AcFlunks", "0.01", test => "use Test::More tests => 1; ok 0;\n");
+
+my $pan = Path::Tiny->tempdir;
+{
+    my $authors = $pan->child('authors/id/L/LO/LOCAL');
+    $authors->mkpath;
+    $pan->child('modules')->mkpath;
+    my $text = "File: 02packages.details.txt\nLine-Count: 2\n\n";
+    for ([AcTwo => "0.02", $two], [AcThree => "0.03", $three]) {
+        Path::Tiny::path($_->[2])->copy($authors);
+        $text .= sprintf("%-40s %s  L/LO/LOCAL/%s\n", "Bead::$_->[0]", $_->[1], Path::Tiny::path($_->[2])->basename);
+    }
+    gzip \$text => $pan->child('modules/02packages.details.txt.gz')->stringify or die $GzipError;
+}
+my @only = ("--mirror-only", "--mirror", "file://$pan");
+
+subtest '-L DIR, -n, --mirror-only --mirror URL' => sub {
+    my $app = cli(clean => 1);
+    my $lib = $app->dir->child("lib");
+    $app->run("cpanm", "-n", "-L", "lib", @only, "Bead::AcThree");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($lib, "Bead-AcThree"), "0.03", "into -L DIR";
+    is installed($lib)->{"Bead-AcThree-0.03"}{pathname}, "L/LO/LOCAL/Bead-AcThree-0.03.tar.gz", "from the mirror's index";
+    is installed_version($lib, "Bead-AcTwo"), "0.02", "with what it needs";
+
+    # --mirror alone adds the index to CPAN's: a module only it has is found
+    $app->run("cpanm", "-n", "-L", "lib2", "--mirror", "file://$pan", "Bead::AcTwo");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("lib2"), "Bead-AcTwo"), "0.02", "--mirror URL";
+};
+
+subtest 'Module@VERSION and Module~RANGE' => sub {
+    my $app = cli(clean => 1);
+    my $lib = $app->dir->child("lib");
+    $app->run("cpanm", "-n", "-L", "lib", @only, "Bead::AcTwo\@0.02");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($lib, "Bead-AcTwo"), "0.02", "\@VERSION";
+    $app->run("cpanm", "-n", "-L", "lib3", @only, "Bead::AcThree~0.03");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("lib3"), "Bead-AcThree"), "0.03", "~VERSION";
+    $app->run("cpanm", "-n", "-L", "lib4", @only, "Bead::AcTwo~>= 0.05");
+    isnt $app->exit_code, 0, "a range nothing satisfies fails";
+    ok !$app->dir->child("lib4/lib/perl5/Bead/AcTwo.pm")->exists, "and installs nothing";
+};
+
+subtest 'tests run unless -n; -f installs anyway' => sub {
+    my $app = cli(clean => 1);
+    my $lib = $app->dir->child("lib");
+    $app->run("cpanm", "-L", "lib", $flunks);
+    isnt $app->exit_code, 0, "a dist whose tests fail";
+    ok !module_file($lib, "Bead::AcFlunks"), "isn't installed";
+    $app->run("cpanm", "-f", "-L", "lib", $flunks);
+    is $app->exit_code, 0, "-f installs it" or diag $app->stderr;
+    is installed_version($lib, "Bead-AcFlunks"), "0.01";
+    $app->run("cpanm", "-n", "-L", "lib2", $flunks);
+    is $app->exit_code, 0, "-n: no tests" or diag $app->stderr;
+};
+
+subtest 'a local directory' => sub {
+    my $app = cli(clean => 1);
+    system("cp", "-R", "$src/Bead-AcTwo-0.02", $app->dir->child("Bead-AcTwo-0.02")) == 0 or die;
+    $app->run("cpanm", "-n", "-L", "lib", "./Bead-AcTwo-0.02");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("lib"), "Bead-AcTwo"), "0.02", "./DIR";
+};
+
+subtest '--installdeps .' => sub {
+    my $app = cli(clean => 1);
+    $app->run("cpanm", "--installdeps", ".");
+    is $app->exit_code, 2, "without a cpanfile";
+    like $app->stderr, qr/^bead cpanm: --installdeps needs a cpanfile; write one listing the dependencies, then run bead install$/m;
+
+    $app->write_cpanfile("requires 'Bead::AcThree';\n");
+    $app->run("cpanm", "-n", "-L", "local", @only, "--installdeps", ".");
+    is $app->exit_code, 0 or diag $app->stderr;
+    like $app->dir->child("cpanfile.snapshot")->slurp, qr/^  Bead-AcThree-0\.03$/m, "bead install: the snapshot";
+    is installed_version($app->dir->child("local"), "Bead-AcThree"), "0.03", "-L local: --local copies into local/";
+
+    $app->run("cpanm", "-n", "-L", "elsewhere", "--installdeps", ".");
+    is $app->exit_code, 2, "-L DIR other than local/";
+    like $app->stderr, qr/Use `bead install --local`/;
+};
+
+subtest 'refused options' => sub {
+    my $app = cli(clean => 1);
+    for (["--scandeps", qr/Use `bead tree` or `bead show` in a project/], ["-U", qr/Use `bead lib uninstall/], ["--bogus", qr/Run `bead cpanm --help`/]) {
+        my ($opt, $hint) = @$_;
+        $app->run("cpanm", $opt, "Bead::AcTwo");
+        is $app->exit_code, 2, "$opt: exit 2";
+        like $app->stderr, qr/^bead cpanm: \Q$opt\E isn't supported/m;
+        like $app->stderr, $hint, "naming the main-CLI form";
+    }
+};
+
+subtest 'PERL_CPANM_OPT' => sub {
+    my $app = cli(clean => 1);
+    local $ENV{PERL_CPANM_OPT} = "-n -L optlib --mirror-only --mirror file://$pan";
+    $app->run("cpanm", "Bead::AcTwo");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("optlib"), "Bead-AcTwo"), "0.02", "its options are the command line's";
+    local $ENV{PERL_CPANM_OPT} = "--self-upgrade";
+    $app->run("cpanm", "Bead::AcTwo");
+    is $app->exit_code, 2, "and refused the same way";
+};
+
+subtest 'targets from stdin' => sub {
+    my $app = cli(clean => 1);
+    my $bead = Bead::Test::bead_bin();
+    $app->write_file("targets", "# outdated\n#\n  Bead::AcTwo   # one\nBead::AcThree\n\n");
+    $app->cmd("sh", "-c", qq{"$bead" cpanm -n -q -L lib --mirror-only --mirror "file://$pan" < targets});
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("lib"), "Bead-AcTwo"), "0.02", "each target is installed";
+    is installed_version($app->dir->child("lib"), "Bead-AcThree"), "0.03";
+
+    # nothing outdated: nothing to do, and nothing said
+    $app->write_file("comments", "# nothing\n\n");
+    for my $empty ("/dev/null", "comments") {
+        $app->cmd("sh", "-c", qq{"$bead" cpanm < $empty});
+        is $app->exit_code, 0, "no targets in $empty: exit 0";
+        is $app->stdout . $app->stderr, "", "and no output";
+    }
+};
+
+subtest 'bead run as cpanm, cpm, carton or carmel' => sub {
+    my $app = cli(clean => 1);
+    my $bin = $app->dir->child("bin");
+    $bin->mkpath;
+    for my $tool (qw(cpanm cpm carton carmel)) {
+        symlink(Bead::Test::bead_bin(), $bin->child($tool)) or die "symlink: $!";
+        $app->cmd($bin->child($tool), "--help");
+        is $app->exit_code, 0;
+        like $app->stdout, qr/^bead $tool - an? \w+ alias/i, "$tool --help is the alias's";
+    }
+    $app->cmd($bin->child("cpanm"), "-n", "-L", "lib", @only, "Bead::AcTwo");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("lib"), "Bead-AcTwo"), "0.02", "a cpanm symlink installs";
+};
+
+done_testing;

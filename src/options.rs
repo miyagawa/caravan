@@ -1,5 +1,8 @@
 //! cpanm's command line (Getopt::Long with bundling), parsed into Options.
 
+// stage 5b deletes this: the front ends are aliases now (src/alias.rs)
+#![allow(dead_code)]
+
 use anyhow::{bail, Result};
 use std::collections::BTreeMap;
 

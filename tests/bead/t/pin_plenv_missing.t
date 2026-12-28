@@ -1,6 +1,6 @@
-# bead: in a directory whose .perl-version names a perl bead installed but plenv doesn't
-# have, plenv's `perl` shim fails; the cpanm (cpm, carton, carmel) front ends run on
-# bead's perl instead of failing to read the shim's configuration.
+# bead: in a project whose .perl-version names a perl bead installed but plenv doesn't
+# have, plenv's `perl` shim fails; bead install (bead carton install too) runs on bead's
+# perl instead of failing to read the shim's configuration.
 use strict;
 use Test::More;
 use Bead::Test;
@@ -25,8 +25,9 @@ chmod 0755, $plenv->child("shims/perl");
 $app->write_file(".perl-version", "5.99\n");
 local $ENV{PLENV_ROOT} = "$plenv";
 local $ENV{PATH} = "$plenv/shims:$ENV{PATH}";
-$app->run("cpanm", "-L", "local", "Try::Tiny");
-is $app->exit_code, 0, "bead cpanm runs on bead's pinned perl" or diag $app->stderr;
+$app->write_cpanfile("requires 'Try::Tiny';\n");
+$app->run("carton", "install");
+is $app->exit_code, 0, "bead carton install runs on bead's pinned perl" or diag $app->stderr;
 unlike $app->stderr, qr/failed to report its configuration/;
 ok $app->dir->child("local/lib/perl5/Try/Tiny.pm")->exists;
 

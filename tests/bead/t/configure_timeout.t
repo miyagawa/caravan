@@ -2,8 +2,7 @@
 # Builds run side by side, so a Makefile.PL that keeps making progress (IO-Tty compiles a
 # few hundred probes) can take longer than cpanm's 60s on a busy machine; one that goes
 # silent is still stopped. BEAD_CONFIGURE_TIMEOUT sets it for every command, and a
-# project's bead.toml `install.configure-timeout` for the main CLI (Carton #139, PR #299);
-# a front end's --configure-timeout wins over both.
+# project's bead.toml `install.configure-timeout` for the main CLI (Carton #139, PR #299).
 use strict;
 use Test::More;
 use Bead::Test;
@@ -21,24 +20,25 @@ for my $d (["Slow-Steady", 'for (1..12) { print "probe $_\n"; select undef, unde
     $app->write_file("$name-0.01/Makefile.PL", "use ExtUtils::MakeMaker;\n\$| = 1;\n$code;\nWriteMakefile(NAME => '$mod', VERSION => '0.01');\n");
 }
 
-$app->run("cpanm", "--configure-timeout", 2, "-L", "lib", "./Slow-Steady-0.01");
-is $app->exit_code, 0, "a configure printing every quarter second runs past a 2s timeout" or diag $app->stderr;
-
-$app->run("cpanm", "--configure-timeout", 2, "-L", "lib", "./Slow-Silent-0.01");
-isnt $app->exit_code, 0, "a silent configure is stopped";
-like $app->stderr . $app->stdout, qr/Configure failed for .*Slow-Silent/;
-
 {
     local $ENV{BEAD_CONFIGURE_TIMEOUT} = 2;
-    $app->run("cpanm", "-L", "lib", "./Slow-Silent-0.01");
-    like $app->stderr . $app->stdout, qr/Timed out \(no output for 2s\)/, "BEAD_CONFIGURE_TIMEOUT sets the front end's";
-    $app->run("cpanm", "--configure-timeout", 10, "-L", "lib", "./Slow-Silent-0.01");
-    is $app->exit_code, 0, "--configure-timeout wins over it" or diag $app->stderr;
+    $app->run("lib", "install", "-L", "lib", "./Slow-Steady-0.01");
+    is $app->exit_code, 0, "a configure printing every quarter second runs past a 2s timeout" or diag $app->stderr;
+
+    $app->run("lib", "install", "-L", "lib", "./Slow-Silent-0.01");
+    isnt $app->exit_code, 0, "a silent configure is stopped";
+    like $app->stderr . $app->stdout, qr/Timed out \(no output for 2s\)/, "BEAD_CONFIGURE_TIMEOUT sets it";
+    like $app->stderr . $app->stdout, qr/Configure failed for .*Slow-Silent/;
     local $ENV{BEAD_CONFIGURE_TIMEOUT} = "2m";
-    $app->run("cpanm", "-L", "lib", "./Slow-Silent-0.01");
+    $app->run("lib", "install", "-L", "lib", "./Slow-Silent-0.01");
     isnt $app->exit_code, 0, "a bad BEAD_CONFIGURE_TIMEOUT is an error";
     like $app->stderr, qr/BEAD_CONFIGURE_TIMEOUT must be a number of seconds/;
 }
+
+# the cpanm alias doesn't take --configure-timeout: the message names the setting
+$app->run("cpanm", "--configure-timeout", 2, "-L", "lib", "./Slow-Steady-0.01");
+is $app->exit_code, 2;
+like $app->stderr, qr/^bead cpanm: --configure-timeout isn't supported\. Use `BEAD_CONFIGURE_TIMEOUT`/m;
 
 # the main CLI: bead.toml, under the environment, traced (a dist not built above)
 system("tar", "-C", $app->dir, "-czf", $app->dir->child("Slow-Hush-0.01.tar.gz"), "Slow-Hush-0.01") == 0 or die;

@@ -34,10 +34,13 @@ $app->run_ok("test-deps", "-h");
 like $app->stdout, qr/^  -q, --quiet/m, "test-deps -h lists -q";
 like $app->stdout, qr/^  -v, --verbose/m, "and -v";
 
-# the front ends' help is their own short page
+# the aliases' help is their own short page: what each keeps, and the main-CLI command
 for my $fe (qw(cpanm cpm carton carmel)) {
     $app->run_ok("help", $fe);
-    like $app->stdout, qr{^See the \w+ documentation for everything else}m, "bead help $fe";
+    like $app->stdout, qr{^bead $fe - an? \w+ alias}im, "bead help $fe";
+    like $app->stdout, qr{^  \S.* +bead (?:lib )?install}m, "with the main-CLI forms";
+    $app->run_ok($fe, "--help");
+    is $app->stdout, do { $app->run("help", $fe); $app->stdout }, "bead $fe --help is the same page";
 }
 
 # a word past a command, or a command that isn't there, is a usage error
@@ -51,9 +54,8 @@ $app->run_ok("help", "rm");
 like $app->stdout, qr/^Usage: bead remove /m, "bead help rm is remove's";
 $app->run_ok("help", "i");
 like $app->stdout, qr/^Usage: bead install /m, "bead help i is install's";
-$app->run("carton", "help", "help");
-is $app->exit_code, 1, "carton help help: Carton has no page for it";
-like $app->stderr, qr/^No documentation found for help$/m;
+$app->run_ok("carton", "help");
+like $app->stdout, qr/^bead carton - a Carton alias/m, "bead carton help is the alias's page";
 
 # -q before --help, outside a project; -h is the short help after -q too
 for my $cmd (qw(test-deps diff)) {

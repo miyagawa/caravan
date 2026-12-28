@@ -116,12 +116,13 @@ subtest 'unknown and refused keys' => sub {
     $app->run("exec", "perl", "-e1");
     like $app->stderr, qr{bead\.toml:1: }, "every project command of the main CLI reads it";
 
-    # the front ends ignore it: a bad bead.toml changes nothing for them
+    # the front-end aliases run the main CLI's commands, which read it
     $app->write_file('bead.toml', "[install]\njobs = 4\nfeatures = [\"nope\"]\n");
-    $app->run_ok("carton", "install");
-    $app->run_ok("cpm", "install");
-    $app->run_ok("cpanm", "-L", "cpanm-local", "--installdeps", ".");
-    unlike $app->stderr, qr/bead\.toml/, "cpanm too";
+    for my $cmd (["carton", "install"], ["cpm", "install"], ["cpanm", "-L", "local", "--installdeps", "."]) {
+        $app->run(@$cmd);
+        isnt $app->exit_code, 0, "bead @$cmd reads it";
+        like $app->stderr, qr/bead\.toml/, "and names it";
+    }
 };
 
 subtest 'tests: bead.toml, --test, --no-test' => sub {
@@ -259,10 +260,9 @@ TOML
     unlike $app->stderr, qr/installing it/, "without trying a download";
     $app->dir->child('.perl-version')->remove;
 
-    # the front ends: none of it
+    # the aliases: bead carton install is bead install --local, with bead.toml's settings
     $app->run_ok("carton", "install");
-    is $traced->($app->stderr, 'install.show-logs'), undef, "bead carton install doesn't trace bead.toml's settings";
-    is $traced->($app->stderr, 'install.disable'), undef;
+    isnt $traced->($app->stderr, 'install.show-logs'), undef, "bead carton install traces bead.toml's settings";
 };
 
 subtest 'the cooldown and its exemptions' => sub {
@@ -305,10 +305,10 @@ subtest 'the cooldown and its exemptions' => sub {
     is $pick->($bead, "install", "--cooldown", "7d", "--cooldown-exempt", "Other"), "0.31", "and bead.toml's";
     $app->write_file('bead.toml', "[install]\ncooldown = \"7d\"\n");
     is $pick->($bead, "install", "--cooldown", "0"), "0.32", "--cooldown 0 turns it off";
-    # the front ends ignore it
+    # the aliases run the main CLI: bead carton install takes it too
     $app->dir->child('cpanfile.snapshot')->remove;
     $app->run_ok("carton", "install");
-    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.32$/m, "bead carton install ignores bead.toml's cooldown";
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Try-Tiny-0\.31$/m, "bead carton install takes bead.toml's cooldown";
 
     # a script's environment run from inside the project: the command line's and the
     # environment's settings, never the project's bead.toml, though the project's install

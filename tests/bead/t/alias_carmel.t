@@ -1,9 +1,8 @@
-# bead: the carmel commands the `bead carmel` migration alias keeps and maps to the main CLI
-# (docs/plans/front-end-migration-aliases.md, the carmel row): `carmel install` (bead
-# install), `carmel exec CMD` (bead exec -- CMD) and `carmel rollout` (bead install --frozen
-# --local). Each is checked by its effect: the snapshot, what exec loads and the arguments
-# the command gets, what local/ holds, and what a refused rollout leaves. From what
-# carmel_rollout_phases.t and carmel_run_args.t ran through `bead carmel`.
+# bead carmel, the Carmel alias: `carmel install` (bead install), `carmel exec [--] CMD`
+# (bead exec -- CMD) and `carmel rollout` (bead install --frozen --local --with-test
+# --with-develop, so the test and develop requirements are copied as Carmel's rollout
+# copied them). Each is checked by its effect: the snapshot, what exec loads and the
+# arguments the command gets, what local/ holds, and what a refused command leaves.
 use strict;
 use Test::More;
 use File::Temp ();
@@ -53,14 +52,15 @@ subtest 'carmel exec' => sub {
     is $app->stdout, "-h --version -v", "options after the command reach it";
     $app->run_ok("carmel", "exec", "perl", "argv.pl", "--help", "-v");
     is $app->stdout, "--help|-v\n", "a script's --help and -v are the script's";
+    $app->run_ok("carmel", "exec", "--", "perl", "argv.pl", "-v");
+    is $app->stdout, "-v\n", "a leading -- is dropped";
 };
 
 subtest 'carmel rollout' => sub {
     $app->run_ok("carmel", "rollout");
     my $lib = $app->dir->child("local/lib/perl5/Bead");
     ok -e $lib->child("RoRun.pm"), "carmel rollout copies the runtime requirement into local/";
-    # whether the test and develop requirements go too changes with the alias (Carmel's
-    # rollout copies them; bead install --frozen --local doesn't): not checked here
+    ok -e $lib->child("Ro$_.pm"), "and the $_ requirement, as Carmel's rollout does" for qw(Test Dev);
 
     # it takes no directory (PER-207)
     for my $opt (qw(--path -p -L)) {
@@ -68,6 +68,23 @@ subtest 'carmel rollout' => sub {
         isnt $app->exit_code, 0, "carmel rollout $opt DIR is refused";
     }
     ok !$app->dir->child('elsewhere')->exists, "and writes nothing there";
+
+    # rollout is --frozen: a cpanfile the snapshot doesn't satisfy fails
+    my $cpanfile = $app->dir->child('cpanfile')->slurp;
+    $app->write_cpanfile($cpanfile . "requires 'Bead::RoMissing';\n");
+    $app->run("carmel", "rollout");
+    isnt $app->exit_code, 0, "a requirement the snapshot doesn't have";
+    $app->write_cpanfile($cpanfile);
+};
+
+subtest 'commands the alias refuses' => sub {
+    for (["diff", qr/Use `bead diff`/], ["update", qr/Use `bead update \[MODULE\]`/], ["list", qr/Use `bead list`/]) {
+        my ($cmd, $hint) = @$_;
+        $app->run("carmel", $cmd);
+        is $app->exit_code, 2, "carmel $cmd";
+        like $app->stderr, qr/^bead carmel: `carmel $cmd` isn't supported/m;
+        like $app->stderr, $hint, "naming the main-CLI form";
+    }
 };
 
 done_testing;

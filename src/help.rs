@@ -7,7 +7,7 @@
 //! names a section). Their clap commands take the arguments as they are, and the structs
 //! here describe them for the help and the man pages only (`command`).
 //!
-//! The front ends (cpanm, cpm, carton, carmel) have one short page each (`front_end_help`).
+//! The front-end aliases (cpanm, cpm, carton, carmel) have one short page each (`front_end_help`).
 
 #![allow(dead_code)]
 
@@ -633,10 +633,8 @@ pub(crate) fn text_to_roff(roff: &mut clap_mangen::roff::Roff, text: &str) {
     flush(roff, &mut block);
 }
 
-/// A front end's help, wherever it prints one (`cpanm --help`, `cpm help`, `carton help
-/// install`, `carmel update --help`, `bead help carton`): what it is, a few typical commands,
-/// what it doesn't support and how it differs, and where the tool's own documentation is.
-/// The four pages are here, in one place.
+/// An alias's help (`bead cpanm --help`, `bead help carton`): what it keeps and the
+/// main-CLI command each becomes. The four pages are here, in one place.
 pub(crate) fn front_end_help(tool: &str) -> &'static str {
     match tool {
         "cpanm" => CPANM_HELP,
@@ -646,111 +644,74 @@ pub(crate) fn front_end_help(tool: &str) -> &'static str {
     }
 }
 
-const CPANM_HELP: &str = "cpanm - bead's cpanm-compatible interface (bead cpanm, or bead run as cpanm)
+const CPANM_HELP: &str = "bead cpanm - a cpanm alias (bead cpanm, or bead run as cpanm)
 
-Usage: cpanm [options] Module [...]
+Usage: bead cpanm [options] Module [...]
 
-Typical commands:
-  cpanm Plack                  Install Plack into the perl's site library
-  cpanm -n Plack               The same, without running tests
-  cpanm -L extlib Plack        Plack and all its non-core dependencies, into extlib
-  cpanm --installdeps .        The dependencies of the distribution in this directory
-  cpanm -U Plack               Uninstall Plack
+Runs the main CLI's command for a few common cpanm commands. The output and the
+exit status are bead's.
 
-Not supported: --self-upgrade. --prompt, --lwp, --wget and --curl are accepted
-and do nothing.
+  cpanm Plack                  bead lib install -t Plack (tests run, as cpanm runs them)
+  cpanm -n Plack               bead lib install Plack
+  cpanm -L DIR / -l DIR Plack  bead lib install -L DIR / -l DIR Plack
+  cpanm Plack@1.0 Plack~1.0    bead lib install Plack@1.0 'Plack>=1.0'
+  cpanm -f Plack               bead lib install --reinstall -t -f Plack
+  cpanm --mirror URL           -i URL (with --mirror-only, or -M URL: --default-index URL)
+  cpanm -v / -q                -vv / -q
+  cpanm --installdeps .        bead install -t (needs a cpanfile; -L local: --local)
 
-Differences:
-  -j, --jobs N                 Build N distributions at once (bead's own)
-  --perl VERSION               A path, or a perl bead has installed; it doesn't
-                               download one (bead's own)
-  --cooldown TIME              Skip releases younger than TIME, up to 7d (bead's own)
-  --cooldown-exempt LIST       Allow newer releases of these modules (bead's own)
-  A bare word is a module name, even when a file of that name is here.
-  -U also removes bead's install record of the distribution.
-
-See the cpanm documentation for everything else: perldoc cpanm, or
-https://metacpan.org/pod/cpanm
+Targets: modules, PAUSE paths (dist:), paths, archive URLs and git URLs
+(URL.git@REF is git+URL#REF). PERL_CPANM_OPT is read, and with no targets they're
+read from stdin. Any other option is refused with what to use instead.
 ";
 
-const CPM_HELP: &str = "cpm - bead's cpm-compatible interface (bead cpm, or bead run as cpm)
+const CPM_HELP: &str = "bead cpm - a cpm alias (bead cpm, or bead run as cpm)
 
-Usage: cpm install [options] [module ...]
+Usage: bead cpm install [options] [module ...]
 
-Typical commands:
-  cpm install                  The cpanfile's (or cpm.yml's) modules, into local/
-  cpm install -L extlib Plack  Plack and all its non-core dependencies, into extlib
-  cpm install -g Plack         Into the perl's site library
-  cpm install --test Plack     Run the tests too
+Runs the main CLI's command for cpm install. The output and the exit status are
+bead's.
 
-Not supported: --sudo and plugins. cpm.yml's distribution_custom is ignored:
-use distroprefs. --home, --prebuilt, --retry, --show-progress and
---exclude-vendor are accepted and do nothing.
+  cpm install Plack            bead lib install -L local Plack
+  cpm install -L DIR Plack     bead lib install -L DIR Plack
+  cpm install -g Plack         bead lib install Plack (the perl's site library)
+  cpm install                  bead install --local (needs a cpanfile)
+  --cpanfile FILE              bead install --local --cpanfile FILE
+  -w N / --test / --mirror URL -j N / -t / -i URL
 
-Differences:
-  --perl PERL                  Install for another perl: a path or a version (bead's own)
-  --cooldown TIME              Skip releases younger than TIME, up to 7d (bead's own)
-  --cooldown-exempt LIST       Allow newer releases of these modules (bead's own)
-  --target-perl VERSION checks core modules and perl requirements for VERSION; it
-  doesn't switch perls. Two modules that need each other only at run time
-  install, where cpm refuses.
-
-See the cpm documentation for everything else: perldoc App::cpm, or
-https://metacpan.org/pod/App::cpm
+Any other option is refused with what to use instead.
 ";
 
-const CARTON_HELP: &str = "Carton - Perl module dependency manager (bead's Carton-compatible interface)
+const CARTON_HELP: &str = "bead carton - a Carton alias (bead carton, or bead run as carton)
 
-Usage: carton <command>
+Usage: bead carton <command>
 
-Typical commands:
-  carton install               Install the dependencies in cpanfile into local/
-  carton install --deployment  Install exactly what cpanfile.snapshot pins
-  carton exec perl app.pl      Run a command with local/ on PERL5LIB and PATH
-  carton update Plack          Update Plack to the newest version the cpanfile allows
-  carton bundle                Copy the archives into vendor/cache, for install --cached
+Runs the main CLI's command for a few Carton commands. The output and the exit
+status are bead's.
 
-Not supported: fatpack, and exec -Ilib (use carton exec perl -Ilib).
+  carton install               bead install --local
+  carton install --deployment  bead install --frozen --local
+  carton exec CMD              bead exec -- CMD
+  carton list / tree           bead list / bead tree
 
-Differences:
-  --cpanfile FILE              On update, list, tree, show and bundle too (bead's own)
-  --cooldown TIME              On install and update: skip releases younger than TIME,
-                               up to 7d (bead's own)
-  --cooldown-exempt LIST       On install and update: allow newer releases of these
-                               modules (bead's own)
-  The builds are bead's, shared by all projects.
-  As in Carton, the dependencies' tests aren't run. To run them, use `bead test-deps`
-  in the project, or install with `bead install --test`.
-  update stays within the cpanfile's ranges. run is the same as exec.
-
-See the Carton documentation for everything else: perldoc Carton, or
-https://metacpan.org/pod/Carton
+Other commands are refused with what to use instead: carton update, show and
+bundle are bead update, bead show and bead package.
 ";
 
-const CARMEL_HELP: &str = "carmel - bead's Carmel-compatible interface (bead carmel, or bead run as carmel)
+const CARMEL_HELP: &str = "bead carmel - a Carmel alias (bead carmel, or bead run as carmel)
 
-Usage: carmel <command>
+Usage: bead carmel <command>
 
-Typical commands:
-  carmel install               Build the cpanfile's modules and write cpanfile.snapshot
-  carmel exec perl app.pl      Run a command with the snapshot's modules
-  carmel update Plack          Update Plack to the newest release
-  carmel rollout               Copy the modules into local/
-  carmel diff                  Show the changes in cpanfile.snapshot
+Runs the main CLI's command for a few Carmel commands. The output and the exit
+status are bead's.
 
-Not supported: nothing of Carmel's is left out.
+  carmel install               bead install
+  carmel exec CMD              bead exec -- CMD
+  carmel rollout               bead install --frozen --local --with-test --with-develop
 
-Differences:
-  install --frozen             Install exactly what cpanfile.snapshot pins, failing
-                               rather than change it (bead's own)
-  --cooldown TIME              Skip releases younger than TIME, up to 7d (bead's own)
-  --cooldown-exempt LIST       Allow newer releases of these modules (bead's own)
-  The builds are bead's (~/.bead/builds/), not ~/.carmel's. install also writes
-  cpanfile.snapshot.sha256. A release that needs a newer perl than the one running
-  is skipped for the newest one that runs.
-
-See the Carmel documentation for everything else: perldoc Carmel, or
-https://metacpan.org/pod/Carmel
+Other commands are refused with what to use instead: carmel update, list, tree,
+show, look, diff and package are bead update, list, tree, show, look, diff and
+package.
 ";
 
 // The long help: what `--help`, `bead help CMD` and the man pages say beyond the summary.

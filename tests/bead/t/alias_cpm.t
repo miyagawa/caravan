@@ -1,9 +1,8 @@
-# bead: the cpm argv forms the `bead cpm` migration alias keeps and maps to the main CLI
-# (docs/plans/front-end-migration-aliases.md, the cpm row): modules with -L DIR, -g, no
-# modules with a cpanfile, -w N, --test, --mirror URL (a relative file: one from the
-# working directory) and --resolver 02packages,URL. Each is checked by what it installed.
-# The forms come from what cpm_args.t, cpm_output.t, cpm_cpanfile_file_mirror.t and
-# cpm_use_install_command.t ran through `bead cpm install`.
+# bead cpm, the cpm alias: each cpm install form it keeps runs the main CLI's command,
+# checked by what it installed: modules with -L DIR (default local/) or -g (bead lib
+# install), no modules with a cpanfile (bead install --local), -w N (-j N), --test (-t)
+# and --mirror URL (-i URL; a relative file: one from the working directory). Other options
+# are refused, exit 2, naming the main-CLI form.
 use strict;
 use Test::More;
 use Path::Tiny ();
@@ -55,9 +54,17 @@ sub darkpan {
 }
 my $pan = Path::Tiny->tempdir;
 darkpan($pan, $two, $three);
-my @pan = ("--resolver", "02packages,file://$pan", "--mirror", "file://$pan");
+my @pan = ("--mirror", "file://$pan");
 
-subtest '-L DIR with modules, --resolver 02packages,URL and --mirror URL' => sub {
+subtest 'modules: into local/ by default' => sub {
+    my $app = cli(clean => 1);
+    $app->run("cpm", "install", @pan, "Bead::CpmAliasTwo");
+    is $app->exit_code, 0 or diag $app->stderr;
+    is installed_version($app->dir->child("local"), "Bead-CpmAliasTwo"), "0.02", "bead lib install -L local";
+    ok !$app->dir->child("cpanfile.snapshot")->exists, "not a project install";
+};
+
+subtest '-L DIR with modules, and --mirror URL' => sub {
     my $app = cli(clean => 1);
     my $lib = $app->dir->child("lib");
     $app->run("cpm", "install", "-L", "lib", @pan, "Bead::CpmAliasThree");
@@ -69,12 +76,44 @@ subtest '-L DIR with modules, --resolver 02packages,URL and --mirror URL' => sub
 
 subtest 'no modules: the cpanfile' => sub {
     my $app = cli(clean => 1);
+    $app->run("cpm", "install");
+    is $app->exit_code, 2, "without a cpanfile";
+    like $app->stderr, qr/^bead cpm: install needs a cpanfile/m;
+
     $app->write_cpanfile("requires 'Bead::CpmAliasThree';\n");
-    $app->run("cpm", "install", "-L", "local", @pan);
+    $app->run("cpm", "install", @pan);
     is $app->exit_code, 0 or diag $app->stderr;
     my $local = $app->dir->child("local");
     is installed_version($local, "Bead-CpmAliasThree"), "0.03", "the cpanfile's module, into local/";
     is installed_version($local, "Bead-CpmAliasTwo"), "0.02", "with what it needs";
+    like $app->dir->child("cpanfile.snapshot")->slurp, qr/^  Bead-CpmAliasThree-0\.03$/m, "bead install: the snapshot";
+
+    my $other = cli(clean => 1);
+    $other->write_file("other.cpanfile", "requires 'Bead::CpmAliasTwo';\n");
+    $other->run("cpm", "install", "--cpanfile", "other.cpanfile", @pan);
+    is $other->exit_code, 0 or diag $other->stderr;
+    ok $other->dir->child("other.cpanfile.snapshot")->exists, "--cpanfile FILE: bead install --cpanfile FILE";
+    is installed_version($other->dir->child("local"), "Bead-CpmAliasTwo"), "0.02", "into local/";
+
+    $app->run("cpm", "install", "-L", "elsewhere", @pan);
+    is $app->exit_code, 2, "-L DIR other than local/, without modules";
+    like $app->stderr, qr/Use `bead install --local`/;
+};
+
+subtest 'refused options' => sub {
+    my $app = cli(clean => 1);
+    for (["--resolver", "02packages,file://$pan", qr/Use `bead lib install -i URL` or `--default-index URL`/],
+         ["--target-perl", "5.36", qr/`bead lib install --perl VERSION`/],
+         ["--bogus", undef, qr/Run `bead cpm --help`/]) {
+        my ($opt, $value, $hint) = @$_;
+        $app->run("cpm", "install", $opt, (defined $value ? $value : ()), "Bead::CpmAliasTwo");
+        is $app->exit_code, 2, "$opt: exit 2";
+        like $app->stderr, qr/^bead cpm: \Q$opt\E isn't supported/m;
+        like $app->stderr, $hint, "naming the main-CLI form";
+    }
+    $app->run("cpm", "upgrade");
+    is $app->exit_code, 2, "a command it doesn't keep";
+    like $app->stderr, qr/^bead cpm: `cpm upgrade` isn't supported/m;
 };
 
 subtest '-w N and --test' => sub {

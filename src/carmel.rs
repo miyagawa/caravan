@@ -3,6 +3,9 @@
 //! Its commands, options, messages and exit codes are Carmel's; what they do is
 //! [`App`]'s, shared with the main CLI's project commands and `bead carton`.
 
+// stage 5b deletes this: the front ends are aliases now (src/alias.rs)
+#![allow(dead_code)]
+
 use super::*;
 
 pub fn main(mut args: Vec<String>) -> ExitCode {

@@ -1,4 +1,4 @@
-# bead cpanm: build.log starts with what the run used (cpanminus #495): the command line,
+# bead cpanm (bead lib install): build.log starts with what the run used (cpanminus #495): the command line,
 # the perl, the mirrors, tests, where modules go and the environment that changes them,
 # with no credentials in it
 use strict;
@@ -16,14 +16,14 @@ mkdir "$home/pan";
 
 `$bead cpanm -n -L $home/l --mirror file://alice:hunter2\@localhost$home/pan Bead::Test::NotThere 2>&1`;
 isnt $?, 0, "the module isn't on the mirror";
-open my $fh, '<', "$home/cpanm/build.log" or die "build.log: $!";
+open my $fh, '<', "$home/bead/build.log" or die "build.log: $!";
 my $log = do { local $/; <$fh> };
 
 like $log, qr{^Command line: bead cpanm -n -L \S+/l --mirror file://localhost\S+/pan Bead::Test::NotThere$}m, "the command line";
 like $log, qr{^Perl: \S*perl}m, "the perl";
-like $log, qr{^Mirrors: file://localhost\S+/pan \(mirror only\)$}m, "the mirrors";
+like $log, qr{^Mirrors: file://localhost\S+/pan$}m, "the mirrors";
 like $log, qr{^Tests: skipped \(--notest\)$}m, "tests";
-like $log, qr{^Installing into: \S+/l \(self-contained\)$}m, "the lib";
+like $log, qr{^Installing into: \S+/l, }m, "the lib";
 like $log, qr{^  PERL_CPANM_OPT=--mirror-only$}m, "PERL_CPANM_OPT";
 like $log, qr{^  BEAD_GITHUB_TOKEN \(value not shown\)$}m, "a token's name only";
 like $log, qr{^  BEAD_COOLDOWN_EXEMPT \(value not shown\)$}m, "nor a value that looks like one";

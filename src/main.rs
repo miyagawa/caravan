@@ -8,6 +8,7 @@
 // built as a library by fuzz/: `main` and what only it reaches aren't used there
 #![cfg_attr(fuzzing, allow(dead_code))]
 
+mod alias;
 mod atomic;
 mod audit;
 mod bead_toml;
@@ -241,25 +242,25 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// cpanm-compatible interface: takes cpanm's options verbatim
+    /// cpanm alias: common cpanm commands, run as bead lib install or bead install
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Cpanm {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Run Carmel commands with shared builds, cpanfile.snapshot and optional local/ copies
+    /// Carmel alias: carmel install, exec and rollout, run as the main CLI's commands
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Carmel {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// cpm-compatible interface: `cpm install` and its common options
+    /// cpm alias: cpm install, run as bead lib install or bead install --local
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Cpm {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Carton-compatible interface: install into local/, cpanfile.snapshot, exec
+    /// Carton alias: carton install, exec, list and tree, run as the main CLI's commands
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Carton {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -1375,8 +1376,19 @@ fn real_main() -> ExitCode {
     trace::mark(|| "main".into());
     indexes::remember_cwd();
     runner::install_signal_handlers();
-    let argv = args_from_os(std::env::args_os());
-    let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
+    let mut argv = args_from_os(std::env::args_os());
+    let mut prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
+    // the front ends' names are aliases: their arguments become a main-CLI command line,
+    // run as if it had been typed
+    if let Some((tool, args)) = alias::named(&prog, &argv).map(|(t, a)| (t.to_string(), a.to_vec())) {
+        match alias::translate(&tool, &args) {
+            Ok(a) => {
+                argv = std::iter::once(NAME.to_string()).chain(a).collect();
+                prog = NAME.to_string();
+            }
+            Err(stop) => return stop.exit(&tool),
+        }
+    }
     // `bead -q install`: the output level goes with the command, as `bead install -q`
     let argv = if front_end_prog(&prog) { argv } else { hoist_verbosity(argv) };
     // the index options first: `-i --cooldown 7d` is a missing index, not `-i --cooldown`'s
@@ -1415,13 +1427,6 @@ fn real_main() -> ExitCode {
     }
     let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
     auto(prog != "cpanm");
-    match prog.as_str() {
-        "cpanm" => return cpanm::main(&argv[1..]),
-        "carmel" => return project::carmel::main(argv[1..].to_vec()),
-        "carton" => return project::carton::main(argv[1..].to_vec()),
-        "cpm" => return cpm::main(&argv[1..]),
-        _ => {}
-    }
     // `bead help CMD`: its man page, else what `bead CMD --help` says
     if argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) != Some("rollout") {
         return help::help_main(&argv[2..]);
@@ -1546,6 +1551,10 @@ fn real_main() -> ExitCode {
         }
         Command::Exec { args } if is_help(&args) => help::print_for(&["exec"], &args),
         Command::Run { args } if run_is_help(&args) => help::print_for(&["run"], &args),
+        Command::Exec { args } if args.iter().all(|a| a == "--") => {
+            print_error("bead exec needs a command: bead exec -- COMMAND [ARGS...]");
+            ExitCode::from(2)
+        }
         Command::Exec { args } => in_project("exec", false, |c| project::run_from_main_cli(c, std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
         Command::Run { args } => {
             let r = match script::parse(args) {
@@ -1612,10 +1621,8 @@ fn real_main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Command::Cpanm { args } => cpanm::main(&args),
-        Command::Carmel { args } => project::carmel::main(args),
-        Command::Carton { args } => project::carton::main(args),
-        Command::Cpm { args } => cpm::main(&args),
+        // translated before the arguments are parsed (alias::translate)
+        Command::Cpanm { .. } | Command::Carmel { .. } | Command::Carton { .. } | Command::Cpm { .. } => unreachable!("the front ends are aliases"),
         Command::Generate { args } => help::generate_main(&args),
         Command::Debug { args } => debug_main(&args),
     }
