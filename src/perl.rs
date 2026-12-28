@@ -448,6 +448,29 @@ for my $m (keys %$h) {
 }
 "#;
 
+// the lowest stable perl at or after ARGV[2] from which every later stable perl (and this one)
+// has ARGV[0] in core at ARGV[1] or newer: that perl ($] form) and its core version
+const FIRST_CORE: &str = r#"
+require version; require Module::CoreList;
+my ($m, $want, $floor) = @ARGV;
+my $w = version->parse($want); my $f = version->parse($floor)->numify;
+my @perls = sort { $a <=> $b } grep { my $n = int(($_ - 5) * 1000 + 0.5); ($n % 2 == 0 && $_ >= $f) || $_ == $] } keys %Module::CoreList::version;
+my $ok = sub { my $v = $Module::CoreList::version{$_[0]}{$m}; defined $v && eval { version->parse($v) >= $w } };
+my $from;
+for my $i (reverse 0 .. $#perls) { last unless $ok->($perls[$i]); $from = $perls[$i] }
+print "$from	$Module::CoreList::version{$from}{$m}
+" if defined $from;
+"#;
+
+/// The lowest perl from `floor` ($] form) up whose core, and every later perl's, has `module`
+/// at `want` or newer: (that perl, as $] has it: "5.026000"; its core version)
+pub fn first_core_satisfying(perl: &Perl, module: &str, want: &str, floor: &str) -> Option<(String, String)> {
+    let out = Command::new(&perl.path).arg("-e").arg(FIRST_CORE).args([module, want, floor]).env_remove("PERL5LIB").output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (p, v) = text.trim_end().split_once('\t')?;
+    Some((format!("{:.6}", p.parse::<f64>().ok()?), v.to_string()))
+}
+
 impl CoreList {
     pub fn load(perl: &Perl) -> CoreList {
         CoreList::load_for(perl, None)

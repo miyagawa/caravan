@@ -1016,7 +1016,10 @@ subtest "a cpanfile's file: mirror alone, then public CPAN for what it doesn't l
     $app->run_ok("install");
     $snap = $app->dir->child('cpanfile.snapshot')->slurp;
     like $snap, qr{^  HTTP-Tiny-0\.056\n    pathname: D/DA/DAGOLDEN/HTTP-Tiny-0\.056\.tar\.gz$}m, "requires 'perl', '5.014': the mirror's HTTP-Tiny-0.056 is pinned for HTTP::Tinyish";
-    is $version->($app, 'HTTP::Tiny'), "0.056", "and exec loads it";
+    # or this perl's core HTTP::Tiny, when that's newer than the pin (core_over_pin.t)
+    require Module::CoreList;
+    my $core = $Module::CoreList::version{$]}{'HTTP::Tiny'};
+    is $version->($app, 'HTTP::Tiny'), (version->parse($core) > version->parse("0.056") ? $core : "0.056"), "and exec loads the newer of the pin and core's";
 
     $app->write_cpanfile("mirror 'file://$m';\nrequires 'Class::Tiny';\n");
     $app->run("install");

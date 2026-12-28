@@ -388,6 +388,8 @@ bead perl uninstall 5.42         # Remove a perl bead installed
 2. `.perl-version` at or above the project root (`bead install` downloads a missing version; `bead exec` and `bead run` fail instead of downloading).
 3. The perl on `PATH`. If it doesn't satisfy `requires 'perl'` in `cpanfile` (write `'5.036'` or `'v5.36.0'`, not `'5.36'`), bead picks a matching installed perl or downloads one (unless downloads are off). A perl you chose with `BEAD_PERL` or `.perl-version` must meet `requires 'perl'` too: bead fails rather than pick another.
 
+**Core modules and `requires 'perl'`.** The snapshot is for every perl from `requires 'perl'` up. A dual-life module that perl's core has too old for the cpanfile is pinned from CPAN (`requires 'Carp', '1.50'` with `requires 'perl', '5.024'` pins Carp-1.50, as 5.24's core Carp is 1.40). On a perl whose own core copy is newer, `bead install` uses core's and says so (`Using core Carp 1.54 (perl 5.44.0) in place of the pinned Carp-1.50`); the snapshot keeps the pin.
+
 If `plenv` is on your `PATH` and lacks a bead-installed version pinned in `.perl-version`, run scripts through `bead run` or `bead exec`. See `man bead-perl`.
 
 ## Advanced topics

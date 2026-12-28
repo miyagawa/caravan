@@ -318,6 +318,12 @@ pub(crate) struct Resolver<'a> {
     /// `bead run --with` in a project: the project's dists, which hold their packages and
     /// releases (`Locked::held`)
     pub(crate) held: Option<&'a crate::context::Held>,
+    /// with the cpanfile's `requires 'perl'` (`core` is that perl's): the running perl's
+    /// own core. A snapshot pin it has every package of, newer, is left to it
+    /// (`over_core`), and the snapshot keeps the pin for the older perls
+    pub(crate) running_core: Option<&'a HashMap<String, String>>,
+    /// the snapshot's dists left to the running perl's core: name -> (module, core's version)
+    pub(crate) over_core: std::cell::RefCell<BTreeMap<String, (String, String)>>,
 }
 
 /// A requirement on a module that nothing asked for, which narrows it wherever it's asked
@@ -874,6 +880,34 @@ impl<'a> Resolver<'a> {
     /// deprecated modules left out), and core's version doesn't meet the requirement, or the
     /// snapshot pins a newer release than core has
     pub(crate) fn should_handle(&self, module: &str, want: &str, dist: Option<&SnapshotDist>) -> bool {
+        let ours = self.handled_by_floor(module, want, dist);
+        if ours
+            && let Some(d) = dist
+            && let Some(core_v) = self.core_supersedes(module, want, d)
+        {
+            self.over_core.borrow_mut().insert(d.name.clone(), (module.to_string(), core_v));
+            return false;
+        }
+        ours
+    }
+
+    /// The running perl's core version of `module`, when `requires 'perl'` set the floor and
+    /// the running perl's core has every package the snapshot's `d` provides, each at least
+    /// at its pinned version and `module` newer, satisfying `want`: what's used in place of
+    /// the pin on this perl
+    fn core_supersedes(&self, module: &str, want: &str, d: &SnapshotDist) -> Option<String> {
+        let run = self.running_core?;
+        let v = |s: &str| Version::parse(if s.is_empty() { "0" } else { s }).unwrap_or_else(Version::zero);
+        let core_v = run.get(module)?;
+        let pinned = d.provides.get(module).cloned().flatten().unwrap_or_default();
+        let fits = Requirement::parse(want).is_ok_and(|r| r.accepts_str(if core_v.is_empty() { "0" } else { core_v }));
+        let all = d.provides.iter().all(|(pkg, pv)| run.get(pkg).is_some_and(|c| v(c) >= v(pv.as_deref().unwrap_or(""))));
+        (fits && all && v(core_v) > v(&pinned)).then(|| core_v.clone())
+    }
+
+    /// Against `core`, the floor's: core's version doesn't meet the requirement, or the
+    /// snapshot pins a newer release than core has
+    fn handled_by_floor(&self, module: &str, want: &str, dist: Option<&SnapshotDist>) -> bool {
         let Some(core_v) = self.core.get(module) else { return true };
         let core_v = if core_v.is_empty() { "0" } else { core_v };
         if !Requirement::parse(want).map(|r| r.accepts_str(core_v)).unwrap_or(false) {
@@ -1017,6 +1051,8 @@ mod resolver_tests {
             graph: Default::default(),
             root_why: HashMap::new(),
             held: None,
+            running_core: None,
+            over_core: Default::default(),
         }
     }
 

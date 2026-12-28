@@ -61,7 +61,8 @@ subtest 'core satisfies it: the first install keeps core, not CPAN\'s latest' =>
 };
 
 # PER-47: with `requires 'perl'`, core counts only if every perl from that one up satisfies
-# it. perl 5.8.1's core Carp is 1.01, so the snapshot pins Carp for it, and exec loads the pin.
+# it. perl 5.8.1's core Carp is 1.01, so the snapshot pins Carp for it. exec loads the pin, or
+# this perl's core Carp when that's newer (core_over_pin.t)
 subtest 'core in every perl the cpanfile allows' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'perl', '5.008001';\nrequires 'Carp', '1.22';\n");
@@ -69,7 +70,9 @@ subtest 'core in every perl the cpanfile allows' => sub {
     my ($pin) = $app->dir->child('cpanfile.snapshot')->slurp =~ /^  (Carp-[\d.]+)$/m;
     ok $pin, "Carp is pinned";
     $app->run_ok("exec", "perl", "-MCarp", "-e", 'print "Carp-$Carp::VERSION"');
-    is $app->stdout, $pin, "exec loads the pin, not core's Carp";
+    (my $pinned = $pin) =~ s/^Carp-//;
+    my $want = version->parse($core{Carp}) > version->parse($pinned) ? "Carp-$core{Carp}" : $pin;
+    is $app->stdout, $want, "exec loads the newer of the pin and core's Carp";
 };
 
 # PER-47: the engine counts core as the lock does. It counted this perl's core, so on an empty
