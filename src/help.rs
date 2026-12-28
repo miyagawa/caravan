@@ -752,6 +752,9 @@ pub(crate) const CARAVAN_EXAMPLES: &str = "Examples:
   caravan perl install 5.44        Download a ready-to-use perl
   caravan cpanm -nL mylib Plack    Install with cpanm's options (caravan cpm: cpm's)";
 
+pub(crate) const VERSION_LONG: &str = "Print caravan's version, the same as caravan --version (or -V): the
+program's name and its version number.";
+
 pub(crate) const INIT_LONG: &str = "Create an empty cpanfile in the current directory.
 
 Without --perl, the project uses the perl on your PATH and no .perl-version is
@@ -1347,7 +1350,7 @@ mod tests {
         // the public commands, listed here and not taken from the parser, so a command
         // hidden by mistake fails
         let mut want: Vec<String> = ["caravan.1", "caravan-toml.5", "caravan-env.7"].map(String::from).to_vec();
-        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "remove", "run", "test-deps", "tree", "update", "lib", "perl", "tool"] {
+        for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "remove", "run", "test-deps", "tree", "update", "version", "lib", "perl", "tool"] {
             want.push(format!("caravan-{c}.1"));
         }
         for (c, subs) in [("lib", &["info", "install", "list", "look", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {

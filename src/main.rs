@@ -257,6 +257,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Print caravan's version, as caravan --version does
+    #[command(long_about = help::VERSION_LONG)]
+    Version,
     /// cpanm alias: common cpanm commands, run as caravan lib install or caravan install
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Cpanm {
@@ -1647,6 +1650,10 @@ fn real_main() -> ExitCode {
         },
         // translated before the arguments are parsed (alias::translate)
         Command::Cpanm { .. } | Command::Carmel { .. } | Command::Carton { .. } | Command::Cpm { .. } => unreachable!("the front ends are aliases"),
+        Command::Version => {
+            print!("{}", help::command().render_version());
+            ExitCode::SUCCESS
+        }
         Command::Generate { args } => help::generate_main(&args),
         Command::Debug { args } => debug_main(&args),
     }

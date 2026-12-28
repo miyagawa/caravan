@@ -69,6 +69,7 @@ Main CLI commands (`caravan --help` lists all options):
 | `lib look MOD` | `cpanm --look` | Unpack a release afresh under `~/.caravan/work/` and open `$SHELL` there |
 | `tool install/list/upgrade/uninstall` | `uv tool` / `pipx` | Install a distribution's executables into `~/.local/bin` in an isolated environment |
 | `perl list/install/pin/find/uninstall` | `plenv` / `perlbrew` | Manage prebuilt `relocatable-perl` installations and `.perl-version` pins |
+| `version` | `cpanm --version` | Print the version, the same as `caravan --version` |
 
 - `caravan install Foo`, `caravan install -L DIR` and `caravan install -g Foo` are errors (exit 2) that point to `caravan add`, `caravan lib install` and `caravan tool install`. `caravan rollout` is an error (exit 2) that points to `caravan install --local`: Carmel's `rollout` builds nothing and dies on a missing artifact, and the main CLI's command does more.
 - `caravan tree` walks the resolved graph (`ResolvedGraph::tree_lines`) from each `cpanfile` requirement at the top level. It shows each dist once under the first dist that requires it and marks non-runtime edges `[configure]`, `[build]` or `[test]`.
