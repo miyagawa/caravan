@@ -1,8 +1,9 @@
 # bead: a directory dist with no META.yml is configured and writes MYMETA.yml, which its
 # requirements are read from. From cpanminus's xt/mymeta.t.
 use strict;
-use Test::More;
 use Bead::Test;
+BEGIN { Bead::Test::site_perl_required("configures a Module::Install dist that ships no inc/") }
+use Test::More;
 use Bead::Test::CLI 'bead';
 use Bead::Test::LibDir;
 

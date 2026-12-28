@@ -41,7 +41,8 @@ touch "$dest/.bead-scratch"
 # cpanm's testdists `use inc::Module::Install` without bundling inc/, so the perl needs
 # Module::Install installed (as the perl these tests were written on had). Installed with
 # the cpanm relocatable-perl ships, run under the scratch perl, into its own site lib.
-if ! "$dest/bin/perl" -Minc::Module::Install -e1 2>/dev/null; then
+# Looked for on @INC, not loaded: loading inc::Module::Install writes an inc/ into the cwd.
+if ! PERL5LIB= PERL5OPT= "$dest/bin/perl" -e 'exit !grep -e "$_/inc/Module/Install.pm", @INC'; then
   PERL_CPANM_HOME="$tmp/cpanm-home" PERL_CPANM_OPT= PERL5LIB= PERL5OPT= PERL_MM_OPT= PERL_MB_OPT= \
     PERL_LOCAL_LIB_ROOT= "$dest/bin/perl" "$dest/bin/cpanm" --notest --quiet Module::Install
 fi

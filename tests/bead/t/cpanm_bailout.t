@@ -1,8 +1,9 @@
 # bead: a dependency whose tests fail stops the dist that needs it ("Bailing out"), with
 # -t, and nothing is installed. From cpanminus's xt/bailout.t.
 use strict;
-use Test::More;
 use Bead::Test;
+BEGIN { Bead::Test::site_perl_required("configures a Module::Install dist that ships no inc/") }
+use Test::More;
 use Bead::Test::CLI 'bead';
 use Bead::Test::LibDir;
 

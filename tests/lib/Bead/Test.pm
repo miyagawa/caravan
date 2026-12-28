@@ -125,6 +125,9 @@ sub state_dir {
 # under a throwaway perl owned by the test suite: BEAD_TEST_SCRATCH_PERL, or
 # tests/.scratch-perl/bin/perl (made by tests/bin/build-scratch-perl). The test file re-execs
 # itself under that perl so in-process checks (Module::Metadata etc.) see its site lib.
+# Tests that configure one of cpanm's testdists whose Makefile.PL does `use
+# inc::Module::Install` without shipping inc/ use it too: build-scratch-perl installs
+# Module::Install there, and the perl the tests run under may not have it.
 #
 # With no scratch perl at all (BEAD_TEST_SCRATCH_PERL unset, no tests/.scratch-perl) the
 # test is skipped, and tests/bin/prove reports how many were. One that is there but
@@ -178,7 +181,10 @@ sub old_perl {
     $perl;
 }
 
+# Re-exec the test under the scratch perl, or skip it when there is none. NEED says why the
+# test needs it, for the skip message: "installs into site_perl" by default.
 sub site_perl_required {
+    my $need = shift // "installs into site_perl";
     return if $ENV{BEAD_TEST_IN_SCRATCH};
     my $perl = eval { scratch_perl() };
     if (my $err = $@) {
@@ -188,7 +194,7 @@ sub site_perl_required {
         exit 1;
     }
     if (!$perl) {
-        my $why = "installs into site_perl: needs a scratch perl ($SCRATCH_HINT)";
+        my $why = "$need: needs a scratch perl ($SCRATCH_HINT)";
         if ($ENV{BEAD_TEST_REQUIRE_SCRATCH_PERL}) {
             Test::More::plan(tests => 1);
             Test::More::fail("BEAD_TEST_REQUIRE_SCRATCH_PERL is set, but there is no scratch perl: $why");

@@ -27,9 +27,14 @@ like $out, qr{^Try-Tiny-[\d.]+ \(ETHER/Try-Tiny-[\d.]+\.tar\.gz\)$}m, "a dist an
 unlike $out, qr{E/ET/}, "not the full PAUSE path";
 ok !$app->dir->child("lib")->exists, "nothing is installed";
 
-# -v: the requirements a Module::Install dist's MYMETA.yml lists
-$out = $plan->("-v", $dist->("MI-EUMM"));
-like $out, qr/^  - ExtUtils::MakeMaker\b/m, "MYMETA's requirement";
+# -v: the requirements a Module::Install dist's MYMETA.yml lists. MI-EUMM ships no inc/:
+# its configure needs a perl with Module::Install, which the scratch perl has.
+SKIP: {
+    my $perl = Bead::Test::scratch_perl()
+      or skip "MI-EUMM needs a perl with Module::Install: no scratch perl ($Bead::Test::SCRATCH_HINT)", 1;
+    $out = $plan->("-v", "--perl", $perl, $dist->("MI-EUMM"));
+    like $out, qr/^  - ExtUtils::MakeMaker\b/m, "MYMETA's requirement" or diag $app->stderr;
+}
 
 # a dist that lists its own packages as requirements: they're left out
 $out = $plan->("-v", $dist->("SelfDep"));
