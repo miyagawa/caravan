@@ -25,17 +25,17 @@ my $leaks = sub {
     is_deeply \@found, [], "no file has the credentials ($what)";
 };
 
-$app->run("cpanm", "-L", "lib", @urls);
+$app->run("lib", "install", "-L", "lib", map "git+$_", @urls);
 isnt $app->exit_code, 0, "the clones fail";
 my $out = $app->stdout . $app->stderr;
 unlike $out, qr/s3cretPW|t0kenVALUE/, "not on the terminal" or diag $out;
 like $out, qr{https://alice:\*\*\*\*\*\@127\.0\.0\.1:1/priv\.git}, "the password is masked";
 like $out, qr{https://\*\*\*\*\*\@127\.0\.0\.1:1/other\.git}, "the token is masked";
-$leaks->("cpanm");
+$leaks->("bead lib install");
 
 {
     local $ENV{BEAD_EVENTS} = "json";
-    $app->run("cpanm", "-L", "lib", $urls[0]);
+    $app->run("lib", "install", "-L", "lib", "git+$urls[0]");
 }
 unlike $app->stdout . $app->stderr, qr/s3cretPW/, "not in the JSON events" or diag $app->stdout;
 like $app->stdout, qr/"event":"started"/, "events were printed";

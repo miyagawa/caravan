@@ -354,7 +354,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     // bead lib install: after the steps' own lines, which targets the failure stopped
     if lib_install && !ok {
         let failed: Vec<&str> = report.roots.iter().filter(|(_, o)| !o.ok()).map(|(t, _)| t.as_str()).collect();
-        print_error(format!("couldn't install {}", failed.join(", ")));
+        // a target's URL as given, with its login masked
+        print_error(log::mask_uri_passwords(&format!("couldn't install {}", failed.join(", "))));
     }
     let mut loaded = vec![];
     for p in engine.artifacts() {

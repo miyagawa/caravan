@@ -391,6 +391,8 @@ pub fn mask_uri_passwords(s: &str) -> String {
                 continue;
             }
             let scheme = out[..out.len() - 3].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-')).next().unwrap_or("");
+            // bead's git+https://TOKEN@host/repo.git target
+            let scheme = scheme.strip_prefix("git+").unwrap_or(scheme);
             if !userinfo.is_empty() && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
                 out.push_str("*****");
                 out.push_str(&authority[at..]);
@@ -575,6 +577,7 @@ mod tests {
         assert_eq!(mask_uri_passwords("at https://ghp_TOKEN@github.com/a/b.git and http://u:p@x/"), "at https://*****@github.com/a/b.git and http://u:*****@x/");
         // an ssh user is a login name, not a secret
         assert_eq!(mask_uri_passwords("ssh://git@github.com/a/b.git"), "ssh://git@github.com/a/b.git");
+        assert_eq!(mask_uri_passwords("git+https://TOKEN@host/r.git#v1"), "git+https://*****@host/r.git#v1");
         assert_eq!(mask_uri_passwords("no url, a@b"), "no url, a@b");
         assert_eq!(masked("https://host/x.git"), None);
     }
