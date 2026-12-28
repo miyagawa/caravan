@@ -115,6 +115,18 @@ subtest 'CI: install --frozen, then test-deps --frozen builds the test-only modu
     like $fresh->stderr, qr/^bead test-deps: the project isn't installed yet; installing the project first, with cpanfile\.snapshot's versions/m;
     like $fresh->stdout, qr/^All 1 passed$/m or diag $fresh->stdout, $fresh->stderr;
     is $fresh->dir->child('cpanfile.snapshot')->slurp, $committed;
+
+    # no .sha256: the install it starts with and the check of the test-only builds say so once
+    my $bare = cli(clean => 1);
+    # one index: with more, --frozen needs the .sha256
+    (my $no_mirror = $cpanfile) =~ s/^mirror .*\n//;
+    $bare->write_cpanfile($no_mirror);
+    $bare->write_file('bead.toml', qq{$on\n[[index]]\nname = "pan"\nurl = "$mirror"\ndefault = true\n});
+    $bare->write_file('cpanfile.snapshot', $committed);
+    $bare->run_ok("test-deps", "--frozen");
+    my @said = $bare->stderr =~ /^! There's no cpanfile\.snapshot\.sha256/mg;
+    is scalar @said, 1, "the missing .sha256 is said once" or diag $bare->stderr;
+    like $bare->stdout, qr/^All 1 passed$/m;
 };
 
 subtest '--frozen checks the lock for the test-only builds too' => sub {

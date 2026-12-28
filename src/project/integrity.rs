@@ -58,7 +58,11 @@ impl App {
                         self.integrity_path().display()
                     );
                 }
-                eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `bead install` without --frozen to write it, and commit it.");
+                // once a run: bead test-deps --frozen checks after the install it starts with
+                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `bead install` without --frozen to write it, and commit it.");
+                }
             }
             self.check_locked_paths(artifacts, snapshot)?;
             if indexes {
