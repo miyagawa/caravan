@@ -127,11 +127,21 @@ pub(crate) struct Locked {
 }
 
 impl Locked {
-    /// Each package the snapshot's dists provide at a version, pinned to exactly that version
+    /// Each package the snapshot's dists provide at a version, pinned to exactly that version.
+    /// A package two of its dists provide (Log::Message::Handlers, in both Log-Message and
+    /// Log-Message-Simple) isn't pinned: each copy is its own dist's, which its other
+    /// packages pin, and one pin would rule out the other dist (`check_layer` still holds
+    /// every dist to the project's version).
     pub(crate) fn constraints(&self) -> Vec<crate::resolve::Constraint> {
+        let mut providers: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for d in &self.snapshot.dists {
+            for pkg in d.provides.keys() {
+                *providers.entry(pkg.as_str()).or_default() += 1;
+            }
+        }
         let mut out = vec![];
         for d in &self.snapshot.dists {
-            for (pkg, v) in &d.provides {
+            for (pkg, v) in d.provides.iter().filter(|(p, _)| providers[p.as_str()] == 1) {
                 if let Some(v) = v.as_deref().filter(|v| !v.is_empty() && *v != "undef") {
                     out.push(crate::resolve::Constraint { module: pkg.clone(), req: format!("== {v}"), why: format!("{} ({})", self.name, d.name) });
                 }
