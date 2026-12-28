@@ -127,12 +127,11 @@ subtest '--installdeps .' => sub {
     like $app->dir->child("cpanfile.snapshot")->slurp, qr/^  Bead-AcThree-0\.03$/m, "bead install: the snapshot";
     is installed_version($app->dir->child("local"), "Bead-AcThree"), "0.03", "-L local: --local copies into local/";
 
-    # -n stays -n, whatever BEAD_TEST says (the project's install would run the tests)
-    {
-        local $ENV{BEAD_TEST} = 1;
-        $app->write_cpanfile("requires 'Bead::AcFlunks', url => 'file://$flunks';\n");
-        $app->run("cpanm", "-n", "-L", "local", "--installdeps", ".");
-        is $app->exit_code, 0, "-n --installdeps: no tests" or diag $app->stderr;
+    # --installdeps . runs no tests, with or without -n (and -f is taken)
+    $app->write_cpanfile("requires 'Bead::AcFlunks', url => 'file://$flunks';\n");
+    for my $opts ([], ["-n"], ["-f"]) {
+        $app->run("cpanm", @$opts, "-L", "local", "--installdeps", ".");
+        is $app->exit_code, 0, "@$opts --installdeps: no tests" or diag $app->stderr;
         is installed_version($app->dir->child("local"), "Bead-AcFlunks"), "0.01", "the dist whose tests fail is installed";
     }
 

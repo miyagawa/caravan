@@ -95,15 +95,18 @@ subtest 'no modules: the cpanfile' => sub {
     ok $other->dir->child("other.cpanfile.snapshot")->exists, "--cpanfile FILE: bead install --cpanfile FILE";
     is installed_version($other->dir->child("local"), "Bead-CpmAliasTwo"), "0.02", "into local/";
 
-    # --no-test stays, whatever BEAD_TEST says; --with-develop copies the develop requirements
+    # --no-test is taken (bead install runs no tests); --with-develop copies the develop
+    # requirements; --test without modules is refused
     {
-        local $ENV{BEAD_TEST} = 1;
         my $t = cli(clean => 1);
         $t->write_cpanfile("requires 'Bead::CpmAliasFlunks', url => 'file://$flunks';\non develop => sub { requires 'Bead::CpmAliasTwo' };\n");
         $t->run("cpm", "install", "--no-test", "--with-develop", @pan);
         is $t->exit_code, 0, "--no-test: no tests" or diag $t->stderr;
         is installed_version($t->dir->child("local"), "Bead-CpmAliasFlunks"), "0.01";
         is installed_version($t->dir->child("local"), "Bead-CpmAliasTwo"), "0.02", "--with-develop: into local/ too";
+        $t->run("cpm", "install", "--test", @pan);
+        is $t->exit_code, 2, "--test with a cpanfile";
+        like $t->stderr, qr/^bead cpm: --test with a cpanfile isn't supported\. Run bead test-deps after bead install$/m;
     }
 
     $app->run("cpm", "install", "-L", "elsewhere", @pan);

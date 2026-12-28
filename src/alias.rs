@@ -286,7 +286,7 @@ impl Extra {
 }
 
 /// cpanm: `bead lib install -t [-l|-L DIR] [-i URL | --default-index URL] [-vv|-q]
-/// [--reinstall] TARGET...`; `--installdeps .` is `bead install --test [--local]`
+/// [--reinstall] TARGET...`; `--installdeps .` is `bead install [--local]`, which runs no tests (-n and -f do nothing)
 fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result<Vec<String>, Stop> {
     let t = "cpanm";
     let (mut lib, mut mirrors, mut targets, mut extra) = (None::<(String, String)>, vec![], vec![], Extra::default());
@@ -347,8 +347,6 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
             None => {}
             Some((f, d)) => return Err(usage(t, &format!("--installdeps with {f} {d} isn't supported. Use `bead install --local`, which copies the project's modules into its local/"))),
         }
-        // -n stays: not bead.toml's or BEAD_TEST's choice
-        out.push(if notest { "--no-test" } else { "--test" }.into());
     } else {
         out.extend(s(&["lib", "install"]));
         if force {
@@ -361,7 +359,7 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
             out.push("--test".into());
         }
     }
-    if !notest && force {
+    if !installdeps && !notest && force {
         out.push("-f".into());
     }
     out.extend(level.map(String::from));
@@ -429,8 +427,11 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
         if let Some(f) = cpanfile {
             out.extend(["--cpanfile".into(), f]);
         }
-        // an explicit --no-test stays: not bead.toml's or BEAD_TEST's choice
-        out.extend(test.map(|t| if t { "--test" } else { "--no-test" }.to_string()));
+        // bead install runs no dependency tests: --no-test asks for nothing, --test for
+        // what it doesn't do
+        if test == Some(true) {
+            return Err(usage(t, "--test with a cpanfile isn't supported. Run bead test-deps after bead install"));
+        }
     } else {
         if cpanfile.is_some() {
             return Err(usage(t, "--cpanfile is for an install without modules (bead install --cpanfile FILE)"));

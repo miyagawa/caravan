@@ -658,8 +658,9 @@ exit status are bead's.
   cpanm -f Plack               bead lib install --reinstall -t -f Plack
   cpanm --mirror URL           -i URL (with --mirror-only, or -M URL: --default-index URL)
   cpanm -v / -q                -vv / -q
-  cpanm --installdeps .        bead install -t (needs a cpanfile; -L local: --local;
-                               -n: --no-test; --with-develop, --cpanfile FILE)
+  cpanm --installdeps .        bead install (needs a cpanfile; -L local: --local;
+                               --with-develop, --cpanfile FILE). It runs no tests,
+                               with or without -n: bead test-deps runs them
   --perl, -j, --cooldown, --cooldown-exempt, --dev, --pp, --with-feature,
   --with-all-features, --with-recommends, --with-suggests: bead lib install's
 
@@ -680,7 +681,8 @@ bead's.
   cpm install -g Plack         bead lib install Plack (the perl's site library)
   cpm install                  bead install --local (needs a cpanfile)
   --cpanfile FILE              bead install --local --cpanfile FILE
-  -w N / --test / --mirror URL -j N / -t / -i URL
+  -w N / --test / --mirror URL -j N / -t / -i URL (--test with modules only: for a
+                               cpanfile's, run bead test-deps)
   --with-test, --with-develop  bead install --local's (without modules)
   --perl, --cooldown, --cooldown-exempt, --feature, --pp,
   --show-build-log-on-failure: bead lib install's (--pp is --pure-perl,
