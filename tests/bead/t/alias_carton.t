@@ -1,10 +1,11 @@
 # bead carton, the Carton alias: `carton install` (bead install --local), `install
 # --deployment` (bead install --frozen --local), `exec CMD` (bead exec -- CMD), `list`,
-# `tree`, `show`, `check` (bead install --frozen) and `bundle` (bead package), with
-# PERL_CARTON_CPANFILE as --cpanfile. Each is checked by its effect: the snapshot, local/,
-# what exec loads, the listing, vendor/cache. `carton update` (it would rewrite the snapshot
-# by bead's rules), other options and PERL_CARTON_PATH are refused, exit 2, naming the
-# main-CLI form, and change nothing.
+# `tree`, `show` (from the snapshot on a fresh checkout too) and `bundle` (bead package),
+# with PERL_CARTON_CPANFILE as --cpanfile. Each is checked by its effect: the snapshot,
+# local/, what exec loads, the listing, vendor/cache. `carton update` (it would rewrite the
+# snapshot by bead's rules), `check` (bead has no check that installs nothing), `install
+# --cached` (Carton's falls back to CPAN), other options and PERL_CARTON_PATH are refused,
+# exit 2, naming the main-CLI form, and change nothing.
 use strict;
 use Test::More;
 use File::Temp ();
@@ -72,15 +73,18 @@ subtest 'carton list and tree' => sub {
     like $app->stdout, qr/^Bead::CaDep \(0\.01\)$/m;
 };
 
-subtest 'carton show, check and bundle' => sub {
+subtest 'carton show and bundle' => sub {
     $app->run_ok("carton", "show", "Bead::CaTop");
     like $app->stdout, qr/Bead-CaTop/, "bead show";
-    $app->run_ok("carton", "check");
-    my $cpanfile = $app->dir->child('cpanfile')->slurp;
-    $app->write_cpanfile($cpanfile . "requires 'Bead::CaMissing';\n");
-    $app->run("carton", "check");
-    isnt $app->exit_code, 0, "carton check fails when the snapshot doesn't satisfy the cpanfile";
-    $app->write_cpanfile($cpanfile);
+
+    # a fresh checkout: the snapshot, nothing built
+    my $fresh = cli(clean => 1);
+    $fresh->write_cpanfile($app->dir->child('cpanfile')->slurp);
+    $fresh->write_file('cpanfile.snapshot', $app->dir->child('cpanfile.snapshot')->slurp);
+    $fresh->run_ok("carton", "show", "Bead::CaDep");
+    like $fresh->stdout, qr/^Bead-CaDep-0\.01 \(0\.01\) from \S+, not built yet: run bead install$/m, "carton show answers from the snapshot";
+    ok !$fresh->dir->child('.bead')->exists, "and installs nothing";
+
     $app->run_ok("carton", "bundle");
     ok $app->dir->child("vendor/cache/modules/02packages.details.txt.gz")->exists, "carton bundle is bead package";
     $app->dir->child("vendor")->remove_tree;
@@ -105,6 +109,12 @@ subtest 'what the alias refuses' => sub {
     is $app->exit_code, 2, "carton update";
     like $app->stderr, qr/^bead carton: `carton update` isn't supported; it would rewrite cpanfile\.snapshot by bead's rules\. Run `bead update \[MODULE\]`\./m;
     is $app->dir->child("cpanfile.snapshot")->slurp, $snapshot, "the snapshot is unchanged";
+    $app->run("carton", "check");
+    is $app->exit_code, 2, "carton check";
+    like $app->stderr, qr/^bead carton: `carton check` isn't supported; it only checks.*`bead install --frozen` installs/m;
+    $app->run("carton", "install", "--cached");
+    is $app->exit_code, 2, "carton install --cached";
+    like $app->stderr, qr/^bead carton: --cached isn't supported; .*`bead install --cached --local`/m;
 
     $app->run("carton", "install", "--path", "elsewhere");
     is $app->exit_code, 2, "install --path";

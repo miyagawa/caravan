@@ -75,6 +75,8 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpm", &["--cpmfile", "--metafile", "--final-install", "--man-pages", "--progress", "--color", "--no-color", "--experimental-config"], "; bead has no equivalent."),
     ("cpm", &["--home", "--prebuilt", "--no-prebuilt", "--retry", "--no-retry", "--show-progress", "--no-show-progress", "--exclude-vendor", "--report-perl-version", "--http-backend"], "; it did nothing: leave it out."),
     ("cpm", &["-"], " (modules from stdin). Use `xargs bead lib install`."),
+    ("carton", &["`carton check`"], "; it only checks, and bead has no command that checks without installing. `bead install --frozen` installs, and fails when the snapshot doesn't satisfy the cpanfile."),
+    ("carton", &["--cached"], "; Carton falls back to CPAN for what vendor/cache lacks, and bead's --cached is offline. Use `bead install --cached --local` for an offline install from vendor/cache."),
     ("carton", &["`carton update`"], "; it would rewrite cpanfile.snapshot by bead's rules. Run `bead update [MODULE]`."),
     ("carton", &["`carton fatpack`"], "; bead has no equivalent."),
     ("carton", &["--path", "-p", "PERL_CARTON_PATH"], "; a project's modules go into its local/: `bead install --local`."),
@@ -476,8 +478,8 @@ fn with_cpanfile(mut out: Vec<String>, cpanfile: Option<&str>) -> Vec<String> {
     out
 }
 
-/// carton: install (`bead install --local`; --deployment is `--frozen`, --cached `--cached`),
-/// exec, list, tree, show, check (`bead install --frozen`) and bundle (`bead package`), each with its cpanfile
+/// carton: install (`bead install --local`; --deployment is `--frozen`), exec, list, tree,
+/// show and bundle (`bead package`), each with its cpanfile
 /// (`--cpanfile`, else `cpanfile`: PERL_CARTON_CPANFILE's)
 fn carton(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> {
     let t = "carton";
@@ -507,7 +509,6 @@ fn carton(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
             for a in getopt(t, rest, &["--path", "-p", "--without", "--cpanfile"])? {
                 match a {
                     Arg::Opt(n, None) if n == "--deployment" => out.push("--frozen".into()),
-                    Arg::Opt(n, None) if n == "--cached" => out.push("--cached".into()),
                     Arg::Opt(n, Some(f)) if n == "--cpanfile" => file = Some(f),
                     Arg::Opt(n, _) => return Err(refused(t, &n)),
                     Arg::Word(w) => return Err(usage(t, &format!("carton install takes no modules ({w}): add them to the cpanfile, or run bead add {w}"))),
@@ -522,8 +523,6 @@ fn carton(args: &[String], cpanfile: Option<&str>) -> Result<Vec<String>, Stop> 
         "list" | "tree" => words(vec![cmd.to_string()], 0),
         "bundle" => words(s(&["package"]), 0),
         "show" => words(s(&["show"]), 1),
-        // fails when the snapshot doesn't satisfy the cpanfile
-        "check" => words(s(&["install", "--frozen"]), 0),
         c => Err(refused(t, &format!("`carton {c}`"))),
     }
 }
@@ -660,14 +659,14 @@ mod tests {
         let c = |a: &str| carton(&v(a), None);
         assert_eq!(ok(c("")), "install --local");
         assert_eq!(ok(c("install --deployment")), "install --local --frozen");
-        assert_eq!(ok(c("install --deployment --cached")), "install --local --frozen --cached");
+        assert!(msg(c("install --cached")).contains("bead install --cached --local"));
         assert_eq!(ok(c("install --cpanfile cpanfile.dev")), "install --cpanfile cpanfile.dev --local");
         assert_eq!(ok(c("exec -- perl -e 1")), "exec -- perl -e 1");
         assert_eq!(ok(c("exec perl -e 1")), "exec -- perl -e 1");
         assert_eq!(ok(c("list")), "list");
         assert_eq!(ok(c("tree")), "tree");
         assert_eq!(ok(c("show Plack")), "show Plack");
-        assert_eq!(ok(c("check")), "install --frozen");
+        assert!(msg(c("check")).contains("`bead install --frozen` installs"));
         assert_eq!(ok(c("bundle")), "package");
         assert!(msg(c("show Plack URI")).contains("takes one module"));
         assert!(msg(c("list --distfile")).contains("--distfile isn't supported"));

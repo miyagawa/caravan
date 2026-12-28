@@ -698,16 +698,17 @@ status are bead's.
 
   carton install               bead install --local
   carton install --deployment  bead install --frozen --local
-  carton install --cached      bead install --cached --local
   carton exec CMD              bead exec -- CMD
   carton list / tree           bead list / bead tree
   carton show MODULE           bead show MODULE
-  carton check                 bead install --frozen
   carton bundle                bead package
 
 --cpanfile FILE (install) and PERL_CARTON_CPANFILE are --cpanfile FILE. carton
 update is refused: it would rewrite cpanfile.snapshot by bead's rules, so run
-bead update. Other commands and options are refused with what to use instead.
+bead update. carton check and install --cached are refused too: bead has no
+check that installs nothing, and bead's --cached is offline (bead install
+--cached --local). Other commands and options are refused with what to use
+instead.
 ";
 
 const CARMEL_HELP: &str = "bead carmel - a Carmel alias (bead carmel, or bead run as carmel)
@@ -948,8 +949,9 @@ pub(crate) const TREE_EXAMPLES: &str = "Examples:
 
 pub(crate) const SHOW_LONG: &str = "Show which distribution provides a module, its version and where bead built it.
 
-bead show reads cpanfile.snapshot and the builds in ~/.bead/builds. When a build
-is missing (a fresh checkout on a new machine), run bead install first.";
+bead show reads cpanfile.snapshot and the builds in ~/.bead/builds. Before bead
+install has built the snapshot here (a fresh checkout on a new machine), it
+names the snapshot's distribution and says it isn't built yet.";
 
 pub(crate) const LOOK_LONG: &str = "Open a shell in the build directory of the distribution that provides a module.
 
