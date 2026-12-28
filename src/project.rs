@@ -378,11 +378,9 @@ fn split_run_args(args: &mut Vec<String>) -> Option<Vec<String>> {
     })
 }
 
-/// Carmel's options, taken out of `args` from anywhere (Getopt::Long pass_through, permute):
-/// whether --verbose is on, and the command -h or --version stands for. `levels`: the main
-/// CLI's -q and -vv are taken too. `version`: --version is one of them (Carmel's; a main CLI
-/// command has no such option, and says so)
-fn take_options(args: &mut Vec<String>, levels: bool, version: bool) -> (bool, Option<&'static str>) {
+/// A project command's own options, taken out of `args` from anywhere: whether --verbose is
+/// on, and the command -h stands for. `levels`: -q and -vv are taken too.
+fn take_options(args: &mut Vec<String>, levels: bool) -> (bool, Option<&'static str>) {
     let (mut verbose, mut cmd_override) = (false, None);
     args.retain(|a| match a.as_str() {
         "-q" | "--quiet" if levels => false,
@@ -392,10 +390,6 @@ fn take_options(args: &mut Vec<String>, levels: bool, version: bool) -> (bool, O
         }
         "-h" | "--help" => {
             cmd_override = Some("help");
-            false
-        }
-        "--version" if version => {
-            cmd_override = Some("version");
             false
         }
         "-v" | "--verbose" => {
@@ -1161,7 +1155,7 @@ impl App {
         let cf = self.cpanfile().ok();
         let mut engine = crate::engine::Engine::with_picker(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: self.perl().clone(), staging: std::path::absolute(tmp.join("perl5")).unwrap_or_else(|_| tmp.join("perl5")) }, Some(picker))?;
         if let Some(s) = snapshot {
-            engine.set_local_index("cpanfile.snapshot", crate::index::PackagesIndex::from_entries(snapshot_packages(s, false).into_iter().map(|(p, (v, path))| (p, v.filter(|v| !v.is_empty()).unwrap_or_else(|| "undef".into()), path))));
+            engine.set_local_index("cpanfile.snapshot", crate::index::PackagesIndex::from_entries(snapshot_packages(s).into_iter().map(|(p, (v, path))| (p, v.filter(|v| !v.is_empty()).unwrap_or_else(|| "undef".into()), path))));
         }
         if let Some(cf) = cf {
             engine.set_cpanfile_options(cf);
@@ -2512,15 +2506,12 @@ pub(crate) fn strip_illegal(e: &str) -> String {
     e.split_once(": ").map(|(_, r)| r.to_string()).unwrap_or_else(|| e.to_string())
 }
 
-/// package -> (version, pathname). `first_wins`: cpm's Snapshot resolver; otherwise the last
-/// dist wins, as Carton::Index (Carton's and Carmel's --mirror-index) has it
-fn snapshot_packages(s: &Snapshot, first_wins: bool) -> BTreeMap<String, (Option<String>, String)> {
+/// package -> (version, pathname). The last dist with a package wins, as Carton::Index
+/// (Carton's and Carmel's --mirror-index) has it
+fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)> {
     let mut m = BTreeMap::new();
     for d in &s.dists {
         for (p, v) in &d.provides {
-            if first_wins && m.contains_key(p) {
-                continue;
-            }
             m.insert(p.clone(), (v.clone(), d.pathname.clone()));
         }
     }

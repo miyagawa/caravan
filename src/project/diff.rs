@@ -27,7 +27,7 @@ impl App {
             [a, b] => (Snapshot::load(Path::new(a))?, Snapshot::load(Path::new(b))?, a.clone()),
             _ => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes] [--code[=MODULE,...]]\n"),
         };
-        let changes = snapshot_changes(&old, &new, true);
+        let changes = snapshot_changes(&old, &new);
         if changes.is_empty() {
             println!("No changes to the snapshot since {against}");
             return Ok(());
@@ -239,9 +239,9 @@ impl SnapshotChange {
 /// (distvname, version, pathname, git commit)
 pub(super) type SideKey = (String, String, String, Option<String>);
 
-/// The dists that differ between two snapshots. `commits`: a dist from git that moved to
-/// another commit is a change too (the main CLI), not only another version (Carmel).
-pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot, commits: bool) -> Vec<SnapshotChange> {
+/// The dists that differ between two snapshots. A dist from git that moved to another
+/// commit is a change too, not only another version.
+pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot) -> Vec<SnapshotChange> {
     // dist name => [old, new] as (distvname, version, pathname); a dist from a url or git
     // has no pathname, so it goes by its snapshot name
     let mut dists: BTreeMap<String, [Option<SideKey>; 2]> = BTreeMap::new();
@@ -250,7 +250,7 @@ pub(super) fn snapshot_changes(old: &Snapshot, new: &Snapshot, commits: bool) ->
         for d in &s.dists {
             let info = d.info();
             let key = if info.dist.is_empty() { d.name.clone() } else { info.dist.clone() };
-            let commit = d.git.as_ref().filter(|_| commits).map(|g| g.rev.clone());
+            let commit = d.git.as_ref().map(|g| g.rev.clone());
             provides.insert((key.clone(), i), d.provides.keys().cloned().collect());
             dists.entry(key).or_default()[i] = Some((info.distvname, info.version, d.pathname.clone(), commit));
         }

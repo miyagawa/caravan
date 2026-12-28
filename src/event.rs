@@ -97,7 +97,7 @@ pub fn hold_summary() {
 pub fn release_summary(print: bool) {
     let held = HELD.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(text) = held.filter(|t| print && !t.is_empty()) {
-        above_line(|| print_to(&text, true));
+        above_line(|| print_err(&text));
     }
 }
 
@@ -132,7 +132,7 @@ pub fn say(text: &str) {
     if !t.ends_with('\n') {
         t.push('\n');
     }
-    above_line(|| print_to(&t, true));
+    above_line(|| print_err(&t));
 }
 
 /// A warning or a note from below the command lines (an index line skipped, a mirror that
@@ -671,7 +671,7 @@ impl Cpanm {
 
     fn out(&self, msg: &str) {
         let _g = self.term.lock().unwrap();
-        print_to(msg, true);
+        print_err(msg);
     }
 
     fn message(&self, level: Level, text: &str) {
@@ -741,7 +741,7 @@ impl Sink for Plain {
             && !text.is_empty()
             && (error || !errors_only())
         {
-            above_line(|| print_to(&text, true));
+            above_line(|| print_err(&text));
         }
     }
 }
@@ -1034,17 +1034,11 @@ pub fn wait_for_writers_on_signal() {
     }
 }
 
-fn print_to(text: &str, stderr: bool) {
+fn print_err(text: &str) {
     unless_interrupted(|| {
-        if stderr {
-            let mut e = std::io::stderr();
-            let _ = e.write_all(text.as_bytes());
-            let _ = e.flush();
-        } else {
-            let mut o = std::io::stdout();
-            let _ = o.write_all(text.as_bytes());
-            let _ = o.flush();
-        }
+        let mut e = std::io::stderr();
+        let _ = e.write_all(text.as_bytes());
+        let _ = e.flush();
     });
 }
 
@@ -1126,7 +1120,7 @@ impl Sink for Live {
             if let Some((text, _)) = main_cli_report_text(ev)
                 && !text.is_empty()
             {
-                above_line(|| print_to(&text, true));
+                above_line(|| print_err(&text));
             }
             return;
         }
@@ -1138,7 +1132,7 @@ impl Sink for Live {
             clear_line();
             st.shown = false;
         }
-        print_to(&text, true);
+        print_err(&text);
     }
 
     fn finish(&self) {
