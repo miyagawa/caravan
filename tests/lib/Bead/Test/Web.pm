@@ -3,7 +3,8 @@ package Bead::Test::Web;
 # (cpan.metacpan.org/, with 02packages), MetaCPAN's release API (fastapi.metacpan.org/v1/release/)
 # with its search (fastapi.metacpan.org/v1/release/_search: the developer releases) and
 # cpanmetadb's history (cpanmetadb.plackperl.org/v1.0/history/). bead reads it in place of
-# the real ones with BEAD_TEST_WEB=DIR (each host a subdirectory).
+# the real ones with BEAD_TEST_WEB=DIR (each host a subdirectory), and CPAN's archive hosts
+# (www.cpan.org, cpan.metacpan.org, backpan.perl.org) serve their own authors/id.
 #
 #   my $web = Bead::Test::Web->new;
 #   $web->release('Bead-Test-Ceiling', '1.0');
@@ -33,7 +34,9 @@ sub mirror { "file://$_[0]{dir}/cpan.metacpan.org" }
 # lists it in the author's CHECKSUMS on www.cpan.org with that mtime; packages => { Pkg => V }
 # adds more packages to it (lib/Pkg.pm), requires => { Module => V } runtime requirements;
 # pod => 1 gives the module POD, so a build with man pages makes one; static => 1 opts in to
-# static install (x_static_install)
+# static install (x_static_install); hosts => [...] the CPAN hosts whose authors/id has the
+# archive (default cpan.metacpan.org, the mirror; www.cpan.org and backpan.perl.org are the
+# others of CPAN's archive chain)
 sub release {
     my($self, $name, $version, %opt) = @_;
     (my $pkg = $name) =~ s/-/::/g;
@@ -57,9 +60,11 @@ sub release {
         (my $f = "lib/$p.pm") =~ s{::}{/}g;
         $tar->add_data("$name-$version/$f", qq{package $p;\nour \$VERSION = "$more{$p}";\n1;\n});
     }
-    my $file = $self->{dir}->child("cpan.metacpan.org/authors/id/$path");
-    $file->parent->mkpath;
-    $tar->write("$file", COMPRESS_GZIP) or die $tar->error;
+    for my $host (@{ $opt{hosts} || ['cpan.metacpan.org'] }) {
+        my $file = $self->{dir}->child("$host/authors/id/$path");
+        $file->parent->mkpath;
+        $tar->write("$file", COMPRESS_GZIP) or die $tar->error;
+    }
 
     # MetaCPAN's release API: its date and what it depends on
     unless ($opt{undated}) {
