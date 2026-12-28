@@ -29,6 +29,9 @@ const CONFIG_KEYS: &[&str] = &[
     "vendorarchexp", "extrasarch", "extraslib",
     // a compiled extension's file name ends in it: a pure-Perl install checks for them
     "dlext",
+    // the extensions perl knows and those it was built with: the core list leaves out the
+    // difference (CORELIST), and its cache goes by them
+    "known_extensions", "extensions",
 ];
 
 /// The oldest target perl any command runs with. Before 5.12 @INC put core ahead of site, so
@@ -494,10 +497,42 @@ print "$from	$Module::CoreList::version{$from}{$m}
 /// The lowest perl from `floor` ($] form) up whose core, and every later perl's, has `module`
 /// at `want` or newer: (that perl, as $] has it: "5.026000"; its core version)
 pub fn first_core_satisfying(perl: &Perl, module: &str, want: &str, floor: &str) -> Option<(String, String)> {
+    // Module::CoreList names it, but this perl was built without it: a later perl's core
+    // wouldn't help here
+    if perl.lacks_extension(module) {
+        return None;
+    }
     let out = Command::new(&perl.path).arg("-e").arg(FIRST_CORE).args([module, want, floor]).env_remove("PERL5LIB").output().ok()?;
     let text = String::from_utf8(out.stdout).ok()?;
     let (p, v) = text.trim_end().split_once('\t')?;
     Some((format!("{:.6}", p.parse::<f64>().ok()?), v.to_string()))
+}
+
+impl Perl {
+    /// `module` belongs to an extension this perl was built without: one Config's
+    /// known_extensions has and its extensions doesn't, or a submodule of one that isn't
+    /// itself built (as CORELIST leaves them out)
+    pub fn lacks_extension(&self, module: &str) -> bool {
+        let names = |k: &str| -> Vec<String> { self.config.get(k).map(|v| v.split_whitespace().map(|e| e.replace(['/', '-'], "::")).collect()).unwrap_or_default() };
+        let built = names("extensions");
+        let gone: Vec<String> = names("known_extensions").into_iter().filter(|e| !built.contains(e)).collect();
+        if gone.is_empty() {
+            return false;
+        }
+        let mut top = module;
+        loop {
+            if built.iter().any(|b| b == top) {
+                return false;
+            }
+            if gone.iter().any(|g| g == top) {
+                return true;
+            }
+            match top.rfind("::") {
+                Some(i) => top = &top[..i],
+                None => return false,
+            }
+        }
+    }
 }
 
 impl CoreList {
@@ -520,7 +555,8 @@ impl CoreList {
             Some((f, m.len(), m.modified().ok(), version))
         });
         let mut h = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname, target, &installed), &mut h);
+        let exts = (perl.config.get("known_extensions"), perl.config.get("extensions"));
+        std::hash::Hash::hash(&(&perl.path, &perl.version, &perl.archname, target, &installed, exts), &mut h);
         let file = crate::cache_dir().join("perl").join(format!("corelist6-{:016x}.tsv", std::hash::Hasher::finish(&h)));
         let text = match std::fs::read_to_string(&file) {
             Ok(t) if t.starts_with("KNOWN\t1") => t,
@@ -1017,6 +1053,22 @@ mod tests {
         assert!(!has(&run(fake, &["5.012+"]), "DB_File"));
         // another perl's list is that perl's
         assert!(has(&run(fake, &["5.012"]), "DB_File"));
+    }
+
+    #[test]
+    fn lacks_extension_is_a_known_extension_not_built() {
+        let mut perl = Perl { path: "perl".into(), version: "5.036000".into(), archname: "x".into(), config: HashMap::new(), inc: vec![] };
+        assert!(!perl.lacks_extension("DB_File"), "no lists: nothing is missing");
+        perl.config.insert("known_extensions".into(), "DB_File Fcntl Hash/Util Hash/Util/FieldHash Compress-Raw-Zlib".into());
+        perl.config.insert("extensions".into(), "Fcntl Hash/Util/FieldHash".into());
+        assert!(perl.lacks_extension("DB_File"));
+        assert!(perl.lacks_extension("DB_File::HASHINFO"), "a submodule");
+        assert!(perl.lacks_extension("Compress::Raw::Zlib"));
+        assert!(perl.lacks_extension("Hash::Util"));
+        assert!(!perl.lacks_extension("Hash::Util::FieldHash"), "built, under one that isn't");
+        assert!(!perl.lacks_extension("Fcntl"));
+        assert!(!perl.lacks_extension("Carp"), "not an extension");
+        assert!(first_core_satisfying(&perl, "DB_File", "99", "5.012").is_none(), "no later perl to suggest");
     }
 
     #[test]

@@ -137,8 +137,9 @@ pub(crate) fn inputs_with(ctx: &Ctx, snapshot: Option<&[u8]>) -> serde_json::Val
 
 /// env.json's `version`: raised when what it records for exec changes meaning, so an install
 /// from an older bead is installed again (`Stale::Older`). 2: `hide_inc` has the vendor dirs.
-/// 3: a pin this perl's core has newer is left to core.
-pub(crate) const ENV_VERSION: u64 = 3;
+/// 3: a pin this perl's core has newer is left to core. 4: a module of an extension this perl
+/// was built without (DB_File) isn't counted as core, so it's installed.
+pub(crate) const ENV_VERSION: u64 = 4;
 
 /// This cpanfile's env.json, parsed; None when there's none (or it isn't JSON)
 pub(crate) fn read_env(ctx: &Ctx) -> Option<serde_json::Value> {
@@ -278,7 +279,7 @@ pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
         Some(Stale::Features) => format!("{} have changed", ctx.features_source()),
         Some(Stale::Older) => {
             let flag = p.flag();
-            eprintln!("! {} is from an older bead, which left more of the system perl's dirs on @INC; run `bead install{flag}` (or `bead run{flag}`, which installs first) to update it.", p.env_json().strip_prefix(ctx.root()).map_or_else(|_| p.env_json(), Path::to_path_buf).display());
+            eprintln!("! {} is from an older bead, which may have left more of the system perl's dirs on @INC or counted as core a module this perl was built without; run `bead install{flag}` (or `bead run{flag}`, which installs first) to update it.", p.env_json().strip_prefix(ctx.root()).map_or_else(|_| p.env_json(), Path::to_path_buf).display());
             return;
         }
         Some(Stale::PurePerl(true, from)) => format!("{} asks for pure-Perl builds", crate::context::pure_perl_source(from)),
