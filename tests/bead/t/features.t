@@ -4,6 +4,7 @@
 # bead install drops it. Carmel has no features: bead install ignored them before.
 use strict;
 use Test::More;
+use version;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
 
@@ -60,11 +61,13 @@ my $range = cli();
 $range->write_cpanfile("requires 'File::pushd';\nfeature 'foo', 'x' => sub {\n    requires 'Data::Section::Simple';\n    requires 'File::pushd', '< 1.014';\n};\n");
 $range->run_ok("install");
 my ($pushd, $dss) = split ' ', $versions->($range, "File::pushd", "Data::Section::Simple");
-ok $pushd < 1.014, "the feature's range for File::pushd, without --feature too ($pushd)";
+isnt $pushd, "none", "File::pushd is on \@INC";
+ok(version->parse($pushd) < version->parse("1.014"), "the feature's range for File::pushd, without --feature too ($pushd)");
 is $dss, "none", "Data::Section::Simple isn't on \@INC";
 $range->run_ok("install", "--feature", "foo");
 ($pushd, $dss) = split ' ', $versions->($range, "File::pushd", "Data::Section::Simple");
-ok $pushd < 1.014, "--feature foo: File::pushd < 1.014 ($pushd)";
+isnt $pushd, "none", "--feature foo: File::pushd is on \@INC";
+ok(version->parse($pushd) < version->parse("1.014"), "--feature foo: File::pushd < 1.014 ($pushd)");
 isnt $dss, "none", "and Data::Section::Simple";
 
 done_testing;

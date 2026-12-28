@@ -299,14 +299,20 @@ subtest 'bead lib install' => sub {
     }
 
     # the shell's PERL_MM_OPT and PERL_MB_OPT together, for a dist with a fallback (from
-    # cpm's 33_pureperl_only.t)
+    # cpm's 33_pureperl_only.t). A home with nothing built yet, so the build is this run's
     my $lib3 = File::Temp::tempdir(CLEANUP => 1);
+    my $cold = cli(clean => 1);
+    my $cold_home = Path::Tiny::path({ $cold->_env }->{BEAD_HOME});
     {
         local $ENV{PERL_MM_OPT} = "PUREPERL_ONLY=1";
         local $ENV{PERL_MB_OPT} = "--pureperl-only";
-        $app->run("lib", "install", "-L", $lib3, "Bead::Test::PPFallback");
-        is $app->exit_code, 0, "PERL_MM_OPT and PERL_MB_OPT" or diag $app->stderr;
+        $cold->run("lib", "install", "-L", $lib3, "Bead::Test::PPFallback");
+        is $cold->exit_code, 0, "PERL_MM_OPT and PERL_MB_OPT" or diag $cold->stderr;
     }
+    my @builds = glob "$cold_home/builds/*/LOCAL/Bead-Test-PPFallback-1";
+    is scalar(@builds), 1, "... one build" or diag "@builds";
+    like $builds[0], $pp_repo, "... in the -pp artifact repository";
+    ok !-e $so->(Path::Tiny::path($builds[0]), 'PPFallback', 'Bead::Test::PPFallback'), "... pure-Perl";
     ok -f "$lib3/lib/perl5/Bead/Test/PPFallback.pm", "... installs";
     ok !glob("$lib3/lib/perl5/*/auto/Bead/Test/PPFallback/*.$dlext"), "... with no compiled extension";
 };

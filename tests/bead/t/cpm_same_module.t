@@ -75,9 +75,12 @@ subtest older_in_index => sub {
     is installed_version($lib, "Parallel-Pipes"), "0.102";
 
     my $repo = cpan_index($app, "repo", "Parallel::Pipes 0.101 S/SK/SKAJI/Parallel-Pipes-0.101.tar.gz");
+    my @before = stat $install_json->($lib);
     $app->run("lib", "install", "-L", "older", "-i", $repo, "Parallel::Pipes");
     is $app->exit_code, 0 or diag $app->stderr;
     is installed_version($lib, "Parallel-Pipes"), "0.102", "keeps 0.102";
+    my @after = stat $install_json->($lib);
+    is "@after[1,9]", "@before[1,9]", "and doesn't install it again";
     is_deeply [ sort keys %{ installed($lib) } ], [ "Parallel-Pipes-0.102" ];
 };
 
