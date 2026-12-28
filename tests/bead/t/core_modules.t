@@ -206,4 +206,13 @@ subtest "requires 'perl': core as that perl has it" => sub {
     ok !$old->dir->child('cpanfile.snapshot')->exists, "and no snapshot is written";
 };
 
+# requires 'perl' sets the floor the snapshot is for: Carp is 1.40 in perl 5.24, so `Carp
+# 1.45` pins CPAN's Carp, even on a perl whose own core Carp is newer than that release
+subtest "a core module older than the requirement on the floor perl" => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.024';\nrequires 'Carp', '1.45';\n");
+    $app->run_ok("install");
+    like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Carp-1\.\d+$/m, "the snapshot pins CPAN's Carp";
+};
+
 done_testing;
