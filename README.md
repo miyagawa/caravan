@@ -9,7 +9,7 @@ Caravan builds distributions in parallel, shares builds across projects, and dow
 ## Highlights
 
 - One binary that installs modules, manages projects, and manages perls, in place of cpanm, cpm, Carton, and Carmel. It needs no CPAN modules to run.
-- [17 times faster](#speed) than `cpanm -L`, and about 5 times faster than `cpm`, installing Dist::Zilla from scratch.
+- [16 times faster](#speed) than `cpanm -L`, and about 5 times faster than `cpm`, installing Dist::Zilla from scratch.
 - [Manages projects](#projects) with `cpanfile` and `cpanfile.snapshot`, in the formats Carton and Carmel use, plus SHA-256 checksums for every archive.
 - Builds each release once and reuses the build in every project on the same perl.
 - [Runs scripts](#scripts) that list their own modules in POD.
@@ -23,12 +23,12 @@ Caravan is maintained by Tatsuhiko Miyagawa, the author of cpanm, Carton, and Ca
 
 ## Speed
 
-Installing Dist::Zilla and its dependencies from scratch took **3.4 seconds** with `caravan install`: 17 times faster than `cpanm -L` and about 5 times faster than `cpm`. These measurements used an Apple M5 Max (18 CPUs), perl 5.34.1 for every tool, and tests off. Each time is the median of three runs.
+Installing Dist::Zilla and its dependencies from scratch took **3.6 seconds** with `caravan install`: 16 times faster than `cpanm -L` and about 5 times faster than `cpm`. These measurements used an Apple M5 Max (18 CPUs), perl 5.34.1 for every tool, and tests off. Each time is the median of three runs.
 
 | Seconds | caravan install | cpanm -L | cpm | carmel |
 |---|---:|---:|---:|---:|
-| Nothing downloaded or built | 3.4 | 58.2 | 17.9 | 60.2 |
-| Fresh checkout, already built | < 0.1 | 58.2\* | 2.1 | 0.5 |
+| Nothing downloaded or built | 3.6 | 58.2 | 18.0 | 61.5 |
+| Fresh checkout, already built | < 0.1 | 58.2\* | 2.2 | 0.5 |
 
 \* cpanm doesn't reuse builds, so it builds everything again. Times are rounded to 0.1 seconds.
 
