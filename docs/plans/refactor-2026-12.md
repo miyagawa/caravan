@@ -4,7 +4,7 @@ Written against master at 93681c7. Line numbers refer to that commit.
 
 ## Why now
 
-The engine (`src/engine.rs`) was written to be cpanm, cpm, Carton and Carmel at once. Those front ends are aliases now (`src/alias.rs`): each turns its arguments into a main-CLI command line. Only two callers build an engine: a project's builder (`App::engine_options`, `src/project.rs`) and `bead lib install` / `bead lib look` (`src/lib_install.rs`; `bead tool` and script environments go through it). Both build into the artifact repository and install from it afterwards. The engine still carries the other way of working, cpanm's: install each dist into a lib as it's built and ask the lib what's there.
+The engine (`src/engine.rs`) was written to be cpanm, cpm, Carton and Carmel at once. Those front ends are aliases now (`src/alias.rs`): each turns its arguments into a main-CLI command line. Only two callers build an engine: a project's builder (`App::engine_options`, `src/project.rs`) and `bead lib install` / `bead lib look` (`src/lib_install.rs`). `bead tool install` and script environments run the project CLI (`script::install_quietly`), so they use the project builder. Both build into the artifact repository and install from it afterwards. The engine still carries the other way of working, cpanm's: install each dist into a lib as it's built and ask the lib what's there.
 
 ## What the survey found
 
