@@ -323,8 +323,6 @@ impl Engine {
     }
 
     fn task_done(&self, id: TaskId, outcome: DepOutcome) {
-        // its lines before what its waiters (and the run's end) write
-        self.log.end_block(id as u64);
         self.finish(id, outcome);
         self.sched.lock().live -= 1;
         self.sched.cv.notify_all();

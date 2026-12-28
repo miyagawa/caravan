@@ -106,10 +106,6 @@ pub struct Options {
     pub auto_cleanup: u64,
     /// the caller reports what was installed (the main CLI)
     pub no_summary: bool,
-    /// build.log as cpanm-reporter reads cpanm's (`bead cpanm`): each dist's lines in one
-    /// block, `Entering Foo-1.0` relative to the work directory, which links each unpacked
-    /// dist under its own name (`latest-build/Foo-1.0/MYMETA.json`)
-    pub cpanm_log: bool,
     /// the main CLI's renderers, by `event::verbosity` (the status line on a terminal, a
     /// summary otherwise, cpanm's step lines with -v), or a front end's (cpanm's lines);
     /// and whose wording the engine's own errors take (`Ui::full_stop`)
@@ -201,7 +197,6 @@ impl Default for Options {
             scan_requirements: false,
             auto_cleanup: 7,
             no_summary: false,
-            cpanm_log: false,
             ui: crate::event::Ui::Compat,
             fetch_failures_explained: false,
             save_dists: None,

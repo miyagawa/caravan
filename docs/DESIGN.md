@@ -131,7 +131,7 @@ project_state.rs        .bead/env.json state and staleness checks
 audit.rs                CPAN Security Group advisory feeds, version matching, [[audit.ignore]]
 distroprefs.rs          CPAN.pm YAML distroprefs matching, patching, and build keys
 event.rs                typed Event/Step enums, verbosity/UI modes, Cpanm/Live/Plain/Json renderers
-log.rs                  build.log writer, per-dist block buffering (cpanm-reporter), env redaction
+log.rs                  build.log writer, env redaction
 sync.rs                 priority semaphore and concurrency primitives
 atomic.rs               atomic file writes, multi-file publish, file and directory flocks
 platform.rs             what differs by OS, behind one API; Windows-invalid file names, retry
@@ -618,7 +618,7 @@ Unknown keys fail with `path:line`. Keys that weaken security (`no-integrity`, `
 
 The engine doesn't print. It emits typed `event::Event` values through `log::Job` (`Resolved { module, dist, pathname, uri }`, `Working`, `Started(Step)`, `Ended`, `Failed`, `UsingArtifact`, `WaitingForBuild`, `Finished`, `Message`, plus typed lookup events `Resolving`, `ResolveFailed`, `Satisfied`). Post-engine lines (`Installed`, `Summary`, `RolledOut`, `Failures`) go through `event::report(verbose, ui, ev)`, outside any job (job 0), and don't enter `build.log`.
 
-- **`build.log` (`log.rs`)**: Always written in `cpanm` text format, whatever the renderer. After the header, `Engine::run_header` logs redacted settings and relevant env vars (`log::env_for_log`, stripping URL credentials and secret-like values). For `bead cpanm` (`Options::cpanm_log`), `Logger::in_blocks` buffers each task's lines (`TaskScope` / `log::set_block`) and flushes them on task completion so dependencies precede dependents and parallel builds do not interleave, matching `cpanm-reporter`'s layout (`Entering Foo-1.0`, `latest-build/Foo-1.0/`). The first line names bead, not cpanm, so the stock `cpanm-reporter` rejects it.
+- **`build.log` (`log.rs`)**: Always written in `cpanm` text format, whatever the renderer. After the header, `Engine::run_header` logs redacted settings and relevant env vars (`log::env_for_log`, stripping URL credentials and secret-like values).
 - **Renderers (`event.rs`)**:
   - `Cpanm`: used by `cpanm`, `carmel`, `carton`, and main CLI `-v` (step lines) and `-vv` (the commands' output too).
   - `Live`: main CLI on a terminal (`event::live_wanted`), redrawing one stderr status line every 80ms; cleared on `Sink::finish`, `event::above_line`, and signals.

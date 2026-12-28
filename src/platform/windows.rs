@@ -434,19 +434,6 @@ pub fn sleep_1ms_raw() {
     std::thread::sleep(std::time::Duration::from_millis(1));
 }
 
-/// An open file, as the handler writes to it: its handle
-pub type RawFile = isize;
-
-pub fn raw_file(f: &File) -> RawFile {
-    f.as_raw_handle() as isize
-}
-
-pub fn write_raw(f: RawFile, b: &[u8]) {
-    let mut done = 0u32;
-    // SAFETY: a handle open for the run, a live buffer
-    unsafe { wfs::WriteFile(f as HANDLE, b.as_ptr(), b.len() as u32, &mut done, std::ptr::null_mut()) };
-}
-
 /// A path made ready for the handler
 pub struct RawPath(PathBuf);
 

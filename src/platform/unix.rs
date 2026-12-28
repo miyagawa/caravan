@@ -218,21 +218,6 @@ pub fn sleep_1ms_raw() {
     unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
 }
 
-/// An open file, as the handler writes to it
-pub type RawFile = std::os::fd::RawFd;
-
-pub fn raw_file(f: &File) -> RawFile {
-    f.as_raw_fd()
-}
-
-/// In the handler: write(2) to a file that's open for the run
-pub fn write_raw(f: RawFile, b: &[u8]) {
-    // SAFETY: write(2), which is async-signal-safe, of a live buffer
-    unsafe {
-        libc::write(f, b.as_ptr().cast(), b.len());
-    }
-}
-
 /// A path made ready for the handler, which may only make system calls: a C string
 pub struct RawPath(CString);
 

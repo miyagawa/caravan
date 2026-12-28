@@ -1,10 +1,7 @@
 //! build.log and the jobs' events. A job's events go through its Logger: their text into
 //! build.log, and to the renderer (src/event.rs) for the terminal. A command's output goes
 //! into build.log as it arrives, whole lines at a time (runner.rs), so what a step printed
-//! is there even when the step never closes its output; parallel builds' lines interleave,
-//! except in a log written in blocks (`bead cpanm`'s, `Logger::in_blocks`): there each task's
-//! lines are held and written together when it's done, one block per dist, as cpanm-reporter
-//! reads cpanm's log.
+//! is there even when the step never closes its output; parallel builds' lines interleave.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -52,93 +49,19 @@ pub struct Logger {
     file: Arc<Mutex<File>>,
     pub verbose: bool,
     sink: Box<dyn Sink>,
-    /// the tasks' held lines, when the log is written in blocks
-    blocks: Option<Arc<Mutex<Blocks>>>,
-}
-
-/// The lines of the tasks not done yet, by task, and the tasks whose block is written (what
-/// a process a step left running prints after that goes straight into the log)
-#[derive(Default)]
-struct Blocks {
-    open: std::collections::BTreeMap<u64, Vec<u8>>,
-    closed: std::collections::HashSet<u64>,
-}
-
-thread_local! {
-    /// the task whose lines this thread writes (engine.rs's TaskScope)
-    static BLOCK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-}
-
-/// Make `task` the one this thread's log lines belong to; returns the one before
-pub fn set_block(task: Option<u64>) -> Option<u64> {
-    BLOCK.replace(task)
-}
-
-/// The blocked log's held lines and its file descriptor, for the signal handler
-static SIGNAL_BLOCKS: Mutex<Option<(Arc<Mutex<Blocks>>, crate::platform::RawFile)>> = Mutex::new(None);
-
-/// On a fatal signal (runner.rs's handler): the unfinished tasks' lines go into build.log
-/// rather than nowhere. Only non-blocking locks and write(2), as the handler may have
-/// interrupted a thread holding either lock; then the lines are lost.
-pub fn flush_blocks_on_signal() {
-    let Ok(g) = SIGNAL_BLOCKS.try_lock() else { return };
-    let Some((blocks, fd)) = g.as_ref() else { return };
-    let Ok(b) = blocks.try_lock() else { return };
-    const CUT: &[u8] = b"-> (interrupted: the lines of a dist that wasn't done)\n";
-    for buf in b.open.values().filter(|b| !b.is_empty()) {
-        // write(2), which is async-signal-safe, of buffers the held lock keeps alive, to
-        // the log's fd, open for the run
-        crate::platform::write_raw(*fd, buf);
-        crate::platform::write_raw(*fd, CUT);
-    }
 }
 
 impl Logger {
     /// `ui`: the main CLI's renderers (the status line on a terminal) or a front end's
     pub fn new(path: &Path, quiet: bool, verbose: bool, ui: crate::event::Ui) -> std::io::Result<Logger> {
         let file = OpenOptions::new().create(true).write(true).truncate(true).open(path)?;
-        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink: crate::event::sink(quiet, verbose, ui), blocks: None })
-    }
-
-    /// Write each task's lines as one block when it's done (`end_block`), not as they come,
-    /// so parallel builds don't interleave (cpanm-reporter reads a dist's lines in a row).
-    /// Lines written outside any task (the header, the end of the run) go in at once.
-    pub fn in_blocks(mut self) -> Logger {
-        let blocks = Arc::new(Mutex::new(Blocks::default()));
-        let fd = crate::platform::raw_file(&self.file.lock().unwrap());
-        *SIGNAL_BLOCKS.lock().unwrap() = Some((blocks.clone(), fd));
-        self.blocks = Some(blocks);
-        self
+        Ok(Logger { path: path.to_path_buf(), file: Arc::new(Mutex::new(file)), verbose, sink: crate::event::sink(quiet, verbose, ui) })
     }
 
     /// The run is over: a status line is cleared, so what's printed next starts on a clean
-    /// line; lines of a task that didn't end are written
+    /// line
     pub fn finish(&self) {
-        self.flush_blocks();
         self.sink.finish();
-    }
-
-    /// `task` is done: its lines go into build.log, together
-    pub fn end_block(&self, task: u64) {
-        let Some(blocks) = &self.blocks else { return };
-        let mut b = blocks.lock().unwrap();
-        b.closed.insert(task);
-        if let Some(buf) = b.open.remove(&task) {
-            // under the blocks' lock, so a late line of the same task comes after them
-            let _ = self.file.lock().unwrap().write_all(&buf);
-        }
-    }
-
-    /// Write the lines of every task not done yet (an early end of the run), in task order
-    fn flush_blocks(&self) {
-        let Some(blocks) = &self.blocks else { return };
-        let mut b = blocks.lock().unwrap();
-        let open = std::mem::take(&mut b.open);
-        let mut f = self.file.lock().unwrap();
-        for (task, buf) in open {
-            b.closed.insert(task);
-            let _ = f.write_all(&buf);
-        }
     }
 
     /// Raw text into build.log only (a command's output, notes for the log), passwords in
@@ -149,24 +72,13 @@ impl Logger {
     }
 
     fn write(&self, b: &[u8]) {
-        if let Some(blocks) = &self.blocks
-            && let Some(task) = BLOCK.get()
-        {
-            let mut bl = blocks.lock().unwrap();
-            if !bl.closed.contains(&task) {
-                bl.open.entry(task).or_default().extend_from_slice(b);
-                return;
-            }
-        }
         let _ = self.file.lock().unwrap().write_all(b);
     }
 
     /// A handle that writes into build.log from another thread, one that may outlive the
-    /// step it reads for (runner.rs: a process the step left running keeps printing); into
-    /// this thread's task's block, when the log has them
+    /// step it reads for (runner.rs: a process the step left running keeps printing)
     pub fn stream(&self) -> LogStream {
-        let block = self.blocks.clone().zip(BLOCK.get());
-        LogStream { file: self.file.clone(), block }
+        LogStream { file: self.file.clone() }
     }
 
     /// An event: its text into build.log, and to the renderer, with passwords and tokens in
@@ -251,30 +163,16 @@ impl Logger {
     }
 }
 
-impl Drop for Logger {
-    fn drop(&mut self) {
-        self.flush_blocks();
-    }
-}
-
 /// build.log, for a step's output read on its own thread (`Logger::stream`)
 #[derive(Clone)]
 pub struct LogStream {
     file: Arc<Mutex<File>>,
-    block: Option<(Arc<Mutex<Blocks>>, u64)>,
 }
 
 impl LogStream {
     pub fn write(&self, b: &[u8]) {
         if b.is_empty() {
             return;
-        }
-        if let Some((blocks, task)) = &self.block {
-            let mut bl = blocks.lock().unwrap();
-            if !bl.closed.contains(task) {
-                bl.open.entry(*task).or_default().extend_from_slice(b);
-                return;
-            }
         }
         let _ = self.file.lock().unwrap().write_all(b);
     }
@@ -547,33 +445,6 @@ mod tests {
             env_for_log(env.iter().map(|(k, v)| (k.to_string(), v.to_string()))),
             vec!["BEAD_COOLDOWN_EXEMPT (value not shown)", "BEAD_DISABLE=make-j", "BEAD_GITHUB_TOKEN (value not shown)", "PERL_CPANM_OPT=--notest --mirror http://m/", "PERL_MM_OPT=INSTALL_BASE=/x"]
         );
-    }
-
-    #[test]
-    fn blocks_are_written_whole_when_their_task_ends() {
-        let path = std::env::temp_dir().join(format!("bead-log-blocks-{}.log", std::process::id()));
-        let log = Logger::new(&path, true, false, crate::event::Ui::Compat).unwrap().in_blocks();
-        log.log("header\n");
-        set_block(Some(1));
-        log.log("a1\n");
-        let a = log.stream();
-        set_block(Some(2));
-        log.log("b1\n");
-        a.write(b"a2\n");
-        log.log("b2\n");
-        set_block(None);
-        log.log("outside\n");
-        log.end_block(2);
-        log.end_block(1);
-        // a block's late line, after it's written, goes straight in
-        a.write(b"a3\n");
-        set_block(Some(3));
-        log.log("never ended\n");
-        set_block(None);
-        log.finish();
-        let text = std::fs::read_to_string(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(text, "header\noutside\nb1\nb2\na1\na2\na3\nnever ended\n");
     }
 
     #[test]

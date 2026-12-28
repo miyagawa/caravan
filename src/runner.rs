@@ -219,7 +219,6 @@ fn forward_signal() {
     } else {
         restore_now(nl);
     }
-    crate::log::flush_blocks_on_signal();
 }
 
 pub fn install_signal_handlers() {

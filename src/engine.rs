@@ -191,12 +191,11 @@ pub(crate) fn git_ls_remote(url: &str, git_ref: Option<&str>) -> Result<Option<S
 
 /// Sets this thread's task and urgency, and puts the old ones back when dropped (a dependency
 /// installed inline runs on its parent's thread).
-/// The task is the one build.log's lines go to, when it's written in blocks.
-struct TaskScope(Option<TaskId>, bool, Option<u64>);
+struct TaskScope(Option<TaskId>, bool);
 
 impl TaskScope {
     fn enter(task: Option<TaskId>, urgent: bool) -> TaskScope {
-        TaskScope(CUR_TASK.replace(task), URGENT.replace(urgent), crate::log::set_block(task.map(|t| t as u64)))
+        TaskScope(CUR_TASK.replace(task), URGENT.replace(urgent))
     }
 }
 
@@ -204,7 +203,6 @@ impl Drop for TaskScope {
     fn drop(&mut self) {
         CUR_TASK.set(self.0);
         URGENT.set(self.1);
-        crate::log::set_block(self.2);
     }
 }
 
@@ -624,7 +622,6 @@ impl Engine {
         let base = new_work_dir(&home.join("work"), now)?;
         let log_path = base.join("build.log");
         let log = Logger::new(&log_path, opts.quiet, opts.verbose, opts.ui)?;
-        let log = if opts.cpanm_log { log.in_blocks() } else { log };
         let latest = home.join("latest-build");
         let _ = crate::platform::remove_link(&latest);
         let _ = crate::platform::symlink_dir(&base, &latest);
@@ -712,31 +709,6 @@ impl Engine {
         let cc_cache_dir = e.cache_dir.clone();
         e.start_cc_probe(&cc_cache_dir);
         Ok(e)
-    }
-
-    /// How build.log's `Entering` line names an unpacked dist: its path; for `bead cpanm`,
-    /// as cpanm does, its directory's name in the work directory (`Foo-1.0`), which then
-    /// links to it, so `latest-build/Foo-1.0/MYMETA.json` is there for cpanm-reporter. A
-    /// directory outside the work directory (a local one) keeps its path, as in cpanm.
-    fn entering(&self, dir: &Path) -> String {
-        if self.opts.cpanm_log
-            && let Ok(rel) = dir.strip_prefix(&self.base)
-            && let Some(name) = dir.file_name()
-        {
-            let link = self.base.join(name);
-            if link.as_path() == dir {
-                return name.to_string_lossy().into_owned();
-            }
-            // a dist unpacked again (an older release, another archive of the same name):
-            // the name stands for the last one, as cpanm's directory would
-            if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
-                let _ = crate::platform::remove_link(&link);
-            }
-            if crate::platform::symlink_dir(rel, &link).is_ok() {
-                return name.to_string_lossy().into_owned();
-            }
-        }
-        dir.display().to_string()
     }
 
     /// What build.log records of the run after its first lines (cpanminus #495): the command
@@ -1577,7 +1549,7 @@ impl Engine {
                 }
             }
         }
-        job.chat(&format!("Entering {}\n", self.entering(&dir)));
+        job.chat(&format!("Entering {}\n", dir.display()));
 
         // cpanm --look: a shell in the unpacked distribution
         if self.opts.cmd == Cmd::Look {
