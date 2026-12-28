@@ -499,6 +499,10 @@ struct App {
     /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
     /// its next run resolves them afresh
     full_update: std::cell::Cell<bool>,
+    /// bead add and bead remove: the cpanfile as it was before the command's edit (None:
+    /// there was none), for what its requirements reached in the old snapshot
+    /// (`keep_test_orphans`)
+    cpanfile_before: std::cell::RefCell<Option<Vec<u8>>>,
     /// lock-test-deps: module -> the dists whose tests ask for it, in the last walk
     test_asked: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// `bead test-deps`: the project's snapshot, whose versions the test requirements it
@@ -563,7 +567,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), cpanfile_before: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1500,6 +1504,7 @@ impl App {
                 bail!("{}\n", e.trim_end());
             }
         }
+        *self.cpanfile_before.borrow_mut() = old.as_ref().map(|o| o.bytes.clone());
         let res = self.cmd_install(&[]);
         drop(guard);
         if res.is_err() {
@@ -2112,6 +2117,7 @@ impl App {
         }
         let mut kept = self.keep_core_pins(&mut snap);
         kept.extend(self.keep_other_platform_pins(&mut snap));
+        kept.extend(self.keep_test_orphans(&mut snap));
         // a release that needs a newer perl than the cpanfile allows breaks the snapshot
         // there: the snapshot as it's written, the pins it keeps from the old one included
         if let Some(min) = self.min_perl() {
@@ -2244,18 +2250,82 @@ impl App {
     /// cpanfile that branches on `$^O` asks for elsewhere. One perl evaluates them all. Not
     /// what it requires here as well: this machine resolved those.
     fn other_os_requirements(&self) -> Vec<(String, String)> {
+        let here = self.perl().cfg("osname");
+        let evals = self.requirements_by_os(&self.cpanfile_path());
+        let own: HashSet<&(String, String)> = evals.iter().filter(|(o, _)| o == here).flat_map(|(_, r)| r).collect();
+        evals.iter().filter(|(o, _)| o != here).flat_map(|(_, r)| r).filter(|w| !own.contains(w)).cloned().collect()
+    }
+
+    /// What the cpanfile at `path` requires (runtime, test and develop, every feature's) on
+    /// each OS: this one first, then the others of darwin, linux and MSWin32. One perl
+    /// evaluates them all; an OS whose evaluation fails is left out.
+    fn requirements_by_os(&self, path: &Path) -> Vec<(String, Vec<(String, String)>)> {
         let perl = self.perl();
         let here = perl.cfg("osname");
         let os: Vec<&str> = std::iter::once(here).chain(["darwin", "linux", "MSWin32"].into_iter().filter(|o| *o != here)).collect();
-        let Ok(evals) = CpanFile::load_for_os(&self.cpanfile_path(), &perl.path, &os) else { return vec![] };
+        let Ok(evals) = CpanFile::load_for_os(path, &perl.path, &os) else { return vec![] };
         let requires = |cf: &CpanFile| -> Vec<(String, String)> {
             let feats: Vec<String> = cf.features.iter().map(|f| f.name.clone()).collect();
             // a conflict here is this OS's too, and reported where it's resolved
             let Ok(prereqs) = cf.prereqs_with(&feats) else { return vec![] };
             ["runtime", "test", "develop"].into_iter().filter_map(|phase| prereqs.get(phase, "requires")).flat_map(|m| m.iter().map(|(m, r)| (m.clone(), r.clone()))).collect()
         };
-        let own: HashSet<(String, String)> = evals.iter().filter(|(o, _)| o == here).flat_map(|(_, cf)| requires(cf)).collect();
-        evals.iter().filter(|(o, _)| o != here).flat_map(|(_, cf)| requires(cf)).filter(|w| !own.contains(w)).collect()
+        evals.iter().map(|(o, cf)| (o.clone(), requires(cf))).collect()
+    }
+
+    /// lock-test-deps: the old snapshot's test-only entries that another OS needs. A
+    /// dist's test requirements can depend on the OS, no entry records a test edge, and this
+    /// machine's walk doesn't reach them, so nothing else would keep them.
+    ///
+    /// They're among the old snapshot's orphans: the entries nothing reaches, starting from
+    /// what the cpanfile requires on any OS and following the requirements the old snapshot
+    /// records. Those are the test-only entries: this OS's, another's, and ones nothing needs
+    /// any more, which can't be told apart. An orphan this run didn't pin is kept, with
+    /// what it requires, unless the new snapshot has another release of one of its modules.
+    /// A requirement `bead add` or `bead remove` just took out of the cpanfile still counts
+    /// as reaching what it reached, so the dists it leaves behind go; after a cpanfile
+    /// edited by hand they stay until a full `bead update`, which keeps no orphan: the other
+    /// OS pins its own again on its next install. Returns the kept pathnames.
+    fn keep_test_orphans(&self, snap: &mut Snapshot) -> Vec<String> {
+        if !self.ctx.lock_test_deps() || self.full_update.get() {
+            return vec![];
+        }
+        let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
+        let candidates: Vec<&SnapshotDist> = old.dists.iter().filter(|d| !snap.dists.iter().any(|n| n.name == d.name)).collect();
+        if candidates.is_empty() {
+            return vec![];
+        }
+        // what the cpanfile reaches in the old snapshot, on any OS
+        let mut todo: Vec<String> = self.requirements_by_os(&self.cpanfile_path()).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m).collect();
+        if let Some(bytes) = self.cpanfile_before.borrow().as_ref() {
+            let tmp = bead_home().join("tmp").join(format!("cpanfile-before-{}", std::process::id()));
+            if tmp.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&tmp, bytes).is_ok() {
+                todo.extend(self.requirements_by_os(&tmp).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m));
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
+        let mut reached: HashSet<&str> = HashSet::new();
+        while let Some(m) = todo.pop() {
+            if let Some(d) = old.find_module(&m)
+                && reached.insert(d.name.as_str())
+            {
+                todo.extend(d.requirements.keys().cloned());
+            }
+        }
+        let mut kept = vec![];
+        let mut wants = vec![];
+        let mut rest = vec![];
+        for d in candidates {
+            if reached.contains(d.name.as_str()) || d.provides.keys().any(|p| snap.find_module(p).is_some()) {
+                rest.push(d);
+                continue;
+            }
+            wants.extend(d.requirements.iter().map(|(m, r)| (m.clone(), r.clone())));
+            snap.add(d.clone());
+            kept.push(d.pathname.clone());
+        }
+        kept.extend(keep_reached(rest, wants, snap));
+        kept
     }
 
     /// The main CLI: `.bead/env.json` and Bead/Setup.pm for these runtime artifacts,
