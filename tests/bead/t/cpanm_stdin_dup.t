@@ -9,6 +9,9 @@ use Bead::Test::LibDir;
 my $app = cli(own_home => 1);
 my $lib = $app->dir->child("lib");
 
+# its dependencies come first, without their tests, as the original's perl had them: the -t
+# install reuses their builds and tests only HTTP-Request-AsCGI
+$app->run_ok("lib", "install", "-L", "deps", "Class::Accessor", "HTTP::Message", "URI");
 $app->run("lib", "install", "-t", "-L", "lib", "HTTP::Request::AsCGI");
 is $app->exit_code, 0 or diag $app->stderr;
 ok installed_version($lib, "HTTP-Request-AsCGI"), "HTTP-Request-AsCGI installed";
