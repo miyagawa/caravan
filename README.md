@@ -367,14 +367,17 @@ Use `export BEAD_COOLDOWN=3d` across commands or `cooldown = "3d"` in `bead.toml
 
 ### Git, URL, and local sources
 
-Override a dependency's source directly with `bead add` (use `Module::Name=SOURCE` when bead cannot guess the main module):
+Take a module from somewhere other than the index with `MODULE@SOURCE`:
 
 ```sh
-bead add ETHER/Try-Tiny-0.29.tar.gz                 # Exact CPAN archive
-bead add ./patches/Try-Tiny-0.32-patched.tar.gz     # Local archive
-bead add Try::Tiny=./my-fork                        # Local directory
-bead add https://github.com/me/Try-Tiny.git@fix-x   # Git repo (@ref or --ref)
+bead add Try::Tiny@dist:ETHER/Try-Tiny-0.29.tar.gz              # Exact CPAN archive, by PAUSE path
+bead add Try::Tiny@./patches/Try-Tiny-0.32-patched.tar.gz       # Local archive
+bead add Try::Tiny@../my-fork                                   # Local directory
+bead add Try::Tiny@https://example.org/Try-Tiny-0.32.tar.gz     # Archive URL
+bead add Try::Tiny@git+https://github.com/me/Try-Tiny.git#fix-x # Git repo, at a ref
 ```
+
+The module name is required, and bead checks that the source provides it before building. A local source is written as a path (`./`, `../`, `/`, `~/`): a bare word is always a module, so `lib` is the lib pragma even with a `lib/` directory here, and `vendor/X.tar.gz` or `AUTHOR/X.tar.gz` is an error that suggests `./vendor/X.tar.gz` or `dist:AUTHOR/X.tar.gz`. A path is a path, not a URI: `%20` in it is literal. Git takes pip's and npm's `git+` form (`git+https://`, `git+ssh://`, `git+file://`, `git+git@host:path`), with the ref after `#`. `bead lib install` and `bead lib look` take the same sources, alone or as `MODULE@SOURCE`.
 
 In `cpanfile`, these correspond to `dist =>`, `url => 'file:...'`, and `git => ..., ref => ...`. bead records the resolved Git commit in `cpanfile.snapshot` so `--frozen` builds the exact commit everywhere; `bead update MODULE` advances it. Local directories rebuild automatically when files change.
 
@@ -384,7 +387,7 @@ For per-distribution build flags, add `configure_args` and `env` to the `require
 
 `bead cpanm`, `bead cpm`, `bead carton`, and `bead carmel` are compatibility front ends for existing scripts and workflows. You can also symlink `cpanm`, `cpm`, `carton`, or `carmel` to the `bead` binary.
 
-In every front end, a bare word is always a module name (prefix local paths with `./`). `--cooldown TIME` works wherever a front end picks versions. The front ends ignore `bead.toml`, `BEAD_INDEX`, and `BEAD_DEFAULT_INDEX`.
+In every front end, a bare word is always a module name (prefix local paths with `./`). The front ends keep their own target spellings (cpanm's `URL.git@ref`, `AUTHOR/Dist-1.0.tar.gz`, `Foo~RANGE`; cpm's `Foo@dev`); the main CLI's are above. `--cooldown TIME` works wherever a front end picks versions. The front ends ignore `bead.toml`, `BEAD_INDEX`, and `BEAD_DEFAULT_INDEX`.
 
 ### cpanm
 

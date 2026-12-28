@@ -118,6 +118,7 @@ meta.rs                 META.json / META.yml / MYMETA.* parsing and v1->v2 conve
 pmfile.rs               dist provides via embedded Parse::PMFile; static $VERSION reader (Module::Metadata)
 cpanfile.rs             cpanfile evaluation via embedded pure-Perl shim and --lines locator
 cpanfile_edit.rs        surgical cpanfile edits for bead add / remove / audit --fix, with verification
+target.rs               the main CLI's target grammar (modules, paths, dist:, git+, URLs, Foo@SOURCE) and the front ends', typed
 cpmfile.rs              cpm.yml parser (Module::cpmfile)
 snapshot.rs             cpanfile.snapshot parser and emitter (Carton/Carmel format + git commit pathnames)
 project.rs              App: project operations (resolve, build, snapshot, rollout, list, tree, package)
@@ -512,6 +513,12 @@ Main CLI project commands search upward from the working directory for `cpanfile
 - **Checked before writing**: Options, versions and sources are all validated first; a module given twice or a range `CPAN::Meta::Requirements` can't read is an error. `bead add` validates module names against the indexes (`Picker::has_release`); an index that can't be read isn't a miss. `cpanfile_edit::verify` evaluates the old and new text and requires that the requirements changed exactly as asked and nothing else did (other modules, options, features, mirrors).
 - **Restored on failure**: If the install after the edit fails, or a signal ends bead, the cpanfile is restored. The signal handler writes the old bytes back with plain system calls.
 - **Local sources** given to `add` are read from the invocation directory and written relative to the cpanfile. `bead add` writes `file:` URLs encoded.
+
+### Targets (`target.rs`)
+
+The main CLI's commands that take a target (`bead lib install`, `bead lib look`, `bead add`) read each argument on its own, by its spelling, into `target::Target`: a module (`Foo`, `Foo@1.2`, `'Foo>=1,<2'`), a source (`target::Source`), or `Foo@SOURCE`. A source is a path written as one (`./`, `../`, `/`, `~/`, and `.\`, `..\`, `\`, `C:\` on Windows; a directory or an archive by what's there), `dist:AUTHOR/FILE`, `git+URL[#REF]`, or a bare http(s) URL. `Foo@` splits at the first `@`: a digit (or `v` and a digit) after it is a version, anything else a source. Nothing else is guessed, and the filesystem is read only to check a source or word an error: `lib` is the pragma with a `lib/` here, and `AUTHOR/X.tar.gz` is the same error (suggesting `./` and `dist:`) whether or not that file exists. `=` binds nothing (`Foo=X` is an error naming `Foo@X` or `'Foo==X'`), and another tool's spelling (`file:`, `url+`, `git://`, `.git@ref`) is an error naming bead's. `bead add` requires the module name; `bead lib` takes a source alone too. `DIST` is the one place `dist:`'s spelling is set.
+
+The front ends keep their own spellings (cpanm's paths and archives that exist, `URL.git@REF`, PAUSE paths, `Foo~RANGE`, cpm's `Foo@dev`), read by `target::legacy` into the same types at the alias boundary. The engine's `Target` carries the `Source`, and `Picker::target` takes it as it is: no string is classified downstream. A named source (`Foo@SOURCE`, or a cpanfile `url`/`dist`/`git` pin in a main-CLI project) is checked before it's built: what the release provides (META's `provides`, else its `.pm` files, or the artifact's provides when it's built already) must include the module, else "X doesn't provide Foo (it provides ...)".
 
 ### `cpanfile.snapshot` and integrity
 
