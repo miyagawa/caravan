@@ -68,8 +68,10 @@ like $app->stderr, qr/no test suite for No::Such in the project's dependencies/;
     mkdir $dir; mkdir "$dir/lib"; mkdir "$dir/lib/Bead"; mkdir "$dir/t";
     open my $pm, ">", "$dir/lib/Bead/TestNeedsNewer.pm" or die; print $pm "package Bead::TestNeedsNewer; our \$VERSION = '0.01'; 1;\n"; close $pm;
     open my $t, ">", "$dir/t/ok.t" or die; print $t "use Test::More tests => 1; ok 1;\n"; close $t;
+    # META_MERGE, not TEST_REQUIRES: the MakeMaker in perl 5.24 (7.10) files
+    # TEST_REQUIRES under build in MYMETA, and the install would need Try::Tiny 99
     open my $mf, ">", "$dir/Makefile.PL" or die;
-    print $mf "use ExtUtils::MakeMaker; WriteMakefile(NAME => 'Bead::TestNeedsNewer', VERSION => '0.01', TEST_REQUIRES => { 'Try::Tiny' => '99' });\n";
+    print $mf "use ExtUtils::MakeMaker; WriteMakefile(NAME => 'Bead::TestNeedsNewer', VERSION => '0.01', META_MERGE => { 'meta-spec' => { version => 2 }, prereqs => { test => { requires => { 'Try::Tiny' => '99' } } } });\n";
     close $mf;
     system("tar", "czf", "$dir.tar.gz", "-C", $src, "Bead-TestNeedsNewer-0.01") == 0 or die;
 
