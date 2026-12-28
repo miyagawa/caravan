@@ -22,14 +22,16 @@ use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 
 # The checks run in parts of 9 subtests, so prove -j runs them side by side: this file runs
-# the first part, t/indexes_2.t to t/indexes_5.t (which run this file) the next ones. Each
-# part sets up the servers and fixtures below for itself.
+# the first part, t/indexes_2.t to t/indexes_5.t (which run this file) the next ones, the
+# last of them every subtest past the fourth part. Each part sets up the servers and
+# fixtures below for itself.
 our $INDEXES_PART;
 {
     my $n = 0;
     no warnings 'redefine';
     *subtest = sub {
         my $part = 1 + int($n++ / 9);
+        $part = 5 if $part > 5;   # the last part takes the rest
         return if $part != ($INDEXES_PART // 1);
         goto &Test::More::subtest;
     };
