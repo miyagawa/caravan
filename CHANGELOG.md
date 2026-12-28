@@ -2,7 +2,9 @@
 
 Changes to Caravan by release. The newest release is first. Changes not yet released are under "Unreleased".
 
-## 1.0.0 - Unreleased
+## Unreleased
+
+## 1.0.0 - 2026-12-28
 
 The first release. Caravan is a CPAN installer and Perl project manager written in Rust, in one binary that needs no CPAN modules to run. It replaces cpanm, cpm, Carton and Carmel.
 
