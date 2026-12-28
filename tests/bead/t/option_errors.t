@@ -13,7 +13,9 @@ subtest 'add, remove and update' => sub {
     for my $cmd ([qw(add --tset Foo)], [qw(remove --tset Try::Tiny)], [qw(update --tset)]) {
         $app->run(@$cmd);
         is $app->exit_code, 2, "@$cmd fails as a usage error";
-        is $app->stderr, "error: unexpected argument '--tset' found\n\n  tip: a similar argument exists: '--test'\n\nUsage: $usage{$cmd->[0]}\n\nFor more information, try '--help'.\n", "@$cmd: clap's form, with the guess";
+        # --test is bead add's alone (the cpanfile's test section)
+        my $tip = $cmd->[0] eq 'add' ? "  tip: a similar argument exists: '--test'\n\n" : "";
+        is $app->stderr, "error: unexpected argument '--tset' found\n\n${tip}Usage: $usage{$cmd->[0]}\n\nFor more information, try '--help'.\n", "@$cmd: clap's form, with the guess";
     }
     $app->run("add", "--frobnicate", "Foo");
     is $app->stderr, "error: unexpected argument '--frobnicate' found\n\nUsage: bead add [OPTIONS] <MODULE>...\n\nFor more information, try '--help'.\n", "no guess for what's near nothing";

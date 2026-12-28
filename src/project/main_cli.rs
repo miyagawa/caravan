@@ -15,7 +15,9 @@ pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
     }
     // BEAD_TRACE: the commands that install say how they install, and why, up front
     if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "reinstall" | "audit")) {
-        let _ = ctx.tests_on();
+        if args[0] != "audit" || args.iter().any(|a| a == "--fix") {
+            ctx.warn_bead_test();
+        }
         let _ = (ctx.distroprefs(), ctx.show_logs());
     }
     dispatch(ctx, args)

@@ -1,5 +1,5 @@
 # bead: bead.toml (PER-144), a project's committed defaults for the main CLI's settings:
-# [install] cooldown, cooldown-exempt, features, test, distroprefs, disable,
+# [install] cooldown, cooldown-exempt, features, distroprefs, disable,
 # show-logs; [perl] download; [exec] keep-perl5lib. Any other key is an error naming the
 # file and line; integrity, turning the audit off, force and hooks are refused
 # ([[audit.ignore]] acknowledges one advisory: t/audit_ignore.t). The command line, then the
@@ -102,15 +102,15 @@ subtest 'unknown and refused keys' => sub {
         like $app->stderr, $re, $name;
         ok !$app->dir->child('cpanfile.snapshot')->exists, "$name: nothing installed";
     };
-    $fails->("[install]\ntest = true\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl$}m, "an unknown key");
+    $fails->("[install]\npure-perl = false\njobs = 4\n", qr{^error: \S+/bead\.toml:3: unknown key `install\.jobs`; \[install\] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl$}m, "an unknown key");
     $fails->("[install]\nno-integrity = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off integrity checks}, "no-integrity");
-    $fails->("[install]\ntest = true\nforce = true\n", qr{\S+/bead\.toml:3: bead\.toml can't make failed tests install}, "force");
+    $fails->("[install]\npure-perl = false\nforce = true\n", qr{\S+/bead\.toml:3: bead\.toml can't make failed tests install$}m, "force");
     $fails->("[audit]\ndisable = true\n", qr{\S+/bead\.toml:2: bead\.toml can't turn off the audit}, "audit suppression");
     $fails->("[audit]\nignore = [\"CVE-2020-1\"]\n", qr{\S+/bead\.toml:2: audit\.ignore must be a list of \[\[audit\.ignore\]\] tables}, "audit.ignore needs entries with a reason");
     $fails->("[hooks]\npre-install = \"make\"\n", qr{\S+/bead\.toml:1: bead\.toml runs no hooks or commands}, "hooks");
     $fails->("[perl]\ndownload = true\nversion = \"5.40\"\n", qr{^error: \S+/bead\.toml:3: unknown key `perl\.version`: \.perl-version pins the perl.*; \[perl\] takes download$}m, "an unknown key in [perl]");
     $fails->("[exec]\nkeep-perl5lib = \"yes\"\n", qr{\S+/bead\.toml:2: exec\.keep-perl5lib must be true or false, not a string}, "a bad value in [exec]");
-    $fails->("[install]\ntest = \"yes\"\n", qr{\S+/bead\.toml:2: install\.test must be true or false, not a string}, "a bad value");
+    $fails->("[install]\nshow-logs = \"yes\"\n", qr{\S+/bead\.toml:2: install\.show-logs must be true or false, not a string}, "a bad value");
     $fails->("[install\n", qr{\S+/bead\.toml:1: }, "a TOML error");
 
     $app->run("exec", "perl", "-e1");
@@ -125,70 +125,57 @@ subtest 'unknown and refused keys' => sub {
     }
 };
 
-subtest 'tests: bead.toml, --test, --no-test' => sub {
+subtest 'no install-time tests: install.test, the test options and BEAD_TEST' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");
-    local $ENV{BEAD_TRACE} = 1;
     $app->run_ok("install");
-    is $setting->($app->stderr, 'test'), "false (default)";
+    my $snapshot = $app->dir->child('cpanfile.snapshot')->slurp;
+    my $tests = qr/doesn't run dependencies' tests: bead test-deps runs their suites \(bead lib install -t tests outside a project\)\n\z/;
+    # each command that installs refuses the test options it used to take
+    for my $cmd (["install", "-t"], ["install", "--test"], ["install", "--no-test"], ["add", "--no-test", "Test::Needs"],
+                 ["update", "--test"], ["update", "--no-test", "Try::Tiny"], ["remove", "--test", "Try::Tiny"], ["remove", "--no-test", "Try::Tiny"],
+                 ["audit", "--fix", "--test"], ["audit", "--fix", "--no-test"], ["run", "--test", "-e1"], ["run", "--no-test", "-e1"]) {
+        $app->run(@$cmd);
+        is $app->exit_code, 2, "bead @$cmd: exit 2";
+        my $name = $cmd->[0] eq 'audit' ? 'audit --fix' : $cmd->[0];
+        like $app->stderr, qr/^error: bead \Q$name\E $tests/, "bead @$cmd: says where tests run" or diag $app->stderr;
+    }
+    $app->run("install", "-f");
+    is $app->exit_code, 2, "bead install -f";
+    is $app->stderr, "error: -f only meant installing despite failed tests, which bead install doesn't run\n";
+    is $app->dir->child('cpanfile')->slurp, "requires 'Try::Tiny';\n", "the cpanfile is unchanged";
+    is $app->dir->child('cpanfile.snapshot')->slurp, $snapshot, "and the snapshot";
+    # bead add --test still names the cpanfile's test section
+    $app->run_ok("add", "--test", "Test::Needs");
+    like $app->dir->child('cpanfile')->slurp, qr/^\s*requires 'Test::Needs';$/m;
+    # BEAD_TEST: ignored, with a warning from the commands that install
+    {
+        local $ENV{BEAD_TEST} = 1;
+        $app->run_ok("install");
+        like $app->stderr, qr/^warning: BEAD_TEST is ignored: bead install doesn't run dependencies' tests; run bead test-deps$/m, "BEAD_TEST gets a warning";
+        $app->run_ok("list");
+        unlike $app->stderr, qr/BEAD_TEST/, "not from a command that doesn't install";
+    }
+    $app->run_ok("install");
+    unlike $app->stderr, qr/BEAD_TEST/;
     $app->write_file('bead.toml', "[install]\ntest = true\n");
-    $app->run_ok("install");
-    like $setting->($app->stderr, 'test'), qr/^true \(\S+bead\.toml:2\)$/, "bead.toml turns tests on";
-    $app->run_ok("install", "--no-test");
-    is $setting->($app->stderr, 'test'), "false (--no-test)", "--no-test wins";
-    $app->run_ok("install", "-f");
-    like $setting->($app->stderr, 'test'), qr/^true /, "-f takes tests from bead.toml";
-    $app->run("install", "-f", "--no-test");
-    is $app->exit_code, 2, "-f with tests off";
-    like $app->stderr, qr/-f\/--force installs a distribution whose tests fail, and tests are off/;
-    $app->run_ok("add", "Test::Fatal");
-    like $setting->($app->stderr, 'test'), qr/^true \(\S+bead\.toml:2\)$/, "bead add installs with it too";
-    # every command that installs takes --no-test, as an option, not a module name
-    $app->run_ok("add", "--no-test", "Test::Needs");
-    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead add --no-test";
-    like $app->dir->child('cpanfile')->slurp, qr/^requires 'Test::Needs';$/m, "--no-test isn't the test phase";
-    $app->run_ok("update", "--no-test");
-    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead update --no-test";
-    unlike $app->stdout . $app->stderr, qr/--no-test.*(isn't|not) (in|on)/, "not read as a module";
-    $app->run_ok("update", "--no-test", "Try::Tiny");
-    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead update --no-test MODULE";
-    $app->run_ok("remove", "--no-test", "Test::Needs");
-    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead remove --no-test";
-    # audit --fix installs upgrades: it exits 1 when advisories stay open, so only its
-    # setting is checked
-    $app->run("audit", "--fix", "--no-test");
-    is $setting->($app->stderr, 'test'), "false (--no-test)", "bead audit --fix --no-test";
-    $app->run("audit", "--fix");
-    like $setting->($app->stderr, 'test'), qr/^true \(\S+bead\.toml:2\)$/, "bead audit --fix takes bead.toml's";
-    $app->run("audit", "--no-test");
-    is $app->exit_code, 2, "--no-test is for --fix";
-    $app->write_file('bead.toml', "[install]\ntest = false\n");
-    $app->run_ok("update", "--test", "Try::Tiny");
-    is $setting->($app->stderr, 'test'), "true (--test)", "bead update --test";
-    $app->run("audit", "--fix", "--test");
-    is $setting->($app->stderr, 'test'), "true (--test)", "bead audit --fix --test";
-    # bead run installs first when the project changed: the cpanfile here
-    $app->write_cpanfile("requires 'Try::Tiny';\nrequires 'Test::Fatal';\nrequires 'Test::Needs';\n");
-    $app->run_ok("run", "--test", "-e", "print qq{ran\\n}");
-    is $setting->($app->stderr, 'test'), "true (--test)", "bead run --test, for its install";
-    is $app->stdout, "ran\n";
+    $app->run("install");
+    is $app->exit_code, 2, "install.test";
+    like $app->stderr, qr{^error: \S+/bead\.toml:2: install\.test is gone: bead install doesn't test dependencies; bead test-deps does$}m;
 };
 
-subtest 'BEAD_TEST and BEAD_FEATURES: between the command line and bead.toml' => sub {
+subtest 'BEAD_FEATURES: between the command line and bead.toml' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\nfeature 'tf', 'TF' => sub { requires 'Test::Fatal' };\n");
-    $app->write_file('bead.toml', "[install]\ntest = true\nfeatures = []\n");
+    $app->write_file('bead.toml', "[install]\nfeatures = []\n");
     my $env = sub { decode_json($app->dir->child('.bead/env.json')->slurp) };
     local $ENV{BEAD_TRACE} = 1;
     {
-        local $ENV{BEAD_TEST} = 0;
         local $ENV{BEAD_FEATURES} = "tf";
         $app->run_ok("install");
-        is $setting->($app->stderr, 'test'), "false (BEAD_TEST)", "BEAD_TEST wins over bead.toml";
-        is $setting->($app->stderr, 'features'), "[tf] (BEAD_FEATURES)", "BEAD_FEATURES too";
+        is $setting->($app->stderr, 'features'), "[tf] (BEAD_FEATURES)", "BEAD_FEATURES wins over bead.toml";
         is_deeply [$env->()->{features}, $env->()->{features_from}], [["tf"], "BEAD_FEATURES"], "env.json: inherited from BEAD_FEATURES";
-        $app->run_ok("install", "--test", "--no-features");
-        is $setting->($app->stderr, 'test'), "true (--test)", "--test wins over BEAD_TEST";
+        $app->run_ok("install", "--no-features");
         is $setting->($app->stderr, 'features'), "[] (--no-features)", "--no-features over BEAD_FEATURES";
         $app->run_ok("install");
     }
@@ -335,7 +322,7 @@ subtest 'the cooldown and its exemptions' => sub {
 subtest 'discovery: only the one next to the cpanfile' => sub {
     my $app = cli();
     $app->write_cpanfile("requires 'Try::Tiny';\n");
-    $app->write_file('bead.toml', "[install]\ntest = true\n");
+    $app->write_file('bead.toml', "[install]\nshow-logs = true\n");
     $app->path('sub/bead.toml')->spew("[install]\nbogus = 1\n");
     $app->run_ok("install");
     {
@@ -343,7 +330,7 @@ subtest 'discovery: only the one next to the cpanfile' => sub {
         $app->run_in_dir('sub', "install");
     }
     is $app->exit_code, 0, "a bead.toml without a cpanfile doesn't make a project" or diag $app->stderr;
-    like $setting->($app->stderr, 'test'), qr/^true \(\S+\/bead\.toml:2\)$/, "the project's bead.toml is the one read";
+    like $setting->($app->stderr, 'show-logs'), qr/^true \(\S+\/bead\.toml:2\)$/, "the project's bead.toml is the one read";
     unlike $app->stderr, qr{sub/bead\.toml}, "not the one in the subdirectory";
 
     # --cpanfile FILE: the bead.toml next to FILE, not the invocation directory's
@@ -355,7 +342,7 @@ subtest 'discovery: only the one next to the cpanfile' => sub {
     # alone, outside any project
     my $alone = Path::Tiny->tempdir(CLEANUP => 1);
     $alone->child('.git')->mkpath;
-    $alone->child('bead.toml')->spew("[install]\ntest = true\n");
+    $alone->child('bead.toml')->spew("[install]\nshow-logs = true\n");
     local $app->{dir} = $alone;
     $app->run("install");
     is $app->exit_code, 2;

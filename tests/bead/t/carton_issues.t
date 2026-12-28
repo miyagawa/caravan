@@ -48,7 +48,7 @@ subtest 'options after the command' => sub {
 subtest 'help' => sub {
     my $app = cli();
     $app->run_ok("help", "install");
-    like $app->stdout, qr/Tests are off by\s+default; bead test-deps tests what's installed\./;
+    like $app->stdout, qr/bead install doesn't\s+run dependencies' tests; bead test-deps runs their suites\./;
 };
 
 sub snapshot_text { $_[0]->dir->child('cpanfile.snapshot')->slurp }

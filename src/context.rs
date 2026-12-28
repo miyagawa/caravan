@@ -18,7 +18,7 @@ pub(crate) struct Ctx {
     /// root's `cpanfile`
     pub(crate) cpanfile: Option<PathBuf>,
     /// the project's bead.toml, for a main CLI project command (empty when there's none): its
-    /// settings and the BEAD_ variables only it reads (BEAD_FEATURES, BEAD_TEST). None: the
+    /// settings and the BEAD_ variables only it reads (BEAD_FEATURES). None: the
     /// front ends, scripts' and tools' environments, which read neither
     pub(crate) toml: Option<Arc<crate::bead_toml::Config>>,
     /// what the engine, perl selection and the picker read (`disable`, `perl.download`, the
@@ -52,8 +52,6 @@ pub(crate) struct Ctx {
     pub(crate) as_installed: bool,
     /// worked out once per install: the features installed and where they came from
     pub(crate) features: OnceLock<(Vec<String>, &'static str)>,
-    /// worked out once per install: whether it runs the tests of what it builds
-    pub(crate) tests_on: OnceLock<bool>,
     /// worked out once each (`Ctx::distroprefs` and the rest), traced then
     pub(crate) distroprefs: OnceLock<Vec<PathBuf>>,
     pub(crate) show_logs: OnceLock<Option<bool>>,
@@ -268,14 +266,14 @@ impl Ctx {
         self.toml().and_then(|c| c.layer(get(c)))
     }
 
-    /// Whether the main CLI's install runs the tests of what it builds: --test / --no-test, else
-    /// BEAD_TEST, else bead.toml's `test`, else not
-    pub(crate) fn tests_on(&self) -> bool {
-        *self.tests_on.get_or_init(|| {
-            let cli = self.opts.test.map(|t| (t, if t { "--test" } else { "--no-test" }.to_string()));
-            let env = self.toml.as_ref().and_then(|_| Self::env_bool("BEAD_TEST"));
-            crate::bead_toml::pick("install.test", true, [cli, env, self.file(|c| &c.test)], false, bool::to_string)
-        })
+    /// BEAD_TEST used to turn on dependency tests in a main CLI project install. A project
+    /// install runs none now, so one left set gets a warning, once a run: a CI job that
+    /// sets it would otherwise stop testing without a word
+    pub(crate) fn warn_bead_test(&self) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        if self.toml.is_some() && std::env::var_os("BEAD_TEST").is_some_and(|v| !v.is_empty()) {
+            ONCE.call_once(|| crate::event::warn("warning: BEAD_TEST is ignored: bead install doesn't run dependencies' tests; run bead test-deps"));
+        }
     }
 
     /// The features a project inherits, as given: BEAD_FEATURES (a main CLI project command),

@@ -6,7 +6,6 @@
 //! cooldown = "3d"
 //! cooldown-exempt = ["My::Internal"]
 //! features = ["postgres"]
-//! test = true
 //! distroprefs = ["etc/prefs"]
 //! disable = ["make-j"]
 //! show-logs = true
@@ -50,8 +49,7 @@
 //! main CLI's commands in the project read it, and only the bead.toml next to its cpanfile
 //! (no parent directories); a bead.toml alone doesn't make a project. `distroprefs` paths
 //! are relative to its directory. The compatibility front ends (cpanm, cpm, carton,
-//! carmel), scripts' and tools' environments ignore it, and BEAD_FEATURES and BEAD_TEST
-//! with it.
+//! carmel), scripts' and tools' environments ignore it, and BEAD_FEATURES with it.
 
 use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
@@ -75,7 +73,6 @@ pub struct Config {
     pub cooldown: Option<Setting<String>>,
     pub cooldown_exempt: Option<Setting<Vec<String>>>,
     pub features: Option<Setting<Vec<String>>>,
-    pub test: Option<Setting<bool>>,
     /// absolute: relative to bead.toml's directory
     pub distroprefs: Option<Setting<Vec<PathBuf>>>,
     pub disable: Option<Setting<Vec<String>>>,
@@ -161,7 +158,6 @@ pub const ENV: &[(&str, &[(&str, &str)])] = &[
             ("cooldown", "BEAD_COOLDOWN"),
             ("cooldown-exempt", "BEAD_COOLDOWN_EXEMPT"),
             ("features", "BEAD_FEATURES"),
-            ("test", "BEAD_TEST"),
             ("distroprefs", "BEAD_DISTROPREFS"),
             ("disable", "BEAD_DISABLE"),
             ("show-logs", "BEAD_SHOW_LOGS"),
@@ -202,7 +198,8 @@ fn not_taken(table: Option<&str>, key: &str) -> String {
     let hint = takes(table);
     match (table, key) {
         (_, "no-integrity" | "integrity" | "no-verify") => "bead.toml can't turn off integrity checks".to_string(),
-        (_, "force") => "bead.toml can't make failed tests install (use -f on the command line)".to_string(),
+        (_, "force") => "bead.toml can't make failed tests install".to_string(),
+        (Some("install"), "test") => "install.test is gone: bead install doesn't test dependencies; bead test-deps does".to_string(),
         (Some("audit"), "disable" | "off" | "skip" | "enable" | "enabled" | "fail-on") | (None, "no-audit") => {
             "bead.toml can't turn off the audit: [[audit.ignore]] acknowledges one advisory, with a reason".to_string()
         }
@@ -515,7 +512,6 @@ pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
                     Some(list) => c.distroprefs = Some(Setting { value: list.iter().map(|p| dir.join(p)).collect(), line: kline }),
                     None => errors.push(bad("a list of directories, such as [\"etc/prefs\"]")),
                 },
-                ("install", "test") => flag(&mut c.test, &mut errors),
                 ("install", "show-logs") => flag(&mut c.show_logs, &mut errors),
                 ("install", "pure-perl") => flag(&mut c.pure_perl, &mut errors),
                 ("install", "configure-timeout" | "build-timeout" | "test-timeout") => match val {
@@ -629,15 +625,15 @@ mod tests {
 
     #[test]
     fn the_keys() {
-        let c = p("# policy\n[install]\ncooldown = \"3d\"\ncooldown-exempt = [\"My::Internal\"]\nfeatures = [\"postgres\", \"x\"]\ntest = true\n").unwrap();
+        let c = p("# policy\n[install]\ncooldown = \"3d\"\ncooldown-exempt = [\"My::Internal\"]\nfeatures = [\"postgres\", \"x\"]\nshow-logs = true\n").unwrap();
         assert_eq!(c.cooldown, Some(Setting { value: "3d".into(), line: 3 }));
         assert_eq!(c.cooldown_policy().secs, Some((Ok(3 * 86400), "/p/bead.toml:3".into())));
         assert_eq!(c.cooldown_exempt.unwrap().value, vec!["My::Internal"]);
         assert_eq!(c.features, Some(Setting { value: vec!["postgres".into(), "x".into()], line: 5 }));
-        assert_eq!(c.test, Some(Setting { value: true, line: 6 }));
+        assert_eq!(c.show_logs, Some(Setting { value: true, line: 6 }));
         assert_eq!(p("").unwrap(), Config { path: "/p/bead.toml".into(), ..Config::default() });
         // dotted keys are the same keys
-        assert!(!p("install.test = false\n").unwrap().test.unwrap().value);
+        assert!(!p("install.show-logs = false\n").unwrap().show_logs.unwrap().value);
         assert_eq!(p("[install]\nfeatures = []\n").unwrap().features.unwrap().value, Vec::<String>::new());
         // a set: once each, sorted (an install's record of them then matches)
         assert_eq!(p("[install]\nfeatures = [\"rt\", \"pg\", \"rt\"]\n").unwrap().features.unwrap().value, vec!["pg", "rt"]);
@@ -653,7 +649,7 @@ mod tests {
 
     #[test]
     fn the_other_keys() {
-        let c = p("[install]\ntest = true\ndistroprefs = [\"etc/prefs\", \"/abs\"]\ndisable = [\"make-j\"]\nshow-logs = false\n[perl]\ndownload = false\n[exec]\nkeep-perl5lib = true\n").unwrap();
+        let c = p("[install]\npure-perl = true\ndistroprefs = [\"etc/prefs\", \"/abs\"]\ndisable = [\"make-j\"]\nshow-logs = false\n[perl]\ndownload = false\n[exec]\nkeep-perl5lib = true\n").unwrap();
         // relative to bead.toml's directory
         assert_eq!(c.distroprefs.clone().unwrap().value, vec![PathBuf::from("/p/etc/prefs"), PathBuf::from("/abs")]);
         assert_eq!(c.disable.clone().unwrap().value, vec!["make-j"]);
@@ -666,7 +662,7 @@ mod tests {
         let e = p("[install]\ndistroprefs = \"etc/prefs\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: install.distroprefs must be a list of directories"), "{e}");
         // every key has its variable
-        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 15);
+        assert_eq!(ENV.iter().map(|(_, k)| k.len()).sum::<usize>(), 14);
         let c = p("[install]\nconfigure-timeout = 600\nbuild-timeout = 0\ntest-timeout = 7_200\n").unwrap();
         assert_eq!(c.configure_timeout, Some(Setting { value: 600, line: 2 }));
         assert_eq!(c.build_timeout.map(|s| s.value), Some(0));
@@ -699,8 +695,8 @@ mod tests {
 
     #[test]
     fn unknown_and_refused_keys() {
-        let e = p("[install]\ntest = true\njobs = 4\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, test, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl");
+        let e = p("[install]\npure-perl = true\njobs = 4\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:3: unknown key `install.jobs`; [install] takes cooldown, cooldown-exempt, features, distroprefs, disable, show-logs, configure-timeout, build-timeout, test-timeout, retries, index-max-age, pure-perl");
         let e = p("[perl]\nversion = \"5.40\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: unknown key `perl.version`: .perl-version pins the perl"), "{e}");
         assert!(e.ends_with("; [perl] takes download"), "{e}");
@@ -726,7 +722,7 @@ mod tests {
         assert!(e.starts_with("/p/bead.toml:2: bead.toml can't turn off the audit"), "{e}");
         let e = p("no-audit = true\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:1: bead.toml can't turn off the audit"), "{e}");
-        let e = p("[install]\ntest = true\n[hooks]\npre-install = \"rm -rf /\"\n").unwrap_err();
+        let e = p("[install]\npure-perl = true\n[hooks]\npre-install = \"rm -rf /\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:3: bead.toml runs no hooks or commands"), "{e}");
         let e = p("[install]\nmirror = \"http://x\"\n").unwrap_err();
         assert!(e.contains(":2: unknown key `install.mirror`: [[index]] entries"), "{e}");
@@ -744,7 +740,7 @@ mod tests {
 
     #[test]
     fn audit_ignore() {
-        let c = p("[install]\ntest = true\n\n[[audit.ignore]]\nid = \"CPANSA-Foo-2024-01\"\nreason = \"patched in our Foo 1.201\"\nuntil = \"2027-06-30\"\n\n[[audit.ignore]]\nreason = \" not used \"\nid = \"CVE-2025-1\"\nuntil = 2028-02-29\n").unwrap();
+        let c = p("[install]\npure-perl = true\n\n[[audit.ignore]]\nid = \"CPANSA-Foo-2024-01\"\nreason = \"patched in our Foo 1.201\"\nuntil = \"2027-06-30\"\n\n[[audit.ignore]]\nreason = \" not used \"\nid = \"CVE-2025-1\"\nuntil = 2028-02-29\n").unwrap();
         assert_eq!(
             c.audit_ignore,
             vec![
@@ -813,8 +809,8 @@ mod tests {
 
     #[test]
     fn bad_values() {
-        let e = p("[install]\ntest = \"yes\"\n").unwrap_err();
-        assert_eq!(e, "/p/bead.toml:2: install.test must be true or false, not a string");
+        let e = p("[install]\npure-perl = \"yes\"\n").unwrap_err();
+        assert_eq!(e, "/p/bead.toml:2: install.pure-perl must be true or false, not a string");
         let e = p("[install]\nfeatures = \"pg\"\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: install.features must be a list of names"), "{e}");
         // an exemption is one exact name: a list in one string, or spaces, would match nothing
@@ -833,9 +829,9 @@ mod tests {
         let e = p("[install]\ncooldown = 3\n").unwrap_err();
         assert!(e.contains("must be a duration"), "{e}");
         // TOML syntax errors carry the line too
-        let e = p("[install]\ntest = \n").unwrap_err();
+        let e = p("[install]\npure-perl = \n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:2: "), "{e}");
-        let e = p("[install]\ntest = true\ntest = false\n").unwrap_err();
+        let e = p("[install]\npure-perl = true\npure-perl = false\n").unwrap_err();
         assert!(e.starts_with("/p/bead.toml:3: "), "{e}");
     }
 }

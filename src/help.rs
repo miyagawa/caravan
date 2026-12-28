@@ -81,17 +81,6 @@ pub(crate) struct OutputOpts {
     quiet: bool,
 }
 
-// `--test` and `--no-test` for the commands whose install they change
-#[derive(Args, Default)]
-struct TestOpts {
-    /// Run the tests of what this install builds
-    #[arg(long)]
-    test: bool,
-    /// Don't run tests, whatever bead.toml says
-    #[arg(long, hide_short_help = true)]
-    no_test: bool,
-}
-
 // `--pure-perl` and `--no-pure-perl`
 #[derive(Args, Default)]
 struct PurePerlOpts {
@@ -131,9 +120,6 @@ struct AddHelp {
     /// For a Git repository: the branch, tag or commit
     #[arg(long = "ref", value_name = "REF")]
     git_ref: Option<String>,
-    /// Don't run tests while installing, whatever bead.toml says
-    #[arg(long, hide_short_help = true)]
-    no_test: bool,
     #[command(flatten)]
     pure_perl: PurePerlOpts,
     #[command(flatten)]
@@ -157,8 +143,6 @@ struct AddHelp {
 #[command(long_about = REMOVE_LONG, after_long_help = "Examples:\n  bead remove Plack Try::Tiny")]
 struct RemoveHelp {
     #[command(flatten)]
-    test: TestOpts,
-    #[command(flatten)]
     pure_perl: PurePerlOpts,
     #[command(flatten)]
     cooldown: CooldownOpts,
@@ -176,8 +160,6 @@ struct RemoveHelp {
 #[derive(Args)]
 #[command(long_about = UPDATE_LONG, after_long_help = UPDATE_EXAMPLES)]
 struct UpdateHelp {
-    #[command(flatten)]
-    test: TestOpts,
     #[command(flatten)]
     pure_perl: PurePerlOpts,
     #[command(flatten)]
@@ -260,8 +242,6 @@ struct RunHelp {
     /// Give the script its own modules, even in a project (for a #! line)
     #[arg(long)]
     script: bool,
-    #[command(flatten)]
-    test: TestOpts,
     /// Run with FILE (and FILE.snapshot) instead of the project's cpanfile
     #[arg(long, value_name = "FILE")]
     cpanfile: Option<String>,
@@ -790,8 +770,8 @@ pub(crate) const INSTALL_LONG: &str = "Install the modules in the cpanfile, at t
 
 bead keeps the versions that still fit the cpanfile and writes the snapshot when
 it needs to. Use bead add to add a module and bead update to get newer versions.
-Builds come from bead's build cache when they're there. Tests are off by
-default; bead test-deps tests what's installed.
+Builds come from bead's build cache when they're there. bead install doesn't
+run dependencies' tests; bead test-deps runs their suites.
 
 Commit cpanfile, cpanfile.snapshot and cpanfile.snapshot.sha256 (the archives'
 checksums), and .perl-version if you pin a perl.
@@ -830,7 +810,7 @@ no pure-Perl fallback) installs as it is, with a warning. bead add, update,
 remove and run keep the choice; a plain bead install goes back to bead.toml's
 pure-perl (or BEAD_PURE_PERL).
 
-A bead.toml next to the cpanfile can set defaults for features, tests, the
+A bead.toml next to the cpanfile can set defaults for features, the
 cooldown and other settings (see bead-toml(5)). Environment variables override
 it (see bead-env(7)), and the command line overrides both.";
 
@@ -848,8 +828,8 @@ back as it was. Project installs use only runtime, test and develop
 requirements: a module listed only under build or configure stays out of the
 install and the snapshot.
 
-Here --test names the test section. To run tests while installing, set test =
-true in bead.toml or BEAD_TEST=1; --no-test turns them off.
+Here --test names the test section. bead add doesn't run dependencies' tests:
+bead test-deps runs their suites.
 
 With no project, bead add starts one here when this directory is a Git root or
 empty (dotfiles count; never in $HOME). It creates the cpanfile and, at a Git

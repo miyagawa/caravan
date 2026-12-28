@@ -68,16 +68,6 @@ impl App {
         (o.pinned || (!o.public && !last)).then(|| set.shown(&o.url))
     }
 
-    /// How a build that left a build log failed: its tests, when they did (with -f where the
-    /// command takes it), else its build
-    pub(super) fn failed_how(&self, names: &[&str]) -> String {
-        if !names.iter().any(|n| self.tests_failed.borrow().contains(*n)) {
-            return "failed to build".into();
-        }
-        let force = if self.ctx.opts.force_flag { " (-f installs it anyway)" } else { "" };
-        format!("didn't install: its tests failed{force}")
-    }
-
     /// The main CLI: why `module` (wanted as `req`) has no artifact after a build
     pub(super) fn explain_missing(&self, module: &str, req: &str, mirror: Option<&str>) -> String {
         // a git URL or an archive where the module name goes (Carton #99): built or not,
@@ -110,7 +100,7 @@ impl App {
             }
             let src = crate::log::redact_uri(&src);
             return match self.build_failure.borrow().as_ref() {
-                Some(f) => format!("error: {module} (from {src}) {}\n  build log: {}\n", self.failed_how(&[module]), f.log(&[&name]).display()),
+                Some(f) => format!("error: {module} (from {src}) failed to build\n  build log: {}\n", f.log(&[&name]).display()),
                 // what's there now isn't the dist the snapshot pins (a directory that moved
                 // on to another version)
                 None if self.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it\n"),
@@ -136,7 +126,7 @@ impl App {
                 return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
             }
             return match self.build_failure.borrow().as_ref() {
-                Some(f) => format!("error: {name} (for {module}) {}\n  build log: {}\n", self.failed_how(&[module, &name]), f.log(&[&name]).display()),
+                Some(f) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", f.log(&[&name]).display()),
                 None => format!("error: {name} (for {module}) didn't install\n"),
             };
         }
@@ -185,7 +175,7 @@ impl App {
                         return format!("error: {name} (for {module}) wasn't built: what it needs failed ({})\n", deps.join(", "));
                     }
                     match self.build_failure.borrow().as_ref() {
-                        Some(f) => format!("error: {name} (for {module}) {}\n  build log: {}\n", self.failed_how(&[module, &name]), f.log(&[&name]).display()),
+                        Some(f) => format!("error: {name} (for {module}) failed to build\n  build log: {}\n", f.log(&[&name]).display()),
                         None => format!("error: {name} (for {module}) didn't install\n"),
                     }
                 } else if self.ctx.cached {

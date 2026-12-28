@@ -79,11 +79,6 @@ fn keep_reached(mut candidates: Vec<&SnapshotDist>, mut wants: Vec<(String, Stri
 #[derive(Clone, Default)]
 pub struct ProjectOpts {
     pub jobs: Option<usize>,
-    /// --test / --no-test; None: bead.toml's `test`, else off (`run_tests`)
-    pub test: Option<bool>,
-    pub force: bool,
-    /// the command takes -f (`bead install`): a failed test's message names it
-    pub force_flag: bool,
     /// Some(true/false): --show-logs / --no-show-logs
     pub show_logs: Option<bool>,
     /// the cpanfile features installed. The snapshot pins every feature; these say which go
@@ -472,8 +467,6 @@ struct App {
     prefer_latest: std::cell::Cell<bool>,
     /// the logs of the last build that failed
     build_failure: std::cell::RefCell<Option<BuildFailure>>,
-    /// the last build's modules and dists whose tests failed (Engine::tests_failed)
-    tests_failed: std::cell::RefCell<HashSet<String>>,
     /// the main CLI's "Copied N dists into local/", said after the install's summary
     copied: std::cell::RefCell<Option<(PathBuf, Vec<RolledOutDist>)>>,
     /// the last build's dists that stopped because a dependency failed (Engine::bailed)
@@ -565,7 +558,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), tests_failed: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1089,9 +1082,7 @@ impl App {
         let defaults = crate::options::Options::default();
         let opts = crate::options::Options {
             jobs: po.jobs.map(|j| j.max(1)).unwrap_or(defaults.jobs),
-            force: po.force,
-            force_flag: po.force_flag,
-            skip_installed: !po.force,
+            skip_installed: true,
             // a project's builder: a requirement core already satisfies isn't built (the
             // lib is self-contained, so only core counts) and isn't announced; configure
             // requirements are pinned; the command's error explains what failed
@@ -1100,7 +1091,8 @@ impl App {
             mirror_only,
             mirrors,
             indexes,
-            notest: !self.ctx.tests_on(),
+            // a project install runs no dependency tests: bead test-deps runs their suites
+            notest: true,
             self_contained: true,
             // the snapshot's pins are searched first (handed over in memory by `builder`);
             // past them, the mirrors, unless frozen
@@ -1225,7 +1217,6 @@ impl App {
         }
         *self.bailed.borrow_mut() = b.engine.bailed();
         *self.perl_needed.borrow_mut() = b.engine.perl_needed();
-        *self.tests_failed.borrow_mut() = b.engine.tests_failed();
         *self.fetch_failed.borrow_mut() = b.engine.fetch_failures();
         *self.unreachable.borrow_mut() = b.engine.unreachable();
         *self.perl_too_new.borrow_mut() = b.engine.perl_too_new();

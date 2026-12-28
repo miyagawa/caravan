@@ -240,9 +240,9 @@ subtest 'the command line' => sub {
 subtest 'bead add -i saves the index' => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("mirror '$cpan';\nrequires 'Bead::Test::Pinned';\n");
-    $app->write_file('bead.toml', "[install]\ntest = false\n");
+    $app->write_file('bead.toml', "[install]\nshow-logs = false\n");
     $app->run_ok("add", "-i", "$corp/", "Bead::Test::Corp");
-    like $app->dir->child('bead.toml')->slurp, qr{\A\[install\]\ntest = false\n\n\[\[index\]\]\nname = "127\.0\.0\.1-\d+"\nurl = "\Q$corp\E/"\n\z}, "an [[index]] named by its host" or diag $app->dir->child('bead.toml')->slurp;
+    like $app->dir->child('bead.toml')->slurp, qr{\A\[install\]\nshow-logs = false\n\n\[\[index\]\]\nname = "127\.0\.0\.1-\d+"\nurl = "\Q$corp\E/"\n\z}, "an [[index]] named by its host" or diag $app->dir->child('bead.toml')->slurp;
     like $app->dir->child('cpanfile')->slurp, qr/^requires 'Bead::Test::Corp';$/m;
     $app->run_ok("install");
     is_deeply $pinned->($app), ['Bead-Test-Corp-1.0', 'Bead-Test-Pinned-1.0'], "bead install then finds it there";

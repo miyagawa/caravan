@@ -20,9 +20,6 @@ pub struct RunArgs {
     /// `--frozen`: a project's run installs only what cpanfile.snapshot pins, and fails
     /// rather than write it
     pub frozen: bool,
-    /// `--test` / `--no-test`: whether the install a run makes first runs tests (None:
-    /// bead.toml's `test`, else off)
-    pub test: Option<bool>,
     /// bead's `-q` and `-v`/`-vv`, for the install a run may make first
     pub quiet: bool,
     pub verbose: u8,
@@ -42,8 +39,7 @@ pub fn parse(args: Vec<String>) -> Result<RunArgs, String> {
             "--refresh" => r.refresh = true,
             "--script" => r.script = true,
             "--frozen" => r.frozen = true,
-            "--test" => r.test = Some(true),
-            "--no-test" => r.test = Some(false),
+            "--test" | "--no-test" => return Err(crate::no_install_tests("run")),
             "-q" | "--quiet" => r.quiet = true,
             "-v" | "--verbose" => r.verbose += 1,
             "-vv" => r.verbose += 2,
@@ -278,8 +274,7 @@ pub fn run(r: RunArgs, block: Option<String>) -> ExitCode {
         let _ = std::fs::remove_file(dir.join("cpanfile.snapshot"));
         let _ = std::fs::remove_file(&env);
     }
-    let mut ctx = Ctx::env_at(&dir);
-    ctx.opts.test = r.test;
+    let ctx = Ctx::env_at(&dir);
     // installed, and still as installed: the project check (inputs, the perl, every build
     // still in the artifact repository), else installed again
     let recorded = std::fs::read_to_string(&env).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
@@ -396,7 +391,6 @@ pub fn run_layered(project: &Ctx, r: RunArgs) -> ExitCode {
     let mut ctx = Ctx::env_at(&dir);
     ctx.toml = project.toml.clone();
     ctx.settings = project.settings.clone();
-    ctx.opts.test = r.test;
     ctx.opts.features = crate::project::FeatureChoice::Explicit(features);
     ctx.opts.pure_perl = Some(pure_perl.on);
     ctx.prefs_root = Some(root.clone());
@@ -667,10 +661,10 @@ mod tests {
         assert!(r.quiet && r.verbose == 3);
         assert_eq!(r.rest, v(&["s.pl", "-q", "-v"]));
         assert_eq!(parse(v(&["-q", "--", "-e", "1"])).unwrap().rest, v(&["-e", "1"]));
-        // --test / --no-test before the target are bead's, for the install a run makes first
-        let r = parse(v(&["--test", "--no-test", "app.pl", "--test"])).unwrap();
-        assert_eq!((r.test, r.rest), (Some(false), v(&["app.pl", "--test"])));
-        assert_eq!(parse(v(&["app.pl"])).unwrap().test, None);
+        // --test / --no-test before the target are refused: a run's install runs no tests
+        assert!(parse(v(&["--test", "app.pl"])).unwrap_err().contains("bead test-deps"));
+        assert!(parse(v(&["--no-test", "app.pl"])).is_err());
+        assert_eq!(parse(v(&["app.pl", "--test"])).unwrap().rest, v(&["app.pl", "--test"]));
     }
 
     #[test]

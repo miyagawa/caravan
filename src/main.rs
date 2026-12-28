@@ -158,11 +158,10 @@ enum Command {
         /// With --fix, also change cpanfile requirements that block a fix
         #[arg(long, requires = "fix")]
         force: bool,
-        /// With --fix, run tests for the upgrades it builds
-        #[arg(long = "test", requires = "fix", overrides_with = "no_test")]
+        /// Not taken: bead audit --fix doesn't run dependencies' tests (bead test-deps does)
+        #[arg(long = "test", short = 't', hide = true)]
         test: bool,
-        /// With --fix, don't run tests, whatever bead.toml says
-        #[arg(long, requires = "fix", hide_short_help = true)]
+        #[arg(long, hide = true)]
         no_test: bool,
         #[command(flatten)]
         cooldown: help::CooldownOpts,
@@ -316,17 +315,16 @@ pub(crate) struct ProjectInstallArgs {
     cached: bool,
     #[arg(short = 'g', long = "global", hide = true)]
     global: bool,
-    /// Run tests for distributions built during this install
-    #[arg(long = "test", short = 't', overrides_with = "no_test")]
+    /// Not taken: bead install doesn't run dependencies' tests (bead test-deps does)
+    #[arg(long = "test", short = 't', hide = true)]
     test: bool,
-    /// Don't run tests, whatever bead.toml says
-    #[arg(long, hide_short_help = true)]
+    #[arg(long, hide = true)]
     no_test: bool,
     /// Build this many distributions at once (default is CPU count)
     #[arg(short = 'j', long)]
     jobs: Option<usize>,
-    /// With -t, install even if tests fail
-    #[arg(short = 'f', long)]
+    /// Not taken: it only meant installing despite failed tests
+    #[arg(short = 'f', long, hide = true)]
     force: bool,
     /// Print the end of the build log on failure
     #[arg(long, overrides_with = "no_show_logs", hide_short_help = true)]
@@ -700,7 +698,7 @@ impl Started {
 
 /// `bead add` outside a project: start one here when the directory allows it, and take it
 /// back if the add fails
-fn add_main(args: Vec<String>, test: Option<bool>, pp: Option<bool>) -> ExitCode {
+fn add_main(args: Vec<String>, pp: Option<bool>) -> ExitCode {
     // `bead add --version`: the version, wherever the option is, and nothing started
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--version") {
         return project::run_from_main_cli(Ctx::default(), std::iter::once("add".to_string()).chain(args).collect());
@@ -726,7 +724,7 @@ fn add_main(args: Vec<String>, test: Option<bool>, pp: Option<bool>) -> ExitCode
         None
     };
     let guard = started.as_ref().map(Started::on_signal);
-    let code = in_project("add", true, |c| project::run_from_main_cli(with_test(c, test, pp), std::iter::once("add".to_string()).chain(args).collect()));
+    let code = in_project("add", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("add".to_string()).chain(args).collect()));
     drop(guard);
     if let Some(s) = started
         && code != ExitCode::SUCCESS
@@ -994,39 +992,31 @@ fn take_indexes(argv: Vec<String>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// `--test` / `--no-test` for `bead update` and `bead remove` (`bead audit` takes them
-/// through clap), and `--no-test` for `bead add` (whose `--test` writes in the test
-/// section): taken out of the arguments, so they're never read as module names, and returned
-/// as whether the install they make runs tests (None: bead.toml's `test`, else off). The
-/// last one given wins. Nothing after `--` is looked at.
-fn take_test(args: Vec<String>, takes_test: bool) -> (Vec<String>, Option<bool>) {
-    let mut test = None;
-    let mut out = Vec::with_capacity(args.len());
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--" => {
-                out.push(a);
-                out.extend(it.by_ref());
-            }
-            "--no-test" => test = Some(false),
-            "--test" if takes_test => test = Some(true),
-            _ => out.push(a),
-        }
-    }
-    (out, test)
+/// Why a main CLI project command doesn't take the test options it used to: project
+/// installs don't run dependencies' tests
+pub(crate) fn no_install_tests(cmd: &str) -> String {
+    format!("bead {cmd} doesn't run dependencies' tests: bead test-deps runs their suites (bead lib install -t tests outside a project)")
 }
 
-/// A main CLI command that installs, with its test setting (`Ctx::tests_on`) and its
-/// --pure-perl / --no-pure-perl (`Ctx::pure_perl`)
-fn with_test(mut ctx: Ctx, test: Option<bool>, pure_perl: Option<bool>) -> Ctx {
-    ctx.opts.test = test;
+/// `--no-test` in the arguments of `bead add`, `update` or `remove`, and `--test` in the
+/// last two's (`bead add --test` names the cpanfile's test section): refused, since a
+/// project install runs no dependency tests. Nothing after `--` is looked at.
+fn refuse_test(cmd: &str, args: &[String], test_too: bool) -> Result<(), ExitCode> {
+    if args.iter().take_while(|a| *a != "--").any(|a| a == "--no-test" || (test_too && a == "--test")) {
+        print_error(no_install_tests(cmd));
+        return Err(ExitCode::from(2));
+    }
+    Ok(())
+}
+
+/// A main CLI command that installs, with its --pure-perl / --no-pure-perl (`Ctx::pure_perl`)
+fn with_pure_perl(mut ctx: Ctx, pure_perl: Option<bool>) -> Ctx {
     ctx.opts.pure_perl = pure_perl;
     ctx
 }
 
 /// `--pure-perl` / `--no-pure-perl` for `bead add`, `update` and `remove`, taken out of the
-/// arguments as `take_test` does: the last one given (None: neither). Nothing after `--` is
+/// arguments, so they're never read as module names: the last one given (None: neither). Nothing after `--` is
 /// looked at.
 fn take_pure_perl(args: Vec<String>) -> (Vec<String>, Option<bool>) {
     let mut on = None;
@@ -1093,6 +1083,15 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         }
         return ExitCode::from(2);
     }
+    // project installs don't run dependencies' tests
+    if a.test || a.no_test {
+        print_error(no_install_tests("install"));
+        return ExitCode::from(2);
+    }
+    if a.force {
+        print_error("-f only meant installing despite failed tests, which bead install doesn't run");
+        return ExitCode::from(2);
+    }
     // a project's copy only goes into its local/
     if let Some(dir) = &a.local_lib {
         eprintln!("error: bead install doesn't take -L {dir}: a project's modules are copied only into its local/\n");
@@ -1111,7 +1110,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    // the command line, else bead.toml (`[install] features`, `test`), else the default
+    // the command line, else bead.toml (`[install] features`), else the default
     let features = if a.all_features {
         project::FeatureChoice::All
     } else if a.no_features {
@@ -1121,13 +1120,6 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         project::FeatureChoice::Default
     };
-    let test = if a.test {
-        Some(true)
-    } else if a.no_test {
-        Some(false)
-    } else {
-        None
-    };
     let pure_perl = if a.pure_perl {
         Some(true)
     } else if a.no_pure_perl {
@@ -1135,11 +1127,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    ctx.opts = project::ProjectOpts { jobs: a.jobs, test, force: a.force, force_flag: true, show_logs, features, with_test: a.with_test, with_develop: a.with_develop, pure_perl, choose_pure_perl: true };
-    if a.force && !ctx.tests_on() {
-        eprintln!("error: -f/--force installs a distribution whose tests fail, and tests are off: add --test (-t)");
-        return ExitCode::from(2);
-    }
+    ctx.opts = project::ProjectOpts { jobs: a.jobs, show_logs, features, with_test: a.with_test, with_develop: a.with_develop, pure_perl, choose_pure_perl: true };
     let mut args = vec!["install".to_string()];
     if a.quiet {
         args.push("-q".into());
@@ -1501,8 +1489,11 @@ fn real_main() -> ExitCode {
             }
             project::run_from_main_cli(c, a)
         }),
-        Command::Audit { json, offline, fix, force, test, no_test, .. } => in_project("audit", true, |c| {
-            let c = with_test(c, if test { Some(true) } else if no_test { Some(false) } else { None }, None);
+        Command::Audit { test, no_test, .. } if test || no_test => {
+            print_error(no_install_tests("audit --fix"));
+            ExitCode::from(2)
+        }
+        Command::Audit { json, offline, fix, force, .. } => in_project("audit", true, |c| {
             let mut a = vec!["audit".to_string()];
             if fix {
                 a.push("--fix".into());
@@ -1557,19 +1548,25 @@ fn real_main() -> ExitCode {
         Command::Remove { args } if wants_help(&args) => help::print_for(&["remove"], &args),
         Command::Update { args } if wants_help(&args) => help::print_for(&["update"], &args),
         Command::Add { args } => {
-            let (args, test) = take_test(args, false);
+            if let Err(code) = refuse_test("add", &args, false) {
+                return code;
+            }
             let (args, pp) = take_pure_perl(args);
-            add_main(args, test, pp)
+            add_main(args, pp)
         }
         Command::Remove { args } => {
-            let (args, test) = take_test(args, true);
+            if let Err(code) = refuse_test("remove", &args, true) {
+                return code;
+            }
             let (args, pp) = take_pure_perl(args);
-            in_project("remove", true, |c| project::run_from_main_cli(with_test(c, test, pp), std::iter::once("remove".to_string()).chain(args).collect()))
+            in_project("remove", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("remove".to_string()).chain(args).collect()))
         }
         Command::Update { args } => {
-            let (args, test) = take_test(args, true);
+            if let Err(code) = refuse_test("update", &args, true) {
+                return code;
+            }
             let (args, pp) = take_pure_perl(args);
-            in_project("update", true, |c| project::run_from_main_cli(with_test(c, test, pp), std::iter::once("update".to_string()).chain(args).collect()))
+            in_project("update", true, |c| project::run_from_main_cli(with_pure_perl(c, pp), std::iter::once("update".to_string()).chain(args).collect()))
         }
         Command::Exec { args } if is_help(&args) => help::print_for(&["exec"], &args),
         Command::Run { args } if run_is_help(&args) => help::print_for(&["run"], &args),
@@ -1610,7 +1607,7 @@ fn real_main() -> ExitCode {
                 return script::run(r, block);
             }
             let ctx = match enter_project("run", false) {
-                Ok(c) => with_test(c, r.test, None),
+                Ok(c) => c,
                 Err(code) => return code,
             };
             // a pinned perl that isn't installed fails before the install, as exec does
@@ -2003,16 +2000,16 @@ mod tests {
     }
 
     #[test]
-    fn test_options_taken_out() {
+    fn test_options_refused() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(super::take_test(v(&["--no-test", "Plack"]), true), (v(&["Plack"]), Some(false)));
-        assert_eq!(super::take_test(v(&["Plack", "--test"]), true), (v(&["Plack"]), Some(true)));
-        assert_eq!(super::take_test(v(&["--test", "--no-test"]), true), (v(&[]), Some(false)));
-        assert_eq!(super::take_test(v(&["Plack"]), true), (v(&["Plack"]), None));
+        assert!(super::refuse_test("update", &v(&["--no-test", "Plack"]), true).is_err());
+        assert!(super::refuse_test("update", &v(&["Plack", "--test"]), true).is_err());
+        assert!(super::refuse_test("update", &v(&["Plack"]), true).is_ok());
         // bead add's --test is the test phase
-        assert_eq!(super::take_test(v(&["--test", "--no-test", "Test::Fatal"]), false), (v(&["--test", "Test::Fatal"]), Some(false)));
+        assert!(super::refuse_test("add", &v(&["--test", "Test::Fatal"]), false).is_ok());
+        assert!(super::refuse_test("add", &v(&["--test", "--no-test", "Test::Fatal"]), false).is_err());
         // after --, they're not bead's
-        assert_eq!(super::take_test(v(&["--", "--no-test"]), true), (v(&["--", "--no-test"]), None));
+        assert!(super::refuse_test("remove", &v(&["--", "--no-test"]), true).is_ok());
         // bead run's, among its own options, leave --cpanfile after them to bead
         assert_eq!(take(&["run", "--no-test", "--cpanfile", "c.dev", "x.pl"]).1, Some("c.dev".into()));
     }

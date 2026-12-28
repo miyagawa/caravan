@@ -555,20 +555,20 @@ mod tests {
         let cfg = |text: &str| crate::bead_toml::parse(std::path::Path::new("/p/bead.toml"), text).unwrap();
         let urls = vec!["https://pan.corp/".to_string()];
         assert_eq!(toml_with_indexes("", &urls, &cfg(""), &[]).unwrap().unwrap(), "[[index]]\nname = \"pan.corp\"\nurl = \"https://pan.corp/\"\n");
-        let old = "[install]\ntest = true\n\n[[index]]\nname = \"pan.corp\"\nurl = \"https://other.corp/\"\n";
+        let old = "[install]\nshow-logs = true\n\n[[index]]\nname = \"pan.corp\"\nurl = \"https://other.corp/\"\n";
         let new = toml_with_indexes(old, &urls, &cfg(old), &[]).unwrap().unwrap();
-        assert_eq!(new, "[install]\ntest = true\n\n[[index]]\nname = \"pan.corp-2\"\nurl = \"https://pan.corp/\"\n\n[[index]]\nname = \"pan.corp\"\nurl = \"https://other.corp/\"\n", "first, with a name of its own");
+        assert_eq!(new, "[install]\nshow-logs = true\n\n[[index]]\nname = \"pan.corp-2\"\nurl = \"https://pan.corp/\"\n\n[[index]]\nname = \"pan.corp\"\nurl = \"https://other.corp/\"\n", "first, with a name of its own");
         let parsed = cfg(&new);
         assert_eq!(parsed.indexes.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["pan.corp-2", "pan.corp"]);
         assert_eq!(toml_with_indexes(&new, &urls, &parsed, &[]).unwrap(), None, "there already");
         assert_eq!(toml_with_indexes("", &urls, &cfg(""), &["https://pan.corp".to_string()]).unwrap(), None, "the cpanfile has it");
-        let spaced = "[ install ]\ntest = true\n\n  [[ index ]]\nname = \"x\"\nurl = \"https://x/\"\n";
+        let spaced = "[ install ]\nshow-logs = true\n\n  [[ index ]]\nname = \"x\"\nurl = \"https://x/\"\n";
         let new = toml_with_indexes(spaced, &urls, &cfg(spaced), &[]).unwrap().unwrap();
         assert_eq!(cfg(&new).indexes.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["pan.corp", "x"], "before a spaced header too");
-        let escaped = "[install]\ntest = true\n\n[[\"\\u0069ndex\"]] # old\nname = \"x\"\nurl = \"https://x/\"\n";
+        let escaped = "[install]\nshow-logs = true\n\n[[\"\\u0069ndex\"]] # old\nname = \"x\"\nurl = \"https://x/\"\n";
         let new = toml_with_indexes(escaped, &urls, &cfg(escaped), &[]).unwrap().unwrap();
         assert_eq!(cfg(&new).indexes.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["pan.corp", "x"], "before an escaped header");
-        assert_eq!(toml_with_indexes("[install]\ntest = true", &urls, &cfg(""), &[]).unwrap().unwrap(), "[install]\ntest = true\n\n[[index]]\nname = \"pan.corp\"\nurl = \"https://pan.corp/\"\n");
+        assert_eq!(toml_with_indexes("[install]\nshow-logs = true", &urls, &cfg(""), &[]).unwrap().unwrap(), "[install]\nshow-logs = true\n\n[[index]]\nname = \"pan.corp\"\nurl = \"https://pan.corp/\"\n");
         let e = toml_with_indexes("", &["https://alice:s3cret@pan.corp/".to_string()], &cfg(""), &[]).unwrap_err();
         assert!(e.contains(".netrc") && !e.contains("s3cret"), "{e}");
     }

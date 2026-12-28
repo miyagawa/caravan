@@ -399,8 +399,6 @@ pub struct Engine {
     bailed: Mutex<BTreeMap<String, Vec<String>>>,
     /// dists whose requirement on perl the perl in use doesn't meet: name => that requirement
     perl_needed: Mutex<BTreeMap<String, String>>,
-    /// the modules and dists whose tests failed (the main CLI says so, not "failed to build")
-    tests_failed: Mutex<HashSet<String>>,
     /// modules no source could be asked about (every one failed with a network error):
     /// module => the errors
     unreachable: Mutex<BTreeMap<String, Vec<String>>>,
@@ -615,7 +613,6 @@ impl Engine {
             built_dists: AtomicUsize::new(0),
             bailed: Mutex::new(BTreeMap::new()),
             perl_needed: Mutex::new(BTreeMap::new()),
-            tests_failed: Mutex::new(HashSet::new()),
             unreachable: Mutex::new(BTreeMap::new()),
             fetch_failed: Mutex::new(BTreeMap::new()),
             named: Mutex::new(NamedSources::default()),
@@ -1655,11 +1652,6 @@ impl Engine {
         self.perl_needed.lock().unwrap().clone()
     }
 
-    /// the modules and dists whose tests failed
-    pub fn tests_failed(&self) -> HashSet<String> {
-        self.tests_failed.lock().unwrap().clone()
-    }
-
     /// the modules no source could be asked about, with the network errors
     pub fn unreachable(&self) -> BTreeMap<String, Vec<String>> {
         self.unreachable.lock().unwrap().clone()
@@ -2496,9 +2488,6 @@ impl Engine {
                 }
             }
         } else {
-            if job.tests_failed {
-                self.tests_failed.lock().unwrap().extend([stuff.to_string(), distname.clone()]);
-            }
             let msg = failure_message(stuff, &self.log.current_path().display().to_string(), job.tests_failed, self.opts.force_flag);
             job.fail(&msg, true);
             DepOutcome::Failed
