@@ -35,8 +35,15 @@ struct Via {
 /// `file:////server/share/x` the UNC path.
 pub fn file_url_path(url: &str) -> Option<Result<PathBuf>> {
     let rest = url.get(..5).filter(|s| s.eq_ignore_ascii_case("file:")).map(|_| &url[5..])?;
-    let rest = rest.strip_prefix("//localhost").filter(|r| r.starts_with('/')).unwrap_or(rest);
-    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    // `file:///x`, `file://localhost/x`, and with a login (`file://me@localhost/x`): /x
+    let rest = match rest.strip_prefix("//") {
+        Some(r) => {
+            let (authority, path) = r.split_at(r.find('/').unwrap_or(r.len()));
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            if host.is_empty() || host.eq_ignore_ascii_case("localhost") { path } else { r }
+        }
+        None => rest,
+    };
     let path = rest.split(['?', '#']).next().unwrap_or_default();
     Some(decode_path(path).map_err(|e| anyhow!("{url}: {e}")))
 }
@@ -907,6 +914,9 @@ mod tests {
             ("file:///a%ZZ%41", "/a%ZZA"),
             ("file:/abs%20x", "/abs x"),
             ("file://localhost/x", "/x"),
+            // a login (masked in logs) on a local URL
+            ("file://alice:pw@localhost/x", "/x"),
+            ("file://me@/x", "/x"),
             ("file://rel/x", "rel/x"),
             ("file:///caf%C3%A9", "/café"),
             ("file:rel%3Fq", "rel?q"),
