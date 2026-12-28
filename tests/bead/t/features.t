@@ -81,6 +81,8 @@ my $sb = sub {
 $stream->run_ok("install");
 like $stream->dir->child('cpanfile.snapshot')->slurp, qr/^  Stream-Buffered-0\.01$/m, "the snapshot pins the feature's Stream-Buffered-0.01";
 is $sb->(), "none", "a plain install (Carton's --without stream) leaves it off \@INC";
+$stream->run_ok("list");
+like $stream->stdout, qr/^Stream::Buffered \(0\.01\)$/m, "bead list shows the feature's Stream::Buffered 0.01";
 $stream->run_ok("install", "--frozen", "--feature", "stream");
 is $sb->(), "0.01", "install --frozen --feature stream: Stream::Buffered 0.01";
 $stream->run_ok("install", "--frozen", "--all-features");

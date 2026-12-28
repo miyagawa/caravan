@@ -60,8 +60,9 @@ subtest "bead install: the newest release that runs on the cpanfile's perl" => s
 subtest "bead install: a range no release of which runs on the cpanfile's perl" => sub {
     my $app = cli(clean => 1);
     $app->write_cpanfile("mirror '$mirror';\nrequires 'perl', '5.008001';\nrequires 'Bead::Test::Ceiling', '2.0';\n");
-    $app->cmd($bead, "install");
+    $app->cmd($bead, "install", "-v");
     isnt $app->exit_code, 0, "fails";
+    unlike $app->stderr, qr/^(?:Fetching|Configuring|Building) .*Bead-Test-Ceiling-2\.0/m, "without fetching or starting to build 2.0";
     like $app->stderr, qr/^error: no release of Bead::Test::Ceiling satisfies >= 2\.0 and runs on perl 5\.008001, the cpanfile's requires 'perl'; the oldest needs perl 5\.999$/m, "naming the range and the perl it needs" or diag $app->stderr;
     ok !glob($app->dir->child(".state/bead-home/builds/*/*/Bead-Test-Ceiling-2.0*")->stringify), "nothing in the range is built";
     ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
