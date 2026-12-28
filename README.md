@@ -669,7 +669,7 @@ Run `bead install` in an existing checkout, commit the new `cpanfile.snapshot.sh
 | `carton update Plack` or `carmel update Plack` | `bead update Plack` |
 | `carton bundle` or `carmel package` | `bead package` |
 
-Note: pass `--all-features` to match Carton's feature behaviour, and `--with-test --with-develop` with `--local` to include test and develop modules like Carton and `carmel rollout`. `bead install --local` takes over a `local/` that Carton or `cpanm -L` filled; from then on bead replaces `local/lib/perl5` as a whole, so don't add files there by hand.
+Note: pass `--all-features` to match Carton's feature behaviour, and `--with-test --with-develop` with `--local` to include test and develop modules like Carton and `carmel rollout`. `local/` gets runtime modules only: `carmel rollout` also copied the modules your dependencies need to configure and build, and bead leaves those out. `bead install --local` takes over a `local/` that Carton or `cpanm -L` filled; from then on bead replaces `local/lib/perl5` as a whole, so don't add files there by hand.
 
 ## Speed
 
