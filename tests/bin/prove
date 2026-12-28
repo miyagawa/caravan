@@ -64,6 +64,23 @@ cleanup() {
 }
 trap cleanup EXIT
 export BEAD_TEST_SCRATCH_SKIPS="$skips"
+# A whole suite (`t` among prove's arguments, no single .t file, no --state of the
+# caller's) runs its slowest files first, by the times prove saved last run in
+# tests/.tmp/<suite>.prove: with -j, a long file started last would run on alone at the
+# end. The first run, with no saved times, goes in name order.
+whole=0
+for a in "$@"; do
+  case $a in
+    t|t/) whole=1 ;;
+  esac
+done
+for a in "$@"; do
+  case $a in
+    *.t|--state*) whole=0 ;;
+  esac
+done
+[ $# -eq 0 ] && whole=1
+mkdir -p "$here/.tmp"
 status=0
 for s in $suites; do
   if [ "$s" = bead ] && [ "${BEAD_TEST_IMPL:-bead}" = orig ]; then
@@ -71,10 +88,12 @@ for s in $suites; do
     continue
   fi
   echo "# suite: $s (impl: ${BEAD_TEST_IMPL:-bead})"
-  if [ $# -gt 0 ]; then
-    (cd "$here/$s" && prove "$@") || status=1
+  if [ $whole = 1 ] && [ $# -gt 0 ]; then
+    (cd "$here/$s" && prove --state=slow,save "--statefile=$here/.tmp/$s.prove" "$@") || status=1
+  elif [ $whole = 1 ]; then
+    (cd "$here/$s" && prove --state=slow,save "--statefile=$here/.tmp/$s.prove" -r t) || status=1
   else
-    (cd "$here/$s" && prove -r t) || status=1
+    (cd "$here/$s" && prove "$@") || status=1
   fi
 done
 n=$(ls "$skips" | wc -l | tr -d ' ')

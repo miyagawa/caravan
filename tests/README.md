@@ -32,6 +32,10 @@ Finder while the run lasts). The bead suite then takes about 15% less time at `-
 keeps getting faster up to `-j18` on an 18-core Mac, where on the system volume it doesn't.
 `tests/.tmp`, the state shared between runs, stays where it is.
 
+A whole suite (`t` among prove's arguments, and no single `.t` file) runs its slowest files
+first, by the times prove saved in `tests/.tmp/<suite>.prove` the last time (`--state=slow,save`),
+so a long file doesn't start last and run on alone. Remove the file to go back to name order.
+
 The real tools come from `BEAD_TEST_CPANM`, `BEAD_TEST_CARMEL` and `BEAD_TEST_CPM` (optionally with
 `*_LIB`, a `:`-separated list of lib dirs for a checkout's lib/ and its deps), or from PATH. cpanm defaults to the fatpacked
 `~/dev/cpanminus/App-cpanminus/cpanm`, the version the tests were written for.
