@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Caravan: a fast installer for Perl modules and projects</title>
+  <meta name="description" content="Install CPAN modules, share builds between projects and choose a perl for each project. Keep your cpanfile and Carton or Carmel snapshot.">
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800;900&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+  <script src="site.js" defer></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <div class="wrap head">
+    <a class="brand" href="index.html" aria-label="caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
+    <button class="menu" aria-controls="navigation" aria-expanded="false" hidden>Menu <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h18M3 17h18"/></svg></button>
+    <nav aria-label="Main" id="navigation">
+      <a href="#how">How it works</a>
+      <a href="#compatibility">Compatibility</a>
+      <a href="start.html">Getting started</a>
+      <a class="github" href="https://github.com/miyagawa/caravan"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M12 .8a11.5 11.5 0 0 0-3.64 22.41c.57.11.78-.25.78-.55v-2.14c-3.2.7-3.87-1.35-3.87-1.35-.52-1.33-1.28-1.68-1.28-1.68-1.04-.72.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.02 1.76 2.69 1.25 3.35.95.1-.74.4-1.25.73-1.54-2.55-.29-5.23-1.27-5.23-5.68 0-1.26.45-2.29 1.18-3.09-.12-.3-.51-1.47.12-3.05 0 0 .96-.31 3.16 1.18A11 11 0 0 1 12 6.36c.98 0 1.96.13 2.88.39 2.19-1.49 3.15-1.18 3.15-1.18.63 1.58.24 2.75.12 3.05.74.8 1.18 1.83 1.18 3.09 0 4.42-2.69 5.38-5.25 5.67.42.36.78 1.06.78 2.14v3.14c0 .31.2.67.79.55A11.5 11.5 0 0 0 12 .8Z"/></svg> GitHub <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M7 5h12v12"/></svg></a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <div class="intro">
+    <div class="wrap">
+      <section class="hero" aria-labelledby="title">
+        <div>
+          <h1 id="title">Perl projects <span>that travel well<span class="period">.</span></span></h1>
+          <p class="claim">An extremely fast Perl dependency manager.</p>
+          <p>caravan installs CPAN modules and manages Perl projects, in one Rust binary. From the author of cpanm, Carton and Carmel.</p>
+          <div class="actions">
+            <a class="cta" href="start.html">Get started <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+            <span>macOS &amp; Linux</span>
+          </div>
+        </div>
+        <div class="chart" id="benchmarks" data-switch>
+          <div class="choices" role="group" aria-label="Benchmark conditions">
+            <button aria-controls="scratch" aria-pressed="true">From scratch</button>
+            <button aria-controls="reused" aria-pressed="false">Already built</button>
+          </div>
+          <figure id="scratch" data-panel>
+            <figcaption>Nothing downloaded or built</figcaption>
+            <dl>
+              <div><dt><code>caravan</code></dt><dd><span aria-hidden="true" style="--width: 5.85%"></span>3.6 s</dd></div>
+              <div class="other"><dt><code>cpm</code></dt><dd><span aria-hidden="true" style="--width: 29.27%"></span>18.0 s</dd></div>
+              <div class="other"><dt><code>cpanm -L</code></dt><dd><span aria-hidden="true" style="--width: 94.63%"></span>58.2 s</dd></div>
+              <div class="other"><dt><code>carmel</code></dt><dd><span aria-hidden="true" style="--width: 100.00%"></span>61.5 s</dd></div>
+            </dl>
+          </figure>
+          <figure id="reused" data-panel>
+            <figcaption>Fresh checkout, already built</figcaption>
+            <dl>
+              <div><dt><code>caravan</code></dt><dd><span aria-hidden="true" style="--width: 0%"></span>under 0.1 s</dd></div>
+              <div class="other"><dt><code>cpm</code></dt><dd><span aria-hidden="true" style="--width: 100.00%"></span>2.2 s</dd></div>
+              <div class="other"><dt><code>carmel</code></dt><dd><span aria-hidden="true" style="--width: 22.73%"></span>0.5 s</dd></div>
+            </dl>
+            <p class="note"><code>cpanm -L</code> isn’t shown because it doesn’t reuse builds: it builds everything again, in the same 58.2 s.</p>
+          </figure>
+          <p class="note">Installing Dist::Zilla and its whole dependency tree with perl 5.34.1 on an Apple M5 Max (18 CPUs), tests off. Median of three runs, rounded to tenths of a second; each chart has its own scale.</p>
+        </div>
+      </section>
+
+    </div>
+    <div class="horizon" aria-hidden="true"></div>
+    <div class="walkthrough">
+      <section class="terminal wrap" aria-label="Quick start walkthrough" data-switch>
+        <div class="bar">
+          <svg class="prompt" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 7 7-7 7m10 0h8"/></svg>
+          <div class="choices" role="group" aria-label="Walkthrough step">
+          <button aria-controls="install" aria-pressed="true">Install caravan</button>
+          <button aria-controls="existing" aria-pressed="false">Existing project</button>
+          <button aria-controls="new" aria-pressed="false">New project</button>
+          <button aria-controls="run" aria-pressed="false">Run</button>
+          <button aria-controls="share" aria-pressed="false">Team &amp; CI</button>
+          <button aria-controls="deploy" aria-pressed="false">Deploy</button>
+          </div>
+        </div>
+        <!-- Future download command placeholder. Replace the source default only after binary releases are available. -->
+        <div class="step" id="install" data-panel>
+          <div class="scroll"><pre><code><span>curl -fsSL https://caravan.cpanmin.us/install.sh | sh</span>
+<span>caravan --version</span></code></pre></div>
+          <div>
+            <h2>One command on macOS or Linux</h2>
+            <p>The script downloads a prebuilt caravan, checks its checksum and puts it in <code>~/.local/bin</code>. You can also use Homebrew, <code>brew install miyagawa/tap/caravan</code>, or Cargo, <code>cargo install caravan-perl</code>.</p>
+            <a class="more" href="start.html#install">Installation guide <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          </div>
+        </div>
+        <div class="step" id="existing" data-panel>
+          <div class="scroll"><pre><code><span>caravan install</span>
+<span>caravan exec -- prove -lr t</span>
+<span>caravan update</span>
+<span>caravan audit</span></code></pre></div>
+          <div>
+            <h2>Already have a cpanfile?</h2>
+            <p>Run <code>caravan install</code> in your checkout. caravan keeps versions from <code>cpanfile.snapshot</code> that still meet your requirements. Run it again after a pull or a change of perl.</p>
+            <p>Then run your tests, update modules to the newest versions your cpanfile allows, and check the snapshot for known security issues.</p>
+            <a class="more" href="start.html#existing">Use an existing project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          </div>
+        </div>
+        <div class="step" id="new" data-panel>
+          <div class="scroll"><pre><code><span>git init myapp</span>
+<span>cd myapp</span>
+<span>caravan add Plack</span>
+<samp>Created cpanfile
+Created .gitignore with local/ and .caravan/</samp></code></pre></div>
+          <div>
+            <h2>Start a Plack app</h2>
+            <p>With no cpanfile yet, <code>caravan add</code> creates one, using the perl on your <code>PATH</code>. It then adds Plack, installs its dependencies and records their versions and checksums.</p>
+            <a class="more" href="start.html#project">Create your project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          </div>
+        </div>
+        <div class="step" id="run" data-panel>
+          <div class="scroll"><pre><code><span>caravan run -MPlack -E 'say "Plack $Plack::VERSION on perl $^V"'</span>
+<samp>Plack 1.0051 on perl v5.44.0</samp><span>caravan run app.pl</span>
+<samp>HTTP::Server::PSGI: Accepting connections at http://0:5000/</samp></code></pre></div>
+          <div>
+            <h2>Run your scripts</h2>
+            <p><code>caravan run</code> uses the project’s perl and modules. Check your versions with a one-liner, or run a script you already have, like an <code>app.pl</code> that starts a web server. For other commands, use <code>caravan exec</code>, as in <code>caravan exec -- plackup app.psgi</code>.</p>
+            <a class="more" href="start.html#run">Write the app <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          </div>
+        </div>
+        <div class="step" id="share" data-panel>
+          <div class="scroll"><pre><code><span>caravan install --frozen</span>
+<span>caravan exec -- prove -lr t</span></code></pre></div>
+          <div>
+            <h2>Test the shared snapshot</h2>
+            <p>Commit the cpanfile, snapshot and checksums. Teammates run <code>caravan install</code> after checkout. In CI, <code>--frozen</code> stops if the snapshot is missing or can’t satisfy the cpanfile.</p>
+            <a class="more" href="start.html#share">Share with your team <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          </div>
+        </div>
+        <div class="step" id="deploy" data-panel>
+          <div class="scroll"><pre><code><span>caravan install --frozen --local</span></code></pre></div>
+          <div>
+            <h2>Run without caravan</h2>
+            <p><code>caravan install --frozen --local</code> puts exactly the snapshot’s versions into <code>local/</code>, and fails if the cpanfile changed. Build with the host’s perl version and platform, and ship <code>local/</code> with the app.</p>
+            <a class="more" href="start.html#deploy">Deployment options <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <section class="band" id="how">
+    <div class="wrap">
+      <p class="label">How it works</p>
+      <h2>What makes caravan fast?</h2>
+      <div class="columns">
+        <div>
+          <svg viewBox="0 0 56 46" aria-hidden="true" class="feature-icon"><path d="M3 11h33l-6-6m6 6-6 6M3 24h49l-6-6m6 6-6 6M3 37h33l-6-6m6 6-6 6"/></svg>
+          <h3>Build in parallel</h3>
+          <p>caravan downloads and builds several distributions at a time. A build can start while modules needed only at run time are still installing.</p>
+        </div>
+        <div>
+          <svg viewBox="0 0 56 46" aria-hidden="true" class="feature-icon"><path d="m28 3 23 11-23 11L5 14Z M5 23l23 11 23-11 M5 32l23 11 23-11"/></svg>
+          <h3>Reuse previous builds</h3>
+          <p>Projects can share the same build of Plack in <code>~/.caravan/builds/</code>. Different perl versions, architectures and build options get separate builds.</p>
+        </div>
+        <div>
+          <svg viewBox="0 0 56 46" aria-hidden="true" class="feature-icon"><rect x="3" y="4" width="50" height="38" rx="6"/><path d="m13 15 8 8-8 8m15 0h13"/></svg>
+          <h3>Run directly from the build</h3>
+          <p><code>caravan run</code> and <code>caravan exec</code> use the project’s versions without copying them into <code>local/</code>. Builds that only other projects need stay off <code>@INC</code>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="different" class="band deep">
+    <div class="wrap">
+      <p class="label">What’s different</p>
+      <h2>What caravan adds beyond Carton and Carmel</h2>
+      <div class="columns features">
+        <div>
+          <h3>Integrity checks</h3>
+          <p>caravan records a SHA-256 checksum for each CPAN archive in <code>cpanfile.snapshot.sha256</code> and checks it on later installs. Your <code>cpanfile.snapshot</code> keeps its usual format.</p>
+        </div>
+        <div>
+          <h3>Security audit</h3>
+          <p><code>caravan audit</code> checks your snapshot against the CPAN Security Group’s advisories, and <code>caravan audit --fix</code> upgrades what it can. <code>caravan diff</code> shows the advisories an update fixes or introduces.</p>
+        </div>
+        <div>
+          <h3>Cooldown</h3>
+          <p><code>--cooldown 3d</code> (or <code>CARAVAN_COOLDOWN</code>) skips uploads newer than three days when caravan picks a version, so there’s time for a bad upload to be noticed. It’s off unless you set it, and <code>--cooldown-exempt</code> lets urgent modules through.</p>
+        </div>
+        <div>
+          <h3>Every platform in one snapshot</h3>
+          <p>Update on your Mac, deploy to Linux, and the servers get the versions you tested. A module your cpanfile needs only on another system, behind a condition like <code>if ($^O eq 'linux')</code>, stays pinned even though it was never installed here.</p>
+        </div>
+        <div>
+          <h3>Complete DarkPAN support</h3>
+          <p>Point caravan at your own CPAN-style repository and install private modules alongside public CPAN ones, recorded in the same snapshot.</p>
+        </div>
+        <div>
+          <h3>A single Rust binary</h3>
+          <p>caravan is one executable with no CPAN modules of its own. Copy it to any machine and it works with any perl: the system perl, one from perlbrew or plenv, or one caravan downloads.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="compatibility" class="band">
+    <div class="wrap split">
+      <div>
+        <p class="label">Compatibility</p>
+        <h2>Keep your cpanfile.</h2>
+        <p>caravan reads and writes the same <code>cpanfile</code> and <code>cpanfile.snapshot</code> as Carton and Carmel. Your teammates can keep using either tool.</p>
+        <p>Use <code>--local</code> for a local::lib copy in <code>local/</code>, so production servers and Docker images can run your app without caravan installed. A project has one <code>local/</code>. To add modules to any other local::lib, use <code>caravan lib install -L</code>.</p>
+        <a class="more" href="start.html#existing">Switch an existing project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+      </div>
+      <div>
+        <div class="scroll">
+          <table>
+            <thead><tr><th scope="col">Familiar command</th><th scope="col">With caravan</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>cpanm Plack</code></th><td><code>caravan cpanm Plack</code></td></tr>
+              <tr><th scope="row"><code>cpanm -nL mylib Plack</code></th><td><code>caravan cpanm -nL mylib Plack</code></td></tr>
+              <tr><th scope="row"><code>cpm install -g Plack</code></th><td><code>caravan lib install Plack</code></td></tr>
+              <tr><th scope="row"><code>cpm install -L mylib Plack</code></th><td><code>caravan lib install -L mylib Plack</code></td></tr>
+              <tr><th scope="row"><code>cpanm App::Ack</code>, for <code>ack</code> on your PATH</th><td><code>caravan tool install App::Ack</code></td></tr>
+              <tr><th scope="row"><code>carmel install</code></th><td><code>caravan install</code></td></tr>
+              <tr><th scope="row"><code>carton install</code></th><td><code>caravan install --local</code></td></tr>
+              <tr><th scope="row"><code>carton install --deployment</code></th><td><code>caravan install --frozen --local</code></td></tr>
+              <tr><th scope="row"><code>carmel rollout</code></th><td><code>caravan install --local</code></td></tr>
+              <tr><th scope="row"><code>carmel exec -- CMD</code></th><td><code>caravan exec -- CMD</code></td></tr>
+              <tr><th scope="row"><code>carton bundle</code></th><td><code>caravan package</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <details>
+          <summary>Which options work differently?</summary>
+          <p>Use <code>--all-features</code> to include every cpanfile feature as Carton does. <code>caravan cpanm</code> runs each distribution’s <code>make install</code>, as cpanm does. <code>caravan lib install</code> and <code>caravan install --local</code> copy the builds into place, as cpm does, so they skip a distribution’s custom <code>make install</code> steps. Add <code>--use-install-command</code> to <code>caravan lib install</code> to run each distribution’s <code>make install</code> or <code>./Build install</code> instead.</p>
+          <p><code>caravan cpm</code> supports <code>cpm install</code>, <code>cpm.yml</code> and common options. It doesn’t support custom plugins or <code>--sudo</code>.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+
+  <section id="other-languages" class="band">
+    <div class="wrap">
+      <p class="label">Coming from another language</p>
+      <h2>Already know uv, Cargo, npm or Bundler?</h2>
+      <p>caravan works the same way: a manifest you edit, a lock file you commit, and one command to install exactly what the lock file records. These are the closest equivalents.</p>
+      <div class="scroll">
+        <table class="langs">
+          <thead><tr><th scope="col" class="name">Task</th><th scope="col">caravan</th><th scope="col">uv</th><th scope="col">Cargo</th><th scope="col">npm</th><th scope="col">Bundler</th></tr></thead>
+          <tbody>
+              <tr><th scope="row" class="name">Manifest and lock file</th><td><code><span>cpanfile</span></code><br><code><span>cpanfile.snapshot</span></code></td><td><code><span>pyproject.toml</span></code><br><code><span>uv.lock</span></code></td><td><code><span>Cargo.toml</span></code><br><code><span>Cargo.lock</span></code></td><td><code><span>package.json</span></code><br><code><span>package-lock.json</span></code></td><td><code><span>Gemfile</span></code><br><code><span>Gemfile.lock</span></code></td></tr>
+              <tr><th scope="row" class="name">Add a dependency</th><td><code><span>caravan</span> <span>add</span> <span>Plack</span></code></td><td><code><span>uv</span> <span>add</span> <span>requests</span></code></td><td><code><span>cargo</span> <span>add</span> <span>serde</span></code></td><td><code><span>npm</span> <span>install</span> <span>express</span></code></td><td><code><span>bundle</span> <span>add</span> <span>rails</span></code></td></tr>
+              <tr><th scope="row" class="name">Remove one</th><td><code><span>caravan</span> <span>remove</span> <span>Plack</span></code></td><td><code><span>uv</span> <span>remove</span> <span>requests</span></code></td><td><code><span>cargo</span> <span>remove</span> <span>serde</span></code></td><td><code><span>npm</span> <span>uninstall</span> <span>express</span></code></td><td><code><span>bundle</span> <span>remove</span> <span>rails</span></code></td></tr>
+              <tr><th scope="row" class="name">Install after a checkout</th><td><code><span>caravan</span> <span>install</span></code></td><td><code><span>uv</span> <span>sync</span></code></td><td><code><span>cargo</span> <span>build</span></code></td><td><code><span>npm</span> <span>install</span></code></td><td><code><span>bundle</span> <span>install</span></code></td></tr>
+              <tr><th scope="row" class="name">Install the lock file exactly, in CI</th><td><code><span>caravan</span> <span>install</span> <span>--frozen</span></code></td><td><code><span>uv</span> <span>sync</span> <span>--locked</span></code></td><td><code><span>cargo</span> <span>build</span> <span>--locked</span></code></td><td><code><span>npm</span> <span>ci</span></code></td><td><code><span>BUNDLE_FROZEN=true</span> <span>bundle</span> <span>install</span></code></td></tr>
+              <tr><th scope="row" class="name">Upgrade one dependency</th><td><code><span>caravan</span> <span>update</span> <span>Plack</span></code></td><td><code><span>uv</span> <span>lock</span> <span>--upgrade-package</span> <span>requests</span></code></td><td><code><span>cargo</span> <span>update</span> <span>-p</span> <span>serde</span></code></td><td><code><span>npm</span> <span>update</span> <span>express</span></code></td><td><code><span>bundle</span> <span>update</span> <span>rails</span></code></td></tr>
+              <tr><th scope="row" class="name">Run with the project&#x27;s dependencies</th><td><code><span>caravan</span> <span>run</span> <span>app.pl</span></code></td><td><code><span>uv</span> <span>run</span> <span>app.py</span></code></td><td><code><span>cargo</span> <span>run</span></code></td><td><code><span>npm</span> <span>exec</span> <span>--</span> <span>CMD</span></code></td><td><code><span>bundle</span> <span>exec</span> <span>ruby</span> <span>app.rb</span></code></td></tr>
+              <tr><th scope="row" class="name">Show the dependency tree</th><td><code><span>caravan</span> <span>tree</span></code></td><td><code><span>uv</span> <span>tree</span></code></td><td><code><span>cargo</span> <span>tree</span></code></td><td><code><span>npm</span> <span>ls</span></code></td><td class="none">—</td></tr>
+              <tr><th scope="row" class="name">List outdated dependencies</th><td><code><span>caravan</span> <span>list</span> <span>--outdated</span></code></td><td><code><span>uv</span> <span>tree</span> <span>--outdated</span></code></td><td><code><span>cargo</span> <span>outdated</span></code> <span class="plugin">plugin</span></td><td><code><span>npm</span> <span>outdated</span></code></td><td><code><span>bundle</span> <span>outdated</span></code></td></tr>
+              <tr><th scope="row" class="name">Check for security advisories</th><td><code><span>caravan</span> <span>audit</span></code></td><td class="none">—</td><td><code><span>cargo</span> <span>audit</span></code> <span class="plugin">plugin</span></td><td><code><span>npm</span> <span>audit</span></code></td><td><code><span>bundle-audit</span></code> <span class="plugin">plugin</span></td></tr>
+              <tr><th scope="row" class="name">Install a command-line tool</th><td><code><span>caravan</span> <span>tool</span> <span>install</span> <span>App::Ack</span></code></td><td><code><span>uv</span> <span>tool</span> <span>install</span> <span>ruff</span></code></td><td><code><span>cargo</span> <span>install</span> <span>ripgrep</span></code></td><td><code><span>npm</span> <span>install</span> <span>-g</span> <span>prettier</span></code></td><td><code><span>gem</span> <span>install</span> <span>rubocop</span></code></td></tr>
+              <tr><th scope="row" class="name">Install and pin a language version</th><td><code><span>caravan</span> <span>perl</span> <span>install</span> <span>5.44</span></code><br><code><span>caravan</span> <span>perl</span> <span>pin</span> <span>5.44</span></code></td><td><code><span>uv</span> <span>python</span> <span>install</span> <span>3.13</span></code><br><code><span>uv</span> <span>python</span> <span>pin</span> <span>3.13</span></code></td><td><code><span>rustup</span></code><br><code><span>rust-toolchain.toml</span></code></td><td class="none">—</td><td class="none">—</td></tr>
+              <tr><th scope="row" class="name">Vendor archives for offline builds</th><td><code><span>caravan</span> <span>package</span></code></td><td class="none">—</td><td><code><span>cargo</span> <span>vendor</span></code></td><td class="none">—</td><td><code><span>bundle</span> <span>cache</span></code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">“Plugin” marks a command from a separately installed package: cargo-outdated, cargo-audit, bundler-audit. A dash means the tool has no built-in equivalent.</p>
+    </div>
+  </section>
+
+  <section id="name" class="band">
+    <div class="wrap">
+      <p class="label">The name</p>
+      <h2>Why is it called Caravan?</h2>
+      <p>A caravan travels as a group and carries everything it needs. Caravan does the same for a Perl project: it pins every CPAN dependency in <code>cpanfile.snapshot</code>, so the project arrives the same on your laptop, in CI and in production. The name also nods to Perl’s camel, and keeps the “Car” of Carton and Carmel, the tools it follows.</p>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="wrap ending">
+      <h2>Try caravan.</h2>
+      <a class="cta" href="start.html#project">Start a project <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+      <a class="more" href="start.html#deploy">Deploy an app <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+    </div>
+  </section>
+</main>
+<footer>
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="caravan home"><img class="mark" src="mark.svg" width="44" height="22" alt="">caravan</a>
+    <a href="start.html">Getting started</a>
+    <a href="https://github.com/miyagawa/caravan#readme">README <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M7 5h12v12"/></svg></a>
+    <a href="#top">Back to top <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></a>
+  </div>
+</footer>
+</body>
+</html>

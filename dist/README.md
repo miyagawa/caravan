@@ -3,7 +3,7 @@
 The files here build and ship the prebuilt binaries:
 
 - `build-release TARGET [OUTDIR]` builds one target and packs it into `caravan-TARGET.tar.gz`, with a `.sha256` file beside it. `OUTDIR` defaults to `target/dist` and is relative to the checkout.
-- `install.sh` is the install script served at https://caravan.cpanmin.us/install.sh. It downloads the archive for the machine from the GitHub release, checks it against the `.sha256` file, and installs the binary into `~/.local/bin`.
+- `install.sh` is the install script served at https://caravan.cpanmin.us/install.sh: the Site workflow publishes it with `site/` to GitHub Pages. It downloads the archive for the machine from the GitHub release, checks it against the `.sha256` file, and installs the binary into `~/.local/bin`.
 - `release-notes VERSION` prints `CHANGELOG.md`'s section for the version, which becomes the release's notes.
 - `homebrew-formula VERSION DIR` prints the formula for `miyagawa/homebrew-tap`, filled in from the `.sha256` files in `DIR`.
 

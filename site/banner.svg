@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1440 190" preserveAspectRatio="none">
+  <defs>
+    <path id="grass" d="M-8 1Q-12-12-26-21Q-10-17-5-8Q-8-24-14-35Q-5-28-1-12L2-44L5-12Q10-29 23-36Q13-22 10-10Q16-19 28-19Q15-11 13 1Z"/>
+    <path id="tuft" d="M-8 2Q-12-7-18-9Q-10-9-6-4L-10-16L-2-6Q-2-18 5-26L2-5L13-17L8-5L20-10L11 2Z"/>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".72" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+      <feComposite in2="SourceGraphic" operator="in"/>
+    </filter>
+    <g id="land">
+      <!-- Sun with two narrow breaks in the disc -->
+      <path fill="#F1A34F" d="M458 79a66 66 0 1 1 132 0L510 81L590 83Q590 89 588 94L470 97L587 99A66 66 0 0 1 458 79"/>
+      <path fill="#EDAA78" d="M198 102C340 65 390 125 504 112S657 61 774 89S895 118 1051 78L1051 190H198Z"/>
+      <path fill="#D94422" d="M0 46C145 -10 317 67 418 105C590 169 659 89 799 78S1030 145 1150 153L1150 190H0Z"/>
+      <path fill="#AC341D" d="M0 46C136 2 179 110 465 135S729 95 799 78C748 78 696 97 615 107C529 120 485 135 418 105C218 30 142 -9 0 46Z"/>
+      <path fill="#147568" d="M465 173C713 133 808 143 987 88C1158 36 1220 14 1321 38C1367 49 1402 64 1440 69V190H465Z"/>
+      <path fill="#0C574F" d="M680 178C929 151 1110 58 1256 53C1329 50 1373 74 1440 69V190H680Z"/>
+      <path fill="#147568" d="M0 108C158 69 235 102 360 140C504 183 641 162 755 190H0Z"/>
+      <path fill="#D94422" d="M298 190C505 184 616 116 760 116C886 116 975 171 1166 170C1292 169 1358 108 1440 93V190Z"/>
+      <path fill="#B53820" d="M760 116C866 121 939 187 1150 185C1324 184 1353 130 1440 93V190H1150C1006 190 881 116 760 116Z"/>
+      <g fill="none" stroke="#FAF7F0" stroke-width="1.15" opacity=".61">
+        <path d="M-15 69C105 17 186 65 294 95S450 143 535 140M-15 76C105 24 177 67 265 94M-15 83C91 38 154 61 200 77"/>
+        <path d="M963 112C1110 76 1218 29 1329 55S1441 85 1490 78M1160 67C1265 42 1300 55 1360 70S1434 90 1466 88M1255 60C1340 57 1380 99 1490 95"/>
+        <path d="M461 178C578 161 671 107 790 131C856 144 890 166 984 180M515 175C708 124 715 114 878 166M632 149C716 125 752 140 790 146"/>
+      </g>
+    </g>
+  </defs>
+  <use xlink:href="#land"/>
+  <use xlink:href="#land" filter="url(#grain)" opacity=".19"/>
+  <g fill="#1C2022">
+    <path d="M0 110C154 74 267 158 445 165C627 172 677 144 782 151C921 160 938 183 1082 159C1202 139 1312 63 1440 76V190H0Z"/>
+    <use xlink:href="#grass" transform="translate(101 105) rotate(-12) scale(.86)"/>
+    <use xlink:href="#tuft" transform="translate(128 110) scale(.75)"/>
+    <use xlink:href="#tuft" transform="translate(64 106) scale(.43)"/>
+    <use xlink:href="#tuft" transform="translate(226 135) scale(.66)"/>
+    <use xlink:href="#tuft" transform="translate(242 140) scale(.37)"/>
+    <use xlink:href="#tuft" transform="translate(722 152) scale(.54)"/>
+    <use xlink:href="#tuft" transform="translate(1117 155) scale(.51)"/>
+    <use xlink:href="#grass" transform="translate(1295 98) rotate(10) scale(.67)"/>
+    <use xlink:href="#tuft" transform="translate(1273 105) scale(.68)"/>
+    <use xlink:href="#tuft" transform="translate(1341 85) scale(.52)"/>
+  </g>
+</svg>
