@@ -28,7 +28,7 @@ The suites are bound by creating and removing files and processes more than by C
 macOS, files made and removed in parallel cost far more on the system volume than on a RAM
 disk, so `BEAD_TEST_RAMDISK=1` (or a size in MB; 4096 by default) makes an APFS RAM disk for
 the run, puts `TMPDIR` and `BEAD_TEST_TMPDIR` on it, and ejects it at the end (it shows in
-Finder while the run lasts). The bead suite then takes about 15% less time at `-j12`, and
+Finder while the run lasts; with `NO_CLEANUP` it's left out, as the kept dirs would go with it). The bead suite then takes about 15% less time at `-j12`, and
 keeps getting faster up to `-j18` on an 18-core Mac, where on the system volume it doesn't.
 `tests/.tmp`, the state shared between runs, stays where it is.
 

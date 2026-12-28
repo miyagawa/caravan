@@ -37,17 +37,32 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do suites="$suites $1"; shift; done
 [ -n "$suites" ] || suites="cpanm carmel carton cpm bead"
 [ -d "$here/.deps" ] || "$here/bin/setup-deps"
 export PERL5LIB="$here/lib:$here/.deps/lib/perl5"
+# cleanup comes first, so an interruption anywhere after this point (HUP, INT, TERM) still
+# removes the skips dir and ejects the RAM disk
 ramdisk=""
-if [ -n "$BEAD_TEST_RAMDISK" ] && [ "$BEAD_TEST_RAMDISK" != 0 ] && [ "$(uname)" = Darwin ]; then
+skips=""
+cleanup() {
+  [ -n "$skips" ] && rm -rf "$skips"
+  if [ -n "$ramdisk" ]; then
+    diskutil eject "$ramdisk" >/dev/null 2>&1 || hdiutil detach -force "$ramdisk" >/dev/null 2>&1 ||
+      echo "# BEAD_TEST_RAMDISK: $ramdisk is still attached (diskutil eject $ramdisk)" >&2
+  fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [ -n "$BEAD_TEST_RAMDISK" ] && [ "$BEAD_TEST_RAMDISK" != 0 ] && [ -n "$NO_CLEANUP" ] && [ "$NO_CLEANUP" != 0 ]; then
+  echo "# BEAD_TEST_RAMDISK: not with NO_CLEANUP (the kept dirs would go with the disk)" >&2
+elif [ -n "$BEAD_TEST_RAMDISK" ] && [ "$BEAD_TEST_RAMDISK" != 0 ] && [ "$(uname)" = Darwin ]; then
   mb=$BEAD_TEST_RAMDISK
   [ "$mb" = 1 ] && mb=4096
   url="ram://$((mb * 2048))"
-  ramdisk=$(diskutil image attach --noMount "$url" 2>/dev/null || hdiutil attach -nomount "$url" 2>/dev/null)
-  ramdisk=$(echo "$ramdisk" | awk 'NR == 1 { print $1 }')
-  case $ramdisk in /dev/disk*) ;; *) echo "BEAD_TEST_RAMDISK: couldn't make a RAM disk" >&2; exit 1 ;; esac
+  dev=$(diskutil image attach --noMount "$url" 2>/dev/null || hdiutil attach -nomount "$url" 2>/dev/null) || true
+  ramdisk=$(echo "$dev" | awk 'NR == 1 { print $1 }')
+  case $ramdisk in /dev/disk*) ;; *) ramdisk=""; echo "BEAD_TEST_RAMDISK: couldn't make a RAM disk" >&2; exit 1 ;; esac
   vol="bead-test-$$"
   if ! diskutil erasevolume APFS "$vol" "$ramdisk" >/dev/null; then
-    hdiutil detach "$ramdisk" >/dev/null 2>&1 || true
     echo "BEAD_TEST_RAMDISK: couldn't format $ramdisk" >&2
     exit 1
   fi
@@ -55,19 +70,13 @@ if [ -n "$BEAD_TEST_RAMDISK" ] && [ "$BEAD_TEST_RAMDISK" != 0 ] && [ "$(uname)" 
 fi
 # tests skipped for lack of a scratch perl leave a file here (Bead::Test::site_perl_required)
 skips=$(mktemp -d "${TMPDIR:-/tmp}/bead-scratch-skips.XXXXXX")
-cleanup() {
-  rm -rf "$skips"
-  if [ -n "$ramdisk" ]; then
-    diskutil eject "$ramdisk" >/dev/null 2>&1 || hdiutil detach -force "$ramdisk" >/dev/null 2>&1 ||
-      echo "# BEAD_TEST_RAMDISK: $ramdisk is still attached (diskutil eject $ramdisk)" >&2
-  fi
-}
-trap cleanup EXIT
 export BEAD_TEST_SCRATCH_SKIPS="$skips"
 # A whole suite (`t` among prove's arguments, no single .t file, no --state of the
 # caller's) runs its slowest files first, by the times prove saved last run in
 # tests/.tmp/<suite>.prove: with -j, a long file started last would run on alone at the
 # end. The first run, with no saved times, goes in name order, as does an older prove.
+# no arguments: the whole suite, -r t
+[ $# -eq 0 ] && set -- -r t
 whole=0
 for a in "$@"; do
   case $a in
@@ -79,7 +88,6 @@ for a in "$@"; do
     *.t|--state*) whole=0 ;;
   esac
 done
-[ $# -eq 0 ] && whole=1
 # --statefile came with Test::Harness 3.42 (perl 5.28): an older prove runs in name order
 prove -h 2>&1 | grep -q -- --statefile || whole=0
 mkdir -p "$here/.tmp"
@@ -90,10 +98,8 @@ for s in $suites; do
     continue
   fi
   echo "# suite: $s (impl: ${BEAD_TEST_IMPL:-bead})"
-  if [ $whole = 1 ] && [ $# -gt 0 ]; then
+  if [ $whole = 1 ]; then
     (cd "$here/$s" && prove --state=slow,save "--statefile=$here/.tmp/$s.prove" "$@") || status=1
-  elif [ $whole = 1 ]; then
-    (cd "$here/$s" && prove --state=slow,save "--statefile=$here/.tmp/$s.prove" -r t) || status=1
   else
     (cd "$here/$s" && prove "$@") || status=1
   fi
