@@ -485,14 +485,15 @@ struct BuildFailure {
 }
 
 impl BuildFailure {
-    /// The log to point at for one of `names` (a dist, `Foo-1.0`): its own, or the one
-    /// dist's that failed, else the run's
+    /// The log to point at for one of `names` (a dist, `Foo-1.0`): its own, else the run's
+    /// (it failed before it had one). For no name (what failed is the run's to say), the
+    /// one dist's that failed, if one did.
     fn log(&self, names: &[&str]) -> &Path {
-        names
-            .iter()
-            .find_map(|n| self.dists.iter().find(|(d, _)| d == n))
-            .or_else(|| if let [one] = &self.dists[..] { Some(one) } else { None })
-            .map_or(&self.run, |(_, p)| p)
+        let found = match names {
+            [] => if let [one] = &self.dists[..] { Some(one) } else { None },
+            _ => names.iter().find_map(|n| self.dists.iter().find(|(d, _)| d == n)),
+        };
+        found.map_or(&self.run, |(_, p)| p)
     }
 }
 
@@ -3604,6 +3605,18 @@ fn read_cpanfile(path: &Path) -> Result<Option<CpanfileText>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a named dist's failure points at its own log, else the run's; only an error that
+    /// names none takes the one dist log there is
+    #[test]
+    fn build_failure_names_the_right_log() {
+        let f = BuildFailure { run: "/w/build.log".into(), dists: vec![("Bar-1.0".into(), "/w/Bar-1.0.log".into())] };
+        assert_eq!(f.log(&["Bar-1.0"]), Path::new("/w/Bar-1.0.log"));
+        assert_eq!(f.log(&["Foo-1.0"]), Path::new("/w/build.log"), "Foo failed before it had a log: not Bar's");
+        assert_eq!(f.log(&[]), Path::new("/w/Bar-1.0.log"));
+        let two = BuildFailure { dists: vec![("A".into(), "/w/A.log".into()), ("B".into(), "/w/B.log".into())], ..f };
+        assert_eq!(two.log(&[]), Path::new("/w/build.log"));
+    }
 
     #[test]
     fn requirement_shown_as_bead_add_says_it() {

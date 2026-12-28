@@ -90,7 +90,7 @@ subtest 'a failure: the cause, the tail and the log, the hint with -v' => sub {
     $app->write_cpanfile("requires 'Bead::OutBroken', url => 'file://$broken';\n");
     $app->run("install");
     isnt $app->exit_code, 0;
-    like $app->stderr, qr{^error: Bead::OutBroken .* failed to build\n  build log: \S+/Bead-OutBroken-0\.01\.log$}m, "the cause and the dist's own build log";
+    like $app->stderr, qr{^error: Bead::OutBroken .* failed to build\n  build log: .+[/\\]Bead-OutBroken-0\.01\.log$}m, "the cause and the dist's own build log";
     like $app->stderr, qr/^  \| .*this dist does not build/m, "the log tail";
     unlike $app->stderr, qr/BEAD_DISABLE/, "no troubleshooting hint by default";
     $app->run("install", "-v");

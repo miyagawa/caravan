@@ -1,6 +1,7 @@
 //! `bead test-deps` (the main CLI's; Carmel has none): the test suites of the resolved dependencies, run against exactly that set.
 
 use super::*;
+use anyhow::Context as _;
 
 impl App {
     /// Run the test suites of the resolved dependency set against exactly that set.
@@ -109,12 +110,13 @@ impl App {
         let jobs = jobs.min(targets.len()).max(1);
 
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let run = format!("test-deps-{}.{}", now, std::process::id());
-        let workdir = bead_home().join("work").join(&run);
-        std::fs::create_dir_all(&workdir)?;
+        // directories of this run's own, as an engine run's are
+        let workdir = crate::engine::new_run_dir(&bead_home().join("work"), "test-deps-", now)?;
         // BEAD_LOG_DIR: the logs there, the suites' workspaces in the work directory
-        let logdir = crate::log_dir().map_or_else(|| workdir.clone(), |d| d.join(&run));
-        std::fs::create_dir_all(&logdir)?;
+        let logdir = match crate::log_dir() {
+            Some(d) => crate::engine::new_run_dir(&d, "test-deps-", now).with_context(|| format!("BEAD_LOG_DIR: can't make a directory in {}", d.display()))?,
+            None => workdir.clone(),
+        };
         if !quiet {
             println!("Testing {} {} ({} at a time); logs in {}", targets.len(), if targets.len() == 1 { "dist" } else { "dists" }, jobs, logdir.display());
         }

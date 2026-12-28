@@ -394,8 +394,9 @@ pub struct Engine {
     pub base: PathBuf,
     /// where the run's logs go: `base`, or a directory of its own in BEAD_LOG_DIR
     log_dir: PathBuf,
-    /// the dists' own logs so far, by file name
-    dist_logs: Mutex<HashMap<String, Arc<crate::log::DistLog>>>,
+    /// the dists' own logs so far, by source (`dist_log_key`), and the file names taken, in
+    /// lower case (a case-insensitive file system has one file for `Foo.log` and `foo.log`)
+    dist_logs: Mutex<(HashMap<String, crate::log::DistLogFile>, HashSet<String>)>,
     cache_dir: PathBuf,
     /// where a module that's installed counts as there already (`have`): the lib the run
     /// installs into, then perl's own lib, or with a lib that isn't self-contained, perl's
@@ -655,7 +656,7 @@ impl Engine {
             log,
             base,
             log_dir,
-            dist_logs: Mutex::new(HashMap::new()),
+            dist_logs: Mutex::new((HashMap::new(), HashSet::new())),
             cache_dir: paths.cache_dir,
             search_inc: vec![],
             perl_lib_dirs: vec![],
@@ -1404,6 +1405,7 @@ impl Engine {
                     PerlPick::Older(older) => {
                         dist = *older;
                         w.tries += 1;
+                        self.close_dist_log(&mut w.job);
                         continue;
                     }
                     PerlPick::Refused => return Next::Done(w, DepOutcome::Failed),
@@ -1447,7 +1449,7 @@ impl Engine {
                 w.job.emit(&Event::Working { module });
             }
             // its fetch, configure, build and tests go into its own log
-            self.open_dist_log(&mut w.job, &dist.distvname);
+            self.open_dist_log(&mut w.job, &dist, &dist.distvname);
 
             let dir = match dist.dir.clone() {
                 // a pure-Perl build of a directory of the user's: in a clean copy of it, as a
@@ -1502,6 +1504,7 @@ impl Engine {
                     PerlPick::Older(older) => {
                         dist = *older;
                         w.tries += 1;
+                        self.close_dist_log(&mut w.job);
                         continue;
                     }
                     PerlPick::Refused => return Next::Done(w, DepOutcome::Failed),
@@ -1526,7 +1529,8 @@ impl Engine {
         }
         // a git repository or a directory: named once it's there
         let name = if dist.distvname.is_empty() { dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default() } else { dist.distvname.clone() };
-        self.open_dist_log(&mut w.job, &name);
+        let source = Dist { dir: dist.dir.clone().or_else(|| Some(dir.clone())), ..dist.clone() };
+        self.open_dist_log(&mut w.job, if dist.dir.is_some() || dist.git.is_some() || dist.pathname.is_some() || !dist.uris.is_empty() { &dist } else { &source }, &name);
         let job = &mut w.job;
         if let Some(a) = self.pref(&dist) {
             self.announce_pref(job, &dist, &a);
@@ -2027,41 +2031,52 @@ impl Engine {
         self.log.failed_dists()
     }
 
-    /// `dist`'s own log in the run's log directory (`Foo-1.0.log`), made the job's and this
-    /// thread's: what its steps log and print goes there from now on. The same file each
-    /// time the run builds the dist.
-    fn open_dist_log(&self, job: &mut Job, dist: &str) {
-        if dist.is_empty() || job.dist_log.as_ref().is_some_and(|d| d.name == dist) {
+    /// The dist's own log in the run's log directory (`Foo-1.0.log`, `name` the dist's
+    /// name), made the job's and this thread's: what its steps log and print goes there from
+    /// now on. One file for each source, made anew (`Foo-2.log` when another source has the
+    /// name), the same file each time the run builds that source again.
+    fn open_dist_log(&self, job: &mut Job, dist: &Dist, name: &str) {
+        if name.is_empty() {
             return;
         }
-        let mut file = sanitize(dist);
-        // not the run's own
-        if file == "build" {
-            file.push_str("-dist");
+        let key = dist_log_key(dist, name);
+        if job.dist_log.as_ref().is_some_and(|d| d.key == key) {
+            return;
         }
-        file.push_str(".log");
-        let log = {
+        let file = {
             let mut logs = self.dist_logs.lock().unwrap();
-            match logs.get(&file) {
-                Some(l) => Some(l.clone()),
-                None => match crate::log::DistLog::open(dist, &self.log_dir.join(&file)) {
-                    Ok(l) => {
-                        let l = Arc::new(l);
-                        logs.insert(file, l.clone());
-                        Some(l)
+            let (by_key, taken) = &mut *logs;
+            match by_key.get(&key) {
+                Some(f) => Ok(f.clone()),
+                None => match new_log_file(&self.log_dir, name, taken) {
+                    Ok(path) => {
+                        let f = crate::log::DistLogFile { name: name.to_string(), key: key.clone(), path };
+                        by_key.insert(key, f.clone());
+                        Ok(f)
                     }
-                    Err(e) => {
-                        self.log.log_run(&format!("! Couldn't make a build log for {dist}: {e}\n"));
-                        None
-                    }
+                    Err(e) => Err(e),
                 },
             }
         };
-        if let Some(l) = log {
-            self.log.log_run(&format!("{dist}'s build log is {}\n", l.path.display()));
-            crate::log::set_dist_log(Some(l.clone()));
-            job.dist_log = Some(l);
+        let opened = file.and_then(|f| crate::log::set_dist_log(Some(&f)).map(|()| f));
+        match opened {
+            Ok(f) => {
+                self.log.log_run(&format!("{name}'s build log is {}\n", f.path.display()));
+                job.dist_log = Some(f);
+            }
+            Err(e) => {
+                let _ = crate::log::set_dist_log(None);
+                job.dist_log = None;
+                self.log.log_run(&format!("! Couldn't make a build log for {name}: {e}\n"));
+            }
         }
+    }
+
+    /// The job goes on with another release (an older one, for the perl): what it does next
+    /// isn't the rejected one's to log
+    fn close_dist_log(&self, job: &mut Job) {
+        job.dist_log = None;
+        let _ = crate::log::set_dist_log(None);
     }
 
     pub fn perl(&self) -> &Perl {
@@ -4477,13 +4492,65 @@ fn upgrade_toolchain(deps: &mut Vec<Dep>) {
     }
 }
 
+/// What a dist's log is for: its source (a directory, a git repository and ref, a PAUSE
+/// path or a URL), else its name
+fn dist_log_key(dist: &Dist, name: &str) -> String {
+    if let Some(d) = &dist.dir {
+        return format!("dir:{}", d.display());
+    }
+    if let Some(g) = &dist.git {
+        return format!("git:{g}#{}", dist.git_rev.as_deref().or(dist.git_ref.as_deref()).unwrap_or(""));
+    }
+    if let Some(p) = &dist.pathname {
+        return format!("pause:{p}");
+    }
+    match dist.uris.first() {
+        Some(u) => format!("url:{u}"),
+        None => format!("name:{name}"),
+    }
+}
+
+/// A new log file in `dir` for the dist `name`: `Foo-1.0.log`, else `Foo-1.0-2.log` and on
+/// when that's taken (by another source of the name, or a name that sanitizes the same),
+/// made exclusively. `taken`: the names used, in lower case, so a case-insensitive file
+/// system's one file isn't given twice; build.log, the run's, is never a dist's.
+fn new_log_file(dir: &Path, name: &str, taken: &mut HashSet<String>) -> std::io::Result<PathBuf> {
+    let base = sanitize(name);
+    for n in 1u32.. {
+        let file = if n == 1 { format!("{base}.log") } else { format!("{base}-{n}.log") };
+        let lower = file.to_lowercase();
+        if lower == "build.log" || taken.contains(&lower) {
+            continue;
+        }
+        let path = dir.join(&file);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => {
+                taken.insert(lower);
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                taken.insert(lower);
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 /// A new run's work directory: `<epoch>.<pid>`, as cpanm names it, or `<epoch>.<pid>.<n>`
 /// when an earlier engine run of this process took that name in the same second
 fn new_work_dir(work: &Path, now: u64) -> std::io::Result<PathBuf> {
+    new_run_dir(work, "", now)
+}
+
+/// A new run's directory in `dir`, `<prefix><epoch>.<pid>` or `<prefix><epoch>.<pid>.<n>`,
+/// made exclusively: two runs never share one
+pub(crate) fn new_run_dir(work: &Path, prefix: &str, now: u64) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(work)?;
     let pid = std::process::id();
     for n in 0u32.. {
-        let base = if n == 0 { work.join(format!("{now}.{pid}")) } else { work.join(format!("{now}.{pid}.{n}")) };
+        let base = if n == 0 { work.join(format!("{prefix}{now}.{pid}")) } else { work.join(format!("{prefix}{now}.{pid}.{n}")) };
         match std::fs::create_dir(&base) {
             Ok(()) => return Ok(base),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -4761,6 +4828,35 @@ mod tests {
         let left: Vec<String> = std::fs::read_dir(&w).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(left, ["keep"]);
         let _ = std::fs::remove_dir_all(&w);
+    }
+
+    /// a dist's log is a file of its own: another source of the name, a name that sanitizes
+    /// the same, one that differs only in case, and "build" each get a new one
+    #[test]
+    fn dist_log_files_never_clash() {
+        let w = std::env::temp_dir().join(format!("bead-distlogs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&w);
+        std::fs::create_dir_all(&w).unwrap();
+        std::fs::write(w.join("build.log"), "run").unwrap();
+        let mut taken = HashSet::new();
+        let mut name = |n: &str| new_log_file(&w, n, &mut taken).unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name("Foo"), "Foo.log");
+        assert_eq!(name("Foo"), "Foo-2.log");
+        assert_eq!(name("foo"), "foo-3.log", "Foo.log and foo.log are one file on a case-insensitive file system");
+        assert_eq!(name("Bar Baz"), "Bar_Baz.log");
+        assert_eq!(name("Bar/Baz"), "Bar_Baz-2.log");
+        assert_eq!(name("Build"), "Build-2.log", "never the run's build.log");
+        // a file there already (another process's) isn't taken over
+        std::fs::write(w.join("Qux.log"), "x").unwrap();
+        assert_eq!(name("Qux"), "Qux-2.log");
+        assert_eq!(std::fs::read_to_string(w.join("build.log")).unwrap(), "run");
+        let _ = std::fs::remove_dir_all(&w);
+
+        // one log per source
+        let dir = |d: &str| Dist { dir: Some(PathBuf::from(d)), ..Dist::empty(crate::dist::Source::Cpan) };
+        assert_ne!(dist_log_key(&dir("./a/Foo"), "Foo"), dist_log_key(&dir("./b/Foo"), "Foo"));
+        let pause = Dist { pathname: Some("A/AU/AUTHOR/Foo-1.0.tar.gz".into()), ..Dist::empty(crate::dist::Source::Cpan) };
+        assert_eq!(dist_log_key(&pause, "Foo-1.0"), "pause:A/AU/AUTHOR/Foo-1.0.tar.gz");
     }
 
     #[test]

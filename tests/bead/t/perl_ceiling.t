@@ -26,6 +26,11 @@ subtest "bead install: the newest release that runs on the cpanfile's perl" => s
     is $app->stdout, "1.0", "exec loads it" or diag $app->stderr;
     ok glob($app->dir->child(".state/bead-home/builds/*/*/Bead-Test-Ceiling-1.0*")->stringify), "1.0 is built";
     ok !glob($app->dir->child(".state/bead-home/builds/*/*/Bead-Test-Ceiling-2.0*")->stringify), "2.0 isn't";
+    # the build logs: 1.0's build is in its own, not in the passed-over 2.0's
+    my $run = $app->run_dir;
+    like $run->child("Bead-Test-Ceiling-1.0.log")->slurp, qr/^Building Bead-Test-Ceiling-1\.0$/m, "1.0's build log has its build";
+    my $rejected = $run->child("Bead-Test-Ceiling-2.0.log");
+    unlike $rejected->exists ? $rejected->slurp : '', qr/Ceiling-1\.0/, "2.0's has nothing of 1.0's";
     $app->run("update");
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Ceiling-1\.0$/m, "update keeps it";

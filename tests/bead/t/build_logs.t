@@ -49,11 +49,34 @@ subtest 'a log for each dist, beside the run\'s build.log' => sub {
     unlike $build, qr/configure-marker/, "build.log has no command's output";
 };
 
+subtest 'one log for each source: two directories of one name, and a dist named Build' => sub {
+    my $app = cli(own_home => 1);
+    # the same name in two places, each printing its own marker
+    for my $where (qw(a b)) {
+        $app->path("$where/Bead-LogSame/lib/Bead/LogSame$where.pm")->spew("package Bead::LogSame$where;\nour \$VERSION = '0.01';\n1;\n");
+        $app->path("$where/Bead-LogSame/Makefile.PL")->spew("print qq{same-$where-marker\\n};\nuse ExtUtils::MakeMaker;\nWriteMakefile(NAME => 'Bead::LogSame$where', VERSION => '0.01');\n");
+    }
+    my $build = $dist->($app, "Build");
+    $app->run_ok("lib", "install", "-j", "3", "-L", "lib", "./a/Bead-LogSame", "./b/Bead-LogSame", $build);
+    my $run = $app->run_dir;
+    my %logs = map { $_->basename => scalar $_->slurp } grep { /\.log$/ } $run->children;
+    like $logs{"build.log"}, qr/^Command line: /m, "build.log is the run's";
+    my @same = grep { /^Bead-LogSame(?:-\d+)?\.log$/ } keys %logs;
+    is @same, 2, "a log for each Bead-LogSame" or diag explain [ sort keys %logs ];
+    for my $where (qw(a b)) {
+        my @with = grep { $logs{$_} =~ /^same-$where-marker$/m } @same;
+        is @with, 1, "$where\'s output in one of them";
+    }
+    ok +(grep { $logs{$_} =~ /^Build-configure-marker$/m && $_ ne "build.log" } keys %logs), "Build's log isn't build.log"
+        or diag explain [ sort keys %logs ];
+    unlike $logs{"build.log"}, qr/configure-marker/, "nor written into it";
+};
+
 subtest 'a failure names its dist\'s log' => sub {
     my $app = cli(own_home => 1);
     my $broken = $dist->($app, "Bead-LogBroken", "die 'bead_build_logs_marker';\n");
     $app->run_fails("lib", "install", "-L", "lib", "--show-logs", $broken);
-    my($log) = $app->stderr =~ m{See (\S+/Bead-LogBroken\.log) for details};
+    my($log) = $app->stderr =~ m{See (.+[/\\]Bead-LogBroken\.log) for details};
     ok $log, "the message names the dist's own log" or diag $app->stderr;
     like $app->stderr, qr{^  build log: \Q$log\E$}m, "and so does the tail";
     like Path::Tiny::path($log)->slurp, qr/bead_build_logs_marker/, "which has the output" if $log;

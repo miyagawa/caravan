@@ -16,7 +16,7 @@ subtest 'bead test-deps' => sub {
     like $app->stdout, qr/Testing Try-Tiny-\S+ \.\.\. OK/;
     like $app->stdout, qr/^All 1 passed$/m;
 
-    my ($logdir) = $app->stdout =~ /logs in (\S+)/;
+    my ($logdir) = $app->stdout =~ /logs in (.+)$/m;
     ok -d $logdir, "log dir";
     ok !grep(-d, glob "$logdir/*"), "workspaces of passing suites are removed";
 
@@ -25,8 +25,8 @@ subtest 'bead test-deps' => sub {
         my $logs = Path::Tiny->tempdir;
         local $ENV{BEAD_LOG_DIR} = "$logs";
         $app->run_ok("test-deps", "Try::Tiny");
-        my ($dir) = $app->stdout =~ /logs in (\S+)/;
-        like $dir, qr{^\Q$logs\E/test-deps-[\d.]+$}, "in BEAD_LOG_DIR";
+        my ($dir) = $app->stdout =~ /logs in (.+)$/m;
+        like $dir, qr{^\Q$logs\E[/\\]test-deps-[\d.]+$}, "in BEAD_LOG_DIR";
         ok scalar(glob "$dir/Try-Tiny-*.log"), "the suite's log";
     }
 

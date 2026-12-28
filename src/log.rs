@@ -23,19 +23,29 @@ pub fn take_failures() -> Vec<Failure> {
     std::mem::take(&mut *FAILURES.lock().unwrap())
 }
 
-/// One dist's build log in the run's log directory (`Foo-1.0.log`): its events and its
-/// commands' output, appended to when the run builds the dist again
-pub struct DistLog {
+/// Which file a dist's build log is (`Foo-1.0.log` in the run's log directory), and for
+/// which source: what a job keeps between its steps. The file is open only while one of
+/// its steps runs (`DistScope`), so a run's parked tasks hold no file handles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DistLogFile {
     /// the dist (`Foo-1.0`)
+    pub name: String,
+    /// what it's built from (`Engine::open_dist_log`): one log for each source
+    pub key: String,
+    pub path: PathBuf,
+}
+
+/// A dist's build log, open: appended to, as the run may build the dist again
+pub struct DistLog {
     pub name: String,
     pub path: PathBuf,
     file: Arc<Mutex<File>>,
 }
 
 impl DistLog {
-    pub fn open(name: &str, path: &Path) -> std::io::Result<DistLog> {
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(DistLog { name: name.to_string(), path: path.to_path_buf(), file: Arc::new(Mutex::new(file)) })
+    fn open(f: &DistLogFile) -> std::io::Result<DistLog> {
+        let file = OpenOptions::new().create(true).append(true).open(&f.path)?;
+        Ok(DistLog { name: f.name.clone(), path: f.path.clone(), file: Arc::new(Mutex::new(file)) })
     }
 }
 
@@ -44,13 +54,13 @@ thread_local! {
     static DIST: RefCell<Option<Arc<DistLog>>> = const { RefCell::new(None) };
 }
 
-/// While it lives, this thread's output and events go into `log` (a dist's step); dropped,
-/// what was current before is again
+/// While it lives, this thread's output and events go into `log` (a dist's step), opened
+/// for it; dropped, what was current before is again
 pub struct DistScope(Option<Arc<DistLog>>);
 
 impl DistScope {
-    pub fn enter(log: Option<Arc<DistLog>>) -> DistScope {
-        DistScope(DIST.replace(log))
+    pub fn enter(log: Option<&DistLogFile>) -> DistScope {
+        DistScope(DIST.replace(log.and_then(|f| DistLog::open(f).ok().map(Arc::new))))
     }
 }
 
@@ -60,9 +70,12 @@ impl Drop for DistScope {
     }
 }
 
-/// The dist log this thread writes into from now on, until the step's `DistScope` ends
-pub fn set_dist_log(log: Option<Arc<DistLog>>) {
-    DIST.set(log);
+/// The dist log this thread writes into from now on, until the step's `DistScope` ends:
+/// `log` opened, or none
+pub fn set_dist_log(log: Option<&DistLogFile>) -> std::io::Result<()> {
+    let open = log.map(DistLog::open).transpose()?;
+    DIST.set(open.map(Arc::new));
+    Ok(())
 }
 
 fn current_dist() -> Option<Arc<DistLog>> {
@@ -301,7 +314,7 @@ pub struct Job {
     /// the dist's tests failed (and it isn't installed anyway, as -f would)
     pub tests_failed: bool,
     /// the dist's own build log, which its steps write into once it's known
-    pub dist_log: Option<Arc<DistLog>>,
+    pub dist_log: Option<DistLogFile>,
 }
 
 impl Job {
