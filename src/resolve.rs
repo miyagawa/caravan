@@ -856,12 +856,17 @@ impl<'a> Resolver<'a> {
     }
 
     /// Whether the release `distvname`, with `provides`, fits every requirement on what it
-    /// provides (`accepts_all`). A package the project holds is the project's dist's to
-    /// provide (`bead run --with`): another dist's copy of it doesn't count
-    /// (Types-Serialiser's JSON::PP::Boolean 1.01, with JSON-PP-4.19's pinned).
-    pub(crate) fn accepts(&self, root: &Requirements, distvname: &str, provides: &BTreeMap<String, Option<String>>) -> bool {
+    /// provides (`accepts_all`), as the pick for `module`. A package the project holds is the
+    /// project's dist's to provide (`bead run --with`): another dist's copy of it doesn't count
+    /// (Types-Serialiser's JSON::PP::Boolean 1.01, with JSON-PP-4.19's pinned), and for that
+    /// package itself a dist outside the project isn't the pick at all.
+    pub(crate) fn accepts(&self, root: &Requirements, module: &str, distvname: &str, provides: &BTreeMap<String, Option<String>>) -> bool {
         let Some(held) = self.held else { return accepts_all(root, provides) };
         let dist = crate::context::dist_name(distvname);
+        let ours = held.dists.get(&dist).is_some_and(|v| v == distvname);
+        if !ours && held.packages.contains_key(module) {
+            return false;
+        }
         provides.iter().all(|(pkg, v)| held.packages.get(pkg).is_some_and(|h| h != &dist) || root.accepts_module(pkg, v.as_deref().filter(|s| !s.is_empty()).unwrap_or("0")))
     }
 
@@ -923,7 +928,7 @@ impl<'a> Resolver<'a> {
             Some(p @ (Pin::Url(_) | Pin::Git(..))) if self.repo.find_dist_where(module, &d.name, |a| p.matches(a)).is_none() => return None,
             _ => {}
         }
-        self.accepts(root, &d.name, &d.provides).then_some(d)
+        self.accepts(root, module, &d.name, &d.provides).then_some(d)
     }
 }
 

@@ -479,8 +479,11 @@ fn check_layer(project: &crate::snapshot::Snapshot, dir: &Path, project_env: &se
         for pkg in d.provides.keys() {
             let Some(o) = project.dists.iter().find(|o| o.provides.contains_key(pkg)) else { continue };
             let hidden = match (builds.module_files(&o.name), builds.module_files(&d.name)) {
-                (Some(ours), Some(theirs)) => ours.keys().find(|f| theirs.contains_key(*f)).cloned(),
-                // a build that can't be read: the package name is all there is to go by
+                // a dist that's not on @INC (only built with, or of a feature left out)
+                // hides nothing, and nothing hides it
+                (None, _) | (_, None) => None,
+                (Some(Some(ours)), Some(Some(theirs))) => ours.keys().find(|f| theirs.contains_key(*f)).cloned(),
+                // a build on @INC that can't be read: the package name is all there is to go by
                 _ => Some(format!("{}.pm", pkg.replace("::", "/"))),
             };
             if let Some(file) = hidden {
@@ -528,10 +531,11 @@ impl Builds {
         Builds { dirs, loaded: Default::default() }
     }
 
-    /// The .pm files a release's build puts on @INC ("JSON/PP/Boolean.pm"), None when its
-    /// build isn't known or can't be read
-    fn module_files(&self, name: &str) -> Option<std::collections::BTreeMap<String, PathBuf>> {
-        self.loaded.borrow_mut().entry(name.to_string()).or_insert_with(|| crate::store::Artifact::load(self.dirs.get(name)?).ok().map(|a| a.module_files())).clone()
+    /// The .pm files a release's build puts on @INC ("JSON/PP/Boolean.pm"): None when the
+    /// release isn't on either @INC, Some(None) when its build can't be read
+    fn module_files(&self, name: &str) -> Option<Option<std::collections::BTreeMap<String, PathBuf>>> {
+        let dir = self.dirs.get(name)?;
+        Some(self.loaded.borrow_mut().entry(name.to_string()).or_insert_with(|| crate::store::Artifact::load(dir).ok().map(|a| a.module_files())).clone())
     }
 }
 
@@ -781,8 +785,10 @@ mod tests {
         // the same file, as they're on @INC; fine in a file of the extra's own
         let mut dup = layered.clone();
         dup.add(dist("Baz-3.0", "A/AU/AUTHOR/Baz-3.0.tar.gz", &[("Baz", "3.0"), ("Foo::Util", "3.0")]));
-        let e = check(&dup, ok_env.clone()).unwrap_err();
-        assert!(e.contains("Foo/Util.pm is in both Foo-1.0") && e.contains("Baz-3.0"), "no builds to go by: the package's file {e}");
+        assert_eq!(check(&dup, ok_env.clone()), Ok(()), "Baz-3.0 isn't on @INC: it hides nothing");
+        let unread_env = serde_json::json!({"perl": perl, "inc": ["/b/Foo-1.0/blib/lib", "/b/Bar-2.0/blib/lib", "/b/Baz-3.0/blib/lib"]});
+        let e = check(&dup, unread_env).unwrap_err();
+        assert!(e.contains("Foo/Util.pm is in both Foo-1.0") && e.contains("Baz-3.0"), "builds on @INC that can't be read: the package's file {e}");
         let build = |name: &str, files: &[&str]| {
             let b = dir.join("b").join(name);
             for f in files {

@@ -24,6 +24,14 @@ $web->release('Bead-Test-Ser', '1', files => {
 $web->release('Bead-Test-Hide', '1', files => {
     'lib/Bead/Test/Bool/Boolean.pm' => qq{package Bead::Test::Bool::Boolean;\nour \$VERSION = "9";\n1;\n},
 });
+# needs Bead-Test-Bool only to build: it's in the snapshot, not on @INC
+$web->release('Bead-Test-Tool', '1', files => {
+    'Makefile.PL' => qq{use ExtUtils::MakeMaker; WriteMakefile(NAME => "Bead::Test::Tool", VERSION => "1", BUILD_REQUIRES => { "Bead::Test::Bool" => 0 });\n},
+});
+# a second Ser, built for the first time where the project asks for Bead::Test::Bool::Boolean
+$web->release('Bead-Test-Ser2', '1', files => {
+    'lib/Bead/Test/Ser2.pm' => qq{package Bead::Test::Ser2;\nour \$VERSION = "1";\npackage Bead::Test::Bool::Boolean;\n1;\n},
+});
 local $ENV{BEAD_TEST_WEB} = $web->dir;
 my $mirror = $web->mirror;
 
@@ -80,5 +88,27 @@ $ser->run("run", "--with", "Bead::Test::Bool", "-e", $both);
 is $ser->exit_code, 0, "an extra with the file of a package the project declares installs" or diag $ser->stderr;
 is $ser->stdout, "ok\n", "and runs with both";
 is $ser->dir->child("cpanfile.snapshot")->slurp, $snapshot, "the snapshot is as it was";
+
+# the project asks for the shared package itself: its dist provides it, not the extra that
+# declares it at another version
+my $direct = cli(clean => 1);
+$direct->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::Bool::Boolean';\n");
+$direct->run_ok("install");
+$snapshot = $direct->dir->child("cpanfile.snapshot")->slurp;
+$direct->run("run", "--with", "Bead::Test::Ser2", "-e", 'require Bead::Test::Ser2; require Bead::Test::Bool::Boolean; print "ok\n"');
+is $direct->exit_code, 0, "an extra that declares the package the project asks for installs" or diag $direct->stderr;
+is $direct->stdout, "ok\n", "and runs with both";
+is $direct->dir->child("cpanfile.snapshot")->slurp, $snapshot, "the snapshot is as it was";
+
+# the project has Bead-Test-Bool only to build a dist: it's not on @INC, so it hides nothing
+my $tool = cli(clean => 1);
+$tool->write_cpanfile("mirror '$mirror';\nrequires 'Bead::Test::Tool';\n");
+$tool->run_ok("install");
+like $tool->dir->child("cpanfile.snapshot")->slurp, qr/Bead-Test-Bool-2/, "the snapshot has the build-only dist";
+$tool->run("run", "--with", "Bead::Test::Hide", "-e", 'require Bead::Test::Hide; print "ok\n"');
+is $tool->exit_code, 0, "an extra with a file of a dist the project only builds with installs" or diag $tool->stderr;
+is $tool->stdout, "ok\n";
+$tool->run("run", "--with", "Bead::Test::Ser", "-e", 'require Bead::Test::Ser; print "ok\n"');
+is $tool->exit_code, 0, "and one that declares its package" or diag $tool->stderr;
 
 done_testing;
