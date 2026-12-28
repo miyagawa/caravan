@@ -16,6 +16,11 @@
 # test file run with plain prove. A test that needs one of these sets it itself.
 # Tests don't write into the source tree: the cpanm suite builds testdist/ from a copy
 # per test file (Bead::Test::Cpanm), and state goes to tests/.tmp (ignored).
+#
+# BEAD_TEST_RAMDISK=1 (macOS; or a size in MB, default 4096) puts the tests' temp dirs
+# (TMPDIR, BEAD_TEST_TMPDIR) on a RAM disk made for the run and ejected after it. Creating
+# and removing files in parallel is slow on the system volume, and the tests do a lot of it:
+# the bead suite takes about 15% less time, and scales to more jobs (-j18).
 set -e
 for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
   case $v in
@@ -33,8 +38,31 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do suites="$suites $1"; shift; done
 [ -d "$here/.deps" ] || "$here/bin/setup-deps"
 export PERL5LIB="$here/lib:$here/.deps/lib/perl5"
 # tests skipped for lack of a scratch perl leave a file here (Bead::Test::site_perl_required)
+ramdisk=""
+if [ -n "$BEAD_TEST_RAMDISK" ] && [ "$BEAD_TEST_RAMDISK" != 0 ] && [ "$(uname)" = Darwin ]; then
+  mb=$BEAD_TEST_RAMDISK
+  [ "$mb" = 1 ] && mb=4096
+  url="ram://$((mb * 2048))"
+  ramdisk=$(diskutil image attach --noMount "$url" 2>/dev/null || hdiutil attach -nomount "$url" 2>/dev/null)
+  ramdisk=$(echo "$ramdisk" | awk 'NR == 1 { print $1 }')
+  case $ramdisk in /dev/disk*) ;; *) echo "BEAD_TEST_RAMDISK: couldn't make a RAM disk" >&2; exit 1 ;; esac
+  vol="bead-test-$$"
+  if ! diskutil erasevolume APFS "$vol" "$ramdisk" >/dev/null; then
+    hdiutil detach "$ramdisk" >/dev/null 2>&1 || true
+    echo "BEAD_TEST_RAMDISK: couldn't format $ramdisk" >&2
+    exit 1
+  fi
+  export TMPDIR="/Volumes/$vol" BEAD_TEST_TMPDIR="/Volumes/$vol"
+fi
 skips=$(mktemp -d "${TMPDIR:-/tmp}/bead-scratch-skips.XXXXXX")
-trap 'rm -rf "$skips"' EXIT
+cleanup() {
+  rm -rf "$skips"
+  if [ -n "$ramdisk" ]; then
+    diskutil eject "$ramdisk" >/dev/null 2>&1 || hdiutil detach -force "$ramdisk" >/dev/null 2>&1 ||
+      echo "# BEAD_TEST_RAMDISK: $ramdisk is still attached (diskutil eject $ramdisk)" >&2
+  fi
+}
+trap cleanup EXIT
 export BEAD_TEST_SCRATCH_SKIPS="$skips"
 status=0
 for s in $suites; do

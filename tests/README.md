@@ -21,7 +21,16 @@ small edits marked `# ported:`.
 tests/bin/prove                          # all five suites against bead (target/{release,debug}/bead or $BEAD_BIN)
 tests/bin/prove carton -- t/exec.t       # one suite, given files
 BEAD_TEST_IMPL=orig tests/bin/prove      # against the real cpanm / carton / carmel / cpm (skips tests/bead)
+BEAD_TEST_RAMDISK=1 tests/bin/prove bead -- -j18 -r t   # macOS: temp dirs on a RAM disk
 ```
+
+The suites are bound by creating and removing files and processes more than by CPU. On
+macOS, files made and removed in parallel cost far more on the system volume than on a RAM
+disk, so `BEAD_TEST_RAMDISK=1` (or a size in MB; 4096 by default) makes an APFS RAM disk for
+the run, puts `TMPDIR` and `BEAD_TEST_TMPDIR` on it, and ejects it at the end (it shows in
+Finder while the run lasts). The bead suite then takes about 15% less time at `-j12`, and
+keeps getting faster up to `-j18` on an 18-core Mac, where on the system volume it doesn't.
+`tests/.tmp`, the state shared between runs, stays where it is.
 
 The real tools come from `BEAD_TEST_CPANM`, `BEAD_TEST_CARMEL` and `BEAD_TEST_CPM` (optionally with
 `*_LIB`, a `:`-separated list of lib dirs for a checkout's lib/ and its deps), or from PATH. cpanm defaults to the fatpacked
