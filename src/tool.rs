@@ -217,7 +217,7 @@ fn app_hint(name: &str) -> Option<String> {
     let urls = set.download_mirrors();
     let (http, cache) = (crate::http::Http::with_retries(0), crate::cache_dir());
     let listed = |m: &str| urls.iter().any(|u| crate::index::mirror_index(&http, &cache, u, std::time::Duration::MAX, true).is_ok_and(|i| i.lookup(m).is_some()));
-    (!listed(name) && listed(&guess)).then(|| format!("For the {name} command: bead tool install {guess}"))
+    (!listed(name) && listed(&guess)).then(|| format!("{guess} may have the {name} command: bead tool install {guess}"))
 }
 
 fn module_of(spec: &str) -> &str {
