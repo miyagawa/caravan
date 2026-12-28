@@ -717,7 +717,7 @@ cp target/release/caravan ~/.local/bin/
 
 #### Why is it called Caravan?
 
-Perl projects that travel well. A caravan travels as a group and carries everything it needs. Caravan does the same for a Perl project: it pins every CPAN dependency in `cpanfile.snapshot`, so the project arrives the same on your laptop, in CI and in production. The name also nods to Perl's camel, and keeps the "Car" of Carton and Carmel, the tools it follows. The command is `caravan` too: one name, no short form to guess.
+Perl projects that travel well. A caravan travels as a group and carries everything it needs. Caravan does the same for a Perl project: it pins every CPAN dependency in `cpanfile.snapshot`, so the project arrives the same on your laptop, in CI and in production. The name also nods to Perl's camel, and keeps the "Car" of Carton and Carmel, the tools it follows.
 
 #### What platforms does Caravan support?
 
