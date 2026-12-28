@@ -1,16 +1,13 @@
 //! A project's operations: what `bead install`, `add`, `update`, `list`, `tree`, `package`
-//! and the rest do, for the main CLI, `bead carmel` and `bead carton` alike. A port of
-//! Carmel (CPAN Artifact Repository Manager) at its core.
+//! and the rest do. A port of Carmel (CPAN Artifact Repository Manager) at its core.
 //!
 //! Distributions are built into the artifact repository and never installed; a project's
-//! cpanfile + cpanfile.snapshot select artifacts, `.bead/env.json` (the main CLI) or
-//! `.carmel/MySetup.pm` (Carmel) records them, and `exec` puts their blib directories into
-//! @INC at runtime.
+//! cpanfile + cpanfile.snapshot select artifacts, `.bead/env.json` records them, and `exec`
+//! puts their blib directories into @INC at runtime.
 //!
 //! [`App`] holds a command's state and its [`Front`], which says whose wording and
-//! conventions apply. Each command line is its own module on top of it: [`main_cli`],
-//! [`carmel`] and [`carton`] parse their arguments, word their errors and map their exit
-//! codes.
+//! conventions apply. [`main_cli`] parses the command lines, words their errors and maps
+//! their exit codes.
 
 use crate::cpanfile::CpanFile;
 use crate::front::Front;
@@ -2271,12 +2268,6 @@ impl App {
         }
         // the snapshot, its .sha256 and env.json are written once local/ is
         let mut publication = Publication::default();
-        if !self.front.is_main() {
-            // @INC gets only what's needed at run time; the snapshot pins everything
-            let runtime: Vec<&Artifact> = self.runtime_set(&graph)?.iter().filter_map(|p| repo.by_path(p)).collect();
-            self.dump_bootstrap(&runtime)?;
-            crate::trace::mark(|| "MySetup written".into());
-        }
         // --frozen lists no changes: the snapshot before is only needed without it
         let before_snapshot = if self.frozen.get() { None } else { self.snapshot().ok().flatten() };
         let before = snapshot_dist_keys(before_snapshot.as_ref());
@@ -2920,83 +2911,6 @@ impl App {
         // env.json last: what `bead exec` reads, so the install is visible only when complete
         publication.add(state.join("Bead/Setup.pm"), setup_pm_text(&inc, &hide, perl.cfg("version")));
         publication.add(state.join("env.json"), json.to_string());
-        Ok(())
-    }
-
-    /// carmel: .carmel/MySetup.pm and MySetup.json for these runtime artifacts
-    fn dump_bootstrap(&self, artifacts: &[&Artifact]) -> Result<()> {
-        let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
-        let path: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_paths()).map(|p| p.display().to_string()).collect();
-        let mut execs: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-        let mut modules: BTreeMap<String, String> = BTreeMap::new();
-        for a in artifacts {
-            let bins = a.executables();
-            if !bins.is_empty() {
-                execs.insert(a.package().to_string(), bins.into_iter().map(|(k, v)| (k, v.display().to_string())).collect());
-            }
-            for (k, v) in a.module_files() {
-                modules.insert(k, v.display().to_string());
-            }
-        }
-        let cf = self.cpanfile()?;
-        let mut prereqs: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>> = BTreeMap::new();
-        for ((phase, rel), mods) in &cf.prereqs.map {
-            prereqs.entry(phase.clone()).or_default().insert(rel.clone(), mods.clone());
-        }
-        let base = cwd().display().to_string();
-
-        let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
-        let list = |v: &[String]| {
-            if v.is_empty() {
-                "[]".to_string()
-            } else {
-                format!("[\n{}\n  ]", v.iter().map(|s| format!("    {}", q(s))).collect::<Vec<_>>().join(",\n"))
-            }
-        };
-        let hash = |m: &BTreeMap<String, String>, indent: usize| {
-            let pad = " ".repeat(indent);
-            if m.is_empty() {
-                "{}".to_string()
-            } else {
-                format!("{{\n{}\n{}}}", m.iter().map(|(k, v)| format!("{}  {} => {}", pad, q(k), q(v))).collect::<Vec<_>>().join(",\n"), pad)
-            }
-        };
-        let execs_s = if execs.is_empty() {
-            "{}".to_string()
-        } else {
-            format!("{{\n{}\n  }}", execs.iter().map(|(k, v)| format!("    {} => {}", q(k), hash(v, 4))).collect::<Vec<_>>().join(",\n"))
-        };
-        let prereqs_s = if prereqs.is_empty() {
-            "{}".to_string()
-        } else {
-            format!(
-                "{{\n{}\n  }}",
-                prereqs
-                    .iter()
-                    .map(|(ph, rels)| format!(
-                        "    {} => {{\n{}\n    }}",
-                        q(ph),
-                        rels.iter().map(|(rel, mods)| format!("      {} => {}", q(rel), hash(mods, 6))).collect::<Vec<_>>().join(",\n")
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(",\n")
-            )
-        };
-        let pm = format!(
-            "# DO NOT EDIT! Auto-generated via carmel install.\npackage Carmel::MySetup;\n\nour %environment = (\n  'inc' => {},\n  'path' => {},\n  'execs' => {},\n  'base' => {},\n  'modules' => {},\n  'prereqs' => {},\n);\n\n1;\n",
-            list(&inc),
-            list(&path),
-            execs_s,
-            q(&base),
-            hash(&modules, 2),
-            prereqs_s
-        );
-        let dir = PathBuf::from(".carmel");
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("MySetup.pm"), pm)?;
-        // the same as JSON, for `bead carmel exec` and `env` (no perl start needed)
-        let json = serde_json::json!({"inc": inc, "path": path, "base": base});
-        std::fs::write(dir.join("MySetup.json"), json.to_string())?;
         Ok(())
     }
 
@@ -3786,8 +3700,7 @@ fn packages_index(pkgs: &BTreeMap<String, (Option<String>, String)>, generator: 
     out
 }
 
-/// Where the main CLI's projects keep what `bead exec` needs (`env.json`); `bead carmel` keeps
-/// Carmel's `.carmel/MySetup.pm`.
+/// Where a project keeps what `bead exec` needs (`env.json`)
 pub(crate) const PROJECT_STATE_DIR: &str = ".bead";
 
 
