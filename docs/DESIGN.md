@@ -36,11 +36,11 @@ These are decisions. Each one is in force. Change one deliberately, never as a s
 
 - **`install` synchronizes a project.** It takes no module names and no destination. `bead add` changes a project's requirements. `bead lib install` installs modules outside a project. One noun per job keeps `install`'s options meaning one thing.
 - **One `local/` per project.** A project's copy only ever goes to `local/` beside the cpanfile. That leaves one lib to keep in sync, to mark and to pick for `exec`.
-- **One `local/` belongs to one command line.** Mixing the main CLI and a front end on the same `local/` isn't supported.
+- **One `local/` belongs to one cpanfile.** Another of the project's cpanfiles doesn't replace it unasked.
 
 ### Settings and safety
 
-- **`bead.toml` is for the main CLI's project commands only.** The front ends, `bead lib`, `bead tool` and scripts' own environments never read it.
+- **`bead.toml` is for the project commands only** (the aliases' project forms included). `bead lib`, `bead tool` and scripts' own environments never read it.
 - **A committed file can't weaken a check.** `bead.toml` refuses keys that turn off integrity or the audit, force installs, or run commands. Those stay environment variables.
 - **Credentials are never written.** Not into `bead.toml`, a snapshot, a log or an event.
 - **The minimum perl is raised deliberately.** See "Perls".
@@ -173,7 +173,7 @@ bead runs on macOS and Linux. It compiles for Windows (`x86_64-pc-windows-gnu` a
   - The main CLI comes first. The front ends' parity with their tools' own Windows behaviour (`.bat` wrappers, `%USERPROFILE%\.cpanm`, `dmake` / `nmake` perls, `cmd.exe` quoting) comes later.
 - **Archives.** On Windows an entry is left out, with a warning, when a path component has a reserved character (`< > : " | ? *`, a control character), is a device's name (`CON`, `NUL.txt`, `COM1`) or ends in a dot or a space, or when it differs from an earlier file only in case.
 - **Static install is off on Windows.** It would have to write a `.bat` wrapper for each script, as `pl2bat` does; every dist is built with its `Makefile.PL` / `Build.PL` there, whose toolchain does that.
-- **Not on Windows yet, and said so:** `bead perl install` (no prebuilt perls; use Strawberry Perl), `bead tool install` / `upgrade` (launchers are shell scripts), `--sudo`.
+- **Not on Windows yet, and said so:** `bead perl install` (no prebuilt perls; use Strawberry Perl), `bead tool install` / `upgrade` (launchers are shell scripts).
 - **Not done, and not said:** paths handled as strings with `/` (`starts_with('/')` as the test for an absolute path or for "this argument is a path", `~`, messages that join a path with `/`), `.bat` wrappers for installed scripts, `#!` handling, the plenv lookups, the test suites' harness.
 
 ### Front ends and layering
@@ -262,7 +262,7 @@ A release with a PAUSE path and no author uses `_` as `<CPANID>`. Non-PAUSE buil
 - **Limit of `--frozen` for these.** `cpanfile.snapshot.sha256` has no entry for a non-PAUSE archive, so `--frozen` doesn't check its bytes.
 - **Naming.** A non-PAUSE dist with no META file, or whose archive isn't named for it (GitHub's `v1.0.tar.gz`), is named by what its configure writes to MYMETA, so the snapshot, the summary and `bead list` agree with the build. Otherwise the archive's name stays (`Try-Tiny-0.32-patched`).
 - **Build options / distroprefs** append `@<key>` (`distroprefs::build_key`), separating customized builds from plain ones.
-- **Static install** is on by default for a dist with a META.json or META.yml that says `x_static_install: 1`, as in `cpm` and `cpanm --static-install`. cpanfile build options, a recipe that changes the build, sudo, `--uninst-shadows`, `--no-static-install` and `BEAD_DISABLE=static` turn it off. All other dists run `Makefile.PL`/`Build.PL` and `make`/`./Build`.
+- **Static install** is on by default for a dist with a META.json or META.yml that says `x_static_install: 1`, as in `cpm` and `cpanm --static-install`. cpanfile build options, a recipe that changes the build and `BEAD_DISABLE=static` turn it off. All other dists run `Makefile.PL`/`Build.PL` and `make`/`./Build`.
 
 A requirement that an artifact satisfies (by its provides) needs no fetch or build. A dist being built gets its dependencies' blib directories on `PERL5LIB`, not an installed tree.
 
@@ -359,8 +359,7 @@ A module pin (`requires 'X', mirror => URL` without `dist`/`url`/`git`, or `bead
 | CPANSA advisory feeds | yes | yes | cached copy only |
 | GitHub API (`relocatable-perl`) | yes | yes | no |
 
-- **Modes**: Mirror-only is a default index that replaces public CPAN, a front end's `--mirror-only`, and Carton's `--cached` (its `vendor/cache` as a `file:` mirror, with no CPAN fallback). Offline is `bead install --cached`, whose index is `vendor/cache`, and `bead package --cached`, which copies from the download cache and fetches nothing.
-- A front end's mirror-only with no mirror stays mirror-only, so a DarkPAN's names never reach the metadata services.
+- **Modes**: Mirror-only is a default index that replaces public CPAN. Offline is `bead install --cached`, whose index is `vendor/cache`, and `bead package --cached`, which copies from the download cache and fetches nothing.
 - Release data under mirror-only stays allowed when every mirror is public CPAN, whose names are public anyway. A DarkPAN's releases go undated.
 - Advisory feeds and the perl release list are allowed under mirror-only because they name no package.
 - Direct `git` and `url` requirements are outside the index model.
@@ -369,7 +368,7 @@ A module pin (`requires 'X', mirror => URL` without `dist`/`url`/`git`, or `bead
 
 `resolve/picker.rs` holds the ordered source list for both the project walk (`Picker::build`) and the engine's per-dist lookups (`Picker::release`). A source answers with a build when it has one, else with a release. A project install makes one Picker and gives it to both, and Pickers share the indexes they load, so a mirror's `02packages` is parsed once a run.
 
-The order for the front ends (no index plan):
+The order with no index plan (no index configured):
 1. The run's own picks
 2. Explicit dev releases
 3. Snapshot pins
@@ -382,7 +381,6 @@ The order for the front ends (no index plan):
 The main CLI (with an index plan) moves dev releases and the artifact repository after explicit targets: a snapshot pin, the cpanfile's own source and an index pin come before a developer release, which is never looked for under `--frozen`.
 
 - **MetaCPAN** is asked only when an exact or ranged version needs a release that isn't the latest, and for `Foo@1.23`. An exact `== V` can select a developer release; an ordinary range can't. The main CLI says so once per module when a run brings one into the snapshot (not with `-q`, not in the front ends).
-- **cpm resolvers**: `--resolver` entries precede the defaults and `--no-default-resolvers` omits the defaults. When installing from a cpanfile, the project's `cpanfile.snapshot` is one of cpm's defaults: it follows the `--resolver` entries and isn't read with `--mirror-only` or `--no-default-resolvers`. `--resolver metadb[,URI,MIRROR]` asks the MetaDB at URI and downloads its answers from MIRROR alone, as cpm builds one download URL; a bare `metadb` takes `--mirror` the same way.
 - **`--cascade-search` (`Picker::cascade`)**: An index's answer that doesn't satisfy the requirement is passed over for the next source's, also when the answer came from the pins' index.
 - `Picker` also owns cooldown filtering, the perl ceiling, and front-end queries (`Picker::latest_index`, `Picker::latest`, `Picker::newest`, `Picker::has_release`).
 
@@ -592,7 +590,7 @@ Support policy: 5.24 and newer is supported and run in CI (`perl::SUPPORTED_PERL
 | `[install]` `distroprefs` | `BEAD_DISTROPREFS` | empty | Paths in `bead.toml` resolve relative to the file |
 | `[install]` `disable` | `BEAD_DISABLE` | empty | `all` or comma-separated shortcut names |
 | `[install]` `show-logs` | `BEAD_SHOW_LOGS` | auto | Append build log tails on failure. Auto: when stderr isn't a terminal or the live status line was used. `bead cpanm` shows them only with `BEAD_SHOW_LOGS=1`; in cpm mode there are none |
-| `[install]` `configure-timeout` | `BEAD_CONFIGURE_TIMEOUT` | `300` (main CLI) / `60` (front ends) | Idle seconds (`MAIN_CLI_CONFIGURE_TIMEOUT` vs `Timeouts::default`) |
+| `[install]` `configure-timeout` | `BEAD_CONFIGURE_TIMEOUT` | `300` | Idle seconds (`MAIN_CLI_CONFIGURE_TIMEOUT`) |
 | `[install]` `build-timeout` | `BEAD_BUILD_TIMEOUT` | `3600` | Idle seconds |
 | `[install]` `test-timeout` | `BEAD_TEST_TIMEOUT` | `1800` | Idle seconds |
 | `[install]` `retries` | `BEAD_RETRIES` | `2` | Backoff: 1s, 3s, 9s, 27s, 30s |
@@ -616,87 +614,54 @@ Unknown keys fail with `path:line`. Keys that weaken security (`no-integrity`, `
 
 ## Events, renderers, logging, and help
 
-The engine doesn't print. It emits typed `event::Event` values through `log::Job` (`Resolved { module, dist, pathname, uri }`, `Working`, `Started(Step)`, `Ended`, `Failed`, `UsingArtifact`, `WaitingForBuild`, `Finished`, `Message`, plus typed lookup events `Resolving`, `ResolveFailed`, `Satisfied`). Post-engine lines (`Installed`, `Summary`, `RolledOut`, `Failures`) go through `event::report(verbose, ui, ev)`, outside any job (job 0), and don't enter `build.log`.
+The engine doesn't print. It emits typed `event::Event` values through `log::Job` (`Resolved { module, dist, pathname, uri }`, `Working`, `Started(Step)`, `Ended`, `Failed`, `UsingArtifact`, `WaitingForBuild`, `Finished`, `Message`, plus typed lookup events `Resolving`, `ResolveFailed`, `Satisfied`). Post-engine lines (`Installed`, `Summary`, `RolledOut`, `Failures`) go through `event::report(ev)`, outside any job (job 0), and don't enter `build.log`.
 
 - **`build.log` (`log.rs`)**: Always written in `cpanm` text format, whatever the renderer. After the header, `Engine::run_header` logs redacted settings and relevant env vars (`log::env_for_log`, stripping URL credentials and secret-like values).
 - **Renderers (`event.rs`)**:
-  - `Cpanm`: used by `cpanm`, `carmel`, `carton`, and main CLI `-v` (step lines) and `-vv` (the commands' output too).
+  - `Cpanm`: `-v` (cpanm-style step lines) and `-vv` (the commands' output too), on stderr.
   - `Live`: main CLI on a terminal (`event::live_wanted`), redrawing one stderr status line every 80ms; cleared on `Sink::finish`, `event::above_line`, and signals.
   - `Plain`: main CLI when non-interactive or `-q`.
   - `Json`: `BEAD_EVENTS=json`. `job` ties a dist's events together and `ms` is the time since bead started.
+  - `Silent`: a log no events go to (`bead test-deps`' per-dist logs).
 - **Main CLI output**: Progress and summaries go to stderr; stdout is for what a command was asked for. An install that built nothing and changed nothing says `Up to date`. Up to 10 snapshot changes are listed; past that, only the cpanfile's own requirements and `… and N more` (all with `-v`). A change for a feature the install didn't select is marked.
-- **Errors**: Main CLI fatal errors start with one `error: ` line (`main::print_error`); a message's other lines keep their text, and further `error:` lines stay. `main::error_style` lower-cases a fixed list of English openings (a module name never is), and shared messages omit the trailing full stop at the source through `Front::full_stop`. Custom argument parsers format usage errors via `main::UsageError` (exit 2). `engine::failure_message` omits `--force` hints on configure/build failures in the main CLI and suggests `-f` only on commands that accept it (`Options::force_flag`).
+- **Errors**: Main CLI fatal errors start with one `error: ` line (`main::print_error`); a message's other lines keep their text, and further `error:` lines stay. `main::error_style` lower-cases a fixed list of English openings (a module name never is), and messages are written without a trailing full stop. Custom argument parsers format usage errors via `main::UsageError` (exit 2). `engine::failure_message` omits `--force` hints on configure/build failures in the main CLI and suggests `-f` only on commands that accept it (`Options::force_flag`).
 - **Help and man pages (`help.rs`)**: Clap definitions (with doc-only structs in `help.rs` for custom-parsed commands) are the single source for `-h`, `--help`, `bead help CMD` (opens `man bead-CMD` on a terminal when installed), and `bead generate man DIR` (generating `bead(1)`, `bead-CMD(1)`, `bead-toml(5)`, and `bead-env(7)` from `reference.rs`). A command's `-h` is at most 25 lines, checked by a unit test; options marked `hide_short_help` appear only in the long help and man pages. Unit tests verify `reference.rs` matches every `BEAD_*` var in code, every `bead_toml.rs` key, and the variables the README names.
-- **Front-end help**: Each front end has one concise help page (`help::front_end_help`) and no man page. Every help entry point prints it, with the tool's exit status: Carmel's help exits 1, and `carton help UNKNOWN` says "No documentation found".
+- **Alias help**: Each alias has one concise help page (`help::front_end_help`), listing what it translates, and no man page. Every help entry point prints it, exit 0.
 
 ## Front ends and intentional differences
 
-Parity means installing the same distributions at the same versions into the same paths with the same exit status as upstream `cpanm`, `cpm`, Carton, and Carmel. Each front end has its tool's commands and its tool's way of failing on an unknown one:
+`bead cpanm`, `bead cpm`, `bead carton` and `bead carmel` (or bead run under those names, through a symlink) are aliases. `alias::translate` rewrites the command line into a main-CLI one before anything else reads it, and `main` runs that as if it had been typed. Output, errors and exit statuses are the main CLI's; there is no front-end mode past `alias.rs`. Each alias's `--help` (`help::front_end_help`) lists what it takes.
 
-- `bead carmel test-deps`: "Can't find command 'test-deps'", exit 255. `bead carmel install --deployment`: Carmel's usage, exit 1. Carmel has no `bundle`, `vendor`, `install --deployment` or `test-deps`.
-- `bead carton` with an unknown command or option exits 255. `bead cpm` rejects an unknown option.
-- `bead cpanm --no-verbose`: "Unknown option: no-verbose", a warning, and the install goes on, as cpanm does.
-- The main CLI's own commands (`add`, `remove`, `test-deps`, `tree MODULE`) aren't in the front ends.
+Anything an alias doesn't take is refused with exit 2 and a message naming the main-CLI form (`alias::REMOVED`), for example `bead cpanm: -U isn't supported. Use bead lib uninstall [-l DIR] MODULE.` An option or command with no entry gets a pointer to the alias's `--help`.
 
-### Additions over upstream
+### What each alias translates to
 
-| Front end | Addition | Reason |
-|---|---|---|
-| All four | `--cooldown TIME`, `--cooldown-exempt LIST` | Shared release-age safety control wherever bead resolves versions |
-| `cpanm` | `-j N`, `--jobs N` | Parallel build scheduler |
-| `cpanm` | `--perl VERSION` | Accepts an installed managed version in addition to a path (never downloads; `AUTO_INSTALL = false`) |
-| `cpm` | `--perl PERL` | Install for another perl (path or version; downloads if missing) |
-| `carton` | `--cpanfile FILE` on `update`, `list`, `tree`, `show`, `bundle` | Carton takes it for `install` and `check` only; the rest need to read the same file |
-| `carmel` | `install --frozen` | Install strictly from `cpanfile.snapshot` without modifying it |
+| Alias | Becomes |
+|---|---|
+| `cpanm [-l DIR \| -L DIR] TARGET...` | `bead lib install --test [-l DIR \| -L DIR] TARGET...` (`-n` drops `--test`; `-f` adds `--reinstall`, and `-f` when tests run; `-v` is `-vv`, `-q` is `-q`). With no targets and stdin not a terminal, the targets are read from stdin (`cpan-outdated -p \| cpanm`) |
+| `cpanm --installdeps .` | `bead install --test` (`-L local` adds `--local`; `--cpanfile FILE` and `--with-develop` pass on) |
+| `cpm install [-L DIR \| -g] MODULE...` | `bead lib install -L DIR` (`local` by default; `-g`: the site library) |
+| `cpm install` (no modules) | `bead install --local` (`--cpanfile`, `--with-test`, `--with-develop`, `--test`/`--no-test` pass on) |
+| `carton install [--deployment]` | `bead install --local [--frozen]` |
+| `carton exec`/`run CMD` | `bead exec -- CMD` |
+| `carton list`, `carton tree` | `bead list`, `bead tree` |
+| `carmel install [--frozen]` | `bead install [--frozen]` |
+| `carmel rollout` | `bead install --frozen --local --with-test --with-develop` |
+| `carmel exec CMD` | `bead exec -- CMD` |
 
-### Known differences, left as they are
+Mirrors become index options: `--mirror URL` is `-i URL`; `--mirror-only` (and cpanm's `-M`/`--from`) makes the last mirror `--default-index`. Targets are respelled as the main CLI's typed targets (`Foo~1.0` and `Foo@1.0` as cpanm wrote them, `./dir` and `file.tar.gz` as local paths, `dist:` for PAUSE paths, `git+URL#ref` for git). bead's own options pass through on each: `-j`/`--jobs` (cpm's `-w`), `--cooldown`, `--cooldown-exempt`, `--perl` (module installs only), `--pp`/`--pureperl` as `--pure-perl`, and features (`--with-feature`, `--with-all-features`, cpm's `--feature`).
 
-- **All four front ends**:
-  - Minimum target perl 5.12 is enforced (`Perl::check_minimum`).
-  - `bead.toml`, `BEAD_INDEX`, and `BEAD_DEFAULT_INDEX` are ignored.
-  - Logs and progress output differ from upstream (only behaviour and exit codes are part of parity).
-  - A file two dists both install gets a warning naming the winner.
-- **Module targets (`bead cpanm`, `bead cpm`)**: A bare module-like name is a module even when a file or directory of that name exists; `./Foo` names the path. A name with a `/` is tried as a local path first, then as a PAUSE path. An existing archive file name is taken as the file.
-- **`bead cpanm`**:
-  - `--self-upgrade` is not supported.
-  - `--prompt`, `--lwp`, `--wget`, `--curl`, and `--verify` are accepted no-ops (`--verify` warns; `CHECKSUMS` verification from the same mirror can't catch a tampered mirror, and its signature check had CVE-2020-16154).
-  - Options are matched by their full names. A `Getopt::Long` abbreviation (`--verb` for `--verbose`) is an unknown option, and a value on a flag (`--notest=1`) is taken, where cpanm refuses it.
-  - `--interactive` doesn't ask "Install the N optional module(s)?" for a dist's optional features. They're skipped, as without `--interactive`.
-  - A file path that isn't valid UTF-8, given as a target (`bead cpanm ./caf\xe9.tar.gz`), is reported as not found. Arguments passed through `bead run` and `bead exec` keep their bytes.
-  - `-U` also removes bead's `.meta/` install record (and honors `-S`/`--sudo`).
-  - `build.log`'s header identifies `bead`, not `cpanm`.
-  - Static install is on by default for dists that declare `x_static_install: 1` (`--no-static-install` turns it off).
-  - With parallel builds (`-j`), dists install in completion order.
-- **`bead cpm`**:
-  - Only `cpm install` (plus `version`/`help`) is supported; no `--sudo`, no plugins, and `cpm.yml`'s `distribution_custom` is ignored (use distroprefs).
-  - `--home`, `--prebuilt`, `--retry`, `--show-progress`, `--exclude-vendor`, `--report-perl-version`, and `--http-backend` are accepted no-ops.
-  - `--target-perl VERSION` checks core and perl requirements without switching perls.
-  - Runtime-only circular dependencies succeed where `cpm` refuses them.
-  - `install --mirror -- -` (an empty mirror, then `-` for stdin) isn't refused before stdin is read: with empty stdin it exits 0, where cpm fails in `normalize_mirror` with exit 2.
-  - Relative `file:` mirrors and URLs in `cpanfile` resolve relative to the `cpanfile`'s real directory rather than the working directory.
-  - `install -g` uses `Perl::find_unpinned`, like `bead lib`; `-L` uses the project's pin. As cpm does, `-g` installs into an active `local::lib`'s install base when there is one (`cpm::implicit_install_base`), else the site library, with no `~/perl5` fallback.
-- **`bead carton`**:
-  - Runs on bead's artifact repository and resolver (`~/.bead/builds/`) rather than invoking `cpanm`. Carton's behaviour was largely an accident of its cpanm-based implementation; bead keeps its command surface and files.
-  - `fatpack`, `exec -Ilib` (use `carton exec perl -Ilib`), and `perldoc`-based help are dropped; `run` is an alias for `exec`.
-  - `install` always makes `local/`, beside the cpanfile unless `--path` or `PERL_CARTON_PATH` says otherwise, and writes no `.carmel/`. It writes `cpanfile.snapshot.sha256` and copies only the runtime closure (skipping `.packlist` and custom `make install` hooks, and not populating `local/cache`).
-  - Roots: everything but the `--without` phases, plus the top-level `on build` requirements, as `cpanm --installdeps` takes them. `--without` names phases and features in one list. The snapshot always pins the whole cpanfile, every feature included, so a `--without` install never truncates it.
-  - `--deployment` installs exactly what the snapshot says and never writes it. `--cached` installs from `vendor/cache` only.
-  - `--cpanfile` / `PERL_CARTON_CPANFILE` select the cpanfile. These and `--path` / `PERL_CARTON_PATH` are tested for Perl truth, so an empty or `0` value means the default.
-  - `PERL_CARTON_MIRROR` takes a URL or a directory. That mirror is asked first, then CPAN's `02packages` and BackPAN, with no database lookups. Outside `--deployment` the search cascades: a mirror's release that doesn't fit lets CPAN's be asked.
-  - `update` stays within `cpanfile` ranges.
-  - `install` and `update` report what changed in the snapshot (added, upgraded, downgraded, removed) instead of cpanm's install log.
-  - `list`, `tree`, `show` and `check` read the snapshot, so they work on a fresh checkout with no builds.
-  - `exec` sets `PERL5LIB` to the lib's `lib/perl5` alone and puts its `bin` first on `PATH`. It exits 255 on errors.
-  - Skips releases that require a newer perl than the running perl (turning failing builds into working ones).
-  - Shares no `local/` with the main CLI: after `bead carton install`, which puts the develop requirements into `local/`, a plain `bead install` takes them out again.
-- **`bead carmel`**:
-  - Nothing of Carmel's command set is omitted.
-  - Builds live in `~/.bead/builds/` instead of `~/.carmel/`.
-  - `install` writes `cpanfile.snapshot.sha256` and skips releases requiring a newer perl than the running perl.
-  - `install` and `update` roll an existing `local/` out again. `rollout` builds nothing and fails on a missing artifact; it copies the runtime, test and develop requirements and their runtime closure.
-  - `exec` keeps `.carmel/MySetup.pm`, `Carmel::Setup` with its module map, and `Carmel::Preload`. It appends the shell's `PERL5LIB`, and warns when the cpanfile is newer than `MySetup.pm`. Neither `exec` nor `run` installs first.
-  - `carmel run` runs the command as a child, without replacing bead. It parses Carmel options only up to the command or `--` (upstream parsed `--help`/`--version`/`-v` anywhere on the line).
-  - A relative `file:` mirror in the cpanfile resolves against the cpanfile's real directory.
+Refused, with the replacement named: cpanm's `-U`, `--reinstall`, `--look`, `--info`/`--scandeps`/`--showdeps`, `--sudo`, `--interactive`, `--test-only`, `--save-dists`, build arguments and timeouts, `--mirror-index`/`--cascade-search`/`--metacpan`, `--self-upgrade`; cpm's commands other than `install`, `--resolver`/`--snapshot`, `--target-perl`, `--reinstall`, `--dev`, phase options, `-` for stdin; Carton's `check`, `update`, `show`, `bundle`, `fatpack`, `--path`, `--without`, `--cached`, `--cpanfile` and the `PERL_CARTON_*` variables; Carmel's commands other than `install`, `rollout` and `exec`. Options that did nothing upstream (`--prompt`, `--lwp`, `--verify`, cpm's `--prebuilt`, `--retry`, ...) are refused too, with "leave it out".
+
+### Where the old behaviour differed
+
+The front ends used to be reimplementations of each tool with its own wording, exit statuses and files. Running one now does what its main-CLI form does:
+
+- **Output**: the main CLI's status line and summary, not cpanm's `Successfully installed`, Carmel's `--->` lines or cpm's `DONE`; errors start with `error:`. `build.log` is written as lines arrive, not in cpanm-reporter's per-dist blocks.
+- **Exit statuses**: the main CLI's (1 for a failed install, 2 for a usage error), not Carmel's 255 or Carton's.
+- **Files**: no `.carmel/MySetup.pm`; `local/` is a main-CLI rollout (`bead install --local`), and the snapshot gets its `cpanfile.snapshot.sha256`.
+- **Resolution**: the main CLI's, with `bead.toml`, `BEAD_INDEX` and `BEAD_DEFAULT_INDEX` in effect, and releases too new for the cpanfile's `requires 'perl'` passed over (the front ends went by the running perl).
+- **Removed behaviour**: `cpanm -U`'s packlist removal (now `bead lib uninstall`), `--installdeps` into a lib other than the project's `local/`, cpm's `-g` into an active local::lib, `carton install --path`, Carmel's `run`, `reinstall`, `find`, `index`, `inject`, `pin` and `look`.
 
 ## Testing
 
