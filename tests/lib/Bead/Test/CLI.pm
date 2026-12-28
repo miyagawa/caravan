@@ -133,7 +133,8 @@ sub _env {
     # compiles and links a test object (cc and ld, ~0.3 CPU-s), and its answer is keyed by
     # the perl, its mtime and the compiler, so a clean cache would only find the same
     # answer again. cli(clean => 1, cc_probe => 1) keeps it in the test's cache, to test it.
-    $env{BEAD_TEST_CC_PROBE_DIR} = Bead::Test::state_dir("cache") if $self->{clean} && !$self->{cc_probe};
+    # (empty: bead's own cache dir, whatever the caller's environment has)
+    $env{BEAD_TEST_CC_PROBE_DIR} = $self->{cc_probe} ? "" : Bead::Test::state_dir("cache") if $self->{clean} || $self->{cc_probe};
     %env;
 }
 

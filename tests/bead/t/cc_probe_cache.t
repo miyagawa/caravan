@@ -19,11 +19,25 @@ close $f;
 WriteMakefile(NAME => 'Probe::Use', VERSION => '0.01');
 PL
 local $ENV{BEAD_TEST_MARK} = "$mark";
-# the probe runs in the background: give it a run to finish, then it's cached
+# the probe runs in the background, and writes its answer into this test's own cache
 $app->run_ok("lib", "install", "-L", "lib", "./Probe-Use-0.01");
-sleep 2;
+my $cache = $app->dir->child(".state/cache");
+my $probe;
+for (1 .. 300) {
+    ($probe) = grep { $_->basename =~ /^cc-probe-[0-9a-f]+$/ } ($cache->is_dir ? $cache->children : ());
+    last if $probe;
+    select undef, undef, undef, 0.1;
+}
+ok $probe, "the probe's answer is cached in the test's cache dir" or diag `ls -la $cache`;
+is $probe && $probe->slurp =~ s/\s+//gr, "1", "this perl can build XS";
 $app->run_ok("lib", "install", "--reinstall", "-L", "lib", "./Probe-Use-0.01");
 my @lines = $mark->lines({ chomp => 1 });
 like $lines[-1], qr{Bead/HasCompiler\.pm 1$}, "the second configure gets bead's answer";
+
+# the answer is read from the cache: one that says no compiler takes Bead::HasCompiler away
+$probe->spew("0") if $probe;
+$app->run_ok("lib", "install", "--reinstall", "-L", "lib", "./Probe-Use-0.01");
+@lines = $mark->lines({ chomp => 1 });
+unlike $lines[-1], qr{Bead/HasCompiler\.pm}, "a cached no is what the third configure gets";
 
 done_testing;
