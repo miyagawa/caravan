@@ -1,5 +1,5 @@
 # bead: an installed module that satisfies the target is left alone, newer than CPAN's
-# latest too (no downgrade); --reinstall rebuilds it, downgrading to CPAN's latest; an
+# latest too (no downgrade), for a bare name and a range; --reinstall rebuilds it, downgrading to CPAN's latest; an
 # exact version installs that release; a version nothing has fails. From cpanminus's
 # xt/exact_reinstall.t (https://github.com/miyagawa/cpanminus/issues/229).
 use strict;
@@ -25,6 +25,12 @@ is installed_version($lib, "Hash-MultiValue"), "1.200";
 $mark->();
 $app->run_ok("lib", "install", "-L", "lib", "Hash::MultiValue");
 like $app->stderr, qr/is up to date\. \(1\.200\)/, "by default don't downgrade";
+is installed_version($lib, "Hash-MultiValue"), "1.200", "1.200 stays";
+ok $marked->(), "not installed again";
+
+# a range the installed 1.200 satisfies: up to date too, not CPAN's older latest
+$app->run_ok("lib", "install", "-L", "lib", "Hash::MultiValue>=0.10");
+like $app->stderr, qr/is up to date\. \(1\.200\)/, "a range: don't downgrade either";
 is installed_version($lib, "Hash-MultiValue"), "1.200", "1.200 stays";
 ok $marked->(), "not installed again";
 

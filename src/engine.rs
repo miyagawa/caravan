@@ -1453,11 +1453,21 @@ impl Engine {
                     w.job.diag(&format!("Found {} {} which doesn't satisfy {}.\n", dmod, mv, version.unwrap_or("")), !self.opts.no_summary);
                     return Next::Done(w, DepOutcome::Failed);
                 }
-                let requirement = match &dist.module_version {
-                    Some(v) if !v.is_empty() => format!("{}{}", if version.is_some() { "==" } else { "" }, v),
-                    _ => "0".into(),
+                // up to date: the installed version is at least the release found, and (with a
+                // version or range) satisfies it too. cpanm wants exactly the release found
+                // there, which installs CPAN's Carp 1.50 over a core 1.52 for `Carp>=1.0`; an
+                // older release goes in only when the range asks for it (`Foo@1.0`)
+                let found = match &dist.module_version {
+                    Some(v) if !v.is_empty() => v.as_str(),
+                    _ => "0",
                 };
-                let (ok, local) = self.check_module(&dmod, &requirement);
+                let (ok, local) = match version.filter(|v| !v.is_empty() && *v != "0") {
+                    Some(want) => match self.check_module(&dmod, want) {
+                        (true, local) => (satisfy_version(local.as_deref().unwrap_or("0"), found), local),
+                        no => no,
+                    },
+                    None => self.check_module(&dmod, found),
+                };
                 if self.opts.skip_installed && ok {
                     let installed = local.unwrap_or_default();
                     w.job.emit(&Event::Satisfied { module: &dmod, version: &installed, latest: true, quiet: self.opts.quiet_satisfied_targets });
