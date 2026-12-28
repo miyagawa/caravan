@@ -43,68 +43,27 @@ pub(crate) fn other_perl_given(ctx: &Ctx, built: &serde_json::Value, requires: O
 }
 
 pub(super) struct Runner {
-    pub(super) base: String,
     pub(super) path: Vec<String>,
     pub(super) inc: Vec<String>,
     pub(super) local: Option<String>,
     pub(super) runtime: PathBuf,
-    /// the main CLI's: the site dirs Bead::Isolate takes off @INC; None: Carmel::Setup
-    pub(super) hide_inc: Option<Vec<String>>,
+    /// the site dirs Bead::Isolate takes off @INC
+    pub(super) hide_inc: Vec<String>,
     /// the cpanfile's `requires 'perl'` env.json recorded, when env.json is current for the
     /// cpanfile (Some(None): it has none); None: the cpanfile is evaluated to pick the perl
     pub(super) requires_perl: Option<Option<String>>,
     /// the project
     pub(super) ctx: Ctx,
-    /// whose command runs it: the main CLI's or Carmel's
-    pub(super) front: Front,
 }
 
 impl Runner {
-    pub(super) fn new(ctx: &Ctx, front: Front) -> Result<Runner> {
+    pub(super) fn new(ctx: &Ctx) -> Result<Runner> {
         // a bad BEAD_PERL or .perl-version fails here, not by running the perl on PATH
         crate::perls::check_pin(Some(ctx))?;
-        if front.is_main() {
-            return Self::from_env_json(ctx);
-        }
-        let path = std::env::var("PERL_CARMEL_PATH").unwrap_or_else(|_| ".".into());
-        let pm = Path::new(&path).join(".carmel/MySetup.pm");
-        if !pm.exists() {
-            bail!("Can't locate .carmel/MySetup.pm in '{path}'. You need to run `carmel install` first.\n");
-        }
-        let json = std::fs::read_to_string(Path::new(&path).join(".carmel/MySetup.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-        let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
-        let inc = json.as_ref().map(|j| strs(&j["inc"])).unwrap_or_default();
-        let (base, paths) = match json {
-            Some(j) => (j["base"].as_str().unwrap_or(".").to_string(), strs(&j["path"])),
-            None => {
-                // a MySetup.pm written by Carmel itself: ask perl
-                let out = std::process::Command::new("perl")
-                    .arg("-e")
-                    .arg(r#"require $ARGV[0]; my $e = \%Carmel::MySetup::environment; print join("\n", $e->{base}, @{$e->{path} || []}), "\n""#)
-                    .arg(&pm)
-                    .output()?;
-                if !out.status.success() {
-                    bail!("{}", String::from_utf8_lossy(&out.stderr));
-                }
-                let text = String::from_utf8_lossy(&out.stdout).into_owned();
-                let mut lines = text.lines().map(String::from);
-                (lines.next().unwrap_or_else(|| ".".into()), lines.collect())
-            }
-        };
-        let local = Path::new(&path).join("local/.carmel").exists().then(|| format!("{base}/local"));
-        // Carmel #12: say so when the cpanfile changed after the last install
-        let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        if let (Some(cf), Some(setup)) = (mtime(&Path::new(&path).join("cpanfile")), mtime(&pm))
-            && cf > setup
-        {
-            eprintln!("! cpanfile has changed since the last `carmel install`; run it to pick up the changes.");
-        }
-        Ok(Runner { base, path: paths, inc, local, runtime: exec_runtime("carmel", CARMEL_RUNTIME, front)?, front, hide_inc: None, requires_perl: None, ctx: ctx.clone() })
+        Self::from_env_json(ctx)
     }
 
-    pub(super) fn from_env_json(ctx: &Ctx) -> Result<Runner> {
+    fn from_env_json(ctx: &Ctx) -> Result<Runner> {
         // this cpanfile's install, never another's
         let project = ctx.project();
         let env = project.env_json();
@@ -117,7 +76,6 @@ impl Runner {
         // where the project is now, not env.json's `base`: a copy of the project (a second
         // checkout, a container's COPY) has its own local/
         let local_dir = std::path::absolute(ctx.in_root("local")).unwrap_or_else(|_| ctx.in_root("local"));
-        let base = local_dir.parent().map_or_else(|| ".".to_string(), |d| d.display().to_string());
         let inc = strs(&j["inc"]);
         let local = rolled_out_for(&project, &local_dir).then(|| local_dir.display().to_string());
         crate::project_state::warn_exec(ctx, &j);
@@ -125,7 +83,7 @@ impl Runner {
         // a pin the cpanfile's `requires 'perl'` rules out fails here, as the install does
         crate::perls::check_pin_requirement(Some(ctx), requires_perl.as_ref().map(|r| r.as_deref()))?;
         warn_other_perl(ctx, &j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));
-        Ok(Runner { base, path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME, Front::Main)?, front: Front::Main, hide_inc: Some(strs(&j["hide_inc"])), requires_perl, ctx: ctx.clone() })
+        Ok(Runner { path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME, Front::Main)?, hide_inc: strs(&j["hide_inc"]), requires_perl, ctx: ctx.clone() })
     }
 
     pub(super) fn env(&self) -> Vec<(String, String)> {
@@ -143,12 +101,10 @@ impl Runner {
                 }
             list.join(sep)
         };
-        // the main CLI: a rolled-out local/ comes first, then the artifacts, which also
-        // have the test and develop requirements the main CLI's rollout leaves out
-        let isolated = self.hide_inc.is_some();
-        let mut path = match &self.local {
-            Some(l) if isolated => std::iter::once(format!("{l}/bin")).chain(self.path.iter().cloned()).collect(),
-            Some(l) => vec![format!("{}/bin", l)],
+        // a rolled-out local/ comes first, then the artifacts, which also have the test and
+        // develop requirements the rollout leaves out
+        let mut path: Vec<String> = match &self.local {
+            Some(l) => std::iter::once(format!("{l}/bin")).chain(self.path.iter().cloned()).collect(),
             None => self.path.clone(),
         };
         // the pinned perl's bin dir, after the artifacts' and ahead of the shell's PATH, so
@@ -178,21 +134,16 @@ impl Runner {
         };
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
         // `bead exec perl -MPlack -e ...` needs the closure on @INC without it. The runtime
-        // (Bead::Isolate, Carmel::Setup) comes first there: perl splits PERL5OPT on
-        // whitespace, so a -I in it breaks every perl when BEAD_HOME has a space in it. For
-        // the main CLI it's there only then: otherwise PERL5OPT's -I has it, and the same
-        // directory three times on @INC (PERL5LIB, PERL5OPT, the command line) is noise
+        // (Bead::Isolate) comes first there, only when BEAD_HOME has whitespace in it: perl
+        // splits PERL5OPT on whitespace, so a -I in it would break every perl. Otherwise
+        // PERL5OPT's -I has it, and the same directory three times on @INC (PERL5LIB,
+        // PERL5OPT, the command line) is noise
         let rt_in_opt = !self.runtime.to_string_lossy().contains(char::is_whitespace);
-        let mut lib = if self.hide_inc.is_some() && rt_in_opt { vec![] } else { vec![self.runtime.display().to_string()] };
-        match &self.local {
-            Some(l) => {
-                lib.push(format!("{l}/lib/perl5"));
-                if isolated {
-                    lib.extend(self.inc.iter().cloned());
-                }
-            }
-            None => lib.extend(self.inc.iter().cloned()),
+        let mut lib = if rt_in_opt { vec![] } else { vec![self.runtime.display().to_string()] };
+        if let Some(l) = &self.local {
+            lib.push(format!("{l}/lib/perl5"));
         }
+        lib.extend(self.inc.iter().cloned());
         // PERL5OPT also gets -I<runtime> when the path has no whitespace, so a program that
         // clears PERL5LIB but keeps PERL5OPT still loads the hook; with whitespace, PERL5LIB only
         let opt = |m: &str| {
@@ -204,46 +155,26 @@ impl Runner {
             v.push(m.to_string());
             join(" ", "PERL5OPT", v)
         };
-        if let Some(hide) = &self.hide_inc {
-            // the shell's PERL5LIB (a ~/perl5 local::lib, say) would let modules the cpanfile
-            // doesn't declare load, as site_perl would: dropped unless kept (`Ctx::keep_perl5lib`)
-            let keep = self.ctx.keep_perl5lib();
-            let lib = if keep {
-                join(SEP, "PERL5LIB", lib)
-            } else {
-                if let Some(old) = std::env::var_os("PERL5LIB").filter(|v| !v.is_empty()) {
-                    crate::trace::mark(|| format!("exec: dropped the shell's PERL5LIB={} (BEAD_KEEP_PERL5LIB=1 or bead.toml's exec.keep-perl5lib keeps it)", old.to_string_lossy()));
-                }
-                lib.join(SEP)
-            };
-            let mut env = vec![
-                ("PATH".into(), path_var(path)),
-                ("PERL5LIB".into(), lib),
-                // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
-                ("PERL5OPT".into(), opt("-MBead::Isolate")),
-                ("BEAD_HIDE_INC".into(), hide.join(SEP)),
-            ];
-            env.extend(plenv_version.map(|v| ("PLENV_VERSION".to_string(), v)));
-            return env;
-        }
-        vec![
-            ("PATH".into(), join(SEP, "PATH", path)),
-            ("PERL5LIB".into(), join(SEP, "PERL5LIB", lib)),
-            ("PERL5OPT".into(), opt("-MCarmel::Setup")),
-            ("PERL_CARMEL_PATH".into(), self.base.clone()),
-        ]
-    }
-
-    pub(super) fn print_env(&self, export: bool) {
-        let mut env = self.env();
-        env.sort();
-        if export {
-            println!("export {}", env.iter().map(|(k, v)| format!("{k}=\"{v}\"")).collect::<Vec<_>>().join(" "));
+        // the shell's PERL5LIB (a ~/perl5 local::lib, say) would let modules the cpanfile
+        // doesn't declare load, as site_perl would: dropped unless kept (`Ctx::keep_perl5lib`)
+        let keep = self.ctx.keep_perl5lib();
+        let lib = if keep {
+            join(SEP, "PERL5LIB", lib)
         } else {
-            for (k, v) in env {
-                println!("{k}={v}");
+            if let Some(old) = std::env::var_os("PERL5LIB").filter(|v| !v.is_empty()) {
+                crate::trace::mark(|| format!("exec: dropped the shell's PERL5LIB={} (BEAD_KEEP_PERL5LIB=1 or bead.toml's exec.keep-perl5lib keeps it)", old.to_string_lossy()));
             }
-        }
+            lib.join(SEP)
+        };
+        let mut env = vec![
+            ("PATH".into(), path_var(path)),
+            ("PERL5LIB".into(), lib),
+            // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
+            ("PERL5OPT".into(), opt("-MBead::Isolate")),
+            ("BEAD_HIDE_INC".into(), self.hide_inc.join(SEP)),
+        ];
+        env.extend(plenv_version.map(|v| ("PLENV_VERSION".to_string(), v)));
+        env
     }
 
     pub(super) fn command(&self, cmd: &[String]) -> Option<std::process::Command> {
@@ -254,7 +185,7 @@ impl Runner {
             crate::platform::shell(crate::arg_to_os(prog))
         } else {
             let mut c = std::process::Command::new(crate::arg_to_os(prog));
-            if self.hide_inc.is_some() && is_perl(prog) {
+            if is_perl(prog) {
                 c.args(self.isolate_switches(rest));
             }
             c.args(rest.iter().map(|a| crate::arg_to_os(a)));
@@ -274,7 +205,7 @@ impl Runner {
     /// doesn't resolve ("system", a version plenv lacks) or bead can't be sure of it: the
     /// shim runs and decides. `BEAD_DISABLE=plenv-shim` keeps the shim.
     fn plenv_bin(&self) -> Option<(PathBuf, String, PathBuf)> {
-        if self.hide_inc.is_none() || self.ctx.settings.disabled("plenv-shim") {
+        if self.ctx.settings.disabled("plenv-shim") {
             return None;
         }
         let shim = crate::perl::which("perl").filter(|p| crate::perl::is_plenv_shim(p))?;
@@ -316,11 +247,7 @@ impl Runner {
         let Some(mut c) = self.command(cmd) else { return Ok(127) };
         let err = crate::platform::exec(&mut c);
         let msg = format!("Can't exec \"{}\": {}", cmd.iter().find(|s| s.as_str() != "--").cloned().unwrap_or_default(), err);
-        if self.front.is_main() {
-            crate::print_error(msg);
-        } else {
-            eprintln!("{msg}");
-        }
+        crate::print_error(msg);
         Ok(127)
     }
 
@@ -436,14 +363,6 @@ pub(super) fn shebang_taint(path: &Path) -> Option<char> {
     }
     line.taint
 }
-
-/// Carmel's runtime, for `bead carmel exec` (Carmel::Setup reads .carmel/MySetup.pm)
-pub(super) const CARMEL_RUNTIME: &[(&str, &str)] = &[
-    ("Carmel.pm", include_str!("../runtime/Carmel.pm")),
-    ("Carmel/Setup.pm", include_str!("../runtime/Carmel/Setup.pm")),
-    ("Carmel/Runtime.pm", include_str!("../runtime/Carmel/Runtime.pm")),
-    ("Carmel/Preload.pm", include_str!("../runtime/Carmel/Preload.pm")),
-];
 
 /// bead's own, for `bead exec`: in a directory of its own, so only it is on @INC
 pub(super) const BEAD_RUNTIME: &[(&str, &str)] = &[("Bead/Isolate.pm", include_str!("../runtime/Bead/Isolate.pm"))];

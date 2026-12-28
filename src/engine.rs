@@ -32,7 +32,6 @@ use std::time::{Duration, Instant};
 mod lookahead;
 mod makemaker;
 mod sched;
-mod uninstall;
 use sched::{Build, Cont, DepReq, DepWait, Next, ReqState, Work};
 
 const QUIET_CC_FLAG: &str = "-Wno-compound-token-split-by-macro";
@@ -914,12 +913,6 @@ impl Engine {
 
     // ---- top level --------------------------------------------------------------
 
-    /// Run cpanm's main loop over the targets. Returns true if all succeeded.
-    #[allow(dead_code)] // stage 5b deletes this
-    pub fn run(&self) -> bool {
-        self.execute().ok()
-    }
-
     /// Install the command line's targets
     pub fn execute(&self) -> BuildReport {
         let targets = if self.opts.targets.is_empty() { self.opts.argv.iter().map(|a| Target::parse(a)).collect() } else { self.opts.targets.clone() };
@@ -954,14 +947,10 @@ impl Engine {
             }
         }
         // a look's targets one at a time: one shell on the terminal at once
-        let parallel = self.opts.jobs > 1 && !matches!(self.opts.cmd, Cmd::Uninstall | Cmd::Look) && targets.len() > 1
+        let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Look && targets.len() > 1
             // a test hook: makes discovery order deterministic (tests/bead/t/global_merge.t)
             && std::env::var_os("BEAD_SERIAL_ROOTS").is_none();
-        let outcomes: Vec<DepOutcome> = if self.opts.cmd == Cmd::Uninstall {
-            targets.iter().map(|(module, _)| if self.uninstall_module(module) { DepOutcome::Satisfied } else { DepOutcome::Failed }).collect()
-        } else {
-            self.await_targets(&targets, parallel)
-        };
+        let outcomes: Vec<DepOutcome> = self.await_targets(&targets, parallel);
         let roots: Vec<(String, DepOutcome)> = targets.into_iter().map(|(m, _)| m).zip(outcomes).collect();
         if self.opts.scandeps {
             self.dump_scandeps();
@@ -1282,11 +1271,9 @@ impl Engine {
         let dep = dep.as_ref();
         let depth = w.depth;
         let job = &mut w.job;
-        let ranged = version.is_some_and(|v| !v.is_empty() && v != "0");
         let keep = match self.opts.keep_satisfying_targets {
             KeepSatisfying::No => false,
-            KeepSatisfying::Ranged => ranged,
-            // a git checkout's version can't be compared, so it's installed again (as cpm does)
+            // a git checkout's version can't be compared, so it's installed again
             KeepSatisfying::All => !self.picker.cpanfile.get().and_then(|cf| cf.options_for(module)).is_some_and(|o| o.git.is_some()),
         };
         if self.opts.skip_satisfied || (depth == 0 && keep) {
@@ -4839,7 +4826,6 @@ fn may_generate_modules(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::uninstall::path_under;
 
     #[test]
     fn ssh_batch_mode_off_a_terminal() {
@@ -5031,15 +5017,6 @@ mod tests {
         assert_eq!(failure_message("Foo", "/l", false, true, true, false), "Foo's tests failed. See /l for details.");
     }
 
-    #[test]
-    fn uninstall_stays_in_the_lib() {
-        assert!(path_under("/tmp/l/lib/perl5/Foo.pm", "/tmp/l"));
-        assert!(path_under("/tmp/l/lib/perl5/Foo.pm", "/tmp/l/"));
-        assert!(path_under("/tmp/l", "/tmp/l"));
-        assert!(!path_under("/tmp/lib2/lib/perl5/Foo.pm", "/tmp/l"));
-        assert!(!path_under("/tmp/l2", "/tmp/l"));
-        assert!(!path_under("/usr/local/bin/foo", "/usr/local/bin2"));
-    }
 
     #[test]
     fn normal_version() {

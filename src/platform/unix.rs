@@ -499,12 +499,6 @@ pub fn terminal_width() -> Option<usize> {
     (unsafe { libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0).then_some(ws.ws_col as usize)
 }
 
-/// Whether stdout goes to a file or a device (a terminal, /dev/null), not a pipe
-pub fn stdout_is_file_or_device() -> bool {
-    use std::os::unix::fs::FileTypeExt;
-    std::fs::metadata("/dev/stdout").map(|m| m.file_type()).is_ok_and(|t| t.is_file() || t.is_char_device())
-}
-
 /// While this lives, what's written to stdout goes to stderr
 pub struct StdoutToStderr(libc::c_int);
 

@@ -3,34 +3,6 @@
 use super::*;
 
 impl App {
-    pub(super) fn cmd_diff_carmel(&self) -> Result<()> {
-        let p = self.snapshot_path();
-        let rel = relative_to(&p, &cwd());
-        let out = std::process::Command::new("git").arg("show").arg(format!("HEAD:{rel}")).stderr(std::process::Stdio::null()).output()?;
-        if !out.status.success() || out.stdout.is_empty() {
-            bail!("Can't retrieve snapshot content (not in git repository?)\n");
-        }
-        let old = parse_snapshot_bytes(&out.stdout)?;
-        let new = Snapshot::load(&p)?;
-        self.diff(&old, &new);
-        Ok(())
-    }
-
-    pub(super) fn cmd_difftool(&self, args: &[String]) -> Result<()> {
-        let (Some(a), Some(b)) = (args.first(), args.get(1)) else { bail!("Usage: carmel difftool LOCAL REMOTE\n") };
-        self.diff(&Snapshot::load(Path::new(a))?, &Snapshot::load(Path::new(b))?);
-        Ok(())
-    }
-
-    pub(super) fn diff(&self, old: &Snapshot, new: &Snapshot) {
-        if self.verbose {
-            return self.text_diff(old, new);
-        }
-        // Carmel's diff goes by distvname: a commit-only change isn't one
-        for c in snapshot_changes(old, new, false) {
-            println!("{}", c.summary());
-        }
-    }
 
     /// `bead diff [REF | OLD NEW] [--no-changes]`: what changed in cpanfile.snapshot since
     /// git's HEAD (or REF, or between two snapshot files), and for each upgraded or
@@ -213,44 +185,6 @@ impl App {
         bail!("{}", tried.join("; "))
     }
 
-    /// `diff -v`: a git diff of "Dist\n  AUTHOR/Dist-1.0.tar.gz" listings.
-    pub(super) fn text_diff(&self, old: &Snapshot, new: &Snapshot) {
-        let mut dists: BTreeMap<String, [Option<String>; 2]> = BTreeMap::new();
-        for (i, s) in [old, new].iter().enumerate() {
-            for d in &s.dists {
-                let path = strip_pause_prefix(&d.pathname);
-                let info = d.info();
-                dists.entry(info.dist).or_default()[i] = Some(path);
-            }
-        }
-        let mut keys: Vec<&String> = dists.keys().collect();
-        keys.sort_by_key(|k| k.to_lowercase());
-        let mut text = [String::new(), String::new()];
-        for k in keys {
-            for i in 0..2 {
-                if let Some(p) = &dists[k][i] {
-                    text[i].push_str(&format!("{k}\n  {p}\n"));
-                }
-            }
-        }
-        let tmp = bead_home().join("tmp");
-        let _ = std::fs::create_dir_all(&tmp);
-        let files: Vec<PathBuf> = (0..2).map(|i| crate::atomic::temp_path(&tmp.join(format!("difftool-{i}")))).collect();
-        for i in 0..2 {
-            let _ = std::fs::write(&files[i], &text[i]);
-        }
-        let mut c = std::process::Command::new("git");
-        c.arg("diff").arg("--no-index");
-        if crate::event::color_ok(std::io::IsTerminal::is_terminal(&std::io::stdout())) {
-            c.arg("--color");
-        }
-        if let Ok(out) = c.arg(&files[0]).arg(&files[1]).output() {
-            print!("{}", String::from_utf8_lossy(&out.stdout));
-        }
-        for f in files {
-            let _ = std::fs::remove_file(f);
-        }
-    }
 }
 
 /// A dist that differs between two snapshots: A(dded), D(eleted) or M(odified)

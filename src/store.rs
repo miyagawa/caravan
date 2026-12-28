@@ -1254,8 +1254,7 @@ fn clash_line(file: &str, names: &[String], used: &str) -> Option<String> {
         [rest @ .., end] => format!("{} and {end}", rest.join(", ")),
         [] => String::new(),
     };
-    let mark = if crate::event::cpm::mode().is_some() { "WARN " } else { "! " };
-    Some(format!("{mark}{file} is installed by {by}; using {used}'s\n"))
+    Some(format!("! {file} is installed by {by}; using {used}'s\n"))
 }
 
 fn print_clashes(text: &str) {

@@ -88,12 +88,11 @@ reference.rs            single table of BEAD_* env vars and bead.toml keys (rend
 context.rs              Ctx: per-install project context, settings, perl, and feature selection
 bead_toml.rs            bead.toml parser, allowlist validation, and precedence helpers (pick, env_bool)
 settings.rs             Settings: disable, perl.download, cooldown, timeouts, retries, index-max-age
-options.rs              Options: installer configuration and cpanm CLI option parser
+options.rs              Options: installer configuration
 engine.rs               installer: resolve, fetch, unpack, configure, build, test, import, install
 engine/sched.rs         task scheduler on a fixed worker pool
 engine/lookahead.rs     I/O lookahead for fetching and unpacking declared META requires
 engine/makemaker.rs     reads a MakeMaker Makefile for the work bead can do in make's place
-engine/uninstall.rs     cpanm -U: packlist-based module removal
 resolve.rs              project resolver, requirement merge, ResolvedGraph and runtime closures
 resolve/picker.rs       Picker: ordered build/release sources, cooldown, perl ceiling, cascade search
 indexes.rs              main CLI package indexes (IndexSet, ownership, archive URLs, public_cpan)
@@ -117,20 +116,15 @@ pmfile.rs               dist provides via embedded Parse::PMFile; static $VERSIO
 cpanfile.rs             cpanfile evaluation via embedded pure-Perl shim and --lines locator
 cpanfile_edit.rs        surgical cpanfile edits for bead add / remove / audit --fix, with verification
 target.rs               the main CLI's target grammar (modules, paths, dist:, git+, URLs, Foo@SOURCE) and the front ends', typed
-cpmfile.rs              cpm.yml parser (Module::cpmfile)
 snapshot.rs             cpanfile.snapshot parser and emitter (Carton/Carmel format + git commit pathnames)
 project.rs              App: project operations (resolve, build, snapshot, rollout, list, tree, package)
 project/main_cli.rs     main CLI project command dispatch, locking, errors, and exit codes
-project/diff.rs         bead diff and carmel diff (dist, Changes, and source diffs)
-project/exec.rs         bead exec/run and carmel exec/env environment setup and plenv shim bypass
+project/diff.rs         bead diff (dist, Changes, and source diffs)
+project/exec.rs         bead exec/run environment setup and plenv shim bypass
 project/integrity.rs    cpanfile.snapshot.sha256 generation and verification
 project/outdated.rs     bead list --outdated [--dev] and bead audit [--fix]
 project/test_deps.rs    bead test-deps parallel dependency test runner
-carmel.rs               bead carmel front end (child module of project.rs)
-carton.rs               bead carton front end (child module of project.rs)
-cpanm.rs                bead cpanm front end on top of the engine
-cpm.rs                  bead cpm front end
-lib_install.rs          installing modules into a lib (bead lib install and bead cpm install)
+lib_install.rs          installing modules into a lib (bead lib install and bead lib look)
 libs.rs                 bead lib install/list/uninstall and the packlist reader
 tool.rs                 bead tool install/list/upgrade/uninstall and launcher management
 script.rs               bead run inline script environments and --with layered project environments
@@ -138,7 +132,6 @@ project_state.rs        .bead/env.json state and staleness checks
 audit.rs                CPAN Security Group advisory feeds, version matching, [[audit.ignore]]
 distroprefs.rs          CPAN.pm YAML distroprefs matching, patching, and build keys
 event.rs                typed Event/Step enums, verbosity/UI modes, Cpanm/Live/Plain/Json renderers
-event/cpm.rs            App::cpm-compatible terminal renderer and tty progress display
 log.rs                  build.log writer, per-dist block buffering (cpanm-reporter), env redaction
 sync.rs                 priority semaphore and concurrency primitives
 atomic.rs               atomic file writes, multi-file publish, file and directory flocks
@@ -146,8 +139,7 @@ platform.rs             what differs by OS, behind one API; Windows-invalid file
 platform/unix.rs        flock, process groups and signals, exec, symlinks, modes, mmap (all of libc)
 platform/windows.rs     LockFileEx, job objects, console control handler, spawn-and-wait, junctions
 trace.rs                BEAD_TRACE timeline and setting diagnostics
-runtime/                embedded Perl helpers: Bead::Isolate, Bead::HasCompiler, Carmel,
-                        Carmel::Preload, Carmel::Runtime, Carmel::Setup, Parse::PMFile
+runtime/                embedded Perl helpers: Bead::Isolate, Bead::HasCompiler, Parse::PMFile
 ```
 
 ### Platforms
@@ -187,24 +179,22 @@ bead runs on macOS and Linux. It compiles for Windows (`x86_64-pc-windows-gnu` a
 
 ### Front ends and layering
 
-The old front ends' command lines (`cpanm.rs`, `cpm.rs`, `carmel.rs`, `carton.rs`, `options.rs`'s parser, `cpmfile.rs` and `event/cpm.rs`) are no longer reached: `main.rs` runs every front-end name through `alias.rs`. What follows describes the layering they still have in the code.
+The front ends are aliases: `main.rs` runs every front-end name (`cpanm`, `cpm`, `carton`, `carmel`, as a command or as the program's name) through `alias.rs`, which rewrites the command line into the main CLI's. Their old implementations are gone; what's left of `Front` is wording and conventions still threaded through the code.
 
 `front::Front` (`src/front.rs`) has five variants: `Main`, `Cpanm`, `Cpm`, `Carmel`, and `Carton`. `main.rs` determines the active `Front` from `argv` once and passes it down. The engine does not know which front end is running.
 
 | Layer | Modules | What it knows of the front end |
 |---|---|---|
-| Command lines | `main.rs`, `cpanm.rs`, `cpm.rs`, `carmel.rs`, `carton.rs`, `project/main_cli.rs` | Tool-specific arguments, defaults, messages, and exit codes |
+| Command lines | `main.rs`, `alias.rs`, `project/main_cli.rs` | Tool-specific arguments, defaults, messages, and exit codes |
 | Project & lib operations | `project.rs` + `project/*.rs`, `lib_install.rs` | `App` holds its `Front` for wording (`prog()`, `full_stop()`) and conventions (`.bead/env.json` vs `.carmel/MySetup.pm`, perl ceiling, `bead.toml` indexes); `lib_install.rs` branches on `InstallExtra::lib_dest` |
 | Resolver | `resolve.rs` | `Resolver::front`, for error wording |
 | Engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | Nothing by front-end name. `options::Options` passes policy as named fields (`ui`, `no_summary`, `store_install`, `strict_pins_no_dev`, `fetch_failures_explained`, `cpanm_log`, etc.). Reports via events and decides no exit codes |
 
-`carmel.rs`, `carton.rs`, and `project/main_cli.rs` are child modules of `project.rs` so they share `App`'s private operations. `project::command` dispatches shared Carmel-compatible commands that the main CLI falls through to.
+`project/main_cli.rs` is a child module of `project.rs` so it shares `App`'s private operations.
 
 A few places still read process-wide state instead of a handed-down value:
-- `store.rs` checks `event::cpm::mode()` to choose `WARN ` vs `! ` on file-clash warnings.
-- `lib_install.rs` checks `event::cpm::mode()` to leave out log tails and report failures as cpm does.
 - `perls.rs` (download/selection progress lines and hints) and `cpanfile.rs` (`require` typo hint) read `front::process()` (set once from `argv` via `front::set_process`; reading before that panics in debug builds).
-- `event::cpm::mode()` and `event::verbosity()` are process-wide output settings, and `sources::restrict` sets a process-wide network mode.
+- `event::verbosity()` is a process-wide output setting, and `sources::restrict` sets a process-wide network mode.
 
 ### Crates and TLS
 
@@ -232,13 +222,12 @@ Where bead does in Rust what a Perl library does for cpanm, Carton, Carmel or cp
 | `pmfile.rs` (`static_version`) | `Module::Metadata` (`$VERSION` extraction) | Hundreds of installed-module checks per run | Unit tests, `tests/static-version-diff/run` | Handles plain literal `$VERSION` assignments and POD rules; falls back to `Module::Metadata` in `perl` for dynamic expressions (`eval`, `version->declare`). A dist's `provides`, only when META has none, comes from the embedded `Parse::PMFile` run in `perl`, with PAUSE's indexing and `no_index` rules (`tests/provides-diff/run`) |
 | `dist.rs` | `CPAN::DistnameInfo` (`cpanid`, `filename`, `dist`, `version`) | Every index lookup and snapshot entry | Unit tests, `tests/distname-diff/run` | Hand-ported regex; same archive extensions as `CPAN::DistnameInfo` |
 | `http.rs` (`file_url_path`, `encode_path`) | `URI` 5.34's `file:` decoding (`URI->new($url)->file`) and `URI::file->new($path)` encoding | Used for `cpanfile` URLs, mirrors, and downloads; `URI` is not core | Unit tests (expected values taken from URI 5.34) | Decodes `%XX`, leaves an invalid escape as written, rejects `%2F`/`%00`, strips `?query`/`#fragment`/`;params`. `file://localhost/x` is `/x`. Treats `file://rel` as relative to the `cpanfile`, where URI reads a host. Written URLs encode everything but ASCII letters, digits and `-._~!$&'()*+,=:@/` |
-| `cpmfile.rs` | `Module::cpmfile` 1.0 (`load`, `effective_requirements`) | Avoids requiring `YAML::PP` for `cpm.yml` | Unit tests, `tests/cpm/t/19_cpmfile.t`, `39_final_install.t` | Maps into the `cpanfile` model: known phases and relationships only, versions merged through `requirements.rs`, a module's later options replace earlier ones, first YAML document only. Scalars stay as written (`1.10` isn't read as 1.1); `dev: false` is false. Relative `file:` URLs resolve from `cpm.yml`'s directory |
 | `cooldown.rs` (`parse_checksums`) | PAUSE `CHECKSUMS` Perl hash literal (`mtime` extraction), which CPAN.pm evals in a Safe compartment | Avoids `eval`ing downloaded files in `perl` | Unit tests, `tests/bead/t/cooldown_checksums.t` | Parses quoted strings, barewords, numbers, and nested hashes only; any other syntax gives no dates. The PGP clear-signature wrapper is skipped, not verified |
 | `engine/makemaker.rs` | Two things `make` does for a Makefile `ExtUtils::MakeMaker` wrote: the `blib` directory rules (`mkdir -p`, `chmod $(PERM_DIR)`, `touch .exists`) and the `$(NOECHO) $(NOOP)` recipe lines | A dist's `make` otherwise starts some 30 processes for them, about a fifth of a cold install | Unit tests, `tests/bead/t/makemaker_shortcuts.t` (the same `blib` tree, file for file, with the shortcuts off) | Only for a Makefile that says exactly what MakeMaker writes: every `.exists` rule is MakeMaker's three lines with `CHMOD`, `TOUCH`, `NOECHO`, `DFSEP` and `PERM_DIR` at their defaults, all of them or none; `NOOP` is `$(TRUE)` and never part of a larger command, in sub-Makefiles too. Anything it can't read (a directive, a variable set twice, `+=`) leaves the Makefile to `make`, as do `make` arguments and `MAKEFLAGS`. `BEAD_DISABLE=mm-dirs,mm-noop` |
 | `index.rs` | `02packages` and MetaDB readers | Simple formats, hot path | Unit tests, integration suites | Compiles `02packages` to a sorted mmap'd text table |
 | `snapshot.rs` | `Carton::Snapshot` parser and emitter | Core lockfile format | Unit round-trips, `tests/carton`, `tests/carmel` | Follows `Carton::Snapshot::Emitter` ordering; normalizes requirements via `requirements.rs`, as Carton reads them through CMR |
 | `unpack.rs` | `Archive::Tar` / `tar`, `Archive::Zip` | No external `tar` needed; parallel extraction | Unit tests, suites, `tests/diff` | Sanitises paths (logging skipped entries); wraps rootless archives; `BEAD_DISABLE=par-unpack` |
-| `store.rs` (`Layout`), `project.rs` (`setup_pm_text`, `.bead/Bead/Setup.pm`), `project/exec.rs` | `local::lib` paths/env and `Carmel::Setup` | Core runtime setup | Integration suites | |
+| `store.rs` (`Layout`), `project.rs` (`setup_pm_text`, `.bead/Bead/Setup.pm`), `project/exec.rs` | `local::lib` paths/env | Core runtime setup | Integration suites | |
 | `libs.rs` (`bead lib list`/`uninstall`) | `ExtUtils::Packlist`, `ExtUtils::Installed`, `cpanm -U`'s packlist-based removal | Reads plain files directly without `perl` | Unit tests, `tests/bead/t/lib.t` | Reads only the target lib's `.meta/*/install.json` and `auto/**/.packlist`, not all of `@INC`. A packlist line's `relocate_as=` attribute (a relocatable perl's) wins over the recorded path and resolves against the packlist's directory. Verifies paths stay inside the target, keeps files another packlist lists, and removes emptied directories only up to the target's own |
 | `distroprefs.rs` | `CPAN::Distroprefs` matching and `CPAN::Distribution` patching | Reads CPAN.pm prefs without `CPAN.pm` or `YAML.pm` | Unit tests, `tests/bead/t/distroprefs.t`, `distroprefs_patch.t` | Uses Rust regexes (a document with look-around or backreferences is reported and skipped). `module` matches the dist's main module, taken from the dist name, so prefs apply before download. Picks `-p0` when every file the patch names exists as written, else `-p1`, as CPAN.pm guesses it, ignoring a context diff's hunk headers. Local patch files only |
 
@@ -634,12 +623,11 @@ Unknown keys fail with `path:line`. Keys that weaken security (`no-integrity`, `
 
 The engine doesn't print. It emits typed `event::Event` values through `log::Job` (`Resolved { module, dist, pathname, uri }`, `Working`, `Started(Step)`, `Ended`, `Failed`, `UsingArtifact`, `WaitingForBuild`, `Finished`, `Message`, plus typed lookup events `Resolving`, `ResolveFailed`, `Satisfied`). Post-engine lines (`Installed`, `Summary`, `RolledOut`, `Failures`) go through `event::report(verbose, ui, ev)`, outside any job (job 0), and don't enter `build.log`.
 
-- **`build.log` (`log.rs`)**: Always written in `cpanm` text format, whatever the renderer. After the header, `Engine::run_header` logs redacted settings and relevant env vars (`log::env_for_log`, stripping URL credentials and secret-like values). For `bead cpanm` (`Options::cpanm_log`), `Logger::in_blocks` buffers each task's lines (`TaskScope` / `log::set_block`) and flushes them on task completion so dependencies precede dependents and parallel builds do not interleave, matching `cpanm-reporter`'s layout (`Entering Foo-1.0`, `latest-build/Foo-1.0/`). The first line names bead, not cpanm, so the stock `cpanm-reporter` rejects it; `tests/bead/t/cpanm_reporter.t` runs the reporter with that check patched.
-- **Renderers (`event.rs`, `event/cpm.rs`)**:
+- **`build.log` (`log.rs`)**: Always written in `cpanm` text format, whatever the renderer. After the header, `Engine::run_header` logs redacted settings and relevant env vars (`log::env_for_log`, stripping URL credentials and secret-like values). For `bead cpanm` (`Options::cpanm_log`), `Logger::in_blocks` buffers each task's lines (`TaskScope` / `log::set_block`) and flushes them on task completion so dependencies precede dependents and parallel builds do not interleave, matching `cpanm-reporter`'s layout (`Entering Foo-1.0`, `latest-build/Foo-1.0/`). The first line names bead, not cpanm, so the stock `cpanm-reporter` rejects it.
+- **Renderers (`event.rs`)**:
   - `Cpanm`: used by `cpanm`, `carmel`, `carton`, and main CLI `-v` (step lines) and `-vv` (the commands' output too).
   - `Live`: main CLI on a terminal (`event::live_wanted`), redrawing one stderr status line every 80ms; cleared on `Sink::finish`, `event::above_line`, and signals.
   - `Plain`: main CLI when non-interactive or `-q`.
-  - `Cpm`: `App::cpm`-compatible stderr output (`DONE build`, `FAIL <phase>`, `-v` timings without the commands' output, `--progress tty` 250ms worker lines).
   - `Json`: `BEAD_EVENTS=json`. `job` ties a dist's events together and `ms` is the time since bead started.
 - **Main CLI output**: Progress and summaries go to stderr; stdout is for what a command was asked for. An install that built nothing and changed nothing says `Up to date`. Up to 10 snapshot changes are listed; past that, only the cpanfile's own requirements and `… and N more` (all with `-v`). A change for a feature the install didn't select is marked.
 - **Errors**: Main CLI fatal errors start with one `error: ` line (`main::print_error`); a message's other lines keep their text, and further `error:` lines stay. `main::error_style` lower-cases a fixed list of English openings (a module name never is), and shared messages omit the trailing full stop at the source through `Front::full_stop`. Custom argument parsers format usage errors via `main::UsageError` (exit 2). `engine::failure_message` omits `--force` hints on configure/build failures in the main CLI and suggests `-f` only on commands that accept it (`Options::force_flag`).

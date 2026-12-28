@@ -59,7 +59,7 @@ pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
 /// A command, for the project `ctx` names
 fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     if args.first().map(|a| a.as_str()) == Some("exec") {
-        return match Runner::new(&ctx, Front::Main).and_then(|r| r.execute(&args[1..])) {
+        return match Runner::new(&ctx).and_then(|r| r.execute(&args[1..])) {
             Ok(code) => ExitCode::from(code),
             Err(e) => die(e),
         };
@@ -104,16 +104,13 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     }
     if cmd == "run" {
         let args = run_args.unwrap_or(args);
-        return match Runner::new(&app.ctx, Front::Main).and_then(|r| r.run(&args)) {
+        return match Runner::new(&app.ctx).and_then(|r| r.run(&args)) {
             Ok(code) => ExitCode::from(code),
             Err(e) => die(e),
         };
     }
     let res = match cmd.as_str() {
-        "help" => {
-            app.cmd_help();
-            return ExitCode::SUCCESS;
-        }
+        "help" => return crate::help::print(&[], false),
         "list" if args.iter().any(|a| a == "--outdated") => app.cmd_list_outdated(args.iter().any(|a| a == "--dev")),
         "audit" => app.cmd_audit(&args),
         "tree" => app.cmd_tree_args(&args),
@@ -124,7 +121,10 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         // the rest are the ones Carmel has too
         _ => match command(&app, &cmd, &args) {
             Some(res) => res,
-            None => return carmel::unknown_command(&cmd),
+            None => {
+                eprintln!("error: unknown command: {cmd}. Run `bead help` for the commands.");
+                return ExitCode::from(2);
+            }
         },
     };
     match res {

@@ -26,7 +26,6 @@
 //! The renderer is chosen once per logger, so the cost per event is one virtual call; a
 //! JSON object is only built when JSON is on.
 
-pub mod cpm;
 
 use std::io::Write;
 use std::path::Path;
@@ -412,9 +411,7 @@ impl Ui {
 /// main CLI, by [`verbosity`]: the step lines with -v, the status line on a terminal, else
 /// [`Plain`]
 pub fn sink(quiet: bool, verbose: bool, ui: Ui) -> Box<dyn Sink> {
-    let term: Box<dyn Sink> = if ui == Ui::Compat && cpm::mode().is_some() {
-        Box::new(cpm::Cpm::new(true))
-    } else if ui == Ui::Compat {
+    let term: Box<dyn Sink> = if ui == Ui::Compat {
         Box::new(Cpanm::new(quiet, verbose, Ui::Compat))
     } else {
         match verbosity().unwrap_or(Verbosity::Normal) {
@@ -432,8 +429,6 @@ pub fn sink(quiet: bool, verbose: bool, ui: Ui) -> Box<dyn Sink> {
 pub fn report(verbose: bool, ui: Ui, ev: &Event) {
     let term: Box<dyn Sink> = if ui == Ui::MainCli {
         Box::new(Plain)
-    } else if cpm::mode().is_some() {
-        Box::new(cpm::Cpm::new(false))
     } else {
         Box::new(Cpanm::new(false, verbose, Ui::Compat))
     };

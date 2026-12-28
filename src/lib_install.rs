@@ -19,8 +19,6 @@ pub(crate) struct InstallArgs {
     /// Library directory to install into (self-contained, like cpanm -L); in a project, the
     /// project's modules are copied into it
     pub(crate) local_lib: Option<String>,
-    /// Install into the perl's site library, or an active local::lib's install base, like cpm -g
-    pub(crate) global: bool,
     /// Run each distribution's tests while installing (off by default; see `bead test-deps`)
     pub(crate) test: bool,
     /// Number of parallel build jobs (default: CPU count)
@@ -121,7 +119,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     // bead lib install's fatal errors say `error: `; cpm's keep its `! `
     let lib_install = lib_dest.is_some();
     let fatal = |msg: String| if lib_install { print_error(msg) } else { eprintln!("! {msg}") };
-    let Some(local_lib) = a.local_lib.clone().or_else(|| (a.global || lib_dest.is_some()).then(String::new)) else {
+    let Some(local_lib) = a.local_lib.clone().or_else(|| lib_dest.is_some().then(String::new)) else {
         eprintln!("! Outside a project (no cpanfile here or above), bead install with modules needs");
         eprintln!("! -L DIR (a lib to install into) or -g (global). To start a project: bead init");
         return ExitCode::from(2);
@@ -173,8 +171,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                 ExitCode::from(1)
             })
     };
-    // cpm -g found an active local::lib's install base
-    let mut implicit_base = false;
     // (layout, the lib that counts as installed, its name, self-contained, and whether the
     // layout is made again once the engine has its perl, which knows the archname)
     let (layout, final_lib, where_, self_contained, rebase) = if let Some(dest) = &lib_dest {
@@ -192,41 +188,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         let where_ = dest.describe(&layout);
         found_perl = Some(perl);
         (layout, dest.final_lib(), where_, dest.contained(), false)
-    } else if a.global {
-        let perl = match find_perl(a.perl.as_deref()) {
-            Ok(p) => p,
-            Err(code) => return code,
-        };
-        // as cpm -g: into an active local::lib's install base (PERL_MM_OPT / PERL_MB_OPT),
-        // else into the perl's site library. Unlike cpanm, cpm has no ~/perl5 fallback.
-        let base = cpm::implicit_install_base(std::env::var("PERL_MM_OPT").ok().as_deref(), std::env::var("PERL_MB_OPT").ok().as_deref());
-        let r = if let Some(base) = base {
-            let base = std::path::absolute(options::expand_tilde(&base)).map(|p| p.to_string_lossy().into_owned()).unwrap_or(base);
-            let l = store::Layout::base(std::path::Path::new(&base), &perl.archname);
-            if !l.writable() {
-                eprintln!("! Can't write to {base} (the install base PERL_MM_OPT / PERL_MB_OPT give).");
-                return ExitCode::from(1);
-            }
-            implicit_base = true;
-            (l, Some(base.clone()), base, false, false)
-        } else {
-            match store::Layout::site(&perl) {
-                Some(l) if l.writable() => {
-                    let w = l.lib.display().to_string();
-                    (l, store::test_site_dir().map(|d| d.to_string_lossy().into_owned()), w, false, false)
-                }
-                l => {
-                    let site = l.map(|l| l.lib.display().to_string()).unwrap_or_else(|| perl.cfg("installsitelib").to_string());
-                    eprintln!(
-                        "! Can't write to {site} (the site library of {}).\n! Install into a directory, into a local::lib (PERL_MM_OPT), or into a perl of your own:\n!   cpm install -L DIR MODULE\n!   bead perl install 5.44 && cpm install -g --perl 5.44 MODULE",
-                        perl.path.display()
-                    );
-                    return ExitCode::from(1);
-                }
-            }
-        };
-        found_perl = Some(perl);
-        r
     } else {
         let lib = std::path::absolute(&local_lib).map(|p| p.to_string_lossy().into_owned()).unwrap_or(local_lib.clone());
         (store::Layout::base(std::path::Path::new(&lib), ""), Some(lib.clone()), lib, true, true)
@@ -341,11 +302,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         fatal(format!("can't {} {}", if a.look { "look at" } else { "plan" }, failed.join(", ")));
         return ExitCode::from(1);
     }
-    // cpm's output (src/event/cpm.rs): no log tails; after a failure, where build.log is
-    let cpm = event::cpm::mode().is_some();
-    if cpm {
-        let _ = log::take_failures();
-    } else if ok && !a.show_logs {
+    if ok && !a.show_logs {
         // the targets installed: a failure on the way didn't matter, so its log tail isn't news
         let _ = log::take_failures();
     } else if !a.verbose {
@@ -413,7 +370,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         // none for a perl's site library
         let base = match &lib_dest {
             Some(d) => d.final_lib(),
-            None => final_lib.clone().filter(|_| self_contained || !a.global || implicit_base || store::test_site_dir().is_some()),
+            None => final_lib.clone(),
         }
         .map(std::path::PathBuf::from);
         let order = graph.runtime_order(&nodes, provider);
@@ -456,9 +413,6 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
                 installed.push((a, files))
             }
             Err(e) => {
-                if cpm {
-                    event::cpm::install_failed(&a.distname());
-                }
                 fatal(format!("{} {} into {} failed: {}", if lib_install { "installing" } else { "Installing" }, a.distname(), where_, e));
                 failed += 1;
             }
@@ -467,30 +421,13 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let failed_any = failed > 0;
     trace::mark(|| "installed".into());
     let kept = loaded.len().saturating_sub(closure.len());
-    if cpm {
-        // cpm's: the install phase's lines, the failures again and the count; or that the
-        // project's requirements were all there already
-        if x.quiet_satisfied_targets && ok && !failed_any && closure.is_empty() && report.roots.iter().all(|(_, o)| matches!(o, engine::DepOutcome::Satisfied)) {
-            eprintln!("All requirements are satisfied.");
-            return ExitCode::SUCCESS;
-        }
-        if !installed.is_empty() {
-            let dists: Vec<(String, Vec<std::path::PathBuf>)> = installed.iter().map(|(a, files)| (a.distname(), files.clone())).collect();
-            event::report(false, event::Ui::Compat, &event::Event::RolledOut { into: std::path::Path::new(&where_), dists: &dists, lines: event::RolloutLines::Nothing });
-        }
-        event::report(false, event::Ui::Compat, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: None, pure_perl: false });
-        if !ok || failed_any || event::cpm::any_failed() {
-            event::cpm::after_failure(&bead_home().join("build.log"), a.show_logs);
-        }
-    } else {
-        // the dists that went in, not those that were to
-        if !installed.is_empty() {
-            let version = lib_perl.as_ref().map(|p| p.cfg("version"));
-            event::report(a.verbose, if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat }, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: version, pure_perl: x.pure_perl && x.pure_perl_check });
-        }
-        if failed_any {
-            fatal(format!("{} of {} failed to install into {}", failed, if closure.len() == 1 { "1 dist".to_string() } else { format!("{} dists", closure.len()) }, where_));
-        }
+    // the dists that went in, not those that were to
+    if !installed.is_empty() {
+        let version = lib_perl.as_ref().map(|p| p.cfg("version"));
+        event::report(a.verbose, if lib_dest.is_some() { event::Ui::MainCli } else { event::Ui::Compat }, &event::Event::Installed { n: installed.len(), into: &where_, kept, perl: version, pure_perl: x.pure_perl && x.pure_perl_check });
+    }
+    if failed_any {
+        fatal(format!("{} of {} failed to install into {}", failed, if closure.len() == 1 { "1 dist".to_string() } else { format!("{} dists", closure.len()) }, where_));
     }
     if let (Some(dest), Some(perl)) = (&lib_dest, &lib_perl) {
         libs::finish(dest, perl, &layout, &installed);

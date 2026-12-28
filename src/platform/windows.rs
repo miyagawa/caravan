@@ -710,13 +710,6 @@ pub fn terminal_width() -> Option<usize> {
     }
 }
 
-/// Whether stdout goes to a file or a device (the console, NUL), not a pipe
-pub fn stdout_is_file_or_device() -> bool {
-    // SAFETY: asks about a handle the process has
-    let t = unsafe { wfs::GetFileType(con::GetStdHandle(con::STD_OUTPUT_HANDLE)) };
-    t == wfs::FILE_TYPE_DISK || t == wfs::FILE_TYPE_CHAR
-}
-
 /// While this lives, what's written to stdout goes to stderr (std asks for the standard
 /// handle at each write)
 pub struct StdoutToStderr(HANDLE);
