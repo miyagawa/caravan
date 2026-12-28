@@ -45,6 +45,10 @@ $app->write_file("cut.pl", "#!/usr/bin/env perl\n=for cpanfile\nTry::Tiny>=0.30\
 $app->run("run", "cut.pl");
 is $app->exit_code, 0 or diag $app->stderr;
 is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "=for cpanfile right after the #! line, =cut with no blank line before it";
+$app->write_file("comment.pl", "=for cpanfile\nTry::Tiny >= 0.30 # the probe needs it\n=cut\n$probe\n");
+$app->run("run", "comment.pl");
+is $app->exit_code, 0 or diag $app->stderr;
+is $app->stdout, "Try::Tiny 0.32\nno Class::Tiny\nargs=\n", "a compact spec with a # comment after it";
 
 $app->write_file("plain.pl", "$probe\n");
 $app->run("run", "plain.pl");

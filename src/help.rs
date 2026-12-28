@@ -1019,7 +1019,8 @@ A script can list its own modules in POD, each line at the left margin:
   =cut
 
 A blank line or the next POD command (=cut) ends the list. For several
-paragraphs, use =begin cpanfile and =end cpanfile. Ordinary cpanfile lines work in the block too.
+paragraphs, use =begin cpanfile and =end cpanfile. A # comment after the modules
+(after a space) is fine, and ordinary cpanfile lines work in the block too.
 
 A POD list or --script gives the script its own set of modules, even in a
 project, and --with adds to it. bead saves its snapshot under ~/.bead/scripts/

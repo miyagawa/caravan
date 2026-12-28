@@ -90,20 +90,34 @@ const CPANFILE_WORDS: &[&str] =
     &["requires", "recommends", "suggests", "conflicts", "on", "feature", "mirror", "test_requires", "build_requires", "configure_requires", "author_requires"];
 
 /// A block line as cpanfile: compact specs (`DBI==3`, `Plack>=1.005 JSON::PP`, `Foo >= 1, < 2`)
-/// become `requires` lines, as --with's; anything else is cpanfile already.
+/// become `requires` lines, as --with's, a ` # comment` after them kept; anything else is
+/// cpanfile already.
 fn compact_line(line: &str) -> String {
     let t = line.trim();
     if t.is_empty() {
         return "\n".into();
     }
+    if let Some(c) = compact(t) {
+        return c;
+    }
+    // specs, then a comment after whitespace (`Try::Tiny >= 0.30 # for tests`)
+    let comment = t.char_indices().find(|&(i, c)| c == '#' && t[..i].ends_with(char::is_whitespace)).map(|(i, _)| i);
+    if let Some(c) = comment.and_then(|i| Some((compact(t[..i].trim_end())?, &t[i..]))).map(|(specs, rest)| format!("{} {rest}\n", specs.trim_end())) {
+        return c;
+    }
+    format!("{line}\n")
+}
+
+/// `t`'s compact specs as `requires` lines, if it is some
+fn compact(t: &str) -> Option<String> {
     let word = t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':')).next().unwrap_or("");
     if CPANFILE_WORDS.contains(&word) || t.contains(['\'', '"', ';', '(', '{', '#', '$']) {
-        return format!("{line}\n");
+        return None;
     }
     // several specs on a line (each without spaces), else the line is one spec
     let tokens: Vec<&str> = t.split_whitespace().collect();
     let each: Option<Vec<String>> = if tokens.len() > 1 { tokens.iter().map(|s| spec_line(s).ok()).collect() } else { None };
-    each.map(|v| v.concat()).or_else(|| spec_line(t).ok()).unwrap_or_else(|| format!("{line}\n"))
+    each.map(|v| v.concat()).or_else(|| spec_line(t).ok())
 }
 
 /// A block's compact spec as a cpanfile line: `requires 'Foo', '1.0';`. Read as `bead add`
@@ -679,6 +693,12 @@ mod tests {
         let para = "=for cpanfile\nDBI==3\nTry::Tiny\n\nnot this\n=cut\n";
         assert_eq!(inline_block(para).as_deref(), Some("\nrequires 'DBI', '== 3';\nrequires 'Try::Tiny';\n"));
         assert_eq!(inline_block("=for cpanfiles X\n"), None, "another format");
+        let commented = "=for cpanfile\nTry::Tiny >= 0.30 # required\nDBI Plack # two\nrequires 'X'; # cpanfile\nFoo#bar\n\n";
+        assert_eq!(
+            inline_block(commented).as_deref(),
+            Some("\nrequires 'Try::Tiny', '0.30'; # required\nrequires 'DBI';\nrequires 'Plack'; # two\nrequires 'X'; # cpanfile\nFoo#bar\n"),
+            "a comment after compact specs is kept; one with no space before # isn't a comment"
+        );
         let cut = "#!/usr/bin/env perl\n=for cpanfile\nDBI==3\n=cut\nprint 1;\n";
         assert_eq!(inline_block(cut).as_deref(), Some("\nrequires 'DBI', '== 3';\n"), "=cut with no blank line before it ends the paragraph");
     }

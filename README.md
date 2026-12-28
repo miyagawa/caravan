@@ -279,7 +279,7 @@ bead exec -- prove -lr t
 #!/usr/bin/env -S bead run --script
 =for cpanfile
 Try::Tiny>=0.30
-JSON::PP>=4.0
+JSON::PP>=4.0    # newer than some perls' core copy
 =cut
 
 use strict;
