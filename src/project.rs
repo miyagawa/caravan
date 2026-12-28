@@ -3321,8 +3321,14 @@ impl App {
         if self.is_carmel() {
             eprintln!("Writing {}", index_file.display());
         }
-        // Carton::Index's generator names the tool that wrote it
-        let generator = if self.carton.is_some() { "Carton" } else { "Carmel" };
+        // Carton::Index's generator names the tool that wrote it: the front end's, or bead
+        let generator = if self.carton.is_some() {
+            "Carton"
+        } else if self.is_carmel() {
+            "Carmel"
+        } else {
+            "bead"
+        };
         let text = packages_index(&pkgs, &format!("{generator} v{}", env!("CARGO_PKG_VERSION")));
         let f = std::fs::File::create(&index_file)?;
         let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
