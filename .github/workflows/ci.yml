@@ -1,18 +1,11 @@
 name: CI
 
 on:
-  # Run by hand (Actions > CI > Run workflow). Pushes are checked with ci/run-remote
-  # (ci/README.md).
+  push:
+    branches: [master]
+  pull_request:
+  # also by hand: Actions > CI > Run workflow
   workflow_dispatch:
-    inputs:
-      macos:
-        description: "Also run the test job on macOS (billed at about 10x Linux)"
-        type: boolean
-        default: false
-      windows:
-        description: "Also run the Windows job (billed at 2x Linux): build, clippy, unit tests, one install"
-        type: boolean
-        default: false
 
 # the perl that cpanm's site-lib tests install into: a skaji/relocatable-perl release
 # (tests/bin/build-scratch-perl)
@@ -24,20 +17,19 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# A run started by hand runs on macOS too only when its macos input is checked.
-# The windows job runs only when its windows input is checked.
+# The test job runs on Linux and macOS, the windows job beside it.
 
 jobs:
   # One job: build, clippy,
   # unit tests and the five integration suites one after another, on one runner with one build.
-  # Each suite step runs even when an earlier one fails. Started by hand with macos checked, it runs on macOS too.
+  # Each suite step runs even when an earlier one fails.
   test:
     name: build, clippy, unit tests, integration suites (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.macos && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -138,13 +130,11 @@ jobs:
           path: tests/.tmp/cache
           key: test-downloads-${{ github.run_id }}-${{ strategy.job-index }}
 
-  # The Windows port's first checks, only when a run is started by hand with windows checked:
-  # the build, clippy, the unit tests, and one install (Moo) with the image's own perl
+  # The Windows port's first checks: the build, clippy, the unit tests, and one install (Moo) with the image's own perl
   # (Strawberry Perl, C:\Strawberry, with its gcc and gmake). The integration suites don't
   # run on Windows yet. Each step runs even when an earlier one fails, to see them all.
   windows:
     name: build, clippy, unit tests, one install (windows-latest)
-    if: ${{ inputs.windows }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
