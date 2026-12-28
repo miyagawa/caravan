@@ -37,7 +37,6 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do suites="$suites $1"; shift; done
 [ -n "$suites" ] || suites="cpanm carmel carton cpm bead"
 [ -d "$here/.deps" ] || "$here/bin/setup-deps"
 export PERL5LIB="$here/lib:$here/.deps/lib/perl5"
-# tests skipped for lack of a scratch perl leave a file here (Bead::Test::site_perl_required)
 ramdisk=""
 if [ -n "$BEAD_TEST_RAMDISK" ] && [ "$BEAD_TEST_RAMDISK" != 0 ] && [ "$(uname)" = Darwin ]; then
   mb=$BEAD_TEST_RAMDISK
@@ -54,6 +53,7 @@ if [ -n "$BEAD_TEST_RAMDISK" ] && [ "$BEAD_TEST_RAMDISK" != 0 ] && [ "$(uname)" 
   fi
   export TMPDIR="/Volumes/$vol" BEAD_TEST_TMPDIR="/Volumes/$vol"
 fi
+# tests skipped for lack of a scratch perl leave a file here (Bead::Test::site_perl_required)
 skips=$(mktemp -d "${TMPDIR:-/tmp}/bead-scratch-skips.XXXXXX")
 cleanup() {
   rm -rf "$skips"

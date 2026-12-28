@@ -41,7 +41,8 @@ sub cli {
     $cli->{home} = $cli->dir->child(".bead-home") if $cli->{own_home} || $cli->{own_log};
     # own_log: build.log (and the work dirs) are this test's, but the builds are the shared
     # state dir's, as for a plain cli(): for a test that reads its build.log and doesn't
-    # care whether the dists it needs are built now or were built by an earlier file
+    # care whether the dists it needs are built now or were built by an earlier file. The
+    # link is made now, so the test dir isn't empty when the first command runs.
     if ($cli->{own_log} && !$cli->{own_home} && !$cli->{clean}) {
         my $shared = Path::Tiny->new(Bead::Test::TestCLI::_shared_state($TOOL))->child("bead-home/builds");
         $shared->mkpath;
