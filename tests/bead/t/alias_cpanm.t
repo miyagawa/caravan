@@ -98,6 +98,23 @@ subtest 'a local directory' => sub {
     is installed_version($app->dir->child("lib"), "Bead-AcTwo"), "0.02", "./DIR";
 };
 
+subtest 'file: URLs' => sub {
+    my $app = cli(clean => 1);
+    my $named = $app->dir->child("My Dist-0.02.tar.gz");
+    Path::Tiny::path($two)->copy($named);
+    (my $encoded = "$named") =~ s/ /%20/g;
+    for my $url ("file://localhost$two", "file://$encoded", "file://me:s3cret\@localhost$two") {
+        my $lib = $app->dir->child("l" . ++$app->{n});
+        $app->run("cpanm", "-n", "-L", "$lib", $url);
+        is $app->exit_code, 0, "$url" or diag $app->stderr;
+        is installed_version($lib, "Bead-AcTwo"), "0.02", "installed from the file";
+    }
+    $app->run("cpanm", "-n", "-L", "lib", "file://me:s3cret\@localhost/nowhere/Foo-1.0.tar.gz");
+    is $app->exit_code, 2, "a file that isn't there";
+    like $app->stderr, qr{^error: /nowhere/Foo-1\.0\.tar\.gz: no such file or directory$}m, "names the path";
+    unlike $app->stderr, qr/s3cret/, "not the login";
+};
+
 subtest '--installdeps .' => sub {
     my $app = cli(clean => 1);
     $app->run("cpanm", "--installdeps", ".");
@@ -109,6 +126,15 @@ subtest '--installdeps .' => sub {
     is $app->exit_code, 0 or diag $app->stderr;
     like $app->dir->child("cpanfile.snapshot")->slurp, qr/^  Bead-AcThree-0\.03$/m, "bead install: the snapshot";
     is installed_version($app->dir->child("local"), "Bead-AcThree"), "0.03", "-L local: --local copies into local/";
+
+    # -n stays -n, whatever BEAD_TEST says (the project's install would run the tests)
+    {
+        local $ENV{BEAD_TEST} = 1;
+        $app->write_cpanfile("requires 'Bead::AcFlunks', url => 'file://$flunks';\n");
+        $app->run("cpanm", "-n", "-L", "local", "--installdeps", ".");
+        is $app->exit_code, 0, "-n --installdeps: no tests" or diag $app->stderr;
+        is installed_version($app->dir->child("local"), "Bead-AcFlunks"), "0.01", "the dist whose tests fail is installed";
+    }
 
     $app->run("cpanm", "-n", "-L", "elsewhere", "--installdeps", ".");
     is $app->exit_code, 2, "-L DIR other than local/";

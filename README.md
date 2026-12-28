@@ -532,7 +532,8 @@ For per-distribution build flags, add `configure_args` and `env` to the `require
 | `cpanm -f Plack` | `bead lib install --reinstall -t -f Plack` |
 | `--mirror URL`; `--mirror-only` or `--from URL` | `-i URL`; `--default-index URL` |
 | `-v`, `-q` | `-vv`, `-q` |
-| `cpanm --installdeps .` | `bead install -t`, with `-L local`: `--local` (it needs a `cpanfile`) |
+| `cpanm --installdeps .` | `bead install -t`, with `-L local`: `--local` (it needs a `cpanfile`); `-n` is `--no-test` |
+| `--perl`, `-j`, `--cooldown`, `--dev`, `--pp`, `--with-feature`, `--with-recommends` | the same `bead lib install` options (`--pp` is `--pure-perl`) |
 
 Targets are cpanm's: modules, `AUTHOR/Dist-1.0.tar.gz`, paths, archive URLs, and `URL.git@ref`. A bare word is a module name even when a file has its name. `PERL_CPANM_OPT` is read, and with no targets on the command line they're read from stdin (`cpan-outdated -p | bead cpanm`). The tests of a build bead reuses from `~/.bead/builds/` aren't run again.
 
@@ -546,6 +547,8 @@ Targets are cpanm's: modules, `AUTHOR/Dist-1.0.tar.gz`, paths, archive URLs, and
 | `cpm install` | `bead install --local` (it needs a `cpanfile`) |
 | `cpm install --cpanfile FILE` | `bead install --local --cpanfile FILE` |
 | `-w N`, `--test`, `--mirror URL` | `-j N`, `-t`, `-i URL` |
+| `--with-test`, `--with-develop` (no modules) | `bead install --local --with-test`, `--with-develop` |
+| `--perl`, `--cooldown`, `--feature`, `--pp`, `--show-build-log-on-failure` | the same `bead lib install` options (`--pure-perl`, `--show-logs`) |
 
 ### Carton
 

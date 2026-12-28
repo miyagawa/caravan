@@ -50,18 +50,11 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpanm", &["--self-upgrade"], "; bead has no equivalent."),
     ("cpanm", &["--interactive"], "; distroprefs can answer a dist's prompts."),
     ("cpanm", &["-S", "--sudo", "--no-sudo"], ". Use `sudo bead lib install`, or `-l DIR`."),
-    (
-        "cpanm",
-        &["--with-recommends", "--without-recommends", "--with-suggests", "--without-suggests", "--with-feature", "--without-feature", "--with-all-features"],
-        ". Use `bead lib install --with-recommends`, `--with-suggests`, `--feature NAME` or `--all-features`.",
-    ),
-    ("cpanm", &["--with-develop", "--without-develop"], ". Use `bead install --with-develop` in a project."),
+    ("cpanm", &["--without-recommends", "--without-suggests", "--without-develop"], "; leave it out: that's the default."),
+    ("cpanm", &["--without-feature"], "; leave it out: no feature is selected unless named with --with-feature."),
     ("cpanm", &["--with-configure", "--without-configure"], "; a cpanfile's configure requirements are left out by design."),
-    ("cpanm", &["--cpanfile"], ". Use `bead install --cpanfile FILE` in a project."),
     ("cpanm", &["--configure-args", "--build-args", "--test-args", "--install-args"], ". Use distroprefs, or a cpanfile's `configure_args`."),
     ("cpanm", &["--configure-timeout", "--build-timeout", "--test-timeout"], ". Use `BEAD_CONFIGURE_TIMEOUT`, `BEAD_BUILD_TIMEOUT` or `BEAD_TEST_TIMEOUT`."),
-    ("cpanm", &["--pp", "--pureperl", "--pureperl-only"], ". Use `bead lib install --pure-perl`."),
-    ("cpanm", &["--dev"], ". Use `bead lib install --dev`."),
     ("cpanm", &["--metacpan", "--cpanmetadb", "--mirror-index", "--cascade-search"], "; `bead lib install -i URL` takes an index URL or directory."),
     ("cpanm", &["--save-dists"], ". Use `bead package` in a project."),
     ("cpanm", &["--test-only"], ". Use `bead test-deps` in a project."),
@@ -70,21 +63,17 @@ const REMOVED: &[(&str, &[&str], &str)] = &[
     ("cpanm", &["--self-contained"], ". Use `-L DIR`."),
     ("cpanm", &["--static-install", "--no-static-install"], ". Use `BEAD_DISABLE=static` to turn static installs off."),
     ("cpanm", &["--verify", "--auto-cleanup", "--prompt", "--lwp", "--no-lwp", "--wget", "--no-wget", "--curl", "--no-curl", "--report-perl-version", "-i", "--install"], "; it did nothing: leave it out."),
-    ("cpanm", &["--perl", "-j", "--jobs", "--cooldown", "--cooldown-exempt"], ". Use `bead lib install {}`."),
     ("cpm", &["-v", "--verbose", "--reinstall", "--use-install-command"], ". Use `bead lib install {}`."),
-    ("cpm", &["--pp", "--pureperl", "--pureperl-only"], ". Use `bead lib install --pure-perl`."),
-    ("cpm", &["--feature"], ". Use `bead lib install --feature NAME`."),
-    ("cpm", &["--show-build-log-on-failure"], ". Use `bead lib install --show-logs`."),
     ("cpm", &["--mirror-only"], ". Use `bead lib install --default-index URL`."),
     ("cpm", &["--dev"], ". Use `bead lib install --dev`."),
     ("cpm", &["-r", "--resolver", "--default-resolvers", "--no-default-resolvers", "--snapshot"], ". Use `bead lib install -i URL` or `--default-index URL` (a snapshot: `bead install`)."),
     ("cpm", &["--target-perl"], "; `bead lib install --perl VERSION` installs for a real perl."),
-    ("cpm", &["--with-test", "--without-test", "--with-develop", "--without-develop", "--with-requires", "--without-requires", "--with-recommends", "--without-recommends", "--with-suggests", "--without-suggests", "--with-configure", "--without-configure", "--with-build", "--without-build", "--with-runtime", "--without-runtime"], ". Use `bead install --with-test --with-develop` in a project, or `bead lib install --with-recommends` / `--with-suggests`."),
+    ("cpm", &["--without-test", "--without-develop", "--with-requires", "--without-requires", "--with-configure", "--without-configure", "--with-build", "--without-build", "--with-runtime", "--without-runtime"], "; `bead install --local` copies the runtime requirements, and --with-test and --with-develop add those phases."),
+    ("cpm", &["--with-recommends", "--without-recommends", "--with-suggests", "--without-suggests"], "; for modules, `bead lib install --with-recommends` or `--with-suggests`; a cpanfile's recommends aren't installed."),
     ("cpm", &["--static-install", "--no-static-install"], ". Use `BEAD_DISABLE=static` to turn static installs off."),
     ("cpm", &["--configure-timeout", "--build-timeout", "--test-timeout"], ". Use `BEAD_CONFIGURE_TIMEOUT`, `BEAD_BUILD_TIMEOUT` or `BEAD_TEST_TIMEOUT`."),
     ("cpm", &["--cpmfile", "--metafile", "--final-install", "--man-pages", "--progress", "--color", "--no-color", "--experimental-config"], "; bead has no equivalent."),
     ("cpm", &["--home", "--prebuilt", "--no-prebuilt", "--retry", "--no-retry", "--show-progress", "--no-show-progress", "--exclude-vendor", "--report-perl-version", "--http-backend"], "; it did nothing: leave it out."),
-    ("cpm", &["--perl", "--cooldown", "--cooldown-exempt"], ". Use `bead lib install {}`."),
     ("cpm", &["-"], " (modules from stdin). Use `xargs bead lib install`."),
     ("carton", &["`carton check`"], ". Use `bead install --frozen`, which fails when the snapshot doesn't satisfy the cpanfile."),
     ("carton", &["`carton update`"], ". Use `bead update [MODULE]`."),
@@ -120,11 +109,12 @@ fn refused(tool: &str, what: &str) -> Stop {
         None if name.starts_with('`') => (name.to_string(), format!(". Run `bead {tool} --help` for the commands the alias takes.")),
         None => (name.to_string(), format!(". Run `bead {tool} --help` for the options the alias takes.")),
     };
-    Stop::Refused(format!("bead {tool}: {shown} isn't supported{tail}"))
+    Stop::Refused(crate::log::redact_uri(&format!("bead {tool}: {shown} isn't supported{tail}")))
 }
 
+/// A message about the arguments; a URL in it has its login and query masked
 fn usage(tool: &str, msg: &str) -> Stop {
-    Stop::Refused(format!("bead {tool}: {msg}"))
+    Stop::Refused(crate::log::redact_uri(&format!("bead {tool}: {msg}")))
 }
 
 /// The alias `prog` names, when bead runs as one (a `cpanm` symlink) or is given one as its
@@ -212,10 +202,11 @@ fn getopt(tool: &str, args: &[String], with_value: &[&str]) -> Result<Vec<Arg>, 
 }
 
 /// A front end's target, spelled as the main CLI's: `./path` (an absolute path), `dist:`,
-/// `git+URL#REF`, `'Foo>=1.0'`, `Foo@1.2`
-fn spell(arg: &str) -> String {
+/// `git+URL#REF`, `'Foo>=1.0'`, `Foo@1.2`. A `file:` URL is read as a path; one that
+/// can't be read as one fails, its login masked
+fn spell(tool: &str, arg: &str) -> Result<String, Stop> {
     let path = |p: &Path| p.to_string_lossy().into_owned();
-    match legacy(arg) {
+    Ok(match legacy(arg) {
         Target::Module { name, version: None } => name,
         Target::Module { name, version: Some(v) } => match v.strip_prefix("== ").filter(|v| !v.contains(',')) {
             Some(exact) => format!("{name}@{}", exact.trim()),
@@ -229,10 +220,10 @@ fn spell(arg: &str) -> String {
             Some(r) => format!("git+{url}#{r}"),
             None => format!("git+{url}"),
         },
-        // a file: URI is a path
-        Target::Source(Source::Url(u)) => match u.strip_prefix("file://").or_else(|| u.strip_prefix("file:")) {
-            Some(p) if Path::new(p).is_absolute() || p.starts_with('/') => p.to_string(),
-            Some(p) => format!("./{p}"),
+        Target::Source(Source::Url(u)) => match crate::http::file_url_path(&u) {
+            Some(Ok(p)) if p.is_absolute() || p.starts_with(".") || p.starts_with("..") => path(&p),
+            Some(Ok(p)) => format!("./{}", path(&p)),
+            Some(Err(e)) => return Err(usage(tool, &e.to_string())),
             None => u,
         },
         // as given when the main CLI reads it as a path too (`./x`, `../x`, `/x`): its messages
@@ -240,18 +231,20 @@ fn spell(arg: &str) -> String {
         Target::Source(Source::File(_) | Source::Dir(_)) if arg.starts_with("./") || arg.starts_with("../") || arg.starts_with('/') || matches!(arg, "." | "..") => arg.to_string(),
         Target::Source(Source::File(p) | Source::Dir(p)) => path(&p),
         Target::Named { name, source: _ } => name,
-    }
+    })
 }
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
-/// The mirrors as index options: with `--mirror-only`, the first replaces public CPAN
+/// The mirrors as index options, searched in the order given: without `--mirror-only`
+/// ahead of public CPAN (`-i`); with it, the last replaces public CPAN (`--default-index`,
+/// which bead asks last) and the ones before it go ahead of it
 fn indexes(mirrors: &[String], only: bool) -> Vec<String> {
     let mut out = vec![];
     for (i, m) in mirrors.iter().enumerate() {
-        out.push(if only && i == 0 { "--default-index" } else { "-i" }.to_string());
+        out.push(if only && i + 1 == mirrors.len() { "--default-index" } else { "-i" }.to_string());
         out.push(m.clone());
     }
     if only && mirrors.is_empty() {
@@ -266,21 +259,58 @@ fn is_local(dir: &str) -> bool {
     d == "local" || d == "./local" || std::env::current_dir().is_ok_and(|c| Path::new(d) == c.join("local"))
 }
 
+/// Options an alias passes on: to both bead lib install and bead install, or to one of
+/// them (with the other, refused naming why)
+#[derive(Default)]
+struct Extra {
+    both: Vec<String>,
+    lib: Vec<(String, Vec<String>)>,
+    project: Vec<(String, Vec<String>)>,
+}
+
+impl Extra {
+    fn lib(&mut self, name: &str, args: &[&str]) {
+        self.lib.push((name.to_string(), args.iter().map(|a| a.to_string()).collect()));
+    }
+
+    fn project(&mut self, name: &str, args: &[&str]) {
+        self.project.push((name.to_string(), args.iter().map(|a| a.to_string()).collect()));
+    }
+
+    /// `out` with the options bead install (`project`) or bead lib install takes
+    fn finish(self, tool: &str, project: bool, out: &mut Vec<String>) -> Result<(), Stop> {
+        let (kept, other) = if project { (self.project, self.lib) } else { (self.lib, self.project) };
+        if let Some((name, _)) = other.first() {
+            let why = match (project, name.as_str()) {
+                (true, "--perl") => "; a project's perl is its .perl-version: `bead perl pin VERSION`",
+                (true, _) => ", which is for installing modules: bead install installs what the cpanfile requires",
+                (false, _) => ", which is for an install from a cpanfile (bead install)",
+            };
+            return Err(usage(tool, &format!("{name} isn't supported here{why}")));
+        }
+        out.extend(self.both);
+        out.extend(kept.into_iter().flat_map(|(_, a)| a));
+        Ok(())
+    }
+}
+
 /// cpanm: `bead lib install -t [-l|-L DIR] [-i URL | --default-index URL] [-vv|-q]
 /// [--reinstall] TARGET...`; `--installdeps .` is `bead install --test [--local]`
 fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result<Vec<String>, Stop> {
     let t = "cpanm";
-    let (mut lib, mut mirrors, mut targets) = (None::<(String, String)>, vec![], vec![]);
+    let (mut lib, mut mirrors, mut targets, mut extra) = (None::<(String, String)>, vec![], vec![], Extra::default());
     let (mut notest, mut only, mut force, mut installdeps, mut level) = (false, false, false, false, None::<&str>);
-    for a in getopt(t, args, &["-l", "-L", "--local-lib", "--local-lib-contained", "--mirror", "-M", "--from"])? {
+    let with_value = ["-l", "-L", "--local-lib", "--local-lib-contained", "--mirror", "-M", "--from", "-j", "--jobs", "--perl", "--cooldown", "--cooldown-exempt", "--with-feature", "--cpanfile"];
+    for a in getopt(t, args, &with_value)? {
         match a {
             Arg::Word(w) => targets.push(w),
-            Arg::Opt(n, v) => match (n.as_str(), v) {
-                ("-l" | "--local-lib", Some(d)) => lib = Some(("-l".into(), d)),
-                ("-L" | "--local-lib-contained", Some(d)) => lib = Some(("-L".into(), d)),
-                ("--mirror", Some(m)) => mirrors.push(m),
+            Arg::Opt(n, v) => match (n.as_str(), v.as_deref()) {
+                ("-l" | "--local-lib", Some(d)) => lib = Some(("-l".into(), d.to_string())),
+                ("-L" | "--local-lib-contained", Some(d)) => lib = Some(("-L".into(), d.to_string())),
+                ("--mirror", Some(m)) => mirrors.push(m.to_string()),
+                // the only mirror: any given before it (PERL_CPANM_OPT's too) is dropped
                 ("-M" | "--from", Some(m)) => {
-                    mirrors.push(m);
+                    mirrors = vec![m.to_string()];
                     only = true;
                 }
                 ("--mirror-only", None) => only = true,
@@ -289,6 +319,15 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
                 ("-q" | "--quiet", None) => level = Some("-q"),
                 ("-f" | "--force", None) => force = true,
                 ("--installdeps", None) => installdeps = true,
+                ("-j" | "--jobs", Some(j)) => extra.both.extend(s(&["-j", j])),
+                ("--cooldown" | "--cooldown-exempt", Some(c)) => extra.both.extend(s(&[&n, c])),
+                ("--pp" | "--pureperl" | "--pureperl-only", None) => extra.both.push("--pure-perl".into()),
+                ("--with-feature", Some(f)) => extra.both.extend(s(&["--feature", f])),
+                ("--with-all-features", None) => extra.both.push("--all-features".into()),
+                ("--perl", Some(p)) => extra.lib(&n, &[&n, p]),
+                ("--dev" | "--with-recommends" | "--with-suggests", None) => extra.lib(&n, &[&n]),
+                ("--with-develop", None) => extra.project(&n, &[&n]),
+                ("--cpanfile", Some(f)) => extra.project(&n, &[&n, f]),
                 ("-h" | "--help", None) => return Err(Stop::Help),
                 ("-V" | "--version", None) => return Ok(s(&["--version"])),
                 (n, _) => return Err(refused(t, n)),
@@ -307,7 +346,8 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
         if targets.iter().any(|d| !matches!(d.as_str(), "." | "./")) {
             return Err(usage(t, "--installdeps takes `.`: run it in the project's directory (bead install)"));
         }
-        if !Path::new("cpanfile").is_file() {
+        let cpanfile = extra.project.iter().find(|(n, _)| n == "--cpanfile").map_or("cpanfile".to_string(), |(_, a)| a[1].clone());
+        if !Path::new(&cpanfile).is_file() {
             return Err(usage(t, "--installdeps needs a cpanfile; write one listing the dependencies, then run bead install"));
         }
         out.push("install".into());
@@ -316,6 +356,8 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
             None => {}
             Some((f, d)) => return Err(usage(t, &format!("--installdeps with {f} {d} isn't supported. Use `bead install --local`, which copies the project's modules into its local/"))),
         }
+        // -n stays: not bead.toml's or BEAD_TEST's choice
+        out.push(if notest { "--no-test" } else { "--test" }.into());
     } else {
         out.extend(s(&["lib", "install"]));
         if force {
@@ -324,17 +366,20 @@ fn cpanm(args: &[String], stdin: impl FnOnce() -> Option<Vec<String>>) -> Result
         if let Some((f, d)) = lib {
             out.extend([f, d]);
         }
-    }
-    if !notest {
-        out.push("--test".into());
-        if force {
-            out.push("-f".into());
+        if !notest {
+            out.push("--test".into());
         }
+    }
+    if !notest && force {
+        out.push("-f".into());
     }
     out.extend(level.map(String::from));
     out.extend(indexes(&mirrors, only));
+    extra.finish(t, installdeps, &mut out)?;
     if !installdeps {
-        out.extend(targets.iter().map(|a| spell(a)));
+        for a in &targets {
+            out.push(spell(t, a)?);
+        }
     }
     Ok(out)
 }
@@ -350,27 +395,35 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
         Some(c) if c.starts_with('-') => return Err(usage(t, &format!("{c} goes after the command: bead cpm install {c}"))),
         Some(c) => return Err(refused(t, &format!("`cpm {c}`"))),
     }
-    let (mut lib, mut global, mut cpanfile, mut workers, mut test, mut mirrors, mut targets) = (None::<String>, false, None, None, false, vec![], vec![]);
-    for a in getopt(t, &args[1..], &["-L", "--local-lib-contained", "--cpanfile", "-w", "--workers", "--mirror"])? {
+    let (mut lib, mut global, mut cpanfile, mut test, mut mirrors, mut targets, mut extra) = (None::<String>, false, None, None::<bool>, vec![], vec![], Extra::default());
+    let with_value = ["-L", "--local-lib-contained", "--cpanfile", "-w", "--workers", "--mirror", "--perl", "--cooldown", "--cooldown-exempt", "--feature"];
+    for a in getopt(t, &args[1..], &with_value)? {
         match a {
             Arg::Word(w) if w == "-" => return Err(refused(t, "-")),
-            Arg::Word(w) if w.ends_with("@dev") => return Err(usage(t, &format!("{w} isn't supported. Use `bead lib install --dev {}`.", w.trim_end_matches("@dev")))),
+            // a module's developer release (a git URL's @dev is its branch)
+            Arg::Word(w) if w.ends_with("@dev") && !w.contains(['/', ':']) => return Err(usage(t, &format!("{w} isn't supported. Use `bead lib install --dev {}`.", w.trim_end_matches("@dev")))),
             Arg::Word(w) => targets.push(w),
-            Arg::Opt(n, v) => match (n.as_str(), v) {
-                ("-L" | "--local-lib-contained", Some(d)) => lib = Some(d),
+            Arg::Opt(n, v) => match (n.as_str(), v.as_deref()) {
+                ("-L" | "--local-lib-contained", Some(d)) => lib = Some(d.to_string()),
                 ("-g" | "--global", None) => global = true,
-                ("--cpanfile", Some(f)) => cpanfile = Some(f),
-                ("-w" | "--workers", Some(n)) => workers = Some(n),
-                ("--test", None) => test = true,
-                ("--no-test", None) => test = false,
-                ("--mirror", Some(m)) => mirrors.push(m),
+                ("--cpanfile", Some(f)) => cpanfile = Some(f.to_string()),
+                ("-w" | "--workers", Some(j)) => extra.both.extend(s(&["-j", j])),
+                ("--test", None) => test = Some(true),
+                ("--no-test", None) => test = Some(false),
+                ("--mirror", Some(m)) => mirrors.push(m.to_string()),
+                ("--cooldown" | "--cooldown-exempt" | "--feature", Some(c)) => extra.both.extend(s(&[&n, c])),
+                ("--pp" | "--pureperl" | "--pureperl-only", None) => extra.both.push("--pure-perl".into()),
+                ("--show-build-log-on-failure", None) => extra.both.push("--show-logs".into()),
+                ("--perl", Some(p)) => extra.lib(&n, &[&n, p]),
+                ("--with-develop" | "--with-test", None) => extra.project(&n, &[&n]),
                 ("-h" | "--help", None) => return Err(Stop::Help),
                 (n, _) => return Err(refused(t, n)),
             },
         }
     }
     let mut out = vec![];
-    if targets.is_empty() {
+    let project = targets.is_empty();
+    if project {
         if global {
             return Err(usage(t, "install -g needs modules; a cpanfile's go into the project with `bead install`"));
         }
@@ -385,6 +438,8 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
         if let Some(f) = cpanfile {
             out.extend(["--cpanfile".into(), f]);
         }
+        // an explicit --no-test stays: not bead.toml's or BEAD_TEST's choice
+        out.extend(test.map(|t| if t { "--test" } else { "--no-test" }.to_string()));
     } else {
         if cpanfile.is_some() {
             return Err(usage(t, "--cpanfile is for an install without modules (bead install --cpanfile FILE)"));
@@ -393,15 +448,15 @@ fn cpm(args: &[String]) -> Result<Vec<String>, Stop> {
         if !global {
             out.extend(["-L".into(), lib.unwrap_or_else(|| "local".into())]);
         }
-    }
-    if test {
-        out.push("--test".into());
-    }
-    if let Some(n) = workers {
-        out.extend(["-j".into(), n]);
+        if test == Some(true) {
+            out.push("--test".into());
+        }
     }
     out.extend(indexes(&mirrors, false));
-    out.extend(targets.iter().map(|a| spell(a)));
+    extra.finish(t, project, &mut out)?;
+    for a in &targets {
+        out.push(spell(t, a)?);
+    }
     Ok(out)
 }
 
@@ -523,6 +578,10 @@ mod tests {
         assert_eq!(ok(cpanm_("-n MIYAGAWA/Plack-1.0.tar.gz Foo/Bar.pm")), "lib install dist:MIYAGAWA/Plack-1.0.tar.gz Foo::Bar");
         assert_eq!(ok(cpanm_("-n https://github.com/me/Foo.git@v1 git://h/r.git")), "lib install git+https://github.com/me/Foo.git#v1 git+git://h/r.git");
         assert_eq!(ok(cpanm_("-n https://x.org/Foo-1.tar.gz file:///srv/Foo-1.tar.gz")), "lib install https://x.org/Foo-1.tar.gz /srv/Foo-1.tar.gz");
+        // a file: URL is read as one: localhost, a login, percent-encoding, relative
+        assert_eq!(cpanm(&v("-n file://localhost/srv/My%20Dist-1.tar.gz file://me:pw@localhost/x.tar.gz file:rel/y.tar.gz"), || None).unwrap(), s(&["lib", "install", "/srv/My Dist-1.tar.gz", "/x.tar.gz", "./rel/y.tar.gz"]));
+        let bad = msg(cpanm_("-n file://me:s3cret@localhost/a%2Fb.tar.gz"));
+        assert!(bad.starts_with("bead cpanm: file://me:*****@localhost/a%2Fb.tar.gz: ") && !bad.contains("s3cret"), "{bad}");
         // a path the main CLI reads as one is passed on as typed
         assert_eq!(ok(cpanm_("-n . /")), "lib install . /");
         assert_eq!(ok(cpanm_("-V")), "--version");
@@ -532,8 +591,11 @@ mod tests {
     #[test]
     fn cpanm_mirrors() {
         assert_eq!(ok(cpanm_("-n --mirror http://m Foo")), "lib install -i http://m Foo");
-        assert_eq!(ok(cpanm_("-n --mirror http://m --mirror-only --mirror=file:///x Foo")), "lib install --default-index http://m -i file:///x Foo");
+        // searched in the order given: the last replaces public CPAN, which bead asks last
+        assert_eq!(ok(cpanm_("-n --mirror http://a --mirror-only --mirror=file:///b --mirror http://c Foo")), "lib install -i http://a -i file:///b --default-index http://c Foo");
         assert_eq!(ok(cpanm_("-n --from http://m Foo")), "lib install --default-index http://m Foo");
+        // -M is the only mirror: one given before it (PERL_CPANM_OPT's) goes
+        assert_eq!(ok(cpanm_("--mirror https://public -n -M https://private Foo")), "lib install --default-index https://private Foo");
         assert_eq!(ok(cpanm_("-n --mirror-only Foo")), "lib install --default-index https://www.cpan.org/ Foo");
     }
 
@@ -541,7 +603,8 @@ mod tests {
     fn cpanm_refusals() {
         assert_eq!(msg(cpanm_("--scandeps Foo")), "bead cpanm: --scandeps isn't supported. Use `bead tree` or `bead show` in a project, or `bead lib install --dry-run [-v]` outside one.");
         assert_eq!(msg(cpanm_("--interactive Foo")), "bead cpanm: --interactive isn't supported; distroprefs can answer a dist's prompts.");
-        assert_eq!(msg(cpanm_("--perl=5.36 Foo")), "bead cpanm: --perl isn't supported. Use `bead lib install --perl`.");
+        assert_eq!(ok(cpanm_("-n --perl=5.36 -j 8 --cooldown 7d --cooldown-exempt Foo --pp --with-feature=pg --with-recommends --dev Foo")), "lib install -j 8 --cooldown 7d --cooldown-exempt Foo --pure-perl --feature pg --perl 5.36 --with-recommends --dev Foo");
+        assert!(msg(cpanm_("-n --with-develop Foo")).contains("--with-develop isn't supported here, which is for an install from a cpanfile"));
         assert_eq!(msg(cpanm_("-Sn Foo")), "bead cpanm: -S isn't supported. Use `sudo bead lib install`, or `-l DIR`.");
         assert!(msg(cpanm_("--bogus Foo")).contains("`bead cpanm --help`"));
         assert!(msg(cpanm_("-n")).contains("no modules"));
@@ -553,10 +616,15 @@ mod tests {
     fn cpm_forms() {
         let c = |a: &str| cpm(&v(a));
         assert_eq!(ok(c("install Foo")), "lib install -L local Foo");
-        assert_eq!(ok(c("install -L extlib -w 4 --test --mirror http://m Foo")), "lib install -L extlib --test -j 4 -i http://m Foo");
+        assert_eq!(ok(c("install -L extlib -w 4 --test --mirror http://m Foo")), "lib install -L extlib --test -i http://m -j 4 Foo");
         assert_eq!(ok(c("install -g Foo")), "lib install Foo");
         assert_eq!(msg(c("install --resolver 02packages,http://m Foo")), "bead cpm: --resolver isn't supported. Use `bead lib install -i URL` or `--default-index URL` (a snapshot: `bead install`).");
         assert!(msg(c("install Foo@dev")).contains("bead lib install --dev Foo"));
+        // a git URL's @dev is its branch; a refusal masks a URL's login
+        assert_eq!(ok(c("install https://alice:pw@h/Foo.git@dev")), "lib install -L local git+https://alice:pw@h/Foo.git#dev");
+        assert!(!msg(c("install --bogus=https://alice:pw@h/x Foo")).contains(":pw@"));
+        assert_eq!(ok(c("install --perl 5.40 --cooldown 3d --feature pg --pp --show-build-log-on-failure Foo")), "lib install -L local --cooldown 3d --feature pg --pure-perl --show-logs --perl 5.40 Foo");
+        assert!(msg(c("install --with-develop Foo")).contains("which is for an install from a cpanfile"));
         assert!(msg(c("upgrade")).contains("`cpm upgrade` isn't supported"));
         assert_eq!(c("--help"), Err(Stop::Help));
     }

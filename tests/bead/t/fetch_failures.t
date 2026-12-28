@@ -161,8 +161,8 @@ subtest 'urls named once' => sub {
 
     my $missing = Path::Tiny->tempdir->child('Bead-Test-Nope-1.0.tar.gz');
     $app->run("lib", "install", "-L", "lib", "$missing");
-    like $app->stdout . $app->stderr, qr{\Q$missing\E}, "a missing archive file" or diag $app->stdout, $app->stderr;
-    isnt $app->exit_code, 0;
+    like $app->stderr, qr{^error: \Q$missing\E: no such file or directory$}m, "a missing archive file, named once" or diag $app->stdout, $app->stderr;
+    is $app->exit_code, 2, "a usage error: nothing is fetched";
 };
 
 subtest 'a 503 is retried as BEAD_RETRIES and bead.toml say' => sub {

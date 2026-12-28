@@ -658,7 +658,10 @@ exit status are bead's.
   cpanm -f Plack               bead lib install --reinstall -t -f Plack
   cpanm --mirror URL           -i URL (with --mirror-only, or -M URL: --default-index URL)
   cpanm -v / -q                -vv / -q
-  cpanm --installdeps .        bead install -t (needs a cpanfile; -L local: --local)
+  cpanm --installdeps .        bead install -t (needs a cpanfile; -L local: --local;
+                               -n: --no-test; --with-develop, --cpanfile FILE)
+  --perl, -j, --cooldown, --cooldown-exempt, --dev, --pp, --with-feature,
+  --with-all-features, --with-recommends, --with-suggests: bead lib install's
 
 Targets: modules, PAUSE paths (dist:), paths, archive URLs and git URLs
 (URL.git@REF is git+URL#REF). PERL_CPANM_OPT is read, and with no targets they're
@@ -678,6 +681,10 @@ bead's.
   cpm install                  bead install --local (needs a cpanfile)
   --cpanfile FILE              bead install --local --cpanfile FILE
   -w N / --test / --mirror URL -j N / -t / -i URL
+  --with-test, --with-develop  bead install --local's (without modules)
+  --perl, --cooldown, --cooldown-exempt, --feature, --pp,
+  --show-build-log-on-failure: bead lib install's (--pp is --pure-perl,
+  the last --show-logs)
 
 Any other option is refused with what to use instead.
 ";
