@@ -503,6 +503,9 @@ struct App {
     /// there was none), for what its requirements reached in the old snapshot
     /// (`keep_test_orphans`)
     cpanfile_before: std::cell::RefCell<Option<Vec<u8>>>,
+    /// bead test-deps --frozen: the test requirements are walked though the run is frozen,
+    /// and what the snapshot pins for them is built
+    frozen_tests: std::cell::Cell<bool>,
     /// lock-test-deps: module -> the dists whose tests ask for it, in the last walk
     test_asked: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// `bead test-deps`: the project's snapshot, whose versions the test requirements it
@@ -567,7 +570,7 @@ impl App {
     fn new(verbose: bool, ctx: Ctx) -> App {
         // a project's downloads retry as its bead.toml says
         let http = Http::with_retries(ctx.settings.retries());
-        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), cpanfile_before: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
+        App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
 
     fn perl(&self) -> &Perl {
@@ -1933,7 +1936,7 @@ impl App {
     /// Whether this run resolves the dependencies' test requirements and pins them:
     /// lock-test-deps, unless --frozen, which installs what the project needs to run
     fn test_edges(&self) -> bool {
-        self.ctx.lock_test_deps() && !self.frozen.get()
+        self.ctx.lock_test_deps() && (!self.frozen.get() || self.frozen_tests.get())
     }
 
     /// lock-test-deps on `resolver`: the dependencies' test requirements are walked, from

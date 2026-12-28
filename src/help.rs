@@ -200,9 +200,12 @@ struct TestDepsHelp {
     /// Run N test suites at once (default: the CPU count)
     #[arg(short, long, value_name = "N")]
     jobs: Option<usize>,
-    /// Stop each suite after this long (default: 1800)
+    /// Stop a suite that prints nothing for this long (default: 1800)
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
+    /// With lock-test-deps: fail on a test requirement that isn't pinned
+    #[arg(long)]
+    frozen: bool,
     #[command(flatten)]
     cooldown: CooldownOpts,
     #[command(flatten)]
@@ -898,12 +901,21 @@ The modules only the tests need are resolved for the run, against the project's
 versions, and cpanfile.snapshot isn't written. A test requirement that needs
 another release of a module the project pins is an error.
 
+With lock-test-deps = true under [install] in bead.toml, bead install and bead
+update pin those modules in cpanfile.snapshot, and the suites run with that
+locked set. bead test-deps then installs first when the project is out of date,
+as bead run does, and pins what's missing. --frozen doesn't write: it builds
+what the snapshot pins for the tests, and fails on a test requirement it doesn't
+pin. bead install --frozen leaves the test-only modules out, so deploys don't
+build them.
+
 A suite that prints nothing for 30 minutes is stopped: bead.toml's test-timeout
 sets another limit, and --timeout one for this run.";
 
 pub(crate) const TEST_DEPS_EXAMPLES: &str = "Examples:
   bead test-deps                    Test every dependency that has a test suite
-  bead test-deps -j 2 Plack URI     Test just these distributions";
+  bead test-deps -j 2 Plack URI     Test just these distributions
+  bead test-deps --frozen           In CI, with lock-test-deps: the pinned set";
 
 pub(crate) const LIST_LONG: &str = "List the project's distributions by main module and version.
 

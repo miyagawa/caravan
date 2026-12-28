@@ -488,6 +488,11 @@ impl UsageError {
         UsageError(format!("error: unrecognized subcommand '{word}'\n\n{tip}{usage}\n\nFor more information, try '--help'.\n"))
     }
 
+    /// A usage error in its own words
+    pub(crate) fn message(msg: &str) -> UsageError {
+        UsageError(format!("error: {msg}\n"))
+    }
+
     /// Print it, for the status to exit with
     pub(crate) fn print(&self) -> ExitCode {
         eprint!("{}", self.0);

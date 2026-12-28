@@ -9,6 +9,7 @@ impl App {
     pub(super) fn cmd_test_deps(&self, args: &[String]) -> Result<()> {
         let mut jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let mut only: Vec<String> = vec![];
+        let mut frozen = false;
         // a suite's time without output: bead.toml's test-timeout (BEAD_TEST_TIMEOUT), 30
         // minutes without one; 0 is no limit
         let mut timeout = Some(self.ctx.settings.timeouts().test).filter(|s| *s > 0).map(std::time::Duration::from_secs);
@@ -23,6 +24,8 @@ impl App {
                 jobs = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
             } else if let Some(v) = a.strip_prefix("-j") {
                 jobs = v.parse().map_err(|_| crate::UsageError::invalid_value(v, "--jobs <JOBS>", "it's a number"))?;
+            } else if a == "--frozen" {
+                frozen = true;
             } else if a.starts_with('-') {
                 return Err(anyhow::Error::new(crate::help::unexpected(a, &["test-deps"])));
             } else {
@@ -30,45 +33,54 @@ impl App {
             }
         }
 
+        let locks = self.ctx.lock_test_deps();
+        if frozen && !locks {
+            return Err(anyhow::Error::new(crate::UsageError::message("bead test-deps --frozen needs lock-test-deps = true in bead.toml: test requirements aren't pinned otherwise")));
+        }
         // the suites: the selected features' requirements and what they need to configure,
         // build or run. The other features' dists stay pinned, and aren't tested.
-        let graph = self.graph()?;
         let chosen = self.selected_features()?;
         let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
         let reqs = self.requirements_without(&[], &left_out)?;
-        let main = graph.dependency_closure(|m| reqs.map.contains_key(m));
-        let snapshot = self.snapshot()?;
         let selected = |a: &Artifact| (only.is_empty() || only.iter().any(|o| a.provides_pkg(o) || &a.distname() == o)) && a.path.join("t").is_dir();
-
-        // the test requirements of the suites to run, and whose tests ask for each
-        let mut test_reqs = Requirements::default();
-        let mut why: HashMap<String, Vec<String>> = HashMap::new();
-        {
-            let repo = self.repo();
-            for a in main.iter().filter_map(|p| repo.by_path(p)).filter(|a| selected(a)) {
-                for (module, r) in a.test_requirements().map {
-                    test_reqs.add(&module, &r);
-                    why.entry(module).or_default().push(a.distname());
+        // `main`: the dists whose suites can run; `test_arts`: what goes on @INC with them
+        let (main, test_arts) = if locks {
+            // the locked set: the snapshot pins what the tests need
+            let graph = self.locked_test_graph(frozen)?;
+            (graph.dependency_closure(|m| reqs.map.contains_key(m)), graph.full_closure(|m| reqs.map.contains_key(m)))
+        } else {
+            let graph = self.graph()?;
+            let main = graph.dependency_closure(|m| reqs.map.contains_key(m));
+            let snapshot = self.snapshot()?;
+            // the test requirements of the suites to run, and whose tests ask for each
+            let mut test_reqs = Requirements::default();
+            let mut why: HashMap<String, Vec<String>> = HashMap::new();
+            {
+                let repo = self.repo();
+                for a in main.iter().filter_map(|p| repo.by_path(p)).filter(|a| selected(a)) {
+                    for (module, r) in a.test_requirements().map {
+                        test_reqs.add(&module, &r);
+                        why.entry(module).or_default().push(a.distname());
+                    }
                 }
             }
-        }
-        let why: HashMap<String, String> = why.into_iter().map(|(m, dists)| (m, format!("the tests of {}", dists.join(", ")))).collect();
-        // resolved for this run, against the project's versions, which they can't change:
-        // one release of a module goes on @INC, and cpanfile.snapshot isn't written
-        if let Some(s) = &snapshot {
-            let name = self.snapshot_path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "cpanfile.snapshot".into());
-            let mut lock = crate::context::Locked::new(s.clone(), format!("the project's {name}"), &name, vec![]);
-            lock.held.hint = format!("bead test-deps runs the suites with the project's versions ({name}) and doesn't change them: `bead update {{module}}` takes a newer release, where the cpanfile allows one.");
-            let _ = self.test_lock.set(lock);
-        }
-        let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), Some(&why))?.paths();
-        // what the suites use that the project doesn't pin
-        if !self.ctx.lock_test_deps() && !crate::event::errors_only() {
+            let why: HashMap<String, String> = why.into_iter().map(|(m, dists)| (m, format!("the tests of {}", dists.join(", ")))).collect();
+            // resolved for this run, against the project's versions, which they can't change:
+            // one release of a module goes on @INC, and cpanfile.snapshot isn't written
+            if let Some(s) = &snapshot {
+                let name = self.snapshot_path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "cpanfile.snapshot".into());
+                let mut lock = crate::context::Locked::new(s.clone(), format!("the project's {name}"), &name, vec![]);
+                lock.held.hint = format!("bead test-deps runs the suites with the project's versions ({name}) and doesn't change them: `bead update {{module}}` takes a newer release, where the cpanfile allows one.");
+                let _ = self.test_lock.set(lock);
+            }
+            let test_arts = self.resolve_and_build(test_reqs, snapshot.as_ref(), Some(&why))?.paths();
+            // what the suites use that the project doesn't pin
             let pinned = graph.paths();
-            if test_arts.iter().any(|p| !pinned.contains(p)) {
+            if test_arts.iter().any(|p| !pinned.contains(p)) && !crate::event::errors_only() {
                 println!("Test requirements resolved for this run only; lock-test-deps = true in bead.toml pins them");
             }
-        }
+            (main, test_arts)
+        };
 
         let repo = self.repo();
         let find = |p: &PathBuf| repo.by_path(p);
@@ -184,6 +196,53 @@ impl App {
         } else {
             bail!("{} of {} failed: {}\n", failed.len(), targets.len(), failed.join(", "));
         }
+    }
+}
+
+impl App {
+    /// lock-test-deps: the project's graph with what its dependencies' tests need, as
+    /// cpanfile.snapshot pins it. A pin that's missing (the snapshot was written on another
+    /// OS, or by Carton or Carmel) is added by an install, as `bead install` adds it; with
+    /// `frozen` it's an error, and only builds of what's pinned are made.
+    fn locked_test_graph(&self, frozen: bool) -> Result<ResolvedGraph> {
+        if frozen {
+            let Some(snapshot) = self.snapshot()? else {
+                bail!("bead test-deps --frozen runs with cpanfile.snapshot's versions, and there's none here. Run `bead install` first, and commit the snapshot\n");
+            };
+            self.frozen.set(true);
+            self.frozen_tests.set(true);
+            return self.install(self.requirements()?, Some(&snapshot));
+        }
+        if let Some(g) = self.pinned_test_graph()? {
+            return Ok(g);
+        }
+        self.again().cmd_install(&[])?;
+        self.reload_repo();
+        match self.pinned_test_graph()? {
+            Some(g) => Ok(g),
+            None => bail!("The install didn't pin everything the dependencies' tests need. Run `bead install`, then bead test-deps again\n"),
+        }
+    }
+
+    /// The walk over the snapshot and the builds there are, with the dependencies' test
+    /// requirements; None when a build is missing, or a dist it reaches isn't pinned
+    fn pinned_test_graph(&self) -> Result<Option<ResolvedGraph>> {
+        let repo = self.repo();
+        let Some(snapshot) = self.snapshot()? else { return Ok(None) };
+        repo.preload(&snapshot.dists.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
+        let mut root = self.requirements()?;
+        let mut resolver = self.resolver(&repo, Some(&snapshot));
+        self.walk_test_edges(&mut resolver)?;
+        let mut missing = false;
+        // a pin that can't hold with a test requirement is the install's to settle, or report
+        if resolver.resolve(&mut root, &mut |_, _| {}, &mut |_, _, _| missing = true).is_err() {
+            return Ok(None);
+        }
+        *self.on_core.borrow_mut() = resolver.on_core.take();
+        let rec = resolver.graph.into_inner();
+        let graph = ResolvedGraph { repo: repo.clone(), rec };
+        let pinned = !missing && graph.artifacts().all(|(a, _)| snapshot.dists.iter().any(|d| d.name == a.distname()));
+        Ok(pinned.then_some(graph))
     }
 }
 

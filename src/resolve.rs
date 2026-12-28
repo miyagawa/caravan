@@ -457,6 +457,11 @@ impl GraphRec {
         self.closure(wanted, |e| !e.test_only(), provider)
     }
 
+    /// Everything the roots that `wanted` keeps reach, their test requirements included
+    pub(crate) fn full_closure(&self, wanted: impl Fn(&str) -> bool, provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
+        self.closure(wanted, |_| true, provider)
+    }
+
     /// The nodes reached from the roots that `wanted` keeps through the edges `follow` keeps
     fn closure(&self, wanted: impl Fn(&str) -> bool, follow: impl Fn(&Edge) -> bool, mut provider: impl FnMut(&str) -> Option<usize>) -> Vec<usize> {
         let mut target = |e: &Edge| e.to.or_else(|| provider(&e.module));
@@ -621,6 +626,13 @@ impl ResolvedGraph {
     pub(crate) fn dependency_closure(&self, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
         let rec = &self.rec;
         rec.dependency_closure(wanted, self.provider()).into_iter().map(|i| rec.nodes[i].0.clone()).collect()
+    }
+
+    /// Everything the cpanfile's requirements that `wanted` keeps reach, with what their
+    /// tests need (a walk with test edges), in walk order
+    pub(crate) fn full_closure(&self, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+        let rec = &self.rec;
+        rec.full_closure(wanted, self.provider()).into_iter().map(|i| rec.nodes[i].0.clone()).collect()
     }
 
     /// module -> the first node that provides it, for an edge the walk left to core
@@ -794,12 +806,15 @@ impl<'a> Resolver<'a> {
         let mut seen: HashSet<PathBuf> = HashSet::new();
         // the test requirements are queued once, when the walk above is through
         let mut tests_queued = !self.test_edges;
+        // what's resolved from here on is for the dependencies' tests
+        let mut stage_tests = false;
         loop {
             let Some(Item { parent, module, req, phases, depth }) = work.queue.pop_front() else {
                 if std::mem::replace(&mut tests_queued, true) {
                     break;
                 }
                 self.queue_test_requirements(work)?;
+                stage_tests = true;
                 continue;
             };
             if module == "perl" {
@@ -859,6 +874,11 @@ impl<'a> Resolver<'a> {
                 }
                 // a dist's prereqs can depend on the OS or perl (dynamic_config)
                 let hint = if by == "the cpanfile" { "" } else { ". If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds" };
+                // bead test-deps --frozen: a test requirement the snapshot doesn't pin
+                if stage_tests {
+                    let tests = if work.why.get(module).and_then(|w| w.last()).is_some_and(|l| l.phases == crate::store::phase::TEST) { "'s tests" } else { ", for a dependency's tests" };
+                    bail!("{module} (required by {by}{tests}) isn't in cpanfile.snapshot, so bead test-deps --frozen can't run the suite{hint}\n");
+                }
                 bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot{hint}\n");
             }
             let q = Query { module, dist, pin, root: &work.wanted };

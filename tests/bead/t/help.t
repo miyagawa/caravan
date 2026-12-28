@@ -32,6 +32,7 @@ for my $cmd (["test-deps"], ["package"], ["diff"], ["tool", "install"]) {
 }
 $app->run_ok("test-deps", "-h");
 like $app->stdout, qr/^  -q, --quiet/m, "test-deps -h lists -q";
+like $app->stdout, qr/^      --frozen +With lock-test-deps: fail on a test requirement that isn't pinned$/m, "and --frozen";
 like $app->stdout, qr/^  -v, --verbose/m, "and -v";
 
 # the aliases' help is their own short page: what each keeps, and the main-CLI command

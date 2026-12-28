@@ -1,0 +1,108 @@
+# bead: with lock-test-deps, bead test-deps runs the dependencies' suites with the set
+# cpanfile.snapshot pins. It installs first when the project is out of date, and pins what's
+# missing; --frozen is the strict form, for CI: it builds what's pinned and fails on a test
+# requirement that isn't. The releases are a stand-in CPAN (Bead::Test::Web):
+#   Bead-TL-App   its tests use Bead::TL::TestOnly, which uses Bead::TL::TestDep
+#   Bead-TL-Feat  (a cpanfile feature) has a suite too
+use strict;
+use Test::More;
+use Bead::Test;
+use Bead::Test::CLI 'bead';
+use Bead::Test::Web;
+
+my $web = Bead::Test::Web->new;
+my $t = sub { my $use = join "", map "use $_;\n", @_; { 't/use.t' => "use Test::More tests => 1;\n${use}ok 1;\n" } };
+$web->release('Bead-TL-TestDep', '1.0');
+$web->release('Bead-TL-TestOnly', '1.0', requires => { 'Bead::TL::TestDep' => 0 },
+    files => { 'lib/Bead/TL/TestOnly.pm' => "package Bead::TL::TestOnly;\nuse Bead::TL::TestDep;\nour \$VERSION = '1.0';\n1;\n" });
+$web->release('Bead-TL-App', '1.0', test_requires => { 'Bead::TL::TestOnly' => 0 }, files => $t->('Bead::TL::App', 'Bead::TL::TestOnly'));
+$web->release('Bead-TL-Feat', '1.0', files => $t->('Bead::TL::Feat'));
+local $ENV{BEAD_TEST_WEB} = $web->dir;
+my $mirror = $web->mirror;
+
+my $cpanfile = "mirror '$mirror';\nrequires 'Bead::TL::App';\nfeature 'extra', 'Extra' => sub { requires 'Bead::TL::Feat' };\n";
+my $on = "[install]\nlock-test-deps = true\n";
+my $pins = sub { [ $_[0]->dir->child('cpanfile.snapshot')->slurp =~ /^  (Bead-TL-\S+)$/mg ] };
+my @all = qw(Bead-TL-App-1.0 Bead-TL-Feat-1.0 Bead-TL-TestDep-1.0 Bead-TL-TestOnly-1.0);
+
+my $app = cli(clean => 1);
+my $snapfile = $app->dir->child('cpanfile.snapshot');
+$app->write_cpanfile($cpanfile);
+
+subtest 'off: --frozen is refused' => sub {
+    $app->run_ok("install");
+    $app->run("test-deps", "--frozen");
+    is $app->exit_code, 2;
+    is $app->stderr, "error: bead test-deps --frozen needs lock-test-deps = true in bead.toml: test requirements aren't pinned otherwise\n";
+};
+
+subtest 'on: it installs first when the project is out of date, then runs with the locked set' => sub {
+    $app->write_file('bead.toml', $on);
+    $app->run_ok("test-deps");
+    like $app->stderr, qr/^bead test-deps: lock-test-deps is on, and the last install didn't pin test requirements; installing the project first/m, "it says why it installs" or diag $app->stderr;
+    is_deeply $pins->($app), \@all, "and the install pins the test requirements";
+    like $app->stdout, qr/^Testing Bead-TL-App-1\.0 \.\.\. OK/m, "App's suite runs, with its test requirement on \@INC" or diag $app->stdout, $app->stderr;
+    unlike $app->stdout, qr/Bead-TL-Feat/, "a feature that isn't selected isn't tested";
+    like $app->stdout, qr/^All 1 passed$/m;
+    unlike $app->stdout, qr/resolved for this run only/;
+
+    my $written = $snapfile->slurp;
+    $app->run_ok("test-deps");
+    is $app->stderr, "", "up to date: nothing is installed";
+    is $snapfile->slurp, $written, "and nothing is written";
+    $app->run_ok("test-deps", "--frozen");
+    like $app->stdout, qr/^All 1 passed$/m, "--frozen runs the same";
+    is $snapfile->slurp, $written;
+
+    $app->run_ok("install", "--feature", "extra");
+    $app->run_ok("test-deps");
+    like $app->stdout, qr/^Testing Bead-TL-Feat-1\.0 \.\.\. OK/m, "a selected feature's suite runs";
+    like $app->stdout, qr/^All 2 passed$/m;
+    $app->run_ok("install");
+};
+
+subtest 'a test requirement the snapshot lacks: --frozen fails, a plain run pins it' => sub {
+    my $written = $snapfile->slurp;
+    (my $without = $written) =~ s/^  Bead-TL-Test(?:Only|Dep)-1\.0\n(?:    .*\n)+//mg;
+    $snapfile->spew($without);
+    # its checksums go with it
+    my $shafile = $app->dir->child('cpanfile.snapshot.sha256');
+    my $sums = $shafile->slurp_raw;
+    $shafile->spew_raw(join "", grep !/Bead-TL-Test/, split /^/, $sums);
+    is_deeply $pins->($app), [qw(Bead-TL-App-1.0 Bead-TL-Feat-1.0)], "as another OS, or Carton, would have left it";
+
+    $app->run("test-deps", "--frozen");
+    isnt $app->exit_code, 0, "--frozen fails";
+    like $app->stderr, qr/^error: Bead::TL::TestOnly \(required by Bead-TL-App-1\.0's tests\) isn't in cpanfile\.snapshot, so bead test-deps --frozen can't run the suite\. If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds$/m, "naming the module and whose tests need it" or diag $app->stderr;
+    is $snapfile->slurp, $without, "and writes nothing";
+
+    # the frozen install made the project current: this run finds the pin missing itself
+    $app->run_ok("test-deps");
+    is_deeply $pins->($app), \@all, "a plain run pins it again, as bead install would" or diag $app->stderr;
+    like $app->stdout, qr/^Testing Bead-TL-App-1\.0 \.\.\. OK/m;
+    is $snapfile->slurp, $written, "the same snapshot";
+};
+
+subtest 'CI: install --frozen, then test-deps --frozen builds the test-only modules' => sub {
+    my $ci = cli(clean => 1);
+    $ci->write_cpanfile($cpanfile);
+    $ci->write_file('bead.toml', $on);
+    $ci->write_file($_, $app->dir->child($_)->slurp) for 'cpanfile.snapshot', 'cpanfile.snapshot.sha256';
+    my $committed = $snapfile->slurp;
+    $ci->run_ok("install", "--frozen");
+    $ci->run_ok("test-deps", "--frozen");
+    like $ci->stdout, qr/^Testing Bead-TL-App-1\.0 \.\.\. OK/m or diag $ci->stdout, $ci->stderr;
+    is $ci->dir->child('cpanfile.snapshot')->slurp, $committed, "the snapshot is as committed";
+
+    # without an install: test-deps --frozen installs the snapshot first, and writes nothing
+    my $fresh = cli(clean => 1);
+    $fresh->write_cpanfile($cpanfile);
+    $fresh->write_file('bead.toml', $on);
+    $fresh->write_file($_, $app->dir->child($_)->slurp) for 'cpanfile.snapshot', 'cpanfile.snapshot.sha256';
+    $fresh->run_ok("test-deps", "--frozen");
+    like $fresh->stderr, qr/^bead test-deps: the project isn't installed yet; installing the project first, with cpanfile\.snapshot's versions/m;
+    like $fresh->stdout, qr/^All 1 passed$/m or diag $fresh->stdout, $fresh->stderr;
+    is $fresh->dir->child('cpanfile.snapshot')->slurp, $committed;
+};
+
+done_testing;

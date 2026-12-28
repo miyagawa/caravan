@@ -6,6 +6,18 @@ use super::*;
 
 /// A main CLI project command: `args` is its name and its arguments
 pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
+    // bead test-deps with lock-test-deps runs with the locked set: an install that's out of
+    // date (the cpanfile changed, the setting was just turned on) is made first, as bead
+    // run makes it, and pins what's missing; --frozen installs the snapshot as it is
+    if args.first().is_some_and(|c| c == "test-deps") && ctx.lock_test_deps() {
+        let own: Vec<&String> = args[1..].iter().take_while(|a| *a != "--").collect();
+        if !own.iter().any(|a| *a == "-h" || *a == "--help") {
+            set_main_cli_verbosity(&args[1..]);
+            if let Err(code) = crate::project_state::install_if_stale(&ctx, own.iter().any(|a| *a == "--frozen"), "bead test-deps") {
+                return code;
+            }
+        }
+    }
     // what reads the installed project reads the builds it was installed with
     ctx.as_installed = args.first().is_some_and(|c| matches!(c.as_str(), "list" | "tree" | "info" | "find" | "look" | "rollout" | "package" | "test-deps"));
     match args.first() {

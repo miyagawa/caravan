@@ -290,6 +290,12 @@ pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
 /// the last feature selection), when the install doesn't match the project. `frozen`: the
 /// snapshot must be there and stay as it is (`bead install --frozen`); builds still run.
 pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
+    install_if_stale(ctx, frozen, "bead run")
+}
+
+/// Install the project first when the install doesn't match it, for `cmd` (`bead run`, and
+/// `bead test-deps` with lock-test-deps), which says why
+pub(crate) fn install_if_stale(ctx: &Ctx, frozen: bool, cmd: &str) -> Result<(), ExitCode> {
     if check(ctx, read_env(ctx).as_ref(), true).is_none() {
         return Ok(());
     }
@@ -304,7 +310,7 @@ pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
     let (snap, flag) = (p.snapshot_name(), p.flag());
     let has_snapshot = p.snapshot.exists();
     if frozen && !has_snapshot {
-        eprintln!("error: bead run --frozen installs {snap}'s versions, and there's none here. Run `bead install{flag}` first, and commit the snapshot");
+        eprintln!("error: {cmd} --frozen installs {snap}'s versions, and there's none here. Run `bead install{flag}` first, and commit the snapshot");
         return Err(ExitCode::from(1));
     }
     // the last explicit selection, else what bead.toml selects now
@@ -316,7 +322,7 @@ pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
     let pp = if ctx.pure_perl().on { ", pure-Perl" } else { "" };
     // before anything builds: CPAN builds run code
     eprintln!(
-        "bead run: {}; installing the project first, {} (features: {features}{pp})",
+        "{cmd}: {}; installing the project first, {} (features: {features}{pp})",
         stale.reason(ctx),
         if has_snapshot { format!("with {snap}'s versions") } else { format!("writing {snap}") }
     );
