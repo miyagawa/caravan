@@ -1,9 +1,8 @@
 //! bead: a fast CPAN installer and project manager ("uv for Perl").
 //!
-//! Front ends:
-//!   bead <subcommand> ...      main CLI
-//!   bead cpanm [cpanm flags]   cpanm-compatible wrapper (also when invoked as `cpanm`)
-//!   bead carmel / carton / cpm ...   Carmel / Carton / cpm-compatible wrappers (also by argv[0])
+//!   bead <subcommand> ...      the main CLI
+//!   bead cpanm / cpm / carton / carmel ...   aliases (also by argv[0]): `alias.rs` turns
+//!                                            them into main-CLI command lines
 
 // built as a library by fuzz/: `main` and what only it reaches aren't used there
 #![cfg_attr(fuzzing, allow(dead_code))]
@@ -827,11 +826,6 @@ fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), Str
     Ok((out, named))
 }
 
-/// bead run as one of the front ends' names (a cpanm, cpm, carton or carmel symlink)
-fn front_end_prog(prog: &str) -> bool {
-    matches!(prog, "cpanm" | "cpm" | "carmel" | "carton")
-}
-
 /// `-q`, `-v`, `-vv`, `--quiet` and `--verbose` before the command (`bead -q install`), moved
 /// after the command's name, where the commands that take them read them (`bead install -q`,
 /// `bead lib install -q`). Before a command that takes none they stay, and clap refuses them.
@@ -855,26 +849,23 @@ fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
 }
 
 /// The commands that pick versions and take `--cooldown`
-fn takes_cooldown(argv: &[String], prog: &str) -> bool {
-    let picks = matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") || argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "lib" | "cpm" | "cpanm" | "carmel" | "carton" | "test-deps" | "audit"));
-    // carmel/carton exec and run: what follows is the command's, --cooldown included
-    let sub = if matches!(prog, "carmel" | "carton") { argv.get(1) } else { argv.get(1).filter(|c| matches!(c.as_str(), "carmel" | "carton")).and(argv.get(2)) };
-    picks && !sub.is_some_and(|c| matches!(c.as_str(), "exec" | "run"))
+fn takes_cooldown(argv: &[String]) -> bool {
+    argv.get(1).is_some_and(|c| matches!(c.as_str(), "install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "lib" | "test-deps" | "audit"))
 }
 
 /// Whether the command may pick versions, so the cooldown in effect is checked at startup:
 /// those that take `--cooldown`, and `bead run` and `bead tool`, which install with
 /// BEAD_COOLDOWN or bead.toml's. Not for --help.
-fn checks_cooldown(argv: &[String], prog: &str) -> bool {
+fn checks_cooldown(argv: &[String]) -> bool {
     let help = argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help");
-    !help && (takes_cooldown(argv, prog) || !matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") && argv.get(1).is_some_and(|c| matches!(c.as_str(), "run" | "tool")))
+    !help && (takes_cooldown(argv) || argv.get(1).is_some_and(|c| matches!(c.as_str(), "run" | "tool")))
 }
 
 /// `--cooldown 7d` / `--cooldown=7d` and `--cooldown-exempt Foo,Bar`, for the commands that
 /// pick versions: taken out of the arguments before they're parsed, and set for the run.
 /// Nothing after `--` is looked at.
-fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
-    if !takes_cooldown(&argv, prog) {
+fn take_cooldown(argv: Vec<String>) -> Result<Vec<String>, String> {
+    if !takes_cooldown(&argv) {
         return Ok(argv);
     }
     let mut out = Vec::with_capacity(argv.len());
@@ -907,12 +898,8 @@ fn take_cooldown(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
 }
 
 /// The main CLI commands that look modules up or download them, and take `-i` / `--index`
-/// and `--default-index`: not the front ends (their own `--mirror`), and not
-/// `exec` and `run`, whose arguments are the command's
-fn takes_indexes(argv: &[String], prog: &str) -> bool {
-    if matches!(prog, "cpanm" | "cpm" | "carmel" | "carton") {
-        return false;
-    }
+/// and `--default-index`: not `exec` and `run`, whose arguments are the command's
+fn takes_indexes(argv: &[String]) -> bool {
     match argv.get(1).map(String::as_str) {
         Some("install" | "i" | "add" | "remove" | "rm" | "update" | "list" | "test-deps" | "audit" | "package" | "diff") => true,
         Some("lib" | "tool") => argv.get(2).is_some_and(|c| matches!(c.as_str(), "install" | "upgrade" | "look")),
@@ -923,8 +910,8 @@ fn takes_indexes(argv: &[String], prog: &str) -> bool {
 /// `-i URL` / `--index URL` (repeatable) and `--default-index URL`, for the commands that
 /// take them (`takes_indexes`): taken out of the arguments before they're parsed, and set for
 /// the run (`indexes::set_cli`). Nothing after `--` is looked at.
-fn take_indexes(argv: Vec<String>, prog: &str) -> Result<Vec<String>, String> {
-    if !takes_indexes(&argv, prog) {
+fn take_indexes(argv: Vec<String>) -> Result<Vec<String>, String> {
+    if !takes_indexes(&argv) {
         return Ok(argv);
     }
     let (mut list, mut default) = (vec![], None);
@@ -1268,7 +1255,7 @@ pub(crate) fn error_text(msg: &str) -> String {
 /// (Carmel's "Can't find a module named ..."), so the main CLI lower-cases them as it prints
 /// them: only those starting with one of bead's own message openings, which no interpolated
 /// value can look like (an apostrophe, or more than one word: a module may be named `Run` or
-/// `No`). Their trailing full stop is dropped where they're written (`Front::full_stop`): one here
+/// `No`). They're written without a trailing full stop: one here
 /// could belong to a path or perl's own message.
 fn error_style(line: &str) -> String {
     const OPENINGS: &[&str] = &[
@@ -1373,31 +1360,28 @@ fn real_main() -> ExitCode {
     indexes::remember_cwd();
     runner::install_signal_handlers();
     let mut argv = args_from_os(std::env::args_os());
-    let mut prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
+    let prog = argv.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_default();
     // the front ends' names are aliases: their arguments become a main-CLI command line,
     // run as if it had been typed
     if let Some((tool, args)) = alias::named(&prog, &argv).map(|(t, a)| (t.to_string(), a.to_vec())) {
         match alias::translate(&tool, &args) {
-            Ok(a) => {
-                argv = std::iter::once(NAME.to_string()).chain(a).collect();
-                prog = NAME.to_string();
-            }
+            Ok(a) => argv = std::iter::once(NAME.to_string()).chain(a).collect(),
             Err(stop) => return stop.exit(&tool),
         }
     }
     // `bead -q install`: the output level goes with the command, as `bead install -q`
-    let argv = if front_end_prog(&prog) { argv } else { hoist_verbosity(argv) };
+    let argv = hoist_verbosity(argv);
     // the index options first: `-i --cooldown 7d` is a missing index, not `-i --cooldown`'s
     // value taken away from under it
-    let argv = match take_indexes(argv, &prog) {
+    let argv = match take_indexes(argv) {
         Ok(a) => a,
         Err(e) => {
             print_error(&e);
             return ExitCode::from(2);
         }
     };
-    let checks = checks_cooldown(&argv, &prog);
-    let argv = match take_cooldown(argv, &prog) {
+    let checks = checks_cooldown(&argv);
+    let argv = match take_cooldown(argv) {
         Ok(a) => a,
         Err(e) => {
             print_error(&e);
@@ -1419,7 +1403,7 @@ fn real_main() -> ExitCode {
         return ExitCode::from(2);
     }
     let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
-    auto(prog != "cpanm");
+    auto(true);
     // `bead help CMD`: its man page, else what `bead CMD --help` says
     if argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) != Some("rollout") {
         return help::help_main(&argv[2..]);
@@ -1455,7 +1439,7 @@ fn real_main() -> ExitCode {
         print_error(&e);
         return ExitCode::from(2);
     }
-    if matches!(cli.command, Command::Cpanm { .. } | Command::Debug { .. }) {
+    if matches!(cli.command, Command::Debug { .. }) {
         auto(false);
     }
     match cli.command {
