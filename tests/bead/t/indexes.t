@@ -21,16 +21,16 @@ use Path::Tiny ();
 use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 
-# The checks run as two halves, so prove -j runs them side by side: this file runs the
-# first 24 subtests, t/indexes_2.t (which runs this file) the rest. Each half sets up the
-# servers and fixtures below for itself.
-our $INDEXES_HALF;
+# The checks run in parts of 9 subtests, so prove -j runs them side by side: this file runs
+# the first part, t/indexes_2.t to t/indexes_5.t (which run this file) the next ones. Each
+# part sets up the servers and fixtures below for itself.
+our $INDEXES_PART;
 {
     my $n = 0;
     no warnings 'redefine';
     *subtest = sub {
-        my $second = ++$n > 24;
-        return if $second != (($INDEXES_HALF // 1) == 2);
+        my $part = 1 + int($n++ / 9);
+        return if $part != ($INDEXES_PART // 1);
         goto &Test::More::subtest;
     };
 }
