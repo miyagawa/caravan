@@ -297,6 +297,18 @@ subtest 'bead lib install' => sub {
         is $app->exit_code, 0, "the shell's PUREPERL_ONLY=1 counts as --pure-perl" or diag $app->stderr;
         like $app->stderr, qr/Bead-Test-XSOnly has no pure-Perl build/;
     }
+
+    # the shell's PERL_MM_OPT and PERL_MB_OPT together, for a dist with a fallback (from
+    # cpm's 33_pureperl_only.t)
+    my $lib3 = File::Temp::tempdir(CLEANUP => 1);
+    {
+        local $ENV{PERL_MM_OPT} = "PUREPERL_ONLY=1";
+        local $ENV{PERL_MB_OPT} = "--pureperl-only";
+        $app->run("lib", "install", "-L", $lib3, "Bead::Test::PPFallback");
+        is $app->exit_code, 0, "PERL_MM_OPT and PERL_MB_OPT" or diag $app->stderr;
+    }
+    ok -f "$lib3/lib/perl5/Bead/Test/PPFallback.pm", "... installs";
+    ok !glob("$lib3/lib/perl5/*/auto/Bead/Test/PPFallback/*.$dlext"), "... with no compiled extension";
 };
 
 subtest 'bead lib install over a compiled install' => sub {

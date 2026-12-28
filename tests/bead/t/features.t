@@ -41,4 +41,30 @@ $app->run("install", "--feature", "nope");
 isnt $app->exit_code, 0, "an unknown feature";
 like $app->stderr, qr/^error: the cpanfile has no feature .nope. \(its features: tf\)$/m, "in the main CLI's style" or diag $app->stderr;
 
+# versions in and out of a feature (from cpm's 19_cpmfile.t and 32_feature.t): exact versions
+# are kept, a feature's module is on @INC only with --feature, and a feature's range applies
+# to the module wherever it's required, as the snapshot covers every feature
+my $versions = sub {
+    my $p = shift;
+    $p->run_ok("exec", "perl", "-e", 'print join " ", map { eval "require $_; $_->VERSION" // "none" } @ARGV', @_);
+    $p->stdout;
+};
+my $exact = cli();
+$exact->write_cpanfile("requires 'File::pushd', '== 1.014';\nfeature 'hoge', 'x' => sub {\n    requires 'common::sense', '== 3.75';\n};\n");
+$exact->run_ok("install");
+is $versions->($exact, "File::pushd", "common::sense"), "1.014 none", "File::pushd 1.014; common::sense isn't on \@INC";
+$exact->run_ok("install", "--feature", "hoge");
+is $versions->($exact, "File::pushd", "common::sense"), "1.014 3.75", "--feature hoge: common::sense 3.75";
+
+my $range = cli();
+$range->write_cpanfile("requires 'File::pushd';\nfeature 'foo', 'x' => sub {\n    requires 'Data::Section::Simple';\n    requires 'File::pushd', '< 1.014';\n};\n");
+$range->run_ok("install");
+my ($pushd, $dss) = split ' ', $versions->($range, "File::pushd", "Data::Section::Simple");
+ok $pushd < 1.014, "the feature's range for File::pushd, without --feature too ($pushd)";
+is $dss, "none", "Data::Section::Simple isn't on \@INC";
+$range->run_ok("install", "--feature", "foo");
+($pushd, $dss) = split ' ', $versions->($range, "File::pushd", "Data::Section::Simple");
+ok $pushd < 1.014, "--feature foo: File::pushd < 1.014 ($pushd)";
+isnt $dss, "none", "and Data::Section::Simple";
+
 done_testing;

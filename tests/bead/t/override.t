@@ -4,6 +4,7 @@ use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
 
 
 my $app = cli();
@@ -47,5 +48,12 @@ $other->write_cpanfile("requires 'Try::Tiny', '== 0.32';\n");
 $other->run_ok("install");
 $other->run_ok("exec", "perl", "-MTry::Tiny", "-e", 'print $Try::Tiny::PATCHED ? "patched" : "cpan"');
 is $other->stdout, "cpan";
+
+# bead lib install: a target's range is the version its requirers get too (cpm's Fixed
+# resolver, from 21_resolver_option.t)
+my $lib = $dir->child('lib');
+$app->run_ok("lib", "install", "-L", "lib", "Try::Tiny==0.30", "Test::Fatal");
+is installed_version($lib, "Try-Tiny"), "0.30", "lib install: Test::Fatal's Try::Tiny is the target's version";
+ok installed_version($lib, "Test-Fatal"), "and Test::Fatal is installed";
 
 done_testing;

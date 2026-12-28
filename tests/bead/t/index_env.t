@@ -94,4 +94,23 @@ subtest 'the front ends: their own --mirror' => sub {
     is $app->exit_code, 0, "bead cpm" or diag $app->stderr;
 };
 
+# a file:// index is read again each run, whatever its mtime: a module added to it since
+# the last run (with an index older than the last read) is found. From cpm's
+# 21_resolver_option.t.
+subtest 'a file:// index that changed since the last run' => sub {
+    my $lib = File::Temp::tempdir(CLEANUP => 1);
+    my $url = "file://" . $dir->child('growpan');
+    my $index = $dir->child('growpan/modules/02packages.details.txt.gz');
+    darkpan('growpan', 'Bead-Test-GrowOne', 'Bead::Test::GrowOne');
+    utime time - 86400, time - 86400, "$index";
+    $app->run_ok('lib', 'install', '-L', $lib, '--default-index', $url, 'Bead::Test::GrowOne');
+    ok -f "$lib/lib/perl5/Bead/Test/GrowOne.pm", "the index's module";
+
+    darkpan('growpan', 'Bead-Test-GrowTwo', 'Bead::Test::GrowTwo');
+    utime time - 3600, time - 3600, "$index";
+    $app->run('lib', 'install', '-L', $lib, '--default-index', $url, 'Bead::Test::GrowTwo');
+    is $app->exit_code, 0, "a module added since is found" or diag $app->stderr;
+    ok -f "$lib/lib/perl5/Bead/Test/GrowTwo.pm", "and installed";
+};
+
 done_testing;

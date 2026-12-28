@@ -174,4 +174,36 @@ subtest 'an older release when the newest needs a newer perl' => sub {
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  HTML-Tagset-3\.20$/m, "and the release that fits is pinned";
 };
 
+# a cpanfile's requires 'perl' as cpm's --target-perl (from cpm's 11_target_perl.t and
+# 14_perl_req.t): core counts as that perl's and every later one's. Module::Build left core
+# in 5.22, so 5.10.1 pins it; parent came into core in 5.10.1, so HTTP::Tinyish needs it for
+# 5.8.5 and not for 5.10.1; no HTTP::Tinyish runs on 5.8.0, and nothing is installed
+subtest "requires 'perl': core as that perl has it" => sub {
+    my $pinned = sub { my $s = $_[0]->dir->child('cpanfile.snapshot'); [ $s->exists ? $s->slurp =~ /^  (\S+)-[^-\s]+$/mg : () ] };
+    my $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.010001';\nrequires 'Module::Build';\n");
+    $app->run_ok("install");
+    ok +(grep $_ eq 'Module-Build', @{$pinned->($app)}), "Module::Build, core in 5.10.1 and not later: pinned" or diag explain $pinned->($app);
+
+    $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.008005';\nrequires 'HTTP::Tinyish';\n");
+    $app->run_ok("install");
+    ok +(grep $_ eq 'parent', @{$pinned->($app)}), "5.8.5: parent is pinned" or diag explain $pinned->($app);
+
+    # a new project: an existing snapshot keeps a pin that still fits
+    $app = cli();
+    $app->write_cpanfile("requires 'perl', '5.010001';\nrequires 'HTTP::Tinyish';\n");
+    $app->run_ok("install");
+    ok +(grep $_ eq 'HTTP-Tinyish', @{$pinned->($app)}), "5.10.1: HTTP::Tinyish" or diag explain $pinned->($app);
+    ok !(grep $_ eq 'parent', @{$pinned->($app)}), "and not parent, core there" or diag explain $pinned->($app);
+
+    my $old = cli();
+    $old->write_cpanfile("requires 'perl', '5.008';\nrequires 'HTTP::Tinyish';\n");
+    $old->run("install");
+    isnt $old->exit_code, 0, "5.8.0: no HTTP::Tinyish runs on it";
+    like $old->stderr, qr/no release of HTTP::Tinyish satisfies any version and runs on perl 5\.008, the cpanfile's requires 'perl'/ or diag $old->stderr;
+    unlike $old->stderr, qr/^ \+ HTTP-Tiny/m, "neither HTTP::Tiny nor HTTP::Tinyish is installed";
+    ok !$old->dir->child('cpanfile.snapshot')->exists, "and no snapshot is written";
+};
+
 done_testing;

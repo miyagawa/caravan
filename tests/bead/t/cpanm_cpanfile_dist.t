@@ -27,4 +27,9 @@ $app->run_in_dir($d, "exec", "perl", "-MPath::Class", "-MHash::MultiValue", "-MC
     'print join " ", $Path::Class::VERSION, $Hash::MultiValue::VERSION, $Cookie::Baker::VERSION, $Try::Tiny::VERSION');
 is $app->stdout, "0.26 0.15 0.08 0.28", "each on \@INC" or diag $app->stderr;
 
+# again: nothing to install (from cpm's 19_cpmfile.t)
+$app->run_in_dir($d, "install");
+is $app->exit_code, 0 or diag $app->stderr;
+like $app->stderr, qr/^Up to date \(\d+ dists\)$/m, "a second install: up to date" or diag $app->stderr;
+
 done_testing;

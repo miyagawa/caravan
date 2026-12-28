@@ -958,4 +958,34 @@ subtest "bead audit --fix --force keeps a requirement's mirror => on the line it
     like $app->dir->child('cpanfile.snapshot')->slurp, qr/^  Bead-Test-Vuln-2\.0$/m, "and the fix is taken from it";
 };
 
+# from cpm's 18_cpanfile_mirror.t: -i comes before the cpanfile's mirror, and a snapshot's
+# archive comes from the cpanfile's mirror
+subtest "-i before the cpanfile's mirror; a snapshot's archive from the cpanfile's mirror" => sub {
+    my $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$proxy/';\nrequires 'Bead::Test::Public';\n");
+    $asked->($corp_seen, 1);
+    $asked->($proxy_seen, 1);
+    $app->run_ok("install", "-i", "$corp/");
+    is_deeply $pinned->($app), ['Bead-Test-Public-9.0'], "-i's release, not the cpanfile mirror's";
+    is_deeply $tarballs->($asked->($corp_seen)), ['Bead-Test-Public-9.0.tar.gz'], "downloaded from -i's index";
+    is_deeply $tarballs->($asked->($proxy_seen)), [], "nothing from the cpanfile's mirror";
+
+    $app = cli(clean => 1);
+    $app->write_cpanfile("mirror '$proxy/';\nrequires 'Bead::Test::Pinned';\n");
+    $app->write_file('cpanfile.snapshot', <<'___');
+# carton snapshot format: version 1.0
+DISTRIBUTIONS
+  Bead-Test-Pinned-1.0
+    pathname: B/BE/BEADTEST/Bead-Test-Pinned-1.0.tar.gz
+    provides:
+      Bead::Test::Pinned 1.0
+    requirements:
+      ExtUtils::MakeMaker 0
+___
+    $asked->($proxy_seen, 1);
+    $app->run_ok("install");
+    is_deeply $pinned->($app), ['Bead-Test-Pinned-1.0'];
+    is_deeply $tarballs->($asked->($proxy_seen)), ['Bead-Test-Pinned-1.0.tar.gz'], "the snapshot's archive from the cpanfile's mirror";
+};
+
 done_testing;

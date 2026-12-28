@@ -28,4 +28,8 @@ $app->run_ok("exec", "perl", "-MBead::Test::Gt", "-e", 'print $Bead::Test::Gt::V
 is $app->stdout, "1", "the ref's version";
 like $app->dir->child('cpanfile.snapshot')->slurp, qr/Bead::Test::Gt 1/;
 
+# again: the commit is built already (cpm builds a Git source on every run; bead doesn't)
+$app->run_ok("install");
+like $app->stderr, qr/^Up to date \(1 dist\)$/m, "a second install builds nothing" or diag $app->stderr;
+
 done_testing;

@@ -39,6 +39,7 @@ subtest "requires 'perl' no perl meets, with BEAD_NO_PERL_DOWNLOAD" => sub {
     ok !$app->dir->child(".state/cache/perls-releases.json")->exists, "the prebuilt perl list isn't fetched";
     ok !$app->dir->child(".state/bead-home/perls")->exists, "no perl is installed";
     ok !$app->dir->child("cpanfile.snapshot")->exists, "no snapshot is written";
+    unlike $app->stderr, qr/Try-Tiny|^ \+ /m, "and nothing is installed";
 };
 
 subtest "requires 'perl', '5.36': what it means, in the error" => sub {
