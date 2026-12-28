@@ -241,6 +241,9 @@ mod tests {
         assert!(v("1.2.3") == v("v1.2.3"));
         assert!(v("0.01") < v("0.1"));
         assert!(v("1.23_01") > v("1.23"));
+        // a core copy patched in perl (MIME::Base64 3.16_01 in 5.44) is newer than CPAN's 3.16
+        assert!(v("3.16_01") > v("3.16") && v("3.16_01") < v("3.17"));
+        assert!(crate::engine::satisfy_version("3.16_01", "3.16") && !crate::engine::satisfy_version("3.16", "3.16_01"));
         assert!(v("2") > v("1.999"));
         assert!(v("v0.0.4") == v("0.000004"));
         assert!(v("undef") == v("0"));
