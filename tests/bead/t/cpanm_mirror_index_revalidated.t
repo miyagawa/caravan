@@ -1,17 +1,18 @@
-# bead cpanm: a mirror's 02packages is asked for again on every run, as cpanm's
-# --mirror-only does, so a module published a moment ago is found. BEAD_INDEX_MAX_AGE
-# keeps the cached copy for that long without a request; a bad value is refused up front.
-# A mirror that's down leaves the cached copy in use, with a warning that names it.
+# bead: an index's 02packages (--default-index URL) is asked for again on every run, as
+# cpanm's --mirror-only does, so a module published a moment ago is found.
+# BEAD_INDEX_MAX_AGE keeps the cached copy for that long without a request; a bad value is
+# refused up front. An index that's down leaves the cached copy in use, with a warning that
+# names it.
 use strict;
 use Test::More;
 use Bead::Test;
 use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
 use Archive::Tar;
 use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Socket::INET;
 use Path::Tiny ();
 
-my $bead = Bead::Test::bead_bin();
 my $root = Path::Tiny->tempdir;
 my $log = Path::Tiny->tempfile;
 
@@ -69,28 +70,32 @@ my ($port, $pid) = serve($root, $log);
 END { kill 'TERM', $pid if $pid }
 
 my $app = cli(clean => 1);
-my @cpanm = ($bead, 'cpanm', '-L', 'lib', '--mirror', "http://127.0.0.1:$port", '--mirror-only');
-$app->cmd_ok(@cpanm, 'Bead::Test::First');
+my @install = ('lib', 'install', '-L', 'lib', '--default-index', "http://127.0.0.1:$port");
+my $lib = $app->dir->child('lib');
+$app->run_ok(@install, 'Bead::Test::First');
+is installed($lib)->{'Bead-Test-First-1'}{pathname}, 'L/LO/LOCAL/Bead-Test-First-1.tar.gz';
 
 release($root, 'Second', 'second');
-$app->cmd(@cpanm, 'Bead::Test::Second');
+$app->run(@install, 'Bead::Test::Second');
 is $app->exit_code, 0, "a module published since the last run is found" or diag $app->stdout, $app->stderr;
-ok $app->dir->child('lib/lib/perl5/Bead/Test/Second.pm')->exists, "and installed";
+is installed($lib)->{'Bead-Test-Second-1'}{pathname}, 'L/LO/LOCAL/Bead-Test-Second-1.tar.gz', "and installed";
+ok module_file($lib, 'Bead::Test::Second');
 is scalar(grep m{02packages}, $log->lines), 2, "the mirror was asked for its index on both runs" or diag $log->slurp;
 
 {
     local $ENV{BEAD_INDEX_MAX_AGE} = "1h";
     release($root, 'Third', 'third');
-    $app->cmd(@cpanm, '--info', 'Bead::Test::Third');
+    $app->run(@install, '-n', 'Bead::Test::Third');
     isnt $app->exit_code, 0, "BEAD_INDEX_MAX_AGE=1h: the copy checked a moment ago doesn't list a newer module";
     is scalar(grep m{02packages}, $log->lines), 2, "and the mirror wasn't asked" or diag $log->slurp;
 
     local $ENV{BEAD_INDEX_MAX_AGE} = "0";
-    $app->cmd_ok(@cpanm, '--info', 'Bead::Test::Third');
+    $app->run_ok(@install, '-n', 'Bead::Test::Third');
+    like $app->stdout, qr{LOCAL/Bead-Test-Third-1\.tar\.gz}, "and it lists the release";
     is scalar(grep m{02packages}, $log->lines), 3, "BEAD_INDEX_MAX_AGE=0: asked again";
 
     local $ENV{BEAD_INDEX_MAX_AGE} = "soon";
-    $app->cmd(@cpanm, '--info', 'Bead::Test::Third');
+    $app->run(@install, '-n', 'Bead::Test::Third');
     isnt $app->exit_code, 0, "a bad BEAD_INDEX_MAX_AGE is an error";
     like $app->stderr, qr/BEAD_INDEX_MAX_AGE must be a time such as 1h/, "that says what it takes";
     is scalar(grep m{02packages}, $log->lines), 3, "before anything is asked";
@@ -102,7 +107,7 @@ waitpid $pid, 0;
 $pid = 0;
 {
     local $ENV{BEAD_RETRIES} = 0;
-    $app->cmd(@cpanm, '--info', 'Bead::Test::Third');
+    $app->run(@install, '-n', 'Bead::Test::Third');
     is $app->exit_code, 0, "the mirror is down: the cached index still answers" or diag $app->stderr;
     like $app->stdout, qr{LOCAL/Bead-Test-Third-1\.tar\.gz}, "with the release it lists";
     like $app->stderr, qr{Couldn't check for a newer index \(http://127\.0\.0\.1:$port/modules/02packages\.details\.txt\.gz}, "and a warning names the index";

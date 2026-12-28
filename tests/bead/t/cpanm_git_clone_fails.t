@@ -1,18 +1,16 @@
-# bead cpanm: a git target that doesn't clone fails with git's reason, and no
-# "Couldn't find module or a distribution" after it (cpanminus #447)
+# bead: a git target that doesn't clone fails with git's reason, and no
+# "Couldn't find module or a distribution" after it (cpanminus #447); nothing is installed
 use strict;
 use Test::More;
 use Bead::Test;
+use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
 
-my $bead = Bead::Test::bead_bin();
-my $home = Bead::Test::tempdir();
-local $ENV{BEAD_HOME} = "$home/bead";
-local $ENV{PERL_CPANM_HOME} = "$home/cpanm";
-delete local $ENV{PERL_CPANM_OPT};
-
-my $out = `$bead cpanm -L $home/l file://$home/no-such-repo.git 2>&1`;
-isnt $?, 0, "the install fails";
-like $out, qr/^! Failed cloning git repository file:\S+no-such-repo\.git: /m, "git's reason";
-unlike $out, qr/Couldn't find module or a distribution/, "and nothing after it";
+my $app = cli();
+my $repo = $app->dir->child("no-such-repo.git");
+$app->run_fails("lib", "install", "-L", "lib", "git+file://$repo");
+like $app->stderr, qr/^! Failed cloning git repository file:\S+no-such-repo\.git: \S/m, "git's reason";
+unlike $app->stdout . $app->stderr, qr/Couldn't find module or a distribution/, "and no lookup after it";
+is_deeply installed($app->dir->child("lib")), {}, "nothing installed";
 
 done_testing;

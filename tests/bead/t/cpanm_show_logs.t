@@ -1,30 +1,31 @@
-# bead cpanm: BEAD_SHOW_LOGS=1 prints the failed steps' log tails, as the other commands
-# do (cpanminus #552). Unset, the output is cpanm's: where build.log is.
+# bead: a failed step prints the end of its log, and where build.log is (cpanminus #552);
+# --no-show-logs or BEAD_SHOW_LOGS=0 leaves the tail out, still naming build.log.
 use strict;
 use Test::More;
-use File::Temp ();
 use Bead::Test;
+use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
 
-my $bead = Bead::Test::bead_bin();
-my $home = Bead::Test::tempdir();
-local $ENV{BEAD_HOME} = "$home/bead";
-local $ENV{PERL_CPANM_HOME} = "$home/cpanm";
-delete local $ENV{PERL_CPANM_OPT};
 delete local $ENV{BEAD_SHOW_LOGS};
+my $app = cli();
+$app->path("Dist/Makefile.PL")->spew("die 'bead_show_logs_marker';\n");
+my $lib = $app->dir->child("lib");
 
-my $dir = File::Temp::tempdir(CLEANUP => 1);
-open my $mf, ">", "$dir/Makefile.PL" or die;
-print $mf "die 'bead_show_logs_marker';\n";
-close $mf;
+$app->run_fails("lib", "install", "-L", "lib", "./Dist");
+like $app->stderr, qr/See \S+build\.log for details/;
+like $app->stderr, qr/^  \| bead_show_logs_marker/m, "the tail by default" or diag $app->stderr;
+is_deeply installed($lib), {}, "nothing installed";
 
-my $out = `$bead cpanm -L $home/l $dir 2>&1`;
-isnt $?, 0, "the install fails";
-like $out, qr/See \S+build\.log for details/;
-unlike $out, qr/bead_show_logs_marker/, "no log tail by default";
+$app->run_fails("lib", "install", "--no-show-logs", "-L", "lib", "./Dist");
+like $app->stderr, qr/See \S+build\.log for details/;
+unlike $app->stderr, qr/bead_show_logs_marker/, "no tail with --no-show-logs";
 
-local $ENV{BEAD_SHOW_LOGS} = 1;
-$out = `$bead cpanm -L $home/l $dir 2>&1`;
-isnt $?, 0;
-like $out, qr/^  \| bead_show_logs_marker/m, "the tail with BEAD_SHOW_LOGS=1" or diag $out;
+{
+    local $ENV{BEAD_SHOW_LOGS} = 0;
+    $app->run_fails("lib", "install", "-L", "lib", "./Dist");
+    like $app->stderr, qr/See \S+build\.log for details/;
+    unlike $app->stderr, qr/bead_show_logs_marker/, "nor with BEAD_SHOW_LOGS=0";
+}
+is_deeply installed($lib), {}, "nothing installed";
 
 done_testing;

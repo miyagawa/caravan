@@ -6,6 +6,9 @@
 # name, version and grade, written to files (never sent), and none for a run that tested
 # nothing. bead's first line isn't cpanm's, so the reporter's header check is patched here
 # to take it, as the reporter would have to be taught.
+# The front end's alone: the main CLI's build.log isn't written in blocks, and has no
+# latest-build/; its half of this (what fails, what's tested, the log's header, fetches and
+# test output) is lib_install_tested_dists.t.
 use strict;
 use Test::More;
 use File::Basename ();

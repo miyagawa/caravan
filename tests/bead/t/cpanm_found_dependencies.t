@@ -1,31 +1,27 @@
-# bead cpanm: "==> Found dependencies: ..." is cpanm's diag, printed unless --quiet, as
-# cpanm does. bead's own commands show it only with -v.
+# bead: "==> Found dependencies: ..." (cpanm's diag) is printed by `bead lib install -v`,
+# not without -v, nor with -q; the dependencies are installed either way.
 use strict;
 use Test::More;
-use File::Temp ();
 use Bead::Test;
+use Bead::Test::CLI 'bead';
+use Bead::Test::LibDir;
 
-my $bead = Bead::Test::bead_bin();
-my $home = Bead::Test::tempdir();
-local $ENV{BEAD_HOME} = "$home/bead";
-local $ENV{PERL_CPANM_HOME} = "$home/cpanm";
-delete local $ENV{PERL_CPANM_OPT};
+my $app = cli();
+$app->path("Dist/lib/Bead_FoundDeps.pm")->spew("package Bead_FoundDeps;\nour \$VERSION = '0.01';\n1;\n");
+$app->path("Dist/Makefile.PL")->spew("use ExtUtils::MakeMaker; WriteMakefile(NAME => 'Bead_FoundDeps', VERSION => '0.01', PREREQ_PM => { 'Try::Tiny' => 0 });\n");
 
-my $dir = File::Temp::tempdir(CLEANUP => 1);
-mkdir "$dir/lib";
-open my $pm, ">", "$dir/lib/Bead_FoundDeps.pm" or die;
-print $pm "package Bead_FoundDeps; our \$VERSION = '0.01'; 1;\n";
-close $pm;
-open my $mf, ">", "$dir/Makefile.PL" or die;
-print $mf "use ExtUtils::MakeMaker; WriteMakefile(NAME => 'Bead_FoundDeps', VERSION => '0.01', PREREQ_PM => { 'Try::Tiny' => 0 });\n";
-close $mf;
+$app->run_ok("lib", "install", "-v", "-L", "l1", "./Dist");
+like $app->stdout . $app->stderr, qr/^==> Found dependencies: Try::Tiny$/m, "printed with -v";
+ok installed_version($app->dir->child("l1"), "Try-Tiny"), "and the dependency installed";
+is installed_version($app->dir->child("l1"), "Bead_FoundDeps"), "0.01";
 
-my $out = `$bead cpanm -n -L $home/l1 --installdeps $dir 2>&1`;
-is $?, 0, "installdeps" or diag $out;
-like $out, qr/^==> Found dependencies: Try::Tiny$/m, "printed by default";
+$app->run_ok("lib", "install", "-L", "l2", "./Dist");
+unlike $app->stdout . $app->stderr, qr/Found dependencies/, "not without -v";
+ok installed_version($app->dir->child("l2"), "Try-Tiny"), "the dependency installed";
+is installed_version($app->dir->child("l2"), "Bead_FoundDeps"), "0.01";
 
-$out = `$bead cpanm -nq -L $home/l2 --installdeps $dir 2>&1`;
-is $?, 0, "installdeps -q" or diag $out;
-unlike $out, qr/Found dependencies/, "not with --quiet";
+$app->run_ok("lib", "install", "-q", "-v", "-L", "l3", "./Dist");
+unlike $app->stdout . $app->stderr, qr/Found dependencies/, "not with -q";
+ok installed_version($app->dir->child("l3"), "Try-Tiny"), "the dependency installed";
 
 done_testing;
