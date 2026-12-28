@@ -1,0 +1,86 @@
+name: Release
+
+# Pushing a tag vX.Y.Z builds the four prebuilt binaries and makes a draft GitHub release
+# with them, their .sha256 files, SHA256SUMS and the Homebrew formula (caravan.rb). The
+# draft is published by hand, after a look; then caravan.rb goes to miyagawa/homebrew-tap
+# as Formula/caravan.rb (dist/README.md).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ matrix.targets }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - name: the tag matches Cargo.toml's version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: zig and cargo-zigbuild, for the static musl builds
+        if: runner.os == 'Linux'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
+      - if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: dist/build-release
+        shell: bash
+        run: |
+          rustup target add ${{ matrix.targets }}
+          for t in ${{ matrix.targets }}; do dist/build-release "$t" target/dist; done
+      - name: the native binary runs
+        shell: bash
+        run: |
+          case $RUNNER_OS-$RUNNER_ARCH in
+            macOS-ARM64) t=aarch64-apple-darwin ;;
+            Linux-X64) t=x86_64-unknown-linux-musl ;;
+          esac
+          target/$t/release/caravan --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.os }}
+          path: target/dist/*
+          retention-days: 7
+
+  release:
+    name: draft release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: target/dist
+          merge-multiple: true
+      - name: SHA256SUMS and caravan.rb
+        run: |
+          cat target/dist/*.sha256 > target/dist/SHA256SUMS
+          dist/homebrew-formula "$GITHUB_REF_NAME" target/dist > target/dist/caravan.rb
+          cat target/dist/SHA256SUMS
+      - name: gh release create --draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "Caravan ${GITHUB_REF_NAME#v}" --generate-notes \
+            target/dist/*.tar.gz target/dist/*.sha256 target/dist/SHA256SUMS target/dist/caravan.rb

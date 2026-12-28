@@ -1,0 +1,34 @@
+#!/bin/sh
+# dist/build-release TARGET [OUTDIR]: build caravan for TARGET and pack it into
+# OUTDIR/caravan-TARGET.tar.gz (default OUTDIR: target/dist), with a .sha256 beside it.
+# The archive holds one directory, caravan-TARGET/, with the binary, the README and
+# the licenses. The Linux targets link musl statically through cargo-zigbuild (zig on
+# PATH), so the binary runs on any Linux of its architecture.
+set -eu
+target=${1:?usage: dist/build-release TARGET [OUTDIR]}
+out=${2:-target/dist}
+cd "$(dirname "$0")/.."
+
+case $target in
+    *-linux-musl) cargo zigbuild --release --locked --target "$target" ;;
+    *-apple-darwin) cargo build --release --locked --target "$target" ;;
+    *) echo "dist/build-release: unsupported target $target" >&2; exit 2 ;;
+esac
+
+name=caravan-$target
+stage=target/dist-stage/$name
+rm -rf "target/dist-stage/$name"
+mkdir -p "$stage" "$out"
+cp "target/$target/release/caravan" README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+# the builder's account names and macOS's extended attributes stay out of the archive
+# (GNU tar warns about the attributes' headers on extraction)
+set -- --numeric-owner
+tar --version | grep -q bsdtar && set -- "$@" --no-xattrs --no-mac-metadata
+COPYFILE_DISABLE=1 tar -C target/dist-stage "$@" -czf "$out/$name.tar.gz" "$name"
+cd "$out"
+if command -v sha256sum >/dev/null; then
+    sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+else
+    shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+fi
+cat "$name.tar.gz.sha256"

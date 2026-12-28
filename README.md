@@ -42,6 +42,10 @@ brew install miyagawa/tap/caravan                        # Homebrew
 curl -fsSL https://caravan.cpanmin.us/install.sh | sh    # The install script
 ```
 
+The install script downloads the prebuilt binary for your machine, checks its SHA-256, and puts it in `~/.local/bin`. Pass `--dir DIR` to install it somewhere else, or `--version VERSION` to pick a release: `curl -fsSL https://caravan.cpanmin.us/install.sh | sh -s -- --dir /usr/local/bin`.
+
+You can also download the binary yourself from the [GitHub releases page](https://github.com/miyagawa/caravan/releases). Releases have archives for macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64). The Linux binaries are statically linked, so they run on any distribution. Each archive has a `.sha256` file next to it. Unpack the archive and put `caravan` on your `PATH`.
+
 Then install the man pages: `caravan generate man DIR` writes them into `DIR/man1`, `DIR/man5`, and `DIR/man7` (for example `caravan generate man ~/.local/share/man`). Run it again after upgrading Caravan.
 
 ### Requirements
