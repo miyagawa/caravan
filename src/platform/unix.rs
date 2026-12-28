@@ -182,6 +182,8 @@ pub fn on_interrupt(f: fn()) {
 /// Run an interactive program on the terminal (a shell) and wait for it. As system(3)
 /// does, bead ignores SIGINT and SIGQUIT meanwhile: a Ctrl-C at the shell's prompt is the
 /// shell's, and doesn't end bead under it. The program gets the default handlers back.
+/// They're ignored before the spawn, not after: a program that signals its process group
+/// at once (`kill -INT 0`) could otherwise end bead before it ignores them.
 pub fn run_interactive(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
     use std::os::unix::process::CommandExt;
     // SAFETY: signal(2) is async-signal-safe, as pre_exec requires
@@ -192,10 +194,9 @@ pub fn run_interactive(cmd: &mut std::process::Command) -> std::io::Result<std::
             Ok(())
         });
     }
-    let mut child = cmd.spawn()?;
     // SAFETY: setting and restoring dispositions with signal(2)
     let saved = unsafe { [libc::signal(libc::SIGINT, libc::SIG_IGN), libc::signal(libc::SIGQUIT, libc::SIG_IGN)] };
-    let status = child.wait();
+    let status = cmd.spawn().and_then(|mut child| child.wait());
     unsafe {
         libc::signal(libc::SIGINT, saved[0]);
         libc::signal(libc::SIGQUIT, saved[1]);
