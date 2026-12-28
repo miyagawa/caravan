@@ -1,4 +1,4 @@
-//! Editing a cpanfile's requirements in place (`bead add` / `bead remove`): perl says which
+//! Editing a cpanfile's requirements in place (`caravan add` / `caravan remove`): perl says which
 //! lines declare what, only those lines change, and the edit is evaluated before it's
 //! written. Comments, layout and everything else are kept.
 
@@ -13,7 +13,7 @@ pub struct Spec {
     /// where it comes from, if not CPAN's index: `url`, `dist`, `git`, `ref`
     pub opts: Vec<(String, String)>,
     /// replacing a declaration: only its version changes, the rest of it is kept as written
-    /// (`bead audit --fix --force` widening a range keeps `mirror => ...`)
+    /// (`caravan audit --fix --force` widening a range keeps `mirror => ...`)
     pub keep_source: bool,
 }
 
@@ -31,7 +31,7 @@ pub fn parse_spec(s: &str) -> Result<Spec> {
     {
         let r = v.trim().replace(' ', "");
         let r = if r.starts_with(['<', '>', '=', '!']) { r } else { format!(">={r}") };
-        bail!("write the range right after the name: '{m}{r}' (cpanm's {m}~RANGE is for bead cpanm)");
+        bail!("write the range right after the name: '{m}{r}' (cpanm's {m}~RANGE is for caravan cpanm)");
     }
     let (module, version) = if let Some(i) = s.find(['<', '>', '=', '!']) {
         (s[..i].trim_end(), Some(normalize_range(&s[i..])?))
@@ -352,7 +352,7 @@ struct Plan {
     after: Vec<String>,
 }
 
-/// `bead add`'s and `bead remove`'s edit of the cpanfile at `path` (its text: `text`, "" when
+/// `caravan add`'s and `caravan remove`'s edit of the cpanfile at `path` (its text: `text`, "" when
 /// there's none yet), read with `perl`: each `(phase, spec)` added (or the phase's
 /// declaration of it replaced), each module in `removes` removed (its requires, recommends
 /// and suggests, in every phase, feature and OS branch). Err names the line it won't change.
@@ -377,7 +377,7 @@ pub(crate) fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, 
         })
         .unzip();
     let n = body.len();
-    let refuse = |d: &Decl, why: &str| format!("{}:{}: bead can't edit {} there, {why}; change it by hand", d.file, d.line, d.module);
+    let refuse = |d: &Decl, why: &str| format!("{}:{}: caravan can't edit {} there, {why}; change it by hand", d.file, d.line, d.module);
     // the line of the plain statement declaring d's module. perl gives the first statement
     // of an `if` block the `if`'s line, so after a line that opens a block, it's the next
     // line that isn't blank or a comment
@@ -479,7 +479,7 @@ pub(crate) fn edit_with(file: &str, text: &str, decls: &Lines, adds: &[(String, 
             }
         }
     }
-    // new runtime ones go after the comments the file starts with (bead init's)
+    // new runtime ones go after the comments the file starts with (caravan init's)
     let at = body.iter().position(|l| !l.trim_start_matches([' ', '\t']).starts_with('#')).unwrap_or(n);
     let mut out = String::new();
     let push = |out: &mut String, l: &str| {
@@ -554,7 +554,7 @@ pub fn absolute_paths(text: &str, dir: &std::path::Path) -> String {
     out
 }
 
-/// One requirement change `bead add` or `bead remove` means to make
+/// One requirement change `caravan add` or `caravan remove` means to make
 #[derive(Debug, Clone)]
 pub enum Change {
     /// `spec` is `phase`'s requirement (it replaces what was there)
@@ -581,7 +581,7 @@ pub fn verify(old: &str, new: &str, perl: &std::path::Path, name: &str, changes:
     use std::collections::BTreeSet;
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     // both evaluated as one file, so relative urls read the same
-    let dir = std::env::temp_dir().join(format!("bead-edit-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join(format!("caravan-edit-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let f = dir.join("cpanfile");
     let eval = |text: &str| -> Result<crate::cpanfile::CpanFile, String> {
@@ -644,7 +644,7 @@ pub fn verify(old: &str, new: &str, perl: &std::path::Path, name: &str, changes:
         return Ok(());
     }
     let what = if off.is_empty() { "its features or mirrors".to_string() } else { off.into_iter().collect::<Vec<_>>().join(", ") };
-    Err(format!("{name} declares {what} in a way bead can't edit (a loop, a variable or a condition)"))
+    Err(format!("{name} declares {what} in a way caravan can't edit (a loop, a variable or a condition)"))
 }
 
 #[cfg(test)]
@@ -676,7 +676,7 @@ mod tests {
     /// The edit of `text` as a cpanfile, read by the PATH perl
     fn ed(text: &str, adds: &[(&str, &str)], removes: &[&str]) -> Result<String, String> {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("bead-ed-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let dir = std::env::temp_dir().join(format!("caravan-ed-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("cpanfile");
         if !text.is_empty() {
@@ -696,7 +696,7 @@ mod tests {
         ed(text, &[], &[m])
     }
 
-    /// `bead audit --fix --force`: the version alone changes; where the module comes from
+    /// `caravan audit --fix --force`: the version alone changes; where the module comes from
     /// stays as written (a variable, which perl reads, isn't a plain statement to edit)
     #[test]
     fn keep_source() {
@@ -704,7 +704,7 @@ mod tests {
             let mut sp = spec(s);
             sp.keep_source = true;
             static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!("bead-keep-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            let dir = std::env::temp_dir().join(format!("caravan-keep-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
             std::fs::create_dir_all(&dir).unwrap();
             let f = dir.join("cpanfile");
             std::fs::write(&f, text).unwrap();
@@ -818,7 +818,7 @@ mod tests {
     #[test]
     fn refused() {
         let e = add_err("requires 'A';\nrequires 'X', '0.014' if $^O ne 'VMS';\n", "X>=0.016");
-        assert!(e.starts_with("cpanfile:2: bead can't edit X there") && e.ends_with("change it by hand"), "{e}");
+        assert!(e.starts_with("cpanfile:2: caravan can't edit X there") && e.ends_with("change it by hand"), "{e}");
         assert!(add_err("requires $_ for qw(X Y);\n", "X@2").starts_with("cpanfile:1: "));
         assert!(add_err("requires 'A'; requires 'X';\n", "X@2").starts_with("cpanfile:1: "), "two statements on a line");
         assert!(add_err("requires 'X',\n  '1.0';\n", "X@2").starts_with("cpanfile:1: "), "a statement over two lines");
@@ -859,7 +859,7 @@ mod tests {
         // a later declaration the scanner can't read still wins
         let looped = "requires $_ for qw(X);\n";
         let e = ok(looped, &format!("requires 'X', '2';\n{looped}"), &add_x(">=2")).unwrap_err();
-        assert!(e.contains("declares X in a way bead can't edit"), "{e}");
+        assert!(e.contains("declares X in a way caravan can't edit"), "{e}");
         // an edit that changes another module
         assert!(ok("requires 'A';\n", "requires 'X';\n", &add_x("")).unwrap_err().contains("declares A"));
         // remove: every phase and feature

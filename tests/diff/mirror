@@ -57,7 +57,7 @@ sub serve {
         my $tmp = "$file.tmp.$$";
         my $res;
         for my $try (1 .. 4) {
-            $res = HTTP::Tiny->new(agent => "bead-test-diff/1", timeout => 120)->mirror("$upstream$path", $tmp);
+            $res = HTTP::Tiny->new(agent => "caravan-test-diff/1", timeout => 120)->mirror("$upstream$path", $tmp);
             last if $res->{success} || $res->{status} == 404;
             sleep $try;
         }

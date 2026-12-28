@@ -1,6 +1,6 @@
 #!/bin/sh
 # Set up a throwaway perl in tests/.scratch-perl for the cpanm tests that install into
-# site_perl. Never point BEAD_TEST_SCRATCH_PERL at a perl you use.
+# site_perl. Never point CARAVAN_TEST_SCRATCH_PERL at a perl you use.
 #   tests/bin/build-scratch-perl [RELEASE]      # default 5.36.0.1
 # Downloads a prebuilt perl from skaji/relocatable-perl (RELEASE is its release tag) for
 # this OS and CPU, on macOS or Linux. It's relocatable by design: @INC and the install
@@ -9,7 +9,7 @@ set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 release=${1:-5.36.0.1}
 dest="$here/.scratch-perl"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/bead-scratch-build.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/caravan-scratch-build.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 if [ -e "$dest" ] && ! "$dest/bin/perl" -MConfig -e1 2>/dev/null; then
@@ -36,7 +36,7 @@ if [ ! -e "$dest/bin/perl" ]; then
   mkdir -p "$(dirname "$dest")"
   mv "$tmp/root" "$dest"
 fi
-touch "$dest/.bead-scratch"
+touch "$dest/.caravan-scratch"
 
 # cpanm's testdists `use inc::Module::Install` without bundling inc/, so the perl needs
 # Module::Install installed (as the perl these tests were written on had). Installed with

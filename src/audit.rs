@@ -1,11 +1,11 @@
-//! `bead audit`: cpanfile.snapshot's dists against the CPAN Security Group's
+//! `caravan audit`: cpanfile.snapshot's dists against the CPAN Security Group's
 //! advisories.
 //!
-//! Two feeds, both the CPAN Security Group's, each cached in bead's cache dir. `bead audit`,
+//! Two feeds, both the CPAN Security Group's, each cached in caravan's cache dir. `caravan audit`,
 //! `audit --fix`, `update` and `list --outdated` ask for each again on every run, with the
-//! validators the server sent (a 304 costs a tenth of a second or so); `bead diff` and
-//! `audit --offline` read the cache only. `BEAD_NO_AUDIT=1` turns off the checks other
-//! commands make on the side (update, list --outdated, diff); `bead audit` still runs.
+//! validators the server sent (a 304 costs a tenth of a second or so); `caravan diff` and
+//! `audit --offline` read the cache only. `CARAVAN_NO_AUDIT=1` turns off the checks other
+//! commands make on the side (update, list --outdated, diff); `caravan audit` still runs.
 //!
 //! * the cpan-security-advisory release file (a GitHub release every week or two): every
 //!   advisory, those against C libraries a dist bundles (DBD-SQLite's sqlite, Tk's libpng)
@@ -26,9 +26,9 @@
 //! is checked, not the releases the data lists, so a release newer than the data is still
 //! caught by an open range.
 //!
-//! A project's bead.toml acknowledges single advisories (`[[audit.ignore]]`): an
-//! entry's id isn't reported for any dist, by `bead audit`, `--fix` or the checks other
-//! commands make, and doesn't count toward `bead audit`'s exit status; `bead audit` says
+//! A project's caravan.toml acknowledges single advisories (`[[audit.ignore]]`): an
+//! entry's id isn't reported for any dist, by `caravan audit`, `--fix` or the checks other
+//! commands make, and doesn't count toward `caravan audit`'s exit status; `caravan audit` says
 //! how many it hid, and `--json` lists them. An entry's `until` date is UTC, and its
 //! acknowledgement ends as that date starts: from then on the advisory reports again,
 //! saying the acknowledgement expired. An entry whose id affects no snapshot dist is
@@ -53,10 +53,10 @@ pub enum Fetch {
     CachedOnly,
 }
 
-/// The checks commands other than `bead audit` make on the side (update's report, list
-/// --outdated's notes, diff's section) are on unless BEAD_NO_AUDIT is set.
+/// The checks commands other than `caravan audit` make on the side (update's report, list
+/// --outdated's notes, diff's section) are on unless CARAVAN_NO_AUDIT is set.
 pub fn passive_enabled() -> bool {
-    std::env::var_os("BEAD_NO_AUDIT").is_none_or(|v| v.is_empty() || v == "0")
+    std::env::var_os("CARAVAN_NO_AUDIT").is_none_or(|v| v.is_empty() || v == "0")
 }
 
 #[derive(Clone, Debug)]
@@ -264,7 +264,7 @@ fn load(http: &crate::http::Http, url: &str, file: &Path, fetch: Fetch, what: &s
             Err(e) => eprintln!("! Can't fetch {what} ({url}): {e:#}"),
         }
     }
-    let text = std::fs::read_to_string(file).map_err(|_| Missing(format!("No {what} yet{}", if fetch == Fetch::CachedOnly { " (run `bead audit` once without --offline to fetch it)" } else { "" })))?;
+    let text = std::fs::read_to_string(file).map_err(|_| Missing(format!("No {what} yet{}", if fetch == Fetch::CachedOnly { " (run `caravan audit` once without --offline to fetch it)" } else { "" })))?;
     match serde_json::from_str(&text) {
         Ok(v) => Ok(v),
         Err(e) => {
@@ -298,7 +298,7 @@ impl std::fmt::Display for Missing {
 
 impl std::error::Error for Missing {}
 
-/// An advisory a project's bead.toml acknowledges (`[[audit.ignore]]`)
+/// An advisory a project's caravan.toml acknowledges (`[[audit.ignore]]`)
 #[derive(Clone, Debug)]
 pub struct Ack {
     pub id: String,
@@ -319,7 +319,7 @@ pub struct Data {
     pub missing: Vec<String>,
     /// a feed couldn't be read: stale acknowledgements aren't warned about
     pub partial: bool,
-    /// the project's bead.toml acknowledgements
+    /// the project's caravan.toml acknowledgements
     pub acks: Vec<Ack>,
     /// "YYYY-MM-DD", UTC: what `until` is compared with
     pub today: String,
@@ -341,9 +341,9 @@ pub fn today_utc() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// The advisory data, with the acknowledgements of the project's bead.toml (`toml`): every
+/// The advisory data, with the acknowledgements of the project's caravan.toml (`toml`): every
 /// command that reports advisories gets them here
-pub fn load_data(cache: &Path, fetch: Fetch, toml: Option<&crate::bead_toml::Config>) -> Result<Data> {
+pub fn load_data(cache: &Path, fetch: Fetch, toml: Option<&crate::caravan_toml::Config>) -> Result<Data> {
     let mut data = load_feeds(cache, fetch)?;
     data.acks = toml.map(|c| c.audit_ignore.iter().map(|i| Ack { id: i.id.clone(), reason: i.reason.clone(), until: i.until.clone(), at: c.at(i.line) }).collect()).unwrap_or_default();
     data.today = today_utc();
@@ -356,8 +356,8 @@ fn load_feeds(cache: &Path, fetch: Fetch) -> Result<Data> {
     let fetch = if crate::sources::allowed(crate::sources::Service::Cpansa) { fetch } else { Fetch::CachedOnly };
     let http = crate::http::Http::new();
     let dir = cache.join("audit");
-    let rel_url = std::env::var("BEAD_AUDIT_RELEASE_URL").unwrap_or_else(|_| RELEASE_URL.into());
-    let live_url = std::env::var("BEAD_AUDIT_FEED_URL").unwrap_or_else(|_| LIVE_URL.into());
+    let rel_url = std::env::var("CARAVAN_AUDIT_RELEASE_URL").unwrap_or_else(|_| RELEASE_URL.into());
+    let live_url = std::env::var("CARAVAN_AUDIT_FEED_URL").unwrap_or_else(|_| LIVE_URL.into());
     // both at once: each is a round trip or two even when it hasn't changed
     let (rel, live) = std::thread::scope(|s| {
         let rel = s.spawn(|| load(&http, &rel_url, &dir.join("cpan-security-advisory.json"), fetch, "advisory release file"));
@@ -366,7 +366,7 @@ fn load_feeds(cache: &Path, fetch: Fetch) -> Result<Data> {
     });
     if rel.is_err() && live.is_err() {
         if fetch == Fetch::CachedOnly {
-            return Err(anyhow!("No advisory data cached yet: run `bead audit` once without --offline\n"));
+            return Err(anyhow!("No advisory data cached yet: run `caravan audit` once without --offline\n"));
         }
         return Err(anyhow!("Can't get the advisory data\n"));
     }
@@ -414,7 +414,7 @@ pub struct Hit<'a> {
 }
 
 impl Data {
-    /// The advisories affecting `version` of `dist` that bead.toml doesn't acknowledge, most
+    /// The advisories affecting `version` of `dist` that caravan.toml doesn't acknowledge, most
     /// severe first
     pub fn affecting(&self, dist: &str, version: &str) -> Vec<&Advisory> {
         let mut found = self.affecting_all(dist, version);
@@ -429,18 +429,18 @@ impl Data {
         found
     }
 
-    /// bead.toml's acknowledgement of advisory `id`, while in effect (before its `until`)
+    /// caravan.toml's acknowledgement of advisory `id`, while in effect (before its `until`)
     pub fn acknowledged(&self, id: &str) -> Option<&Ack> {
         self.acks.iter().find(|a| a.id == id && a.until.as_ref().is_none_or(|u| self.today < *u))
     }
 
-    /// bead.toml's acknowledgement of advisory `id`, once its `until` has come
+    /// caravan.toml's acknowledgement of advisory `id`, once its `until` has come
     pub fn expired(&self, id: &str) -> Option<&Ack> {
         self.acks.iter().find(|a| a.id == id && a.until.as_ref().is_some_and(|u| self.today >= *u))
     }
 }
 
-/// A snapshot dist's advisory that bead.toml acknowledges
+/// A snapshot dist's advisory that caravan.toml acknowledges
 pub struct Acked<'a> {
     pub dist: String,
     pub version: String,
@@ -449,7 +449,7 @@ pub struct Acked<'a> {
     pub ack: &'a Ack,
 }
 
-/// The snapshot's advisories bead.toml acknowledges, and the acknowledgements whose id
+/// The snapshot's advisories caravan.toml acknowledges, and the acknowledgements whose id
 /// affects no snapshot dist (none when a feed couldn't be read: the id may be in it)
 pub fn acknowledged<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) -> (Vec<Acked<'a>>, Vec<&'a Ack>) {
     let mut acked = vec![];
@@ -472,7 +472,7 @@ pub fn acknowledged<'a>(data: &'a Data, snapshot: &crate::snapshot::Snapshot) ->
     (acked, stale)
 }
 
-/// `bead audit`'s line for the advisories bead.toml hid, and a warning for each stale entry
+/// `caravan audit`'s line for the advisories caravan.toml hid, and a warning for each stale entry
 pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot) -> Option<String> {
     let (acked, stale) = acknowledged(data, snapshot);
     for k in stale {
@@ -483,7 +483,7 @@ pub fn acknowledged_report(data: &Data, snapshot: &crate::snapshot::Snapshot) ->
     }
     let n = acked.len();
     let ids: Vec<String> = acked.iter().map(|a| format!("{} ({} {})", a.advisory.id, a.dist, a.version)).collect();
-    Some(format!("{n} advisor{} acknowledged in bead.toml: {}", if n == 1 { "y" } else { "ies" }, ids.join(", ")))
+    Some(format!("{n} advisor{} acknowledged in caravan.toml: {}", if n == 1 { "y" } else { "ies" }, ids.join(", ")))
 }
 
 /// A snapshot dist's name and version (`SnapshotDist::info`)
@@ -523,7 +523,7 @@ pub fn count(advisories: &[&Advisory]) -> String {
     format!("{n} advisor{} ({})", if n == 1 { "y" } else { "ies" }, parts.join(", "))
 }
 
-/// `bead audit [--json] [--offline]`: Ok(true) when a dist is affected
+/// `caravan audit [--json] [--offline]`: Ok(true) when a dist is affected
 pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, json_out: bool) -> Result<bool> {
     for m in &data.missing {
         eprintln!("! {m}: checking with the other source only");
@@ -564,7 +564,7 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, json_out: bool) ->
                 println!("    {r}");
             }
             if let Some(k) = data.expired(&a.id) {
-                println!("    its acknowledgement in bead.toml expired on {}", k.until.as_deref().unwrap_or_default());
+                println!("    its acknowledgement in caravan.toml expired on {}", k.until.as_deref().unwrap_or_default());
             }
         }
     }
@@ -591,7 +591,7 @@ pub fn run(snapshot: &crate::snapshot::Snapshot, data: &Data, json_out: bool) ->
     Ok(!hits.is_empty())
 }
 
-/// `bead debug audit-match FILE`: for each dist in a release file and each release version
+/// `caravan debug audit-match FILE`: for each dist in a release file and each release version
 /// it lists, the advisories that affect it, by the rules above (tests/audit-diff compares
 /// these with CPAN::Audit's).
 pub fn debug_match(file: &PathBuf) -> Result<()> {
@@ -718,7 +718,7 @@ mod tests {
             references: vec![],
             source: "release",
         };
-        let ack = |id: &str, until: Option<&str>| Ack { id: id.into(), reason: "r".into(), until: until.map(String::from), at: "bead.toml:1".into() };
+        let ack = |id: &str, until: Option<&str>| Ack { id: id.into(), reason: "r".into(), until: until.map(String::from), at: "caravan.toml:1".into() };
         let data = Data {
             advisories: [("Foo".to_string(), vec![adv("A"), adv("B"), adv("C")])].into_iter().collect(),
             acks: vec![ack("A", None), ack("B", Some("2027-06-30")), ack("C", Some("2027-06-29"))],

@@ -3,7 +3,7 @@
 # or the tool's arguments; text after a tab is a note and ignored; # starts a comment),
 # $JOBS pairs at a time (default 3: six installs). TOOL is cpanm, cpm or carton.
 # The pinned mirror (tests/diff/mirror) has to be running. The environment variables are
-# pair's: PERL, TEST=1, FRESH=1, MIRROR, BEAD, CPANM, CPM, CARTON, KEEP=1, TIMEOUT.
+# pair's: PERL, TEST=1, FRESH=1, MIRROR, CARAVAN, CPANM, CPM, CARTON, KEEP=1, TIMEOUT.
 #
 # A target that already has a result in OUT is skipped, so an interrupted run picks up
 # where it stopped; REDO=1 runs them all again.

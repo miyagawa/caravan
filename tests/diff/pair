@@ -1,11 +1,11 @@
 #!/usr/bin/env perl
-# pair OUT TOOL TARGET...: install TARGET with the real TOOL (side a) and with bead's
+# pair OUT TOOL TARGET...: install TARGET with the real TOOL (side a) and with caravan's
 # front end for it (side b), both at once, and compare what they did. For tests/diff/corpus.
 #
 # TOOL:
-#   cpanm   cpanm -L a/l TARGET            against  bead cpanm -L b/l TARGET
-#   cpm     cpm install -L a/l TARGET      against  bead cpm install -L b/l TARGET
-#   carton  carton install                 against  bead carton install, each in its own
+#   cpanm   cpanm -L a/l TARGET            against  caravan cpanm -L b/l TARGET
+#   cpm     cpm install -L a/l TARGET      against  caravan cpm install -L b/l TARGET
+#   carton  carton install                 against  caravan carton install, each in its own
 #           project dir (a/p, b/p). TARGET is a module, with an optional version range
 #           ("Plack", "Plack@1.0050", "Moo~>= 2, < 3"), written to the cpanfile, or a
 #           cpanfile's path, copied.
@@ -17,7 +17,7 @@
 # Tests are off unless TEST=1. Each side runs under `ulimit -u` and tests/bin/thread-guard,
 # and is killed after $TIMEOUT seconds (default 2400).
 #
-# bead's home and download cache (and cpm's home) are shared by every pair in OUT, as a
+# caravan's home and download cache (and cpm's home) are shared by every pair in OUT, as a
 # user's are; FRESH=1 gives each pair its own.
 #
 # Compared: the exit statuses; the libs, with tests/diff/compare; for carton, the
@@ -50,7 +50,7 @@ sub which { my $n = shift; for (split /:/, $ENV{PATH}) { return "$_/$n" if -x "$
 my $perl = $ENV{PERL} || which("perl") or die "no perl\n";
 chomp($perl = `$perl -e 'print \$^X'`);    # the perl itself, not a shim
 my $perlbin = dirname($perl);
-my $bead = $ENV{BEAD} || "$root/target/release/bead";
+my $caravan = $ENV{CARAVAN} || "$root/target/release/caravan";
 my $mirror = $ENV{MIRROR} || "http://127.0.0.1:8377";
 my $test = $ENV{TEST} ? 1 : 0;
 my $timeout = $ENV{TIMEOUT} || 2400;
@@ -70,14 +70,14 @@ my $shared = $ENV{FRESH} ? "$dir/shared" : "$out/shared";
 make_path("$dir/a", "$dir/b", "$shared/home", "$shared/empty");
 
 my %base = (
-    PATH => join(":", $perlbin, grep { !m{/(?:\.plenv|perl5|\.bead|\.cargo)/} && !m{^\Q$ENV{HOME}\E/} } split /:/, $ENV{PATH}),
+    PATH => join(":", $perlbin, grep { !m{/(?:\.plenv|perl5|\.caravan|\.cargo)/} && !m{^\Q$ENV{HOME}\E/} } split /:/, $ENV{PATH}),
     HOME => "$shared/home",
     TMPDIR => $ENV{TMPDIR} // "/tmp",
     LANG => "en_US.UTF-8",
     USER => $ENV{USER} // "nobody",
-    BEAD_HOME => "$shared/bead-home",
-    BEAD_CACHE_DIR => "$shared/bead-cache",
-    BEAD_DISTROPREFS => "$shared/empty",
+    CARAVAN_HOME => "$shared/caravan-home",
+    CARAVAN_CACHE_DIR => "$shared/caravan-cache",
+    CARAVAN_DISTROPREFS => "$shared/empty",
 );
 
 # each side: [ env, cwd, command ], and where its lib and snapshot are
@@ -85,7 +85,7 @@ my(%side, %lib);
 for my $s (qw(a b)) {
     my $d = "$dir/$s";
     my %env = (%base, PERL_CPANM_HOME => "$d/cpanm-home");
-    my @front = $s eq 'a' ? ($perl, $script) : ($bead, $tool);
+    my @front = $s eq 'a' ? ($perl, $script) : ($caravan, $tool);
     if ($tool eq 'cpanm') {
         $lib{$s} = "$d/l";
         $side{$s} = [ \%env, $d, [ @front, "-L", "$d/l", ($test ? () : "-n"), "--mirror", $mirror, "--mirror-only", @target ] ];
@@ -145,9 +145,9 @@ while (keys %pid) {
     sleep 0.1;
 }
 
-# bead carton writes no .packlist and no local/cache, and marks a finished rollout
+# caravan carton writes no .packlist and no local/cache, and marks a finished rollout
 # (docs/DESIGN.md, "Known differences")
-my @ignore = $tool eq 'carton' ? map { ("--ignore", $_) } '^cache/', '/\.packlist$', '^\.bead-rollout$' : ();
+my @ignore = $tool eq 'carton' ? map { ("--ignore", $_) } '^cache/', '/\.packlist$', '^\.caravan-rollout$' : ();
 open my $out_fh, '-|', $^X, "$here/compare", "--json", @ignore, $lib{a}, $lib{b} or die "compare: $!";
 my $cmp = decode_json(do { local $/; <$out_fh> });
 close $out_fh;

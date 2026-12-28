@@ -1,6 +1,6 @@
 //! The project a main CLI command works on, and how it installs: one value per install,
 //! handed to `project::run_from_main_cli` and down from there, instead of process-wide settings.
-//! A process can run more than one install (`bead run` installs the project, then the
+//! A process can run more than one install (`caravan run` installs the project, then the
 //! environment `--with` adds on top of it; a script's environment; a tool's), each with
 //! its own.
 
@@ -11,44 +11,44 @@ use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Default)]
 pub(crate) struct Ctx {
-    /// the project's root (`find_project`), where `.bead/` lives and where `.perl-version`
+    /// the project's root (`find_project`), where `.caravan/` lives and where `.perl-version`
     /// is looked for; None: the current directory (the carmel and carton front ends)
     pub(crate) root: Option<PathBuf>,
     /// the cpanfile named (`--cpanfile FILE`), absolute; None: the
     /// root's `cpanfile`
     pub(crate) cpanfile: Option<PathBuf>,
-    /// the project's bead.toml, for a main CLI project command (empty when there's none): its
-    /// settings and the BEAD_ variables only it reads (BEAD_FEATURES). None: the
+    /// the project's caravan.toml, for a main CLI project command (empty when there's none): its
+    /// settings and the CARAVAN_ variables only it reads (CARAVAN_FEATURES). None: the
     /// front ends, scripts' and tools' environments, which read neither
-    pub(crate) toml: Option<Arc<crate::bead_toml::Config>>,
+    pub(crate) toml: Option<Arc<crate::caravan_toml::Config>>,
     /// what the engine, perl selection and the picker read (`disable`, `perl.download`, the
-    /// cooldown): the project's bead.toml under the command line and the environment, for a
+    /// cooldown): the project's caravan.toml under the command line and the environment, for a
     /// main CLI project; the command line and the environment alone (`Settings::env`) for
     /// the rest. Handed to the engine as `Options::settings`.
     pub(crate) settings: crate::settings::Settings,
-    /// `bead install`'s build options
+    /// `caravan install`'s build options
     pub(crate) opts: ProjectOpts,
-    /// bead install --cached: everything comes from vendor/cache
+    /// caravan install --cached: everything comes from vendor/cache
     pub(crate) cached: bool,
-    /// bead package --cached: vendor/cache gets only what the download cache has
+    /// caravan package --cached: vendor/cache gets only what the download cache has
     pub(crate) package_cached: bool,
-    /// bead install --local: copy the project's modules into its local/ once it's resolved
+    /// caravan install --local: copy the project's modules into its local/ once it's resolved
     pub(crate) rollout_local: bool,
-    /// where `.perl-version` is looked for, when it isn't the root: the environment `bead run
+    /// where `.perl-version` is looked for, when it isn't the root: the environment `caravan run
     /// --with` adds to a project runs with the project's perl
     pub(crate) pin_root: Option<PathBuf>,
     /// the project whose `vendor/prefs` the builds follow, when it isn't the cpanfile's
-    /// directory: the environment `bead run --with` adds to a project builds as the project does
+    /// directory: the environment `caravan run --with` adds to a project builds as the project does
     pub(crate) prefs_root: Option<PathBuf>,
-    /// `bead run --with` in a project: the versions the environment must keep, the
+    /// `caravan run --with` in a project: the versions the environment must keep, the
     /// project's snapshot's (hard pins)
     pub(crate) locked: Option<Arc<Locked>>,
-    /// `bead run` checked (and installed) the project already: its exec needn't say it's
+    /// `caravan run` checked (and installed) the project already: its exec needn't say it's
     /// out of date
     pub(crate) prepared: bool,
     /// a command that reads the installed project (list, info, tree, look, package,
     /// test-deps): its builds are the pure-Perl or compiled ones env.json records, however
-    /// that was chosen, not what the environment and bead.toml would choose now
+    /// that was chosen, not what the environment and caravan.toml would choose now
     pub(crate) as_installed: bool,
     /// worked out once per install: the features installed and where they came from
     pub(crate) features: OnceLock<(Vec<String>, &'static str)>,
@@ -69,16 +69,16 @@ pub(crate) struct PurePerl {
     pub(crate) on: bool,
     /// where it came from, as env.json's `pure_perl_from` records it: PURE_PERL_EXPLICIT
     /// (the command line, or kept from the install that chose it), "PERL_MM_OPT",
-    /// "PERL_MB_OPT", "BEAD_PURE_PERL", "bead.toml", or "default" (off)
+    /// "PERL_MB_OPT", "CARAVAN_PURE_PERL", "caravan.toml", or "default" (off)
     pub(crate) from: &'static str,
 }
 
 /// env.json's `pure_perl_from` for a choice made on the command line: it stays until the
-/// next `bead install` chooses again, as an explicit feature selection does
+/// next `caravan install` chooses again, as an explicit feature selection does
 pub(crate) const PURE_PERL_EXPLICIT: &str = "explicit";
 
 /// The shell's pure-Perl request: PUREPERL_ONLY=1 in PERL_MM_OPT or --pureperl-only in
-/// PERL_MB_OPT (which bead replaces for its builds), named by the variable that has it
+/// PERL_MB_OPT (which caravan replaces for its builds), named by the variable that has it
 pub(crate) fn shell_pure_perl() -> Option<&'static str> {
     let has = |var: &str, word: &str| std::env::var(var).is_ok_and(|o| o.split_whitespace().any(|w| w == word));
     if has("PERL_MM_OPT", "PUREPERL_ONLY=1") {
@@ -95,8 +95,8 @@ pub(crate) fn pure_perl_source(from: &str) -> &'static str {
     match from {
         "PERL_MM_OPT" => "PERL_MM_OPT's PUREPERL_ONLY=1",
         "PERL_MB_OPT" => "PERL_MB_OPT's --pureperl-only",
-        "BEAD_PURE_PERL" => "BEAD_PURE_PERL",
-        "bead.toml" => "bead.toml's pure-perl",
+        "CARAVAN_PURE_PERL" => "CARAVAN_PURE_PERL",
+        "caravan.toml" => "caravan.toml's pure-perl",
         PURE_PERL_EXPLICIT => "--pure-perl",
         _ => "the default",
     }
@@ -109,8 +109,8 @@ pub(crate) fn recorded_pure_perl(env: &serde_json::Value) -> PurePerl {
         Some(PURE_PERL_EXPLICIT) => PURE_PERL_EXPLICIT,
         Some("PERL_MM_OPT") => "PERL_MM_OPT",
         Some("PERL_MB_OPT") => "PERL_MB_OPT",
-        Some("BEAD_PURE_PERL") => "BEAD_PURE_PERL",
-        Some("bead.toml") => "bead.toml",
+        Some("CARAVAN_PURE_PERL") => "CARAVAN_PURE_PERL",
+        Some("caravan.toml") => "caravan.toml",
         _ => "default",
     };
     PurePerl { on: env["pure_perl"].as_bool().unwrap_or(false), from }
@@ -206,20 +206,20 @@ impl Held {
     }
 }
 
-/// What a conflict with the project's versions says to do, for `bead run --with`
+/// What a conflict with the project's versions says to do, for `caravan run --with`
 pub(crate) fn held_hint(snapshot_name: &str) -> String {
-    format!("bead run --with adds to the project without changing its versions ({snapshot_name}); to let them change, add the module to the project with `bead add`.")
+    format!("caravan run --with adds to the project without changing its versions ({snapshot_name}); to let them change, add the module to the project with `caravan add`.")
 }
 
 impl Ctx {
     /// A project at `root`, with the cpanfile named for the run (if any)
-    pub(crate) fn project_at(root: &Path, cpanfile: Option<PathBuf>, toml: Option<crate::bead_toml::Config>) -> Ctx {
-        let toml = toml.unwrap_or_else(|| crate::bead_toml::Config { path: root.join(crate::bead_toml::NAME), ..Default::default() });
+    pub(crate) fn project_at(root: &Path, cpanfile: Option<PathBuf>, toml: Option<crate::caravan_toml::Config>) -> Ctx {
+        let toml = toml.unwrap_or_else(|| crate::caravan_toml::Config { path: root.join(crate::caravan_toml::NAME), ..Default::default() });
         let toml = Arc::new(toml);
         Ctx { root: Some(root.to_path_buf()), cpanfile, settings: crate::settings::Settings::project(toml.clone()), toml: Some(toml), ..Default::default() }
     }
 
-    /// A hidden environment's (a script's, a tool's): its own cpanfile at `dir`, no bead.toml
+    /// A hidden environment's (a script's, a tool's): its own cpanfile at `dir`, no caravan.toml
     pub(crate) fn env_at(dir: &Path) -> Ctx {
         Ctx { root: Some(dir.to_path_buf()), ..Default::default() }
     }
@@ -240,7 +240,7 @@ impl Ctx {
         self.pin_root.as_deref().or(self.root.as_deref())
     }
 
-    pub(crate) fn toml(&self) -> Option<&crate::bead_toml::Config> {
+    pub(crate) fn toml(&self) -> Option<&crate::caravan_toml::Config> {
         self.toml.as_deref()
     }
 
@@ -260,46 +260,46 @@ impl Ctx {
 
     /// A switch from the environment, for `pick`
     fn env_bool(var: &str) -> Option<(bool, String)> {
-        crate::bead_toml::env_bool(var).map(|b| (b, var.to_string()))
+        crate::caravan_toml::env_bool(var).map(|b| (b, var.to_string()))
     }
 
-    /// A bead.toml setting, for `pick`
-    fn file<T: Clone>(&self, get: impl Fn(&crate::bead_toml::Config) -> &Option<crate::bead_toml::Setting<T>>) -> Option<(T, String)> {
+    /// A caravan.toml setting, for `pick`
+    fn file<T: Clone>(&self, get: impl Fn(&crate::caravan_toml::Config) -> &Option<crate::caravan_toml::Setting<T>>) -> Option<(T, String)> {
         self.toml().and_then(|c| c.layer(get(c)))
     }
 
     /// Whether installs pin the dependencies' test requirements in cpanfile.snapshot:
-    /// BEAD_LOCK_TEST_DEPS, else bead.toml's `lock-test-deps`, else not. A main CLI
-    /// project's only: a script's environment and the one `bead run --with` adds to a
-    /// project (which reads the project's bead.toml) never do.
+    /// CARAVAN_LOCK_TEST_DEPS, else caravan.toml's `lock-test-deps`, else not. A main CLI
+    /// project's only: a script's environment and the one `caravan run --with` adds to a
+    /// project (which reads the project's caravan.toml) never do.
     pub(crate) fn lock_test_deps(&self) -> bool {
         *self.lock_test_deps.get_or_init(|| {
             if self.toml.is_none() || self.locked.is_some() {
                 return false;
             }
-            crate::bead_toml::pick("install.lock-test-deps", true, [Self::env_bool("BEAD_LOCK_TEST_DEPS"), self.file(|c| &c.lock_test_deps)], false, bool::to_string)
+            crate::caravan_toml::pick("install.lock-test-deps", true, [Self::env_bool("CARAVAN_LOCK_TEST_DEPS"), self.file(|c| &c.lock_test_deps)], false, bool::to_string)
         })
     }
 
-    /// BEAD_TEST used to turn on dependency tests in a main CLI project install. A project
+    /// CARAVAN_TEST used to turn on dependency tests in a main CLI project install. A project
     /// install runs none now, so one left set gets a warning, once a run: a CI job that
     /// sets it would otherwise stop testing without a word
-    pub(crate) fn warn_bead_test(&self) {
+    pub(crate) fn warn_caravan_test(&self) {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        if self.toml.is_some() && std::env::var_os("BEAD_TEST").is_some_and(|v| !v.is_empty()) {
-            ONCE.call_once(|| crate::event::warn("warning: BEAD_TEST is ignored: bead install doesn't run dependencies' tests; run bead test-deps"));
+        if self.toml.is_some() && std::env::var_os("CARAVAN_TEST").is_some_and(|v| !v.is_empty()) {
+            ONCE.call_once(|| crate::event::warn("warning: CARAVAN_TEST is ignored: caravan install doesn't run dependencies' tests; run caravan test-deps"));
         }
     }
 
-    /// The features a project inherits, as given: BEAD_FEATURES (a main CLI project command),
-    /// else bead.toml's `features`, else none; and where they came from (None: the default)
+    /// The features a project inherits, as given: CARAVAN_FEATURES (a main CLI project command),
+    /// else caravan.toml's `features`, else none; and where they came from (None: the default)
     pub(crate) fn inherited_features(&self) -> (Vec<String>, Option<String>) {
         if self.toml.is_some()
-            && let Some(mut l) = crate::bead_toml::env_list("BEAD_FEATURES")
+            && let Some(mut l) = crate::caravan_toml::env_list("CARAVAN_FEATURES")
         {
             l.sort();
             l.dedup();
-            return (l, Some("BEAD_FEATURES".into()));
+            return (l, Some("CARAVAN_FEATURES".into()));
         }
         match self.file(|c| &c.features) {
             Some((l, at)) => (l, Some(at)),
@@ -309,32 +309,32 @@ impl Ctx {
 
     /// What an inherited feature selection follows, as a message names it
     pub(crate) fn features_source(&self) -> String {
-        if self.toml.is_some() && std::env::var_os("BEAD_FEATURES").is_some() { "BEAD_FEATURES".into() } else { format!("{}'s features", crate::bead_toml::NAME) }
+        if self.toml.is_some() && std::env::var_os("CARAVAN_FEATURES").is_some() { "CARAVAN_FEATURES".into() } else { format!("{}'s features", crate::caravan_toml::NAME) }
     }
 
-    /// The prefs directories read after the project's vendor/prefs: BEAD_DISTROPREFS (a colon
-    /// list), else bead.toml's `distroprefs`, else none
+    /// The prefs directories read after the project's vendor/prefs: CARAVAN_DISTROPREFS (a colon
+    /// list), else caravan.toml's `distroprefs`, else none
     pub(crate) fn distroprefs(&self) -> &[PathBuf] {
         self.distroprefs.get_or_init(|| {
-            let env = std::env::var_os("BEAD_DISTROPREFS").map(|e| (crate::distroprefs::split(&e), "BEAD_DISTROPREFS".to_string()));
-            crate::bead_toml::pick("install.distroprefs", self.toml.is_some(), [env, self.file(|c| &c.distroprefs)], vec![], |l| crate::bead_toml::show_list(l))
+            let env = std::env::var_os("CARAVAN_DISTROPREFS").map(|e| (crate::distroprefs::split(&e), "CARAVAN_DISTROPREFS".to_string()));
+            crate::caravan_toml::pick("install.distroprefs", self.toml.is_some(), [env, self.file(|c| &c.distroprefs)], vec![], |l| crate::caravan_toml::show_list(l))
         })
     }
 
     /// Whether a failure prints the end of its build log: --show-logs / --no-show-logs, else
-    /// BEAD_SHOW_LOGS, else bead.toml's `show-logs`; None: as `log::print_failures` decides
+    /// CARAVAN_SHOW_LOGS, else caravan.toml's `show-logs`; None: as `log::print_failures` decides
     pub(crate) fn show_logs(&self) -> Option<bool> {
         *self.show_logs.get_or_init(|| {
             let some = |l: Option<(bool, String)>| l.map(|(b, f)| (Some(b), f));
             let cli = self.opts.show_logs.map(|b| (b, if b { "--show-logs" } else { "--no-show-logs" }.to_string()));
-            crate::bead_toml::pick("install.show-logs", self.toml.is_some(), [some(cli), some(Self::env_bool("BEAD_SHOW_LOGS")), some(self.file(|c| &c.show_logs))], None, |v| v.map_or("auto".to_string(), |b| b.to_string()))
+            crate::caravan_toml::pick("install.show-logs", self.toml.is_some(), [some(cli), some(Self::env_bool("CARAVAN_SHOW_LOGS")), some(self.file(|c| &c.show_logs))], None, |v| v.map_or("auto".to_string(), |b| b.to_string()))
         })
     }
 
     /// Whether the install takes pure-Perl builds: --pure-perl / --no-pure-perl, else (but on
-    /// `bead install`, which chooses again) what the last install chose on the command line,
-    /// else BEAD_PURE_PERL, else the shell's PUREPERL_ONLY=1 / --pureperl-only, else
-    /// bead.toml's `pure-perl`, else off. BEAD_PURE_PERL and bead.toml are a main CLI
+    /// `caravan install`, which chooses again) what the last install chose on the command line,
+    /// else CARAVAN_PURE_PERL, else the shell's PUREPERL_ONLY=1 / --pureperl-only, else
+    /// caravan.toml's `pure-perl`, else off. CARAVAN_PURE_PERL and caravan.toml are a main CLI
     /// project's only; the shell's variables count for the front ends too.
     pub(crate) fn pure_perl(&self) -> &PurePerl {
         self.pure_perl.get_or_init(|| {
@@ -353,25 +353,25 @@ impl Ctx {
                 None
             };
             let cli = self.opts.pure_perl.map(|b| ((b, PURE_PERL_EXPLICIT), if b { "--pure-perl" } else { "--no-pure-perl" }.to_string()));
-            let keep = kept.as_ref().map(|k| ((k.on, PURE_PERL_EXPLICIT), "chosen by an earlier bead install, in env.json".to_string()));
-            let (on, from) = crate::bead_toml::pick("install.pure-perl", self.toml.is_some(), [cli, keep, self.inherited_pure_perl_layer()], (false, "default"), |(b, _)| b.to_string());
+            let keep = kept.as_ref().map(|k| ((k.on, PURE_PERL_EXPLICIT), "chosen by an earlier caravan install, in env.json".to_string()));
+            let (on, from) = crate::caravan_toml::pick("install.pure-perl", self.toml.is_some(), [cli, keep, self.inherited_pure_perl_layer()], (false, "default"), |(b, _)| b.to_string());
             PurePerl { on, from }
         })
     }
 
-    /// The pure-Perl setting a project inherits, below the command line: BEAD_PURE_PERL, the
-    /// shell's PUREPERL_ONLY=1 / --pureperl-only, bead.toml's `pure-perl`
+    /// The pure-Perl setting a project inherits, below the command line: CARAVAN_PURE_PERL, the
+    /// shell's PUREPERL_ONLY=1 / --pureperl-only, caravan.toml's `pure-perl`
     fn inherited_pure_perl_layer(&self) -> Option<((bool, &'static str), String)> {
-        // bead's own variable first: BEAD_PURE_PERL=0 turns the shell's PUREPERL_ONLY off
+        // caravan's own variable first: CARAVAN_PURE_PERL=0 turns the shell's PUREPERL_ONLY off
         if self.toml.is_some()
-            && let Some(b) = crate::bead_toml::env_bool("BEAD_PURE_PERL")
+            && let Some(b) = crate::caravan_toml::env_bool("CARAVAN_PURE_PERL")
         {
-            return Some(((b, "BEAD_PURE_PERL"), "BEAD_PURE_PERL".to_string()));
+            return Some(((b, "CARAVAN_PURE_PERL"), "CARAVAN_PURE_PERL".to_string()));
         }
         if let Some(var) = shell_pure_perl() {
             return Some(((true, var), var.to_string()));
         }
-        self.file(|c| &c.pure_perl).map(|(b, at)| ((b, "bead.toml"), at))
+        self.file(|c| &c.pure_perl).map(|(b, at)| ((b, "caravan.toml"), at))
     }
 
     /// What a project inherits now (`inherited_pure_perl_layer`): on or off, and from where
@@ -379,9 +379,9 @@ impl Ctx {
         self.inherited_pure_perl_layer().map(|(v, _)| v).unwrap_or((false, "default"))
     }
 
-    /// Whether bead exec and bead run keep the shell's PERL5LIB: BEAD_KEEP_PERL5LIB, else
-    /// bead.toml's `exec.keep-perl5lib`, else not
+    /// Whether caravan exec and caravan run keep the shell's PERL5LIB: CARAVAN_KEEP_PERL5LIB, else
+    /// caravan.toml's `exec.keep-perl5lib`, else not
     pub(crate) fn keep_perl5lib(&self) -> bool {
-        *self.keep_perl5lib.get_or_init(|| crate::bead_toml::pick("exec.keep-perl5lib", self.toml.is_some(), [Self::env_bool("BEAD_KEEP_PERL5LIB"), self.file(|c| &c.keep_perl5lib)], false, bool::to_string))
+        *self.keep_perl5lib.get_or_init(|| crate::caravan_toml::pick("exec.keep-perl5lib", self.toml.is_some(), [Self::env_bool("CARAVAN_KEEP_PERL5LIB"), self.file(|c| &c.keep_perl5lib)], false, bool::to_string))
     }
 }

@@ -83,10 +83,10 @@ fn current_dist() -> Option<Arc<DistLog>> {
 }
 
 /// Report the failed steps at the end of a run (event::Event::Failures): their log tails when
-/// BEAD_SHOW_LOGS is 1 (0 hides them), or by default when stderr isn't a terminal (CI) or the
+/// CARAVAN_SHOW_LOGS is 1 (0 hides them), or by default when stderr isn't a terminal (CI) or the
 /// status line replaced the step lines, and it isn't 0. `force` overrides both.
 pub fn print_failures(force: Option<bool>, settings: &crate::settings::Settings) {
-    let tails = force.or_else(|| crate::bead_toml::env_bool("BEAD_SHOW_LOGS")).unwrap_or_else(|| !std::io::IsTerminal::is_terminal(&std::io::stderr()) || crate::event::LIVE_USED.load(std::sync::atomic::Ordering::Relaxed));
+    let tails = force.or_else(|| crate::caravan_toml::env_bool("CARAVAN_SHOW_LOGS")).unwrap_or_else(|| !std::io::IsTerminal::is_terminal(&std::io::stderr()) || crate::event::LIVE_USED.load(std::sync::atomic::Ordering::Relaxed));
     let mut failures = take_failures();
     // a second resolve pass builds a failed dist again: its tail was shown already
     {
@@ -406,7 +406,7 @@ pub fn mask_uri_passwords(s: &str) -> String {
                 continue;
             }
             let scheme = out[..out.len() - 3].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '.' || c == '-')).next().unwrap_or("");
-            // bead's git+https://TOKEN@host/repo.git target
+            // caravan's git+https://TOKEN@host/repo.git target
             let scheme = scheme.strip_prefix("git+").unwrap_or(scheme);
             if !userinfo.is_empty() && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
                 out.push_str("*****");
@@ -504,11 +504,11 @@ fn token_like(v: &str) -> bool {
 }
 
 /// The environment variables that change what a run does, for build.log's header (cpanminus
-/// #495): bead's, the front ends' (PERL_CPANM_OPT and the rest) and the build tools' and
+/// #495): caravan's, the front ends' (PERL_CPANM_OPT and the rest) and the build tools' and
 /// local::lib's. A name that says it holds a secret, or a value that looks like one, is
 /// listed without its value; URLs lose their userinfo.
 pub fn env_for_log(vars: impl Iterator<Item = (String, String)>) -> Vec<String> {
-    const PREFIXES: &[&str] = &["BEAD_", "PERL_CPANM_", "PERL_CPM_", "PERL_CARTON_", "PERL_CARMEL_"];
+    const PREFIXES: &[&str] = &["CARAVAN_", "PERL_CPANM_", "PERL_CPM_", "PERL_CARTON_", "PERL_CARMEL_"];
     const NAMES: &[&str] = &["PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT", "PERL5LIB", "PERL5OPT"];
     const SECRET: &[&str] = &["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "KEY"];
     let mut out: Vec<String> = vars
@@ -552,15 +552,15 @@ mod tests {
         assert_eq!(strip_userinfo("https://alice:pw@pan/?token=t0k#f x"), "https://pan/?token=*****#***** x");
         let env = [
             ("PERL_CPANM_OPT", "--notest --mirror http://u:p@m/"),
-            ("BEAD_GITHUB_TOKEN", "x"),
-            ("BEAD_DISABLE", "make-j"),
-            ("BEAD_COOLDOWN_EXEMPT", "ghp_0123456789abcdefghijABCDEFGHIJ"),
+            ("CARAVAN_GITHUB_TOKEN", "x"),
+            ("CARAVAN_DISABLE", "make-j"),
+            ("CARAVAN_COOLDOWN_EXEMPT", "ghp_0123456789abcdefghijABCDEFGHIJ"),
             ("HOME", "/home/me"),
             ("PERL_MM_OPT", "INSTALL_BASE=/x"),
         ];
         assert_eq!(
             env_for_log(env.iter().map(|(k, v)| (k.to_string(), v.to_string()))),
-            vec!["BEAD_COOLDOWN_EXEMPT (value not shown)", "BEAD_DISABLE=make-j", "BEAD_GITHUB_TOKEN (value not shown)", "PERL_CPANM_OPT=--notest --mirror http://m/", "PERL_MM_OPT=INSTALL_BASE=/x"]
+            vec!["CARAVAN_COOLDOWN_EXEMPT (value not shown)", "CARAVAN_DISABLE=make-j", "CARAVAN_GITHUB_TOKEN (value not shown)", "PERL_CPANM_OPT=--notest --mirror http://m/", "PERL_MM_OPT=INSTALL_BASE=/x"]
         );
     }
 

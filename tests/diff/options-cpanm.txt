@@ -17,7 +17,7 @@
 --skip-satisfied Try::Tiny	skip satisfied
 --skip-installed Try::Tiny	skip installed
 --no-skip-installed Try::Tiny	don't skip installed
---force Bead::DiffTest::FailBuild	force a failing build
+--force Caravan::DiffTest::FailBuild	force a failing build
 --with-feature sqlite Jifty::DBI	a named feature
 --with-all-features MooseX::Storage	all features
 --with-all-features Module::Build	all features, Module::Build

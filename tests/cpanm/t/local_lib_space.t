@@ -2,7 +2,7 @@
 # path in PERL_MM_OPT), not into the directory named by DIR's first word
 use strict;
 use Test::More;
-use Bead::Test::Cpanm;
+use Caravan::Test::Cpanm;
 
 my $lib = "$ENV{PERL_CPANM_HOME}/my lib";
 my(undef, $err, $exit) = run '-L', $lib, './testdist/Foo-MakeMaker';

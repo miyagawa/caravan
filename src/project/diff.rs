@@ -1,10 +1,10 @@
-//! `bead diff` and `carmel diff`: what changed between two snapshots, in the dists, their Changes and their code.
+//! `caravan diff` and `carmel diff`: what changed between two snapshots, in the dists, their Changes and their code.
 
 use super::*;
 
 impl App {
 
-    /// `bead diff [REF | OLD NEW] [--no-changes]`: what changed in cpanfile.snapshot since
+    /// `caravan diff [REF | OLD NEW] [--no-changes]`: what changed in cpanfile.snapshot since
     /// git's HEAD (or REF, or between two snapshot files), and for each upgraded or
     /// downgraded dist, what its changelog adds.
     pub(super) fn cmd_diff(&self, args: &[String]) -> Result<()> {
@@ -25,7 +25,7 @@ impl App {
             [] => (self.git_snapshot("HEAD")?, Snapshot::load(&self.snapshot_path())?, "HEAD".to_string()),
             [r] => (self.git_snapshot(r)?, Snapshot::load(&self.snapshot_path())?, r.clone()),
             [a, b] => (Snapshot::load(Path::new(a))?, Snapshot::load(Path::new(b))?, a.clone()),
-            _ => bail!("Usage: bead diff [REF | OLD.snapshot NEW.snapshot] [--no-changes] [--code[=MODULE,...]]\n"),
+            _ => bail!("Usage: caravan diff [REF | OLD.snapshot NEW.snapshot] [--no-changes] [--code[=MODULE,...]]\n"),
         };
         let changes = snapshot_changes(&old, &new);
         if changes.is_empty() {
@@ -38,7 +38,7 @@ impl App {
         for c in &changes {
             println!("{}", c.summary());
         }
-        // the cache only, and nothing said when there's none (BEAD_NO_AUDIT=1: no section)
+        // the cache only, and nothing said when there's none (CARAVAN_NO_AUDIT=1: no section)
         if let Some(data) = crate::audit::passive_enabled().then(|| self.advisory_data(crate::audit::Fetch::CachedOnly).ok()).flatten() {
             let lines = advisory_changes(&data, &changes);
             if !lines.is_empty() {
@@ -52,7 +52,7 @@ impl App {
         if no_changes {
             return Ok(());
         }
-        let tmp = bead_home().join("tmp").join(format!("diff-{}", std::process::id()));
+        let tmp = caravan_home().join("tmp").join(format!("diff-{}", std::process::id()));
         for c in changes.iter().filter(|c| c.kind == 'M') {
             let (Some(o), Some(n)) = (&c.old, &c.new) else { continue };
             println!();
@@ -98,7 +98,7 @@ impl App {
         Ok(())
     }
 
-    /// bead diff --code: each upgraded dist's old and new archives unpacked side by side and
+    /// caravan diff --code: each upgraded dist's old and new archives unpacked side by side and
     /// compared with `git diff --no-index`, as Dist-1.0/lib/... vs Dist-1.1/lib/...
     pub(super) fn code_diff(&self, changes: &[SnapshotChange], new: &Snapshot, only: &[String]) -> Result<()> {
         let wanted = |c: &SnapshotChange| {
@@ -109,7 +109,7 @@ impl App {
         if picked.is_empty() {
             bail!("No upgraded dist {}to show the code of\n", if only.is_empty() { String::new() } else { format!("providing {} ", only.join(", ")) });
         }
-        let tmp = bead_home().join("tmp").join(format!("diff-{}", std::process::id()));
+        let tmp = caravan_home().join("tmp").join(format!("diff-{}", std::process::id()));
         let result = (|| -> Result<()> {
             for c in picked {
                 let (Some(o), Some(n)) = (&c.old, &c.new) else { continue };

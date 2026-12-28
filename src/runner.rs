@@ -23,16 +23,16 @@ pub struct Spec {
     pub env: Vec<(String, String)>,
     pub env_remove: Vec<String>,
     /// cpanm --interactive's configure: the command's output is shown as it comes, and it
-    /// reads bead's stdin (as with `stdin`)
+    /// reads caravan's stdin (as with `stdin`)
     pub interactive: bool,
-    /// cpanm --interactive's other steps: the command reads bead's stdin, as every command
-    /// cpanm runs does, and stays in bead's process group (the terminal's foreground one,
+    /// cpanm --interactive's other steps: the command reads caravan's stdin, as every command
+    /// cpanm runs does, and stays in caravan's process group (the terminal's foreground one,
     /// which may read from it). A timeout then signals the command alone.
     pub stdin: bool,
 }
 
 // Build commands run in their own process groups (so a timeout can kill everything they
-// started). That also keeps them from getting the terminal's Ctrl-C, so bead forwards
+// started). That also keeps them from getting the terminal's Ctrl-C, so caravan forwards
 // SIGINT/SIGTERM/SIGHUP to every running group, then dies of the same signal.
 const SLOTS: usize = 512;
 static RUNNING: [AtomicIsize; SLOTS] = [const { AtomicIsize::new(0) }; SLOTS];
@@ -42,13 +42,13 @@ static RUNNING: [AtomicIsize; SLOTS] = [const { AtomicIsize::new(0) }; SLOTS];
 /// more goes to the terminal but the handler's own lines (`event::print_to`)
 static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether a signal is ending bead
+/// Whether a signal is ending caravan
 pub fn interrupted() -> bool {
     INTERRUPTED.load(AtomicOrdering::SeqCst)
 }
 
-/// Files to put back as they were if a signal ends bead (`bead add`'s cpanfile, and the
-/// bead.toml `bead add -i` writes): each one's path, the bytes it had (None: there was no
+/// Files to put back as they were if a signal ends caravan (`caravan add`'s cpanfile, and the
+/// caravan.toml `caravan add -i` writes): each one's path, the bytes it had (None: there was no
 /// file) and the message saying so, all made beforehand, as the handler may only make
 /// system calls
 struct Restore {
@@ -67,7 +67,7 @@ impl Drop for RestoreOnSignal {
     }
 }
 
-/// Restore each path to its old bytes (remove it, if None) should a signal end bead before
+/// Restore each path to its old bytes (remove it, if None) should a signal end caravan before
 /// the guard is dropped
 pub fn restore_on_signal(files: &[(&Path, Option<&[u8]>)]) -> RestoreOnSignal {
     let files = files
@@ -108,7 +108,7 @@ fn restore_now(nl: bool) {
     }
 }
 
-/// One thing a signal takes back of a project `bead add` started: a file it created, a file
+/// One thing a signal takes back of a project `caravan add` started: a file it created, a file
 /// it changed (and the bytes it had), or a directory it created
 pub enum UndoStep {
     Unlink(PathBuf),
@@ -129,7 +129,7 @@ struct Undo {
 
 static UNDO: std::sync::atomic::AtomicPtr<Undo> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
-/// While this lives, a SIGINT/SIGTERM/SIGHUP takes back what `bead add` created to start a
+/// While this lives, a SIGINT/SIGTERM/SIGHUP takes back what `caravan add` created to start a
 /// project; a cpanfile restore registered meanwhile is then moot
 pub struct UndoOnSignal(());
 
@@ -140,7 +140,7 @@ impl Drop for UndoOnSignal {
     }
 }
 
-/// Take `steps` back, should a signal end bead before the guard is dropped. Each step is
+/// Take `steps` back, should a signal end caravan before the guard is dropped. Each step is
 /// reported by `name` (its path relative to the project, say).
 pub fn undo_on_signal(steps: Vec<(UndoStep, String)>) -> UndoOnSignal {
     let c = |p: &Path| RawPath::new(p);
@@ -199,7 +199,7 @@ fn undo_now(nl: bool) -> bool {
 }
 
 /// What `platform::on_interrupt` calls (on Unix in the signal handler, so only what's
-/// async-signal-safe), before bead dies of the signal
+/// async-signal-safe), before caravan dies of the signal
 fn forward_signal() {
     INTERRUPTED.store(true, AtomicOrdering::SeqCst);
     for slot in RUNNING.iter() {
@@ -507,7 +507,7 @@ pub fn run(log: &Logger, spec: &Spec, timeout: Option<Duration>) -> Outcome {
                 };
                 if too_long() {
                     timed_out.store(true, AtomicOrdering::SeqCst);
-                    // the child's own process group; the child alone when it runs in bead's
+                    // the child's own process group; the child alone when it runs in caravan's
                     group.terminate();
                     // then the rest of the group, which may outlive the child or ignore
                     // SIGTERM, whether or not the child is gone
@@ -577,7 +577,7 @@ mod tests {
     fn captured_output_doesnt_wait_after_exit() {
         // a step's output is read through pipes, with -v or without: one that leaves
         // nothing running isn't waited for after it ends
-        let dir = std::env::temp_dir().join(format!("bead-runner-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-runner-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for verbose in [false, true] {
             let log = Logger::file_only(&dir.join("build.log"), verbose).unwrap();
@@ -594,7 +594,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn chatty_hang_times_out() {
-        let dir = std::env::temp_dir().join(format!("bead-runner-chatty-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-runner-chatty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let log = Logger::file_only(&dir.join("build.log"), false).unwrap();
         let pidfile = dir.join("pid");
@@ -615,7 +615,7 @@ mod tests {
     /// out, the perl it started ends with it, and what it printed is in the log meanwhile
     #[test]
     fn chatty_perl_times_out() {
-        let dir = std::env::temp_dir().join(format!("bead-runner-chatty-perl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-runner-chatty-perl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("build.log");
         let log = Logger::file_only(&path, false).unwrap();
@@ -677,7 +677,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn output_streams_into_the_log() {
-        let dir = std::env::temp_dir().join(format!("bead-runner-stream-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-runner-stream-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("build.log");
         let log = Logger::file_only(&path, false).unwrap();
@@ -707,7 +707,7 @@ mod tests {
     /// rest goes in when the step is done
     #[test]
     fn capture_streams_whole_lines() {
-        let dir = std::env::temp_dir().join(format!("bead-runner-lines-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-runner-lines-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("build.log");
         let log = Logger::file_only(&path, false).unwrap();

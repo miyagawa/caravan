@@ -10,7 +10,7 @@
 //!
 //! Nothing is installed here. A build sees its dependencies' blib directories, and is
 //! published to the artifact repository (`save_meta`). The caller installs from there: a
-//! project by its resolver's graph, `bead lib install` by the run's (`Engine::graph`).
+//! project by its resolver's graph, `caravan lib install` by the run's (`Engine::graph`).
 
 use crate::cpanfile::CpanFile;
 use crate::dist::{Dist, Source};
@@ -95,7 +95,7 @@ impl Dep {
     }
 }
 
-/// The dependencies of these phases, of each relationship bead installs (`types`: requires,
+/// The dependencies of these phases, of each relationship caravan installs (`types`: requires,
 /// and recommends or suggests when asked; never conflicts), merged as cpanm's
 /// merged_requirements: Err on a requirement two phases can't share, or one that doesn't
 /// parse, for the caller to fail the dist with (cpanm croaks).
@@ -343,7 +343,7 @@ pub struct Engine {
     http: Http,
     pub log: Arc<Logger>,
     pub base: PathBuf,
-    /// where the run's logs go: `base`, or a directory of its own in BEAD_LOG_DIR
+    /// where the run's logs go: `base`, or a directory of its own in CARAVAN_LOG_DIR
     log_dir: PathBuf,
     /// the dists' own logs so far, by source (`dist_log_key`), and the file names taken, in
     /// lower case (a case-insensitive file system has one file for `Foo.log` and `foo.log`)
@@ -370,13 +370,13 @@ pub struct Engine {
     urgent: Mutex<HashSet<TaskId>>,
     /// --scandeps: (task, parent task, distvname, pathname) per dist, in the order reached
     scan_nodes: Mutex<Vec<ScanNode>>,
-    /// `bead lib install --dry-run` (`--format plan`): each scanned dist's requirements (with
+    /// `caravan lib install --dry-run` (`--format plan`): each scanned dist's requirements (with
     /// `Options::scan_requirements`), and the dists whose configure failed
     scan_reqs: Mutex<HashMap<TaskId, Vec<Dep>>>,
     scan_unconfigured: Mutex<HashSet<TaskId>>,
     integrity: OnceLock<HashMap<String, String>>,
     /// every CPAN archive must have its hash in `integrity`: one without is refused before
-    /// anything in it runs (`bead install --frozen` from more than one index)
+    /// anything in it runs (`caravan install --frozen` from more than one index)
     require_hashes: std::sync::atomic::AtomicBool,
     /// check a build in the artifact repository against the lock before using it (`passes_lock`)
     check_cached: std::sync::atomic::AtomicBool,
@@ -472,7 +472,7 @@ pub(crate) fn panic_message(p: &(dyn std::any::Any + Send)) -> &str {
     p.downcast_ref::<&str>().copied().or_else(|| p.downcast_ref::<String>().map(|s| s.as_str())).unwrap_or("no message")
 }
 
-/// A dist's name in BEAD_TRACE lines: its build directory's, as the runner's `start`/`step` use
+/// A dist's name in CARAVAN_TRACE lines: its build directory's, as the runner's `start`/`step` use
 fn trace_name(dir: &Path) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -497,7 +497,7 @@ fn lib_paths_fit(opts: &Options, paths: &Paths) -> Result<()> {
     if let Some(f) = &opts.final_lib {
         libs.push((f.clone(), "the library"));
     }
-    libs.push((paths.home.display().to_string(), "bead's home (BEAD_HOME)"));
+    libs.push((paths.home.display().to_string(), "caravan's home (CARAVAN_HOME)"));
     match libs.into_iter().find(|(p, _)| p.contains(path_sep())) {
         Some((p, what)) => anyhow::bail!("{p}: {what} can't have a '{sep}' in its path, which PERL5LIB would split it at. Use a directory without one", sep = path_sep()),
         None => Ok(()),
@@ -514,7 +514,7 @@ impl Engine {
     pub(crate) fn with_picker(mut opts: Options, paths: Paths, picker: Option<Arc<Picker>>) -> Result<Engine> {
         lib_paths_fit(&opts, &paths)?;
         let perl = paths.perl;
-        // bead sets PERL_MM_OPT/PERL_MB_OPT itself, so a pure-Perl request in the user's
+        // caravan sets PERL_MM_OPT/PERL_MB_OPT itself, so a pure-Perl request in the user's
         // (PUREPERL_ONLY=1 / --pureperl-only) becomes --pp, which reaches every build. A
         // caller that names the artifact repository (a project's install) has chosen
         // pure-Perl or not with it (`Ctx::pure_perl`): the two go together.
@@ -554,10 +554,10 @@ impl Engine {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         prune_work_dirs(&home.join("work"), 7);
         let base = new_work_dir(&home.join("work"), now)?;
-        // BEAD_LOG_DIR (CI keeping the logs as artifacts): a directory of the run's own
+        // CARAVAN_LOG_DIR (CI keeping the logs as artifacts): a directory of the run's own
         // there, named as the work directory is; what's kept there is the caller's to clear
         let log_dir = match crate::log_dir() {
-            Some(d) => new_work_dir(&d, now).with_context(|| format!("BEAD_LOG_DIR: can't make a directory in {}", d.display()))?,
+            Some(d) => new_work_dir(&d, now).with_context(|| format!("CARAVAN_LOG_DIR: can't make a directory in {}", d.display()))?,
             None => base.clone(),
         };
         let log_path = log_dir.join("build.log");
@@ -625,7 +625,7 @@ impl Engine {
             cpanfile_requirements: Mutex::new(None),
         };
         e.log.chat(&format!(
-            "bead ({}) {} on perl {} built for {}\nWork directory is {}\n{}",
+            "caravan ({}) {} on perl {} built for {}\nWork directory is {}\n{}",
             crate::NAME,
             env!("CARGO_PKG_VERSION"),
             e.perl.version,
@@ -635,9 +635,9 @@ impl Engine {
         ));
         e.setup_staging(&staging_base(&paths.staging));
         e.log.log(&e.run_header());
-        // BEAD_TEST_CC_PROBE_DIR (bead's own tests): where the probe's answer is kept, so tests
+        // CARAVAN_TEST_CC_PROBE_DIR (caravan's own tests): where the probe's answer is kept, so tests
         // with a cache of their own share one answer instead of compiling for it each time
-        let cc_cache_dir = std::env::var_os("BEAD_TEST_CC_PROBE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| e.cache_dir.clone());
+        let cc_cache_dir = std::env::var_os("CARAVAN_TEST_CC_PROBE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| e.cache_dir.clone());
         e.start_cc_probe(&cc_cache_dir);
         Ok(e)
     }
@@ -756,8 +756,8 @@ impl Engine {
         }
         // a look's targets one at a time: one shell on the terminal at once
         let parallel = self.opts.jobs > 1 && self.opts.cmd != Cmd::Look && targets.len() > 1
-            // a test hook: makes discovery order deterministic (tests/bead/t/global_merge.t)
-            && std::env::var_os("BEAD_SERIAL_ROOTS").is_none();
+            // a test hook: makes discovery order deterministic (tests/caravan/t/global_merge.t)
+            && std::env::var_os("CARAVAN_SERIAL_ROOTS").is_none();
         let outcomes: Vec<DepOutcome> = self.await_targets(&targets, parallel);
         let roots: Vec<(String, DepOutcome)> = targets.into_iter().map(|(m, _)| m).zip(outcomes).collect();
         if self.opts.scandeps {
@@ -957,15 +957,15 @@ impl Engine {
             w.version = Some(merged);
         }
         // a test hook: holds a module's lookup open, so another requirement on it arrives
-        // while it resolves (tests/bead/t/global_merge_inflight.t)
-        if let Some(hold) = std::env::var_os("BEAD_TEST_HOLD_RESOLVE")
+        // while it resolves (tests/caravan/t/global_merge_inflight.t)
+        if let Some(hold) = std::env::var_os("CARAVAN_TEST_HOLD_RESOLVE")
             && hold.to_str() == Some(w.module.as_str())
         {
             std::thread::sleep(Duration::from_secs(3));
         }
-        // a test hook: a bug in a task (tests/bead/t/task_panic.t)
-        if std::env::var_os("BEAD_TEST_PANIC_INSTALL").is_some_and(|m| m.to_str() == Some(w.module.as_str())) {
-            panic!("BEAD_TEST_PANIC_INSTALL {}", w.module);
+        // a test hook: a bug in a task (tests/caravan/t/task_panic.t)
+        if std::env::var_os("CARAVAN_TEST_PANIC_INSTALL").is_some_and(|m| m.to_str() == Some(w.module.as_str())) {
+            panic!("CARAVAN_TEST_PANIC_INSTALL {}", w.module);
         }
         self.module_start(w)
     }
@@ -1222,7 +1222,7 @@ impl Engine {
                         }
                     }
                 }
-                // a dry run (`bead lib install -n .`) configures the user's directory to read
+                // a dry run (`caravan lib install -n .`) configures the user's directory to read
                 // its requirements: in a clean copy, so the checkout is left as it was
                 Some(d) if self.opts.scandeps && !d.starts_with(&self.base) => {
                     let copy = self.base.join(format!(".plan-{}", sanitize(&d.to_string_lossy()))).join(d.file_name().unwrap_or(std::ffi::OsStr::new("dist")));
@@ -1431,7 +1431,7 @@ impl Engine {
     }
 
     /// Say that a build follows a distroprefs document (it depends on the user's own
-    /// files), with its notes, and once per document what bead ignores in it
+    /// files), with its notes, and once per document what caravan ignores in it
     fn announce_pref(&self, job: &mut Job, dist: &Dist, a: &crate::distroprefs::Applied) {
         let prefs = crate::distroprefs::for_project(self.opts.prefs_project.as_deref(), self.opts.prefs_dirs.as_deref(), &self.opts.settings);
         job.diag(&format!("Applying distroprefs {} to {}\n", a.label, dist.distvname), true);
@@ -1439,7 +1439,7 @@ impl Engine {
             job.diag(&format!("  {}\n", n.trim_end().replace('\n', "\n  ")), true);
         }
         if !a.unsupported.is_empty() && prefs.once(&a.label) {
-            job.diag(&format!("! distroprefs {}: bead ignores {}\n", a.label, a.unsupported.join(", ")), true);
+            job.diag(&format!("! distroprefs {}: caravan ignores {}\n", a.label, a.unsupported.join(", ")), true);
         }
     }
 
@@ -1457,7 +1457,7 @@ impl Engine {
     fn lock_build(&self, dist: &Dist) -> Result<Option<crate::store::BuildLock>, String> {
         let repo = &self.repo;
         // a look unpacks the release for its shell and never publishes a build: no lock,
-        // or a `bead lib install` of it (from that shell, too) would wait for the shell
+        // or a `caravan lib install` of it (from that shell, too) would wait for the shell
         if dist.distvname.is_empty() || dist.source != Source::Cpan || self.opts.cmd == Cmd::Look {
             return Ok(None);
         }
@@ -1505,7 +1505,7 @@ impl Engine {
     /// The main CLI with package indexes: whether a build in the artifact
     /// repository may be used as it is, against cpanfile.snapshot.sha256, before a build that
     /// needs it gets it on PERL5LIB. Built from the archive the lock hashes (one built before
-    /// bead recorded hashes: by the archive in the download cache, as the project's check
+    /// caravan recorded hashes: by the archive in the download cache, as the project's check
     /// after the install has it), or, with the hashes required (--frozen, more than one
     /// index), from one it has a hash for. One that doesn't pass is built again from a
     /// download, which is checked, and that build replaces it (`import`). A build from no
@@ -1696,7 +1696,7 @@ impl Engine {
     ///
     /// - the lib the run installs into (cpanm's local::lib or site lib, `-L DIR`'s lib,
     ///   perl's whole @INC for an install that isn't self-contained). Other tools install
-    ///   there too, so no record of bead's stands for it; a module counts at the version
+    ///   there too, so no record of caravan's stands for it; a module counts at the version
     ///   its file has.
     /// - whether perl's own lib has the module's file. Where a core list decides
     ///   (`Picker::core`), the version is the list's and the file isn't read; but a perl
@@ -1812,7 +1812,7 @@ impl Engine {
         }
 
         if !install.is_empty() {
-            // cpanm prints this unless --quiet; bead shows it with --verbose (the main CLI's -v), since
+            // cpanm prints this unless --quiet; caravan shows it with --verbose (the main CLI's -v), since
             // most dependencies come from the artifact repository and the line is mostly noise
             job.detail(&format!("==> Found dependencies: {}\n", install.iter().map(|d| d.module.as_str()).collect::<Vec<_>>().join(", ")));
         }
@@ -1879,7 +1879,7 @@ impl Engine {
     fn deps_finish(&self, job: &mut Job, dw: &DepWait) -> (bool, Vec<String>) {
         let mut fail = dw.fail.clone();
         if self.opts.scandeps {
-            // `bead lib install --dry-run` fails as the install would: a required module that
+            // `caravan lib install --dry-run` fails as the install would: a required module that
             // can't be found, or the perl a dist needs (nothing installed, so the outcomes decide)
             for r in &dw.reqs {
                 if let Some(dep) = &r.dep
@@ -2244,7 +2244,7 @@ impl Engine {
             && self.opts.jobs > 1
             && b.state.cpanfile.is_none()
             && !self.opts.scandeps
-            && std::env::var_os("BEAD_NO_SPLIT_DEPS").is_none()
+            && std::env::var_os("CARAVAN_NO_SPLIT_DEPS").is_none()
             && !self.opts.settings.disabled("split-deps");
         let deps = if split {
             // its phases merged above; the build phase's alone can't fail (nor warn again)
@@ -2432,10 +2432,10 @@ impl Engine {
                 format!("Configure failed for {distname}.")
             } else {
                 if dir.join(".git").exists() {
-                    // bead builds a git checkout as it would a release tarball; it doesn't run
+                    // caravan builds a git checkout as it would a release tarball; it doesn't run
                     // the author's release tool
                     let tool = if dir.join("dist.ini").exists() { " (it looks like a Dist::Zilla repository)" } else if dir.join("minil.toml").exists() { " (it looks like a Minilla repository)" } else { "" };
-                    format!("This git checkout has no Makefile.PL or Build.PL{tool}. bead builds git sources as released dists: point `ref` at a branch or tag with the built dist.")
+                    format!("This git checkout has no Makefile.PL or Build.PL{tool}. caravan builds git sources as released dists: point `ref` at a branch or tag with the built dist.")
                 } else {
                     "The distribution doesn't have a proper Makefile.PL/Build.PL".to_string()
                 }
@@ -2754,7 +2754,7 @@ pub(crate) fn local_url(url: &str) -> String {
 /// (`source_key`), so two sources whose archives or dists have the same name (GitHub's
 /// One/archive/v1.0.tar.gz and Two/archive/v1.0.tar.gz, two checkouts of a Foo-0.01) are two
 /// builds. A release with a PAUSE path and no author (a flat DarkPAN) stays in
-/// `_`, where an older bead put all of these: what's there is still read.
+/// `_`, where an older caravan put all of these: what's there is still read.
 fn source_owner(dist: &Dist) -> String {
     match source_key(dist).filter(|_| dist.pathname.is_none()) {
         Some(k) => format!("_{}", crate::index::short_hash(&k)),
@@ -2974,7 +2974,7 @@ mod tests {
     /// the compiler probe is skipped only for a build that can't compile C
     #[test]
     fn which_builds_may_compile() {
-        let d = std::env::temp_dir().join(format!("bead-may-compile-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("caravan-may-compile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("lib/Foo")).unwrap();
         std::fs::write(d.join("lib/Foo/Bar.pm"), "").unwrap();
@@ -3017,7 +3017,7 @@ mod tests {
     /// artifact without that copy is read from the YAML.
     #[test]
     fn yaml_only_mymeta_is_saved_as_json() {
-        let d = std::env::temp_dir().join(format!("bead-mymeta-yml-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("caravan-mymeta-yml-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let blib_meta = d.join("blib/meta");
         std::fs::create_dir_all(&blib_meta).unwrap();

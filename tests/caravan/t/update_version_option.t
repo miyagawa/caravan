@@ -1,0 +1,18 @@
+# caravan: the main CLI's project commands refuse --version as an unknown option, rather
+# than print Carmel's version line and exit 0
+use strict;
+use Test::More;
+use Caravan::Test;
+use Caravan::Test::CLI 'caravan';
+
+my $app = cli(clean => 1);
+$app->write_cpanfile("# nothing\n");
+$app->run_ok("install");
+
+for my $cmd (["update", "--version"], ["update", "--version", "Some::Module"], ["diff", "--version"], ["test-deps", "--version"]) {
+    $app->run(@$cmd);
+    unlike $app->stdout, qr/Carmel version/, "caravan @$cmd doesn't print Carmel's version";
+    isnt $app->exit_code, 0, "caravan @$cmd fails" or diag $app->stdout, $app->stderr;
+}
+
+done_testing;

@@ -7,7 +7,7 @@ set -u
 lib=${1:A}/lib/perl5
 arch=$(perl -MConfig -e 'print $Config{archname}')
 unset PERL5LIB PERL5OPT PERL_LOCAL_LIB_ROOT
-fails=${TMPDIR:-/tmp}/bead-loadtest.$$
+fails=${TMPDIR:-/tmp}/caravan-loadtest.$$
 : > $fails
 (cd $lib && find . -name '*.pm' -not -path './.meta/*' | sed -e 's|^\./||' -e "s|^$arch/||" | sort -u) |
   xargs -P8 -I{} perl ${0:A:h}/require-one $lib/$arch $lib {} $fails

@@ -3,18 +3,18 @@
 # tests/diff/targets) into OUT/MODE/l, BATCH targets per command (default 200), resolving from
 # www.cpan.org's 02packages, tests off (PER-69). MODE:
 #   cpanm     cpanm -n (from PATH, or $CPANM)
-#   bead      bead cpm install
-#   bead-off  bead cpm install with BEAD_DISABLE=all (every shortcut off)
-#   bead-cpanm  bead cpanm -n (a real make install, as cpanm)
+#   caravan      caravan cpm install
+#   caravan-off  caravan cpm install with CARAVAN_DISABLE=all (every shortcut off)
+#   caravan-cpanm  caravan cpanm -n (a real make install, as cpanm)
 # Each mode gets its own home and download cache under OUT/MODE. Every command runs under
-# `ulimit -u` and tests/bin/thread-guard: a 1,970-target bead run once reached ~7,800 threads
+# `ulimit -u` and tests/bin/thread-guard: a 1,970-target caravan run once reached ~7,800 threads
 # and panicked macOS's kernel. Prints each batch's wall time; logs go to OUT/MODE/log.
 set -u
 zmodload zsh/datetime
 root=${0:A:h:h:h}
 (( $# >= 3 )) || { print -u2 "usage: run OUT MODE TARGETS [BATCH]"; exit 2 }
 out=${1:A} mode=$2 list=${3:A} batch=${4:-200}
-bead=${BEAD:-$root/target/release/bead}
+caravan=${CARAVAN:-$root/target/release/caravan}
 mirror=https://www.cpan.org
 w=$out/$mode
 mkdir -p $w/home $w/cache
@@ -28,9 +28,9 @@ for (( i = 1; i <= $#targets; i += batch )); do
   chunk=(${targets[i,i+batch-1]})
   case $mode in
     cpanm)    cmd=(env PERL_CPANM_HOME=$w/home ${CPANM:-cpanm} -n -q --mirror $mirror --mirror-only -L $w/l $chunk) ;;
-    bead)     cmd=(env BEAD_HOME=$w/home BEAD_CACHE_DIR=$w/cache $bead cpm install -r 02packages,$mirror -L $w/l $chunk) ;;
-    bead-off) cmd=(env BEAD_DISABLE=all BEAD_HOME=$w/home BEAD_CACHE_DIR=$w/cache $bead cpm install -r 02packages,$mirror -L $w/l $chunk) ;;
-    bead-cpanm) cmd=(env PERL_CPANM_HOME=$w/home BEAD_HOME=$w/bead-home BEAD_CACHE_DIR=$w/cache $bead cpanm -n -q --mirror $mirror --mirror-only -L $w/l $chunk) ;;
+    caravan)     cmd=(env CARAVAN_HOME=$w/home CARAVAN_CACHE_DIR=$w/cache $caravan cpm install -r 02packages,$mirror -L $w/l $chunk) ;;
+    caravan-off) cmd=(env CARAVAN_DISABLE=all CARAVAN_HOME=$w/home CARAVAN_CACHE_DIR=$w/cache $caravan cpm install -r 02packages,$mirror -L $w/l $chunk) ;;
+    caravan-cpanm) cmd=(env PERL_CPANM_HOME=$w/home CARAVAN_HOME=$w/caravan-home CARAVAN_CACHE_DIR=$w/cache $caravan cpanm -n -q --mirror $mirror --mirror-only -L $w/l $chunk) ;;
     *) print -u2 "unknown mode $mode"; exit 2 ;;
   esac
   s=$EPOCHREALTIME

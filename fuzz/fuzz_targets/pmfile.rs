@@ -1,3 +1,3 @@
 #![no_main]
 
-libfuzzer_sys::fuzz_target!(|data: &[u8]| bead::fuzz::pmfile(data));
+libfuzzer_sys::fuzz_target!(|data: &[u8]| caravan::fuzz::pmfile(data));

@@ -1,8 +1,8 @@
-//! A project's operations: what `bead install`, `add`, `update`, `list`, `tree`, `package`
+//! A project's operations: what `caravan install`, `add`, `update`, `list`, `tree`, `package`
 //! and the rest do. A port of Carmel (CPAN Artifact Repository Manager) at its core.
 //!
 //! Distributions are built into the artifact repository and never installed; a project's
-//! cpanfile + cpanfile.snapshot select artifacts, `.bead/env.json` records them, and `exec`
+//! cpanfile + cpanfile.snapshot select artifacts, `.caravan/env.json` records them, and `exec`
 //! puts their blib directories into @INC at runtime.
 //!
 //! [`App`] holds a command's state. [`main_cli`] parses the command lines, words their errors and maps
@@ -78,7 +78,7 @@ fn keep_reached(mut candidates: Vec<&SnapshotDist>, mut wants: Vec<(String, Stri
     kept
 }
 
-/// `bead install`'s build options, for a project install
+/// `caravan install`'s build options, for a project install
 #[derive(Clone, Default)]
 pub struct ProjectOpts {
     pub jobs: Option<usize>,
@@ -87,37 +87,37 @@ pub struct ProjectOpts {
     /// the cpanfile features installed. The snapshot pins every feature; these say which go
     /// on @INC, as uv sync --extra does (`selected_features`)
     pub features: FeatureChoice,
-    /// bead install --local --with-test / --with-develop: also copy the test or develop
+    /// caravan install --local --with-test / --with-develop: also copy the test or develop
     /// requirements into local/, which otherwise gets the runtime ones only (`deploy_set`)
     pub with_test: bool,
     pub with_develop: bool,
     /// --pure-perl / --no-pure-perl; None: what the last install chose on the command line
-    /// (unless `choose_pure_perl`), else the shell, BEAD_PURE_PERL or bead.toml (`Ctx::pure_perl`)
+    /// (unless `choose_pure_perl`), else the shell, CARAVAN_PURE_PERL or caravan.toml (`Ctx::pure_perl`)
     pub pure_perl: Option<bool>,
-    /// a plain `bead install`: the pure-Perl choice follows the shell, BEAD_PURE_PERL and
-    /// bead.toml again, not the last install's --pure-perl (as with its features)
+    /// a plain `caravan install`: the pure-Perl choice follows the shell, CARAVAN_PURE_PERL and
+    /// caravan.toml again, not the last install's --pure-perl (as with its features)
     pub choose_pure_perl: bool,
 }
 
 /// Which cpanfile features a main CLI command installs
 #[derive(Clone, Default)]
 pub enum FeatureChoice {
-    /// bead update, add, run...: what the last install chose, when it was chosen explicitly;
+    /// caravan update, add, run...: what the last install chose, when it was chosen explicitly;
     /// otherwise what it inherited, as it reads now (`Default`)
     #[default]
     Keep,
-    /// a plain bead install: bead.toml's `features`, else none
+    /// a plain caravan install: caravan.toml's `features`, else none
     Default,
-    /// bead install --feature NAME (repeated) / --no-features
+    /// caravan install --feature NAME (repeated) / --no-features
     Explicit(Vec<String>),
-    /// bead install --all-features
+    /// caravan install --all-features
     All,
 }
 
 /// Where a feature selection came from, as env.json's `features_from` records it: chosen on
-/// the command line ("explicit"), or inherited ("BEAD_FEATURES", "bead.toml", or "default":
+/// the command line ("explicit"), or inherited ("CARAVAN_FEATURES", "caravan.toml", or "default":
 /// none). An inherited one follows them when they change; an explicit one stays until the
-/// next bead install chooses again.
+/// next caravan install chooses again.
 pub(crate) const FEATURES_EXPLICIT: &str = "explicit";
 
 /// The features a project inherits (`Ctx::inherited_features`), each one the cpanfile's
@@ -128,7 +128,7 @@ fn default_features(ctx: &Ctx, names: &[String]) -> Result<(Vec<String>, &'stati
     if let Some(bad) = want.iter().find(|w| !names.contains(w)) {
         bail!("{at}: the cpanfile has no feature '{bad}'{}\n", if names.is_empty() { String::new() } else { format!(" (its features: {})", names.join(", ")) });
     }
-    Ok((want, if at == "BEAD_FEATURES" { "BEAD_FEATURES" } else { "bead.toml" }, at))
+    Ok((want, if at == "CARAVAN_FEATURES" { "CARAVAN_FEATURES" } else { "caravan.toml" }, at))
 }
 
 /// The features env.json records and whether they were chosen explicitly; an env.json from
@@ -142,7 +142,7 @@ pub(crate) fn recorded_features(env: &serde_json::Value) -> (Vec<String>, bool) 
     (list, explicit)
 }
 
-/// bead tree's lines: a dist per line, indented under the one that requires it, with the
+/// caravan tree's lines: a dist per line, indented under the one that requires it, with the
 /// phase of a requirement that isn't needed at run time (`[build]`, `[configure]`, `[test]`)
 fn print_tree(g: &crate::resolve::ResolvedGraph, starts: &[usize]) {
     use crate::store::phase;
@@ -158,13 +158,13 @@ fn print_tree(g: &crate::resolve::ResolvedGraph, starts: &[usize]) {
     }
 }
 
-/// `bead add`, `remove` or `update`'s error for an option it doesn't take, with the option
+/// `caravan add`, `remove` or `update`'s error for an option it doesn't take, with the option
 /// it most likely meant
 fn unknown_option(cmd: &str, opt: &str) -> anyhow::Error {
     anyhow::Error::new(crate::help::unexpected(opt, &[cmd]))
 }
 
-/// A requirement as `bead add` says it changed: `any` for none (0), `>= 1.0` for a bare
+/// A requirement as `caravan add` says it changed: `any` for none (0), `>= 1.0` for a bare
 /// version, which means at least that one; a range as it is
 fn requirement_shown(req: &str) -> String {
     let req = req.trim();
@@ -179,13 +179,13 @@ fn requirement_shown(req: &str) -> String {
 
 
 
-/// `bead add`'s arguments, read: the phase, and the requirements to write
+/// `caravan add`'s arguments, read: the phase, and the requirements to write
 pub(super) struct AddArgs {
     pub(super) phase: String,
     pub(super) specs: Vec<crate::cpanfile_edit::Spec>,
 }
 
-/// Read `bead add`'s arguments (`cpanfile`: where relative SOURCE paths are written from).
+/// Read `caravan add`'s arguments (`cpanfile`: where relative SOURCE paths are written from).
 /// Everything that can be wrong with them is found here, before anything is written.
 fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
     // the section, and the option that named it: two that disagree are an error
@@ -226,7 +226,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
             _ => None,
         };
         let (target, source) = crate::target::parse_add(a, hint).map_err(|e| anyhow!("{e}\n"))?;
-        let crate::target::Target::Module { name, version } = target else { unreachable!("bead add's target is a module") };
+        let crate::target::Target::Module { name, version } = target else { unreachable!("caravan add's target is a module") };
         specs.push(match source {
             Some(source) => App::source_spec(cpanfile, name, source)?,
             None => crate::cpanfile_edit::Spec { module: name, version: version.filter(|v| !v.is_empty() && v != "0"), opts: vec![], keep_source: false },
@@ -235,7 +235,7 @@ fn parse_add(args: &[String], cpanfile: &Path) -> Result<AddArgs> {
     // one requirement per module: two would leave only the last
     for (i, s) in specs.iter().enumerate() {
         if specs[..i].iter().any(|o| o.module == s.module) {
-            bail!("{} is given more than once: give one requirement for it, as in bead add '{}>=1.0,<2'\n", s.module, s.module);
+            bail!("{} is given more than once: give one requirement for it, as in caravan add '{}>=1.0,<2'\n", s.module, s.module);
         }
     }
     Ok(AddArgs { phase, specs })
@@ -247,7 +247,7 @@ pub(crate) fn local_main_module(path: &Path) -> Option<String> {
     let meta = if path.is_dir() {
         crate::meta::Meta::load_first(path, &["META.json", "META.yml", "MYMETA.json"]).map(|(_, m)| m)
     } else {
-        let tmp = std::env::temp_dir().join(format!("bead-add-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("caravan-add-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).ok()?;
         let m = crate::unpack::unpack(path, &tmp, &crate::settings::Settings::env()).ok().and_then(|d| crate::meta::Meta::load_first(&d, &["META.json", "META.yml"]).map(|(_, m)| m));
@@ -258,8 +258,8 @@ pub(crate) fn local_main_module(path: &Path) -> Option<String> {
     (crate::module_name::is_package(&m) && (meta.provides.is_empty() || meta.provides.contains_key(&m))).then_some(m)
 }
 
-/// `.bead/Bead/Setup.pm`: `perl -I.bead -MBead::Setup script.pl`, or `use Bead::Setup;`
-/// with `-I.bead`, gives a perl the project's modules as `bead exec` does, with no bead and no
+/// `.caravan/Caravan/Setup.pm`: `perl -I.caravan -MCaravan::Setup script.pl`, or `use Caravan::Setup;`
+/// with `-I.caravan`, gives a perl the project's modules as `caravan exec` does, with no caravan and no
 /// JSON parser at run time: the artifact repository's directories first on @INC, site_perl taken off.
 fn setup_pm_text(inc: &[String], hide: &[&str], version: &str) -> String {
     let q = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
@@ -276,15 +276,15 @@ fn setup_pm_text(inc: &[String], hide: &[&str], version: &str) -> String {
         String::new()
     } else {
         format!(
-            "warn \"! This project was installed for perl {version}, but this is perl \", sprintf('%vd', $^V), \" ($^X); run `bead install` to build its modules for this perl.\\n\"\n    if $] != {numeric};\n"
+            "warn \"! This project was installed for perl {version}, but this is perl \", sprintf('%vd', $^V), \" ($^X); run `caravan install` to build its modules for this perl.\\n\"\n    if $] != {numeric};\n"
         )
     };
     format!(
-        "package Bead::Setup;\n\
-# Written by `bead install`. `perl -I.bead -MBead::Setup script.pl` (or `use Bead::Setup;` with\n\
-# -I.bead) gives this perl the project's modules as `bead exec` does: the artifacts' directories\n\
+        "package Caravan::Setup;\n\
+# Written by `caravan install`. `perl -I.caravan -MCaravan::Setup script.pl` (or `use Caravan::Setup;` with\n\
+# -I.caravan) gives this perl the project's modules as `caravan exec` does: the artifacts' directories\n\
 # first on @INC, and site_perl, where global installs live, taken off. The project's scripts\n\
-# (PATH) are still `bead exec`'s job. Machine-specific: .bead/ isn't committed.\n\
+# (PATH) are still `caravan exec`'s job. Machine-specific: .caravan/ isn't committed.\n\
 use strict;\n\
 my @inc = (\n{}\
 );\n\
@@ -302,10 +302,10 @@ my %seen;\n\
 /// What an install writes into the project, staged until nothing else can fail:
 /// a failed install leaves cpanfile.snapshot, its .sha256 and env.json as they were, and
 /// `publish` writes every file before it renames any. The order is the rename order:
-/// cpanfile.snapshot.sha256, cpanfile.snapshot, then Bead/Setup.pm and env.json, which
+/// cpanfile.snapshot.sha256, cpanfile.snapshot, then Caravan/Setup.pm and env.json, which
 /// records the snapshot's hash. A publish cut short between two renames shows: a .sha256
 /// that hashes an archive the snapshot doesn't list, or an env.json whose snapshot hash
-/// isn't the snapshot's (`bead run` installs again).
+/// isn't the snapshot's (`caravan run` installs again).
 #[derive(Default)]
 struct Publication {
     files: Vec<(PathBuf, Vec<u8>)>,
@@ -368,7 +368,7 @@ fn dist_changes(old: &[(String, Option<String>)], new: &[(String, Option<String>
 
 /// `run [OPTIONS] [--] COMMAND ARGS...`: what follows the command is its own (`run perl
 /// --version`), as with exec, so the options are only read before it or before `--` (`run
-/// --help` and `run -v perl x` are still bead's). Takes the command and what
+/// --help` and `run -v perl x` are still caravan's). Takes the command and what
 /// follows it off `args`.
 fn split_run_args(args: &mut Vec<String>) -> Option<Vec<String>> {
     args.iter().position(|a| !a.starts_with('-')).filter(|&i| args[i] == "run").and_then(|i| {
@@ -417,7 +417,7 @@ fn command(app: &App, cmd: &str, args: &[String]) -> Option<Result<()>> {
     })
 }
 
-use crate::{cache_dir, bead_home};
+use crate::{cache_dir, caravan_home};
 use crate::context::Ctx;
 
 fn cwd() -> PathBuf {
@@ -496,32 +496,32 @@ struct App {
     /// the working snapshot's archives whose dist has a package pinned to an index: that
     /// index (`archive_mirrors_for`), read once
     archive_pins: OnceLock<HashMap<String, String>>,
-    /// `bead update`: a package of a pinned module's release, required so the release
+    /// `caravan update`: a package of a pinned module's release, required so the release
     /// moves on (the pinned module has no version), and pinned to the same index for the run
     update_pins: std::cell::RefCell<BTreeMap<String, crate::indexes::Index>>,
-    /// `bead update` of everything: the test requirements `bead test-deps` pinned go too, so
+    /// `caravan update` of everything: the test requirements `caravan test-deps` pinned go too, so
     /// its next run resolves them afresh
     full_update: std::cell::Cell<bool>,
-    /// bead add and bead remove, with lock-test-deps: the modules the cpanfile required on
+    /// caravan add and caravan remove, with lock-test-deps: the modules the cpanfile required on
     /// any OS before the command's edit, for what they reached in the old snapshot
     /// (`keep_test_orphans`)
     cpanfile_before: std::cell::RefCell<Vec<String>>,
     /// What the cpanfile requires on each OS (`requirements_by_os`), evaluated once for
     /// the passes that keep another OS's pins
     by_os: std::cell::OnceCell<Vec<OsRequirements>>,
-    /// bead test-deps --frozen: the test requirements are walked though the run is frozen,
+    /// caravan test-deps --frozen: the test requirements are walked though the run is frozen,
     /// and what the snapshot pins for them is built
     frozen_tests: std::cell::Cell<bool>,
     /// lock-test-deps: module -> the dists whose tests ask for it, in the last walk
     test_asked: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
-    /// `bead test-deps`: the project's snapshot, whose versions the test requirements it
-    /// resolves for the run must keep (as `Ctx::locked` holds `bead run --with`)
+    /// `caravan test-deps`: the project's snapshot, whose versions the test requirements it
+    /// resolves for the run must keep (as `Ctx::locked` holds `caravan run --with`)
     test_lock: OnceLock<crate::context::Locked>,
     /// this perl's own core modules (`running_core`)
     running_core: OnceLock<HashMap<String, String>>,
     /// the snapshot's dists the last walk left to this perl's core (`Resolver::on_core`)
     on_core: std::cell::RefCell<BTreeSet<String>>,
-    /// bead update NAME...: the modules it re-picks, whose pins aren't left to core while it
+    /// caravan update NAME...: the modules it re-picks, whose pins aren't left to core while it
     /// resolves, so it takes the release the floor perl would; the install then leaves the
     /// new pin to core if core is newer (`core_regraph`). Only the ones whose lookup asks for
     /// another release than the pinned one: an unchanged pin stays with core.
@@ -545,7 +545,7 @@ struct App {
     /// snapshot's, a full commit ID the ref is, what `git ls-remote` said the ref names
     /// (`resolve_git_pins`), or what a clone found
     git_revs: crate::resolve::picker::GitRevs,
-    /// `bead update`: which git sources ask their repository again rather than keep the
+    /// `caravan update`: which git sources ask their repository again rather than keep the
     /// snapshot's commit
     git_refresh: std::cell::RefCell<GitRefresh>,
     /// the git sources whose repository was asked this run (`git_key`)
@@ -554,10 +554,10 @@ struct App {
     snapshot_git: OnceLock<Vec<SnapshotDist>>,
 }
 
-/// A bead.toml `bead add -i` writes: its path, the bytes it had (None: no file), its new text
+/// A caravan.toml `caravan add -i` writes: its path, the bytes it had (None: no file), its new text
 type SavedToml = (PathBuf, Option<Vec<u8>>, String);
 
-/// Which of the cpanfile's git sources `bead update` asks for their ref's commit again
+/// Which of the cpanfile's git sources `caravan update` asks for their ref's commit again
 #[derive(Default)]
 enum GitRefresh {
     #[default]
@@ -574,7 +574,7 @@ impl App {
     }
 
     fn new(verbose: bool, ctx: Ctx) -> App {
-        // a project's downloads retry as its bead.toml says
+        // a project's downloads retry as its caravan.toml says
         let http = Http::with_retries(ctx.settings.retries());
         App { ctx, started: std::time::Instant::now(), built: Default::default(), verbose, frozen: Default::default(), prefer_latest: Default::default(), build_failure: Default::default(), copied: Default::default(), bailed: Default::default(), fetch_failed: Default::default(), unreachable: Default::default(), perl_too_new: Default::default(), walk_too_new: Default::default(), perl_needed: Default::default(), lookups: OnceLock::new(), indexes: Default::default(), index_set: OnceLock::new(), archive_pins: OnceLock::new(), update_pins: Default::default(), full_update: Default::default(), frozen_tests: Default::default(), cpanfile_before: Default::default(), by_os: Default::default(), test_asked: Default::default(), test_lock: OnceLock::new(), perl: OnceLock::new(), repo: Default::default(), core: OnceLock::new(), running_core: OnceLock::new(), on_core: Default::default(), repick: Default::default(), repin: Default::default(), cpanfile: OnceLock::new(), http, git_revs: Default::default(), git_refresh: Default::default(), git_asked: Default::default(), snapshot_git: OnceLock::new() }
     }
@@ -593,11 +593,11 @@ impl App {
         format!("{}-{}", self.perl().cfg("version"), self.perl().archname)
     }
 
-    /// <BEAD_HOME>/builds/<perl version>-<archname>, with `-pp` for pure-Perl builds: an XS
+    /// <CARAVAN_HOME>/builds/<perl version>-<archname>, with `-pp` for pure-Perl builds: an XS
     /// dist's pure-Perl build and its compiled one never stand in for each other
     fn builds_dir(&self) -> PathBuf {
         let pp = if self.ctx.pure_perl().on { "-pp" } else { "" };
-        bead_home().join("builds").join(format!("{}{pp}", self.perl_arch()))
+        caravan_home().join("builds").join(format!("{}{pp}", self.perl_arch()))
     }
 
     fn repo(&self) -> std::rc::Rc<Repository> {
@@ -657,7 +657,7 @@ impl App {
         if p.exists() {
             Ok(Some(Snapshot::load(&p).map_err(|e| {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                anyhow!("{}: {e}\nResolve any merge conflict in it, or restore it from Git (git checkout -- {name}). Without it, bead install picks every version again.\n", p.display())
+                anyhow!("{}: {e}\nResolve any merge conflict in it, or restore it from Git (git checkout -- {name}). Without it, caravan install picks every version again.\n", p.display())
             })?))
         } else {
             Ok(None)
@@ -671,9 +671,9 @@ impl App {
     }
 
     /// the main CLI: the cpanfile features installed (on @INC, in local/), as uv
-    /// installs extras: bead.toml's `features`, else none, unless asked for. `bead install
+    /// installs extras: caravan.toml's `features`, else none, unless asked for. `caravan install
     /// --feature NAME` / `--all-features` / `--no-features` choose them; the other commands
-    /// keep what the last install chose explicitly (.bead/env.json), and follow bead.toml
+    /// keep what the last install chose explicitly (.caravan/env.json), and follow caravan.toml
     /// when the last install inherited them (`FeatureChoice`).
     fn selected_features(&self) -> Result<Vec<String>> {
         Ok(self.selected_features_from()?.0)
@@ -700,7 +700,7 @@ impl App {
             FeatureChoice::Keep => {
                 let env = std::fs::read_to_string(self.ctx.project().env_json()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
                 match env.as_ref().map(recorded_features) {
-                    Some((last, true)) => (last.into_iter().filter(|n| names.contains(n)).collect(), FEATURES_EXPLICIT, "chosen by an earlier bead install, in env.json".to_string()),
+                    Some((last, true)) => (last.into_iter().filter(|n| names.contains(n)).collect(), FEATURES_EXPLICIT, "chosen by an earlier caravan install, in env.json".to_string()),
                     _ => default_features(&self.ctx, &names)?,
                 }
             }
@@ -793,7 +793,7 @@ impl App {
         out
     }
 
-    /// `subst` without the dists bead update re-picks (`repick`)
+    /// `subst` without the dists caravan update re-picks (`repick`)
     fn repickable(&self, mut subst: BTreeMap<String, BTreeMap<String, String>>, snap: &Snapshot) -> BTreeMap<String, BTreeMap<String, String>> {
         match self.repick.borrow().as_deref() {
             None => subst,
@@ -848,7 +848,7 @@ impl App {
         dists.iter().find(|d| d.provides.contains_key(module))
     }
 
-    /// Does `bead update` ask the repository of `module`'s git source again
+    /// Does `caravan update` ask the repository of `module`'s git source again
     fn git_refreshes(&self, module: &str) -> bool {
         match &*self.git_refresh.borrow() {
             GitRefresh::None => false,
@@ -860,7 +860,7 @@ impl App {
     /// The commit a cpanfile git source builds, as far as it's known without asking its
     /// repository: already worked out this run, the ref when it's a full commit
     /// ID, or the snapshot's commit when it was recorded for this URL and ref (not when
-    /// `bead update` asks again)
+    /// `caravan update` asks again)
     fn git_rev_known(&self, module: &str, url: &str, git_ref: Option<&str>) -> Option<String> {
         let key = crate::resolve::picker::git_key(url, git_ref);
         if let Some(c) = self.git_revs.lock().unwrap().get(&key) {
@@ -882,12 +882,12 @@ impl App {
     }
 
     /// Before a resolve builds anything: the commit of each cpanfile git source the snapshot
-    /// doesn't record (a new one, a changed URL or ref, an older bead's snapshot) or that
-    /// `bead update` asks for again, from `git ls-remote`, which clones nothing, so a commit
+    /// doesn't record (a new one, a changed URL or ref, an older caravan's snapshot) or that
+    /// `caravan update` asks for again, from `git ls-remote`, which clones nothing, so a commit
     /// that's built already is used as it is. A ref ls-remote can't name (an abbreviated
     /// commit ID) or a repository it can't reach is left to the clone, which finds the
     /// commit. `--frozen` takes the snapshot's commit; one recorded for another URL or ref
-    /// than the cpanfile's is an error, and a snapshot with none (an older bead's) builds
+    /// than the cpanfile's is an error, and a snapshot with none (an older caravan's) builds
     /// what the ref names now, with a warning.
     fn resolve_git_pins(&self) -> Result<()> {
         let Ok(cf) = self.cpanfile() else { return Ok(()) };
@@ -907,13 +907,13 @@ impl App {
             if self.frozen.get() {
                 match &recorded {
                     Some(g) if !same_source => bail!(
-                        "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. --frozen builds only what the snapshot records: run `bead install` to update it\n",
+                        "cpanfile.snapshot has {m} from {}{} at {}, and the cpanfile asks for {shown}{}. --frozen builds only what the snapshot records: run `caravan install` to update it\n",
                         g.url,
                         g.git_ref.as_deref().map(|r| format!(" '{r}'")).unwrap_or_default(),
                         crate::event::short_commit(&g.rev),
                         git_ref.map(|r| format!(" '{r}'")).unwrap_or_default(),
                     ),
-                    None if self.snapshot_unindexed(m).is_some() => eprintln!("! cpanfile.snapshot records no commit for {m} ({shown}), as an older bead wrote it: building the commit {what} names now. Run `bead install` to record it."),
+                    None if self.snapshot_unindexed(m).is_some() => eprintln!("! cpanfile.snapshot records no commit for {m} ({shown}), as an older caravan wrote it: building the commit {what} names now. Run `caravan install` to record it."),
                     _ => {}
                 }
             }
@@ -942,7 +942,7 @@ impl App {
     }
 
     /// The Picker a project asks what's latest, and what the newest release that fits
-    /// is (`bead update`'s floor, `bead outdated`, why a module is missing): the project's
+    /// is (`caravan update`'s floor, `caravan outdated`, why a module is missing): the project's
     /// mirrors, no snapshot. A resolve's own Picker (`picker`) shares
     /// its indexes.
     fn lookups(&self) -> &crate::resolve::Picker {
@@ -955,7 +955,7 @@ impl App {
     }
 
 
-    /// What the run may contact: `bead install --cached` is offline; the main
+    /// What the run may contact: `caravan install --cached` is offline; the main
     /// CLI's default index, when it isn't public CPAN, replaces public CPAN's services.
     /// Made the process-wide mode,
     /// which the cooldown's lookups go by.
@@ -978,7 +978,7 @@ impl App {
     }
 
     /// The main CLI's package indexes (`crate::indexes`): the command line's, the
-    /// environment's, then the project's (its cpanfile's `mirror` lines, its bead.toml's
+    /// environment's, then the project's (its cpanfile's `mirror` lines, its caravan.toml's
     /// `[[index]]`, and the modules pinned to one). None with no index configured, or with
     /// --cached (vendor/cache, offline): those take the mirrors' path. One that's
     /// wrong (a module pinned to two indexes) ends the command, as a bad cooldown does.
@@ -1014,7 +1014,7 @@ impl App {
         resolver.resolve(&mut root, &mut |_, _| {}, &mut |m, v, _| {
             if missing_err.is_none() {
                 let hint = crate::module_name::source_as_name_hint(m).unwrap_or_default();
-                missing_err = Some(format!("Can't find an artifact for {m} => {v}\nYou need to run `bead install` first to get the modules installed and artifacts built.\n{hint}"));
+                missing_err = Some(format!("Can't find an artifact for {m} => {v}\nYou need to run `caravan install` first to get the modules installed and artifacts built.\n{hint}"));
             }
         })?;
         if let Some(e) = missing_err {
@@ -1028,17 +1028,17 @@ impl App {
     /// The runtime closure of the cpanfile's requirements in the resolved graph: what goes on
     /// @INC and into local/ (`ResolvedGraph::runtime_closure`), in the resolver's order.
     fn runtime_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
-        // the features bead install didn't choose stay in the artifact repository and the snapshot
+        // the features caravan install didn't choose stay in the artifact repository and the snapshot
         let chosen = self.selected_features()?;
         let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
         let reqs = self.requirements_without(&[], &left_out)?;
         Ok(g.runtime_closure(|m| reqs.map.contains_key(m)))
     }
 
-    /// bead install --local: what goes into local/. The runtime requirements of the selected
+    /// caravan install --local: what goes into local/. The runtime requirements of the selected
     /// features and their runtime closure; the test and develop requirements only with
     /// --with-test and --with-develop (`carmel rollout` copies all three: `runtime_set`). The install still builds every
-    /// phase, and @INC (`runtime_set`) still has them for bead exec.
+    /// phase, and @INC (`runtime_set`) still has them for caravan exec.
     fn deploy_set(&self, g: &ResolvedGraph) -> Result<Vec<PathBuf>> {
         let chosen = self.selected_features()?;
         let left_out: Vec<String> = self.cpanfile()?.features.iter().map(|f| f.name.clone()).filter(|n| !chosen.contains(n)).collect();
@@ -1078,7 +1078,7 @@ impl App {
     /// its staging lib goes in (a lib of its own, which a build never installs into:
     /// dependencies come from the artifact repository). `has_snapshot`: the snapshot's pins are searched first.
     fn engine_options(&self, has_snapshot: bool, mirror: Option<&str>, rebuild: bool) -> (crate::options::Options, PathBuf, PathBuf) {
-        let home = bead_home();
+        let home = caravan_home();
         let tmp = home.join("tmp").join(format!("carmel-{}", std::process::id()));
 
         let po = &self.ctx.opts;
@@ -1105,7 +1105,7 @@ impl App {
             mirror_only,
             mirrors,
             indexes,
-            // a project install runs no dependency tests: bead test-deps runs their suites
+            // a project install runs no dependency tests: caravan test-deps runs their suites
             notest: true,
             self_contained: true,
             // the snapshot's pins are searched first (handed over in memory by `builder`);
@@ -1170,7 +1170,7 @@ impl App {
         if let Some(c) = self.core_floor() {
             engine.set_core_floor(c);
         } else if !self.repin.borrow().is_empty() {
-            // bead update's re-picks with no floor: core doesn't count for them, so the
+            // caravan update's re-picks with no floor: core doesn't count for them, so the
             // release the walk took is built though this perl's core satisfies it
             let mut c = crate::perl::CoreList::load(self.perl());
             for m in self.repin.borrow().iter() {
@@ -1188,7 +1188,7 @@ impl App {
             if self.frozen.get() && self.index_set().is_some_and(|s| s.has_others()) {
                 if !self.integrity_path().exists() {
                     bail!(
-                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it\n",
+                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `caravan install` without --frozen to write it, and commit it\n",
                         self.integrity_path().display()
                     );
                 }
@@ -1243,8 +1243,8 @@ impl App {
     }
 
     /// The perl releases that need a newer one are passed over for, as they're picked:
-    /// the main CLI, the cpanfile's `requires 'perl'`; `bead carmel` and
-    /// `bead carton`, the perl in use, where Carmel and Carton would build the
+    /// the main CLI, the cpanfile's `requires 'perl'`; `caravan carmel` and
+    /// `caravan carton`, the perl in use, where Carmel and Carton would build the
     /// newest and fail. Not with --frozen (the snapshot decides) or --cached (offline:
     /// vendor/cache has what it has)
     fn perl_ceiling(&self) -> Option<Version> {
@@ -1258,14 +1258,14 @@ impl App {
             match a.as_str() {
                 // Carmel #57
                 "--frozen" => self.frozen.set(true),
-                _ => bail!("Usage: bead install [--frozen]\n"),
+                _ => bail!("Usage: caravan install [--frozen]\n"),
             }
         }
         self.prefer_latest.set(true);
         // read once: the resolver, the --frozen check and the integrity check share it
         let snapshot = self.snapshot()?;
         if self.frozen.get() && snapshot.is_none() {
-            bail!("bead install --frozen installs cpanfile.snapshot, and there's none here. Run `bead install` first, and commit the snapshot\n");
+            bail!("caravan install --frozen installs cpanfile.snapshot, and there's none here. Run `caravan install` first, and commit the snapshot\n");
         }
 
         match snapshot {
@@ -1283,11 +1283,11 @@ impl App {
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
         // its names were looked up before the lock (`check_add`)
         let a = parse_add(args, &path)?;
-        // the command line's -i / --default-index go into bead.toml: `bead add`'s alone
+        // the command line's -i / --default-index go into caravan.toml: `caravan add`'s alone
         self.add_specs(a, true)
     }
 
-    /// The main CLI's `bead add`: its arguments parsed and each module's name looked up, by
+    /// The main CLI's `caravan add`: its arguments parsed and each module's name looked up, by
     /// an App of its own (this one reads the cpanfile after the edit)
     fn check_add(&self, args: &[String]) -> Result<()> {
         let path = self.cpanfile_path();
@@ -1296,8 +1296,8 @@ impl App {
         App::new(false, self.ctx.clone()).check_add_names(&a.specs)
     }
 
-    /// `bead add`'s edit and install, for the specs given (`bead audit --fix` widens ranges
-    /// with it). `save_indexes`: the command line's indexes are saved to bead.toml.
+    /// `caravan add`'s edit and install, for the specs given (`caravan audit --fix` widens ranges
+    /// with it). `save_indexes`: the command line's indexes are saved to caravan.toml.
     pub(super) fn add_specs(&self, a: AddArgs, save_indexes: bool) -> Result<()> {
         let path = self.cpanfile_path();
         let path = if path.exists() { path } else { cwd().join("cpanfile") };
@@ -1328,7 +1328,7 @@ impl App {
         self.edit_and_install_with(&path, old, &text, toml)
     }
 
-    /// The main CLI's `bead add`: each module named without a source is looked up before the
+    /// The main CLI's `caravan add`: each module named without a source is looked up before the
     /// cpanfile is touched (by an App that's thrown away after: what it reads is from before
     /// the edit), and one no index has fails the add with nothing written. An index that
     /// couldn't be read isn't a miss: the install says so.
@@ -1344,7 +1344,7 @@ impl App {
         if errors.is_empty() { Ok(()) } else { Err(anyhow!("{errors}")) }
     }
 
-    /// The cpanfile line for `bead add MODULE@SOURCE`. A local archive or directory is written as a
+    /// The cpanfile line for `caravan add MODULE@SOURCE`. A local archive or directory is written as a
     /// `file:` URL relative to the cpanfile, so the project can move.
     fn source_spec(cpanfile: &Path, module: String, source: crate::target::Source) -> Result<crate::cpanfile_edit::Spec> {
         use crate::target::Source;
@@ -1397,12 +1397,12 @@ impl App {
         self.edit_and_install(&path, Some(old), &text)
     }
 
-    /// `bead add`/`remove`'s edit checked before it's written (cpanfile_edit::verify): the
+    /// `caravan add`/`remove`'s edit checked before it's written (cpanfile_edit::verify): the
     /// cpanfile is left as it is when the edit wouldn't do what was asked
     fn verify_edit(&self, path: &Path, old: &str, new: &str, changes: &[crate::cpanfile_edit::Change], cmd: &str) -> Result<()> {
         let name = path.display().to_string();
         crate::cpanfile_edit::verify(old, new, &self.edit_perl()?.path, &name, changes)
-            .map_err(|e| anyhow!("{}\nbead {cmd} left {name} as it is; edit it by hand, then run bead install.\n", e.trim_end_matches('.')))
+            .map_err(|e| anyhow!("{}\ncaravan {cmd} left {name} as it is; edit it by hand, then run caravan install.\n", e.trim_end_matches('.')))
     }
 
     /// The perl that reads the cpanfile for an edit: the project's, found without exiting
@@ -1413,7 +1413,7 @@ impl App {
         Ok(self.perl())
     }
 
-    /// `bead add -i URL`: the bead.toml that saves the command line's indexes as `[[index]]`
+    /// `caravan add -i URL`: the caravan.toml that saves the command line's indexes as `[[index]]`
     /// entries, as uv's `add --index` does: its path, the bytes it had (None: no
     /// file) and its new text. None when it has them all.
     fn saved_indexes(&self) -> Result<Option<SavedToml>> {
@@ -1438,8 +1438,8 @@ impl App {
         };
         let mirrors = cf.as_ref().map(|c| c.mirrors.clone()).unwrap_or_default();
         let Some(new) = crate::indexes::toml_with_indexes(&text, &urls, config, &mirrors).map_err(|e| anyhow!("{e}\n"))? else { return Ok(None) };
-        crate::bead_toml::parse(&path, &new).map_err(|e| anyhow!("bead add -i would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
-        // bead.toml's indexes are asked after the cpanfile's mirror lines
+        crate::caravan_toml::parse(&path, &new).map_err(|e| anyhow!("caravan add -i would leave {} broken, so it's left as it is: {e}\n", path.display()))?;
+        // caravan.toml's indexes are asked after the cpanfile's mirror lines
         if crate::indexes::for_run(cf.as_ref(), None).is_ok_and(|s| s.searched().any(|i| i.from == "cpanfile")) {
             eprintln!("! {} lists its indexes after the cpanfile's mirror lines: where both have a module, the cpanfile's wins on the next run", path.display());
         }
@@ -1451,7 +1451,7 @@ impl App {
         self.edit_and_install_with(path, old, new, None)
     }
 
-    /// Write the cpanfile (and `toml`: bead.toml's path, old bytes, new text), then
+    /// Write the cpanfile (and `toml`: caravan.toml's path, old bytes, new text), then
     /// install; both are put back as they were if either write or the install fails
     fn edit_and_install_with(&self, path: &Path, old: Option<CpanfileText>, new: &str, toml: Option<SavedToml>) -> Result<()> {
         let bytes = match &old {
@@ -1468,7 +1468,7 @@ impl App {
         if old.is_some() && self.ctx.lock_test_deps() {
             *self.cpanfile_before.borrow_mut() = self.requirements_by_os(path).into_iter().flat_map(|(_, r)| r).map(|(m, _)| m).collect();
         }
-        // an interrupt is a failure too (the signal handler ends bead, so it restores)
+        // an interrupt is a failure too (the signal handler ends caravan, so it restores)
         let mut files: Vec<(&Path, Option<&[u8]>)> = vec![(path, old.as_ref().map(|o| o.bytes.as_slice()))];
         if let Some((p, b, _)) = &toml {
             files.push((p.as_path(), b.as_deref()));
@@ -1506,7 +1506,7 @@ impl App {
                 let mut cf = CpanFile::load(path, Some(&self.perl().path)).map_err(|e| e.to_string())?;
                 cf.absolute_mirrors(path).map_err(|e| e.to_string())?;
                 let edited = match &toml {
-                    Some((p, _, text)) => Some(crate::bead_toml::parse(p, text)?),
+                    Some((p, _, text)) => Some(crate::caravan_toml::parse(p, text)?),
                     None => None,
                 };
                 crate::indexes::for_run(Some(&cf), edited.as_ref().or(self.ctx.toml())).map(|_| ())
@@ -1529,7 +1529,7 @@ impl App {
         if let Some(o) = args.iter().find(|a| a.starts_with('-')) {
             return Err(unknown_option("update", o));
         }
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot to update yet: run `bead install` first\n"))?;
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot to update yet: run `caravan install` first\n"))?;
         self.full_update.set(args.is_empty());
         // a module whose lookup asks for another release than its pin is re-picked against
         // the floor, though this perl's core satisfies it (`repick`, set as update_or_install
@@ -1565,7 +1565,7 @@ impl App {
         let _ = self.sources();
         let mut requirements = self.requirements()?;
 
-        // bead update: a module whose lookup asks for another release than its pin
+        // caravan update: a module whose lookup asks for another release than its pin
         let repick = |module: &str, exact: bool| {
             self.repick.borrow_mut().get_or_insert_with(Vec::new).push(module.to_string());
             if !exact && snapshot.and_then(|s| s.find_module(module)).is_some() {
@@ -1776,12 +1776,12 @@ impl App {
                 self.install(requirements.clone(), snapshot)?;
                 (checks, missing) = walk(&requirements)?;
             }
-            // bead and carton: on the first install, a requirement core satisfies stays with core,
+            // caravan and carton: on the first install, a requirement core satisfies stays with core,
             // as it does on an install with a snapshot (Carton #125), rather than going to CPAN's
-            // latest when that's newer than this perl's core; Carmel takes the latest. bead's
+            // latest when that's newer than this perl's core; Carmel takes the latest. caravan's
             // update keeps on core what was on core before it: a requirement the
             // snapshot doesn't pin. One pinned from CPAN keeps updating, and naming it
-            // (`bead update Time::Local`) takes CPAN's release.
+            // (`caravan update Time::Local`) takes CPAN's release.
             {
                 let core = self.core();
                 missing.map.retain(|m, want| {
@@ -1949,8 +1949,8 @@ impl App {
         Ok(())
     }
 
-    /// The snapshot whose versions the run keeps: the project's, for the environment `bead
-    /// run --with` adds to it, and for the test requirements `bead test-deps` resolves
+    /// The snapshot whose versions the run keeps: the project's, for the environment `caravan
+    /// run --with` adds to it, and for the test requirements `caravan test-deps` resolves
     fn locked(&self) -> Option<&crate::context::Locked> {
         self.ctx.locked.as_deref().or_else(|| self.test_lock.get())
     }
@@ -1986,7 +1986,7 @@ impl App {
     /// builds them, seeing every requirement and pick of the walk. The walk then goes on
     /// through the new builds, and asks again for what they need that isn't built, until
     /// nothing is missing or the engine couldn't build what it was asked for.
-    /// `test_deps`: `root` is the extra requirements `bead test-deps` puts on @INC, with
+    /// `test_deps`: `root` is the extra requirements `caravan test-deps` puts on @INC, with
     /// whose tests ask for each module (no "latest" floor, no Using lines).
     fn resolve_and_build(&self, root: Requirements, snapshot: Option<&Snapshot>, test_deps: Option<&HashMap<String, String>>) -> Result<ResolvedGraph> {
         let root_why = test_deps;
@@ -1996,7 +1996,7 @@ impl App {
             self.check_vendor_cache(snapshot, &root)?;
         }
         let mirror = self.mirror();
-        // `bead run --with` in a project, and bead test-deps: the project's versions, which
+        // `caravan run --with` in a project, and caravan test-deps: the project's versions, which
         // they keep
         let constraints: Vec<Constraint> = self.locked().map(|l| l.constraints()).unwrap_or_default();
         let mut builder: Option<Builder> = None;
@@ -2063,7 +2063,7 @@ impl App {
             {
                 let new: Vec<&str> = keys.iter().map(String::as_str).filter(|m| s.find_module(m).is_none()).collect();
                 if !new.is_empty() {
-                    bail!("{} not in cpanfile.snapshot, and --frozen installs only what it pins. Run `bead install` without --frozen to update the snapshot\n", new.join(", "));
+                    bail!("{} not in cpanfile.snapshot, and --frozen installs only what it pins. Run `caravan install` without --frozen to update the snapshot\n", new.join(", "));
                 }
             }
             if !test_deps && stalled {
@@ -2081,7 +2081,7 @@ impl App {
                         if said.is_empty() { said } else { said + &why + &tests }
                     })
                     .collect();
-                // bead run --with: a module the project's versions narrow, which says what to do
+                // caravan run --with: a module the project's versions narrow, which says what to do
                 let hint = self.locked().map(|l| &l.held).filter(|h| constraints.iter().any(|c| missing.map.contains_key(&c.module) && h.is_snapshot(&c.why))).map(|h| format!("{}\n", h.hint));
                 // the releases that need a newer perl than the cpanfile's, all at once: what
                 // a dependency of them is for shows as "wasn't built" below
@@ -2159,7 +2159,7 @@ impl App {
 
     /// What the snapshot records for a build from git: its repository (credentials
     /// masked), the ref the cpanfile asks for it at, and the commit. None for a build an
-    /// older bead made, which didn't record its commit.
+    /// older caravan made, which didn't record its commit.
     fn snapshot_git_source(&self, a: &Artifact) -> Option<crate::snapshot::GitSource> {
         let (url, built_ref) = a.git()?;
         let rev = a.git_rev()?.to_string();
@@ -2237,7 +2237,7 @@ impl App {
     /// Install plans from each build's own MYMETA, so the union adds nothing there. An edge
     /// this machine has too (the same requirement, from the same dist or the cpanfile) keeps
     /// nothing: this run resolved it, and an old entry it left out is one that's now on core
-    /// (`bead update Time::Local@1.30` drops the 1.31 pin). Returns the kept pathnames.
+    /// (`caravan update Time::Local@1.30` drops the 1.31 pin). Returns the kept pathnames.
     fn keep_other_platform_pins(&self, snap: &mut Snapshot) -> Vec<String> {
         let Some(old) = self.snapshot().ok().flatten() else { return vec![] };
         // what this machine's builds require, before the union below
@@ -2312,9 +2312,9 @@ impl App {
     /// records. Those are the test-only entries: this OS's, another's, and ones nothing needs
     /// any more, which can't be told apart. An orphan this run didn't pin is kept, with
     /// what it requires, unless the new snapshot has another release of one of its modules.
-    /// A requirement `bead add` or `bead remove` just took out of the cpanfile still counts
+    /// A requirement `caravan add` or `caravan remove` just took out of the cpanfile still counts
     /// as reaching what it reached, so the dists it leaves behind go; after a cpanfile
-    /// edited by hand they stay until a full `bead update`, which keeps no orphan: the other
+    /// edited by hand they stay until a full `caravan update`, which keeps no orphan: the other
     /// OS pins its own again on its next install. Returns the kept pathnames.
     fn keep_test_orphans(&self, snap: &mut Snapshot) -> Vec<String> {
         if !self.ctx.lock_test_deps() || self.full_update.get() {
@@ -2352,7 +2352,7 @@ impl App {
         kept
     }
 
-    /// The main CLI: `.bead/env.json` and Bead/Setup.pm for these runtime artifacts,
+    /// The main CLI: `.caravan/env.json` and Caravan/Setup.pm for these runtime artifacts,
     /// staged in `publication` after the snapshot, whose hash env.json records
     fn stage_env(&self, artifacts: &[&Artifact], publication: &mut Publication) -> Result<()> {
         let inc: Vec<String> = artifacts.iter().flat_map(|a| a.nonempty_libs()).map(|p| p.display().to_string()).collect();
@@ -2365,7 +2365,7 @@ impl App {
             let manifests: Vec<crate::store::Manifest> = dirs.iter().map(|d| crate::store::Manifest::load(d).unwrap_or_default()).collect();
             crate::store::warn_clashes(&dirs, &manifests, false);
         }
-        // bead exec/run: PERL5LIB, PATH, and the site dirs Bead::Isolate hides
+        // caravan exec/run: PERL5LIB, PATH, and the site dirs Caravan::Isolate hides
         let perl = self.perl();
         let hide = perl.hidden_inc(self.core_names());
         let hide: Vec<&str> = hide.iter().map(String::as_str).collect();
@@ -2374,17 +2374,17 @@ impl App {
         // evaluating the cpanfile while env.json's inputs match
         let built_with = serde_json::json!({"path": perl.path.display().to_string(), "version": perl.cfg("version"), "archname": perl.archname, "requires": self.cpanfile()?.requires_perl()});
         let (features, features_from) = self.selected_features_from()?;
-        // what it was installed from, so `bead run` knows when to install again:
+        // what it was installed from, so `caravan run` knows when to install again:
         // the snapshot this install publishes, or the one there (--frozen)
         let inputs = crate::project_state::inputs_with(&self.ctx, publication.get(&self.snapshot_path()));
-        // pure-Perl builds or not: `bead run` installs again when what's inherited changes,
+        // pure-Perl builds or not: `caravan run` installs again when what's inherited changes,
         // and a choice made on the command line is kept by the next add, update or run
         let pp = self.ctx.pure_perl();
         let json = serde_json::json!({"version": crate::project_state::ENV_VERSION, "inc": inc, "path": path, "base": cwd().display().to_string(), "hide_inc": hide, "perl": built_with, "features": features, "features_from": features_from, "pure_perl": pp.on, "pure_perl_from": pp.from, "lock_test_deps": self.ctx.lock_test_deps(), "inputs": inputs});
         // this cpanfile's own: another's install leaves it alone
         let state = self.ctx.project().state;
-        // env.json last: what `bead exec` reads, so the install is visible only when complete
-        publication.add(state.join("Bead/Setup.pm"), setup_pm_text(&inc, &hide, perl.cfg("version")));
+        // env.json last: what `caravan exec` reads, so the install is visible only when complete
+        publication.add(state.join("Caravan/Setup.pm"), setup_pm_text(&inc, &hide, perl.cfg("version")));
         publication.add(state.join("env.json"), json.to_string());
         Ok(())
     }
@@ -2417,12 +2417,12 @@ impl App {
         Ok(())
     }
 
-    /// `bead tree [Module]`, `bead tree --invert Module`
+    /// `caravan tree [Module]`, `caravan tree --invert Module`
     fn cmd_tree_args(&self, args: &[String]) -> Result<()> {
         let invert = args.iter().any(|a| a == "-i" || a == "--invert");
         let module = args.iter().find(|a| !a.starts_with('-')).cloned();
         match (module, invert) {
-            (None, true) => bail!("Usage: bead tree --invert Module\n"),
+            (None, true) => bail!("Usage: caravan tree --invert Module\n"),
             (None, false) => self.cmd_tree(),
             (Some(m), false) => self.cmd_subtree(&m),
             (Some(m), true) => self.cmd_tree_invert(&m),
@@ -2494,8 +2494,8 @@ impl App {
     /// `look`: a shell in the build directory of the pinned build that provides `module`.
     /// The main CLI says where first.
     fn cmd_look(&self, module: Option<&str>) -> Result<()> {
-        let module = module.ok_or_else(|| anyhow!("Usage: bead look Module\n"))?;
-        let shell = crate::platform::user_shell().ok_or_else(|| anyhow!("SHELL isn't set: bead look opens a shell in the build directory"))?;
+        let module = module.ok_or_else(|| anyhow!("Usage: caravan look Module\n"))?;
+        let shell = crate::platform::user_shell().ok_or_else(|| anyhow!("SHELL isn't set: caravan look opens a shell in the build directory"))?;
         let dir = self.artifact_for(module)?;
         eprintln!("Entering {} with {shell}", dir.display());
         crate::platform::run_interactive(std::process::Command::new(&shell).current_dir(&dir)).map_err(|e| anyhow!("can't run {shell}: {e}"))?;
@@ -2546,8 +2546,8 @@ fn is_dev_release(distvname: &str) -> bool {
     distvname.contains("-TRIAL") || distvname.rsplit_once('-').is_some_and(|(_, v)| v.contains('_'))
 }
 
-/// The main CLI: a note for each exact `== V` requirement (the cpanfile's, `bead add
-/// Foo@V`'s and `bead update Foo@V`'s, or a dist's) that resolved to a developer release
+/// The main CLI: a note for each exact `== V` requirement (the cpanfile's, `caravan add
+/// Foo@V`'s and `caravan update Foo@V`'s, or a dist's) that resolved to a developer release
 /// `new` says this run brought into the snapshot, once per module. MetaCPAN, as cpanm asks
 /// it, counts them for `== V` (Time::Local 1.31 to 1.34 are TRIALs only); cpanm and Carmel
 /// take one silently.
@@ -2587,20 +2587,20 @@ fn snapshot_packages(s: &Snapshot) -> BTreeMap<String, (Option<String>, String)>
     m
 }
 
-/// Where a project keeps what `bead exec` needs (`env.json`)
-pub(crate) const PROJECT_STATE_DIR: &str = ".bead";
+/// Where a project keeps what `caravan exec` needs (`env.json`)
+pub(crate) const PROJECT_STATE_DIR: &str = ".caravan";
 
 
-/// `bead debug find-build MODULE REQ`: the artifact repository path of the best matching artifact.
+/// `caravan debug find-build MODULE REQ`: the artifact repository path of the best matching artifact.
 pub fn find_build(module: &str, req: &str) -> Option<PathBuf> {
-    // no project, no bead.toml
+    // no project, no caravan.toml
     let app = App::new(false, Ctx::default());
 
     let repo = app.repo();
     repo.find(module, req).map(|a| a.path.clone())
 }
 
-/// A cpanfile as `bead add`/`remove` edit it: its bytes, and their text. A cpanfile is Perl
+/// A cpanfile as `caravan add`/`remove` edit it: its bytes, and their text. A cpanfile is Perl
 /// source, so it needn't be UTF-8; one that isn't is read as Latin-1, which gives every byte
 /// back unchanged.
 struct CpanfileText {
@@ -2648,7 +2648,7 @@ mod tests {
     }
 
     #[test]
-    fn requirement_shown_as_bead_add_says_it() {
+    fn requirement_shown_as_caravan_add_says_it() {
         assert_eq!(requirement_shown("0"), "any");
         assert_eq!(requirement_shown("1.0"), ">= 1.0");
         assert_eq!(requirement_shown("v1.2.3"), ">= v1.2.3");
@@ -2697,7 +2697,7 @@ mod tests {
 
     #[test]
     fn shebang_taints() {
-        let dir = std::env::temp_dir().join(format!("bead-shebang-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-shebang-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let check = |text: &str| {
             let f = dir.join("s");
@@ -2724,11 +2724,11 @@ mod tests {
             by_cpanfile: cpanfile,
             by_cooldown: cooldown,
         };
-        assert_eq!(row(false, false).hint(), "`bead update Plack` takes it");
-        assert_eq!(row(false, true).hint(), "held back by the cooldown (2d old; cooldown 7d); `bead update --cooldown-exempt Plack Plack` to take it");
+        assert_eq!(row(false, false).hint(), "`caravan update Plack` takes it");
+        assert_eq!(row(false, true).hint(), "held back by the cooldown (2d old; cooldown 7d); `caravan update --cooldown-exempt Plack Plack` to take it");
         assert_eq!(
             row(true, true).hint(),
-            "held back by the cpanfile's Plack < 1.0050, the cooldown (2d old; cooldown 7d); `bead add 'Plack>=1.0057'` and `bead update --cooldown-exempt Plack Plack` to take it"
+            "held back by the cpanfile's Plack < 1.0050, the cooldown (2d old; cooldown 7d); `caravan add 'Plack>=1.0057'` and `caravan update --cooldown-exempt Plack Plack` to take it"
         );
         let adv = |id: &str, affected: &str, severity: Option<&str>| crate::audit::Advisory {
             id: id.into(),
@@ -2763,14 +2763,14 @@ mod tests {
         let (lines, stuck) = still_affected(&data, &[hit("Plack", "1.0030"), hit("Baz", "1.0"), hit("Bar", "1.0")], &rows);
         assert_eq!(
             lines,
-            ["  Plack 1.0030: 3 advisories (1 critical, 1 high, 1 unrated); 1.0057 fixes 2 of them: `bead update Plack` takes it", "  Baz 1.0: 1 advisory (1 unrated); 1.5 is affected too"]
+            ["  Plack 1.0030: 3 advisories (1 critical, 1 high, 1 unrated); 1.0057 fixes 2 of them: `caravan update Plack` takes it", "  Baz 1.0: 1 advisory (1 unrated); 1.5 is affected too"]
         );
         assert_eq!(stuck, 1, "Bar has no newer release");
         let (lines, stuck) = still_affected(&data, &[hit("Plack", "1.0055"), hit("Bar", "1.0")], &rows);
         assert!(lines.is_empty(), "C has no fixed release, Bar no newer one: {lines:?}");
         assert_eq!(stuck, 2);
-        assert_eq!(no_fix_line(1), "! 1 dist has advisories with no fixed release yet (see `bead audit`)");
-        assert_eq!(no_fix_line(2), "! 2 dists have advisories with no fixed release yet (see `bead audit`)");
+        assert_eq!(no_fix_line(1), "! 1 dist has advisories with no fixed release yet (see `caravan audit`)");
+        assert_eq!(no_fix_line(2), "! 2 dists have advisories with no fixed release yet (see `caravan audit`)");
     }
 
     #[test]

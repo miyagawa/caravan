@@ -1,4 +1,4 @@
-//! `bead info` and `bead lib info`: what they say about a module, as text and as JSON.
+//! `caravan info` and `caravan lib info`: what they say about a module, as text and as JSON.
 //!
 //! The project's command (`project::info`) and the lib's (`lib_info`) each fill an [`Info`]
 //! from what they read, and this prints it: one schema for both, with the fields that
@@ -40,7 +40,7 @@ pub(crate) struct Source {
     pub kind: &'static str,
     /// the index's URL (credentials masked), for `index`
     pub index: Option<String>,
-    /// how the index is named in the text: `CPAN`, or the index as bead names it
+    /// how the index is named in the text: `CPAN`, or the index as caravan names it
     pub index_shown: Option<String>,
     pub public: Option<bool>,
     pub pathname: Option<String>,
@@ -95,7 +95,7 @@ pub(crate) struct Core {
     pub file: Option<String>,
 }
 
-/// What a perl's site library or a local::lib has of the module (`bead lib info`)
+/// What a perl's site library or a local::lib has of the module (`caravan lib info`)
 pub(crate) struct Installed {
     /// site or local_lib
     pub place: &'static str,
@@ -114,12 +114,12 @@ pub(crate) struct Latest {
     pub held_back_by: Option<String>,
 }
 
-/// `bead info --outdated`: a newer release, and whether `bead update` takes it
+/// `caravan info --outdated`: a newer release, and whether `caravan update` takes it
 pub(crate) struct Outdated {
     pub version: String,
     pub update_takes_it: bool,
     pub held_back_by: Option<String>,
-    /// `bead list --outdated`'s words for it
+    /// `caravan list --outdated`'s words for it
     pub hint: String,
 }
 
@@ -352,7 +352,7 @@ impl Info {
                 (Some(o), _, _) => line(field("newer", &format!("{}  {}", o.version, o.hint))),
                 (None, _, true) if self.not_checked.is_some() => line(field("newer", &format!("not checked: {}", self.not_checked.as_deref().unwrap_or_default()))),
                 (None, _, true) => line(field("newer", &format!("none: {} is the latest release", self.pinned_version.as_deref().unwrap_or("the pin")))),
-                (None, Some(l), false) if self.newer(&l.version) => line(field("latest", &format!("{} (in bead's index copy; --outdated checks the index)", l.version))),
+                (None, Some(l), false) if self.newer(&l.version) => line(field("latest", &format!("{} (in caravan's index copy; --outdated checks the index)", l.version))),
                 _ => {}
             }
             if let Some((_, how)) = &self.developer_release {
@@ -571,7 +571,7 @@ pub(crate) fn short_path(p: &str) -> String {
     }
 }
 
-/// A `bead info` or `bead lib info` argument that's more than a module name: the usage
+/// A `caravan info` or `caravan lib info` argument that's more than a module name: the usage
 /// error (exit 2) that says what each command takes
 pub(crate) fn usage_error(path: &[&str], msg: &str) -> crate::UsageError {
     crate::UsageError(format!("error: {msg}\n\n{}\n\nFor more information, try '--help'.\n", crate::help::usage(path)))
@@ -623,7 +623,7 @@ mod tests {
     #[test]
     fn project_text() {
         let t = sample().text(false);
-        assert!(t.starts_with("Plack::Request (no version) in Plack-1.0057\npinned:     MIYAGAWA/Plack-1.0057.tar.gz (CPAN)   cpanfile: >= 1.0048\nlatest:     1.0058 (in bead's index copy; --outdated checks the index)\n"), "{t}");
+        assert!(t.starts_with("Plack::Request (no version) in Plack-1.0057\npinned:     MIYAGAWA/Plack-1.0057.tar.gz (CPAN)   cpanfile: >= 1.0048\nlatest:     1.0058 (in caravan's index copy; --outdated checks the index)\n"), "{t}");
         assert!(t.contains("requires:\n  URI >= 1.59  5.40\n  parent       core\n  Nope         not pinned\n  also: test 1, feature pg 1 (--all lists them)\n"), "{t}");
         assert!(t.contains("required by:\n  cpanfile         Plack >= 1.0048, Plack::Request [test], Plack >= 1.1 (feature web, not selected)\n  Starman 0.4019   Plack >= 0.9971\n"), "{t}");
         assert!(t.contains("provides:   2 packages, Plack::Request in lib/Plack/Request.pm (--all lists them)\n"), "{t}");

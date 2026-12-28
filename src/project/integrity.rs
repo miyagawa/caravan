@@ -1,4 +1,4 @@
-//! cpanfile.snapshot.sha256: the archives' hashes, written next to the snapshot and checked by `bead install --frozen`.
+//! cpanfile.snapshot.sha256: the archives' hashes, written next to the snapshot and checked by `caravan install --frozen`.
 
 use super::*;
 
@@ -25,7 +25,7 @@ impl App {
             if p.is_empty() {
                 continue;
             }
-            // an artifact built before bead recorded hashes: the archive in the download cache
+            // an artifact built before caravan recorded hashes: the archive in the download cache
             let got = a.sha256().map(String::from).or_else(|| self.cached_archives(p).first().and_then(|f| crate::perls::sha256_file(f).ok()));
             match (got, old.get(&crate::dist::expand_pause_path(p)).cloned()) {
                 (Some(got), Some(want)) if got != want => bail!(
@@ -54,14 +54,14 @@ impl App {
             if !self.integrity_path().exists() {
                 if indexes {
                     bail!(
-                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `bead install` without --frozen to write it, and commit it\n",
+                        "There's no {}, and with --frozen an install from more than one package index needs it: an archive could come from either index, and its hash says which. Run `caravan install` without --frozen to write it, and commit it\n",
                         self.integrity_path().display()
                     );
                 }
-                // once a run: bead test-deps --frozen checks after the install it starts with
+                // once a run: caravan test-deps --frozen checks after the install it starts with
                 static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `bead install` without --frozen to write it, and commit it.");
+                    eprintln!("! There's no cpanfile.snapshot.sha256, so the archives aren't checked. Run `caravan install` without --frozen to write it, and commit it.");
                 }
             }
             self.check_locked_paths(artifacts, snapshot)?;
@@ -69,7 +69,7 @@ impl App {
                 let lock = read_integrity(&self.integrity_path())?;
                 if let Some(a) = artifacts.iter().find(|a| !a.pathname().is_empty() && !lock.keys().any(|k| same_pause_path(k, a.pathname()))) {
                     bail!(
-                        "{} has no hash for {} ({}), and with --frozen an install from more than one package index needs every archive's: run `bead install` without --frozen to write it, and commit it.\n",
+                        "{} has no hash for {} ({}), and with --frozen an install from more than one package index needs every archive's: run `caravan install` without --frozen to write it, and commit it.\n",
                         self.integrity_path().display(),
                         a.pathname(),
                         a.distname()
@@ -97,7 +97,7 @@ impl App {
             extra.sort();
             let more = if extra.len() > 1 { format!(" and {} more", extra.len() - 1) } else { String::new() };
             bail!(
-                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `bead install` without --frozen to write both again, or restore both from version control\n",
+                "{} lists {}{more}, which {} doesn't have: the two don't belong together. An install cut short between writing them leaves the .sha256 new and the snapshot old. Run `caravan install` without --frozen to write both again, or restore both from version control\n",
                 self.integrity_path().display(),
                 extra[0],
                 self.snapshot_path().display(),
@@ -141,9 +141,9 @@ impl App {
     }
 }
 
-/// Integrity hashes (cpanfile.snapshot.sha256) are on unless BEAD_NO_INTEGRITY is set.
+/// Integrity hashes (cpanfile.snapshot.sha256) are on unless CARAVAN_NO_INTEGRITY is set.
 pub(super) fn integrity_enabled() -> bool {
-    std::env::var_os("BEAD_NO_INTEGRITY").is_none_or(|v| v.is_empty() || v == "0")
+    std::env::var_os("CARAVAN_NO_INTEGRITY").is_none_or(|v| v.is_empty() || v == "0")
 }
 
 /// cpanfile.snapshot.sha256's `<sha256>  <pathname>` lines, as pathname => hash. No file is

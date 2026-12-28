@@ -160,8 +160,8 @@ impl FileLock {
     }
 
     /// Wait for the lock on the directory `dir` itself: nothing is made in it. The processes
-    /// started while it's held inherit it, so one that outlives a killed bead still holds
-    /// the lock while it works (on Unix; a Windows lock ends with bead).
+    /// started while it's held inherit it, so one that outlives a killed caravan still holds
+    /// the lock while it works (on Unix; a Windows lock ends with caravan).
     pub fn take_dir(dir: &Path) -> std::io::Result<FileLock> {
         let lock = FileLock::lock_dir(dir)?;
         platform::inherit(&lock.0);
@@ -192,7 +192,7 @@ mod tests {
     use super::*;
 
     fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("bead-atomic-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("caravan-atomic-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

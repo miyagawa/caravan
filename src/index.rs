@@ -38,7 +38,7 @@ struct Table {
     body: usize, // offset of the first record (after the header line)
 }
 
-const TABLE_MAGIC: &str = "bead-02packages-table v2";
+const TABLE_MAGIC: &str = "caravan-02packages-table v2";
 
 impl PackagesIndex {
     fn new(map: HashMap<String, (String, String)>, sorted: Option<Table>) -> PackagesIndex {
@@ -347,7 +347,7 @@ pub fn mirror_index(http: &Http, cache_dir: &Path, mirror: &str, max_age: Durati
             Ok(false) => anyhow::bail!("Cannot fetch {url}"),
             Err(e) if e.downcast_ref::<crate::http::Unreachable>().is_some() && local.is_file() => {
                 let shown = crate::log::redact_uri(&named(e).to_string());
-                crate::http::say_once(format!("index copy {url}"), || format!("! Couldn't check for a newer index ({shown}): using the copy bead has, which may be out of date"));
+                crate::http::say_once(format!("index copy {url}"), || format!("! Couldn't check for a newer index ({shown}): using the copy caravan has, which may be out of date"));
                 checked.take();
             }
             Err(e) => return Err(named(e)),
@@ -420,7 +420,7 @@ pub(crate) fn pause_path_ok(source: &str, package: &str, distfile: &str) -> bool
     }
 }
 
-/// CPAN MetaDB lookup. With a version range, scan the package history. (BEAD_TEST_WEB stands
+/// CPAN MetaDB lookup. With a version range, scan the package history. (CARAVAN_TEST_WEB stands
 /// a directory in for cpanmetadb, as for MetaCPAN: `cooldown::web`.)
 /// `newest_first`: a tie goes to the newest history line (cpm), not the oldest (Menlo).
 pub fn search_cpanmetadb(http: &Http, base: &str, package: &str, range: Option<&str>, newest_first: bool) -> Result<Option<Found>> {
@@ -575,7 +575,7 @@ mod table_tests {
 
     #[test]
     fn table_lookup_matches_parse() {
-        let dir = std::env::temp_dir().join(format!("bead-table-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-table-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let text = "File: 02packages.details.txt\nLine-Count: 4\n\nAcme::B 1.0 A/AU/AUTHOR/Acme-B-1.0.tar.gz\nAcme::A undef A/AU/AUTHOR/Acme-A-0.1.tar.gz\nZed 2 Z/ZE/ZED/Zed-2.tar.gz\naaa 3 A/AA/AAA/aaa-3.tar.gz\nAcme::B 9.0 B/BO/BOB/Acme-B-9.0.tar.gz\n";
         let gz = dir.join("02packages.details.txt.gz");
@@ -607,7 +607,7 @@ mod table_tests {
         assert!(!PackagesIndex::parse("File: x\n\nFoo 1\nBar 1 A/AU/AUTHOR/Bar-1.tar.gz\n").is_empty());
         let bad = PackagesIndex::parse("File: x\n\nFoo 1 ../bad.tar.gz\n");
         assert!(!bad.is_empty() && !bad.has_release(), "no PAUSE path: a front end's index still, not the main CLI's");
-        let dir = std::env::temp_dir().join(format!("bead-table-broken-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-table-broken-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let gz = dir.join("02packages.details.txt.gz");
         let mut enc = flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::fast());
@@ -623,7 +623,7 @@ mod table_tests {
     /// both through the table and parsed directly
     #[test]
     fn multi_member_gzip() {
-        let dir = std::env::temp_dir().join(format!("bead-table-multigz-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-table-multigz-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut bytes = vec![];
@@ -682,11 +682,11 @@ mod cache_path_tests {
 mod table_real_tests {
     use super::*;
 
-    /// BEAD_TEST_02PACKAGES=/path/to/02packages.details.txt.gz cargo test real_index
+    /// CARAVAN_TEST_02PACKAGES=/path/to/02packages.details.txt.gz cargo test real_index
     #[test]
     fn real_index_table_matches_parse() {
-        let Some(gz) = std::env::var_os("BEAD_TEST_02PACKAGES") else { return };
-        let dir = std::env::temp_dir().join(format!("bead-real-table-{}", std::process::id()));
+        let Some(gz) = std::env::var_os("CARAVAN_TEST_02PACKAGES") else { return };
+        let dir = std::env::temp_dir().join(format!("caravan-real-table-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let copy = dir.join("02packages.details.txt.gz");
         std::fs::copy(&gz, &copy).unwrap();
@@ -738,7 +738,7 @@ mod freshness_tests {
                 s.write_all(&newer).unwrap();
             }
         });
-        let cache = std::env::temp_dir().join(format!("bead-index-future-{}", std::process::id()));
+        let cache = std::env::temp_dir().join(format!("caravan-index-future-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache);
         let mirror = format!("http://127.0.0.1:{port}");
         let local = cache_path_for(&cache, &mirror).join("02packages.details.txt.gz");
@@ -778,7 +778,7 @@ mod freshness_tests {
     }
 
     fn cache_with_copy(name: &str, mirror: &str) -> PathBuf {
-        let cache = std::env::temp_dir().join(format!("bead-index-{name}-{}", std::process::id()));
+        let cache = std::env::temp_dir().join(format!("caravan-index-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache);
         let local = cache_path_for(&cache, mirror).join("02packages.details.txt.gz");
         std::fs::create_dir_all(local.parent().unwrap()).unwrap();
@@ -888,7 +888,7 @@ mod freshness_tests {
     /// what's kept from a download goes with that file alone
     #[test]
     fn a_checked_download_is_tied_to_its_file() {
-        let dir = std::env::temp_dir().join(format!("bead-index-checked-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-index-checked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let new = dir.join("02packages.details.txt.gz.tmp.1");

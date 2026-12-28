@@ -8,7 +8,7 @@ use JSON::PP;
 
 my $n = shift // 400;
 my $skip = shift // 0;
-my $http = HTTP::Tiny->new(agent => "bead-test-diff/1", timeout => 60);
+my $http = HTTP::Tiny->new(agent => "caravan-test-diff/1", timeout => 60);
 my $api = "https://fastapi.metacpan.org/v1";
 
 sub search {

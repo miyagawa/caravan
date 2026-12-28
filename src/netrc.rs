@@ -2,8 +2,8 @@
 //! DarkPAN's password needn't be in the mirror url (cpanminus #302, #258).
 //!
 //! Only `machine` entries are used: a `default` entry would send its password to every
-//! host bead asks (cpanmetadb, MetaCPAN, GitHub), so it's skipped. A file that others can
-//! read is skipped too, as ftp and Python's netrc module skip one, and bead says so the first
+//! host caravan asks (cpanmetadb, MetaCPAN, GitHub), so it's skipped. A file that others can
+//! read is skipped too, as ftp and Python's netrc module skip one, and caravan says so the first
 //! time it would have used it.
 
 use std::path::PathBuf;

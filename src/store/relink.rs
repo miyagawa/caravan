@@ -169,7 +169,7 @@ pub(super) fn trim_slash(p: &str) -> String {
     if s.len() > 1 { s.trim_end_matches('/').to_string() } else { s }
 }
 
-/// A fresh artifact names the lib it was built for (INSTALL_BASE, bead's staging lib, which
+/// A fresh artifact names the lib it was built for (INSTALL_BASE, caravan's staging lib, which
 /// is never filled): libtool writes it as the libdir of its .la files and the install name
 /// of its shared libraries, and the libraries linked against them load them from there; its
 /// .la files, and on Linux the RUNPATH of an XS module linked against an Alien library (Tickit.so
@@ -453,7 +453,7 @@ mod la_tests {
 
     #[test]
     fn la_paths_into_the_store() {
-        let t = std::env::temp_dir().join(format!("bead-la-{}", std::process::id()));
+        let t = std::env::temp_dir().join(format!("caravan-la-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
         let (staging, a, dep) = (t.join("tmp/install-1/lib/perl5/arch"), t.join("store/A/Alien-A-1"), t.join("store/B/Alien-B-1"));
         std::fs::create_dir_all(a.join("blib/arch")).unwrap();

@@ -1,23 +1,23 @@
-//! The settings bead reads from the environment and from bead.toml, in one table: rendered
-//! into bead-env(7) and bead-toml(5) (`bead generate man DIR`), and checked against the
-//! code by the tests below (every BEAD_ variable the code reads is here, and every one here
-//! is read; bead.toml's keys are bead_toml's).
+//! The settings Caravan reads from the environment and from caravan.toml, in one table: rendered
+//! into caravan-env(7) and caravan-toml(5) (`caravan generate man DIR`), and checked against the
+//! code by the tests below (every CARAVAN_ variable the code reads is here, and every one here
+//! is read; caravan.toml's keys are caravan_toml's).
 
 /// Who a setting is for
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Kind {
-    /// In bead-env(7) and bead-toml(5)
+    /// In caravan-env(7) and caravan-toml(5)
     User,
-    /// For bead's own tests and debugging: docs/DESIGN.md has them, not the man pages
+    /// For Caravan's own tests and debugging: docs/DESIGN.md has them, not the man pages
     Internal,
-    /// Gone: bead says what replaces it when it's set
+    /// Gone: Caravan says what replaces it when it's set
     Removed,
 }
 
 pub(crate) struct Setting {
     /// The environment variable, if it has one
     pub env: Option<&'static str>,
-    /// The bead.toml key (`install.cooldown`, `index.url`), if it has one
+    /// The caravan.toml key (`install.cooldown`, `index.url`), if it has one
     pub toml: Option<&'static str>,
     /// The command-line options that override it
     pub flags: &'static str,
@@ -36,77 +36,77 @@ const fn internal(env: &'static str, doc: &'static str) -> Setting {
 }
 
 pub(crate) const SETTINGS: &[Setting] = &[
-    // where bead keeps things
-    user(Some("BEAD_HOME"), None, "", "~/.bead", "bead's home: builds, perls, script and tool environments, caches. A relative path is taken against the directory bead starts in; empty is unset."),
-    user(Some("BEAD_CACHE_DIR"), None, "", "$BEAD_HOME/cache", "Downloads and indexes. Relative and empty as for BEAD_HOME."),
-    user(Some("BEAD_LOG_DIR"), None, "", "the run's work directory, $BEAD_HOME/work/<run>", "Where each run's build logs go: a directory of the run's own in it, with build.log (the run's header and timeline) and a log for each distribution it builds (Foo-1.0.log). For CI to keep as artifacts; bead never removes them, unlike the work directories it removes after 7 days. Relative and empty as for BEAD_HOME."),
-    user(Some("BEAD_TOOL_BIN_DIR"), None, "", "$BEAD_HOME/bin when BEAD_HOME is set, else $XDG_BIN_HOME, else ~/.local/bin", "Where bead tool install puts the tools' commands."),
+    // where Caravan keeps things
+    user(Some("CARAVAN_HOME"), None, "", "~/.caravan", "caravan's home: builds, perls, script and tool environments, caches. A relative path is taken against the directory Caravan starts in; empty is unset."),
+    user(Some("CARAVAN_CACHE_DIR"), None, "", "$CARAVAN_HOME/cache", "Downloads and indexes. Relative and empty as for CARAVAN_HOME."),
+    user(Some("CARAVAN_LOG_DIR"), None, "", "the run's work directory, $CARAVAN_HOME/work/<run>", "Where each run's build logs go: a directory of the run's own in it, with build.log (the run's header and timeline) and a log for each distribution it builds (Foo-1.0.log). For CI to keep as artifacts; Caravan never removes them, unlike the work directories it removes after 7 days. Relative and empty as for CARAVAN_HOME."),
+    user(Some("CARAVAN_TOOL_BIN_DIR"), None, "", "$CARAVAN_HOME/bin when CARAVAN_HOME is set, else $XDG_BIN_HOME, else ~/.local/bin", "Where caravan tool install puts the tools' commands."),
     // perl
-    user(Some("BEAD_PERL"), None, "--perl", ".perl-version, else the perl on PATH", "The perl to use, as a version (5.44) or a path."),
-    user(Some("BEAD_NO_PERL_DOWNLOAD"), Some("perl.download"), "", "downloads allowed", "BEAD_NO_PERL_DOWNLOAD=1 (download = false) never downloads a perl on its own: a missing perl, or a requires 'perl' no installed perl meets, is an error, and bead doesn't ask GitHub for the list of perls. bead perl install still works. BEAD_NO_PERL_DOWNLOAD=0 overrides bead.toml."),
-    user(Some("BEAD_GITHUB_TOKEN"), None, "", "none", "A GitHub token for GitHub's API, which bead asks for the list of ready-to-use perls: for CI that hits GitHub's limit for anonymous requests. bead sends it only to api.github.com, and never sends GITHUB_TOKEN or GH_TOKEN."),
+    user(Some("CARAVAN_PERL"), None, "--perl", ".perl-version, else the perl on PATH", "The perl to use, as a version (5.44) or a path."),
+    user(Some("CARAVAN_NO_PERL_DOWNLOAD"), Some("perl.download"), "", "downloads allowed", "CARAVAN_NO_PERL_DOWNLOAD=1 (download = false) never downloads a perl on its own: a missing perl, or a requires 'perl' no installed perl meets, is an error, and Caravan doesn't ask GitHub for the list of perls. caravan perl install still works. CARAVAN_NO_PERL_DOWNLOAD=0 overrides caravan.toml."),
+    user(Some("CARAVAN_GITHUB_TOKEN"), None, "", "none", "A GitHub token for GitHub's API, which Caravan asks for the list of ready-to-use perls: for CI that hits GitHub's limit for anonymous requests. Caravan sends it only to api.github.com, and never sends GITHUB_TOKEN or GH_TOKEN."),
     // package indexes
-    user(Some("BEAD_INDEX"), Some("index.url"), "-i, --index", "none", "Package indexes to ask before the default: comma-separated URLs or directories in the environment, an [[index]] entry each in bead.toml. The command line's, the environment's and bead.toml's join one list, in that order. The main CLI only."),
-    user(Some("BEAD_DEFAULT_INDEX"), Some("index.default"), "--default-index", "public CPAN", "The index that replaces public CPAN (in bead.toml: an [[index]] with default = true). With it, no module or release name goes to cpanmetadb or MetaCPAN. The main CLI only."),
+    user(Some("CARAVAN_INDEX"), Some("index.url"), "-i, --index", "none", "Package indexes to ask before the default: comma-separated URLs or directories in the environment, an [[index]] entry each in caravan.toml. The command line's, the environment's and caravan.toml's join one list, in that order. The main CLI only."),
+    user(Some("CARAVAN_DEFAULT_INDEX"), Some("index.default"), "--default-index", "public CPAN", "The index that replaces public CPAN (in caravan.toml: an [[index]] with default = true). With it, no module or release name goes to cpanmetadb or MetaCPAN. The main CLI only."),
     user(None, Some("index.name"), "", "", "An [[index]] entry's name, for [sources] to refer to."),
     user(None, Some("index.explicit"), "", "false", "true: the index is asked only for the modules [sources] pins to it."),
     user(None, Some("sources"), "", "", "Modules that come from one index alone: \"Corp::Util\" = { index = \"corp\" }."),
-    Setting { env: Some("BEAD_MIRROR"), toml: None, flags: "", default: "", doc: "Use BEAD_INDEX or BEAD_DEFAULT_INDEX.", kind: Kind::Removed },
-    Setting { env: Some("BEAD_MIRROR_ONLY"), toml: None, flags: "", default: "", doc: "Use BEAD_DEFAULT_INDEX.", kind: Kind::Removed },
+    Setting { env: Some("CARAVAN_MIRROR"), toml: None, flags: "", default: "", doc: "Use CARAVAN_INDEX or CARAVAN_DEFAULT_INDEX.", kind: Kind::Removed },
+    Setting { env: Some("CARAVAN_MIRROR_ONLY"), toml: None, flags: "", default: "", doc: "Use CARAVAN_DEFAULT_INDEX.", kind: Kind::Removed },
     // what to install
-    user(Some("BEAD_COOLDOWN"), Some("install.cooldown"), "--cooldown", "none", "Skip releases younger than this, such as 12h or 3d (up to 7d). 0 turns bead.toml's cooldown off; set but empty is the same as unset."),
-    user(Some("BEAD_COOLDOWN_EXEMPT"), Some("install.cooldown-exempt"), "--cooldown-exempt", "none", "Modules or distributions the cooldown doesn't hold back (comma-separated in the environment, a list in bead.toml). Empty exempts nothing."),
-    user(Some("BEAD_FEATURES"), Some("install.features"), "--feature, --all-features, --no-features", "none", "The cpanfile features to install (comma-separated in the environment). Empty selects none. The main CLI's project commands only."),
-    Setting { env: Some("BEAD_TEST"), toml: None, flags: "", default: "", doc: "Project installs don't run dependencies' tests. Run bead test-deps.", kind: Kind::Removed },
-    user(Some("BEAD_PURE_PERL"), Some("install.pure-perl"), "--pure-perl, --no-pure-perl", "off, unless PUREPERL_ONLY=1 is in PERL_MM_OPT", "1 (true) builds without compiled XS where a distribution can. It overrides PUREPERL_ONLY=1 in PERL_MM_OPT (or --pureperl-only in PERL_MB_OPT), which turns pure-Perl on when it's unset. The main CLI's project commands only."),
-    user(Some("BEAD_LOCK_TEST_DEPS"), Some("install.lock-test-deps"), "", "off", "1 (true) makes bead install and bead update pin what the dependencies' tests need in cpanfile.snapshot, for bead test-deps to run their suites with; 0 (false) doesn't, and the next install drops those entries. Set it in bead.toml, so everyone who installs the project agrees; the variable is for one CI job. --frozen installs skip the test-only modules. The main CLI's project commands only."),
+    user(Some("CARAVAN_COOLDOWN"), Some("install.cooldown"), "--cooldown", "none", "Skip releases younger than this, such as 12h or 3d (up to 7d). 0 turns caravan.toml's cooldown off; set but empty is the same as unset."),
+    user(Some("CARAVAN_COOLDOWN_EXEMPT"), Some("install.cooldown-exempt"), "--cooldown-exempt", "none", "Modules or distributions the cooldown doesn't hold back (comma-separated in the environment, a list in caravan.toml). Empty exempts nothing."),
+    user(Some("CARAVAN_FEATURES"), Some("install.features"), "--feature, --all-features, --no-features", "none", "The cpanfile features to install (comma-separated in the environment). Empty selects none. The main CLI's project commands only."),
+    Setting { env: Some("CARAVAN_TEST"), toml: None, flags: "", default: "", doc: "Project installs don't run dependencies' tests. Run caravan test-deps.", kind: Kind::Removed },
+    user(Some("CARAVAN_PURE_PERL"), Some("install.pure-perl"), "--pure-perl, --no-pure-perl", "off, unless PUREPERL_ONLY=1 is in PERL_MM_OPT", "1 (true) builds without compiled XS where a distribution can. It overrides PUREPERL_ONLY=1 in PERL_MM_OPT (or --pureperl-only in PERL_MB_OPT), which turns pure-Perl on when it's unset. The main CLI's project commands only."),
+    user(Some("CARAVAN_LOCK_TEST_DEPS"), Some("install.lock-test-deps"), "", "off", "1 (true) makes caravan install and caravan update pin what the dependencies' tests need in cpanfile.snapshot, for caravan test-deps to run their suites with; 0 (false) doesn't, and the next install drops those entries. Set it in caravan.toml, so everyone who installs the project agrees; the variable is for one CI job. --frozen installs skip the test-only modules. The main CLI's project commands only."),
     // building
-    user(Some("BEAD_DISTROPREFS"), Some("install.distroprefs"), "", "vendor/prefs only", "More directories of CPAN.pm distroprefs, read after the project's vendor/prefs: colon-separated in the environment (such as ~/.cpan/prefs), a list relative to bead.toml's directory in bead.toml."),
-    user(Some("BEAD_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, comma-separated: all turns them all off, distroprefs stops reading distroprefs, plenv-shim stops bead pointing plenv at the project's perl. Set but empty clears bead.toml's list. docs/DESIGN.md lists the other names."),
-    user(Some("BEAD_SHOW_LOGS"), Some("install.show-logs"), "--show-logs, --no-show-logs", "on when stderr isn't a terminal, and for the main CLI", "1 (true) shows the end of a failed build's log, 0 (false) hides it. bead cpanm shows it only when this is 1, and otherwise says where build.log is, as cpanm does."),
-    user(Some("BEAD_CONFIGURE_TIMEOUT"), Some("install.configure-timeout"), "", "300", "Seconds a configure step may go without output before bead stops it; 0 means no limit."),
-    user(Some("BEAD_BUILD_TIMEOUT"), Some("install.build-timeout"), "", "3600", "Seconds a build step may go without output before bead stops it; 0 means no limit."),
-    user(Some("BEAD_TEST_TIMEOUT"), Some("install.test-timeout"), "", "1800", "Seconds a test step may go without output before bead stops it; 0 means no limit. For bead lib install -t, and for each suite bead test-deps runs (its --timeout wins)."),
-    user(Some("BEAD_RETRIES"), Some("install.retries"), "", "2", "How many more times bead tries a download or index fetch that failed in a way that can pass (a 5xx or 429 answer, a timeout, a dropped connection). 0 never tries again."),
-    user(Some("BEAD_INDEX_MAX_AGE"), Some("install.index-max-age"), "", "0", "How long bead uses its copy of a package index (a mirror's 02packages) without asking the server whether it has changed: a time such as 30m or 1h, or a number of seconds. 0 asks on every run that looks modules up, with a conditional request that downloads the index only when it changed. When the server can't be reached, bead uses the copy it has and says so."),
+    user(Some("CARAVAN_DISTROPREFS"), Some("install.distroprefs"), "", "vendor/prefs only", "More directories of CPAN.pm distroprefs, read after the project's vendor/prefs: colon-separated in the environment (such as ~/.cpan/prefs), a list relative to caravan.toml's directory in caravan.toml."),
+    user(Some("CARAVAN_DISABLE"), Some("install.disable"), "", "none", "Build shortcuts to turn off, comma-separated: all turns them all off, distroprefs stops reading distroprefs, plenv-shim stops Caravan pointing plenv at the project's perl. Set but empty clears caravan.toml's list. docs/DESIGN.md lists the other names."),
+    user(Some("CARAVAN_SHOW_LOGS"), Some("install.show-logs"), "--show-logs, --no-show-logs", "on when stderr isn't a terminal, and for the main CLI", "1 (true) shows the end of a failed build's log, 0 (false) hides it. caravan cpanm shows it only when this is 1, and otherwise says where build.log is, as cpanm does."),
+    user(Some("CARAVAN_CONFIGURE_TIMEOUT"), Some("install.configure-timeout"), "", "300", "Seconds a configure step may go without output before Caravan stops it; 0 means no limit."),
+    user(Some("CARAVAN_BUILD_TIMEOUT"), Some("install.build-timeout"), "", "3600", "Seconds a build step may go without output before Caravan stops it; 0 means no limit."),
+    user(Some("CARAVAN_TEST_TIMEOUT"), Some("install.test-timeout"), "", "1800", "Seconds a test step may go without output before Caravan stops it; 0 means no limit. For caravan lib install -t, and for each suite caravan test-deps runs (its --timeout wins)."),
+    user(Some("CARAVAN_RETRIES"), Some("install.retries"), "", "2", "How many more times Caravan tries a download or index fetch that failed in a way that can pass (a 5xx or 429 answer, a timeout, a dropped connection). 0 never tries again."),
+    user(Some("CARAVAN_INDEX_MAX_AGE"), Some("install.index-max-age"), "", "0", "How long Caravan uses its copy of a package index (a mirror's 02packages) without asking the server whether it has changed: a time such as 30m or 1h, or a number of seconds. 0 asks on every run that looks modules up, with a conditional request that downloads the index only when it changed. When the server can't be reached, Caravan uses the copy it has and says so."),
     // checks
-    user(Some("BEAD_NO_INTEGRITY"), None, "", "checks on", "1 skips the archive checksum checks and updates. bead.toml can't turn them off."),
-    user(Some("BEAD_NO_AUDIT"), None, "", "checks on", "1 skips the security advisory checks of bead update, bead list --outdated and bead diff. bead audit still runs. bead.toml can't turn them off."),
+    user(Some("CARAVAN_NO_INTEGRITY"), None, "", "checks on", "1 skips the archive checksum checks and updates. caravan.toml can't turn them off."),
+    user(Some("CARAVAN_NO_AUDIT"), None, "", "checks on", "1 skips the security advisory checks of caravan update, caravan list --outdated and caravan diff. caravan audit still runs. caravan.toml can't turn them off."),
     user(None, Some("audit.ignore.id"), "", "", "An [[audit.ignore]] entry acknowledges one security advisory: its id."),
     user(None, Some("audit.ignore.reason"), "", "", "Why the advisory doesn't apply (required)."),
     user(None, Some("audit.ignore.until"), "", "no end", "A date (YYYY-MM-DD): from then on the advisory is reported again."),
     // running
-    user(Some("BEAD_KEEP_PERL5LIB"), Some("exec.keep-perl5lib"), "", "off", "1 (true): bead exec and bead run keep the shell's PERL5LIB after the project's modules. 0 overrides bead.toml."),
-    // other programs' variables bead reads
-    user(Some("PERL_CARMEL_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "bead carmel only: the cpanfile its commands use, as --cpanfile FILE. A relative path is from the current directory."),
-    user(Some("PERL_CARTON_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "bead carton only: the cpanfile its commands use, as --cpanfile FILE. A relative path is from the current directory."),
+    user(Some("CARAVAN_KEEP_PERL5LIB"), Some("exec.keep-perl5lib"), "", "off", "1 (true): caravan exec and caravan run keep the shell's PERL5LIB after the project's modules. 0 overrides caravan.toml."),
+    // other programs' variables Caravan reads
+    user(Some("PERL_CARMEL_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "caravan carmel only: the cpanfile its commands use, as --cpanfile FILE. A relative path is from the current directory."),
+    user(Some("PERL_CARTON_CPANFILE"), None, "--cpanfile", "the nearest cpanfile", "caravan carton only: the cpanfile its commands use, as --cpanfile FILE. A relative path is from the current directory."),
     user(Some("https_proxy"), None, "", "none", "The proxy for https:// URLs (HTTPS_PROXY works too; lower case wins): http://[user:password@]host:port, or a SOCKS proxy (socks5://, socks5h://, socks4://, socks4a://)."),
     user(Some("http_proxy"), None, "", "none", "The proxy for http:// URLs (HTTP_PROXY works too)."),
     user(Some("all_proxy"), None, "", "none", "The proxy for both when the other two are unset (ALL_PROXY works too)."),
     user(Some("no_proxy"), None, "", "none", "Comma-separated hosts reached without the proxy: a name covers its subdomains, an IP or CIDR block (10.0.0.0/8) its addresses, host:port that port only, * every host."),
-    user(Some("NETRC"), None, "", "~/.netrc", "The .netrc file with logins for private indexes and mirrors. Use https:// URLs: over plain http the password is sent unencrypted (bead warns)."),
-    user(Some("SSL_CERT_FILE"), None, "", "the system's certificates", "A PEM file of CA certificates to trust besides bead's built-in ones (a company's, a TLS-inspecting proxy's). With it or SSL_CERT_DIR set, bead doesn't read the system's certificate store."),
+    user(Some("NETRC"), None, "", "~/.netrc", "The .netrc file with logins for private indexes and mirrors. Use https:// URLs: over plain http the password is sent unencrypted (Caravan warns)."),
+    user(Some("SSL_CERT_FILE"), None, "", "the system's certificates", "A PEM file of CA certificates to trust besides Caravan's built-in ones (a company's, a TLS-inspecting proxy's). With it or SSL_CERT_DIR set, Caravan doesn't read the system's certificate store."),
     user(Some("SSL_CERT_DIR"), None, "", "the system's certificates", "Directories of PEM CA certificates, colon-separated, trusted as SSL_CERT_FILE's are."),
-    // bead's own debugging and tests: docs/DESIGN.md
-    internal("BEAD_TRACE", "1 prints a timeline of each build on stderr, and each bead.toml setting in effect with where it came from."),
-    internal("BEAD_EVENTS", "json prints progress as one JSON object per line instead of the usual output; json:FILE also appends it to FILE."),
-    internal("BEAD_STATS", "Prints counters at exit."),
-    internal("BEAD_HIDE_INC", "Set by bead for the perls it runs: the @INC directories Bead::Isolate hides."),
-    internal("BEAD_SERIAL_ROOTS", "Test hook: resolves the roots one at a time."),
-    internal("BEAD_NO_SPLIT_DEPS", "Test hook: no split of a dist's dependencies into early and late ones."),
-    internal("BEAD_NO_CC_CACHE", "Test hook: no compiler probe cache."),
-    internal("BEAD_CHECKER_VERIFY", "Test hook: checks the module checker's answers against perl's."),
-    internal("BEAD_COOLDOWN_NOW", "Test hook: the time the cooldown counts from."),
-    internal("BEAD_AUDIT_FEED_URL", "Test hook: where the advisory feed comes from."),
-    internal("BEAD_AUDIT_RELEASE_URL", "Test hook: where the advisory release comes from."),
-    internal("BEAD_TEST_WEB", "Test hook: a directory of files standing in for MetaCPAN, cpanmetadb and CPAN."),
-    internal("BEAD_TEST_SITE_DIR", "Test hook: an install base standing in for every perl's site library."),
-    internal("BEAD_TEST_CC_PROBE_DIR", "Test hook: where the compiler probe's answer is kept, shared by tests with caches of their own."),
-    internal("BEAD_TEST_HOLD_RESOLVE", "Test hook: holds a module's lookup open."),
-    internal("BEAD_TEST_PANIC_INSTALL", "Test hook: a task that panics."),
-    internal("BEAD_TEST_PANIC_DONE", "Test hook: a panic between a task's steps."),
-    internal("BEAD_TEST_02PACKAGES", "Test hook: a real 02packages file for a unit test."),
-    internal("BEAD_UNPACK_BENCH", "Test hook: a directory of archives for the unpack benchmark."),
+    // Caravan's own debugging and tests: docs/DESIGN.md
+    internal("CARAVAN_TRACE", "1 prints a timeline of each build on stderr, and each caravan.toml setting in effect with where it came from."),
+    internal("CARAVAN_EVENTS", "json prints progress as one JSON object per line instead of the usual output; json:FILE also appends it to FILE."),
+    internal("CARAVAN_STATS", "Prints counters at exit."),
+    internal("CARAVAN_HIDE_INC", "Set by Caravan for the perls it runs: the @INC directories Caravan::Isolate hides."),
+    internal("CARAVAN_SERIAL_ROOTS", "Test hook: resolves the roots one at a time."),
+    internal("CARAVAN_NO_SPLIT_DEPS", "Test hook: no split of a dist's dependencies into early and late ones."),
+    internal("CARAVAN_NO_CC_CACHE", "Test hook: no compiler probe cache."),
+    internal("CARAVAN_CHECKER_VERIFY", "Test hook: checks the module checker's answers against perl's."),
+    internal("CARAVAN_COOLDOWN_NOW", "Test hook: the time the cooldown counts from."),
+    internal("CARAVAN_AUDIT_FEED_URL", "Test hook: where the advisory feed comes from."),
+    internal("CARAVAN_AUDIT_RELEASE_URL", "Test hook: where the advisory release comes from."),
+    internal("CARAVAN_TEST_WEB", "Test hook: a directory of files standing in for MetaCPAN, cpanmetadb and CPAN."),
+    internal("CARAVAN_TEST_SITE_DIR", "Test hook: an install base standing in for every perl's site library."),
+    internal("CARAVAN_TEST_CC_PROBE_DIR", "Test hook: where the compiler probe's answer is kept, shared by tests with caches of their own."),
+    internal("CARAVAN_TEST_HOLD_RESOLVE", "Test hook: holds a module's lookup open."),
+    internal("CARAVAN_TEST_PANIC_INSTALL", "Test hook: a task that panics."),
+    internal("CARAVAN_TEST_PANIC_DONE", "Test hook: a panic between a task's steps."),
+    internal("CARAVAN_TEST_02PACKAGES", "Test hook: a real 02packages file for a unit test."),
+    internal("CARAVAN_UNPACK_BENCH", "Test hook: a directory of archives for the unpack benchmark."),
 ];
 
 /// The settings a man page shows
@@ -129,12 +129,12 @@ fn page(title: &str, section: &str, name: &str, intro: &str, entries: Vec<(Strin
     }
     crate::help::text_to_roff(&mut r, outro);
     r.control("SH", ["SEE ALSO"]);
-    r.text([roman(if section == "5" { "bead(1), bead-env(7), bead-install(1)" } else { "bead(1), bead-toml(5)" })]);
+    r.text([roman(if section == "5" { "caravan(1), caravan-env(7), caravan-install(1)" } else { "caravan(1), caravan-toml(5)" })]);
     crate::help::copyright_sections(&mut r);
     crate::help::title_line(title, section) + &r.to_roff()
 }
 
-/// bead-env(7)
+/// caravan-env(7)
 pub(crate) fn env_page() -> String {
     let entries = shown()
         .filter_map(|s| {
@@ -144,7 +144,7 @@ pub(crate) fn env_page() -> String {
                 body.push_str(&format!(" Default: {}.", s.default));
             }
             if let Some(t) = s.toml {
-                body.push_str(&format!(" bead.toml: {t}."));
+                body.push_str(&format!(" caravan.toml: {t}."));
             }
             if !s.flags.is_empty() {
                 body.push_str(&format!(" Overridden by {}.", s.flags));
@@ -153,26 +153,26 @@ pub(crate) fn env_page() -> String {
         })
         .collect();
     page(
-        "BEAD-ENV",
+        "CARAVAN-ENV",
         "7",
-        "bead-env - the environment variables bead reads",
+        "caravan-env - the environment variables Caravan reads",
         "Each setting is taken on its own from the highest level that sets it: the
-command line, then the environment, then the project's bead.toml (see
-bead-toml(5)), then the default. A list replaces a lower level's list. A switch
-set to 0 in the environment turns bead.toml's off. Package indexes are the
+command line, then the environment, then the project's caravan.toml (see
+caravan-toml(5)), then the default. A list replaces a lower level's list. A switch
+set to 0 in the environment turns caravan.toml's off. Package indexes are the
 exception: all the levels' join one list.
 
 To use a setting across several commands, export it:
 
-  export BEAD_DEFAULT_INDEX=https://cpan.corp.example/
-  bead install --frozen
-  bead tool install Perl::Critic",
+  export CARAVAN_DEFAULT_INDEX=https://cpan.corp.example/
+  caravan install --frozen
+  caravan tool install Perl::Critic",
         entries,
         "",
     )
 }
 
-/// bead-toml(5)
+/// caravan-toml(5)
 pub(crate) fn toml_page() -> String {
     let entries = shown()
         .filter_map(|s| {
@@ -191,10 +191,10 @@ pub(crate) fn toml_page() -> String {
         })
         .collect();
     page(
-        "BEAD-TOML",
+        "CARAVAN-TOML",
         "5",
-        "bead-toml - a project's shared settings for the main CLI",
-        "A bead.toml next to the cpanfile gives everyone working on the project, and
+        "caravan-toml - a project's shared settings for the main CLI",
+        "A caravan.toml next to the cpanfile gives everyone working on the project, and
 CI, the same defaults for the main CLI's settings. Commit it with the project.
 
   [install]
@@ -223,14 +223,14 @@ CI, the same defaults for the main CLI's settings. Commit it with the project.
   until = \"2027-06-30\"
 
 Only these keys: any other is an error naming the file and line, so a typo
-can't switch a setting off. bead.toml can't turn off integrity checks or the
+can't switch a setting off. caravan.toml can't turn off integrity checks or the
 security audit, or run commands. The cpanfile keeps the requirements, and
 .perl-version the perl.
 
-bead reads only the bead.toml next to the project's cpanfile (or next to
+Caravan reads only the caravan.toml next to the project's cpanfile (or next to
 --cpanfile FILE), never a parent directory's. Only the main CLI's project
-commands read it: the front ends (bead cpanm, cpm, carton, carmel), scripts'
-environments, bead lib and bead tool ignore it. The environment (bead-env(7))
+commands read it: the front ends (caravan cpanm, cpm, carton, carmel), scripts'
+environments, caravan lib and caravan tool ignore it. The environment (caravan-env(7))
 overrides it, and the command line overrides both.",
         entries,
         "",
@@ -242,7 +242,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// The quoted `"BEAD_..."` names in the sources but this file: all, and those outside
+    /// The quoted `"CARAVAN_..."` names in the sources but this file: all, and those outside
     /// the tests
     fn code_vars() -> (BTreeSet<String>, BTreeSet<String>) {
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -257,7 +257,7 @@ mod tests {
         }
         let mut files = vec![];
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        let re = regex::Regex::new(r#""(BEAD_[A-Z0-9_]+)""#).unwrap();
+        let re = regex::Regex::new(r#""(CARAVAN_[A-Z0-9_]+)""#).unwrap();
         let (mut vars, mut outside) = (BTreeSet::new(), BTreeSet::new());
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
@@ -269,40 +269,40 @@ mod tests {
     }
 
     #[test]
-    fn every_bead_variable_is_in_the_table_and_read_by_the_code() {
-        let table: BTreeSet<String> = SETTINGS.iter().filter_map(|s| s.env).filter(|e| e.starts_with("BEAD_")).map(String::from).collect();
+    fn every_caravan_variable_is_in_the_table_and_read_by_the_code() {
+        let table: BTreeSet<String> = SETTINGS.iter().filter_map(|s| s.env).filter(|e| e.starts_with("CARAVAN_")).map(String::from).collect();
         let (code, outside) = code_vars();
         let missing: Vec<_> = code.difference(&table).collect();
         assert!(missing.is_empty(), "read by the code but not in reference::SETTINGS: {missing:?}");
         let unread: Vec<_> = table.difference(&code).collect();
         assert!(unread.is_empty(), "in reference::SETTINGS but not read by the code: {unread:?}");
-        // a user's variable is read by bead itself, not only by its tests
-        let tests_only: Vec<_> = SETTINGS.iter().filter(|s| s.kind == Kind::User).filter_map(|s| s.env).filter(|e| e.starts_with("BEAD_") && !outside.contains(*e)).collect();
+        // a user's variable is read by Caravan itself, not only by its tests
+        let tests_only: Vec<_> = SETTINGS.iter().filter(|s| s.kind == Kind::User).filter_map(|s| s.env).filter(|e| e.starts_with("CARAVAN_") && !outside.contains(*e)).collect();
         assert!(tests_only.is_empty(), "named only in tests: {tests_only:?}");
     }
 
     #[test]
     fn the_readme_names_only_variables_in_the_table() {
         let readme = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
-        let re = regex::Regex::new(r"\bBEAD_[A-Z0-9_]+\b").unwrap();
+        let re = regex::Regex::new(r"\bCARAVAN_[A-Z0-9_]+\b").unwrap();
         let table: BTreeSet<&str> = SETTINGS.iter().filter_map(|s| s.env).collect();
         let unknown: BTreeSet<&str> = re.find_iter(&readme).map(|m| m.as_str()).filter(|v| !table.contains(v)).collect();
-        assert!(unknown.is_empty(), "README.md names variables bead doesn't read: {unknown:?}");
+        assert!(unknown.is_empty(), "README.md names variables caravan doesn't read: {unknown:?}");
     }
 
     #[test]
-    fn bead_toml_keys_match_bead_toml() {
+    fn caravan_toml_keys_match_caravan_toml() {
         let mut code: BTreeSet<String> = BTreeSet::new();
-        for (table, keys) in crate::bead_toml::ENV {
+        for (table, keys) in crate::caravan_toml::ENV {
             for (key, env) in keys.iter() {
                 code.insert(format!("{table}.{key}"));
                 let s = SETTINGS.iter().find(|s| s.toml == Some(&format!("{table}.{key}"))).unwrap_or_else(|| panic!("{table}.{key} isn't in reference::SETTINGS"));
                 assert_eq!(s.env, Some(*env), "{table}.{key}'s variable");
             }
         }
-        code.extend(crate::bead_toml::INDEX_KEYS.iter().map(|k| format!("index.{k}")));
+        code.extend(crate::caravan_toml::INDEX_KEYS.iter().map(|k| format!("index.{k}")));
         code.insert("sources".to_string());
-        code.extend(crate::bead_toml::IGNORE_KEYS.iter().map(|k| format!("audit.ignore.{k}")));
+        code.extend(crate::caravan_toml::IGNORE_KEYS.iter().map(|k| format!("audit.ignore.{k}")));
         let table: BTreeSet<String> = SETTINGS.iter().filter_map(|s| s.toml).map(String::from).collect();
         assert_eq!(table, code);
     }
@@ -314,11 +314,11 @@ mod tests {
     #[test]
     fn defaults_match_the_code() {
         let t = crate::settings::Timeouts::default();
-        assert_eq!(default_of("BEAD_CONFIGURE_TIMEOUT"), t.configure.to_string());
-        assert_eq!(default_of("BEAD_BUILD_TIMEOUT"), t.build.to_string());
-        assert_eq!(default_of("BEAD_TEST_TIMEOUT"), t.test.to_string());
-        assert_eq!(default_of("BEAD_RETRIES"), crate::settings::RETRIES.to_string());
-        assert!(SETTINGS.iter().find(|s| s.env == Some("BEAD_COOLDOWN")).unwrap().doc.contains(&format!("up to {}d", crate::cooldown::MAX / 86400)));
+        assert_eq!(default_of("CARAVAN_CONFIGURE_TIMEOUT"), t.configure.to_string());
+        assert_eq!(default_of("CARAVAN_BUILD_TIMEOUT"), t.build.to_string());
+        assert_eq!(default_of("CARAVAN_TEST_TIMEOUT"), t.test.to_string());
+        assert_eq!(default_of("CARAVAN_RETRIES"), crate::settings::RETRIES.to_string());
+        assert!(SETTINGS.iter().find(|s| s.env == Some("CARAVAN_COOLDOWN")).unwrap().doc.contains(&format!("up to {}d", crate::cooldown::MAX / 86400)));
     }
 
     #[test]
@@ -328,7 +328,7 @@ mod tests {
             let p: Vec<&str> = path.iter().map(String::as_str).collect();
             options.extend(crate::help::options(&p));
         }
-        for s in SETTINGS.iter().filter(|s| s.kind == Kind::User && !s.doc.starts_with("bead carton only")) {
+        for s in SETTINGS.iter().filter(|s| s.kind == Kind::User && !s.doc.starts_with("caravan carton only")) {
             for flag in s.flags.split(", ").filter(|f| f.starts_with("--")) {
                 assert!(options.contains(flag), "{flag} ({:?}) isn't an option of any main-CLI command", s.env);
             }
@@ -338,8 +338,8 @@ mod tests {
     #[test]
     fn pages_list_the_user_settings_only() {
         let env = env_page();
-        assert!(env.contains("BEAD_COOLDOWN") && env.contains("SSL_CERT_FILE"));
-        assert!(!env.contains("BEAD_TEST_WEB") && !env.contains("BEAD_MIRROR"), "internal and removed ones stay out");
+        assert!(env.contains("CARAVAN_COOLDOWN") && env.contains("SSL_CERT_FILE"));
+        assert!(!env.contains("CARAVAN_TEST_WEB") && !env.contains("CARAVAN_MIRROR"), "internal and removed ones stay out");
         let toml = toml_page();
         assert!(toml.contains("install.cooldown") && toml.contains("audit.ignore.until"));
     }

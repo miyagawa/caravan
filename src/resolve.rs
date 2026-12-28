@@ -68,7 +68,7 @@ impl Asked {
 
     /// What the dist needs the module for, when it isn't to run: ` to build`,
     /// ` to configure and build`. A requirement another phase shares with runtime is
-    /// runtime's, as in `bead tree`'s marks.
+    /// runtime's, as in `caravan tree`'s marks.
     fn purpose(&self) -> String {
         use crate::store::phase;
         if self.phases == 0 || self.phases & phase::RUNTIME != 0 {
@@ -190,7 +190,7 @@ pub(crate) fn check_one_release_each(artifacts: &[&Artifact], core: &HashMap<Str
         if let Some(b) = by_name.insert(name.clone(), a)
             && b.path != a.path
         {
-            bail!("cpanfile.snapshot isn't written: the resolver picked two releases of {name}, {} and {}. This is a bug in bead\n", b.distname(), a.distname());
+            bail!("cpanfile.snapshot isn't written: the resolver picked two releases of {name}, {} and {}. This is a bug in caravan\n", b.distname(), a.distname());
         }
     }
     let mut merged = Requirements::default();
@@ -216,7 +216,7 @@ pub(crate) fn check_one_release_each(artifacts: &[&Artifact], core: &HashMap<Str
             if !merged.accepts_module(pkg, v) && !elsewhere() {
                 let lines = conflict_message(pkg, why.get(pkg).map(Vec::as_slice).unwrap_or_default());
                 let lines = lines.split_once('\n').map_or("", |(_, l)| l);
-                bail!("cpanfile.snapshot isn't written: {} has {pkg} {v}, which doesn't satisfy every requirement on it:\n{lines}This is a bug in bead.\n", a.distname());
+                bail!("cpanfile.snapshot isn't written: {} has {pkg} {v}, which doesn't satisfy every requirement on it:\n{lines}This is a bug in caravan.\n", a.distname());
             }
         }
     }
@@ -308,10 +308,10 @@ pub(crate) struct Resolver<'a> {
     pub(crate) picker: &'a Picker,
     /// what the walk chose: the commands that show the project read it
     pub(crate) graph: std::cell::RefCell<GraphRec>,
-    /// who asks for a cpanfile requirement, where it isn't the cpanfile: `bead run --with`'s
+    /// who asks for a cpanfile requirement, where it isn't the cpanfile: `caravan run --with`'s
     /// extras, in the cpanfile of the environment it adds to a project
     pub(crate) root_why: HashMap<String, String>,
-    /// `bead run --with` in a project: the project's dists, which hold their packages and
+    /// `caravan run --with` in a project: the project's dists, which hold their packages and
     /// releases (`Locked::held`)
     pub(crate) held: Option<&'a crate::context::Held>,
     /// a snapshot pin stays the project's though `core` satisfies its requirement: without
@@ -324,7 +324,7 @@ pub(crate) struct Resolver<'a> {
     pub(crate) subst: std::cell::RefCell<BTreeMap<String, BTreeMap<String, String>>>,
     /// of `subst`, the dists the last pass reached and left to core
     pub(crate) on_core: std::cell::RefCell<BTreeSet<String>>,
-    /// bead update NAME's pinned modules (`App::repin`): a release is taken for them though
+    /// caravan update NAME's pinned modules (`App::repin`): a release is taken for them though
     /// core satisfies the update's minimum, which rules the old pin out
     pub(crate) repin: HashSet<String>,
     /// lock-test-deps: once the walk is through what the roots need to configure, build and
@@ -575,7 +575,7 @@ impl ResolvedGraph {
         picks
     }
 
-    /// `bead tree`'s lines from `starts` down: (node, depth, the phases of the requirement
+    /// `caravan tree`'s lines from `starts` down: (node, depth, the phases of the requirement
     /// that reached it, 0 for a start). Each dist shows once, under the first that needs it,
     /// and a start isn't repeated under another: with the cpanfile's requirements as the
     /// starts, each of them is at the top.
@@ -901,16 +901,16 @@ impl<'a> Resolver<'a> {
                         }
                         None => format!("cpanfile.snapshot pins {}, which isn't the build the cpanfile asks for", d.name),
                     };
-                    bail!("{msg}, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it\n");
+                    bail!("{msg}, so it can't be installed with --frozen. Run `caravan install` without --frozen to update the snapshot, and commit it\n");
                 }
                 // a dist's prereqs can depend on the OS or perl (dynamic_config)
-                let hint = if by == "the cpanfile" { "" } else { ". If the snapshot was written on another OS or perl, a dist can need other modules here: run `bead install` once on this one, and commit what it adds" };
-                // bead test-deps --frozen: a test requirement the snapshot doesn't pin
+                let hint = if by == "the cpanfile" { "" } else { ". If the snapshot was written on another OS or perl, a dist can need other modules here: run `caravan install` once on this one, and commit what it adds" };
+                // caravan test-deps --frozen: a test requirement the snapshot doesn't pin
                 if stage_tests {
                     let tests = if work.why.get(module).and_then(|w| w.last()).is_some_and(|l| l.phases == crate::store::phase::TEST) { "'s tests" } else { ", for a dependency's tests" };
-                    bail!("{module} (required by {by}{tests}) isn't in cpanfile.snapshot, so bead test-deps --frozen can't run the suite{hint}\n");
+                    bail!("{module} (required by {by}{tests}) isn't in cpanfile.snapshot, so caravan test-deps --frozen can't run the suite{hint}\n");
                 }
-                bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `bead install` without --frozen to add it, and commit the snapshot{hint}\n");
+                bail!("{module} (required by {by}) isn't in cpanfile.snapshot, so it can't be installed with --frozen. Run `caravan install` without --frozen to add it, and commit the snapshot{hint}\n");
             }
             let q = Query { module, dist, pin, root: &work.wanted };
             let Some(a) = self.picker.build(self, &q) else {
@@ -1010,7 +1010,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// A conflict's message over `module`, with what to do when the project's versions
-    /// (`bead run --with`, `bead test-deps`) are among the requirements in it: `Held::hint`
+    /// (`caravan run --with`, `caravan test-deps`) are among the requirements in it: `Held::hint`
     pub(crate) fn held_hint(&self, module: &str, msg: String, lines: &[Asked]) -> String {
         match self.held {
             Some(h) if lines.iter().any(|l| h.is_snapshot(&l.who)) => format!("{msg}{}\n", h.hint.replace("{module}", module)),
@@ -1022,7 +1022,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Not another release of a dist the project holds (`bead run --with`): only its own
+    /// Not another release of a dist the project holds (`caravan run --with`): only its own
     /// (a release named without a version holds nothing by name)
     fn held_release(&self, distvname: &str) -> bool {
         self.held.is_none_or(|h| h.dists.get(&crate::context::dist_name(distvname)).is_none_or(|v| v == distvname || split_distvname(v).1.is_none()))
@@ -1030,7 +1030,7 @@ impl<'a> Resolver<'a> {
 
     /// Whether the release `distvname`, with `provides`, fits every requirement on what it
     /// provides (`accepts_all`), as the pick for `module`. A package the project holds is the
-    /// project's dist's to provide (`bead run --with`): another dist's copy of it doesn't count
+    /// project's dist's to provide (`caravan run --with`): another dist's copy of it doesn't count
     /// (Types-Serialiser's JSON::PP::Boolean 1.01, with JSON-PP-4.19's pinned), and for that
     /// package itself a dist outside the project isn't the pick at all.
     pub(crate) fn accepts(&self, root: &Requirements, module: &str, distvname: &str, provides: &BTreeMap<String, Option<String>>) -> bool {
@@ -1093,7 +1093,7 @@ impl<'a> Resolver<'a> {
         // pinned elsewhere: the snapshot's dist counts only if its build is from there
         match self.pin_for(module) {
             Some(Pin::Dist(dv, path)) if dv != &d.name || path.as_ref().is_some_and(|p| !same_pause_path(&d.pathname, p)) => return None,
-            // the snapshot's commit isn't the one the project builds now (`bead update` of it)
+            // the snapshot's commit isn't the one the project builds now (`caravan update` of it)
             Some(Pin::Git(_, _, Some(c))) if d.git.as_ref().is_some_and(|g| &g.rev != c) => return None,
             // --frozen has only the snapshot to go by: a dist it has no PAUSE path for is
             // taken as the pin's, built or not, so a new artifact repository builds it from
@@ -1138,7 +1138,7 @@ mod resolver_tests {
 
     impl Fixture {
         fn new(name: &str) -> Fixture {
-            let dir = std::env::temp_dir().join(format!("bead-resolver-test-{}-{name}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("caravan-resolver-test-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let perl = Perl { path: "/usr/bin/perl".into(), version: "5.036000".into(), archname: "test-arch".into(), config: HashMap::new(), inc: vec![] };

@@ -1,7 +1,7 @@
-//! The cooldown: when bead picks a new version from CPAN, it skips releases
+//! The cooldown: when caravan picks a new version from CPAN, it skips releases
 //! uploaded less than N ago and takes the newest older one that fits, so a compromised or
-//! broken upload has time to be caught first. Set with `--cooldown 7d`, BEAD_COOLDOWN or
-//! a project's bead.toml (see `resolve` for how they combine).
+//! broken upload has time to be caught first. Set with `--cooldown 7d`, CARAVAN_COOLDOWN or
+//! a project's caravan.toml (see `resolve` for how they combine).
 //! It never touches what the snapshot pins, or explicit pins (`== 1.0`, dist, url, git).
 //! Release dates come from MetaCPAN, cached (they never change). Not the tarball's
 //! Last-Modified: a re-copied BackPAN served 2025 for releases from 2014-2021.
@@ -9,7 +9,7 @@
 //! differently there, or it can't be reached), the author directory's CHECKSUMS on
 //! www.cpan.org is asked next: PAUSE writes each file's upload day (UTC) there,
 //! taken as that day's last second so a release never looks older than it is. PAUSE lists
-//! an upload there the moment it's made, so a release missing from a file bead could read
+//! an upload there the moment it's made, so a release missing from a file caravan could read
 //! isn't new (deleted from CPAN, on BackPAN only, which serves no CHECKSUMS): not held back.
 //! A public CPAN release whose date can't be checked at all counts as too new: a fresh
 //! upload is on the mirrors and in 02packages before MetaCPAN's API has it, and that's the
@@ -48,12 +48,12 @@ pub fn parse(s: &str) -> Result<u64, String> {
 
 // The cooldown and its exemptions are two settings, each taken from the highest of three
 // layers that sets it: the command line (--cooldown, --cooldown-exempt), the environment
-// (BEAD_COOLDOWN, BEAD_COOLDOWN_EXEMPT), then the project's bead.toml (`[install]
+// (CARAVAN_COOLDOWN, CARAVAN_COOLDOWN_EXEMPT), then the project's caravan.toml (`[install]
 // cooldown`, `cooldown-exempt`), as npm takes flags over npm_config_* over a project's
 // .npmrc. A layer's exemption list replaces the lower layers' lists, never adds to them;
-// one set but empty (`BEAD_COOLDOWN_EXEMPT=`, `--cooldown-exempt ''`) clears them.
+// one set but empty (`CARAVAN_COOLDOWN_EXEMPT=`, `--cooldown-exempt ''`) clears them.
 
-/// bead.toml's layer: the cooldown and the exemptions it sets, each with where it says so
+/// caravan.toml's layer: the cooldown and the exemptions it sets, each with where it says so
 /// (`path:line`). The cooldown is kept as parsed, or why it doesn't parse: a bad value is an
 /// error only when no higher layer overrides it.
 #[derive(Clone, Debug, Default)]
@@ -64,7 +64,7 @@ pub struct FilePolicy {
 
 /// The cooldown and its exemptions in effect for an install, each from the highest layer
 /// that sets it, with where it came from. Each install's `Settings` (settings.rs) has one:
-/// a main CLI project's takes its bead.toml as the lowest layer, everything else the
+/// a main CLI project's takes its caravan.toml as the lowest layer, everything else the
 /// command line and the environment alone.
 #[derive(Debug, Clone)]
 pub struct Policy {
@@ -104,17 +104,17 @@ fn env_nonempty(var: &str) -> Option<String> {
     std::env::var(var).ok().filter(|v| !v.is_empty())
 }
 
-/// The policy from the command line and the environment, over bead.toml's layer `file` (a
+/// The policy from the command line and the environment, over caravan.toml's layer `file` (a
 /// main CLI project's); an error when the cooldown in effect doesn't parse (a lower layer's
-/// bad value doesn't matter once a higher one sets it). `BEAD_COOLDOWN=` (set but empty) is
-/// unset, as if not there; `BEAD_COOLDOWN=0` turns bead.toml's cooldown off.
+/// bad value doesn't matter once a higher one sets it). `CARAVAN_COOLDOWN=` (set but empty) is
+/// unset, as if not there; `CARAVAN_COOLDOWN=0` turns caravan.toml's cooldown off.
 pub fn current(file: Option<&FilePolicy>) -> Result<Policy, String> {
-    let env_secs = env_nonempty("BEAD_COOLDOWN").map(|v| parse(&v));
-    // set but empty is a list too: it clears bead.toml's
+    let env_secs = env_nonempty("CARAVAN_COOLDOWN").map(|v| parse(&v));
+    // set but empty is a list too: it clears caravan.toml's
     let cli_exempt = CLI_EXEMPT.lock().unwrap().clone();
     // looked at only when --cooldown-exempt doesn't override it
-    let env_exempt = match std::env::var("BEAD_COOLDOWN_EXEMPT") {
-        Ok(v) if cli_exempt.is_none() => Some(split(&v).map_err(|e| format!("BEAD_COOLDOWN_EXEMPT: {e}"))?),
+    let env_exempt = match std::env::var("CARAVAN_COOLDOWN_EXEMPT") {
+        Ok(v) if cli_exempt.is_none() => Some(split(&v).map_err(|e| format!("CARAVAN_COOLDOWN_EXEMPT: {e}"))?),
         _ => None,
     };
     resolve(CLI_SECS.get().copied(), cli_exempt, env_secs, env_exempt, file)
@@ -126,7 +126,7 @@ fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Opt
     let (secs, secs_from) = if let Some(s) = cli_secs {
         (s, "--cooldown".to_string())
     } else if let Some(s) = env_secs {
-        (s.map_err(|e| format!("BEAD_COOLDOWN: {e}"))?, "BEAD_COOLDOWN".to_string())
+        (s.map_err(|e| format!("CARAVAN_COOLDOWN: {e}"))?, "CARAVAN_COOLDOWN".to_string())
     } else if let Some((s, at)) = file.and_then(|f| f.secs.clone()) {
         (s.map_err(|e| format!("{at}: install.cooldown: {e}"))?, at)
     } else {
@@ -135,7 +135,7 @@ fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Opt
     let (exempt, exempt_from) = if let Some(l) = cli_exempt {
         (l, "--cooldown-exempt".to_string())
     } else if let Some(l) = env_exempt {
-        (l, "BEAD_COOLDOWN_EXEMPT".to_string())
+        (l, "CARAVAN_COOLDOWN_EXEMPT".to_string())
     } else if let Some((l, at)) = file.and_then(|f| f.exempt.clone()) {
         (l, at)
     } else {
@@ -145,7 +145,7 @@ fn resolve(cli_secs: Option<u64>, cli_exempt: Option<Vec<String>>, env_secs: Opt
 }
 
 impl Policy {
-    /// The cooldown and its exemptions, and where each came from, as BEAD_TRACE says them
+    /// The cooldown and its exemptions, and where each came from, as CARAVAN_TRACE says them
     pub fn describe(&self) -> String {
         format!(
             "setting install.cooldown = {} ({}); install.cooldown-exempt = [{}] ({})",
@@ -156,7 +156,7 @@ impl Policy {
         )
     }
 
-    /// The cooldown in seconds: --cooldown, else BEAD_COOLDOWN, else bead.toml's, else 0 (none)
+    /// The cooldown in seconds: --cooldown, else CARAVAN_COOLDOWN, else caravan.toml's, else 0 (none)
     pub fn secs(&self) -> u64 {
         self.secs
     }
@@ -184,7 +184,7 @@ impl Policy {
 
     /// Whether the cooldown applies to `module`, from the release of `dist` (its dist name,
     /// such as `Plack`; None when it isn't known yet, and then only the module's name can
-    /// exempt it): exempt by --cooldown-exempt, else BEAD_COOLDOWN_EXEMPT, else bead.toml's
+    /// exempt it): exempt by --cooldown-exempt, else CARAVAN_COOLDOWN_EXEMPT, else caravan.toml's
     /// `cooldown-exempt`
     pub fn applies(&self, module: &str, dist: Option<&str>) -> bool {
         self.active() && !exempted(&self.exempt, module, dist)
@@ -242,10 +242,10 @@ pub fn human(secs: u64) -> String {
     }
 }
 
-/// BEAD_COOLDOWN_NOW (seconds since the epoch) stands in for the clock, for tests that
+/// CARAVAN_COOLDOWN_NOW (seconds since the epoch) stands in for the clock, for tests that
 /// need a release to be new
 fn now() -> u64 {
-    if let Some(t) = std::env::var("BEAD_COOLDOWN_NOW").ok().and_then(|v| v.parse().ok()) {
+    if let Some(t) = std::env::var("CARAVAN_COOLDOWN_NOW").ok().and_then(|v| v.parse().ok()) {
         return t;
     }
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -282,10 +282,10 @@ pub fn age(released: u64) -> String {
     }
 }
 
-/// `url` (MetaCPAN, cpanmetadb, cpan.metacpan.org), or with BEAD_TEST_WEB=DIR the file
+/// `url` (MetaCPAN, cpanmetadb, cpan.metacpan.org), or with CARAVAN_TEST_WEB=DIR the file
 /// standing in for it in the tests: `DIR/<host>/<path>`, the query dropped
 pub(crate) fn web(url: &str) -> String {
-    match (std::env::var_os("BEAD_TEST_WEB").filter(|d| !d.is_empty()), url.strip_prefix("https://")) {
+    match (std::env::var_os("CARAVAN_TEST_WEB").filter(|d| !d.is_empty()), url.strip_prefix("https://")) {
         (Some(dir), Some(rest)) => crate::http::file_url(&Path::new(&dir).join(rest.split('?').next().unwrap_or(rest))),
         _ => url.to_string(),
     }
@@ -394,10 +394,10 @@ fn store_release(cache_dir: &Path, pathname: &str, r: &serde_json::Value) -> Opt
     Some(t)
 }
 
-/// A dist's newest developer release on MetaCPAN (`bead list --outdated --dev`)
+/// A dist's newest developer release on MetaCPAN (`caravan list --outdated --dev`)
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevRelease {
-    /// its version, as `bead update Foo@VERSION` takes it: 1.0053, 2.005_002
+    /// its version, as `caravan update Foo@VERSION` takes it: 1.0053, 2.005_002
     pub version: String,
     /// its version as the release names it: 1.0053-TRIAL, 2.005_002
     pub shown: String,
@@ -742,18 +742,18 @@ mod tests {
     #[test]
     fn policy_layers() {
         let v = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        let file = FilePolicy { secs: Some((Ok(3 * 86400), "bead.toml:2".into())), exempt: Some((vec!["Internal".into()], "bead.toml:3".into())) };
-        // bead.toml alone
+        let file = FilePolicy { secs: Some((Ok(3 * 86400), "caravan.toml:2".into())), exempt: Some((vec!["Internal".into()], "caravan.toml:3".into())) };
+        // caravan.toml alone
         let p = resolve(None, None, None, None, Some(&file)).unwrap();
         assert_eq!((p.secs, p.exempt.clone()), (3 * 86400, vec!["Internal".to_string()]));
-        assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("bead.toml:2", "bead.toml:3"));
-        // bead.toml's cooldown, the command line's exemptions
+        assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("caravan.toml:2", "caravan.toml:3"));
+        // caravan.toml's cooldown, the command line's exemptions
         let p = resolve(None, v(&["Foo"]), None, None, Some(&file)).unwrap();
         assert_eq!((p.secs, p.exempt.clone()), (3 * 86400, vec!["Foo".to_string()]));
-        // independent keys: the environment's cooldown, bead.toml's exemptions
+        // independent keys: the environment's cooldown, caravan.toml's exemptions
         let p = resolve(None, None, Some(Ok(86400)), None, Some(&file)).unwrap();
         assert_eq!((p.secs, p.exempt.clone()), (86400, vec!["Internal".to_string()]));
-        assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("BEAD_COOLDOWN", "bead.toml:3"));
+        assert_eq!((p.secs_from.as_str(), p.exempt_from.as_str()), ("CARAVAN_COOLDOWN", "caravan.toml:3"));
         // a higher layer's list replaces a lower one's, never merges
         let p = resolve(Some(86400), v(&["Bar"]), None, v(&["Foo"]), Some(&file)).unwrap();
         assert_eq!((p.exempt.clone(), p.exempt_from.as_str()), (vec!["Bar".to_string()], "--cooldown-exempt"));
@@ -762,13 +762,13 @@ mod tests {
         // an empty list clears the lower layers'
         let p = resolve(None, None, None, v(&[]), Some(&file)).unwrap();
         assert!(p.exempt.is_empty());
-        assert_eq!(p.exempt_from, "BEAD_COOLDOWN_EXEMPT");
+        assert_eq!(p.exempt_from, "CARAVAN_COOLDOWN_EXEMPT");
         let p = resolve(None, v(&[]), None, v(&["Foo"]), Some(&file)).unwrap();
         assert!(p.exempt.is_empty());
         // only the cooldown in effect is checked: a bad lower layer under a good higher one is fine
-        let bad = FilePolicy { secs: Some((parse("9d"), "bead.toml:2".into())), exempt: None };
-        assert_eq!(resolve(None, None, None, None, Some(&bad)).unwrap_err(), "bead.toml:2: install.cooldown: cooldown '9d' can't be more than 7d");
-        assert_eq!(resolve(None, None, Some(parse("garbage")), None, Some(&file)).unwrap_err(), "BEAD_COOLDOWN: bad cooldown 'garbage': use 7d, 12h, 30m or 90s");
+        let bad = FilePolicy { secs: Some((parse("9d"), "caravan.toml:2".into())), exempt: None };
+        assert_eq!(resolve(None, None, None, None, Some(&bad)).unwrap_err(), "caravan.toml:2: install.cooldown: cooldown '9d' can't be more than 7d");
+        assert_eq!(resolve(None, None, Some(parse("garbage")), None, Some(&file)).unwrap_err(), "CARAVAN_COOLDOWN: bad cooldown 'garbage': use 7d, 12h, 30m or 90s");
         assert_eq!(resolve(Some(86400), None, Some(parse("garbage")), None, Some(&bad)).unwrap().secs, 86400);
         assert_eq!(resolve(None, None, Some(Ok(0)), None, Some(&bad)).unwrap().secs, 0);
         // nothing set

@@ -4,9 +4,9 @@ use experimental qw(lexical_subs signatures);
 use File::Spec;
 use Test::More;
 
-use Bead::Test::Cpm;
+use Caravan::Test::Cpm;
 
-# bead cpm install --test is bead lib install -t: a dependency whose tests fail fails the
+# caravan cpm install --test is caravan lib install -t: a dependency whose tests fail fails the
 # dist that needs it, and neither is installed; another target installs
 with_same_local {
     cpm_install 'Module::Build';
@@ -29,7 +29,7 @@ with_same_local {
 {
     my $r = cpm_install '--test', '--final-install=all', 'Data::Section::Simple';
     is $r->exit >> 8, 2;
-    like $r->err, qr/^bead cpm: --final-install isn't supported; bead has no equivalent\.$/m;
+    like $r->err, qr/^caravan cpm: --final-install isn't supported; caravan has no equivalent\.$/m;
 }
 
 done_testing;

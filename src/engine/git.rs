@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// The GIT_SSH_COMMAND bead's git commands get, if any (cpm #191): with no terminal on
+/// The GIT_SSH_COMMAND caravan's git commands get, if any (cpm #191): with no terminal on
 /// stdin (CI, a script), ssh in batch mode, so a key that isn't loaded or a host that isn't
 /// known fails the clone at once instead of waiting on a prompt nobody answers. Never when
 /// the user chose an ssh command (GIT_SSH_COMMAND, GIT_SSH or core.sshCommand), and not on a
@@ -26,7 +26,7 @@ pub(super) fn ssh_batch_mode(tty: bool, var: impl Fn(&str) -> bool, config: impl
     !tty && !var("GIT_SSH_COMMAND") && !var("GIT_SSH") && !config()
 }
 
-/// A git command as bead runs them: no prompt for credentials (GIT_TERMINAL_PROMPT=0), no
+/// A git command as caravan runs them: no prompt for credentials (GIT_TERMINAL_PROMPT=0), no
 /// stdin, and ssh in batch mode off a terminal (`git_ssh_command`)
 pub(super) fn git_command(args: &[&str]) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");

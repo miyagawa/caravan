@@ -189,7 +189,7 @@ fn pick_root(name: &str, dest: &Path, tops: &Tops) -> Result<PathBuf> {
     let stem = archive_stem(name);
     let stem = if stem.is_empty() || stem.starts_with('.') { "dist" } else { stem };
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let tmp = dest.join(format!(".bead-wrap-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let tmp = dest.join(format!(".caravan-wrap-{}-{}", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
     for (n, _) in tops {
@@ -209,7 +209,7 @@ fn pick_root(name: &str, dest: &Path, tops: &Tops) -> Result<PathBuf> {
 }
 
 /// The contents of the first file directly under the archive's root directory (or at its
-/// top, in an archive without one) whose name `want` accepts (bead diff reads Changes this
+/// top, in an archive without one) whose name `want` accepts (caravan diff reads Changes this
 /// way, without unpacking).
 pub fn read_top_file(file: &Path, want: impl Fn(&str) -> bool) -> Result<Option<(String, Vec<u8>)>> {
     let top = |p: &Path| -> Option<String> {
@@ -641,12 +641,12 @@ fn unzip(file: &Path, dest: &Path, warn: &mut Vec<String>) -> Result<Tops> {
 
 #[cfg(test)]
 mod tests {
-    /// `BEAD_UNPACK_BENCH=DIR cargo test --release unpack_bench -- --ignored --nocapture`:
+    /// `CARAVAN_UNPACK_BENCH=DIR cargo test --release unpack_bench -- --ignored --nocapture`:
     /// unpack every tarball under DIR and print the time
     #[test]
     #[ignore]
     fn unpack_bench() {
-        let Some(dir) = std::env::var_os("BEAD_UNPACK_BENCH") else { return };
+        let Some(dir) = std::env::var_os("CARAVAN_UNPACK_BENCH") else { return };
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
                 let p = e.path();
@@ -659,7 +659,7 @@ mod tests {
         }
         let mut files = vec![];
         walk(std::path::Path::new(&dir), &mut files);
-        let tmp = std::env::temp_dir().join(format!("bead-unpack-bench-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("caravan-unpack-bench-{}", std::process::id()));
         let mut best = f64::MAX;
         for _ in 0..3 {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -695,7 +695,7 @@ mod tests {
     /// to a file that may still be being written
     #[test]
     fn untar_links_and_modes() {
-        let tmp = std::env::temp_dir().join(format!("bead-untar-test-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("caravan-untar-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let tgz = tmp.join("Foo-1.0.tar.gz");
@@ -798,7 +798,7 @@ mod tests {
 
     /// a fresh directory for one test
     fn tmpdir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("bead-unpack-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("caravan-unpack-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("out")).unwrap();
         d

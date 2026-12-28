@@ -1,5 +1,5 @@
-//! BEAD_TRACE=1: print elapsed milliseconds at interesting points (startup, perl detection,
-//! index loads, ...) to stderr. BEAD_STATS=1: print counters at exit. Cheap when off.
+//! CARAVAN_TRACE=1: print elapsed milliseconds at interesting points (startup, perl detection,
+//! index loads, ...) to stderr. CARAVAN_STATS=1: print counters at exit. Cheap when off.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,15 +15,15 @@ pub fn start() {
     START.get_or_init(Instant::now);
 }
 
-/// Milliseconds since bead started
+/// Milliseconds since caravan started
 pub fn elapsed_ms() -> f64 {
     START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
-/// Print a trace line when BEAD_TRACE is set.
+/// Print a trace line when CARAVAN_TRACE is set.
 pub fn mark(what: impl FnOnce() -> String) {
     static ON: OnceLock<bool> = OnceLock::new();
-    if *ON.get_or_init(|| enabled("BEAD_TRACE")) {
+    if *ON.get_or_init(|| enabled("CARAVAN_TRACE")) {
         let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0;
         // a URL's password or token never reaches the terminal (index URLs can carry them)
         eprintln!("[trace {ms:8.1}ms] {}", crate::log::redact_uri(&what()));
@@ -52,13 +52,13 @@ pub static CONFIGURES: Counter = Counter::new("configure runs");
 pub static BUILDS: Counter = Counter::new("make/Build runs");
 pub static INSTALLS: Counter = Counter::new("make/Build install runs");
 
-/// Print counters when BEAD_STATS is set.
+/// Print counters when CARAVAN_STATS is set.
 pub fn report() {
-    if !enabled("BEAD_STATS") {
+    if !enabled("CARAVAN_STATS") {
         return;
     }
     let ms = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0;
-    eprintln!("--- bead stats ({ms:.0}ms)");
+    eprintln!("--- caravan stats ({ms:.0}ms)");
     for c in [&PERL_SPAWNS, &HELPER_QUERIES, &INDEX_LOADS, &HTTP_REQUESTS, &CONFIGURES, &BUILDS, &INSTALLS] {
         eprintln!("{:>8}  {}", c.get(), c.0);
     }

@@ -21,14 +21,14 @@ pub struct Http {
 }
 
 /// A proxy from the environment: the variable and its value (password masked), and an agent
-/// that goes through it, or why there is none (a value bead can't use)
+/// that goes through it, or why there is none (a value caravan can't use)
 struct Via {
     shown: String,
     agent: std::result::Result<ureq::Agent, String>,
 }
 
 /// The file a `file:` url names, as URI::file (5.34) reads it: `file:///abs`, `file:/abs`,
-/// `file://localhost/abs` and `file:rel`, and bead's `file://rel` (relative too, where URI
+/// `file://localhost/abs` and `file:rel`, and caravan's `file://rel` (relative too, where URI
 /// sees a host). `?query`, `#fragment` and a segment's `;params` are cut; `%XX` is decoded,
 /// an invalid escape (`%zz`) left as it is. An encoded `/` or NUL names no file: an error.
 /// None for a url that isn't `file:`. On Windows `file:///C:/dir/x` is `C:/dir/x`, and
@@ -204,7 +204,7 @@ fn no_proxy_matches(entries: &[String], rest: &str, scheme: &str) -> bool {
     })
 }
 
-/// rustls with the root certificates built into bead, and those the system trusts as well
+/// rustls with the root certificates built into caravan, and those the system trusts as well
 /// (a company's CA, a TLS-inspecting proxy's; cpm #249): the PEM file `$SSL_CERT_FILE`
 /// names and the directories of PEM files `$SSL_CERT_DIR` lists (as PATH lists its own), as
 /// OpenSSL reads them, else the platform's store (`Verifier`). A file or directory that
@@ -250,7 +250,7 @@ fn add_named_roots(roots: &mut rustls::RootCertStore, env: impl Fn(&str) -> Opti
 /// The platform's trusted certificates (rustls-native-certs): the macOS keychains' trust
 /// settings, the Windows store, the CA bundle and directory a Linux distribution keeps
 /// (where update-ca-certificates puts a company's CA). What can't be read is left out, and
-/// BEAD_TRACE says why.
+/// CARAVAN_TRACE says why.
 fn platform_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
     let started = std::time::Instant::now();
     let found = rustls_native_certs::load_native_certs();
@@ -264,7 +264,7 @@ fn platform_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
 /// What reads the system's roots, when `Verifier` first needs them
 type Loader = Box<dyn Fn() -> Vec<rustls::pki_types::CertificateDer<'static>> + Send + Sync>;
 
-/// A server's certificate checked against bead's roots first, and only when none of them
+/// A server's certificate checked against caravan's roots first, and only when none of them
 /// issued it (`UnknownIssuer`) against the system's: reading the platform's store costs
 /// ~80ms on macOS (the keychains), which a run that reaches only public hosts shouldn't
 /// pay. The system's store is read once, the first time it's needed.
@@ -283,7 +283,7 @@ impl std::fmt::Debug for Verifier {
 
 impl Verifier {
     fn new(roots: rustls::RootCertStore, load: Loader, provider: std::sync::Arc<rustls::crypto::CryptoProvider>) -> Verifier {
-        let builtin = rustls::client::WebPkiServerVerifier::builder_with_provider(std::sync::Arc::new(roots), provider.clone()).build().expect("bead's roots aren't empty");
+        let builtin = rustls::client::WebPkiServerVerifier::builder_with_provider(std::sync::Arc::new(roots), provider.clone()).build().expect("caravan's roots aren't empty");
         Verifier { builtin, system: std::sync::OnceLock::new(), load, provider }
     }
 
@@ -423,7 +423,7 @@ impl Http {
     /// `all_proxy`/`ALL_PROXY` for either, except for the hosts in `no_proxy`/`NO_PROXY`.
     /// The proxy is an http one or a SOCKS one (`socks5://`, `socks5h://`, `socks4://`,
     /// `socks4a://`; cpanminus #633).
-    /// It retries as BEAD_RETRIES says (`Settings::env`); a project's work, whose bead.toml
+    /// It retries as CARAVAN_RETRIES says (`Settings::env`); a project's work, whose caravan.toml
     /// may say otherwise, uses `with_retries`.
     pub fn new() -> Http {
         Http::with_retries(crate::settings::Settings::env().retries())
@@ -440,7 +440,7 @@ impl Http {
     fn with_env(env: impl Fn(&str) -> Option<String>, netrc: std::sync::Arc<crate::netrc::Netrc>, retries: u32) -> Http {
         let builder = || {
             ureq::AgentBuilder::new()
-                .user_agent(concat!("bead/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("caravan/", env!("CARGO_PKG_VERSION")))
                 .timeout_connect(Duration::from_secs(30))
                 .timeout_read(Duration::from_secs(120))
                 .try_proxy_from_env(false)
@@ -459,7 +459,7 @@ impl Http {
                     None | Some("http") => Ok("http"),
                     Some("socks5h" | "socks5" | "socks") => Ok("socks5"),
                     Some(s @ ("socks4" | "socks4a")) => Ok(s),
-                    Some(s) => Err(format!("{shown}: bead talks to a proxy over http or SOCKS only, not {s}")),
+                    Some(s) => Err(format!("{shown}: caravan talks to a proxy over http or SOCKS only, not {s}")),
                 };
                 let agent = proto.and_then(|p| ureq::Proxy::new(format!("{p}://{rest}")).map(|p| builder().proxy(p).build()).map_err(|e| format!("{shown}: {e}")));
                 Via { shown, agent }
@@ -532,8 +532,8 @@ impl Http {
         })
     }
 
-    /// A GET; api.github.com gets $BEAD_GITHUB_TOKEN when it's set (its unauthenticated
-    /// rate limit is 60 an hour per IP, which shared CI runners run out of). Only bead's
+    /// A GET; api.github.com gets $CARAVAN_GITHUB_TOKEN when it's set (its unauthenticated
+    /// rate limit is 60 an hour per IP, which shared CI runners run out of). Only caravan's
     /// own variable: a GITHUB_TOKEN or GH_TOKEN in the environment is never sent. It asks for
     /// gzip, except for a file that's compressed already (see `body`).
     /// With `auth` false (a redirect to somewhere else) no login is sent. `gzip`: whether
@@ -552,7 +552,7 @@ impl Http {
             req = req.set("Authorization", &auth);
         }
         if url.starts_with("https://api.github.com/")
-            && let Some(token) = std::env::var("BEAD_GITHUB_TOKEN").ok().filter(|t| !t.is_empty())
+            && let Some(token) = std::env::var("CARAVAN_GITHUB_TOKEN").ok().filter(|t| !t.is_empty())
         {
             req = req.set("Authorization", &format!("Bearer {token}"));
         }
@@ -582,13 +582,13 @@ impl Http {
             let resp = match req.call() {
                 Ok(resp) if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) => resp,
                 Ok(resp) if (300..400).contains(&resp.status()) && resp.status() != 304 => {
-                    return Err(Fail::Fatal(anyhow!("{} {}: not a response bead can follow", resp.status(), resp.status_text())));
+                    return Err(Fail::Fatal(anyhow!("{} {}: not a response caravan can follow", resp.status(), resp.status_text())));
                 }
                 r => return Ok((r, proxy, at)),
             };
             let from = url::Url::parse(&at).ok();
             let Some(mut next) = resp.header("Location").and_then(|l| from?.join(l).ok()).filter(|n| matches!(n.scheme(), "http" | "https")) else {
-                return Err(Fail::Fatal(anyhow!("{} {} without a Location bead can follow", resp.status(), resp.status_text())));
+                return Err(Fail::Fatal(anyhow!("{} {} without a Location caravan can follow", resp.status(), resp.status_text())));
             };
             // the url's own login goes along where a login may
             match url::Url::parse(url) {
@@ -811,7 +811,7 @@ pub(crate) fn say_once(key: String, text: impl FnOnce() -> String) {
 /// A url for a file that's compressed already (a tarball, 02packages.details.txt.gz): no
 /// Accept-Encoding, and its body is kept as it comes. Apache mirrors label a .gz file with
 /// `Content-Encoding: gzip` (or x-gzip) by its extension, and decoding that would save the
-/// .tar under the .tar.gz's name. (Why bead decodes gzip itself: ureq's gzip feature
+/// .tar under the .tar.gz's name. (Why caravan decodes gzip itself: ureq's gzip feature
 /// decodes whatever is labelled, with no way to turn it off for one request.)
 fn compressed_file(url: &str) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
@@ -885,12 +885,12 @@ pub fn uri_escape(s: &str) -> String {
 
 
 
-/// BEAD_TEST_WEB=DIR (bead's tests): each of CPAN's archive hosts (www.cpan.org,
+/// CARAVAN_TEST_WEB=DIR (caravan's tests): each of CPAN's archive hosts (www.cpan.org,
 /// cpan.metacpan.org, backpan) serves DIR/<host>/authors/id, as `cooldown::web` stands DIR in
 /// for MetaCPAN and cpanmetadb, so a release found in the stand-in's history is downloaded
 /// from it, and a test can leave a release off some of the hosts
 fn test_web_archive(url: &str) -> Option<String> {
-    let dir = std::env::var_os("BEAD_TEST_WEB").filter(|d| !d.is_empty())?;
+    let dir = std::env::var_os("CARAVAN_TEST_WEB").filter(|d| !d.is_empty())?;
     let (host, rest) = crate::indexes::CPAN_ARCHIVES.iter().find_map(|h| Some((h, url.strip_prefix(h)?.strip_prefix("/authors/id/")?)))?;
     let host = host.strip_prefix("https://").unwrap_or(host);
     Some(file_url(&Path::new(&dir).join(host).join("authors/id").join(rest)))
@@ -904,7 +904,7 @@ mod tests {
         assert_eq!(super::httpdate(t), "Sun, 06 Nov 1994 08:49:37 GMT");
     }
 
-    /// what URI 5.34's `URI->new($url)->file` gives (bead reads `file://rel` as relative)
+    /// what URI 5.34's `URI->new($url)->file` gives (caravan reads `file://rel` as relative)
     #[test]
     fn file_url_path() {
         let ok = [
@@ -1012,7 +1012,7 @@ mod tests {
             }
             reqs
         });
-        let dir = std::env::temp_dir().join(format!("bead-http-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-http-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("02packages.details.txt");
         let url = format!("http://127.0.0.1:{port}/modules/02packages.details.txt");
@@ -1070,7 +1070,7 @@ mod tests {
             }
             reqs
         });
-        let dir = std::env::temp_dir().join(format!("bead-http-refresh-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-http-refresh-{}", std::process::id()));
         let dest = dir.join("feed.json");
         let url = format!("http://127.0.0.1:{port}/feed.json");
         let http = super::Http::new();
@@ -1116,7 +1116,7 @@ mod tests {
     #[test]
     fn gzip_decoded_except_for_compressed_files() {
         let (port, server) = gzip_server(4, b"{\"plain\":true}");
-        let dir = std::env::temp_dir().join(format!("bead-http-gzip-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-http-gzip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let http = super::Http::new();
         let dest = dir.join("feed.json");
@@ -1152,7 +1152,7 @@ mod tests {
                 s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nshort").unwrap();
             }
         });
-        let dir = std::env::temp_dir().join(format!("bead-http-part-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-http-part-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("Foo-1.0.tar.gz");
         assert!(super::Http::with_retries(2).download(&format!("http://127.0.0.1:{port}/Foo-1.0.tar.gz"), &dest).is_err());
@@ -1247,7 +1247,7 @@ mod tests {
         server.join().unwrap();
 
         let e = http_with(&[("https_proxy", "https://127.0.0.1:1080")]).get("https://example.invalid/x").unwrap_err().to_string();
-        assert!(e.contains("https_proxy=https://127.0.0.1:1080: bead talks to a proxy over http or SOCKS only, not https"), "{e}");
+        assert!(e.contains("https_proxy=https://127.0.0.1:1080: caravan talks to a proxy over http or SOCKS only, not https"), "{e}");
 
         let started = std::time::Instant::now();
         let e = http_with(&[("ALL_PROXY", "SOCKS5H://127.0.0.1:1")]).get("http://example.invalid/x").unwrap_err().to_string();
@@ -1266,7 +1266,7 @@ mod tests {
     fn cert_file_errors() {
         let mut roots = rustls::RootCertStore::empty();
         assert!(super::add_cert_file(&mut roots, std::path::Path::new("/nonexistent/ca.pem")).is_err());
-        let f = std::env::temp_dir().join(format!("bead-http-ca-{}.pem", std::process::id()));
+        let f = std::env::temp_dir().join(format!("caravan-http-ca-{}.pem", std::process::id()));
         std::fs::write(&f, "not a certificate\n").unwrap();
         let e = super::add_cert_file(&mut roots, &f).unwrap_err().to_string();
         let _ = std::fs::remove_file(&f);
@@ -1281,7 +1281,7 @@ mod tests {
         std::fs::write(dir.join("leaf.ext"), "basicConstraints=CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
         let ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"];
         let steps: [Vec<&str>; 3] = [
-            [&["req", "-x509"][..], &ec, &["-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=bead test CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign"]].concat(),
+            [&["req", "-x509"][..], &ec, &["-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=caravan test CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign"]].concat(),
             [&["req"][..], &ec, &["-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=localhost"]].concat(),
             vec!["x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "leaf.pem", "-days", "2", "-extfile", "leaf.ext"],
         ];
@@ -1295,13 +1295,13 @@ mod tests {
         Some((dir.join("ca.pem"), leaf))
     }
 
-    /// cpm #249: a server whose CA isn't among bead's roots is trusted when the system's
+    /// cpm #249: a server whose CA isn't among caravan's roots is trusted when the system's
     /// store has it (read only then), or SSL_CERT_DIR's directory does
     #[test]
     fn system_roots_are_trusted() {
         use rustls::client::danger::ServerCertVerifier;
         use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime};
-        let dir = std::env::temp_dir().join(format!("bead-http-roots-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-http-roots-{}", std::process::id()));
         let Some((ca, leaf)) = test_ca(&dir) else {
             eprintln!("skipped: no openssl command to make a CA with");
             return;
@@ -1314,7 +1314,7 @@ mod tests {
         let unknown = |r: Result<_, rustls::Error>| matches!(r, Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)));
 
         let none = super::Verifier::new(builtin(), Box::new(Vec::new), provider.clone());
-        assert!(unknown(verify(&none, "localhost")), "not among bead's roots");
+        assert!(unknown(verify(&none, "localhost")), "not among caravan's roots");
 
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (n, c) = (asked.clone(), ca_der.clone());
@@ -1389,7 +1389,7 @@ mod tests {
     #[cfg(unix)]
     fn netrc_http(name: &str, text: &str, mode: u32) -> (super::Http, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        let f = std::env::temp_dir().join(format!("bead-netrc-{name}-{}", std::process::id()));
+        let f = std::env::temp_dir().join(format!("caravan-netrc-{name}-{}", std::process::id()));
         std::fs::write(&f, text).unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode)).unwrap();
         (http_with(&[("NETRC", f.to_str().unwrap()), ("HOME", "/nonexistent")]), f)
@@ -1441,7 +1441,7 @@ mod tests {
         let choices = "HTTP/1.1 300 Multiple Choices\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops".to_string();
         let odd = "HTTP/1.1 302 Found\r\nLocation: ftp://elsewhere/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
         let (port, server) = answering(vec![nowhere, choices, odd]);
-        let dir = std::env::temp_dir().join(format!("bead-http-noloc-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-http-noloc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("index");
         std::fs::write(&dest, "good").unwrap();
@@ -1464,7 +1464,7 @@ mod tests {
         let (cdn, cdn_server) = answering(vec![tagged("one", "v1"), not_modified, tagged("<html>", "v2")]);
         let moved = format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{cdn}/index\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let (port, server) = answering(vec![moved.clone(), moved.clone(), moved]);
-        let dir = std::env::temp_dir().join(format!("bead-http-sentby-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-http-sentby-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("index");
         let http = http_with(&[]);

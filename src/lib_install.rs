@@ -1,18 +1,18 @@
-//! Installing modules into a library: `bead lib install` and `bead lib look`.
+//! Installing modules into a library: `caravan lib install` and `caravan lib look`.
 //!
 //! Everything is built into the artifact repository through a staging lib, then the
 //! targets' runtime closure is installed into the lib (`InstallExtra::dest`).
 
 use crate::*;
 
-/// What `bead lib install` installs modules with
+/// What `caravan lib install` installs modules with
 #[derive(Default)]
 pub(crate) struct InstallArgs {
     /// What to install: modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs,
     /// tarballs or directories, typed (`crate::target`). This never changes a cpanfile:
-    /// `bead add` does
+    /// `caravan add` does
     pub(crate) targets: Vec<crate::engine::Target>,
-    /// Run each distribution's tests while installing (off by default; see `bead test-deps`)
+    /// Run each distribution's tests while installing (off by default; see `caravan test-deps`)
     pub(crate) test: bool,
     /// Number of parallel build jobs (default: CPU count)
     pub(crate) jobs: Option<usize>,
@@ -20,7 +20,7 @@ pub(crate) struct InstallArgs {
     pub(crate) reinstall: bool,
     /// Install even if tests fail
     pub(crate) force: bool,
-    /// perl to build with, a version or a path (default: $BEAD_PERL, .perl-version, a perl
+    /// perl to build with, a version or a path (default: $CARAVAN_PERL, .perl-version, a perl
     /// satisfying the cpanfile's `requires 'perl'`, then the perl in PATH)
     pub(crate) perl: Option<String>,
     /// Also install the targets' and dependencies' recommended modules
@@ -39,25 +39,25 @@ pub(crate) struct InstallArgs {
     pub(crate) verbose: bool,
     /// Print only errors
     pub(crate) quiet: bool,
-    /// `bead lib install --dry-run`: print the plan (the dists the targets need, as a tree),
+    /// `caravan lib install --dry-run`: print the plan (the dists the targets need, as a tree),
     /// build and install nothing
     pub(crate) dry_run: bool,
     /// with `dry_run`: each dist's requirements in the plan
     pub(crate) list_requirements: bool,
-    /// `bead lib look`: unpack the target's release afresh in a work directory and open a
+    /// `caravan lib look`: unpack the target's release afresh in a work directory and open a
     /// shell there, as `cpanm --look` does; nothing is built or installed
     pub(crate) look: bool,
 }
 
-/// What `bead lib install` adds to an install of modules
+/// What `caravan lib install` adds to an install of modules
 pub(crate) struct InstallExtra {
     /// the destination and its rules (refuse an unwritable site library, the perl outside
     /// any project, the shell's lib variables ignored)
     pub dest: libs::Dest,
-    /// `bead lib install --use-install-command`: each dist's own `make install` / `./Build
+    /// `caravan lib install --use-install-command`: each dist's own `make install` / `./Build
     /// install` instead of copying its build
     pub use_install_command: bool,
-    /// the package indexes (`-i`, `--default-index`, BEAD_INDEX, BEAD_DEFAULT_INDEX); None:
+    /// the package indexes (`-i`, `--default-index`, CARAVAN_INDEX, CARAVAN_DEFAULT_INDEX); None:
     /// CPAN's
     pub indexes: Option<indexes::IndexSet>,
     pub dev: bool,
@@ -77,10 +77,10 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     if a.with_suggests {
         rels.push("suggests");
     }
-    let home = bead_home();
+    let home = caravan_home();
     let staging = home.join("tmp").join(format!("install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
-    // BEAD_TEST_SITE_DIR stands in for the site library: the real one isn't installed
+    // CARAVAN_TEST_SITE_DIR stands in for the site library: the real one isn't installed
     let perl = match perl::Perl::find_unpinned(a.perl.as_deref()) {
         Ok(mut p) => {
             if store::test_site_dir().is_some() {
@@ -98,7 +98,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         print_error(format!("{} doesn't say where its site library is: use -l DIR", perl.path.display()));
         return ExitCode::from(1);
     };
-    if let Err(code) = libs::preflight(dest, &perl, &layout, a.perl.is_some() || std::env::var("BEAD_PERL").is_ok_and(|v| !v.is_empty()), a.dry_run || a.look) {
+    if let Err(code) = libs::preflight(dest, &perl, &layout, a.perl.is_some() || std::env::var("CARAVAN_PERL").is_ok_and(|v| !v.is_empty()), a.dry_run || a.look) {
         return code;
     }
     let where_ = dest.describe(&layout);

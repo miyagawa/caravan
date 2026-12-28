@@ -1,6 +1,6 @@
 //! The commands a build runs: their environment (`spec`), the compiler probe, configure
 //! (Makefile.PL / Build.PL), make or ./Build, the static build, the tests, and the dist's
-//! own install command for `bead lib install --use-install-command`.
+//! own install command for `caravan lib install --use-install-command`.
 
 use super::*;
 
@@ -21,12 +21,12 @@ pub(super) fn mb_escape_path(path: &str) -> String {
 impl Engine {
     /// Find out in the background whether this perl can build XS, the way ExtUtils::CBuilder
     /// does (compile and link a loadable object), once per perl and compiler; when it can,
-    /// configure steps get Bead::HasCompiler, which answers ExtUtils::HasCompiler's plain
+    /// configure steps get Caravan::HasCompiler, which answers ExtUtils::HasCompiler's plain
     /// question without compiling again (~200ms each for Moose, Package-Stash, ...).
     pub(super) fn start_cc_probe(&self, cache_dir: &Path) {
         const CC_PROBE: &str = "my $ok = ExtUtils::CBuilder->new(quiet => 1)->have_compiler ? 1 : 0; \
             open my $f, '>', $ARGV[0] or exit 2; print $f $ok; close $f; rename $ARGV[0], $ARGV[1]; exit !$ok";
-        if self.opts.pure_perl || std::env::var_os("BEAD_NO_CC_CACHE").is_some() || self.opts.settings.disabled("cc-probe") {
+        if self.opts.pure_perl || std::env::var_os("CARAVAN_NO_CC_CACHE").is_some() || self.opts.settings.disabled("cc-probe") {
             return;
         }
         let cell = self.cc_ok.clone();
@@ -35,7 +35,7 @@ impl Engine {
         let key = format!("{}\n{}\n{}\n{}\n{}", perl.display(), mtime, self.perl.cfg("cc"), std::env::var("SDKROOT").unwrap_or_default(), std::env::var("DEVELOPER_DIR").unwrap_or_default());
         let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
         let cache = cache_dir.join(format!("cc-probe-{hash:016x}"));
-        let runtime = || crate::project::runtime_lib("hascompiler", &[("Bead/HasCompiler.pm", include_str!("../runtime/Bead/HasCompiler.pm"))]).ok();
+        let runtime = || crate::project::runtime_lib("hascompiler", &[("Caravan/HasCompiler.pm", include_str!("../runtime/Caravan/HasCompiler.pm"))]).ok();
         if let Ok(v) = std::fs::read_to_string(&cache) {
             let _ = cell.set(if v.trim() == "1" { runtime() } else { None });
             return;
@@ -43,7 +43,7 @@ impl Engine {
         if let Some(d) = cache.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        // the probe writes the cache itself, so a bead that's done first (one small dist)
+        // the probe writes the cache itself, so a caravan that's done first (one small dist)
         // still leaves the answer for the next run
         let tmp = crate::atomic::temp_path(&cache);
         let child = std::process::Command::new(&perl)
@@ -194,7 +194,7 @@ impl Engine {
         st
     }
 
-    /// A configure step's spec with Bead::HasCompiler loaded, once the probe found a compiler.
+    /// A configure step's spec with Caravan::HasCompiler loaded, once the probe found a compiler.
     /// Its runtime goes first on PERL5LIB, and as -I in PERL5OPT only when its path has no
     /// whitespace: perl splits PERL5OPT on it, which would break every Makefile.PL there. A ':' in
     /// it (PERL5LIB's separator) leaves the step without it: it only saves time.
@@ -210,7 +210,7 @@ impl Engine {
         let lib = last(&spec.env, "PERL5LIB");
         let opt = last(&spec.env, "PERL5OPT");
         spec.env.push(("PERL5LIB".into(), if lib.is_empty() { rt.into_owned() } else { format!("{rt}{}{lib}", path_sep()) }));
-        spec.env.push(("PERL5OPT".into(), format!("{opt}{inc} -MBead::HasCompiler").trim_start().to_string()));
+        spec.env.push(("PERL5OPT".into(), format!("{opt}{inc} -MCaravan::HasCompiler").trim_start().to_string()));
         spec
     }
 
@@ -289,7 +289,7 @@ impl Engine {
     /// And with `mm-dirs` the blib directories are made here, before make, when the
     /// Makefile's rules for them are exactly MakeMaker's: mkdir, chmod and touch for each
     /// of eight directories otherwise. `engine/makemaker.rs` has the conditions. The last
-    /// two only for a make that's run as bead runs it: extra arguments or make's own
+    /// two only for a make that's run as caravan runs it: extra arguments or make's own
     /// environment variables (a distroprefs' `make: args`, MAKEFLAGS) may set anything.
     pub(super) fn makemaker_macros(&self, job: &Job, dir: &Path) -> Vec<String> {
         let off = |name: &str| self.opts.settings.disabled(name);
@@ -473,11 +473,11 @@ impl Engine {
         matches!(runner::run(&self.log, &spec, None), Outcome::Ok)
     }
 
-    /// `bead lib install --use-install-command`: the dist's own `make install` / `./Build
+    /// `caravan lib install --use-install-command`: the dist's own `make install` / `./Build
     /// install`, run in its build in the artifact repository through cpanm's install step
     /// (run_install), into the install base `base` (INSTALL_BASE / --install_base, as cpanm's
     /// -l/-L pass it) or, with None, the perl's site library. The build was configured for
-    /// bead's staging lib, so the destination's directories go on the command line.
+    /// caravan's staging lib, so the destination's directories go on the command line.
     /// Ok(false): the build has neither a Makefile nor a Build script (a static install).
     pub fn install_command(&self, artifact: &Path, base: Option<&Path>) -> std::result::Result<bool, String> {
         let mut job = Job::new(&self.log);
@@ -497,14 +497,14 @@ impl Engine {
                     cmd.push(format!("INSTALL_BASE={b}"));
                     // the .packlist ExtUtils::Install merges into the new one is the base's,
                     // not the same dist's in the perl's site library (whose files the base's
-                    // .packlist would list, for `bead lib uninstall` to refuse)
+                    // .packlist would list, for `caravan lib uninstall` to refuse)
                     let arch = format!("{b}/lib/perl5/{}", self.perl.archname);
                     cmd.extend([format!("SITEARCHEXP={arch}"), format!("VENDORARCHEXP={arch}")]);
                 }
                 (vec![("PERL_MM_OPT".into(), format!("INSTALL_BASE={}", mm_escape_path(&b))), ("PERL_MB_OPT".into(), format!("--install_base {}", mb_escape_path(&b)))], &[])
             }
             None if mb => {
-                // Module::Build reads PERL_MB_OPT on every run: bead's own names the staging lib
+                // Module::Build reads PERL_MB_OPT on every run: caravan's own names the staging lib
                 cmd.push("--install_base=".into());
                 (vec![], &["PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT"])
             }

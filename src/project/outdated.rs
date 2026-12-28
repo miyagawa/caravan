@@ -1,4 +1,4 @@
-//! `bead list --outdated` and `bead audit` (`--fix`): what the snapshot pins against what's newer, and the advisories on it.
+//! `caravan list --outdated` and `caravan audit` (`--fix`): what the snapshot pins against what's newer, and the advisories on it.
 
 use super::*;
 
@@ -93,12 +93,12 @@ impl App {
         Ok(rows)
     }
 
-    /// `bead list --outdated`: the snapshot's CPAN dists with a newer release, and
-    /// whether `bead update` takes it or what keeps it out; with the advisories that affect
+    /// `caravan list --outdated`: the snapshot's CPAN dists with a newer release, and
+    /// whether `caravan update` takes it or what keeps it out; with the advisories that affect
     /// the pinned version, and whether the newer release fixes them. Exits 1 when
     /// any is out of date, for CI.
     pub(super) fn cmd_list_outdated(&self, dev: bool) -> Result<()> {
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first\n"))?;
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `caravan install` first\n"))?;
         let rows = self.outdated_rows(&snapshot)?;
         let devs = if dev { self.dev_rows(&snapshot, &rows) } else { vec![] };
         let data = if crate::audit::passive_enabled() { self.advisory_data(crate::audit::Fetch::Refresh).map_err(|e| eprintln!("! Can't check advisories: {e:#}")).ok() } else { None };
@@ -124,7 +124,7 @@ impl App {
                 println!("{:<w$}  {}", format!("{} {} -> {}", dev.dist, dev.current, dev.release.shown), dev.line(false));
             }
         }
-        // affected, and no newer release to take: one line, `bead audit` lists them
+        // affected, and no newer release to take: one line, `caravan audit` lists them
         let stuck = data.as_ref().map(|d| crate::audit::affected(d, &snapshot).0).unwrap_or_default().into_iter().filter(|h| !rows.iter().any(|r| r.dist == h.dist)).count();
         if stuck > 0 {
             println!("{}", no_fix_line(stuck));
@@ -138,7 +138,7 @@ impl App {
         std::process::exit(1);
     }
 
-    /// `bead list --outdated --dev`: the snapshot's CPAN dists whose newest
+    /// `caravan list --outdated --dev`: the snapshot's CPAN dists whose newest
     /// developer release on MetaCPAN is newer than both the pinned version and the newest
     /// stable release (`rows`'s, or the pinned one). Informational: the cooldown doesn't
     /// keep one out, but one within it says so, as `rows` do.
@@ -188,7 +188,7 @@ impl App {
         out
     }
 
-    /// After `bead update`: the advisories it fixed, and the ones still open, each
+    /// After `caravan update`: the advisories it fixed, and the ones still open, each
     /// with what would take the release that fixes them (the cooldown stays)
     pub(super) fn report_advisories(&self, data: &crate::audit::Data, before: &Snapshot) {
         let Ok(Some(after)) = self.snapshot() else { return };
@@ -215,7 +215,7 @@ impl App {
         let rows = self.outdated_rows(&after).unwrap_or_default();
         let (lines, stuck) = still_affected(data, &open, &rows);
         if !lines.is_empty() {
-            println!("Still affected (see `bead audit`):");
+            println!("Still affected (see `caravan audit`):");
             for l in &lines {
                 println!("{l}");
             }
@@ -225,15 +225,15 @@ impl App {
         }
     }
 
-    /// The advisory data with the project's bead.toml acknowledgements: what every
+    /// The advisory data with the project's caravan.toml acknowledgements: what every
     /// command that reports advisories reads
     pub(super) fn advisory_data(&self, fetch: crate::audit::Fetch) -> Result<crate::audit::Data> {
         crate::audit::load_data(&cache_dir(), fetch, self.ctx.toml())
     }
 
-    /// `bead audit [--json] [--offline]`: exits 1 when a dist is affected
+    /// `caravan audit [--json] [--offline]`: exits 1 when a dist is affected
     pub(super) fn cmd_audit(&self, args: &[String]) -> Result<()> {
-        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `bead install` first\n"))?;
+        let snapshot = self.snapshot()?.ok_or_else(|| anyhow!("There's no cpanfile.snapshot yet: run `caravan install` first\n"))?;
         if args.iter().any(|a| a == "--fix") {
             return self.cmd_audit_fix(&snapshot, args.iter().any(|a| a == "--force"));
         }
@@ -247,15 +247,15 @@ impl App {
         Ok(())
     }
 
-    /// `bead audit --fix [--force]`: `bead update` for the affected dists whose
+    /// `caravan audit --fix [--force]`: `caravan update` for the affected dists whose
     /// newer release fixes their advisories, as `npm audit fix` does. One the cpanfile caps
-    /// below the fix is `bead add 'Foo>=FIXED'` with --force, else a hint; one the cooldown
+    /// below the fix is `caravan add 'Foo>=FIXED'` with --force, else a hint; one the cooldown
     /// holds back gets the --cooldown-exempt hint; one another dist caps, or with no fixed
     /// release, is reported. Exits 1 while any advisory stays open.
     pub(super) fn cmd_audit_fix(&self, snapshot: &Snapshot, force: bool) -> Result<()> {
         let data = self.advisory_data(crate::audit::Fetch::Refresh)?;
         let (hits, _) = crate::audit::affected(&data, snapshot);
-        // what bead.toml acknowledges is no reason to update
+        // what caravan.toml acknowledges is no reason to update
         let acked = crate::audit::acknowledged_report(&data, snapshot);
         if hits.is_empty() {
             println!("No dist in cpanfile.snapshot is affected by a{} advisory", if acked.is_some() { "n open" } else { " known" });
@@ -287,9 +287,9 @@ impl App {
             println!("No fix to take now");
         }
         // each step on a fresh App: this one has the cpanfile as it was read for the analysis,
-        // and bead add changes it
+        // and caravan add changes it
         if !add.is_empty() {
-            // widening the cpanfile's range: bead add writes it, installs and rewrites the
+            // widening the cpanfile's range: caravan add writes it, installs and rewrites the
             // snapshot; in each phase whose requirement keeps the fix out (runtime, if none does)
             let cf = self.cpanfile()?;
             let mut by_phase: Vec<(String, Vec<crate::cpanfile_edit::Spec>)> = vec![];
@@ -311,7 +311,7 @@ impl App {
                     }
                 }
             }
-            // not the command line's indexes into bead.toml: that's `bead add -i`'s to do
+            // not the command line's indexes into caravan.toml: that's `caravan add -i`'s to do
             for (phase, specs) in by_phase {
                 self.again().add_specs(super::AddArgs { phase, specs }, false)?;
             }
@@ -342,13 +342,13 @@ impl App {
     }
 }
 
-/// The package `bead update` takes a snapshot dist by: the one named after the dist, or its first
+/// The package `caravan update` takes a snapshot dist by: the one named after the dist, or its first
 fn main_package(d: &SnapshotDist) -> Option<String> {
     let main = d.info().dist.replace('-', "::");
     if d.provides.contains_key(&main) { Some(main) } else { d.provides.keys().next().cloned() }
 }
 
-/// A snapshot dist with a newer developer release (`bead list --outdated --dev`)
+/// A snapshot dist with a newer developer release (`caravan list --outdated --dev`)
 pub(super) struct DevRow {
     pub(super) dist: String,
     pub(super) current: String,
@@ -359,24 +359,24 @@ pub(super) struct DevRow {
 }
 
 impl DevRow {
-    /// "developer release; `bead update Plack@1.0053` takes it", with the release when
+    /// "developer release; `caravan update Plack@1.0053` takes it", with the release when
     /// `named` (under a newer stable release's line)
     pub(super) fn line(&self, named: bool) -> String {
         let (pkg, v) = (&self.pkg, &self.release.version);
         let what = if named { format!("developer release {}", self.release.shown) } else { "a developer release".to_string() };
         match &self.cooldown {
-            None => format!("{what}; `bead update {pkg}@{v}` takes it"),
-            Some(why) => format!("{what}, within the cooldown ({why}); `bead update --cooldown-exempt {pkg} {pkg}@{v}` takes it"),
+            None => format!("{what}; `caravan update {pkg}@{v}` takes it"),
+            Some(why) => format!("{what}, within the cooldown ({why}); `caravan update --cooldown-exempt {pkg} {pkg}@{v}` takes it"),
         }
     }
 }
 
-/// A snapshot dist with a newer release (`bead list --outdated`)
+/// A snapshot dist with a newer release (`caravan list --outdated`)
 pub(super) struct Outdated {
     pub(super) dist: String,
     pub(super) current: String,
     pub(super) latest: String,
-    /// the package `bead update` takes it by
+    /// the package `caravan update` takes it by
     pub(super) pkg: String,
     /// what keeps the latest release out
     pub(super) blockers: Vec<String>,
@@ -385,18 +385,18 @@ pub(super) struct Outdated {
 }
 
 impl Outdated {
-    /// whether `bead update` takes the latest release, or what keeps it out and how to take it
+    /// whether `caravan update` takes the latest release, or what keeps it out and how to take it
     pub(super) fn hint(&self) -> String {
         let (pkg, new) = (&self.pkg, &self.latest);
         if self.blockers.is_empty() {
-            return format!("`bead update {pkg}` takes it");
+            return format!("`caravan update {pkg}` takes it");
         }
         let mut takes = vec![];
         if self.by_cpanfile {
-            takes.push(format!("`bead add '{pkg}>={new}'`"));
+            takes.push(format!("`caravan add '{pkg}>={new}'`"));
         }
         if self.by_cooldown {
-            takes.push(format!("`bead update --cooldown-exempt {pkg} {pkg}`"));
+            takes.push(format!("`caravan update --cooldown-exempt {pkg} {pkg}`"));
         }
         let hint = if takes.is_empty() { String::new() } else { format!("; {} to take it", takes.join(" and ")) };
         format!("held back by {}{hint}", self.blockers.join(", "))
@@ -405,7 +405,7 @@ impl Outdated {
 
 /// After an update: a line for each affected dist whose newer release fixes some of its
 /// advisories, or is affected too while a later fix is known, with what takes it; and how
-/// many dists have no newer release, or only advisories no release fixes (`bead audit`
+/// many dists have no newer release, or only advisories no release fixes (`caravan audit`
 /// lists those, so they don't take a line each on every update)
 pub(super) fn still_affected(data: &crate::audit::Data, open: &[crate::audit::Hit], rows: &[Outdated]) -> (Vec<String>, usize) {
     let (mut lines, mut stuck) = (vec![], 0);
@@ -426,9 +426,9 @@ pub(super) fn still_affected(data: &crate::audit::Data, open: &[crate::audit::Hi
     (lines, stuck)
 }
 
-/// "! 2 dists have advisories with no fixed release yet (see `bead audit`)"
+/// "! 2 dists have advisories with no fixed release yet (see `caravan audit`)"
 pub(super) fn no_fix_line(n: usize) -> String {
-    format!("! {n} {} advisories with no fixed release yet (see `bead audit`)", if n == 1 { "dist has" } else { "dists have" })
+    format!("! {n} {} advisories with no fixed release yet (see `caravan audit`)", if n == 1 { "dist has" } else { "dists have" })
 }
 
 /// "4 advisories (1 critical, 1 high, 2 unrated) affect 1.0030; 1.0056 fixes them"
@@ -444,7 +444,7 @@ pub(super) fn advisories_then(data: &crate::audit::Data, dist: &str, current: &s
     format!("{} {} {current}; {then}", crate::audit::count(now), if now.len() == 1 { "affects" } else { "affect" })
 }
 
-/// bead diff: the advisories each change fixes or brings in, by CVE (or CPANSA id
+/// caravan diff: the advisories each change fixes or brings in, by CVE (or CPANSA id
 /// when there's none yet): "Plack 1.0030 -> 1.0057 fixes 4 advisories (...): CVE-...".
 pub(super) fn advisory_changes(data: &crate::audit::Data, changes: &[SnapshotChange]) -> Vec<String> {
     let names = |advs: &[&crate::audit::Advisory]| {

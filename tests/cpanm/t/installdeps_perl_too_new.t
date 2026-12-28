@@ -1,9 +1,9 @@
 use strict;
 use Test::More;
 use Cwd ();
-use Bead::Test::Cpanm;
+use Caravan::Test::Cpanm;
 
-# bead cpanm --installdeps . is bead install in the project (-L local: --local). The
+# caravan cpanm --installdeps . is caravan install in the project (-L local: --local). The
 # cpanfile's `requires 'perl'` picks the perl for the project, and no perl satisfies 5.099:
 # the install fails, naming the requirement, before anything is built
 {

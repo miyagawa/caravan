@@ -1,8 +1,8 @@
-//! `bead lib install --dry-run`: the plan the engine's scan prints, as a tree.
+//! `caravan lib install --dry-run`: the plan the engine's scan prints, as a tree.
 
 use super::*;
 
-/// A dist in `bead lib install --dry-run`'s plan, indented two spaces a level: its name, and
+/// A dist in `caravan lib install --dry-run`'s plan, indented two spaces a level: its name, and
 /// where it comes from (AUTHOR/FILE for a PAUSE path)
 pub(super) fn plan_line(depth: usize, name: &str, pathname: Option<&str>, unconfigured: bool) -> String {
     let mut line = format!("{}{}", "  ".repeat(depth), name);
@@ -48,7 +48,7 @@ pub(super) fn format_dist(path: &str) -> String {
 }
 
 impl Engine {
-    /// `bead lib install --dry-run`'s plan, as a tree after cpanm's dump_scandeps. A dist's parent is the nearest dist that asked for it; siblings
+    /// `caravan lib install --dry-run`'s plan, as a tree after cpanm's dump_scandeps. A dist's parent is the nearest dist that asked for it; siblings
     /// are in name order (they're scanned in parallel, so arrival order isn't stable).
     pub(super) fn dump_scandeps(&self) {
         let nodes = self.scan_nodes.lock().unwrap().clone();

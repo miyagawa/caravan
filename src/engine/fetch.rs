@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// `bead install --cached`: the project's vendor/cache, whose archives stand in for the
+/// `caravan install --cached`: the project's vendor/cache, whose archives stand in for the
 /// ones a `url` names (nothing is downloaded)
 pub(super) static VENDOR_ARCHIVES: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -234,7 +234,7 @@ impl Engine {
                             && self.require_hashes.load(std::sync::atomic::Ordering::Relaxed)
                             && !self.integrity.get().is_some_and(|h| h.contains_key(&crate::dist::expand_pause_path(p)))
                         {
-                            let why = format!("{name} has no hash in cpanfile.snapshot.sha256, and with --frozen an install from more than one package index needs every archive's: refusing to build it. Run `bead install` without --frozen to write it, and commit it");
+                            let why = format!("{name} has no hash in cpanfile.snapshot.sha256, and with --frozen an install from more than one package index needs every archive's: refusing to build it. Run `caravan install` without --frozen to write it, and commit it");
                             job.fail(&why, true);
                             refused(&why);
                             return None;
@@ -334,7 +334,7 @@ impl Engine {
     /// Download through the content cache. A download goes in only once it unpacked and
     /// matched its lock (cache_store), so a broken one isn't handed out again.
     pub(super) fn download_cached(&self, dist: &Dist, uri: &str, dest: &Path) -> Result<bool> {
-        // an empty file is what an earlier bead left when it copied a cached archive onto a
+        // an empty file is what an earlier caravan left when it copied a cached archive onto a
         // hard link of itself: not a cache hit
         if let Some(c) = self.cache_entry(dist, uri)
             && std::fs::metadata(&c).is_ok_and(|m| m.is_file() && m.len() > 0) {
@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn place_cached_twice_keeps_the_cache() {
-        let d = std::env::temp_dir().join(format!("bead-place-cached-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("caravan-place-cached-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let (c, dest) = (d.join("cache.tar.gz"), d.join("Foo-1.0.tar.gz"));
         std::fs::write(&c, b"archive").unwrap();

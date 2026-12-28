@@ -71,7 +71,7 @@ struct Queues {
     parked: HashMap<TaskId, (usize, Box<Work>, Cont)>,
     /// task -> the tasks waiting for it
     wakers: HashMap<TaskId, Vec<TaskId>>,
-    /// worker threads busy, and the most at once (BEAD_TRACE)
+    /// worker threads busy, and the most at once (CARAVAN_TRACE)
     busy: usize,
     peak: usize,
 }
@@ -201,7 +201,7 @@ impl Engine {
         let _stop = StopWorkers(&self.sched);
         let out = run();
         if let Some(said) = self.sched.drain() {
-            panic!("bead panicked between a task's steps ({said}). This is a bug in bead.");
+            panic!("caravan panicked between a task's steps ({said}). This is a bug in caravan.");
         }
         crate::trace::mark(|| format!("workers: peak {} of {workers} busy", self.sched.lock().peak));
         out
@@ -276,7 +276,7 @@ impl Engine {
                 let lost = !self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).done.contains_key(&id);
                 let failed = lost
                     && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        Job::new(&self.log).fail(&format!("Installing {module} failed: bead panicked between its steps ({said}). This is a bug in bead."), true);
+                        Job::new(&self.log).fail(&format!("Installing {module} failed: caravan panicked between its steps ({said}). This is a bug in caravan."), true);
                         self.task_done(id, DepOutcome::Failed);
                     }))
                     .is_ok();
@@ -317,7 +317,7 @@ impl Engine {
                 Some(next)
             }
             Err(p) => {
-                Job::new(&self.log).fail(&format!("Installing {module} failed: bead panicked ({}). This is a bug in bead.", panic_message(&*p)), true);
+                Job::new(&self.log).fail(&format!("Installing {module} failed: caravan panicked ({}). This is a bug in caravan.", panic_message(&*p)), true);
                 self.task_done(id, DepOutcome::Failed);
                 None
             }
@@ -335,9 +335,9 @@ impl Engine {
         loop {
             next = match next {
                 Next::Done(work, outcome) => {
-                    // a test hook: a bug between a task's steps (tests/bead/t/task_panic.t)
-                    if std::env::var_os("BEAD_TEST_PANIC_DONE").is_some_and(|m| m.to_str() == Some(work.module.as_str())) {
-                        panic!("BEAD_TEST_PANIC_DONE {}", work.module);
+                    // a test hook: a bug between a task's steps (tests/caravan/t/task_panic.t)
+                    if std::env::var_os("CARAVAN_TEST_PANIC_DONE").is_some_and(|m| m.to_str() == Some(work.module.as_str())) {
+                        panic!("CARAVAN_TEST_PANIC_DONE {}", work.module);
                     }
                     let id = work.id;
                     // a source checked after its build that didn't get one

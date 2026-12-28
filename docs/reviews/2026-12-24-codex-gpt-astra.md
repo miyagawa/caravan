@@ -2,9 +2,9 @@
 
 Raw output at 2513001+231e832, not edited. Prompt: 2026-12-24-prompt.md. Verification notes are in the PER-46 comment.
 
-# bead refactoring review
+# Caravan refactoring review
 
-I’d make 12 changes, ranked by payoff relative to effort. The strongest opportunities are around failure handling and the places where two parts of bead make independent decisions about the same input.
+I’d make 12 changes, ranked by payoff relative to effort. The strongest opportunities are around failure handling and the places where two parts of Caravan make independent decisions about the same input.
 
 I would keep the staging lib, the current `Options` structure and the scheduler’s overall design. I also wouldn’t start a resolver rewrite. There are smaller changes that address specific disagreements between the resolvers.
 
@@ -113,7 +113,7 @@ An unreadable lock and an absent lock have very different meanings. At present b
 - Return the verified hash map from installation and extend it with retained test pins when saving.
 - Write the sidecar through a unique sibling temporary file.
 
-Keep the existing format, legacy artifact fallback and `BEAD_NO_INTEGRITY` behavior.
+Keep the existing format, legacy artifact fallback and `CARAVAN_NO_INTEGRITY` behavior.
 
 **Payoff.** Removes repeated verification and closes specific paths that currently turn an I/O error into permission to proceed.
 
@@ -334,7 +334,7 @@ Keep the existing missing-cache diagnostic. Preserve Carmel's existing behavior 
 - `perls.rs:188–189`, `for_cpanfile`, always reads `./cpanfile`.
 - `Runner::new_native` at `2928–2942` reads environment data from the root, while `warn_other_perl` and `Runner::env` independently call `pinned_bin`.
 
-There are already observable inconsistencies. A relative `PERL_CARMEL_CPANFILE=sub/cpanfile` can be interpreted again after changing into `sub/`. An unpinned `bead exec` from a subdirectory can read the root's environment but miss the root cpanfile's Perl requirement. The same cpanfile may also be evaluated repeatedly during one command.
+There are already observable inconsistencies. A relative `PERL_CARMEL_CPANFILE=sub/cpanfile` can be interpreted again after changing into `sub/`. An unpinned `caravan exec` from a subdirectory can read the root's environment but miss the root cpanfile's Perl requirement. The same cpanfile may also be evaluated repeatedly during one command.
 
 **Change.** Introduce a per-invocation `Project` containing the resolved root, absolute cpanfile path, invocation directory and command settings. Give it a lazily selected Perl and explicit access to the evaluated cpanfile.
 
@@ -361,7 +361,7 @@ Preserve reevaluation when selecting a different interpreter genuinely requires 
 
 I'd keep each numbered change independently mergeable, with its regression tests in the same change. After each, run the affected fixtures and `cargo test`. Before merging changes to shared resolution, storage or execution, run all four suites through `xt/bin/prove`, which already includes Carton.
 
-For the hot paths, I'd retain the existing cold-store, warm-store and rollout benchmarks. Compare identical Perl versions, mirrors, archive caches and job counts, and check both wall time and `BEAD_STATS` counters. None of the architectural changes above depends on an assumed improvement in ordinary cold-install performance.
+For the hot paths, I'd retain the existing cold-store, warm-store and rollout benchmarks. Compare identical Perl versions, mirrors, archive caches and job counts, and check both wall time and `CARAVAN_STATS` counters. None of the architectural changes above depends on an assumed improvement in ordinary cold-install performance.
 
 ## The three I'd do first
 

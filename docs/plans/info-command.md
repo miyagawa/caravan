@@ -1,12 +1,12 @@
-# Plan: `bead info` and `bead lib info`
+# Plan: `caravan info` and `caravan lib info`
 
 Status: decided (PER-248). Written against master at 2cc1b35; section 8 records the answers to the questions the proposal left open.
 
 ## Decision
 
-- **`bead info MODULE`** describes a module as the project has it: the dist that provides it, the pin and where the pin came from, the release's metadata from the build's MYMETA, its requirements with the versions the snapshot pins for them, what in the project requires it, where it's built and copied, and whether it's core. It reads only local files, and that includes a `latest` line taken from the index copy bead already has. `--outdated` is the one flag that goes to the network.
-- **`bead lib info TARGET`** describes the release that `bead lib install TARGET` would pick, with the same flags (`--perl`, `-l`/`-L`, `-i`, `--default-index`, `--dev`, `--cooldown`), and says what's installed in that perl or local::lib. A target is a module with an optional version: `Foo`, `Foo@1.0`, `'Foo>=1.0,<2'`. It takes no sources. It never downloads an archive: the abstract, license, repository and requirements come from a build of the release in `~/.bead/builds/` when there is one. `--offline` keeps it to the cached index.
-- **`bead show` goes into `bead info`.** `bead show` is removed: running it exits 2 with an error that names `bead info`. `bead info --path MODULE` prints only the build directory, which is the part of `show` that scripts use. `carton show`, `carmel show` and `carmel info` run `bead info`.
+- **`caravan info MODULE`** describes a module as the project has it: the dist that provides it, the pin and where the pin came from, the release's metadata from the build's MYMETA, its requirements with the versions the snapshot pins for them, what in the project requires it, where it's built and copied, and whether it's core. It reads only local files, and that includes a `latest` line taken from the index copy Caravan already has. `--outdated` is the one flag that goes to the network.
+- **`caravan lib info TARGET`** describes the release that `caravan lib install TARGET` would pick, with the same flags (`--perl`, `-l`/`-L`, `-i`, `--default-index`, `--dev`, `--cooldown`), and says what's installed in that perl or local::lib. A target is a module with an optional version: `Foo`, `Foo@1.0`, `'Foo>=1.0,<2'`. It takes no sources. It never downloads an archive: the abstract, license, repository and requirements come from a build of the release in `~/.caravan/builds/` when there is one. `--offline` keeps it to the cached index.
+- **`caravan show` goes into `caravan info`.** `caravan show` is removed: running it exits 2 with an error that names `caravan info`. `caravan info --path MODULE` prints only the build directory, which is the part of `show` that scripts use. `carton show`, `carmel show` and `carmel info` run `caravan info`.
 - Both take `--json` and `--all`. By default the requirements listed are the runtime ones, each with the version in use.
 
 ## 1. Research
@@ -68,7 +68,7 @@ Required-by:
 
 **uv pip show** ([docs](https://docs.astral.sh/uv/reference/cli/#uv-pip-show)). It gives a shorter version of pip's output: Name, Version, Location, Requires and Required-by (`--files` adds the files). It's local only, with no JSON, and a package that isn't installed prints a warning and exits 1. **uv tree** ([docs](https://docs.astral.sh/uv/reference/cli/#uv-tree)) has the project view: `--invert --package idna` gives the reverse chain, and `--outdated` marks newer releases. Beyond that, uv has no per-package info command for a project.
 
-**cargo info** (new in [Cargo 1.82](https://blog.rust-lang.org/2024/10/17/Rust-1.82.0.html), [docs](https://doc.rust-lang.org/cargo/commands/cargo-info.html)). This is the closest model for bead:
+**cargo info** (new in [Cargo 1.82](https://blog.rust-lang.org/2024/10/17/Rust-1.82.0.html), [docs](https://doc.rust-lang.org/cargo/commands/cargo-info.html)). This is the closest model for Caravan:
 
 ```
 serde #serde #serialization #no_std
@@ -177,7 +177,7 @@ It puts the installed and CPAN versions side by side, which is good. The descrip
 
 **Carton show** ([docs](https://metacpan.org/pod/Carton)). It prints the snapshot's dist name for the module, such as `Plack-1.0057`, and errors when the snapshot doesn't have it.
 
-**Carmel show / info** ([docs](https://metacpan.org/pod/Carmel); `Carmel::App`). Both print `Plack (1.0057) in ~/.carmel/.../builds/Plack-1.0057`, since `info` is an alias of `show`. `carmel find Module [REQ]` lists every build in the repository that matches. bead's `show` prints the same line.
+**Carmel show / info** ([docs](https://metacpan.org/pod/Carmel); `Carmel::App`). Both print `Plack (1.0057) in ~/.carmel/.../builds/Plack-1.0057`, since `info` is an alias of `show`. `carmel find Module [REQ]` lists every build in the repository that matches. Caravan's `show` prints the same line.
 
 **cpan-outdated** ([docs](https://metacpan.org/pod/cpan-outdated)). It isn't an info command. It compares what's on `@INC` with 02packages and prints the dist paths of newer releases; `--verbose` prints `module installed latest dist`. It's useful only as precedent for "installed version vs index version" outside a project.
 
@@ -203,18 +203,18 @@ It puts the installed and CPAN versions side by side, which is good. The descrip
 
 - **The project tools tie the package to the lock.** cargo info picks the locked version and notes the latest, bundle info shows the gems that require this one, and uv shows Required-by. That's what a project user asks: which version do I have, why is it here, and is there a newer one?
 - **cargo info's layout is the best fit.** A name line, the abstract, then short `key: value` lines, and a closing note that points to the command for the next question. brew's `installed → available` in one line is clear too.
-- **Registry-only tools ignore the local state** (npm view), and local-only tools can't answer for a package that isn't installed (pip show). bead needs both: `bead info` for the project, `bead lib info` for anything on an index, which also says what that perl has.
-- **Reverse dependencies are usually a separate command.** bundle info and pip's Required-by show the direct ones inline. bead already has `bead tree --invert` for chains, so `info` can show only the direct requirers and point to tree.
+- **Registry-only tools ignore the local state** (npm view), and local-only tools can't answer for a package that isn't installed (pip show). Caravan needs both: `caravan info` for the project, `caravan lib info` for anything on an index, which also says what that perl has.
+- **Reverse dependencies are usually a separate command.** bundle info and pip's Required-by show the direct ones inline. Caravan already has `caravan tree --invert` for chains, so `info` can show only the direct requirers and point to tree.
 - **Long lists drown the output** (yarn's versions array, gem info's installed paths, and npm's dependency lists, which are cut off at "...and 4 more"). A Perl dist can have 70 packages (Plack) and 40 requirements, so the default output should summarize them and leave the full lists to a flag.
 - **Silent failure is bad** (gem info's exit 0 with no output). A clear message and exit 1 is right (pip, uv, bundle).
-- **JSON matters for scripts**: npm, brew, composer and go have it, and cargo, pip, uv and bundle don't, which people have asked for. bead has `audit --json` already, with snake_case keys.
-- **Narrow outputs** (`bundle info --path`, `composer show --path`, `npm view pkg field`) are what scripts actually use. That's the job `bead show` and `carmel show` do today, as one line with the path in it.
+- **JSON matters for scripts**: npm, brew, composer and go have it, and cargo, pip, uv and bundle don't, which people have asked for. Caravan has `audit --json` already, with snake_case keys.
+- **Narrow outputs** (`bundle info --path`, `composer show --path`, `npm view pkg field`) are what scripts actually use. That's the job `caravan show` and `carmel show` do today, as one line with the path in it.
 
-## 2. `bead info MODULE` (in a project)
+## 2. `caravan info MODULE` (in a project)
 
 ### What it reads
 
-All of it is local: `cpanfile`, `cpanfile.snapshot`, `cpanfile.snapshot.sha256`, the project's resolved graph (as `tree` and `show` use it), and the build's `MYMETA.json` and `blib/meta/install.json` in `~/.bead/builds/`. When the dist isn't built yet (a fresh checkout), it shows what the snapshot records (pathname, provides, and the requirements, which the snapshot keeps as one list for configure, build and runtime). It never fetches. The `latest` line comes from the copy of the owning index's 02packages in bead's cache, read without asking the server; with no copy there, the line is left out. `--outdated` is the only network access.
+All of it is local: `cpanfile`, `cpanfile.snapshot`, `cpanfile.snapshot.sha256`, the project's resolved graph (as `tree` and `show` use it), and the build's `MYMETA.json` and `blib/meta/install.json` in `~/.caravan/builds/`. When the dist isn't built yet (a fresh checkout), it shows what the snapshot records (pathname, provides, and the requirements, which the snapshot keeps as one list for configure, build and runtime). It never fetches. The `latest` line comes from the copy of the owning index's 02packages in Caravan's cache, read without asking the server; with no copy there, the line is left out. `--outdated` is the only network access.
 
 ### Fields, in order
 
@@ -234,28 +234,28 @@ All of it is local: `cpanfile`, `cpanfile.snapshot`, `cpanfile.snapshot.sha256`,
 5. **requires**: runtime `requires`, one per line: the requirement, then what the project uses for it (the pinned version, `core`, or `not pinned`). Before a build, the snapshot's list stands in, and the heading says so. Below that, one line with the counts of the other phases and relationships, such as `also: configure 2, test 2, develop 2, runtime suggests 8 (--all lists them)`.
 6. **required by**: the direct requirers in the project, one line each, with the requirement they state. `cpanfile` is a requirer, and phases other than runtime are marked as in `tree` (`[test]`).
 7. **provides**: the number of packages in the dist, and `--all` lists them with versions.
-8. **build**: the artifact directory in `~/.bead/builds/`, or `not built: run bead install`.
-9. **local**: when `local/` (from `bead install --local`) holds this dist, the path of the module's file there.
+8. **build**: the artifact directory in `~/.caravan/builds/`, or `not built: run caravan install`.
+9. **local**: when `local/` (from `caravan install --local`) holds this dist, the path of the module's file there.
 10. **sha256**: the first 12 hex characters from `cpanfile.snapshot.sha256`, and `(not recorded)` for a dist from a URL, git or a local source.
-11. A **note** line naming the next commands: `bead tree --invert MODULE`, `bead look MODULE`, and `bead info --outdated MODULE` (left out when `--outdated` was given).
+11. A **note** line naming the next commands: `caravan tree --invert MODULE`, `caravan look MODULE`, and `caravan info --outdated MODULE` (left out when `--outdated` was given).
 
 ### Default vs flags
 
 - Default: everything above, with the runtime requirements and their versions in use, and the other phases and the provided packages as counts.
 - `--all`: every phase and relationship (configure, build, test, develop; requires, recommends, suggests), every provided package with its version and file, and feature requirements (`optional_features`).
-- `--outdated`: one more line after `pinned`, worded as `bead list --outdated` words it: ``newer: 1.0058  `bead update Plack` takes it`` or `newer: 2.1.4  held back by the cpanfile's Amazon::S3 == 0.45`. `--dev` adds a newer developer release, as `list --outdated --dev` does. It uses the same code and the same network rules as `list --outdated`, with `-i`, `--default-index`, `--cooldown` and `--dev`. It doesn't change the exit status, which `list --outdated` uses for CI; info is for reading.
-- `--path`: prints only the build directory, for `cd "$(bead info --path Plack)"`. It exits 1 when the dist isn't built.
+- `--outdated`: one more line after `pinned`, worded as `caravan list --outdated` words it: ``newer: 1.0058  `caravan update Plack` takes it`` or `newer: 2.1.4  held back by the cpanfile's Amazon::S3 == 0.45`. `--dev` adds a newer developer release, as `list --outdated --dev` does. It uses the same code and the same network rules as `list --outdated`, with `-i`, `--default-index`, `--cooldown` and `--dev`. It doesn't change the exit status, which `list --outdated` uses for CI; info is for reading.
+- `--path`: prints only the build directory, for `cd "$(caravan info --path Plack)"`. It exits 1 when the dist isn't built.
 - `--json`: see section 5.
 - `--cpanfile FILE`.
 
-One module per run, as `show` takes. `Foo/Bar.pm` is read as `Foo::Bar`. `Foo@1.0` and ranges are refused: `bead info shows the project's pin; bead lib info Foo@1.0 describes a release`.
+One module per run, as `show` takes. `Foo/Bar.pm` is read as `Foo::Bar`. `Foo@1.0` and ranges are refused: `caravan info shows the project's pin; caravan lib info Foo@1.0 describes a release`.
 
 ### Not in the project
 
-- A module the cpanfile requires but the snapshot doesn't have yet: `Foo is in the cpanfile but not in cpanfile.snapshot: run bead install`, exit 1.
-- A module in neither: `Foo isn't in this project. bead lib info Foo looks it up on the index.`, exit 1. A name that is close to one in the snapshot gets the "Did you mean" hint that `bead tool install` gives.
+- A module the cpanfile requires but the snapshot doesn't have yet: `Foo is in the cpanfile but not in cpanfile.snapshot: run caravan install`, exit 1.
+- A module in neither: `Foo isn't in this project. caravan lib info Foo looks it up on the index.`, exit 1. A name that is close to one in the snapshot gets the "Did you mean" hint that `caravan tool install` gives.
 
-## 3. `bead lib info TARGET`
+## 3. `caravan lib info TARGET`
 
 ### Targets
 
@@ -263,31 +263,31 @@ The target is a module, and optionally a version:
 
 | Written | Means |
 |---|---|
-| `Moo`, `Moo/Role.pm` | the release `bead lib install` would pick now |
+| `Moo`, `Moo/Role.pm` | the release `caravan lib install` would pick now |
 | `Moo@2.005004` | exactly that version (`== 2.005004`) |
 | `'Moo>=2.0,<3'` | the newest release in the range that fits the perl |
 
-This is `target::parse_lib` without the source branches: `module_file`, `equals_hint`, then `module`. Grammar today: what follows `@` is a version only when it starts with a digit (or `v` and a digit). `Moo@>=2` already fails with "isn't a version or a source". For info that message should say `write 'Moo>=2'`. Sources (`./PATH`, `dist:`, URLs, `git+`, and `Foo@SOURCE`) are refused with `bead lib info takes a module and a version; bead lib look SOURCE unpacks a source`. Exit 2, as for other usage errors.
+This is `target::parse_lib` without the source branches: `module_file`, `equals_hint`, then `module`. Grammar today: what follows `@` is a version only when it starts with a digit (or `v` and a digit). `Moo@>=2` already fails with "isn't a version or a source". For info that message should say `write 'Moo>=2'`. Sources (`./PATH`, `dist:`, URLs, `git+`, and `Foo@SOURCE`) are refused with `caravan lib info takes a module and a version; caravan lib look SOURCE unpacks a source`. Exit 2, as for other usage errors.
 
 ### Resolution and what it fetches
 
-It resolves as `bead lib install` does for the same flags (`Picker` with the lib's `IndexSet`, the cooldown, `--dev`), so the output previews what an install would take. It doesn't check which perl the release needs: only the archive's META says that, and `lib info` downloads no archive. Then:
+It resolves as `caravan lib install` does for the same flags (`Picker` with the lib's `IndexSet`, the cooldown, `--dev`), so the output previews what an install would take. It doesn't check which perl the release needs: only the archive's META says that, and `lib info` downloads no archive. Then:
 
-1. **Index**: the configured indexes' `02packages`, with the usual conditional re-check (`BEAD_INDEX_MAX_AGE` applies). With the default public CPAN, cpanmetadb and MetaCPAN are asked as `lib install` asks them, which happens only for a version that isn't the latest.
-2. **The release's metadata**: a build of that pathname in `~/.bead/builds/` for this perl gives it (MYMETA: the abstract, license, author, repository and requirements as configured). With no build, `lib info` shows only what the index has (the module, its version, the dist path) and what the destination has installed, and says that a build would add the rest. It never downloads an archive, and never runs `Makefile.PL`.
+1. **Index**: the configured indexes' `02packages`, with the usual conditional re-check (`CARAVAN_INDEX_MAX_AGE` applies). With the default public CPAN, cpanmetadb and MetaCPAN are asked as `lib install` asks them, which happens only for a version that isn't the latest.
+2. **The release's metadata**: a build of that pathname in `~/.caravan/builds/` for this perl gives it (MYMETA: the abstract, license, author, repository and requirements as configured). With no build, `lib info` shows only what the index has (the module, its version, the dist path) and what the destination has installed, and says that a build would add the rest. It never downloads an archive, and never runs `Makefile.PL`.
 3. **MetaCPAN extras**: only when public CPAN owns the module (the source policy's "Release data" row):
    - `released 2023-01-05`, from the cache `list --outdated` already keeps (`release-dates-metacpan`), asked of MetaCPAN when it isn't there;
    - `latest X` when the pick isn't the newest release, with what holds it back when that's the cooldown;
    - with `--dev`, MetaCPAN's newest release, a developer release included, is the pick.
-   A DarkPAN or a private default index gets none of these lines, and no name goes to a public service. There's no list of all versions: 02packages has only the latest, so the list would exist only for public CPAN. `bead lib install --dry-run` and MetaCPAN's site cover that.
+   A DarkPAN or a private default index gets none of these lines, and no name goes to a public service. There's no list of all versions: 02packages has only the latest, so the list would exist only for public CPAN. `caravan lib install --dry-run` and MetaCPAN's site cover that.
 
-`--offline` opts out of all of it: the index comes from bead's cached copy with no request to its server, cpanmetadb and MetaCPAN aren't asked, and the release date, the cooldown and `--dev` don't apply. A version or range the cached index's release doesn't fit is an error, since the older releases are only known to the lookup services. With no cached copy of an index it says so and exits 1, as `bead audit --offline` does for the advisory data.
+`--offline` opts out of all of it: the index comes from Caravan's cached copy with no request to its server, cpanmetadb and MetaCPAN aren't asked, and the release date, the cooldown and `--dev` don't apply. A version or range the cached index's release doesn't fit is an error, since the older releases are only known to the lookup services. With no cached copy of an index it says so and exits 1, as `caravan audit --offline` does for the advisory data.
 
 ### Installed state (`--perl`, `-l`, `-L`)
 
-`lib info` takes `bead lib install`'s destination flags and reports what that destination has, counting the way `lib install` counts:
+`lib info` takes `caravan lib install`'s destination flags and reports what that destination has, counting the way `lib install` counts:
 
-- site library (default) and `-l DIR`: the module's file on the perl's `@INC` (with `-l`, DIR first), its `$VERSION` (read as `pmfile.rs` reads it, without loading the module), and its install record (bead's or cpanm's `.meta/DIST/install.json`, or a `.packlist`): `installed: 2.005004 in ~/.plenv/.../site_perl/5.34.1/Moo.pm (Moo-2.005004, .packlist)`;
+- site library (default) and `-l DIR`: the module's file on the perl's `@INC` (with `-l`, DIR first), its `$VERSION` (read as `pmfile.rs` reads it, without loading the module), and its install record (Caravan's or cpanm's `.meta/DIST/install.json`, or a `.packlist`): `installed: 2.005004 in ~/.plenv/.../site_perl/5.34.1/Moo.pm (Moo-2.005004, .packlist)`;
 - `-L DIR`: DIR and core only;
 - core: `core: perl 5.34.1 has 1.52` (plus the installed copy if site_perl has a newer one);
 - missing: `installed: no (in perl 5.34.1's site library)`.
@@ -296,20 +296,20 @@ With the install state known, and a build to read the requirements from, the req
 
 `lib info` has no "required by" section: a site library has no dependency graph to read it from.
 
-Like the rest of `bead lib`, it ignores `cpanfile` and `bead.toml`, also inside a project. Inside a project whose `bead.toml` or cpanfile lists indexes, a note on stderr comes first: the project's indexes don't apply to `bead lib`, `--default-index URL` keeps names off public services, and `bead info MODULE` shows the project's pin. That tells someone who typed a private module name in a project directory why it went to public CPAN. Under `--default-index` nothing goes to public services, and the note isn't printed.
+Like the rest of `caravan lib`, it ignores `cpanfile` and `caravan.toml`, also inside a project. Inside a project whose `caravan.toml` or cpanfile lists indexes, a note on stderr comes first: the project's indexes don't apply to `caravan lib`, `--default-index URL` keeps names off public services, and `caravan info MODULE` shows the project's pin. That tells someone who typed a private module name in a project directory why it went to public CPAN. Under `--default-index` nothing goes to public services, and the note isn't printed.
 
 ## 4. Examples
 
-### `bead info Plack` (in ~/dev/cpanmetadb-perl, perl 5.42.3)
+### `caravan info Plack` (in ~/dev/cpanmetadb-perl, perl 5.42.3)
 
-The data below is real: the snapshot, the build's MYMETA and `bead tree --invert Plack`.
+The data below is real: the snapshot, the build's MYMETA and `caravan tree --invert Plack`.
 
 ```
-$ bead info Plack
+$ caravan info Plack
 Plack 1.0057
 Perl Superglue for Web frameworks and Web Servers (PSGI toolkit)
 pinned:     MIYAGAWA/Plack-1.0057.tar.gz (CPAN)   cpanfile: >= 1.0048
-latest:     1.0058 (in bead's index copy; --outdated checks the index)
+latest:     1.0058 (in caravan's index copy; --outdated checks the index)
 license:    perl_5
 author:     Tatsuhiko Miyagawa
 homepage:   https://github.com/plack/Plack
@@ -340,7 +340,7 @@ required by:
   cpanfile         Plack >= 1.0048, Plack::Request
   Starman 0.4019   Plack >= 0.9971
 provides:   74 packages (--all)
-build:      ~/.bead/builds/5.42.3-darwin-2level/MIYAGAWA/Plack-1.0057
+build:      ~/.caravan/builds/5.42.3-darwin-2level/MIYAGAWA/Plack-1.0057
 local:      local/lib/perl5/Plack.pm
 sha256:     01cfe0362767
 ```
@@ -348,7 +348,7 @@ sha256:     01cfe0362767
 For a module that isn't the dist's main module, the header and the provides line change:
 
 ```
-$ bead info Plack::Request
+$ caravan info Plack::Request
 Plack::Request (no version) in Plack-1.0057
 Perl Superglue for Web frameworks and Web Servers (PSGI toolkit)
 ...
@@ -358,23 +358,23 @@ provides:   74 packages, Plack::Request in lib/Plack/Request.pm (--all)
 A module left to core:
 
 ```
-$ bead info Digest::SHA
+$ caravan info Digest::SHA
 Digest::SHA 6.04
 core:       perl 5.42.3, not pinned   cpanfile: any version
 file:       ~/.plenv/versions/5.42.3/lib/perl5/5.42.3/darwin-2level/Digest/SHA.pm
 required by:
   cpanfile         Digest::SHA
-note: the snapshot leaves Digest::SHA to the perl; bead lib info Digest::SHA describes CPAN's release
+note: the snapshot leaves Digest::SHA to the perl; caravan lib info Digest::SHA describes CPAN's release
 ```
 
 A git pin's `pinned` line: `pinned: git+https://github.com/me/Plack.git#my-branch at 3f9c2a1b7d40`.
 
-Before `bead install` on a fresh checkout: `pinned` and `required by` as above, the snapshot's requirements, then `build: not built: run bead install (the abstract, license and requirements by phase come from the build)`.
+Before `caravan install` on a fresh checkout: `pinned` and `required by` as above, the snapshot's requirements, then `build: not built: run caravan install (the abstract, license and requirements by phase come from the build)`.
 
-### `bead lib info Moo` (perl 5.34.1 on PATH, Moo 2.005004 in site_perl)
+### `caravan lib info Moo` (perl 5.34.1 on PATH, Moo 2.005004 in site_perl)
 
 ```
-$ bead lib info Moo
+$ caravan lib info Moo
 Moo 2.005005
 Minimalist Object Orientation (with Moose compatibility)
 release:    HAARG/Moo-2.005005.tar.gz (CPAN), released 2023-01-05
@@ -395,14 +395,14 @@ requires:                                 perl 5.34.1 has
   recommends: Class::XSAccessor >= 1.18 (missing), Sub::Util (1.62)
   also: configure 1, test 1, develop 6, test recommends 2 (--all)
 provides:   12 packages (--all)
-note: bead lib install Moo upgrades 2.005004 to 2.005005
+note: caravan lib install Moo upgrades 2.005004 to 2.005005
 ```
 
-`bead lib info Moo@2.005004` describes that release, and its `release:` line reads `HAARG/Moo-2.005004.tar.gz (CPAN), released ...; latest 2.005005`. With `--default-index https://cpan.corp.example/`, the `released` and `latest` lines are gone and `release:` names the index: `release: HAARG/Moo-2.005005.tar.gz (cpan.corp.example)`.
+`caravan lib info Moo@2.005004` describes that release, and its `release:` line reads `HAARG/Moo-2.005004.tar.gz (CPAN), released ...; latest 2.005005`. With `--default-index https://cpan.corp.example/`, the `released` and `latest` lines are gone and `release:` names the index: `release: HAARG/Moo-2.005005.tar.gz (cpan.corp.example)`.
 
-With no build of Moo-2.005005 in `~/.bead/builds/`, the output stops after `installed:`, with one line that says the abstract, license and requirements come from a build, which `bead lib install Moo` makes.
+With no build of Moo-2.005005 in `~/.caravan/builds/`, the output stops after `installed:`, with one line that says the abstract, license and requirements come from a build, which `caravan lib install Moo` makes.
 
-`bead lib info -L extlib Moo` against an empty `extlib` gives `installed: no (in extlib)`, and each requirement's column says `core 1.52` or `missing`.
+`caravan lib info -L extlib Moo` against an empty `extlib` gives `installed: no (in extlib)`, and each requirement's column says `core 1.52` or `missing`.
 
 ## 5. `--json`
 
@@ -449,7 +449,7 @@ One object, snake_case keys as `audit --json` has them. Keys whose value is unkn
   ],
   "provides": [{"module": "Plack", "version": "1.0057", "file": "lib/Plack.pm"}],
   "core": null,
-  "build": "~/.bead/builds/5.42.3-darwin-2level/MIYAGAWA/Plack-1.0057",
+  "build": "~/.caravan/builds/5.42.3-darwin-2level/MIYAGAWA/Plack-1.0057",
   "local": "local/lib/perl5/Plack.pm",
   "sha256": "01cfe036...",
   "installed": null,
@@ -466,24 +466,24 @@ One object, snake_case keys as `audit --json` has them. Keys whose value is unkn
 - `have` is `null` for a core module whose version in this perl doesn't satisfy the requirement (project).
 - `core` is `{"perl": "5.42.3", "version": "6.04", "used": true}`.
 - `installed` (lib only) is `{"where": "site" | "local_lib", "root": PATH, "version", "file", "record": "install.json" | "packlist" | null}`, or `null`.
-- `release_date` (lib) is `null` unless public CPAN owns the module, and under `--offline`. `latest` is `{"version", "pathname", "held_back_by": TEXT | null}`: in a project, the owning index's release from bead's cached copy (`null` with no copy), or the fresh answer with `--outdated`; in lib, the index's latest release.
+- `release_date` (lib) is `null` unless public CPAN owns the module, and under `--offline`. `latest` is `{"version", "pathname", "held_back_by": TEXT | null}`: in a project, the owning index's release from Caravan's cached copy (`null` with no copy), or the fresh answer with `--outdated`; in lib, the index's latest release.
 - `metadata_from` is `MYMETA.json` or `MYMETA.yml` for a build, `cpanfile.snapshot` for a project's dist that isn't built (its requirements then have `"phase": null`), and `null` when there's no build to read (lib).
 - `outdated` (project with `--outdated`) is `{"version", "update_takes_it": bool, "held_back_by"}`. Only the requested dist is looked up. The text says `newer: none` only when the index lists the dist at the pinned version or older; for a git, url or path pin, or a dist no index lists, it says `newer: not checked` and why.
 - `developer_release` (project with `--outdated --dev`) is `{"version"}` for a TRIAL release on MetaCPAN newer than the stable ones, or `null`.
 - Home directories are written out in full in JSON (the `~` above is for this page). Credentials in index URLs are masked, as everywhere else.
 - Exit status: 0 when the module was found, 1 when it wasn't, 2 for a usage error.
 
-## 6. `bead show`, and the aliases
+## 6. `caravan show`, and the aliases
 
-Recommendation: **fold `show` into `info` and remove `bead show`.**
+Recommendation: **fold `show` into `info` and remove `caravan show`.**
 
 - `show` answers a subset of `info`'s question: which dist, which version, where it's built. Two commands for one job is what the recent alias removals took out. `info` is the name cargo, brew, bundle, composer and npm use, and the name the issue asks for.
-- What scripts use from `show` is the path, so `bead info --path` gives it on its own (bundle and composer have the same flag). Today's line, `Plack (1.0057) in DIR`, has to be parsed to get at it.
-- `bead show` exits 2 with ``bead show is now `bead info` `` and the `--path` form, as `bead rollout` names what replaced it.
-- **Aliases**: `carton show MODULE`, `carmel show MODULE` and `carmel info MODULE` run `bead info MODULE`. Carton printed only `Plack-1.0057` and Carmel `Plack (1.0057) in DIR`; the aliases don't promise parity, and `info`'s first line still names the module and version. `carmel find` stays refused, as there is no main-CLI form.
-- Help, `man bead-show`, the README's "Inspect dependencies" block and DESIGN's Commands table move to `info`. The README's Carton and Carmel tables change `bead show` to `bead info`.
+- What scripts use from `show` is the path, so `caravan info --path` gives it on its own (bundle and composer have the same flag). Today's line, `Plack (1.0057) in DIR`, has to be parsed to get at it.
+- `caravan show` exits 2 with ``caravan show is now `caravan info` `` and the `--path` form, as `caravan rollout` names what replaced it.
+- **Aliases**: `carton show MODULE`, `carmel show MODULE` and `carmel info MODULE` run `caravan info MODULE`. Carton printed only `Plack-1.0057` and Carmel `Plack (1.0057) in DIR`; the aliases don't promise parity, and `info`'s first line still names the module and version. `carmel find` stays refused, as there is no main-CLI form.
+- Help, `man caravan-show`, the README's "Inspect dependencies" block and DESIGN's Commands table move to `info`. The README's Carton and Carmel tables change `caravan show` to `caravan info`.
 
-`bead look` and `bead lib look` stay as they are. They open a shell, and `info` reads files.
+`caravan look` and `caravan lib look` stay as they are. They open a shell, and `info` reads files.
 
 ## 7. Implementation notes
 
@@ -494,17 +494,17 @@ Recommendation: **fold `show` into `info` and remove `bead show`.**
 
 ## 8. Questions the proposal left open, as decided
 
-1. **`bead show` is removed outright**, with no hidden alias: bead isn't released yet. Running it exits 2 and names `bead info`.
-2. **`bead info` shows `latest` by default from the index copy bead already has**, with no request. With no copy in the cache the line is left out. `--outdated` asks the index.
-3. **`bead lib info` never downloads an archive**, and has no flag that does. A build of the release in the artifact repository gives the abstract, license, repository and requirements; without one, the output has the index fields and the installed state.
+1. **`caravan show` is removed outright**, with no hidden alias: Caravan isn't released yet. Running it exits 2 and names `caravan info`.
+2. **`caravan info` shows `latest` by default from the index copy Caravan already has**, with no request. With no copy in the cache the line is left out. `--outdated` asks the index.
+3. **`caravan lib info` never downloads an archive**, and has no flag that does. A build of the release in the artifact repository gives the abstract, license, repository and requirements; without one, the output has the index fields and the installed state.
 4. **MetaCPAN's release date and `latest ... held back by` are shown in `lib info`** when public CPAN owns the module. `--offline` opts out: cached index only, no MetaCPAN, no network.
-5. **Inside a project, `lib info` ignores the project's indexes**, as all of `bead lib` does, and says so in a stderr note that names `--default-index`.
+5. **Inside a project, `lib info` ignores the project's indexes**, as all of `caravan lib` does, and says so in a stderr note that names `--default-index`.
 6. **`requires` lists the runtime requirements with the version in use by default**; the other phases are under `--all`.
 
 ## Rules both commands keep
 
-- Neither installs a perl. The perl is chosen as for any command (`--perl`, `BEAD_PERL`, `.perl-version`), and one that isn't installed is an error naming `bead perl install`.
-- `bead lib info` never runs the project's cpanfile. Its note about a project's indexes reads bead.toml and the cpanfile's `mirror` lines as text, and isn't printed under `--offline`.
-- `bead info` describes only what the snapshot pins. With a snapshot, a module it doesn't pin is an error (exit 1) that says to run `bead install`, even when the artifact repository has a build of it; a core module counts as left to core only when the perl's version satisfies every requirement on it.
+- Neither installs a perl. The perl is chosen as for any command (`--perl`, `CARAVAN_PERL`, `.perl-version`), and one that isn't installed is an error naming `caravan perl install`.
+- `caravan lib info` never runs the project's cpanfile. Its note about a project's indexes reads caravan.toml and the cpanfile's `mirror` lines as text, and isn't printed under `--offline`.
+- `caravan info` describes only what the snapshot pins. With a snapshot, a module it doesn't pin is an error (exit 1) that says to run `caravan install`, even when the artifact repository has a build of it; a core module counts as left to core only when the perl's version satisfies every requirement on it.
 - A pinned dist's build is found by its source: the PAUSE path, the cpanfile's url, or the snapshot's git commit, with the project's build options.
-- The commands `bead lib info` suggests keep `-l`/`-L`, `--perl`, the indexes, `--dev` and the cooldown, quoted for a shell. When an index URL carries credentials, no command is printed.
+- The commands `caravan lib info` suggests keep `-l`/`-L`, `--perl`, the indexes, `--dev` and the cooldown, quoted for a shell. When an index URL carries credentials, no command is printed.

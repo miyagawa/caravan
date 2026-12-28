@@ -1,4 +1,4 @@
-//! The engine's options: what bead lib install and a project's builder set.
+//! The engine's options: what caravan lib install and a project's builder set.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +11,7 @@ pub enum Cmd {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub cmd: Cmd,
-    /// A project's builder (`App::engine_options`), not `bead lib install`. The targets are
+    /// A project's builder (`App::engine_options`), not `caravan lib install`. The targets are
     /// a cpanfile's requirements: one that's satisfied already is left alone unless forced,
     /// and silently. A snapshot will pin every dist's configure requirements, so they're
     /// built even for a dist that installs statically and doesn't need them. Strict pins
@@ -34,40 +34,40 @@ pub struct Options {
     pub offline: bool,
     pub cascade_search: bool,
     /// Build into (and reuse prebuilt artifacts from) this artifact repository directory.
-    /// None: the perl's own under bead's home (its pure-Perl one with `pure_perl`, or when
+    /// None: the perl's own under caravan's home (its pure-Perl one with `pure_perl`, or when
     /// the shell asks for pure-Perl builds)
     pub artifact_repo: Option<std::path::PathBuf>,
     /// Build again even when the artifact repository has the distribution.
     pub rebuild: bool,
     /// Search the first mirror's index before CPAN MetaDB (a project mirror with CPAN fallback).
     pub mirror_first: bool,
-    /// a MetaDB history tie (same version twice) goes to the newest line (`bead lib
+    /// a MetaDB history tie (same version twice) goes to the newest line (`caravan lib
     /// install`), not the oldest (a project)
     pub metadb_newest_first: bool,
     /// The lib the caller installs the targets' runtime closure into, from the artifact
     /// repository: what's in it already counts as installed
     pub final_lib: Option<String>,
     pub self_contained: bool,
-    /// the command takes -f (`bead install`, `bead lib install`), so a failed test's message
+    /// the command takes -f (`caravan install`, `caravan lib install`), so a failed test's message
     /// names it
     pub force_flag: bool,
     pub skip_installed: bool,
     pub install_types: Vec<String>,
     pub scandeps: bool,
-    /// `bead lib install --dry-run -v`: the plan lists each dist's requirements
+    /// `caravan lib install --dry-run -v`: the plan lists each dist's requirements
     pub scan_requirements: bool,
     pub dev_release: bool,
     pub features: BTreeMap<String, bool>,
     pub pure_perl: bool,
-    /// with `pure_perl` (`bead lib install --pure-perl`): a module installed in the final
+    /// with `pure_perl` (`caravan lib install --pure-perl`): a module installed in the final
     /// lib's arch directory (a compiled build's) doesn't count as installed, so its
     /// pure-Perl build replaces it
     pub replace_compiled: bool,
     /// The project whose committed `vendor/prefs` distroprefs builds follow: project
-    /// commands only, never `bead lib` (distroprefs::for_project)
+    /// commands only, never `caravan lib` (distroprefs::for_project)
     pub prefs_project: Option<std::path::PathBuf>,
     /// The prefs directories after vendor/prefs, when the main CLI worked them out
-    /// (`Ctx::distroprefs`); None: BEAD_DISTROPREFS
+    /// (`Ctx::distroprefs`); None: CARAVAN_DISTROPREFS
     pub prefs_dirs: Option<Vec<std::path::PathBuf>>,
     /// `disable`, `perl.download`, the cooldown and the timeouts: a main CLI project's
     /// (`Ctx::settings`), else the command line's and the environment's

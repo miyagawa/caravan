@@ -1,4 +1,4 @@
-//! `bead package` and vendor/cache: the archives of the resolved set (build tools too) with
+//! `caravan package` and vendor/cache: the archives of the resolved set (build tools too) with
 //! an 02packages index, where a dist's archive is found again, and `--cached`'s check.
 
 use super::*;
@@ -61,7 +61,7 @@ impl App {
         self.archive_mirrors_for(pathname, None)
     }
 
-    /// `archive_mirrors`, for a dist that provides `provides` (`bead diff`'s side of another
+    /// `archive_mirrors`, for a dist that provides `provides` (`caravan diff`'s side of another
     /// snapshot); None: what the working snapshot says it provides
     pub(super) fn archive_mirrors_for(&self, pathname: &str, provides: Option<&[String]>) -> Vec<String> {
         let pinned = self.cpanfile().ok().and_then(|cf| {
@@ -93,7 +93,7 @@ impl App {
 
     /// Download a dist's archive into the download cache, from its mirrors in the order a
     /// build would (`archive_mirrors`), into that mirror's namespace; checked against the
-    /// lock's hash, when it has one, before it goes in. For `bead package` when the cache
+    /// lock's hash, when it has one, before it goes in. For `caravan package` when the cache
     /// has no copy: None when no mirror has it.
     pub(super) fn fetch_archive(&self, pathname: &str, want: Option<&String>) -> Result<Option<PathBuf>> {
         let mut failed = None;
@@ -178,7 +178,7 @@ impl App {
         }
         gone.sort();
         let them = if gone.len() == 1 { "it" } else { "them" };
-        bail!("vendor/cache has no {}, which cpanfile.snapshot pins. Run `bead package` again where the project installs, to add {them}\n", gone.join(", "));
+        bail!("vendor/cache has no {}, which cpanfile.snapshot pins. Run `caravan package` again where the project installs, to add {them}\n", gone.join(", "));
 
     }
 
@@ -247,14 +247,14 @@ impl App {
             };
             let source = source
                 .ok_or_else(|| {
-                    // bead install wouldn't bring it back (its build is reused): say where
+                    // caravan install wouldn't bring it back (its build is reused): say where
                     // it was looked for
                     if offline {
                         return anyhow!("{pathname} not found in {} (with --cached, nothing is downloaded: run without it to fetch it from its mirror)\n", cache.display());
                     }
                     let mirrors: Vec<String> = self.archive_mirrors(pathname).iter().map(|m| crate::log::redact_uri(m)).collect();
                     anyhow!(
-                        "{pathname} not found in {}, nor on its mirror{} ({})\nThe snapshot pins a release its mirror no longer has: put the archive back there, or run `bead update` to pin one it has.\n",
+                        "{pathname} not found in {}, nor on its mirror{} ({})\nThe snapshot pins a release its mirror no longer has: put the archive back there, or run `caravan update` to pin one it has.\n",
                         cache.display(),
                         if mirrors.len() == 1 { "" } else { "s" },
                         mirrors.join(", ")
@@ -275,7 +275,7 @@ impl App {
         let index_file = target.join("modules/02packages.details.txt.gz");
         std::fs::create_dir_all(index_file.parent().unwrap())?;
         // Carton::Index's generator names the tool that wrote it
-        let text = packages_index(&pkgs, &format!("bead v{}", env!("CARGO_PKG_VERSION")));
+        let text = packages_index(&pkgs, &format!("caravan v{}", env!("CARGO_PKG_VERSION")));
         let f = std::fs::File::create(&index_file)?;
         let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
         std::io::Write::write_all(&mut gz, text.as_bytes())?;
@@ -284,7 +284,7 @@ impl App {
             eprintln!("! {d} comes from a url or git, not CPAN: it isn't in vendor/cache, and `install --cached` needs its source");
         }
         println!("Packaged {} dists and their index into vendor/cache", copies.len());
-        println!("Ship vendor/cache with the project (commit it, or copy it at deploy time); then `bead install --frozen --cached` installs from it, without CPAN");
+        println!("Ship vendor/cache with the project (commit it, or copy it at deploy time); then `caravan install --frozen --cached` installs from it, without CPAN");
         Ok(())
     }
 }

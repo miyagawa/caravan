@@ -1,6 +1,6 @@
 //! What a command installs: a module (`Foo`, `Foo@1.2`, `'Foo>=1,<2'`) or a source, each
-//! typed when it's read. The main CLI's grammar (`bead lib install`, `bead lib look`,
-//! `bead add`):
+//! typed when it's read. The main CLI's grammar (`caravan lib install`, `caravan lib look`,
+//! `caravan add`):
 //!
 //! ```text
 //! Foo  Foo@1.0  'Foo>=1,<2'        a module
@@ -14,7 +14,7 @@
 //! `dist:` is its keyword and a single colon, so `dist::Foo` is a module. Git is
 //! `git+TRANSPORT`, as pip and npm write it. Nothing else is guessed: an argument that isn't a module or a source is an
 //! error that suggests a spelling, and the filesystem is looked at only to check a source
-//! or to word an error. The front ends (`bead cpanm`, `bead cpm`) keep their own spellings,
+//! or to word an error. The front ends (`caravan cpanm`, `caravan cpm`) keep their own spellings,
 //! read by [`legacy`] into the same types. The resolver takes the types as they are
 //! (`Picker::target`).
 
@@ -77,7 +77,7 @@ fn expand_home(p: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// A repository URL written without `git+` (`https://host/Foo.git`, `URL.git@REF`), as bead
+/// A repository URL written without `git+` (`https://host/Foo.git`, `URL.git@REF`), as caravan
 /// spells it: `git+URL[#REF]`. None: it doesn't look like one.
 fn git_respelling(url: &str) -> Option<String> {
     if let Some(i) = url.rfind(".git@") {
@@ -97,7 +97,7 @@ pub fn pause_path(s: &str) -> Option<String> {
     ok.then(|| format!("{id}/{tail}"))
 }
 
-/// A git repository URL bead can clone: a scheme it knows, or git's `user@host:path`
+/// A git repository URL caravan can clone: a scheme it knows, or git's `user@host:path`
 fn is_repo_url(s: &str) -> bool {
     let l = s.to_ascii_lowercase();
     if ["https://", "http://", "ssh://", "git://", "file://"].iter().any(|p| l.starts_with(p)) {
@@ -169,7 +169,7 @@ fn git_source(payload: &str) -> Result<Source, String> {
 }
 
 /// The source `arg` spells, if it spells one. Err: it looks like a source but isn't one
-/// bead takes as written, with the spelling to use. Ok(None): it's no source (a module, or
+/// caravan takes as written, with the spelling to use. Ok(None): it's no source (a module, or
 /// something the caller words an error for).
 pub fn source(arg: &str) -> Result<Option<Source>, String> {
     let l = arg.to_ascii_lowercase();
@@ -231,7 +231,7 @@ pub fn source(arg: &str) -> Result<Option<Source>, String> {
             Some(k) if *k == given => unreachable!("a shorthand or git+ is read above"),
             Some(k) if k.trim_end_matches([':', '+']) == kind => format!("{arg}: write it as {k}{payload}"),
             Some(k) => format!("{arg}: unknown source kind {given}. Did you mean {k}?"),
-            None => format!("{arg}: unknown source kind {given} (bead takes ./PATH, {DIST}AUTHOR/FILE, git+URL and http(s) URLs)"),
+            None => format!("{arg}: unknown source kind {given} (caravan takes ./PATH, {DIST}AUTHOR/FILE, git+URL and http(s) URLs)"),
         });
     }
     // a Windows path's drive letter, elsewhere
@@ -242,7 +242,7 @@ pub fn source(arg: &str) -> Result<Option<Source>, String> {
 }
 
 /// The hint for `arg`, which has a `/` or names an archive but isn't written as a path or a
-/// source: `prefix` goes before each spelling (`Foo=` in bead add). Nothing on disk changes
+/// source: `prefix` goes before each spelling (`Foo=` in caravan add). Nothing on disk changes
 /// it: `vendor/X.tar.gz` and `AUTHOR/X.tar.gz` look the same.
 fn path_hint(arg: &str, prefix: &str) -> String {
     let sep = if arg.contains('\\') && !arg.contains('/') { "\\" } else { "/" };
@@ -328,7 +328,7 @@ fn equals_hint(arg: &str) -> Option<String> {
     })
 }
 
-/// A `bead lib install` / `bead lib look` argument: a module, a source on its own, or
+/// A `caravan lib install` / `caravan lib look` argument: a module, a source on its own, or
 /// `Foo@SOURCE`, a source that must provide Foo
 pub fn parse_lib(arg: &str) -> Result<Target, String> {
     let arg = &*module_file(arg);
@@ -344,13 +344,13 @@ pub fn parse_lib(arg: &str) -> Result<Target, String> {
     module(arg)
 }
 
-/// A `bead add` argument: a module, or `Foo@SOURCE`. `add_hint`: the module a source given
+/// A `caravan add` argument: a module, or `Foo@SOURCE`. `add_hint`: the module a source given
 /// alone most likely provides, for the error (read from a local dist's META).
 pub fn parse_add(arg: &str, add_hint: impl Fn(&Source) -> Option<String>) -> Result<(Target, Option<Source>), String> {
-    parse_add_as(arg, "bead add", add_hint)
+    parse_add_as(arg, "caravan add", add_hint)
 }
 
-/// [`parse_add`], for `cmd`, which its errors name: `bead run --with` takes what `bead add` takes
+/// [`parse_add`], for `cmd`, which its errors name: `caravan run --with` takes what `caravan add` takes
 pub fn parse_add_as(arg: &str, cmd: &str, add_hint: impl Fn(&Source) -> Option<String>) -> Result<(Target, Option<Source>), String> {
     let arg = &*module_file(arg);
     if let Some(h) = equals_hint(arg) {
@@ -360,7 +360,7 @@ pub fn parse_add_as(arg: &str, cmd: &str, add_hint: impl Fn(&Source) -> Option<S
         return named_source(m, rest).map(|s| (Target::Module { name: m.to_string(), version: None }, Some(s)));
     }
     let src = match source(arg) {
-        // the old URL.git@REF: a repository, named as bead add writes one
+        // the old URL.git@REF: a repository, named as caravan add writes one
         Err(e) => match git_respelling(arg).filter(|_| !arg.starts_with("git+") && (arg.contains("://") || arg.contains('@'))) {
             Some(g) => return Err(format!("{arg}: a repository needs git+ before it, and {cmd} needs the module's name\nhelp: {cmd} Its::Module@{g}")),
             None => return Err(e),
@@ -374,7 +374,7 @@ pub fn parse_add_as(arg: &str, cmd: &str, add_hint: impl Fn(&Source) -> Option<S
     module(arg).map(|t| (t, None))
 }
 
-/// A front end's argument (`bead cpanm`, `bead cpm install`), read as cpanm and cpm read
+/// A front end's argument (`caravan cpanm`, `caravan cpm install`), read as cpanm and cpm read
 /// one: a URL, a git URL (`.git@REF`), a PAUSE path, a local file or directory that
 /// exists, `lib/Foo/Bar.pm`, or a module (`Foo@1.2`, `Foo~RANGE`)
 pub fn legacy(arg: &str) -> Target {
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn diagnostics() {
-        assert!(err("./no-such-dir-for-bead").contains("no such file or directory"));
+        assert!(err("./no-such-dir-for-caravan").contains("no such file or directory"));
         let e = err("AUTHOR/Foo-1.0.tar.gz");
         assert!(e.contains("./AUTHOR/Foo-1.0.tar.gz") && e.contains("dist:AUTHOR/Foo-1.0.tar.gz"), "{e}");
         let e = err("vendor/Foo-1.0.tar.gz");
@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn paths() {
-        let d = std::env::temp_dir().join(format!("bead-target-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("caravan-target-{}", std::process::id()));
         std::fs::create_dir_all(d.join("fork")).unwrap();
         std::fs::write(d.join("X-1.tar.gz"), "").unwrap();
         let p = |s: &str| format!("{}/{s}", d.display());
@@ -571,17 +571,17 @@ mod tests {
         assert_eq!(add("Foo=>3").unwrap_err(), "Foo=>3: did you mean 'Foo>=3'?");
         assert_eq!(add("Foo=<3").unwrap_err(), "Foo=<3: did you mean 'Foo<=3'?");
         assert_eq!(add("Foo=./fork").unwrap_err(), "Foo=./fork: for a source, write Foo@./fork");
-        assert!(add("Foo@../no-such-fork-for-bead").unwrap_err().contains("no such file or directory"));
+        assert!(add("Foo@../no-such-fork-for-caravan").unwrap_err().contains("no such file or directory"));
         let e = add("Foo@vendor/Foo-1.tar.gz").unwrap_err();
         assert!(e.contains("Foo@./vendor/Foo-1.tar.gz") && !e.contains("dist:"), "{e}");
         let e = add("Foo@ETHER/Foo-1.tar.gz").unwrap_err();
         assert!(e.contains("Foo@./ETHER/Foo-1.tar.gz") && e.contains("Foo@dist:ETHER/Foo-1.tar.gz"), "{e}");
         assert!(add("Foo@stable").unwrap_err().contains("isn't a version or a source"));
-        assert_eq!(add("https://github.com/me/Foo.git@v1").unwrap_err(), "https://github.com/me/Foo.git@v1: a repository needs git+ before it, and bead add needs the module's name\nhelp: bead add Its::Module@git+https://github.com/me/Foo.git#v1");
+        assert_eq!(add("https://github.com/me/Foo.git@v1").unwrap_err(), "https://github.com/me/Foo.git@v1: a repository needs git+ before it, and caravan add needs the module's name\nhelp: caravan add Its::Module@git+https://github.com/me/Foo.git#v1");
         assert_eq!(add("Foo=https://github.com/me/Foo.git@v1").unwrap_err(), "Foo=https://github.com/me/Foo.git@v1: for a source, write Foo@git+https://github.com/me/Foo.git#v1");
         assert_eq!(add("Foo@https://github.com/me/Foo.git@v1").unwrap_err(), "Foo@https://github.com/me/Foo.git@v1: a repository needs git+ before it: Foo@git+https://github.com/me/Foo.git#v1");
         let e = add("dist:ETHER/Try-Tiny-0.29.tar.gz").unwrap_err();
-        assert!(e.contains("needs the module name") && e.contains("help: bead add Try::Tiny@dist:ETHER/Try-Tiny-0.29.tar.gz"), "{e}");
+        assert!(e.contains("needs the module name") && e.contains("help: caravan add Try::Tiny@dist:ETHER/Try-Tiny-0.29.tar.gz"), "{e}");
     }
 
     #[test]

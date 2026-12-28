@@ -17,11 +17,11 @@ pub const PATH_SEP: &str = ":";
 pub const NULL_DEVICE: &str = "/dev/null";
 
 /// Whether two names that differ only in case are one file here. (macOS's default
-/// filesystem folds case too, and bead has always let its archives' entries land as they
+/// filesystem folds case too, and caravan has always let its archives' entries land as they
 /// do there.)
 pub const FOLDS_CASE: bool = false;
 
-/// First thing in main, before any thread starts: `bead install | head` ends quietly, as
+/// First thing in main, before any thread starts: `caravan install | head` ends quietly, as
 /// a Unix tool does, instead of panicking on a closed stdout. Sockets are unaffected: std
 /// sends with MSG_NOSIGNAL / SO_NOSIGPIPE.
 pub fn init() {
@@ -40,7 +40,7 @@ pub fn home() -> Option<String> {
 /// it's told not to (`patch --binary`)
 pub const TEXT_MODE_FILES: bool = false;
 
-/// Run `main` on a stack as deep as bead expects: the main thread's, here
+/// Run `main` on a stack as deep as caravan expects: the main thread's, here
 pub fn with_main_stack<T: Send>(main: impl FnOnce() -> T + Send) -> T {
     main()
 }
@@ -60,7 +60,7 @@ pub fn shell(script: impl AsRef<OsStr>) -> Command {
 }
 
 /// A started command and what it starts: its process group when it has its own, the
-/// command alone when it runs in bead's
+/// command alone when it runs in caravan's
 pub struct Group {
     pid: i32,
     own: bool,
@@ -85,7 +85,7 @@ impl Group {
 
     fn signal(&self, sig: libc::c_int) {
         // SAFETY: signalling the child's own process group; the child alone when it runs
-        // in bead's
+        // in caravan's
         unsafe { libc::kill(if self.own { -self.pid } else { self.pid }, sig) };
     }
 
@@ -139,7 +139,7 @@ pub fn user_shell() -> Option<String> {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty())
 }
 
-/// Whether bead runs as root
+/// Whether caravan runs as root
 pub fn is_root() -> bool {
     // SAFETY: no arguments, no failure
     unsafe { libc::geteuid() == 0 }
@@ -169,7 +169,7 @@ extern "C" fn handle_signal(sig: libc::c_int) {
 }
 
 /// Call `f` when SIGINT, SIGTERM or SIGHUP arrives, in the signal handler (so `f` may only
-/// do what's async-signal-safe: the functions below); bead then dies of that signal
+/// do what's async-signal-safe: the functions below); caravan then dies of that signal
 pub fn on_interrupt(f: fn()) {
     ON_INTERRUPT.store(f as usize, Ordering::SeqCst);
     unsafe {
@@ -180,10 +180,10 @@ pub fn on_interrupt(f: fn()) {
 }
 
 /// Run an interactive program on the terminal (a shell) and wait for it. As system(3)
-/// does, bead ignores SIGINT and SIGQUIT meanwhile: a Ctrl-C at the shell's prompt is the
-/// shell's, and doesn't end bead under it. The program gets the default handlers back.
+/// does, caravan ignores SIGINT and SIGQUIT meanwhile: a Ctrl-C at the shell's prompt is the
+/// shell's, and doesn't end caravan under it. The program gets the default handlers back.
 /// They're ignored before the spawn, not after: a program that signals its process group
-/// at once (`kill -INT 0`) could otherwise end bead before it ignores them.
+/// at once (`kill -INT 0`) could otherwise end caravan before it ignores them.
 pub fn run_interactive(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
     use std::os::unix::process::CommandExt;
     // SAFETY: signal(2) is async-signal-safe, as pre_exec requires
@@ -308,7 +308,7 @@ pub fn open_dir_lock(dir: &Path) -> std::io::Result<File> {
     File::open(dir)
 }
 
-/// Let the processes bead starts inherit `f` (and a lock held on it)
+/// Let the processes caravan starts inherit `f` (and a lock held on it)
 pub fn inherit(f: &File) {
     // SAFETY: fcntl on an fd this File owns
     unsafe {

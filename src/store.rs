@@ -1,5 +1,5 @@
 //! The artifact repository (Carmel/cpm style): each distribution is built once into
-//! `<BEAD_HOME>/builds/<perl version>-<archname>/<PAUSEID>/<Dist-Version>/` (the build directory,
+//! `<CARAVAN_HOME>/builds/<perl version>-<archname>/<PAUSEID>/<Dist-Version>/` (the build directory,
 //! with `blib/` and `blib/meta/{install.json,MYMETA.json}`). Projects resolve against the
 //! artifacts and load modules straight from their blib directories, or roll them out into
 //! a lib.
@@ -69,14 +69,14 @@ pub struct Artifact {
 }
 
 /// The files of an artifact's blib, by blib subdirectory (lib, arch, script, bin, libdoc,
-/// bindoc), relative to it: `blib/meta/bead-files.json`, written at import, so nothing
+/// bindoc), relative to it: `blib/meta/caravan-files.json`, written at import, so nothing
 /// walks blib trees afterwards. Older artifacts get one on first use.
 #[derive(Debug, Default, Clone)]
 pub struct Manifest {
     pub dirs: BTreeMap<String, Vec<String>>,
 }
 
-const MANIFEST: &str = "blib/meta/bead-files.json";
+const MANIFEST: &str = "blib/meta/caravan-files.json";
 const BLIB_DIRS: [&str; 6] = ["lib", "arch", "script", "bin", "libdoc", "bindoc"];
 
 impl Manifest {
@@ -179,7 +179,7 @@ impl Artifact {
         &self.package
     }
 
-    /// sha256 of the archive it was built from (artifacts from before bead recorded it: None)
+    /// sha256 of the archive it was built from (artifacts from before caravan recorded it: None)
     pub fn sha256(&self) -> Option<&str> {
         self.sha256.as_deref()
     }
@@ -198,7 +198,7 @@ impl Artifact {
 
     /// Whether it was built from `url`, a cpanfile `url` as `engine::local_url` gives it (a
     /// URL, or a file's or directory's real path): by what it was made from, whoever asked
-    /// for the build and however they named it; an older bead's build by its target
+    /// for the build and however they named it; an older caravan's build by its target
     pub fn built_from(&self, url: &str) -> bool {
         match self.source.as_deref().and_then(|s| s.split_once(':')) {
             Some(("url" | "file" | "dir", from)) => from == url,
@@ -220,7 +220,7 @@ impl Artifact {
     }
 
     /// A build from a directory: whether the directory (its `target`) still holds what it
-    /// was built from (`dir_fingerprint`). A build an older bead made recorded nothing, and
+    /// was built from (`dir_fingerprint`). A build an older caravan made recorded nothing, and
     /// counts as changed. A build from an archive file that's no PAUSE release: whether the
     /// file is still the archive it was built from, by its sha256 (hashed once per process).
     /// Any other build is as its source is: an archive behind a URL is compared when it's
@@ -334,7 +334,7 @@ impl Artifact {
         // snapshot records what the dist asks for, as Carmel does: a declared module at its
         // declared version (above); an implicit one (Module::Build for a Build.PL that declares
         // nothing, EUMM for a statically installed Makefile.PL) at 0, so it's still pinned;
-        // ExtUtils::Install, which only bead's own install step wants, not at all.
+        // ExtUtils::Install, which only caravan's own install step wants, not at all.
         for (module, _) in &self.configure_requires {
             if !declared_configure.contains_key(module) && module != "ExtUtils::Install" {
                 reqs.add(module, "0");
@@ -434,7 +434,7 @@ pub fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// The pid in the name of an import's staging copy: `.<Dist-Version>.tmp.<pid>.<thread>.<n>`
-/// (`atomic::temp_path`), or `.<Dist-Version>.tmp-<pid>` from older beads. None for any
+/// (`atomic::temp_path`), or `.<Dist-Version>.tmp-<pid>` from older caravans. None for any
 /// other name.
 fn staging_pid(name: &str) -> Option<u32> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -658,8 +658,8 @@ pub fn artifact_dir(store: &Path, cpanid: &str, distvname: &str) -> Result<PathB
 }
 
 /// What a build leaves at the top of a directory it's built in, and what else isn't the
-/// dist's own there (a project's local/ and .bead/)
-const BUILD_LEFTOVERS: &[&str] = &["blib", "_build", "Makefile", "Makefile.old", "MYMETA.json", "MYMETA.yml", "pm_to_blib", "Build", "local", ".bead"];
+/// dist's own there (a project's local/ and .caravan/)
+const BUILD_LEFTOVERS: &[&str] = &["blib", "_build", "Makefile", "Makefile.old", "MYMETA.json", "MYMETA.yml", "pm_to_blib", "Build", "local", ".caravan"];
 /// Version control's directories, anywhere
 const VCS_DIRS: &[&str] = &[".git", ".hg", ".svn"];
 
@@ -776,7 +776,7 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
     }
     let tmp = crate::atomic::temp_path(&dest);
     let _ = std::fs::remove_dir_all(&tmp);
-    // the build dir is disposable: move it (same filesystem under BEAD_HOME) and leave a
+    // the build dir is disposable: move it (same filesystem under CARAVAN_HOME) and leave a
     // symlink behind so the work dir still shows it; copy across filesystems
     if !copy && crate::platform::rename(build_dir, &tmp).is_ok() {
         let _ = crate::platform::symlink_dir(&dest, build_dir);
@@ -806,7 +806,7 @@ pub fn import(build_dir: &Path, store: &Path, cpanid: &str, distvname: &str, cop
 
 /// A dist's build lock in the artifact repository: an flock(2) on
 /// `<repo>/<cpanid>/.<distvname>.lock`, next to import's temp dirs, so two processes
-/// sharing BEAD_HOME build a dist once. The holder removes the file as it lets go (a
+/// sharing CARAVAN_HOME build a dist once. The holder removes the file as it lets go (a
 /// crashed one lets go with its fd, and leaves the file for the next to remove); a lock
 /// taken on a file that's no longer at the path is dropped and taken again.
 pub struct BuildLock {
@@ -935,10 +935,10 @@ pub fn warn_compiled(arts: &[&Artifact], dlext: &str) {
     print_clashes(&compiled_lines(arts, dlext).concat());
 }
 
-/// BEAD_TEST_SITE_DIR: an install base that stands in for every perl's site library, so the
+/// CARAVAN_TEST_SITE_DIR: an install base that stands in for every perl's site library, so the
 /// test suite can install "into the perl" without touching a real one. Not for users.
 pub fn test_site_dir() -> Option<PathBuf> {
-    std::env::var_os("BEAD_TEST_SITE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os("CARAVAN_TEST_SITE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// Run `f` on each item on up to 8 threads (one with par-rollout in `disable`); the first
@@ -1067,7 +1067,7 @@ mod import_tests {
 
     #[test]
     fn first_copy_wins_unless_replaced() {
-        let t = std::env::temp_dir().join(format!("bead-import-{}", std::process::id()));
+        let t = std::env::temp_dir().join(format!("caravan-import-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
         let store = t.join("store");
         let (a, ours) = import(&build(&t, "a", "first"), &store, "AU", "Foo-1", false, false).unwrap();
@@ -1094,7 +1094,7 @@ mod import_tests {
     /// lock aren't artifacts
     #[test]
     fn load_skips_dot_names() {
-        let t = std::env::temp_dir().join(format!("bead-load-dots-{}", std::process::id()));
+        let t = std::env::temp_dir().join(format!("caravan-load-dots-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
         let store = t.join("store");
         import(&build(&t, "a", "first"), &store, "AU", "Foo-1", false, false).unwrap();
@@ -1119,7 +1119,7 @@ mod import_tests {
     /// a staging copy is removed only when its process is gone and it's an hour old
     #[test]
     fn stale_staging_copies() {
-        let t = std::env::temp_dir().join(format!("bead-load-stale-{}", std::process::id()));
+        let t = std::env::temp_dir().join(format!("caravan-load-stale-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
         let au = t.join("store/AU");
         // 999999999: more than any pid_max, so no process has it
@@ -1154,7 +1154,7 @@ mod import_tests {
 
     #[test]
     fn build_lock() {
-        let t = std::env::temp_dir().join(format!("bead-buildlock-{}", std::process::id()));
+        let t = std::env::temp_dir().join(format!("caravan-buildlock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
         let path = BuildLock::path(&t, "AU", "Foo-1").unwrap();
         assert_eq!(path, t.join("AU/.Foo-1.lock"));

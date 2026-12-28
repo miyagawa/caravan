@@ -9,7 +9,7 @@ in step 5: other-platform pins as graph nodes, and answering "is it installed" w
 the disk for the lib a run installs into and for perl's own lib. What follows describes
 where the plan started, then the steps with what each left.
 
-bead had two resolvers that decide versions, and a loop between them:
+Caravan had two resolvers that decide versions, and a loop between them:
 
 - **The engine** (`src/engine.rs`) resolves while it schedules. `install_dep` dedupes by module
   name (`State.modules`) and by dist (`State.dists`). In artifact-repository mode it merges
@@ -68,7 +68,7 @@ src/resolve/
   graph.rs     ResolvedGraph (today's GraphRec) and its projections:
                  snapshot        stage_snapshot, keep_other_platform_pins, keep_test_orphans
                  configure/build env of a dist (its configure/build edges' closure)
-                 install closure (cpm --final-install, bead install -L, carton local/)
+                 install closure (cpm --final-install, caravan install -L, carton local/)
                  exec / rollout closure (env.json, MySetup)
                  test-deps: dependency closure + what its tests need (PER-250)
 ```
@@ -99,10 +99,10 @@ Each step keeps the four suites green on its own.
    engine looks again. This removes the lock failure in the common case. A cpanfile pin, an
    exact version (`== 3.24`) still fail in `save_snapshot`, with the same message as before;
    a range only too-new releases fit fails in the engine, before a build (step 6). Guarded by
-   `tests/bead/t/core_modules.t` ("an older release when the newest needs a newer perl").
+   `tests/caravan/t/core_modules.t` ("an older release when the newest needs a newer perl").
    **Removed since:** the perl ceiling no longer picks an older release. `App::narrow_for_perl`
    is gone, and a too-new release fails the install (step 6). `Constraint` stays, for
-   `bead run --with`.
+   `caravan run --with`.
 
 2. **Phase and relationship on edges. Done.** The project
    resolver's edges carry the phases that ask for them (`Artifact::phased_requirements`,
@@ -114,14 +114,14 @@ Each step keeps the four suites green on its own.
    of that module when there is one (another dist needed a newer release than core's), as the
    META walk did; step 3 kept it (the build is meant). Guarded by
    `resolver_tests::runtime_closure_from_the_graph` and the suites. The cpm /
-   `bead install -L` path takes its closure from the engine's graph too (step 5). Who
+   `caravan install -L` path takes its closure from the engine's graph too (step 5). Who
    asked for a module carries the phases as well (`resolve::Asked`, what `Worklist.why`
    holds), and a conflict says what a dist needs the module for when that isn't to run:
    `>= 2  required by Foo-1.0 to build` (`to configure`, `to configure and build`). A
    requirement a phase shares with runtime is runtime's and says nothing more, as
-   `bead tree` marks `[build]` only on what isn't needed to run; the cpanfile's own
-   lines have no phase. Guarded by bead `conflict_phase.t`.
-   Guards: bead `list_tree.t`, `build_needs_runtime.t`,
+   `caravan tree` marks `[build]` only on what isn't needed to run; the cpanfile's own
+   lines have no phase. Guarded by Caravan `conflict_phase.t`.
+   Guards: Caravan `list_tree.t`, `build_needs_runtime.t`,
    `test_deps_run.t`, `test_deps_snapshot.t`; carton `without.t`, `deps_phase.t`, `tree.t`; cpm
    `39_final_install.t`, `32_feature.t`.
 
@@ -145,9 +145,9 @@ Each step keeps the four suites green on its own.
    `resolve_and_build` no longer has core to reconcile; it stays for the cooldown and for a
    build-only dependency the engine counted as satisfied, until step 4. Guarded by
    `perl::tests::core_count_modes`, `resolver_tests::deprecated_core_is_missing`,
-   `resolver_tests::runtime_closure_from_the_graph`, bead `core_deprecated.t` (a
-   deprecated core module in the snapshot and on `bead exec`'s @INC) and: carmel `core.t`,
-   `core_same.t`, `update_core.t`, `perl_count.t`; bead `core_modules.t`; cpanm
+   `resolver_tests::runtime_closure_from_the_graph`, Caravan `core_deprecated.t` (a
+   deprecated core module in the snapshot and on `caravan exec`'s @INC) and: carmel `core.t`,
+   `core_same.t`, `update_core.t`, `perl_count.t`; Caravan `core_modules.t`; cpanm
    `core_contained.t`, `core_new.t`, `self-contained.t`, `deprecated.t`; cpm `24_core.t`,
    `11_target_perl.t`, `14_perl_req.t`.
 
@@ -163,7 +163,7 @@ Each step keeps the four suites green on its own.
    round, `cascade_search` as a separate mode, and `build()`'s target strings. Guards: all of
    them, in particular carmel `resolver.t`, `conflict.t`, `subdep_clobbers_root.t`,
    `submodule_dep.t`, `exact.t`, `pin.t`, `update.t`, `merge_config.t`, `lookup.t`,
-   `version.t`; bead `global_merge.t`, `global_merge_inflight.t`, `update.t`, `override.t`,
+   `version.t`; Caravan `global_merge.t`, `global_merge_inflight.t`, `update.t`, `override.t`,
    `git_other_package.t`, `cooldown.t`, `cooldown_fallback.t`, `frozen.t`,
    `frozen_mismatch.t`, `platform_pins.t`; cpanm
    `conflict-deps.t`, `dupe.t`, `cascade_search.t`, `mirror-index.t`, `cpanfile_pin.t`,
@@ -202,7 +202,7 @@ Each step keeps the four suites green on its own.
    options as it does `dist` and `git` (a directory too). The build records what it was
    made from (`source` in install.json), and the resolver's `url` pin matches that
    (`Artifact::built_from`), so a build of the same file or URL made for a dependency, or by
-   `bead cpm install URL`, is the pin's.
+   `caravan cpm install URL`, is the pin's.
 
    **4c done: the Picker.** `resolve/picker.rs` has one ordered list of sources
    (`Picker::sources`): Picked, Dev, Snapshot, CpanfilePin, Deferred, Artifacts, Target, then
@@ -251,10 +251,10 @@ Each step keeps the four suites green on its own.
    (`Worklist::ask`) and queued ahead of everything else. `Resolver::recurse` is gone.
 
    The queue is taken in depth-first order, and that's a decision, not a leftover.
-   Carmel's `Using` lines, the depths of `carmel tree` and `bead tree`, which requirement
+   Carmel's `Using` lines, the depths of `carmel tree` and `caravan tree`, which requirement
    a conflict names as the earlier one, and the pick itself all follow from the order
    requirements are merged in: the walk is greedy, so a module is picked against what's
-   merged when its turn comes. Taken breadth-first instead, the carmel and bead suites
+   merged when its turn comes. Taken breadth-first instead, the carmel and Caravan suites
    still pass (tried), but the `Using` lines come out in another order, a dist's depth in
    `tree` becomes its shortest path, not where the walk first met it, and
    `resolver_tests` (`queue_keeps_depth_first_order`, `later_requirement_replaces_a_pick`,
@@ -278,9 +278,9 @@ Each step keeps the four suites green on its own.
 
    | question | asked by | answered by |
    |---|---|---|
-   | the index that is the "latest" floor (Carmel #65) | the walk's Artifacts source (`Resolver.latest`, now a flag), `bead list --outdated` | `Picker::latest_index`: the first mirror's 02packages |
-   | a module's latest release, and whether it's public CPAN's | `explain_missing`, `newest`, `bead list --outdated` | `Picker::latest`: the first `Lookup::Index` source that has it (the main CLI: the index that owns it, `Picker::latest_checked`) |
-   | the newest release that fits a requirement | `bead update`'s floor, an install without a snapshot | `Picker::newest` |
+   | the index that is the "latest" floor (Carmel #65) | the walk's Artifacts source (`Resolver.latest`, now a flag), `caravan list --outdated` | `Picker::latest_index`: the first mirror's 02packages |
+   | a module's latest release, and whether it's public CPAN's | `explain_missing`, `newest`, `caravan list --outdated` | `Picker::latest`: the first `Lookup::Index` source that has it (the main CLI: the index that owns it, `Picker::latest_checked`) |
+   | the newest release that fits a requirement | `caravan update`'s floor, an install without a snapshot | `Picker::newest` |
 
    `Picker::newest` takes the mirrors' latest when it fits (which is what the history
    would give, PER-64), else asks the lookup services in the list (cpanmetadb, then
@@ -323,7 +323,7 @@ Each step keeps the four suites green on its own.
 
    An engine run is a `GraphRec` too (`Engine::graph`: its builds, what each
    dependency resolved to with the phases asking for it, the targets as roots), and
-   `bead cpm install` / `install -L DIR Foo` take what they copy from
+   `caravan cpm install` / `install -L DIR Foo` take what they copy from
    `GraphRec::runtime_closure` and `runtime_order`, as the project's rollout does;
    `store::runtime_closure_with` and `dependency_order` are gone.
 
@@ -332,8 +332,8 @@ Each step keeps the four suites green on its own.
    final lib, perl's lib) and counted core from three inputs (`target_core`, `core_floor`,
    `self_contained`). Now:
 
-   - A build into the artifact repository (a project's, `bead cpm install`,
-     `bead install -L DIR` and `-g`) doesn't look in its staging lib. Nothing is installed
+   - A build into the artifact repository (a project's, `caravan cpm install`,
+     `caravan install -L DIR` and `-g`) doesn't look in its staging lib. Nothing is installed
      there (a build sees its dependencies' blibs), so there was never anything to find.
      What the run built is answered by the run: a module that has a task is that task's
      (`install_dep`: `State.modules`, the Worklist's pick), and a dist's dependencies are
@@ -354,7 +354,7 @@ Each step keeps the four suites green on its own.
      installs put modules there (an earlier run, cpanm, cpm, a vendor's packages), and no
      build in the artifact repository or node of the graph stands for them. A module
      counts at the version its file has. Guards: cpm `39_final_install.t`, `32_feature.t`,
-     `42_install_skip.t`; bead `install_modules.t`, `lib.t`.
+     `42_install_skip.t`; Caravan `install_modules.t`, `lib.t`.
    - **Whether perl's own lib has a core module's file.** The list gives the version, but
      a perl can ship without modules its Module::CoreList names (a distribution's minimal
      perl package, with the rest in other packages). Counting those as there would fail
@@ -389,8 +389,8 @@ Each step keeps the four suites green on its own.
    **Decided against** (looked at again once the Picker and the worklist were in). What
    it would take, and what it would buy:
 
-   - The writer can't take one graph. (As it was then: `bead test-deps` no longer writes
-     the snapshot, see "Test edges" below.) `bead test-deps` writes the snapshot from two walks
+   - The writer can't take one graph. (As it was then: `caravan test-deps` no longer writes
+     the snapshot, see "Test edges" below.) `caravan test-deps` writes the snapshot from two walks
      (the project's, then the test requirements' with `test_deps` set: no "latest" floor,
      no ceiling), as a list with the second's builds appended; a writer that takes a graph
      needs a merge of two graphs first, which nothing else wants.
@@ -403,7 +403,7 @@ Each step keeps the four suites green on its own.
    - A node without a build breaks what every reader assumes: `artifact(i)` (which
      panics by design when the repository hasn't the path), `artifacts()`, `paths()`,
      `picks`, `tree_lines`, `root_nodes`, `find`, both `runtime_closure`s and
-     `runtime_order`, `bead tree --invert`'s requirer listing, `note_dev_releases`. A root edge from
+     `runtime_order`, `caravan tree --invert`'s requirer listing, `note_dev_releases`. A root edge from
      the other-OS cpanfile would put an unbuilt dist in the runtime closure, and so in
      local/ and env.json, unless each of them skips the kind.
    - Nothing reads the nodes but the writer, in the same function that would add them, and
@@ -412,7 +412,7 @@ Each step keeps the four suites green on its own.
      no reader and no change in what's written.
 
    The pins stay what they are: entries the snapshot writer carries over from the old
-   snapshot (`keep_reached`), outside the graph. `bead package` reads them from the
+   snapshot (`keep_reached`), outside the graph. `caravan package` reads them from the
    snapshot, which is where another machine looks for them.
 
 6. **The perl ceiling at lookup time. Done (ahead of step 4).** Step 1 found a too-new release
@@ -423,7 +423,7 @@ Each step keeps the four suites green on its own.
    fetched archive's META before configure. A too-new pick is swapped for the newest older
    release that fits the requirement and the perl (`cooldown::older_release_where`: MetaDB's
    history, each candidate's perl from MetaCPAN's `release.dependency`, cached in
-   `release-perl-metacpan` beside the cooldown's dates). `bead update` and an install without a
+   `release-perl-metacpan` beside the cooldown's dates). `caravan update` and an install without a
    snapshot raise each module to a floor, the latest; `App::search_module` makes it the newest
    release that fits instead (one batched MetaCPAN `_search` for the tree, `cooldown::prefetch`).
    HTML::Tagset now takes one engine round and one build (3.20). Step 1 stays as the backstop:
@@ -439,7 +439,7 @@ Each step keeps the four suites green on its own.
    5.010001"); `App::search_module` leaves that requirement as the cpanfile has it rather than
    raising it to the too-new latest. When step 4 has the Sources in one
    place, this is a filter on the Index/MetaDB/MetaCPAN sources rather than a second look in
-   the engine. Guarded by the same subtest in bead `core_modules.t`, which now checks the
+   the engine. Guarded by the same subtest in Caravan `core_modules.t`, which now checks the
    `finished` events: 3.24 and 3.22 are never built.
    **Removed since:** picking an older release for the perl ceiling, and with it every guess
    from MetaCPAN about which perl a release needs: `older_for_perl`, `PerlPick`,
@@ -454,7 +454,7 @@ Each step keeps the four suites green on its own.
 
 ## Test edges (PER-250)
 
-`bead test-deps` used to write its test requirements into the snapshot from a second walk,
+`caravan test-deps` used to write its test requirements into the snapshot from a second walk,
 and `keep_test_pins` carried those entries through later installs. Both are gone. The test
 requirements are edges of the one graph now, walked only with `[install] lock-test-deps`:
 
@@ -472,8 +472,8 @@ requirements are edges of the one graph now, walked only with `[install] lock-te
   Test-only nodes are the difference, and nothing stores it.
 - `Resolver::own_roots`: with test edges, root requirements that aren't the cpanfile's
   (an update's minimums) narrow `wanted` and aren't walked as roots.
-- Without the setting, `bead test-deps` resolves the test requirements for the run with
-  the snapshot as a lock it can't change (`Locked`, as `bead run --with`), and writes
+- Without the setting, `caravan test-deps` resolves the test requirements for the run with
+  the snapshot as a lock it can't change (`Locked`, as `caravan run --with`), and writes
   nothing.
 - `keep_test_orphans` keeps the old snapshot's test-only entries another OS pinned: it
   reads the old snapshot's recorded requirements, as `keep_other_platform_pins` does, for
@@ -493,12 +493,12 @@ requirements are edges of the one graph now, walked only with `[install] lock-te
   not add lookups or allocations on that path, nor any persisted cache: derived state stays
   in memory.
 - **Policies that look alike.** Carmel #65 (a new requirement gets the latest), carton's and
-  bead's `update` (stay in the cpanfile's range) and Carmel's (go to the latest, report a
+  Caravan's `update` (stay in the cpanfile's range) and Carmel's (go to the latest, report a
   conflict), the cooldown (PER-91/116/119), `--frozen`. Each is a policy bit today, spread over
   `prefer_latest`, `frozen`, `full_update` and `Resolver.latest`. Moving them one at a time,
   with their tests, is safer than all at once.
 - **Step 1.** Where step 6 can't tell before the build, each too-new release costs an engine
   round and a build of a release that's then thrown away. `< V` is put on the module's version: if a module's version stayed the same
   across releases, the older ones are ruled out too, and the lock fails with the old message.
-  A module whose `bead update` floor conflicts with the constraint goes back to the cpanfile's
+  A module whose `caravan update` floor conflicts with the constraint goes back to the cpanfile's
   requirement for that run.

@@ -38,7 +38,7 @@ pub fn list_files(dir: &Path) -> Vec<String> {
     out
 }
 
-/// cpanm's extract_packages: `provides` for a dist whose META has none. bead picks the files
+/// cpanm's extract_packages: `provides` for a dist whose META has none. caravan picks the files
 /// (Menlo's rules, META no_index directories and files) and Parse::PMFile reads them, in the
 /// dist's perl, as cpanm does: PAUSE's rules for which packages count, their versions, and
 /// no_index packages and namespaces. One perl per build, only for a META without provides.
@@ -409,7 +409,7 @@ mod static_version_tests {
     use super::*;
 
     fn check(src: &str, pkg: &str) -> StaticVersion {
-        let dir = std::env::temp_dir().join(format!("bead-sv-{}-{}", std::process::id(), src.len()));
+        let dir = std::env::temp_dir().join(format!("caravan-sv-{}-{}", std::process::id(), src.len()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("M.pm");
         std::fs::write(&f, src).unwrap();
@@ -453,7 +453,7 @@ mod static_version_tests {
 
     #[test]
     fn provides_pause_rules() {
-        let dir = std::env::temp_dir().join(format!("bead-provides-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-provides-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("lib/Foo")).unwrap();
         std::fs::create_dir_all(dir.join("t")).unwrap();
         std::fs::write(dir.join("META.json"), r#"{"name":"Foo","version":"1"}"#).unwrap();
@@ -478,7 +478,7 @@ mod static_version_tests {
 
     #[test]
     fn no_index_package_namespace() {
-        let dir = std::env::temp_dir().join(format!("bead-noindex-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-noindex-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("lib")).unwrap();
         std::fs::write(dir.join("META.json"), r#"{"name":"Foo","version":"1","no_index":{"package":["Foo::Hidden"],"namespace":["Foo::Internal::"]}}"#).unwrap();
         std::fs::write(dir.join("lib/Foo.pm"), "package Foo;\npackage Foo::Hidden;\npackage Foo::Hidden::Not;\npackage Foo::Internal;\npackage Foo::Internal::X;\npackage Foo::InternalY;\n1;\n").unwrap();

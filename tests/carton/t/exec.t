@@ -1,22 +1,22 @@
 # Ported from Carton xt/cli/exec.t
 use strict;
 use Test::More;
-use Bead::Test::CLI 'carton';
+use Caravan::Test::CLI 'carton';
 
 subtest 'carton exec without a command', sub {
     my $app = cli();
     $app->write_cpanfile('');
     $app->run("install");
     $app->run("exec");
-    # bead: the alias runs bead exec: its message and exit status
-    like $app->stderr, qr/bead exec needs a command/;
+    # caravan: the alias runs caravan exec: its message and exit status
+    like $app->stderr, qr/caravan exec needs a command/;
     is $app->exit_code, 2;
 };
 
 subtest 'exec without cpanfile', sub {
     my $app = cli();
     $app->run("exec", "perl", "-e", 1);
-    like $app->stderr, qr/bead exec needs a project, and there's no cpanfile here or above/;
+    like $app->stderr, qr/caravan exec needs a project, and there's no cpanfile here or above/;
     is $app->exit_code, 2;
 };
 
@@ -24,7 +24,7 @@ subtest 'exec without a snapshot', sub {
     my $app = cli();
     $app->write_cpanfile();
     $app->run("exec", "perl", "-e", 1);
-    like $app->stderr, qr/this project isn't installed yet .*run `bead install` first/;
+    like $app->stderr, qr/this project isn't installed yet .*run `caravan install` first/;
     isnt $app->exit_code, 0;
 };
 
@@ -77,10 +77,10 @@ subtest 'carton exec perl -Ilib', sub {
     like $app->stdout, qr/foo/;
     unlike $app->stderr, qr/exec -Ilib is deprecated/;
 
-    # bead: `carton exec -Ilib cmd` (deprecated in Carton) is refused; -I goes to perl
+    # caravan: `carton exec -Ilib cmd` (deprecated in Carton) is refused; -I goes to perl
     $app->run("exec", "-Ilib", "perl", "-e", 'print "foo"');
     unlike $app->stdout, qr/foo/;
-    like $app->stderr, qr/^bead carton: exec -I isn't supported\. Use `bead exec -- perl -Ilib \.\.\.`\.$/m;
+    like $app->stderr, qr/^caravan carton: exec -I isn't supported\. Use `caravan exec -- perl -Ilib \.\.\.`\.$/m;
     is $app->exit_code, 2;
 };
 

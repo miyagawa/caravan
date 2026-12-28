@@ -1,7 +1,7 @@
 //! What Unix and Windows do differently, behind one set of names: locks, process groups
-//! and the interrupt handler, exec, links, modes, the PATH separator. The rest of bead
+//! and the interrupt handler, exec, links, modes, the PATH separator. The rest of caravan
 //! calls these and has no `cfg(unix)` or `cfg(windows)` of its own. `unix.rs` is what
-//! bead has always done; `windows.rs` is the nearest Windows has to each.
+//! caravan has always done; `windows.rs` is the nearest Windows has to each.
 
 #[cfg(unix)]
 mod unix;

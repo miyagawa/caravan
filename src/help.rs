@@ -1,9 +1,9 @@
-//! The main CLI's help, in one place: `bead CMD -h` (short), `bead CMD --help` and
-//! `bead help CMD` (long), and the man pages (`bead generate man DIR`) all come from the
+//! The main CLI's help, in one place: `caravan CMD -h` (short), `caravan CMD --help` and
+//! `caravan help CMD` (long), and the man pages (`caravan generate man DIR`) all come from the
 //! clap definitions here and in main.rs, libs.rs and tool.rs.
 //!
 //! Some commands parse their own arguments (add, remove, update, diff, test-deps, exec, run,
-//! perl): clap can't say what they take (bead run's script arguments, add's `--test` that
+//! perl): clap can't say what they take (caravan run's script arguments, add's `--test` that
 //! names a section). Their clap commands take the arguments as they are, and the structs
 //! here describe them for the help and the man pages only (`command`).
 //!
@@ -26,7 +26,7 @@ pub(crate) const FRONT_ENDS: &[&str] = &["cpanm", "cpm", "carmel", "carton"];
 #[derive(Args, Default)]
 pub(crate) struct IndexOpts {
     /// Ask this package index before the default (repeatable)
-    #[arg(short = 'i', long = "index", value_name = "URL", long_help = "Ask this package index before the default. Repeat it for more. A URL or a directory; a directory whose name starts with - goes as -i=DIR. BEAD_INDEX and bead.toml's [[index]] entries add more. A module the index doesn't list is looked up on public CPAN services, so its name leaves the machine: to keep names private, use --default-index.")]
+    #[arg(short = 'i', long = "index", value_name = "URL", long_help = "Ask this package index before the default. Repeat it for more. A URL or a directory; a directory whose name starts with - goes as -i=DIR. CARAVAN_INDEX and caravan.toml's [[index]] entries add more. A module the index doesn't list is looked up on public CPAN services, so its name leaves the machine: to keep names private, use --default-index.")]
     index: Vec<String>,
     /// Use this package index in place of public CPAN
     #[arg(long, value_name = "URL", hide_short_help = true, long_help = "Use this package index in place of public CPAN. With it, no module or release name goes to cpanmetadb or MetaCPAN.")]
@@ -63,7 +63,7 @@ impl CooldownOpts {
 #[derive(Args, Default)]
 pub(crate) struct CooldownOpts {
     /// Skip releases younger than TIME, such as 12h or 3d (up to 7d)
-    #[arg(long, value_name = "TIME", long_help = "Skip releases younger than TIME, such as 12h or 3d (up to 7d). 0 turns a cooldown from BEAD_COOLDOWN or bead.toml off.")]
+    #[arg(long, value_name = "TIME", long_help = "Skip releases younger than TIME, such as 12h or 3d (up to 7d). 0 turns a cooldown from CARAVAN_COOLDOWN or caravan.toml off.")]
     cooldown: Option<String>,
     /// Allow newer releases of these modules or distributions
     #[arg(long, value_name = "LIST", hide_short_help = true, long_help = "Allow newer releases of these modules or distributions, comma-separated (Foo,Bar), whatever the cooldown.")]
@@ -84,10 +84,10 @@ pub(crate) struct OutputOpts {
 // `--pure-perl` and `--no-pure-perl`
 #[derive(Args, Default)]
 struct PurePerlOpts {
-    /// Build without compiled XS where a distribution can (kept until a plain bead install)
+    /// Build without compiled XS where a distribution can (kept until a plain caravan install)
     #[arg(long)]
     pure_perl: bool,
-    /// Build compiled XS as usual, whatever bead.toml or BEAD_PURE_PERL say
+    /// Build compiled XS as usual, whatever caravan.toml or CARAVAN_PURE_PERL say
     #[arg(long, hide_short_help = true)]
     no_pure_perl: bool,
 }
@@ -124,7 +124,7 @@ struct AddHelp {
     pure_perl: PurePerlOpts,
     #[command(flatten)]
     cooldown: CooldownOpts,
-    /// Ask this package index before the default, and save it in bead.toml (repeatable)
+    /// Ask this package index before the default, and save it in caravan.toml (repeatable)
     #[arg(short = 'i', long = "index", value_name = "URL")]
     index: Vec<String>,
     /// Use this package index in place of public CPAN
@@ -140,7 +140,7 @@ struct AddHelp {
 }
 
 #[derive(Args)]
-#[command(long_about = REMOVE_LONG, after_long_help = "Examples:\n  bead remove Plack Try::Tiny")]
+#[command(long_about = REMOVE_LONG, after_long_help = "Examples:\n  caravan remove Plack Try::Tiny")]
 struct RemoveHelp {
     #[command(flatten)]
     pure_perl: PurePerlOpts,
@@ -176,7 +176,7 @@ struct UpdateHelp {
 }
 
 #[derive(Args)]
-#[command(long_about = DIFF_LONG, after_long_help = DIFF_EXAMPLES, override_usage = "bead diff [OPTIONS] [REF | OLD NEW]")]
+#[command(long_about = DIFF_LONG, after_long_help = DIFF_EXAMPLES, override_usage = "caravan diff [OPTIONS] [REF | OLD NEW]")]
 struct DiffHelp {
     /// Leave out the changelog entries
     #[arg(long)]
@@ -220,7 +220,7 @@ struct TestDepsHelp {
 }
 
 #[derive(Args)]
-#[command(long_about = EXEC_LONG, after_long_help = EXEC_EXAMPLES, override_usage = "bead exec [OPTIONS] [--] <COMMAND> [ARGS]...")]
+#[command(long_about = EXEC_LONG, after_long_help = EXEC_EXAMPLES, override_usage = "caravan exec [OPTIONS] [--] <COMMAND> [ARGS]...")]
 struct ExecHelp {
     /// Run with FILE's install instead of the project cpanfile's
     #[arg(long, value_name = "FILE")]
@@ -231,9 +231,9 @@ struct ExecHelp {
 }
 
 #[derive(Args)]
-#[command(long_about = RUN_LONG, after_long_help = RUN_EXAMPLES, override_usage = "bead run [OPTIONS] <SCRIPT | -e CODE | COMMAND> [ARGS]...")]
+#[command(long_about = RUN_LONG, after_long_help = RUN_EXAMPLES, override_usage = "caravan run [OPTIONS] <SCRIPT | -e CODE | COMMAND> [ARGS]...")]
 struct RunHelp {
-    /// Add a module, as bead add takes it: 'Plack>=1.0', Foo@./dir, Foo@git+URL#REF (repeat for more)
+    /// Add a module, as caravan add takes it: 'Plack>=1.0', Foo@./dir, Foo@git+URL#REF (repeat for more)
     #[arg(long, value_name = "MODULE")]
     with: Vec<String>,
     /// Check for newer versions of the script's modules
@@ -257,14 +257,14 @@ struct RunHelp {
 
 #[derive(Subcommand)]
 enum PerlHelp {
-    /// List perls from bead, plenv, perlbrew and PATH
+    /// List perls from Caravan, plenv, perlbrew and PATH
     #[command(visible_alias = "ls", long_about = PERL_LIST_LONG)]
     List {
         /// Also list the versions available for download
         #[arg(short, long)]
         available: bool,
     },
-    /// Download a ready-to-use perl into ~/.bead/perls
+    /// Download a ready-to-use perl into ~/.caravan/perls
     #[command(long_about = PERL_INSTALL_LONG, after_long_help = PERL_INSTALL_EXAMPLES)]
     Install {
         /// Download and install it again
@@ -273,13 +273,13 @@ enum PerlHelp {
         /// Accept a change to a checksum recorded on first download
         #[arg(long, long_help = "Accept a change to a checksum recorded on first download. A published checksum must still match.")]
         no_verify: bool,
-        /// A version such as 5.44 or 5.42.2 (default: BEAD_PERL, .perl-version, else the latest)
+        /// A version such as 5.44 or 5.42.2 (default: CARAVAN_PERL, .perl-version, else the latest)
         version: Option<String>,
     },
     /// Print the path to the requested or pinned perl
-    #[command(visible_alias = "which", long_about = PERL_FIND_LONG, after_long_help = "Examples:\n  bead perl find               The pinned perl\n  bead perl find 5.44          The newest installed 5.44")]
+    #[command(visible_alias = "which", long_about = PERL_FIND_LONG, after_long_help = "Examples:\n  caravan perl find               The pinned perl\n  caravan perl find 5.44          The newest installed 5.44")]
     Find {
-        /// A version such as 5.44 (default: BEAD_PERL, else .perl-version)
+        /// A version such as 5.44 (default: CARAVAN_PERL, else .perl-version)
         version: Option<String>,
     },
     /// Write .perl-version at the project root, or here
@@ -289,8 +289,8 @@ enum PerlHelp {
         #[arg(required = true)]
         version: String,
     },
-    /// Remove a perl that bead installed
-    #[command(visible_alias = "remove", long_about = "Remove a perl bead installed, and name the tools that ran on it. plenv's and perlbrew's perls are theirs to remove.", after_long_help = "Examples:\n  bead perl uninstall 5.42")]
+    /// Remove a perl that Caravan installed
+    #[command(visible_alias = "remove", long_about = "Remove a perl Caravan installed, and name the tools that ran on it. plenv's and perlbrew's perls are theirs to remove.", after_long_help = "Examples:\n  caravan perl uninstall 5.42")]
     Uninstall {
         /// The version to remove
         #[arg(required = true)]
@@ -299,7 +299,7 @@ enum PerlHelp {
 }
 
 /// The main CLI's clap command with the help of every command: what `-h`, `--help`,
-/// `bead help` and the man pages show
+/// `caravan help` and the man pages show
 pub(crate) fn command() -> clap::Command {
     let mut cmd = crate::Cli::command();
     // the commands keep their order when mut_subcommand moves one to the end
@@ -312,7 +312,7 @@ pub(crate) fn command() -> clap::Command {
             // the arguments as they're passed on stay, out of sight, as a hidden option: a
             // trailing positional ahead of the documented ones is an invalid command, which
             // clap's debug assertions reject
-            let sub = sub.mut_arg("args", |a| a.hide(true).trailing_var_arg(false).allow_hyphen_values(false).long("bead-passed-args")).disable_help_flag(false);
+            let sub = sub.mut_arg("args", |a| a.hide(true).trailing_var_arg(false).allow_hyphen_values(false).long("caravan-passed-args")).disable_help_flag(false);
             match *name {
                 "add" => AddHelp::augment_args(sub),
                 "remove" => RemoveHelp::augment_args(sub),
@@ -338,7 +338,7 @@ fn find<'a>(cmd: &'a mut clap::Command, path: &[&str]) -> Option<&'a mut clap::C
     Some(c)
 }
 
-/// The command's help: long for `--help` and `bead help`, short for `-h`
+/// The command's help: long for `--help` and `caravan help`, short for `-h`
 pub(crate) fn render(path: &[&str], long: bool) -> String {
     let mut cmd = command();
     let Some(c) = find(&mut cmd, path) else { return String::new() };
@@ -356,7 +356,7 @@ pub(crate) fn print_for(path: &[&str], args: &[String]) -> ExitCode {
     print(path, args.iter().take_while(|a| *a != "--").any(|a| a == "--help"))
 }
 
-/// The command's usage line, as clap's errors show it: `Usage: bead add [OPTIONS] <MODULE>...`
+/// The command's usage line, as clap's errors show it: `Usage: caravan add [OPTIONS] <MODULE>...`
 pub(crate) fn usage(path: &[&str]) -> String {
     let mut cmd = command();
     find(&mut cmd, path).map(|c| c.render_usage().to_string()).unwrap_or_default()
@@ -401,7 +401,7 @@ pub(crate) fn pages() -> Vec<(Vec<String>, String)> {
     out
 }
 
-/// `bead-lib-install` for `["lib", "install"]`
+/// `caravan-lib-install` for `["lib", "install"]`
 fn page_name(path: &[String]) -> String {
     std::iter::once(crate::NAME.to_string()).chain(path.iter().cloned()).collect::<Vec<_>>().join("-")
 }
@@ -411,14 +411,14 @@ fn has_page(c: &clap::Command) -> bool {
     !c.is_hide_set() && !FRONT_ENDS.contains(&c.get_name()) && c.get_name() != "help"
 }
 
-/// `bead help [CMD ...]`: the command's man page when it's installed and stdout is a
-/// terminal, as `git help` opens one; else its long help, as `bead CMD --help` prints it
+/// `caravan help [CMD ...]`: the command's man page when it's installed and stdout is a
+/// terminal, as `git help` opens one; else its long help, as `caravan CMD --help` prints it
 pub(crate) fn help_main(words: &[String]) -> ExitCode {
     let mut cmd = command();
     let mut path: Vec<String> = vec![];
     let mut c = &mut cmd;
     for w in words {
-        // `bead help install bogus`: install has no commands
+        // `caravan help install bogus`: install has no commands
         if c.get_subcommands().next().is_none() {
             return crate::UsageError::unexpected(w, &[], &format!("Usage: {} help [COMMAND]...", crate::NAME)).print();
         }
@@ -452,7 +452,7 @@ fn man_installed(page: &str) -> bool {
     std::process::Command::new("man").args(["-w", "1", page]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
-/// `bead generate man DIR`: the man pages, into DIR/man1, DIR/man5 and DIR/man7
+/// `caravan generate man DIR`: the man pages, into DIR/man1, DIR/man5 and DIR/man7
 pub(crate) fn generate_main(args: &[String]) -> ExitCode {
     match args {
         [what, dir] if what == "man" => match generate_man(Path::new(dir)) {
@@ -505,7 +505,7 @@ pub(crate) fn man_page(path: &[&str]) -> String {
         _ => a,
     });
     let name = page_name(&path.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-    let man = clap_mangen::Man::new(c.clone()).title(name.to_uppercase()).source(format!("{} {version}", crate::NAME)).manual("bead manual");
+    let man = clap_mangen::Man::new(c.clone()).title(name.to_uppercase()).source(format!("{} {version}", crate::NAME)).manual("Caravan manual");
     let mut out: Vec<u8> = title_line(&name.to_uppercase(), "1").into_bytes();
     let mut roff = Roff::new();
     roff.control("SH", ["NAME"]);
@@ -574,7 +574,7 @@ pub(crate) fn copyright_sections(roff: &mut clap_mangen::roff::Roff) {
     roff.text([roman(COPYRIGHT)]);
 }
 
-/// The copyright notice of the man pages and `bead --version`'s long form
+/// The copyright notice of the man pages and `caravan --version`'s long form
 pub(crate) const COPYRIGHT: &str = "Copyright (c) 2026 Tatsuhiko Miyagawa. Licensed under either of the MIT License or the Apache License, Version 2.0, at your option.";
 
 /// A man page's `.TH` line (after the definition of `\\*(Aq`), with an empty date (roff
@@ -582,7 +582,7 @@ pub(crate) const COPYRIGHT: &str = "Copyright (c) 2026 Tatsuhiko Miyagawa. Licen
 pub(crate) fn title_line(title: &str, section: &str) -> String {
     // `\*(Aq`, the apostrophe roff writes, as groff and other roffs show it
     let aq = ".ie \\n(.g .ds Aq \\(aq\n.el .ds Aq '\n";
-    format!("{aq}.TH {title} {section} \"\" \"{} {}\" \"bead manual\"\n", crate::NAME, env!("CARGO_PKG_VERSION"))
+    format!("{aq}.TH {title} {section} \"\" \"{} {}\" \"Caravan manual\"\n", crate::NAME, env!("CARGO_PKG_VERSION"))
 }
 
 /// Help text as roff: paragraphs reflow, and indented lines (examples, lists) stay as written
@@ -616,7 +616,7 @@ pub(crate) fn text_to_roff(roff: &mut clap_mangen::roff::Roff, text: &str) {
     flush(roff, &mut block);
 }
 
-/// An alias's help (`bead cpanm --help`, `bead help carton`): what it keeps and the
+/// An alias's help (`caravan cpanm --help`, `caravan help carton`): what it keeps and the
 /// main-CLI command each becomes. The four pages are here, in one place.
 pub(crate) fn front_end_help(tool: &str) -> &'static str {
     match tool {
@@ -627,156 +627,154 @@ pub(crate) fn front_end_help(tool: &str) -> &'static str {
     }
 }
 
-const CPANM_HELP: &str = "bead cpanm - a cpanm alias (bead cpanm, or bead run as cpanm)
+const CPANM_HELP: &str = "caravan cpanm - a cpanm alias (caravan cpanm, or caravan run as cpanm)
 
-Usage: bead cpanm [options] Module [...]
+Usage: caravan cpanm [options] Module [...]
 
 Runs the main CLI's command for a few common cpanm commands. The output and the
-exit status are bead's.
+exit status are Caravan's.
 
-  cpanm Plack                  bead lib install -t Plack (tests run, as cpanm runs them)
-  cpanm -n Plack               bead lib install Plack
-  cpanm -L DIR / -l DIR Plack  bead lib install -L DIR / -l DIR Plack
-  cpanm Plack@1.0 Plack~1.0    bead lib install Plack@1.0 'Plack>=1.0'
-  cpanm -f Plack               bead lib install --reinstall -t -f Plack
+  cpanm Plack                  caravan lib install -t Plack (tests run, as cpanm runs them)
+  cpanm -n Plack               caravan lib install Plack
+  cpanm -L DIR / -l DIR Plack  caravan lib install -L DIR / -l DIR Plack
+  cpanm Plack@1.0 Plack~1.0    caravan lib install Plack@1.0 'Plack>=1.0'
+  cpanm -f Plack               caravan lib install --reinstall -t -f Plack
   cpanm --mirror URL           -i URL (with --mirror-only, or -M URL: --default-index URL)
   cpanm -v / -q                -vv / -q
-  cpanm --installdeps .        bead install (needs a cpanfile; -L local: --local;
+  cpanm --installdeps .        caravan install (needs a cpanfile; -L local: --local;
                                --with-develop, --cpanfile FILE). It runs no tests,
-                               with or without -n: bead test-deps runs them
+                               with or without -n: caravan test-deps runs them
   --perl, -j, --cooldown, --cooldown-exempt, --dev, --pp, --with-feature,
-  --with-all-features, --with-recommends, --with-suggests: bead lib install's
+  --with-all-features, --with-recommends, --with-suggests: caravan lib install's
 
 Targets: modules, PAUSE paths (dist:), paths, archive URLs and git URLs
-(URL.git@REF is git+URL#REF). PERL_CPANM_OPT is read, and with no targets they're
-read from stdin. Any other option is refused with what to use instead.
-";
+(URL.git@REF is git+URL#REF). PERL_CPANM_OPT is read, and with no targets
+they're read from stdin. Any other option is refused with what to use instead.";
 
-const CPM_HELP: &str = "bead cpm - a cpm alias (bead cpm, or bead run as cpm)
+const CPM_HELP: &str = "caravan cpm - a cpm alias (caravan cpm, or caravan run as cpm)
 
-Usage: bead cpm install [options] [module ...]
+Usage: caravan cpm install [options] [module ...]
 
 Runs the main CLI's command for cpm install. The output and the exit status are
-bead's.
+Caravan's.
 
-  cpm install Plack            bead lib install -L local Plack
-  cpm install -L DIR Plack     bead lib install -L DIR Plack
-  cpm install -g Plack         bead lib install Plack (the perl's site library)
-  cpm install                  bead install --local (needs a cpanfile)
-  --cpanfile FILE              bead install --local --cpanfile FILE
+  cpm install Plack            caravan lib install -L local Plack
+  cpm install -L DIR Plack     caravan lib install -L DIR Plack
+  cpm install -g Plack         caravan lib install Plack (the perl's site library)
+  cpm install                  caravan install --local (needs a cpanfile)
+  --cpanfile FILE              caravan install --local --cpanfile FILE
   -w N / --test / --mirror URL -j N / -t / -i URL (--test with modules only: for a
-                               cpanfile's, run bead test-deps)
-  --with-test, --with-develop  bead install --local's (without modules)
+                               cpanfile's, run caravan test-deps)
+  --with-test, --with-develop  caravan install --local's (without modules)
   --perl, --cooldown, --cooldown-exempt, --feature, --pp,
-  --show-build-log-on-failure: bead lib install's (--pp is --pure-perl,
+  --show-build-log-on-failure: caravan lib install's (--pp is --pure-perl,
   the last --show-logs)
 
 Any other option is refused with what to use instead.
 ";
 
-const CARTON_HELP: &str = "bead carton - a Carton alias (bead carton, or bead run as carton)
+const CARTON_HELP: &str = "caravan carton - a Carton alias (caravan carton, or caravan run as carton)
 
-Usage: bead carton <command>
+Usage: caravan carton <command>
 
 Runs the main CLI's command for Carton's commands. The output and the exit
-status are bead's.
+status are Caravan's.
 
-  carton install               bead install --local
-  carton install --deployment  bead install --frozen --local
-  carton exec CMD              bead exec -- CMD
-  carton list / tree           bead list / bead tree
-  carton show MODULE           bead info MODULE
-  carton bundle                bead package
+  carton install               caravan install --local
+  carton install --deployment  caravan install --frozen --local
+  carton exec CMD              caravan exec -- CMD
+  carton list / tree           caravan list / caravan tree
+  carton show MODULE           caravan info MODULE
+  carton bundle                caravan package
 
 --cpanfile FILE (install) and PERL_CARTON_CPANFILE are --cpanfile FILE. carton
-update is refused: it would rewrite cpanfile.snapshot by bead's rules, so run
-bead update. carton check and install --cached are refused too: bead has no
-check that installs nothing, and bead's --cached is offline (bead install
---cached --local). Other commands and options are refused with what to use
-instead.
-";
+update is refused: it would rewrite cpanfile.snapshot by Caravan's rules, so run
+caravan update. carton check and install --cached are refused too: Caravan has
+no check that installs nothing, and Caravan's --cached is offline (caravan
+install --cached --local). Other commands and options are refused with what to
+use instead.";
 
-const CARMEL_HELP: &str = "bead carmel - a Carmel alias (bead carmel, or bead run as carmel)
+const CARMEL_HELP: &str = "caravan carmel - a Carmel alias (caravan carmel, or caravan run as carmel)
 
-Usage: bead carmel <command>
+Usage: caravan carmel <command>
 
 Runs the main CLI's command for Carmel's commands. The output and the exit
-status are bead's.
+status are Caravan's.
 
-  carmel install               bead install
-  carmel exec / run CMD        bead exec -- CMD
-  carmel rollout               bead install --frozen --local --with-test --with-develop
-  carmel list / tree / diff    bead list / bead tree / bead diff
-  carmel show / info MODULE    bead info MODULE
-  carmel look MODULE           bead look MODULE
-  carmel package               bead package
+  carmel install               caravan install
+  carmel exec / run CMD        caravan exec -- CMD
+  carmel rollout               caravan install --frozen --local --with-test --with-develop
+  carmel list / tree / diff    caravan list / caravan tree / caravan diff
+  carmel show / info MODULE    caravan info MODULE
+  carmel look MODULE           caravan look MODULE
+  carmel package               caravan package
 
 PERL_CARMEL_CPANFILE is --cpanfile FILE. carmel update is refused: it would
-rewrite cpanfile.snapshot by bead's rules, so run bead update. Other commands
-and options are refused with what to use instead.
-";
+rewrite cpanfile.snapshot by Caravan's rules, so run caravan update. Other
+commands and options are refused with what to use instead.";
 
-// The long help: what `--help`, `bead help CMD` and the man pages say beyond the summary.
+// The long help: what `--help`, `caravan help CMD` and the man pages say beyond the summary.
 // Plain English, short sentences. The `*_EXAMPLES` texts start with "Examples:" and become
 // the man page's EXAMPLES section.
 
-pub(crate) const BEAD_LONG: &str = "Install CPAN modules and manage Perl projects and perl versions.
+pub(crate) const CARAVAN_LONG: &str = "Install CPAN modules and manage Perl projects and perl versions.
 
-A project is a directory with a cpanfile. bead installs its modules at the
-versions in cpanfile.snapshot, and all projects share the builds in bead's
-build cache (~/.bead/builds/ by default). Project commands look for a cpanfile
-here or in a parent directory, up to the Git root; --cpanfile FILE names
-another.
+A project is a directory with a cpanfile. Caravan installs its modules at the
+versions in cpanfile.snapshot, and all projects share the builds in Caravan's
+build cache (~/.caravan/builds/ by default). Project commands look for a
+cpanfile here or in a parent directory, up to the Git root; --cpanfile FILE
+names another.
 
 The commands that install (install, add, remove, update, test-deps, run, lib
 install) take -q (quiet) and -v / -vv (verbose), before or after the command
-name: bead -q install. lib look takes -v.
-For existing scripts, you can symlink cpanm, cpm, carton or carmel to bead.
+name: caravan -q install. lib look takes -v.
+For existing scripts, you can symlink cpanm, cpm, carton or carmel to caravan.
 
-Run bead help COMMAND, or man bead-COMMAND, for each command's options.";
+Run caravan help COMMAND, or man caravan-COMMAND, for each command's options.";
 
-pub(crate) const BEAD_EXAMPLES: &str = "Examples:
-  bead add Plack                Start a project, install Plack and record its version
-  bead init --perl 5.44         Create a cpanfile and pin perl 5.44
-  bead run app.pl               Run a script with the project's perl and modules
-  bead exec -- plackup          Run a command with the same perl and modules
-  bead install                  Install the snapshot's versions after a checkout
-  bead update Plack             Get the newest Plack the cpanfile allows
-  bead tree --invert URI        See which modules require URI
-  bead install --frozen --local
+pub(crate) const CARAVAN_EXAMPLES: &str = "Examples:
+  caravan add Plack                Start a project, install Plack and record its version
+  caravan init --perl 5.44         Create a cpanfile and pin perl 5.44
+  caravan run app.pl               Run a script with the project's perl and modules
+  caravan exec -- plackup          Run a command with the same perl and modules
+  caravan install                  Install the snapshot's versions after a checkout
+  caravan update Plack             Get the newest Plack the cpanfile allows
+  caravan tree --invert URI        See which modules require URI
+  caravan install --frozen --local
                                 Deploy: put the snapshot's versions into local/
-  bead lib install Plack        Install Plack into the perl on PATH, without a project
-  bead tool install App::Ack    Put ack on your PATH, with modules of its own
+  caravan lib install Plack        Install Plack into the perl on PATH, without a project
+  caravan tool install App::Ack    Put ack on your PATH, with modules of its own
 
-  bead add Perl::Tidy           Use Perl::Tidy in this project
-  bead lib install Perl::Tidy   `use Perl::Tidy` (and run perltidy) outside a project
-  bead tool install Perl::Tidy  Run perltidy anywhere, with modules of its own
+  caravan add Perl::Tidy           Use Perl::Tidy in this project
+  caravan lib install Perl::Tidy   `use Perl::Tidy` (and run perltidy) outside a project
+  caravan tool install Perl::Tidy  Run perltidy anywhere, with modules of its own
 
-  bead perl install 5.44        Download a ready-to-use perl
-  bead cpanm -nL mylib Plack    Install with cpanm's options (bead cpm: cpm's)";
+  caravan perl install 5.44        Download a ready-to-use perl
+  caravan cpanm -nL mylib Plack    Install with cpanm's options (caravan cpm: cpm's)";
 
 pub(crate) const INIT_LONG: &str = "Create an empty cpanfile in the current directory.
 
 Without --perl, the project uses the perl on your PATH and no .perl-version is
-written. bead init leaves an existing .perl-version alone. At the Git root it
-adds .bead/ and local/ to .gitignore.
+written. caravan init leaves an existing .perl-version alone. At the Git root it
+adds .caravan/ and local/ to .gitignore.
 
-bead add also starts a project, at a Git root or in an empty directory. Inside
-another project (a cpanfile above, up to the Git root), bead init refuses unless
---force: the new cpanfile would hide that one from bead commands run here.";
+caravan add also starts a project, at a Git root or in an empty directory.
+Inside another project (a cpanfile above, up to the Git root), caravan init
+refuses unless --force: the new cpanfile would hide that one from Caravan
+commands run here.";
 
 pub(crate) const INIT_EXAMPLES: &str = "Examples:
-  bead init
-  bead init --perl 5.44   Also pin perl 5.44 in .perl-version, downloading it if needed";
+  caravan init
+  caravan init --perl 5.44   Also pin perl 5.44 in .perl-version, downloading it if needed";
 
 pub(crate) const INSTALL_LONG: &str = "Install the modules in the cpanfile, at the versions in cpanfile.snapshot.
 
-bead keeps the versions that still fit the cpanfile and writes the snapshot when
-it needs to. Use bead add to add a module and bead update to get newer versions.
-Builds come from bead's build cache when they're there. bead install doesn't
-run dependencies' tests; bead test-deps runs their suites. With lock-test-deps =
-true in bead.toml, the snapshot also pins what those tests need (--frozen
-doesn't build it).
+Caravan keeps the versions that still fit the cpanfile and writes the snapshot
+when it needs to. Use caravan add to add a module and caravan update to get
+newer versions. Builds come from Caravan's build cache when they're there.
+caravan install doesn't run dependencies' tests; caravan test-deps runs their
+suites. With lock-test-deps = true in caravan.toml, the snapshot also pins what
+those tests need (--frozen doesn't build it).
 
 Commit cpanfile, cpanfile.snapshot and cpanfile.snapshot.sha256 (the archives'
 checksums), and .perl-version if you pin a perl.
@@ -788,114 +786,116 @@ cpanfile.snapshot.sha256 it warns and doesn't check the archives; with indexes
 besides the default one, it fails instead.
 
 --local also copies the project's modules into local/, next to the cpanfile, so
-the app runs without bead (perl -Ilocal/lib/perl5). It copies the runtime
+the app runs without Caravan (perl -Ilocal/lib/perl5). It copies the runtime
 requirements of the selected features and what they need at run time.
 --with-test and --with-develop add the test and develop requirements. They
-aren't remembered: a later bead install copies the runtime requirements again.
-Later installs keep local/ up to date.
+aren't remembered: a later caravan install copies the runtime requirements
+again. Later installs keep local/ up to date.
 
-local/ is bead's. When its modules change, bead replaces local/lib/perl5 as a
-whole, so files you add there by hand are lost. Files you add in local/bin or
-local/man, and files next to lib/, bin/ and man/, are kept. bead takes over a
-local/ that cpanm -L or Carton filled, but refuses one with files no installer
-put there, such as your own lib/App.pm. To install modules into another
-directory, use bead lib install -L DIR.
+local/ is Caravan's. When its modules change, Caravan replaces local/lib/perl5
+as a whole, so files you add there by hand are lost. Files you add in local/bin
+or local/man, and files next to lib/, bin/ and man/, are kept. Caravan takes
+over a local/ that cpanm -L or Carton filled, but refuses one with files no
+installer put there, such as your own lib/App.pm. To install modules into
+another directory, use caravan lib install -L DIR.
 
 A cpanfile url to a local directory is built again when a file in it changes
 (touch one to force it), and one to an archive file when the file changes. An
 HTTPS archive is built once for each URL: give a changed archive a new URL. A
 Git source is built at the commit cpanfile.snapshot records, even after its
-branch moves on; bead update MODULE takes the branch's new commit.
+branch moves on; caravan update MODULE takes the branch's new commit.
 
 The snapshot covers all features. Only the ones you select go on @INC.
 
 --pure-perl builds every distribution without a C compiler, for a host with no
 compiler or a fatpacked script. A distribution that compiles XS anyway (it has
-no pure-Perl fallback) installs as it is, with a warning. bead add, update,
-remove and run keep the choice; a plain bead install goes back to bead.toml's
-pure-perl (or BEAD_PURE_PERL).
+no pure-Perl fallback) installs as it is, with a warning. caravan add, update,
+remove and run keep the choice; a plain caravan install goes back to
+caravan.toml's pure-perl (or CARAVAN_PURE_PERL).
 
-A bead.toml next to the cpanfile can set defaults for features, the
-cooldown and other settings (see bead-toml(5)). Environment variables override
-it (see bead-env(7)), and the command line overrides both.";
+A caravan.toml next to the cpanfile can set defaults for features, the cooldown
+and other settings (see caravan-toml(5)). Environment variables override it (see
+caravan-env(7)), and the command line overrides both.";
 
 pub(crate) const INSTALL_EXAMPLES: &str = "Examples:
-  bead install                              After a checkout
-  bead install --frozen                     In CI: exactly the snapshot's versions
-  bead install --frozen --local             Deploy: put them into local/
-  bead install --frozen --cached --local    The same, from bead package's archives";
+  caravan install                              After a checkout
+  caravan install --frozen                     In CI: exactly the snapshot's versions
+  caravan install --frozen --local             Deploy: put them into local/
+  caravan install --frozen --cached --local    The same, from caravan package's archives";
 
 pub(crate) const ADD_LONG: &str = "Add requirements to the cpanfile, install them and update cpanfile.snapshot.
 
-By default bead writes a runtime requirement. Adding a module again replaces its
-requirement in the same section. If the install fails, bead puts the cpanfile
-back as it was. Project installs use only runtime, test and develop
+By default Caravan writes a runtime requirement. Adding a module again replaces
+its requirement in the same section. If the install fails, Caravan puts the
+cpanfile back as it was. Project installs use only runtime, test and develop
 requirements: a module listed only under build or configure stays out of the
 install and the snapshot.
 
-Here --test names the test section. bead add doesn't run dependencies' tests:
-bead test-deps runs their suites.
+Here --test names the test section. caravan add doesn't run dependencies' tests:
+caravan test-deps runs their suites.
 
-With no project, bead add starts one here when this directory is a Git root or
-empty (dotfiles count; never in $HOME). It creates the cpanfile and, at a Git
-root, adds local/ and .bead/ to .gitignore. If the add fails, it removes what it
-created. Elsewhere, run bead init first.
+With no project, caravan add starts one here when this directory is a Git root
+or empty (dotfiles count; never in $HOME). It creates the cpanfile and, at a Git
+root, adds local/ and .caravan/ to .gitignore. If the add fails, it removes what
+it created. Elsewhere, run caravan init first.
 
 To take a module from somewhere other than the index, write MODULE@SOURCE. The
 SOURCE is a local directory or archive written as a path (./x, ../x, /x, ~/x),
 dist:AUTHOR/FILE for a CPAN release by PAUSE author ID, an http(s) archive URL,
 or git+URL[#REF] for a Git repository (git+https://, git+ssh://, git+file://,
-git+git@host:path). The module is required, and bead warns when the source
+git+git@host:path). The module is required, and Caravan warns when the source
 doesn't seem to provide it. A local path is written relative to the cpanfile.
 
--i URL also saves the index in bead.toml as an [[index]], named after its host.";
+-i URL also saves the index in caravan.toml as an [[index]], named after its
+host.";
 
 pub(crate) const ADD_EXAMPLES: &str = "Examples:
-  bead add Plack                       Require any version
-  bead add Try::Tiny@0.30              Require exactly 0.30
-  bead add 'Plack>=1.0,<2'             Require at least 1.0 and less than 2
-  bead add --test Test::Fatal          Add a test requirement
-  bead add Foo@./patches/Foo-1.0.tar.gz    A local archive that provides Foo
-  bead add Foo@../my-foo                   A local directory
-  bead add Foo@dist:AUTHOR/Foo-1.0.tar.gz  A CPAN release by PAUSE author ID
-  bead add Foo@git+https://github.com/me/foo.git#v1";
+  caravan add Plack                       Require any version
+  caravan add Try::Tiny@0.30              Require exactly 0.30
+  caravan add 'Plack>=1.0,<2'             Require at least 1.0 and less than 2
+  caravan add --test Test::Fatal          Add a test requirement
+  caravan add Foo@./patches/Foo-1.0.tar.gz    A local archive that provides Foo
+  caravan add Foo@../my-foo                   A local directory
+  caravan add Foo@dist:AUTHOR/Foo-1.0.tar.gz  A CPAN release by PAUSE author ID
+  caravan add Foo@git+https://github.com/me/foo.git#v1";
 
 pub(crate) const REMOVE_LONG: &str = "Remove requirements from the cpanfile, reinstall the project and update cpanfile.snapshot.
 
-bead removes the modules' requires, recommends and suggests lines from every
+Caravan removes the modules' requires, recommends and suggests lines from every
 section of the cpanfile. A module stays in the snapshot if another dependency
-needs it. If the install fails, bead puts the cpanfile back as it was.";
+needs it. If the install fails, Caravan puts the cpanfile back as it was.";
 
 pub(crate) const UPDATE_LONG: &str = "Install the newest versions the cpanfile allows and record them in cpanfile.snapshot.
 
-With module names, bead updates those modules and the dependencies that need to
-change. A module your perl's own copy satisfies stays with it; name the module to
-take the CPAN release. Foo@VERSION takes that exact version, a developer
-(TRIAL) release too. A Git source takes its branch's new commit. To change a
-requirement, use bead add 'Foo>=2'.
+With module names, Caravan updates those modules and the dependencies that need
+to change. A module your perl's own copy satisfies stays with it; name the
+module to take the CPAN release. Foo@VERSION takes that exact version, a
+developer (TRIAL) release too. A Git source takes its branch's new commit. To
+change a requirement, use caravan add 'Foo>=2'.
 
-bead update also checks the new versions for security advisories (see bead audit).";
+caravan update also checks the new versions for security advisories (see caravan
+audit).";
 
 pub(crate) const UPDATE_EXAMPLES: &str = "Examples:
-  bead update               Update all dependencies
-  bead update Plack         Update Plack and the dependencies that need to change
-  bead update Plack@1.0051  Take exactly Plack 1.0051
-  bead diff                 Review the changes since the last commit";
+  caravan update               Update all dependencies
+  caravan update Plack         Update Plack and the dependencies that need to change
+  caravan update Plack@1.0051  Take exactly Plack 1.0051
+  caravan diff                 Review the changes since the last commit";
 
 pub(crate) const DIFF_LONG: &str = "Compare cpanfile.snapshot with the last Git commit, or two snapshots, and read what changed.
 
-bead diff lists the distributions that changed, the security advisories that
+caravan diff lists the distributions that changed, the security advisories that
 changed, and what's new in each updated distribution's changelog.";
 
 pub(crate) const DIFF_EXAMPLES: &str = "Examples:
-  bead diff                          Compare with the last Git commit (HEAD)
-  bead diff v1.0                     Compare with the snapshot at a commit or tag
-  bead diff old.snapshot new.snapshot
-  bead diff --code=Plack,URI         The source changes of these modules' distributions";
+  caravan diff                          Compare with the last Git commit (HEAD)
+  caravan diff v1.0                     Compare with the snapshot at a commit or tag
+  caravan diff old.snapshot new.snapshot
+  caravan diff --code=Plack,URI         The source changes of these modules' distributions";
 
 pub(crate) const TEST_DEPS_LONG: &str = "Run the test suites of the project's dependencies.
 
-bead install doesn't run them: this command does, for the cpanfile's
+caravan install doesn't run them: this command does, for the cpanfile's
 requirements (the selected features') and what they depend on. Each suite runs
 with the project's versions of its dependencies.
 
@@ -903,43 +903,43 @@ The modules only the tests need are resolved for the run, against the project's
 versions, and cpanfile.snapshot isn't written. A test requirement that needs
 another release of a module the project pins is an error.
 
-With lock-test-deps = true under [install] in bead.toml, bead install and bead
-update pin those modules in cpanfile.snapshot, and the suites run with that
-locked set. bead test-deps then installs first when the project is out of date,
-as bead run does, and pins what's missing. --frozen doesn't write: it builds
-what the snapshot pins for the tests, and fails on a test requirement it doesn't
-pin. bead install --frozen leaves the test-only modules out, so deploys don't
-build them.
+With lock-test-deps = true under [install] in caravan.toml, caravan install and
+Caravan update pin those modules in cpanfile.snapshot, and the suites run with
+that locked set. caravan test-deps then installs first when the project is out
+of date, as caravan run does, and pins what's missing. --frozen doesn't write:
+it builds what the snapshot pins for the tests, and fails on a test requirement
+it doesn't pin. caravan install --frozen leaves the test-only modules out, so
+deploys don't build them.
 
-A suite that prints nothing for 30 minutes is stopped: bead.toml's test-timeout
-sets another limit, and --timeout one for this run.";
+A suite that prints nothing for 30 minutes is stopped: caravan.toml's
+test-timeout sets another limit, and --timeout one for this run.";
 
 pub(crate) const TEST_DEPS_EXAMPLES: &str = "Examples:
-  bead test-deps                    Test every dependency that has a test suite
-  bead test-deps -j 2 Plack URI     Test just these distributions
-  bead test-deps --frozen           In CI, with lock-test-deps: the pinned set";
+  caravan test-deps                    Test every dependency that has a test suite
+  caravan test-deps -j 2 Plack URI     Test just these distributions
+  caravan test-deps --frozen           In CI, with lock-test-deps: the pinned set";
 
 pub(crate) const LIST_LONG: &str = "List the project's distributions by main module and version.
 
-bead list --outdated shows newer releases, whether bead update can install them,
-and which requirement or release date holds one back. It exits with status 1 if
-a newer release is available. --dev adds newer developer releases, which don't
-change the exit status.";
+caravan list --outdated shows newer releases, whether caravan update can install
+them, and which requirement or release date holds one back. It exits with status
+1 if a newer release is available. --dev adds newer developer releases, which
+don't change the exit status.";
 
 pub(crate) const AUDIT_LONG: &str = "Check cpanfile.snapshot for known security issues.
 
-bead checks the CPAN Security Group's advisories, downloading them again when
+Caravan checks the CPAN Security Group's advisories, downloading them again when
 they've changed. It exits with status 1 if any issues remain. --fix ignores
 --json and --offline; the index and cooldown options apply to --fix.
 
-bead update and bead list --outdated check advisories too, and bead diff reads
-the cached copy. Set BEAD_NO_AUDIT=1 to turn those checks off; bead audit still
-runs. An [[audit.ignore]] entry in bead.toml (id, reason, until) acknowledges one
-advisory (see bead-toml(5)).";
+caravan update and caravan list --outdated check advisories too, and caravan
+diff reads the cached copy. Set CARAVAN_NO_AUDIT=1 to turn those checks off;
+caravan audit still runs. An [[audit.ignore]] entry in caravan.toml (id, reason,
+until) acknowledges one advisory (see caravan-toml(5)).";
 
 pub(crate) const AUDIT_EXAMPLES: &str = "Examples:
-  bead audit
-  bead audit --fix           Install fixes and report what still needs attention";
+  caravan audit
+  caravan audit --fix           Install fixes and report what still needs attention";
 
 pub(crate) const TREE_LONG: &str = "Show which modules the project needs and what they depend on.
 
@@ -948,12 +948,12 @@ once. [configure], [build] or [test] marks one needed only to configure, build
 or test the one above it.";
 
 pub(crate) const TREE_EXAMPLES: &str = "Examples:
-  bead tree Plack         What does Plack need?
-  bead tree --invert URI  Why is URI in this project?";
+  caravan tree Plack         What does Plack need?
+  caravan tree --invert URI  Why is URI in this project?";
 
 pub(crate) const INFO_LONG: &str = "Describe a module as the project has it: its pin, requirements and what requires it.
 
-bead info names the distribution that provides the module and where its pin
+caravan info names the distribution that provides the module and where its pin
 came from (an index, or the cpanfile's dist, url or git source), then the
 release's abstract, license and links, its runtime requirements with the version
 the project uses for each (the pin, core, or not pinned), what in the project
@@ -961,11 +961,11 @@ requires it, and where it's built. A module the snapshot leaves to perl's core
 is described as such.
 
 It reads local files only: the cpanfile, cpanfile.snapshot and the builds in
-~/.bead/builds. A latest line comes from the copy of the index bead already
-has, when that lists a newer release; --outdated asks the index instead, and
-says whether bead update takes the newer release or what holds it back. Before
-bead install has built the snapshot here (a fresh checkout), it shows what the
-snapshot records.
+~/.caravan/builds. A latest line comes from the copy of the index Caravan
+already has, when that lists a newer release; --outdated asks the index instead,
+and says whether caravan update takes the newer release or what holds it back.
+Before caravan install has built the snapshot here (a fresh checkout), it shows
+what the snapshot records.
 
 --all lists the requirements of every phase and each package the distribution
 provides. --path prints only the build directory, for scripts. --json prints
@@ -974,28 +974,28 @@ one object with every field; a field that doesn't apply is null.
 It installs no perl: when the project's perl isn't installed, it says so.
 
 It exits 1 when the module isn't in the project, or is in the cpanfile but not
-in cpanfile.snapshot yet (run bead install). For a release the project doesn't
-have, or any module outside a project: bead lib info.";
+in cpanfile.snapshot yet (run caravan install). For a release the project
+doesn't have, or any module outside a project: caravan lib info.";
 
 pub(crate) const INFO_EXAMPLES: &str = "Examples:
-  bead info Plack                     What the project has for Plack
-  bead info --outdated Plack          Is there a newer release, and can bead update take it?
-  bead info --all Plack::Request      Every phase's requirements and every package
-  cd \"$(bead info --path Plack)\"     Go to its build directory
-  bead info --json Plack              The same, as JSON";
+  caravan info Plack                     What the project has for Plack
+  caravan info --outdated Plack          Is there a newer release, and can caravan update take it?
+  caravan info --all Plack::Request      Every phase's requirements and every package
+  cd \"$(caravan info --path Plack)\"     Go to its build directory
+  caravan info --json Plack              The same, as JSON";
 
-pub(crate) const LIB_INFO_LONG: &str = "Describe the release of a module that bead lib install would pick, and what's installed.
+pub(crate) const LIB_INFO_LONG: &str = "Describe the release of a module that caravan lib install would pick, and what's installed.
 
-bead lib info resolves the module as bead lib install does (the perl, -i and
---default-index, --cooldown, --dev) and names the release, then says what the
-perl's site library has of the module, or the local::lib with -l or -L. A
-version (Foo@1.2) or a range ('Foo>=1.0,<2') names another release. It takes
-no sources: bead lib look unpacks one.
+caravan lib info resolves the module as caravan lib install does (the perl, -i
+and --default-index, --cooldown, --dev) and names the release, then says what
+the perl's site library has of the module, or the local::lib with -l or -L. A
+version (Foo@1.2) or a range ('Foo>=1.0,<2') names another release. It takes no
+sources: caravan lib look unpacks one.
 
-It never downloads an archive. When ~/.bead/builds has a build of the release,
-it reads the abstract, license, links and requirements from it, and shows what
-the destination has for each requirement. Without a build it shows what the
-index has: the module's version and the distribution's path.
+It never downloads an archive. When ~/.caravan/builds has a build of the
+release, it reads the abstract, license, links and requirements from it, and
+shows what the destination has for each requirement. Without a build it shows
+what the index has: the module's version and the distribution's path.
 
 For a release on public CPAN it asks MetaCPAN for the release date, and says
 when the index's latest release is held back by the cooldown. With
@@ -1003,54 +1003,55 @@ when the index's latest release is held back by the cooldown. With
 public service. --offline reads the cached copy of the index and asks no
 server: no release date, no cooldown, and only the index's latest release.
 
-Like the rest of bead lib, it ignores a project's cpanfile and bead.toml, and
-runs no code of the project's. In a project that sets indexes it says so first
-(not under --offline): use --default-index to keep names private, or bead info
-for the project's pin.
+Like the rest of caravan lib, it ignores a project's cpanfile and caravan.toml,
+and runs no code of the project's. In a project that sets indexes it says so
+first (not under --offline): use --default-index to keep names private, or
+caravan info for the project's pin.
 
 It installs no perl: --perl takes one that's installed. It exits 1 when no
 index has the module.";
 
 pub(crate) const LIB_INFO_EXAMPLES: &str = "Examples:
-  bead lib info Moo                    The latest release, and what the perl on PATH has
-  bead lib info Moo@2.005004           That release
-  bead lib info 'Moo>=2.0,<2.005'      The newest release in a range
-  bead lib info -L extlib Moo          What the local::lib extlib has
-  bead lib info --offline --json Moo   From the cached index, as JSON";
+  caravan lib info Moo                    The latest release, and what the perl on PATH has
+  caravan lib info Moo@2.005004           That release
+  caravan lib info 'Moo>=2.0,<2.005'      The newest release in a range
+  caravan lib info -L extlib Moo          What the local::lib extlib has
+  caravan lib info --offline --json Moo   From the cached index, as JSON";
 
 pub(crate) const LOOK_LONG: &str = "Open a shell in the build directory of the distribution that provides a module.
 
-bead look finds the build cpanfile.snapshot pins for the module in ~/.bead/builds
-and starts $SHELL there (%COMSPEC% on Windows), to read the source as it was
-built. The directory is the build bead installs from, shared by every project
-that uses that release: change nothing there. When the build is missing (a fresh
-checkout on a new machine), run bead install first.
+caravan look finds the build cpanfile.snapshot pins for the module in
+~/.caravan/builds and starts $SHELL there (%COMSPEC% on Windows), to read the
+source as it was built. The directory is the build Caravan installs from, shared
+by every project that uses that release: change nothing there. When the build is
+missing (a fresh checkout on a new machine), run caravan install first.
 
-To look at a release outside a project, unpacked afresh: bead lib look.";
+To look at a release outside a project, unpacked afresh: caravan lib look.";
 
 pub(crate) const LIB_LOOK_LONG: &str = "Unpack a module's release in a work directory and open a shell there.
 
-bead lib look resolves the module as bead lib install does (the perl, -i and
---default-index, --dev), fetches the release, unpacks it in a new directory
-under ~/.bead/work/ and starts $SHELL there (%COMSPEC% on Windows). Nothing is
-built or installed, and the directory stays when the shell exits.
+caravan lib look resolves the module as caravan lib install does (the perl, -i
+and --default-index, --dev), fetches the release, unpacks it in a new directory
+under ~/.caravan/work/ and starts $SHELL there (%COMSPEC% on Windows). Nothing
+is built or installed, and the directory stays when the shell exits.
 
-A version (Foo@1.2, 'Foo>=1.0,<2') names the release, as do the sources bead
+A version (Foo@1.2, 'Foo>=1.0,<2') names the release, as do the sources Caravan
 lib install takes: ./PATH, dist:AUTHOR/FILE, an http(s) URL or git+URL[#REF].
-In a project, bead look opens the build the project installs from.
+In a project, caravan look opens the build the project installs from.
 
-To read about a release without unpacking it: bead lib info.";
+To read about a release without unpacking it: caravan lib info.";
 
 pub(crate) const LIB_LOOK_EXAMPLES: &str = "Examples:
-  bead lib look Plack                       The latest Plack release
-  bead lib look Plack@1.0050                That release
-  bead lib look --dev Moose                 Its newest release, a developer release too
-  bead lib look dist:ETHER/Moose-2.2207.tar.gz   A release by its PAUSE path";
+  caravan lib look Plack                       The latest Plack release
+  caravan lib look Plack@1.0050                That release
+  caravan lib look --dev Moose                 Its newest release, a developer release too
+  caravan lib look dist:ETHER/Moose-2.2207.tar.gz   A release by its PAUSE path";
 
 pub(crate) const LIB_LONG: &str = "Manage CPAN modules outside a project, in a perl's site library or a local::lib.
 
-bead lib installs into the perl on your PATH (or --perl), or into a local::lib
-directory with -l or -L. bead.toml and a project's cpanfile don't apply.";
+caravan lib installs into the perl on your PATH (or --perl), or into a
+local::lib directory with -l or -L. caravan.toml and a project's cpanfile don't
+apply.";
 
 pub(crate) const TOOL_LONG: &str = "Install CPAN commands on your PATH, each in an environment of its own.
 
@@ -1059,34 +1060,35 @@ project's versions.";
 
 pub(crate) const PACKAGE_LONG: &str = "Copy the project's CPAN archives and an index into vendor/cache, to install without CPAN access.
 
-Run bead install first. Ship vendor/cache with the project, then run bead install
---frozen --cached on the target machine. Provide local, URL and Git sources
-separately.";
+Run caravan install first. Ship vendor/cache with the project, then run caravan
+install --frozen --cached on the target machine. Provide local, URL and Git
+sources separately.";
 
 pub(crate) const EXEC_LONG: &str = "Run a command with the project's perl and modules.
 
 The project's perl and scripts are on PATH and its modules on @INC, as the last
-bead install left them. bead exec never installs or goes online: run bead
-install first on a fresh checkout, or use bead run, which installs first.
+caravan install left them. caravan exec never installs or goes online: run
+Caravan install first on a fresh checkout, or use caravan run, which installs
+first.
 
 Put -- before the command to pass it options such as --help. With --cpanfile,
 each cpanfile keeps its own install, and exec never uses another's.";
 
 pub(crate) const EXEC_EXAMPLES: &str = "Examples:
-  bead exec -- plackup app.psgi
-  bead exec -- prove -lr t";
+  caravan exec -- plackup app.psgi
+  caravan exec -- prove -lr t";
 
 pub(crate) const RUN_LONG: &str = "Run a Perl script, a one-liner or a command, with the project's perl and modules.
 
-In a project, bead run installs first when the project isn't installed or has
+In a project, caravan run installs first when the project isn't installed or has
 changed since the last install (the cpanfile, the snapshot, the perl, or a build
-it uses). It installs as bead install does, with the features and the
+it uses). It installs as caravan install does, with the features and the
 --pure-perl choice of the last install, and says why on stderr. Concurrent runs
 wait for one install.
 
-The project's perl runs .pl and .t files, files with a Perl #! line, and switches
-such as -e and -MFoo. Other commands run as with bead exec. Put bead's options
-before the script.
+The project's perl runs .pl and .t files, files with a Perl #! line, and
+switches such as -e and -MFoo. Other commands run as with caravan exec. Put
+Caravan's options before the script.
 
 A script can list its own modules in POD, each line at the left margin:
 
@@ -1100,11 +1102,11 @@ paragraphs, use =begin cpanfile and =end cpanfile. A # comment after the modules
 (after a space) is fine, and ordinary cpanfile lines work in the block too.
 
 A POD list or --script gives the script its own set of modules, even in a
-project, and --with adds to it. bead saves its snapshot under ~/.bead/scripts/
-and reuses those versions. Outside a project, a script with no list starts with
-just the core modules.
+project, and --with adds to it. Caravan saves its snapshot under
+~/.caravan/scripts/ and reuses those versions. Outside a project, a script with
+no list starts with just the core modules.
 
---with takes what bead add takes: a module (Foo, Foo@1.0, 'Foo>=1.0,<2',
+--with takes what caravan add takes: a module (Foo, Foo@1.0, 'Foo>=1.0,<2',
 Foo/Bar.pm), or a module from a source (Foo@./dir, Foo@./Foo-1.0.tar.gz,
 Foo@dist:AUTHOR/Foo-1.0.tar.gz, Foo@git+URL#REF, Foo@https://...). A relative
 path is from the current directory.
@@ -1115,83 +1117,83 @@ the cpanfile or the snapshot. An extra that would change a project version, or
 install a .pm file the project has, stops the run and says so.";
 
 pub(crate) const RUN_EXAMPLES: &str = "Examples:
-  bead run app.pl
-  bead run -MPlack -e 'print \"Plack $Plack::VERSION\\n\"'
-  bead run --with Try::Tiny script.pl
-  bead run --with Foo@../Foo -e 'use Foo'  A module from a local checkout
-  #!/usr/bin/env -S bead run --script      A script's first line";
+  caravan run app.pl
+  caravan run -MPlack -e 'print \"Plack $Plack::VERSION\\n\"'
+  caravan run --with Try::Tiny script.pl
+  caravan run --with Foo@../Foo -e 'use Foo'  A module from a local checkout
+  #!/usr/bin/env -S caravan run --script      A script's first line";
 
 pub(crate) const PERL_LONG: &str = "List, download and choose perl versions.
 
-With no command, bead perl lists the perls. Downloads are ready-to-use perls
+With no command, caravan perl lists the perls. Downloads are ready-to-use perls
 (relocatable-perl) for macOS and Linux on x86_64 and arm64.
 
-With no version, install and find use BEAD_PERL, then the nearest
-.perl-version. Project installs, bead cpm, bead carmel and bead carton use the
-same perl, and download a missing one; it must meet the cpanfile's requires
-'perl'. bead exec and bead run don't download: a pinned perl that isn't
-installed is an error. bead cpanm uses the perl on PATH unless --perl names a
-path or an installed version.
+With no version, install and find use CARAVAN_PERL, then the nearest
+.perl-version. Project installs, caravan cpm, caravan carmel and caravan carton
+use the same perl, and download a missing one; it must meet the cpanfile's
+requires 'perl'. caravan exec and caravan run don't download: a pinned perl that
+isn't installed is an error. caravan cpanm uses the perl on PATH unless --perl
+names a path or an installed version.
 
 plenv also reads .perl-version. If plenv lacks that version, plain perl through
-plenv fails in the project: use bead run or bead exec, or install that version
-in plenv too.";
+plenv fails in the project: use caravan run or caravan exec, or install that
+version in plenv too.";
 
 pub(crate) const PERL_EXAMPLES: &str = "Examples:
-  bead perl install 5.44
-  bead perl pin 5.44
-  bead perl find
-  bead perl pin system    Use the perl on PATH";
+  caravan perl install 5.44
+  caravan perl pin 5.44
+  caravan perl find
+  caravan perl pin system    Use the perl on PATH";
 
-pub(crate) const PERL_LIST_LONG: &str = "List the perls bead knows: its own downloads, plenv's and perlbrew's, and the perl on PATH (system).
+pub(crate) const PERL_LIST_LONG: &str = "List the perls Caravan knows: its own downloads, plenv's and perlbrew's, and the perl on PATH (system).
 
-* marks the pinned one. A perl older than 5.12 is marked too old: bead refuses
-it. A release candidate (5.36.0-RC2) is marked too: bead uses it only when a pin
-names it in full.
+* marks the pinned one. A perl older than 5.12 is marked too old: Caravan
+refuses it. A release candidate (5.36.0-RC2) is marked too: Caravan uses it only
+when a pin names it in full.
 
 Downloads have four-part versions, such as 5.44.0.1: perl 5.44.0, build 1 of the
 relocatable-perl package.";
 
-pub(crate) const PERL_INSTALL_LONG: &str = "Download a ready-to-use perl into ~/.bead/perls.
+pub(crate) const PERL_INSTALL_LONG: &str = "Download a ready-to-use perl into ~/.caravan/perls.
 
-There's nothing to do if bead already has a perl of that version: for 5.44, any
-5.44 it has. bead perl list --available lists the versions there are.";
+There's nothing to do if Caravan already has a perl of that version: for 5.44,
+any 5.44 it has. caravan perl list --available lists the versions there are.";
 
 pub(crate) const PERL_INSTALL_EXAMPLES: &str = "Examples:
-  bead perl install 5.44       The newest 5.44, if bead has no 5.44
-  bead perl install 5.42.2     That release
-  bead perl install            BEAD_PERL, else the nearest .perl-version, else the latest";
+  caravan perl install 5.44       The newest 5.44, if caravan has no 5.44
+  caravan perl install 5.42.2     That release
+  caravan perl install            CARAVAN_PERL, else the nearest .perl-version, else the latest";
 
-pub(crate) const PERL_FIND_LONG: &str = "Print the path to an installed perl: VERSION's, else BEAD_PERL's, else the one pinned in the nearest .perl-version.
+pub(crate) const PERL_FIND_LONG: &str = "Print the path to an installed perl: VERSION's, else CARAVAN_PERL's, else the one pinned in the nearest .perl-version.
 
 It never downloads, and fails if nothing is pinned.";
 
 pub(crate) const PERL_PIN_LONG: &str = "Write VERSION to .perl-version at the project root, or here outside a project.
 
-bead downloads the perl if it isn't installed. In a project, it refuses a perl
-the cpanfile's requires 'perl' rules out.";
+Caravan downloads the perl if it isn't installed. In a project, it refuses a
+perl the cpanfile's requires 'perl' rules out.";
 
 pub(crate) const PERL_PIN_EXAMPLES: &str = "Examples:
-  bead perl pin 5.44           Pin the newest 5.44, as its full version (5.44.0)
-  bead perl pin system         Use the perl on PATH
-  bead perl pin /opt/perl/bin/perl";
+  caravan perl pin 5.44           Pin the newest 5.44, as its full version (5.44.0)
+  caravan perl pin system         Use the perl on PATH
+  caravan perl pin /opt/perl/bin/perl";
 
 pub(crate) const LIB_INSTALL_LONG: &str = "Install modules and their dependencies into a perl's site library or a local::lib.
 
 Without -l or -L, modules go into the site library of the perl: --perl, else
-BEAD_PERL, else the perl on your PATH (not a project's .perl-version). If the
-site library isn't writable, bead refuses: use -l ~/perl5, or a perl of your own
-(bead perl install).
+CARAVAN_PERL, else the perl on your PATH (not a project's .perl-version). If the
+site library isn't writable, Caravan refuses: use -l ~/perl5, or a perl of your
+own (caravan perl install).
 
 Modules already in DIR count as installed. -l also counts the perl's site
 library, -L only its core modules. Both only add to DIR. Installing a module
 again upgrades it to the newest release, which can affect other programs using
 that perl or lib; --reinstall rebuilds it. Scripts go into the destination's bin
-directory. bead refuses a project's local/ that bead install --local or carmel
-rollout made: the project's next install would replace what you add.
+directory. Caravan refuses a project's local/ that caravan install --local or
+carmel rollout made: the project's next install would replace what you add.
 
-bead copies the builds into place, as cpm does. --use-install-command runs each
-distribution's own make install or ./Build install instead, as cpanm does.
+Caravan copies the builds into place, as cpm does. --use-install-command runs
+each distribution's own make install or ./Build install instead, as cpanm does.
 
 The shell's PERL5LIB, PERL_MM_OPT, PERL_MB_OPT and PERL_LOCAL_LIB_ROOT are
 ignored, so an active local::lib is used only when you name it with -l.
@@ -1227,70 +1229,72 @@ configure is marked, and the plan is only what its META says (a target that
 fails fails the run).";
 
 pub(crate) const LIB_INSTALL_EXAMPLES: &str = "Examples:
-  bead lib install Perl::Tidy               Use Perl::Tidy (and perltidy) from this perl
-  bead lib install -l ~/perl5 Plack         Install into the local::lib ~/perl5
-  bead lib install -L extlib Plack          Plack and all its non-core dependencies, in extlib
-  bead lib install --perl 5.44 Plack        Into a perl bead downloaded
-  bead lib install -n -v Plack              What Plack needs, without installing it
-  bead lib install ./Foo-1.0.tar.gz ../fork  A local archive and a directory
-  bead lib install git+https://github.com/me/Foo.git#v1  A Git repository, at a tag";
+  caravan lib install Perl::Tidy               Use Perl::Tidy (and perltidy) from this perl
+  caravan lib install -l ~/perl5 Plack         Install into the local::lib ~/perl5
+  caravan lib install -L extlib Plack          Plack and all its non-core dependencies, in extlib
+  caravan lib install --perl 5.44 Plack        Into a perl caravan downloaded
+  caravan lib install -n -v Plack              What Plack needs, without installing it
+  caravan lib install ./Foo-1.0.tar.gz ../fork  A local archive and a directory
+  caravan lib install git+https://github.com/me/Foo.git#v1  A Git repository, at a tag";
 
 pub(crate) const LIB_LIST_LONG: &str = "List the distributions installed in a perl's site library or a local::lib.
 
 Only distributions installed there with a .packlist (the list of files an
-install wrote) or a bead install record are listed: not perl's core modules, or
-what other libraries on @INC hold.";
+install wrote) or a caravan install record are listed: not perl's core modules,
+or what other libraries on @INC hold.";
 
 pub(crate) const LIB_UNINSTALL_LONG: &str = "Remove distributions from a perl's site library or a local::lib.
 
-bead removes the files the distribution's .packlist lists, the .packlist and its
-install record. Dependencies stay: bead doesn't check what else uses the
+Caravan removes the files the distribution's .packlist lists, the .packlist and
+its install record. Dependencies stay: Caravan doesn't check what else uses the
 distribution, or remove what it needed.";
 
 pub(crate) const LIB_UNINSTALL_EXAMPLES: &str = "Examples:
-  bead lib uninstall --dry-run Plack   Show what would be removed
-  bead lib uninstall -l ~/perl5 Plack";
+  caravan lib uninstall --dry-run Plack   Show what would be removed
+  caravan lib uninstall -l ~/perl5 Plack";
 
 pub(crate) const TOOL_INSTALL_LONG: &str = "Install a distribution's commands on your PATH, in an environment of their own.
 
-The tool gets its own cpanfile and snapshot in ~/.bead/tools/<Dist>/, and a
+The tool gets its own cpanfile and snapshot in ~/.caravan/tools/<Dist>/, and a
 launcher in the bin directory for each command of the module's distribution
 (not its dependencies' commands). The launcher runs the tool on the perl it was
 installed with, with only its own modules: not the shell's PERL5LIB, site_perl,
 or a project's modules.
 
-The perl: --perl, else BEAD_PERL, else the perl on your PATH (never a project's
-.perl-version). The bin directory: BEAD_TOOL_BIN_DIR, else $BEAD_HOME/bin when
-BEAD_HOME is set, else $XDG_BIN_HOME, else ~/.local/bin. bead never replaces a
-file there that it didn't write for the same tool, unless --force.
+The perl: --perl, else CARAVAN_PERL, else the perl on your PATH (never a
+project's .perl-version). The bin directory: CARAVAN_TOOL_BIN_DIR, else
+$CARAVAN_HOME/bin when CARAVAN_HOME is set, else $XDG_BIN_HOME, else
+~/.local/bin. Caravan never replaces a file there that it didn't write for the
+same tool, unless --force.
 
-For a module without commands, use bead add Foo (a project), bead run --with Foo
-(a script) or bead lib install Foo (a perl's site library or a local::lib).";
+For a module without commands, use caravan add Foo (a project), caravan run
+--with Foo (a script) or caravan lib install Foo (a perl's site library or a
+local::lib).";
 
 pub(crate) const TOOL_INSTALL_EXAMPLES: &str = "Examples:
-  bead tool install App::Ack                      ack
-  bead tool install Perl::Tidy                    perltidy
-  bead tool install --perl 5.44 Dist::Zilla       dzil, on a perl bead downloaded
-  bead tool install App::Sqitch --with DBD::Pg    sqitch, with a database driver
-  bead tool install --pure-perl App::cpm          cpm, with no compiled XS";
+  caravan tool install App::Ack                      ack
+  caravan tool install Perl::Tidy                    perltidy
+  caravan tool install --perl 5.44 Dist::Zilla       dzil, on a perl caravan downloaded
+  caravan tool install App::Sqitch --with DBD::Pg    sqitch, with a database driver
+  caravan tool install --pure-perl App::cpm          cpm, with no compiled XS";
 
 pub(crate) const TOOL_UPGRADE_LONG: &str = "Install the newest releases the tools allow, and switch their commands over.
 
 Name a tool by its module (App::Ack), its distribution (ack) or one of its
-commands. bead builds the new environment before the commands switch to it, so a
-failed upgrade leaves the tool as it was. A tool stays on its perl unless --perl
-names another.";
+commands. Caravan builds the new environment before the commands switch to it,
+so a failed upgrade leaves the tool as it was. A tool stays on its perl unless
+--perl names another.";
 
 pub(crate) const TOOL_UPGRADE_EXAMPLES: &str = "Examples:
-  bead tool upgrade ack
-  bead tool upgrade --all
-  bead tool upgrade --all --perl 5.44   Move every tool to perl 5.44";
+  caravan tool upgrade ack
+  caravan tool upgrade --all
+  caravan tool upgrade --all --perl 5.44   Move every tool to perl 5.44";
 
 #[cfg(test)]
 mod tests {
-    /// The most lines `bead CMD -h` may print, so it fits a terminal
+    /// The most lines `caravan CMD -h` may print, so it fits a terminal
     const SHORT_HELP_LINES: usize = 25;
-    /// `bead -h`, which lists every command too
+    /// `caravan -h`, which lists every command too
     const TOP_HELP_LINES: usize = 35;
 
     #[test]
@@ -1299,20 +1303,20 @@ mod tests {
         for (path, _) in super::pages().into_iter().filter(|(p, _)| !p.is_empty()) {
             let p: Vec<&str> = path.iter().map(String::as_str).collect();
             let short = super::render(&p, false);
-            assert!(short.contains("Usage: bead "), "{p:?}: {short}");
+            assert!(short.contains("Usage: caravan "), "{p:?}: {short}");
             let n = short.lines().count();
             if n > SHORT_HELP_LINES {
-                long.push(format!("bead {} -h: {n} lines", p.join(" ")));
+                long.push(format!("caravan {} -h: {n} lines", p.join(" ")));
             }
             let mut root = super::command();
             assert!(super::find(&mut root, &p).unwrap().get_long_about().is_some(), "{p:?} has no long_about: --help would print the short help");
             let full = super::render(&p, true);
             assert!(full.len() >= short.len(), "{p:?}");
         }
-        // bead -h lists the commands
+        // caravan -h lists the commands
         let n = super::render(&[], false).lines().count();
         if n > TOP_HELP_LINES {
-            long.push(format!("bead -h: {n} lines"));
+            long.push(format!("caravan -h: {n} lines"));
         }
         assert!(long.is_empty(), "{long:#?}");
     }
@@ -1326,7 +1330,7 @@ mod tests {
 
     #[test]
     fn every_command_has_a_man_page() {
-        let dir = std::env::temp_dir().join(format!("bead-man-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-man-{}", std::process::id()));
         let files = super::generate_man(&dir).unwrap();
         let names: Vec<String> = files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
         for f in &files {
@@ -1335,33 +1339,33 @@ mod tests {
         }
         let root = super::command();
         for cmd in root.get_subcommands().filter(|c| super::has_page(c)) {
-            assert!(names.contains(&format!("bead-{}.1", cmd.get_name())), "{}", cmd.get_name());
+            assert!(names.contains(&format!("caravan-{}.1", cmd.get_name())), "{}", cmd.get_name());
             for sub in cmd.get_subcommands().filter(|c| super::has_page(c)) {
-                assert!(names.contains(&format!("bead-{}-{}.1", cmd.get_name(), sub.get_name())), "{} {}", cmd.get_name(), sub.get_name());
+                assert!(names.contains(&format!("caravan-{}-{}.1", cmd.get_name(), sub.get_name())), "{} {}", cmd.get_name(), sub.get_name());
             }
         }
         // the public commands, listed here and not taken from the parser, so a command
         // hidden by mistake fails
-        let mut want: Vec<String> = ["bead.1", "bead-toml.5", "bead-env.7"].map(String::from).to_vec();
+        let mut want: Vec<String> = ["caravan.1", "caravan-toml.5", "caravan-env.7"].map(String::from).to_vec();
         for c in ["add", "audit", "diff", "exec", "info", "init", "install", "list", "look", "package", "remove", "run", "test-deps", "tree", "update", "lib", "perl", "tool"] {
-            want.push(format!("bead-{c}.1"));
+            want.push(format!("caravan-{c}.1"));
         }
         for (c, subs) in [("lib", &["info", "install", "list", "look", "uninstall"][..]), ("perl", &["find", "install", "list", "pin", "uninstall"]), ("tool", &["install", "list", "uninstall", "upgrade"])] {
-            want.extend(subs.iter().map(|s| format!("bead-{c}-{s}.1")));
+            want.extend(subs.iter().map(|s| format!("caravan-{c}-{s}.1")));
         }
         let (mut got, mut want) = (names.clone(), want);
         got.sort();
         want.sort();
         assert_eq!(got, want);
         assert!(!names.iter().any(|n| ["cpanm", "cpm", "carmel", "carton", "debug", "generate", "help"].iter().any(|f| n.contains(f))), "{names:?}");
-        let add = std::fs::read_to_string(dir.join("man1/bead-add.1")).unwrap();
+        let add = std::fs::read_to_string(dir.join("man1/caravan-add.1")).unwrap();
         assert!(add.contains(".SH EXAMPLES") && add.contains("cooldown") && add.contains("SEE ALSO"), "{add}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn usage_and_options_of_own_parsers() {
-        assert_eq!(super::usage(&["add"]), "Usage: bead add [OPTIONS] <MODULE>...");
+        assert_eq!(super::usage(&["add"]), "Usage: caravan add [OPTIONS] <MODULE>...");
         assert!(super::options(&["add"]).contains(&"--dev".to_string()));
         assert!(super::options(&["test-deps"]).contains(&"--quiet".to_string()));
         assert!(super::options(&["perl", "list"]).contains(&"--available".to_string()));

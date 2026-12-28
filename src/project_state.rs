@@ -1,7 +1,7 @@
-//! Whether a project's install in `.bead/` matches what it was made from: `bead run`
-//! installs first when it doesn't; `bead exec` only says so. `.bead/env.json` records the
+//! Whether a project's install in `.caravan/` matches what it was made from: `caravan run`
+//! installs first when it doesn't; `caravan exec` only says so. `.caravan/env.json` records the
 //! inputs (the cpanfile's and cpanfile.snapshot's sha256), the perl, the builds on @INC and
-//! the feature selection; nothing else is kept. Installs take `.bead/lock`, so concurrent
+//! the feature selection; nothing else is kept. Installs take `.caravan/lock`, so concurrent
 //! runs build once, and env.json is written last, so a run never sees a half-built install.
 //!
 //! A project may have several cpanfiles (`--cpanfile FILE`): each has
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// The cpanfile named for this run (`--cpanfile FILE`), made absolute against the directory
-/// bead was started in
+/// caravan was started in
 static NAMED: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// a script's or a tool's environment: its own cpanfile, not the one named
 static IGNORE_NAMED: AtomicBool = AtomicBool::new(false);
@@ -70,8 +70,8 @@ pub(crate) fn ignore_named() {
 pub(crate) struct Project {
     pub cpanfile: PathBuf,
     pub snapshot: PathBuf,
-    /// what `bead install` writes for this cpanfile and `bead exec` reads: env.json and
-    /// Bead/Setup.pm. `.bead/` for the root's `cpanfile`, `.bead/projects/<id>/` for another.
+    /// what `caravan install` writes for this cpanfile and `caravan exec` reads: env.json and
+    /// Caravan/Setup.pm. `.caravan/` for the root's `cpanfile`, `.caravan/projects/<id>/` for another.
     pub state: PathBuf,
     /// the cpanfile as the project names it: its path from the root ("cpanfile.dev"), or its
     /// absolute path when it's elsewhere
@@ -79,7 +79,7 @@ pub(crate) struct Project {
     pub default: bool,
 }
 
-/// `<root>/.bead/projects/<id>`: the cpanfile's path from the root with `%` and `/` escaped,
+/// `<root>/.caravan/projects/<id>`: the cpanfile's path from the root with `%` and `/` escaped,
 /// so two cpanfiles never share one and the name says which it is
 pub(crate) fn state_id(name: &str) -> String {
     name.replace('%', "%25").replace('/', "%2F")
@@ -108,7 +108,7 @@ fn sha(p: &Path) -> Option<String> {
 }
 
 /// What env.json's `inputs` holds: the sha256 of the cpanfile and cpanfile.snapshot (null
-/// for none) the install was made from: `snapshot`, the one `bead install` is about to
+/// for none) the install was made from: `snapshot`, the one `caravan install` is about to
 /// write, or the one there.
 pub(crate) fn inputs_with(ctx: &Ctx, snapshot: Option<&[u8]>) -> serde_json::Value {
     let p = ctx.project();
@@ -121,7 +121,7 @@ pub(crate) fn inputs_with(ctx: &Ctx, snapshot: Option<&[u8]>) -> serde_json::Val
 }
 
 /// env.json's `version`: raised when what it records for exec changes meaning, so an install
-/// from an older bead is installed again (`Stale::Older`). 2: `hide_inc` has the vendor dirs.
+/// from an older caravan is installed again (`Stale::Older`). 2: `hide_inc` has the vendor dirs.
 /// 3: a pin this perl's core has newer is left to core. 4: a module of an extension this perl
 /// was built without (DB_File) isn't counted as core, so it's installed.
 pub(crate) const ENV_VERSION: u64 = 4;
@@ -135,9 +135,9 @@ pub(crate) fn read_env(ctx: &Ctx) -> Option<serde_json::Value> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Stale {
     NotInstalled,
-    /// env.json from a bead that didn't record its inputs
+    /// env.json from a caravan that didn't record its inputs
     Unrecorded,
-    /// env.json from a bead whose @INC isolation was another (`ENV_VERSION`): its `hide_inc`
+    /// env.json from a caravan whose @INC isolation was another (`ENV_VERSION`): its `hide_inc`
     /// may leave dirs on @INC that this one takes off
     Older,
     Cpanfile,
@@ -147,10 +147,10 @@ pub(crate) enum Stale {
     Perl(String, String),
     /// a build on @INC or PATH is gone from the artifact repository
     Build(String),
-    /// the install inherited its features, and bead.toml now selects others
+    /// the install inherited its features, and caravan.toml now selects others
     Features,
-    /// the install inherited pure-Perl builds or compiled ones, and the shell, BEAD_PURE_PERL
-    /// or bead.toml now asks for the other (true: pure-Perl now; and what asks)
+    /// the install inherited pure-Perl builds or compiled ones, and the shell, CARAVAN_PURE_PERL
+    /// or caravan.toml now asks for the other (true: pure-Perl now; and what asks)
     PurePerl(bool, &'static str),
     /// lock-test-deps isn't what the last install had (true: on now)
     LockTestDeps(bool),
@@ -161,7 +161,7 @@ impl Stale {
         let snap = ctx.project().snapshot_name();
         match self {
             Stale::NotInstalled => "the project isn't installed yet".into(),
-            Stale::Unrecorded | Stale::Older => "its env.json is from an older bead".into(),
+            Stale::Unrecorded | Stale::Older => "its env.json is from an older caravan".into(),
             Stale::Cpanfile => "the cpanfile changed since the last install".into(),
             Stale::Snapshot(true) => format!("{snap} changed since the last install"),
             Stale::Snapshot(false) => format!("there's no {snap}"),
@@ -179,7 +179,7 @@ impl Stale {
 
 /// Whether env.json matches the cpanfile, the snapshot, the perl that would run (`perl`;
 /// exec has its own warning for that) and the artifact repository. Cheap enough for every
-/// `bead exec`: two file hashes and a stat per build; the perl is probed only when its path
+/// `caravan exec`: two file hashes and a stat per build; the perl is probed only when its path
 /// changed, and the cpanfile is never evaluated (env.json records its `requires 'perl'`).
 pub(crate) fn check(ctx: &Ctx, env: Option<&serde_json::Value>, perl: bool) -> Option<Stale> {
     let p = ctx.project();
@@ -228,7 +228,7 @@ pub(crate) fn check(ctx: &Ctx, env: Option<&serde_json::Value>, perl: bool) -> O
 }
 
 /// env.json's record of the cpanfile's `requires 'perl'`: Some(None) for none; None from a
-/// bead that didn't record it
+/// caravan that didn't record it
 fn requires_in(env: &serde_json::Value) -> Option<Option<&str>> {
     let r = env["perl"].get("requires")?;
     if r.is_null() { Some(None) } else { r.as_str().map(Some) }
@@ -245,8 +245,8 @@ pub(crate) fn recorded_requires_perl(ctx: &Ctx, env: &serde_json::Value) -> Opti
     requires_in(env).map(|r| r.map(String::from))
 }
 
-/// Whether env.json's features were inherited (from bead.toml, or none by default) and
-/// bead.toml now selects others; an explicit selection stays as chosen
+/// Whether env.json's features were inherited (from caravan.toml, or none by default) and
+/// caravan.toml now selects others; an explicit selection stays as chosen
 fn inherited_features_changed(ctx: &Ctx, env: &serde_json::Value) -> bool {
     let (mut had, explicit) = crate::project::recorded_features(env);
     if explicit {
@@ -259,7 +259,7 @@ fn inherited_features_changed(ctx: &Ctx, env: &serde_json::Value) -> bool {
     had != now
 }
 
-/// `bead exec`: what it says when the install doesn't match (it never installs). The perl
+/// `caravan exec`: what it says when the install doesn't match (it never installs). The perl
 /// has its own warning (warn_other_perl); an env.json without inputs says nothing.
 pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
     if ctx.prepared {
@@ -273,7 +273,7 @@ pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
         Some(Stale::Features) => format!("{} have changed", ctx.features_source()),
         Some(Stale::Older) => {
             let flag = p.flag();
-            eprintln!("! {} is from an older bead, which may have left more of the system perl's dirs on @INC or counted as core a module this perl was built without; run `bead install{flag}` (or `bead run{flag}`, which installs first) to update it.", p.env_json().strip_prefix(ctx.root()).map_or_else(|_| p.env_json(), Path::to_path_buf).display());
+            eprintln!("! {} is from an older caravan, which may have left more of the system perl's dirs on @INC or counted as core a module this perl was built without; run `caravan install{flag}` (or `caravan run{flag}`, which installs first) to update it.", p.env_json().strip_prefix(ctx.root()).map_or_else(|_| p.env_json(), Path::to_path_buf).display());
             return;
         }
         Some(Stale::PurePerl(true, from)) => format!("{} asks for pure-Perl builds", crate::context::pure_perl_source(from)),
@@ -283,18 +283,18 @@ pub(crate) fn warn_exec(ctx: &Ctx, env: &serde_json::Value) {
         _ => return,
     };
     let flag = p.flag();
-    eprintln!("! {what} since the last `bead install{flag}`; run it (or `bead run{flag}`, which installs first) to pick up the changes.");
+    eprintln!("! {what} since the last `caravan install{flag}`; run it (or `caravan run{flag}`, which installs first) to pick up the changes.");
 }
 
-/// `bead run` in a project: install first, as `bead install` does (the snapshot's versions,
+/// `caravan run` in a project: install first, as `caravan install` does (the snapshot's versions,
 /// the last feature selection), when the install doesn't match the project. `frozen`: the
-/// snapshot must be there and stay as it is (`bead install --frozen`); builds still run.
+/// snapshot must be there and stay as it is (`caravan install --frozen`); builds still run.
 pub fn prepare_run(ctx: &Ctx, frozen: bool) -> Result<(), ExitCode> {
-    install_if_stale(ctx, frozen, "bead run")
+    install_if_stale(ctx, frozen, "caravan run")
 }
 
-/// Install the project first when the install doesn't match it, for `cmd` (`bead run`, and
-/// `bead test-deps` with lock-test-deps), which says why
+/// Install the project first when the install doesn't match it, for `cmd` (`caravan run`, and
+/// `caravan test-deps` with lock-test-deps), which says why
 pub(crate) fn install_if_stale(ctx: &Ctx, frozen: bool, cmd: &str) -> Result<(), ExitCode> {
     if check(ctx, read_env(ctx).as_ref(), true).is_none() {
         return Ok(());
@@ -310,10 +310,10 @@ pub(crate) fn install_if_stale(ctx: &Ctx, frozen: bool, cmd: &str) -> Result<(),
     let (snap, flag) = (p.snapshot_name(), p.flag());
     let has_snapshot = p.snapshot.exists();
     if frozen && !has_snapshot {
-        eprintln!("error: {cmd} --frozen installs {snap}'s versions, and there's none here. Run `bead install{flag}` first, and commit the snapshot");
+        eprintln!("error: {cmd} --frozen installs {snap}'s versions, and there's none here. Run `caravan install{flag}` first, and commit the snapshot");
         return Err(ExitCode::from(1));
     }
-    // the last explicit selection, else what bead.toml selects now
+    // the last explicit selection, else what caravan.toml selects now
     let features = match env.as_ref().map(crate::project::recorded_features) {
         Some((f, true)) => f,
         _ => ctx.inherited_features().0,
@@ -337,16 +337,16 @@ pub(crate) fn install_if_stale(ctx: &Ctx, frozen: bool, cmd: &str) -> Result<(),
     Ok(())
 }
 
-/// Each project's `.bead/lock` this process holds: the file, and how many hold it. flock(2)
+/// Each project's `.caravan/lock` this process holds: the file, and how many hold it. flock(2)
 /// locks belong to an open file, so a second open in the same process would wait on itself.
-/// A process can hold more than one project's (`bead run --with`'s environment, inside the
+/// A process can hold more than one project's (`caravan run --with`'s environment, inside the
 /// project's install).
 static LOCKS: Mutex<Vec<(PathBuf, crate::atomic::FileLock, usize)>> = Mutex::new(Vec::new());
 
 /// Holds a project's lock until dropped.
 pub(crate) struct Guard(PathBuf);
 
-/// Take the project's `.bead/lock` (made if needed), waiting for another bead's install to finish.
+/// Take the project's `.caravan/lock` (made if needed), waiting for another caravan's install to finish.
 pub(crate) fn lock(ctx: &Ctx) -> std::io::Result<Guard> {
     let dir = ctx.in_root(PROJECT_STATE_DIR);
     let path = std::path::absolute(dir.join("lock")).unwrap_or_else(|_| dir.join("lock"));
@@ -356,7 +356,7 @@ pub(crate) fn lock(ctx: &Ctx) -> std::io::Result<Guard> {
         return Ok(Guard(path));
     }
     std::fs::create_dir_all(&dir)?;
-    let f = crate::atomic::FileLock::take_or(&path, || eprintln!("bead: waiting for another bead to finish installing this project"))?;
+    let f = crate::atomic::FileLock::take_or(&path, || eprintln!("caravan: waiting for another caravan to finish installing this project"))?;
     held.push((path.clone(), f, 1));
     Ok(Guard(path))
 }

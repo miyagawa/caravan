@@ -1,5 +1,5 @@
 [package]
-name = "bead-fuzz"
+name = "caravan-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -10,10 +10,10 @@ cargo-fuzz = true
 # its own workspace: the main crate's builds and tests don't see it
 [workspace]
 
-# bead is a binary crate, so its sources are built here as a library, under cargo-fuzz's
+# caravan is a binary crate, so its sources are built here as a library, under cargo-fuzz's
 # `--cfg fuzzing`, with the entry points in src/fuzz.rs
 [lib]
-name = "bead"
+name = "caravan"
 path = "../src/main.rs"
 
 [dependencies]
@@ -142,8 +142,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "bead_toml"
-path = "fuzz_targets/bead_toml.rs"
+name = "caravan_toml"
+path = "fuzz_targets/caravan_toml.rs"
 test = false
 doc = false
 bench = false

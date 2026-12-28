@@ -1,4 +1,4 @@
-//! `bead lib`: modules outside a project, installed into a perl's site library or a
+//! `caravan lib`: modules outside a project, installed into a perl's site library or a
 //! local::lib. Builds come from the artifact repository through `install_with`; the
 //! destination sets the policy: which perl, where the modules go, what counts as installed
 //! already, and what happens when that place isn't writable.
@@ -16,7 +16,7 @@ pub(crate) enum LibCommand {
     /// Install modules and their dependencies into a perl's site library or a local::lib
     #[command(long_about = crate::help::LIB_INSTALL_LONG, after_long_help = crate::help::LIB_INSTALL_EXAMPLES)]
     Install(LibInstallArgs),
-    /// Describe the release of a module that bead lib install would pick, and what's installed
+    /// Describe the release of a module that caravan lib install would pick, and what's installed
     #[command(long_about = crate::help::LIB_INFO_LONG, after_long_help = crate::help::LIB_INFO_EXAMPLES)]
     Info(LibInfoArgs),
     /// List the distributions installed in a perl's site library or a local::lib
@@ -199,7 +199,7 @@ impl LibInstallArgs {
     }
 }
 
-/// Where `bead lib` puts modules, and what besides that counts as installed
+/// Where `caravan lib` puts modules, and what besides that counts as installed
 #[derive(Clone, Debug)]
 pub(crate) enum Dest {
     /// the perl's site library (installsitelib and friends)
@@ -248,7 +248,7 @@ impl Dest {
     }
 }
 
-/// The shell's values of the variables `bead lib` ignores, as they were before it removed them
+/// The shell's values of the variables `caravan lib` ignores, as they were before it removed them
 #[derive(Default)]
 struct ShellEnv {
     perl5lib: Option<String>,
@@ -260,13 +260,13 @@ struct ShellEnv {
 static SHELL: std::sync::OnceLock<ShellEnv> = std::sync::OnceLock::new();
 
 /// Take PERL5LIB, PERL_MM_OPT, PERL_MB_OPT and PERL_LOCAL_LIB_ROOT out of the environment, so
-/// neither the installed-module checks, the perl's @INC as bead reads it, nor the builds see
+/// neither the installed-module checks, the perl's @INC as caravan reads it, nor the builds see
 /// another library (or install into one). Must run before any thread starts.
 fn isolate_env() {
     let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let _ = SHELL.set(ShellEnv { perl5lib: get("PERL5LIB"), local_lib_root: get("PERL_LOCAL_LIB_ROOT"), pure_perl: crate::context::shell_pure_perl().is_some() });
     for k in ["PERL5LIB", "PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT"] {
-        // SAFETY: `bead lib` calls this first, while bead has a single thread.
+        // SAFETY: `caravan lib` calls this first, while caravan has a single thread.
         unsafe { std::env::remove_var(k) };
     }
 }
@@ -372,7 +372,7 @@ fn install(a: LibInstallArgs) -> ExitCode {
     crate::lib_install::install_with(ia, crate::lib_install::InstallExtra { dest, use_install_command: a.use_install_command, indexes, pure_perl, dev: a.dev })
 }
 
-/// `bead lib look`: the engine's look (cpanm --look) for one target, with the perl, the
+/// `caravan lib look`: the engine's look (cpanm --look) for one target, with the perl, the
 /// indexes and --dev as `lib install` takes them
 fn look(a: LibLookArgs) -> ExitCode {
     let ia = crate::lib_install::InstallArgs {
@@ -392,7 +392,7 @@ fn look(a: LibLookArgs) -> ExitCode {
 }
 
 /// `--dev` takes developer releases from MetaCPAN, which a default index other than public
-/// CPAN (`--default-index`, BEAD_DEFAULT_INDEX, bead.toml) leaves out: say it does nothing,
+/// CPAN (`--default-index`, CARAVAN_DEFAULT_INDEX, caravan.toml) leaves out: say it does nothing,
 /// as cpanm does for --mirror-only (cpanminus #340)
 fn warn_dev_unused(dev: bool, indexes: Option<&crate::indexes::IndexSet>) {
     if dev && indexes.is_some_and(|s| s.replaces_cpan()) && !crate::event::errors_only() {
@@ -412,24 +412,24 @@ fn usage_error(path: &[&str], msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Before building: say which perl and where, and refuse what bead lib won't do. `Err`: the
+/// Before building: say which perl and where, and refuse what caravan lib won't do. `Err`: the
 /// exit code to stop with.
 pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl: bool, install_nothing: bool) -> Result<(), ExitCode> {
     let where_ = dest.describe(layout);
     if let Some(dir) = dest.dir() {
-        for mark in [".bead-rollout", ".carmel"] {
+        for mark in [".caravan-rollout", ".carmel"] {
             if dir.join(mark).exists() {
-                crate::print_error(format!("{} is a project's local::lib copy ({mark}): the project's next `bead install` or rollout\nreplaces it, and what bead lib adds would be lost. Pick another directory.", dir.display()));
+                crate::print_error(format!("{} is a project's local::lib copy ({mark}): the project's next `caravan install` or rollout\nreplaces it, and what caravan lib adds would be lost. Pick another directory.", dir.display()));
                 return Err(ExitCode::from(2));
             }
         }
     }
     if crate::platform::is_root() {
-        let home = crate::bead_home();
+        let home = crate::caravan_home();
         let owner = std::fs::metadata(&home).ok().map(|m| crate::platform::owned_by_root(&m));
         if std::env::var_os("SUDO_USER").is_some() && owner.is_some_and(|root| !root) {
             crate::print_error(format!(
-                "bead lib is running under sudo, and {} belongs to another user:\nroot-owned builds would end up in their artifact repository. Run bead as that user,\nwith -l DIR or a perl you can write to (bead perl install), or set BEAD_HOME for root.",
+                "caravan lib is running under sudo, and {} belongs to another user:\nroot-owned builds would end up in their artifact repository. Run caravan as that user,\nwith -l DIR or a perl you can write to (caravan perl install), or set CARAVAN_HOME for root.",
                 home.display()
             ));
             return Err(ExitCode::from(2));
@@ -438,7 +438,7 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
     }
     if !layout.writable() && !install_nothing {
         crate::print_error(format!(
-            "can't write to {} (the site library of {})\nInstall into a local::lib, or into a perl of your own:\n  bead lib install -l ~/perl5 MODULE\n  bead perl install 5.44 && bead lib install --perl 5.44 MODULE",
+            "can't write to {} (the site library of {})\nInstall into a local::lib, or into a perl of your own:\n  caravan lib install -l ~/perl5 MODULE\n  caravan perl install 5.44 && caravan lib install --perl 5.44 MODULE",
             where_,
             perl.path.display()
         ));
@@ -454,8 +454,8 @@ pub(crate) fn preflight(dest: &Dest, perl: &Perl, layout: &Layout, explicit_perl
     if let Some(root) = shell().local_lib_root.as_deref().and_then(|r| r.split(crate::platform::PATH_SEP).find(|s| !s.is_empty()))
         && dest.dir() != Some(Path::new(root))
     {
-        eprintln!("! Your shell's local::lib {root} (PERL_LOCAL_LIB_ROOT) isn't used: bead lib installs into {where_}.");
-        eprintln!("! To install there: bead lib install -l {root} MODULE");
+        eprintln!("! Your shell's local::lib {root} (PERL_LOCAL_LIB_ROOT) isn't used: caravan lib installs into {where_}.");
+        eprintln!("! To install there: caravan lib install -l {root} MODULE");
     }
     Ok(())
 }
@@ -530,7 +530,7 @@ struct Record {
     packlist: Option<PathBuf>,
 }
 
-/// The destination's distributions: `.meta/*/install.json` (cpanm's and bead's) and
+/// The destination's distributions: `.meta/*/install.json` (cpanm's and caravan's) and
 /// `auto/**/.packlist` (ExtUtils::Install's) under its arch directory
 fn records(layout: &Layout) -> Vec<Record> {
     let mut out: BTreeMap<String, Record> = BTreeMap::new();
@@ -576,7 +576,7 @@ fn records(layout: &Layout) -> Vec<Record> {
 }
 
 /// The install record of the dist that provides `module` in a destination: its kind
-/// (`install.json`, bead's and cpanm's, or `packlist`) and its Dist-1.0 when the record says
+/// (`install.json`, caravan's and cpanm's, or `packlist`) and its Dist-1.0 when the record says
 pub(crate) fn record_of(layout: &Layout, module: &str) -> Option<(&'static str, Option<String>)> {
     let r = records(layout).into_iter().find(|r| r.name == module || r.provides.iter().any(|p| p == module))?;
     let kind = if !r.meta.is_empty() { "install.json" } else { "packlist" };
@@ -672,9 +672,9 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
             let file = format!("{}.pm", m.replace("::", "/"));
             let core = [perl.cfg("privlibexp"), perl.cfg("archlibexp")].iter().filter(|d| !d.is_empty()).any(|d| Path::new(d).join(&file).is_file());
             if core {
-                crate::print_error(format!("{m} is part of perl itself (core): bead lib uninstall removes only what was installed into {where_}"));
+                crate::print_error(format!("{m} is part of perl itself (core): caravan lib uninstall removes only what was installed into {where_}"));
             } else if [&layout.arch, &layout.lib].iter().any(|d| d.join(&file).is_file()) {
-                crate::print_error(format!("{m} is in {where_}, but with no .packlist: bead can't tell which files are its"));
+                crate::print_error(format!("{m} is in {where_}, but with no .packlist: caravan can't tell which files are its"));
             } else {
                 crate::print_error(format!("{m} isn't installed in {where_}"));
             }
@@ -683,7 +683,7 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
         };
         let label = r.dist.clone().unwrap_or_else(|| r.name.clone());
         let Some(packlist) = &r.packlist else {
-            crate::print_error(format!("{label} in {where_} has no .packlist: bead can't tell which files are its"));
+            crate::print_error(format!("{label} in {where_} has no .packlist: caravan can't tell which files are its"));
             ok = false;
             continue;
         };
@@ -759,7 +759,7 @@ fn uninstall(dest: &Dest, perl: &Perl, modules: &[String], dry_run: bool) -> any
         }
     }
     if !dry_run && ok {
-        eprintln!("Dependencies stay installed: bead lib uninstall doesn't check what else uses a distribution or remove what it needed.");
+        eprintln!("Dependencies stay installed: caravan lib uninstall doesn't check what else uses a distribution or remove what it needed.");
     }
     Ok(ok)
 }
@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn packlist_attributes() {
-        let dir = std::env::temp_dir().join(format!("bead-packlist-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-packlist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join(".packlist");
         std::fs::write(&p, "/a/b/Foo.pm\n/a/bin/foo type=file\n/a/b/with space.pm\n/a/lnk type=link from=/x\n\n").unwrap();
@@ -790,7 +790,7 @@ mod tests {
     // a -Duserelocatableinc perl's packlist, read after the perl moved from /old to <root>/new
     #[test]
     fn packlist_relocate_as() {
-        let root = std::env::temp_dir().join(format!("bead-packlist-reloc-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("caravan-packlist-reloc-{}", std::process::id()));
         let p = root.join("new/lib/site_perl/5.36.0/darwin-2level/auto/Hash/MultiValue/.packlist");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(

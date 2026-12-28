@@ -1,4 +1,4 @@
-//! A run's work directory under `~/.bead/work`, and its logs: build.log and a log for each
+//! A run's work directory under `~/.caravan/work`, and its logs: build.log and a log for each
 //! dist it builds.
 
 use super::*;
@@ -155,7 +155,7 @@ mod tests {
     /// two engine runs of one process in the same second get a work directory each
     #[test]
     fn work_dirs_in_the_same_second_differ() {
-        let w = std::env::temp_dir().join(format!("bead-workdir-{}", std::process::id()));
+        let w = std::env::temp_dir().join(format!("caravan-workdir-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&w);
         let a = new_work_dir(&w, 1000).unwrap();
         let b = new_work_dir(&w, 1000).unwrap();
@@ -185,7 +185,7 @@ mod tests {
     /// the same, one that differs only in case, and "build" each get a new one
     #[test]
     fn dist_log_files_never_clash() {
-        let w = std::env::temp_dir().join(format!("bead-distlogs-{}", std::process::id()));
+        let w = std::env::temp_dir().join(format!("caravan-distlogs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&w);
         std::fs::create_dir_all(&w).unwrap();
         std::fs::write(w.join("build.log"), "run").unwrap();

@@ -70,8 +70,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
-          name: bead-linux
-          path: target/release/bead
+          name: caravan-linux
+          path: target/release/caravan
           retention-days: 1
       - run: cargo clippy --release -- -D warnings
       - run: cargo test --release
@@ -100,30 +100,30 @@ jobs:
         if: ${{ !cancelled() }}
         run: tests/bin/prove cpanm -- -j4 -r t
         env:
-          BEAD_GITHUB_TOKEN: ${{ github.token }}
+          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
           # a site-lib test with no scratch perl fails instead of skipping
-          BEAD_TEST_REQUIRE_SCRATCH_PERL: 1
+          CARAVAN_TEST_REQUIRE_SCRATCH_PERL: 1
       - name: tests/bin/prove carmel
         if: ${{ !cancelled() }}
         run: tests/bin/prove carmel -- -j4 -r t
         env:
-          BEAD_GITHUB_TOKEN: ${{ github.token }}
+          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
       - name: tests/bin/prove carton
         if: ${{ !cancelled() }}
         run: tests/bin/prove carton -- -j4 -r t
         env:
-          BEAD_GITHUB_TOKEN: ${{ github.token }}
+          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
       - name: tests/bin/prove cpm
         if: ${{ !cancelled() }}
         run: tests/bin/prove cpm -- -j4 -r t
         env:
-          # bead perl install asks GitHub's API for relocatable-perl releases
-          BEAD_GITHUB_TOKEN: ${{ github.token }}
-      - name: tests/bin/prove bead
+          # caravan perl install asks GitHub's API for relocatable-perl releases
+          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
+      - name: tests/bin/prove caravan
         if: ${{ !cancelled() }}
-        run: tests/bin/prove bead -- -j4 -r t
+        run: tests/bin/prove caravan -- -j4 -r t
         env:
-          BEAD_GITHUB_TOKEN: ${{ github.token }}
+          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
       - name: build logs of failed installs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -165,11 +165,11 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo test --release
         if: ${{ !cancelled() }}
-      - run: target\release\bead.exe --version
+      - run: target\release\caravan.exe --version
         if: ${{ !cancelled() }}
       # -L: only perl's core modules count as installed, so Moo and the three pure-Perl
       # dists it needs are built here whatever Strawberry bundles
-      - run: target\release\bead.exe lib install -L local Moo
+      - run: target\release\caravan.exe lib install -L local Moo
         if: ${{ !cancelled() }}
       - name: Moo loads from local
         if: ${{ !cancelled() }}
@@ -180,14 +180,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-logs-windows
-          path: ~/.bead/work/*/*.log
+          path: ~/.caravan/work/*/*.log
           if-no-files-found: ignore
           include-hidden-files: true
 
-  # The carmel, cpm and bead suites on the oldest supported perl and the newest, with the
+  # The carmel, cpm and caravan suites on the oldest supported perl and the newest, with the
   # test job's build (no Rust toolchain here). It runs when that job's suites fail too.
   perls:
-    name: carmel, cpm and bead suites on perl ${{ matrix.perl }}
+    name: carmel, cpm and caravan suites on perl ${{ matrix.perl }}
     needs: test
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -197,12 +197,12 @@ jobs:
         perl: ["5.24", "latest"]
     steps:
       - uses: actions/checkout@v4
-      # where tests/lib/Bead/Test.pm looks for it
+      # where tests/lib/Caravan/Test.pm looks for it
       - uses: actions/download-artifact@v4
         with:
-          name: bead-linux
+          name: caravan-linux
           path: target/release
-      - run: chmod +x target/release/bead
+      - run: chmod +x target/release/caravan
       - uses: shogo82148/actions-setup-perl@v1
         id: perl
         with:
@@ -222,17 +222,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: tests/bin/prove carmel -- -j4 -r t
         env:
-          BEAD_GITHUB_TOKEN: ${{ github.token }}
+          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
       - name: tests/bin/prove cpm
         if: ${{ !cancelled() }}
         run: tests/bin/prove cpm -- -j4 -r t
         env:
-          BEAD_GITHUB_TOKEN: ${{ github.token }}
-      - name: tests/bin/prove bead
+          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
+      - name: tests/bin/prove caravan
         if: ${{ !cancelled() }}
-        run: tests/bin/prove bead -- -j4 -r t
+        run: tests/bin/prove caravan -- -j4 -r t
         env:
-          BEAD_GITHUB_TOKEN: ${{ github.token }}
+          CARAVAN_GITHUB_TOKEN: ${{ github.token }}
       - name: build logs of failed installs
         if: failure()
         uses: actions/upload-artifact@v4

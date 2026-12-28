@@ -1,4 +1,4 @@
-//! `bead lib info TARGET`: the release `bead lib install TARGET` would pick, and what the
+//! `caravan lib info TARGET`: the release `caravan lib install TARGET` would pick, and what the
 //! perl's site library or the local::lib has of it.
 //!
 //! The release comes from the indexes as `lib install` asks them. Its abstract, license and
@@ -24,10 +24,10 @@ pub(crate) struct Args {
     pub json: bool,
 }
 
-/// The module and the version asked for; Err: what `bead lib info` takes instead
+/// The module and the version asked for; Err: what `caravan lib info` takes instead
 fn target(arg: &str) -> Result<(String, Option<String>), String> {
     use crate::target::Target;
-    const TAKES: &str = "bead lib info takes a module and a version; bead lib look SOURCE unpacks a source";
+    const TAKES: &str = "caravan lib info takes a module and a version; caravan lib look SOURCE unpacks a source";
     match crate::target::parse_lib(arg) {
         Ok(Target::Module { name, version }) => Ok((name, version)),
         Ok(_) => Err(format!("{arg} is a source. {TAKES}")),
@@ -40,16 +40,16 @@ fn target(arg: &str) -> Result<(String, Option<String>), String> {
     }
 }
 
-/// Inside a project whose bead.toml or cpanfile sets indexes: say they don't apply here, so
+/// Inside a project whose caravan.toml or cpanfile sets indexes: say they don't apply here, so
 /// a private module's name isn't sent to public CPAN unnoticed. The cpanfile is read as
-/// text for its `mirror` lines, never run: `bead lib` runs no code of the project's.
+/// text for its `mirror` lines, never run: `caravan lib` runs no code of the project's.
 fn project_indexes_note(module: &str) {
     let Some(root) = crate::find_project() else { return };
-    let toml = crate::bead_toml::load(&root).ok().flatten();
+    let toml = crate::caravan_toml::load(&root).ok().flatten();
     let mirror_line = |l: &str| l.trim_start().strip_prefix("mirror").is_some_and(|rest| rest.starts_with([' ', '\t', '(', '\'', '"']));
     let in_cpanfile = std::fs::read_to_string(root.join("cpanfile")).is_ok_and(|text| text.lines().any(mirror_line));
     if in_cpanfile || crate::indexes::project_sets(toml.as_ref()) {
-        eprintln!("note: this project's indexes don't apply to bead lib: {module} is looked up on public CPAN. --default-index URL keeps names off public services; bead info {module} shows the project's pin.");
+        eprintln!("note: this project's indexes don't apply to caravan lib: {module} is looked up on public CPAN. --default-index URL keeps names off public services; caravan info {module} shows the project's pin.");
     }
 }
 
@@ -66,7 +66,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
         Ok(p) => p,
         Err(e) => return fail(format!("{e:#}")),
     };
-    // BEAD_TEST_SITE_DIR stands in for the site library: the real one doesn't count
+    // CARAVAN_TEST_SITE_DIR stands in for the site library: the real one doesn't count
     if crate::store::test_site_dir().is_some() {
         let site = [perl.cfg("sitelibexp").to_string(), perl.cfg("sitearchexp").to_string()];
         perl.inc.retain(|d| !site.iter().any(|s| !s.is_empty() && d.starts_with(s.as_str())));
@@ -95,11 +95,11 @@ pub(crate) fn run(a: Args) -> ExitCode {
         None if crate::indexes::public_cpan(url) => "CPAN".to_string(),
         None => crate::log::redact_uri(url.trim_end_matches('/')),
     };
-    // another bead lib command with this one's perl, destination, indexes and cooldown, so
+    // another caravan lib command with this one's perl, destination, indexes and cooldown, so
     // it picks the same release and asks the same servers; None when an index URL carries
     // credentials, which aren't printed
     let command = |sub: &str, more: &[&str]| -> Option<String> {
-        let mut words: Vec<String> = vec!["bead".into(), "lib".into(), sub.into()];
+        let mut words: Vec<String> = vec!["caravan".into(), "lib".into(), sub.into()];
         match &a.dest {
             Dest::Site => {}
             Dest::Local(d) => words.extend(["-l".to_string(), d.display().to_string()]),
@@ -126,7 +126,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
         Some(words.iter().map(|w| crate::runner::shell_quote(w)).collect::<Vec<_>>().join(" "))
     };
     if a.offline {
-        // the copies bead has, or nothing: an index with no copy can't say what it lists
+        // the copies caravan has, or nothing: an index with no copy can't say what it lists
         let urls: Vec<String> = match &set {
             Some(s) => s.searched().map(|i| i.url.clone()).chain([s.default_url().to_string()]).collect(),
             None => picker.mirrors.clone(),
@@ -264,7 +264,7 @@ pub(crate) fn run(a: Args) -> ExitCode {
     }
 
     // the release's metadata, from a build of it for this perl
-    let builds = crate::bead_home().join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname));
+    let builds = crate::caravan_home().join("builds").join(format!("{}-{}", perl.cfg("version"), perl.archname));
     let repo = crate::store::Repository::load(&builds, &opts.settings);
     let build = repo.by_distname(&di.distvname).find(|b| crate::resolve::same_pause_path(b.pathname(), &found.distfile) && b.build_key().is_none());
     match build {
@@ -286,12 +286,12 @@ pub(crate) fn run(a: Args) -> ExitCode {
             info.build = Some(b.path.clone());
         }
         None => {
-            info.no_metadata = Some(format!("none of {} in {}: the abstract, license and requirements come from a build", di.distvname, crate::event::tilde(&crate::bead_home().join("builds").display().to_string())));
+            info.no_metadata = Some(format!("none of {} in {}: the abstract, license and requirements come from a build", di.distvname, crate::event::tilde(&crate::caravan_home().join("builds").display().to_string())));
         }
     }
     // what an install would do
     let dev: &[&str] = if a.dev { &["--dev"] } else { &[] };
-    let cmd = command("install", dev).unwrap_or_else(|| "bead lib install with these options".to_string());
+    let cmd = command("install", dev).unwrap_or_else(|| "caravan lib install with these options".to_string());
     let new = info.version.clone().unwrap_or_else(|| di.version.clone());
     info.notes.push(match at.as_ref().map(|i| (i.version.clone(), i.from_perl_lib)) {
         None => format!("{cmd} installs {new}"),
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(t("Moo@2.005004").unwrap(), ("Moo".to_string(), Some("== 2.005004".to_string())));
         assert_eq!(t("Moo>=2.0,<3").unwrap().0, "Moo");
         for source in ["dist:HAARG/Moo-2.005005.tar.gz", "https://example.com/Moo-2.005005.tar.gz", "git+https://github.com/moose/Moo.git", "Moo@dist:HAARG/Moo-2.005005.tar.gz"] {
-            assert!(t(source).unwrap_err().contains("bead lib info takes a module and a version; bead lib look SOURCE unpacks a source"), "{source}");
+            assert!(t(source).unwrap_err().contains("caravan lib info takes a module and a version; caravan lib look SOURCE unpacks a source"), "{source}");
         }
         assert_eq!(t("Moo@>=2").unwrap_err(), "Moo@>=2: a range goes right after the module: 'Moo>=2'");
     }

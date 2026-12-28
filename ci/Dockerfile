@@ -51,6 +51,6 @@ RUN curl -fsSL --retry 3 https://sh.rustup.rs \
 
 # carmel's diff test commits to a git repo. On the runner git makes up an identity from
 # the host's domain name; a container's hostname has none, so give it one.
-RUN git config --global user.name "bead CI" \
- && git config --global user.email ci@bead-ci.invalid
+RUN git config --global user.name "caravan CI" \
+ && git config --global user.email ci@caravan-ci.invalid
 ENV PATH=/home/ci/.cargo/bin:/opt/setup-perl/bin:$PATH

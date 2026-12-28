@@ -29,7 +29,7 @@ impl Layout {
     }
 
     /// The perl's site directories (installsitelib and friends), as a global install uses.
-    /// BEAD_TEST_SITE_DIR (for bead's own tests) stands an install base in for them.
+    /// CARAVAN_TEST_SITE_DIR (for caravan's own tests) stands an install base in for them.
     pub fn site(perl: &crate::perl::Perl) -> Option<Layout> {
         if let Some(d) = test_site_dir() {
             return Some(Layout::base(&d, &perl.archname));
@@ -106,7 +106,7 @@ for my $job (@{ $req->{jobs} }) {
             eval {
                 ExtUtils::Install::install(\%from_to, 0, 0, 0, undef, 1, \%result) unless $job->{meta_only};
                 if (defined $job->{meta}) {
-                    # cpanm's two files, not the rest of blib/meta (bead's manifest of the build),
+                    # cpanm's two files, not the rest of blib/meta (caravan's manifest of the build),
                     # copied as ExtUtils::Install would: the source's mtime, read-only
                     File::Path::mkpath($job->{meta});
                     for my $f (qw(install.json MYMETA.json)) {

@@ -57,7 +57,7 @@ pub fn home() -> Option<String> {
 /// it's told not to (`patch --binary`)
 pub const TEXT_MODE_FILES: bool = true;
 
-/// Run `main` on a stack as deep as bead expects: the main thread has 1 MB here, against
+/// Run `main` on a stack as deep as caravan expects: the main thread has 1 MB here, against
 /// Unix's 8, so it runs on a thread that has as much
 pub fn with_main_stack<T: Send>(main: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| match std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, main) {
@@ -68,7 +68,7 @@ pub fn with_main_stack<T: Send>(main: impl FnOnce() -> T + Send) -> T {
 
 // ---- processes
 
-/// A job object: the processes in it end when it's closed (when bead ends, however it does)
+/// A job object: the processes in it end when it's closed (when caravan ends, however it does)
 struct Job(HANDLE);
 
 // SAFETY: a job handle may be used from any thread
@@ -118,7 +118,7 @@ impl Drop for Job {
     }
 }
 
-/// A handle of bead's own on a process it started, to end it when there's no job to end
+/// A handle of caravan's own on a process it started, to end it when there's no job to end
 struct Process(HANDLE);
 
 // SAFETY: a process handle may be used from any thread
@@ -181,7 +181,7 @@ fn resume(pid: u32) -> std::io::Result<()> {
 }
 
 /// Start `cmd` in a new job: suspended, so nothing it starts can be outside the job, put in
-/// the job, then let run. Without a job (it can't be made, or joined: bead is itself in
+/// the job, then let run. Without a job (it can't be made, or joined: caravan is itself in
 /// one that doesn't allow another) the command still runs, and is ended alone.
 fn spawn_in_job(cmd: &mut Command) -> std::io::Result<(Child, Option<Job>)> {
     cmd.creation_flags(thr::CREATE_SUSPENDED);
@@ -202,7 +202,7 @@ static HANDLER_SET: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn ctrl_handler(_kind: u32) -> windows_sys::core::BOOL {
     if EXEC_WAITING.load(Ordering::SeqCst) {
-        // handled: the console sent the same event to the command, whose exit ends bead
+        // handled: the console sent the same event to the command, whose exit ends caravan
         return 1;
     }
     let f = ON_INTERRUPT.load(Ordering::SeqCst);
@@ -243,7 +243,7 @@ pub fn runnable_in(dir: &Path, name: &OsStr) -> Option<PathBuf> {
 
 /// `cmd` with its program found as cmd.exe would find it: std's `Command` only adds
 /// `.exe`, and most of what a perl installs is a `.bat`. Searched in the PATH `cmd` sets
-/// for the program, else bead's.
+/// for the program, else caravan's.
 fn resolved(cmd: &Command) -> Option<Command> {
     let prog = Path::new(cmd.get_program());
     if prog.components().count() != 1 {
@@ -265,13 +265,13 @@ fn resolved(cmd: &Command) -> Option<Command> {
     Some(c)
 }
 
-/// Run `cmd` in bead's place: there's no exec here, so it's started and waited for, and
-/// bead ends with its exit code. Ctrl-C goes to the command (the console sends it to both;
-/// bead ignores its own), and the command ends with bead if bead is killed. Only returns
+/// Run `cmd` in caravan's place: there's no exec here, so it's started and waited for, and
+/// caravan ends with its exit code. Ctrl-C goes to the command (the console sends it to both;
+/// caravan ignores its own), and the command ends with caravan if caravan is killed. Only returns
 /// when the command couldn't be started, with why.
 pub fn exec(cmd: &mut Command) -> std::io::Error {
     let mut found = resolved(cmd);
-    // the job lives until bead exits: the command ends with bead if bead is killed
+    // the job lives until caravan exits: the command ends with caravan if caravan is killed
     let (mut child, _job) = match spawn_in_job(found.as_mut().unwrap_or(cmd)) {
         Ok(c) => c,
         Err(e) => return e,
@@ -329,7 +329,7 @@ pub struct Group {
     running: Arc<Running>,
 }
 
-/// Start `cmd` as a group of its own. It stays in bead's console, so Ctrl-C reaches it
+/// Start `cmd` as a group of its own. It stays in caravan's console, so Ctrl-C reaches it
 /// (`_own` is Unix's choice of a process group).
 pub fn spawn_grouped(cmd: &mut Command, _own: bool) -> std::io::Result<(Child, Group)> {
     let (child, job) = spawn_in_job(cmd)?;
@@ -397,8 +397,8 @@ pub fn user_shell() -> Option<String> {
 }
 
 /// Run an interactive program on the console (a shell) and wait for it. Ctrl-C goes to
-/// every process on the console: meanwhile bead's handler takes it as handled, as for
-/// `exec`, so it's the shell's and doesn't end bead. (A handler, not ignoring Ctrl-C,
+/// every process on the console: meanwhile caravan's handler takes it as handled, as for
+/// `exec`, so it's the shell's and doesn't end caravan. (A handler, not ignoring Ctrl-C,
 /// which the shell would inherit.)
 pub fn run_interactive(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
     let mut child = cmd.spawn()?;
@@ -419,7 +419,7 @@ pub fn owned_by_root(_m: &Metadata) -> bool {
 }
 
 /// Call `f` when the console sends Ctrl-C or Ctrl-Break, or is closed, on the thread
-/// Windows starts for that; bead then ends
+/// Windows starts for that; caravan then ends
 pub fn on_interrupt(f: fn()) {
     ON_INTERRUPT.store(f as usize, Ordering::SeqCst);
     set_ctrl_handler();
@@ -488,18 +488,18 @@ pub fn funlock(f: &File) {
 
 /// The file to lock for the directory `dir`. A directory can't be locked here, and
 /// nothing is to be made in it, so it's a file named for the directory's path, under
-/// bead's home, which every bead of this user shares.
+/// caravan's home, which every caravan of this user shares.
 pub fn open_dir_lock(dir: &Path) -> std::io::Result<File> {
     use sha2::{Digest, Sha256};
     let real = std::fs::canonicalize(dir)?;
     let key: String = Sha256::digest(real.to_string_lossy().to_lowercase().as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
-    let locks = crate::bead_home().join("locks");
+    let locks = crate::caravan_home().join("locks");
     std::fs::create_dir_all(&locks)?;
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{key}.lock")))
 }
 
-/// Let the processes bead starts inherit `f`. The lock itself stays this process's: it
-/// ends with bead, even if one of them is still running.
+/// Let the processes caravan starts inherit `f`. The lock itself stays this process's: it
+/// ends with caravan, even if one of them is still running.
 pub fn inherit(f: &File) {
     // SAFETY: a handle this File owns
     unsafe { SetHandleInformation(f.as_raw_handle(), 1, 1) };
@@ -575,11 +575,11 @@ pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     std::fs::set_permissions(path, p)
 }
 
-/// Whether bead can write to the file, or make files in the directory (by making one:
+/// Whether caravan can write to the file, or make files in the directory (by making one:
 /// the read-only attribute says nothing about a directory, and ACLs decide)
 pub fn writable(p: &Path) -> bool {
     if p.is_dir() {
-        let probe = p.join(format!(".bead-probe.{}", std::process::id()));
+        let probe = p.join(format!(".caravan-probe.{}", std::process::id()));
         let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
         if made {
             let _ = std::fs::remove_file(&probe);

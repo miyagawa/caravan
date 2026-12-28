@@ -35,7 +35,7 @@ const CONFIG_KEYS: &[&str] = &[
 ];
 
 /// The oldest target perl any command runs with. Before 5.12 @INC put core ahead of site, so
-/// upgraded dual-life modules were installed into the core directory, which bead can't hide
+/// upgraded dual-life modules were installed into the core directory, which caravan can't hide
 /// the way it hides site: what counts as core there depends on the machine.
 pub const MIN_PERL: &str = "5.012";
 /// The oldest perl that's supported (tested in CI); from MIN_PERL to here is expected to work
@@ -75,7 +75,7 @@ impl Perl {
     pub fn check_minimum(self) -> Result<Perl> {
         if older_than(&self.version, MIN_PERL) {
             bail!(
-                "perl {} ({}) is too old for bead: it needs perl {} or newer ({} or newer is supported)",
+                "perl {} ({}) is too old for caravan: it needs perl {} or newer ({} or newer is supported)",
                 dotted(&self.version),
                 self.path.display(),
                 dotted(MIN_PERL).trim_end_matches(".0"),
@@ -115,7 +115,7 @@ impl Perl {
                 Some((v, file)) => {
                     let p = crate::perls::resolve(&v, ctx).with_context(|| match &file {
                         Some(f) => format!("the perl pinned in {}", f.display()),
-                        None => format!("BEAD_PERL={v}"),
+                        None => format!("CARAVAN_PERL={v}"),
                     })?;
                     match p {
                         Some(p) => p,
@@ -139,12 +139,12 @@ impl Perl {
         // a plenv shim is a shell script that costs ~50ms per run: resolve it as plenv would
         let path = resolve_plenv_shim(&path).unwrap_or(path);
         // still a plenv shim: .perl-version names a perl plenv doesn't have, so the shim
-        // fails here; when it's one bead installed (bead init --perl 5.44), the cpanm/cpm/
+        // fails here; when it's one caravan installed (caravan init --perl 5.44), the cpanm/cpm/
         // carton/carmel front ends run on that one
         let path = match crate::perls::pinned(ctx) {
             Some((v, Some(file))) if explicit.is_none() && is_plenv_shim(&path) && v != "system" => match crate::perls::find_installed(&v) {
                 Some(f) => {
-                    crate::trace::mark(|| format!("plenv has no {v} ({}): using bead's", file.display()));
+                    crate::trace::mark(|| format!("plenv has no {v} ({}): using caravan's", file.display()));
                     f.perl
                 }
                 None => path,
@@ -159,15 +159,15 @@ impl Perl {
         Ok(perl)
     }
 
-    /// The perl for work outside a project (`bead lib`, `bead cpm install -g`): --perl, then
-    /// $BEAD_PERL, then the perl on PATH. Never the .perl-version pin or a perl a cpanfile's
+    /// The perl for work outside a project (`caravan lib`, `caravan cpm install -g`): --perl, then
+    /// $CARAVAN_PERL, then the perl on PATH. Never the .perl-version pin or a perl a cpanfile's
     /// `requires 'perl'` selects, as `find` takes for project commands. A plenv shim on PATH
     /// is still resolved by plenv's rules, which read a .perl-version of their own.
     pub fn find_unpinned(explicit: Option<&str>) -> Result<Perl> {
-        let env = std::env::var("BEAD_PERL").ok().filter(|v| !v.is_empty());
+        let env = std::env::var("CARAVAN_PERL").ok().filter(|v| !v.is_empty());
         let resolved = match (explicit, &env) {
             (Some(p), _) => crate::perls::resolve(p, None)?,
-            (None, Some(v)) => crate::perls::resolve(v, None).with_context(|| format!("BEAD_PERL={v}"))?,
+            (None, Some(v)) => crate::perls::resolve(v, None).with_context(|| format!("CARAVAN_PERL={v}"))?,
             (None, None) => None,
         };
         let path = match resolved {
@@ -285,7 +285,7 @@ impl Perl {
         self.config.get(key).map(|s| s.as_str()).unwrap_or("")
     }
 
-    /// The @INC directories a project's commands (`bead exec`, `run`, `test-deps`) take off,
+    /// The @INC directories a project's commands (`caravan exec`, `run`, `test-deps`) take off,
     /// so that only perl's core modules remain beside the project's: the site library, where
     /// globally installed modules live, and the vendor directories (with Apple's Extras), where
     /// an OS packages CPAN modules for its perl. A vendor directory that's also the core
@@ -656,7 +656,7 @@ pub fn core_count(module: &str, list: &CoreList, deprecated_here: bool) -> CoreC
 
 /// Looks up installed modules: in Rust (stat the file in @INC, read its $VERSION), with a
 /// perl helper (Module::Metadata) for the versions only perl can evaluate, started on
-/// first need. BEAD_CHECKER_VERIFY=FILE asks the helper too and appends disagreements to FILE.
+/// first need. CARAVAN_CHECKER_VERIFY=FILE asks the helper too and appends disagreements to FILE.
 pub struct ModuleChecker {
     perl: Perl,
     proc: Mutex<Option<HelperProc>>,
@@ -666,7 +666,7 @@ pub struct ModuleChecker {
 
 impl ModuleChecker {
     pub fn spawn(perl: &Perl) -> Result<ModuleChecker> {
-        Ok(ModuleChecker { perl: perl.clone(), proc: Mutex::new(None), core: std::sync::OnceLock::new(), verify: std::env::var_os("BEAD_CHECKER_VERIFY").is_some() })
+        Ok(ModuleChecker { perl: perl.clone(), proc: Mutex::new(None), core: std::sync::OnceLock::new(), verify: std::env::var_os("CARAVAN_CHECKER_VERIFY").is_some() })
     }
 
     /// This perl's Module::CoreList
@@ -683,7 +683,7 @@ impl ModuleChecker {
                 let slow = self.find_perl(module, inc, perl_lib)?;
                 let key = |x: &Option<Installed>| x.as_ref().map(|i| (i.version.clone(), i.file.clone(), i.from_perl_lib, i.deprecated));
                 if key(&r) != key(&slow)
-                    && let Some(f) = std::env::var_os("BEAD_CHECKER_VERIFY")
+                    && let Some(f) = std::env::var_os("CARAVAN_CHECKER_VERIFY")
                     && let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(f)
                 {
                     let _ = writeln!(out, "{module}\trust {:?}\tperl {:?}", key(&r), key(&slow));
@@ -805,7 +805,7 @@ pub(crate) fn is_plenv_shim(path: &Path) -> bool {
 }
 
 /// If `path` is a plenv shim, the perl it would run. None when it's not a shim, or plenv's
-/// choice is "system", a version plenv lacks, or anything bead can't be sure it picks as
+/// choice is "system", a version plenv lacks, or anything caravan can't be sure it picks as
 /// plenv would: the caller then runs the shim, which decides.
 pub fn resolve_plenv_shim(path: &Path) -> Option<PathBuf> {
     plenv_choice(path).map(|(perl, _)| perl)
@@ -986,7 +986,7 @@ mod tests {
     #[cfg(unix)]
     fn detect_cached_sees_a_wrappers_target_change() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("bead-perl-wrapper-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-perl-wrapper-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("real-perl");
@@ -1085,7 +1085,7 @@ mod tests {
         }
         let again = checker.find_perl("strict", &inc, &[]).unwrap().expect("asked a new helper");
         assert_eq!((first.version, first.file), (again.version, again.file));
-        assert!(checker.find_perl("Bead::No::Such::Module", &inc, &[]).unwrap().is_none());
+        assert!(checker.find_perl("Caravan::No::Such::Module", &inc, &[]).unwrap().is_none());
     }
 
     #[test]
@@ -1099,7 +1099,7 @@ mod tests {
     /// library, or that has a core module no other dir has, stays
     #[test]
     fn hidden_inc_takes_off_site_and_vendor() {
-        let t = std::env::temp_dir().join(format!("bead-hidden-inc-{}", std::process::id()));
+        let t = std::env::temp_dir().join(format!("caravan-hidden-inc-{}", std::process::id()));
         let d = |s: &str| t.join(s).display().to_string();
         for (dir, file) in [("core", "strict.pm"), ("core", "Data/Dumper.pm"), ("extras", "DBI.pm"), ("vendor", "JSON.pm"), ("fedora", "Scalar/Util.pm")] {
             let f = t.join(dir).join(file);
@@ -1151,7 +1151,7 @@ mod tests {
         assert!(!older_than("5.024000", SUPPORTED_PERL));
         let p = |v: &str| Perl { path: "/p/perl".into(), version: v.into(), archname: String::new(), config: HashMap::new(), inc: vec![] };
         let e = p("5.008009").check_minimum().unwrap_err().to_string();
-        assert_eq!(e, "perl 5.8.9 (/p/perl) is too old for bead: it needs perl 5.12 or newer (5.24 or newer is supported)");
+        assert_eq!(e, "perl 5.8.9 (/p/perl) is too old for caravan: it needs perl 5.12 or newer (5.24 or newer is supported)");
         assert!(p("5.012005").check_minimum().is_ok());
     }
 

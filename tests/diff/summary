@@ -25,7 +25,7 @@ for my $tool (qw(cpanm cpm carton)) {
         my $dir = dirname($file);
         my @lib = map { $tool eq 'carton' ? "$dir/$_/p/local" : "$dir/$_/l" } qw(a b);
         if ($opt{recompare} && !$r->{same} && grep -d, @lib) {
-            my @ignore = $tool eq 'carton' ? map { ("--ignore", $_) } '^cache/', '/\.packlist$', '^\.bead-rollout$' : ();
+            my @ignore = $tool eq 'carton' ? map { ("--ignore", $_) } '^cache/', '/\.packlist$', '^\.caravan-rollout$' : ();
             open my $cmp, '-|', $^X, "$here/compare", "--json", @ignore, @lib or die "compare: $!";
             $r->{compare} = decode_json(do { local $/; <$cmp> });
             close $cmp;

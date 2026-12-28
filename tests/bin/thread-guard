@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # thread-guard MAX COMMAND...: runs COMMAND, samples its thread count every 50ms, and kills
 # its process group if the count passes MAX (exit 99). Prints the peak on stderr.
-# A bead process once reached ~7,800 threads and panicked macOS's kernel: run big installs
+# A caravan process once reached ~7,800 threads and panicked macOS's kernel: run big installs
 # under this (and `ulimit -u`) when checking that the thread count stays bounded.
 use strict;
 use warnings;

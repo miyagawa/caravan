@@ -5,18 +5,18 @@ use Test::More;
 use Capture::Tiny qw(capture);
 use File::pushd ();
 use Path::Tiny;
-use Bead::Test;
+use Caravan::Test;
 
-# bead cpm install --cpanfile FILE, with no modules: bead install --local --cpanfile FILE,
+# caravan cpm install --cpanfile FILE, with no modules: caravan install --local --cpanfile FILE,
 # in the project's directory
 my sub install ($req) {
     my $dir = Path::Tiny->tempdir;
     $dir->child("deps.cpanfile")->spew(qq(requires "Distribution::Metadata", "$req";\n));
     my $pushd = File::pushd::pushd($dir);
-    local $ENV{PERL5LIB} = Bead::Test::clean_perl5lib();
-    local $ENV{BEAD_HOME} = "$dir/.bead-home";
-    local $ENV{BEAD_CACHE_DIR} = $ENV{BEAD_CACHE_DIR} || Bead::Test::state_dir("cache");
-    my($out, $err, $exit) = capture { system Bead::Test::tool_cmd('cpm'), "install", "--cpanfile", "deps.cpanfile" };
+    local $ENV{PERL5LIB} = Caravan::Test::clean_perl5lib();
+    local $ENV{CARAVAN_HOME} = "$dir/.caravan-home";
+    local $ENV{CARAVAN_CACHE_DIR} = $ENV{CARAVAN_CACHE_DIR} || Caravan::Test::state_dir("cache");
+    my($out, $err, $exit) = capture { system Caravan::Test::tool_cmd('cpm'), "install", "--cpanfile", "deps.cpanfile" };
     my($version) = map { /^\s+Distribution-Metadata-(\S+)$/m ? $1 : () } ($dir->child("deps.cpanfile.snapshot")->exists ? $dir->child("deps.cpanfile.snapshot")->slurp : '');
     ($exit, $err, $version, $dir);
 }

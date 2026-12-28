@@ -2,13 +2,13 @@
 # Run CI for one commit on a Docker host over ssh, in a fresh container.
 #   ci/run-remote [-o DIR] [-r] <commit>
 # Runs what .github/workflows/ci.yml runs: cargo build, clippy, cargo test, the scratch
-# perl, the five suites on perl 5.42, and the carmel, cpm and bead suites on perl 5.24.
+# perl, the five suites on perl 5.42, and the carmel, cpm and caravan suites on perl 5.24.
 # Each step logs a "=== PASS name" or "=== FAIL name" line. The log streams here and is
 # saved, with a per-step summary and any build logs, under DIR (default
 # target/ci/<sha>-<time>). Exits 0 only if every step passed.
 #   -r   rebuild the image even if ci/Dockerfile is unchanged (picks up a new Rust stable)
-# The server is read from ~/.config/bead-ci/host ("ci@ADDRESS" or "ADDRESS"); ssh uses
-# ~/.ssh/bead_ci. BEAD_GITHUB_TOKEN, if set here, is passed to the tests as in CI.
+# The server is read from ~/.config/caravan-ci/host ("ci@ADDRESS" or "ADDRESS"); ssh uses
+# ~/.ssh/caravan_ci. CARAVAN_GITHUB_TOKEN, if set here, is passed to the tests as in CI.
 setopt err_exit pipe_fail no_unset
 
 usage() { print -u2 "usage: ci/run-remote [-o DIR] [-r] <commit>"; exit 2 }
@@ -32,18 +32,18 @@ id="$short-$stamp"
 mkdir -p "$outdir"
 outdir=${outdir:A}
 
-hostfile="$HOME/.config/bead-ci/host"
+hostfile="$HOME/.config/caravan-ci/host"
 [[ -r $hostfile ]] || { print -u2 "no $hostfile (it holds ci@ADDRESS of the server)"; exit 2 }
 host=$(<"$hostfile")
 host=${host//[[:space:]]/}
 [[ $host == *@* ]] || host="ci@$host"
-sshcmd=(ssh -i "$HOME/.ssh/bead_ci" -o IdentitiesOnly=yes -o BatchMode=yes
+sshcmd=(ssh -i "$HOME/.ssh/caravan_ci" -o IdentitiesOnly=yes -o BatchMode=yes
   -o ServerAliveInterval=30 "$host")
 
 # the Dockerfile from the commit under test, or this checkout's for commits before ci/
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/bead-ci.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/caravan-ci.XXXXXX")
 cleanup() {
-  "${sshcmd[@]}" "docker rm -f bead-ci-$id >/dev/null 2>&1; rm -rf \"\$HOME/runs/$id\"" || true
+  "${sshcmd[@]}" "docker rm -f caravan-ci-$id >/dev/null 2>&1; rm -rf \"\$HOME/runs/$id\"" || true
   rm -rf "${tmp:?}"
 }
 trap cleanup EXIT
@@ -53,8 +53,8 @@ git -C "$repo" show "$sha:ci/Dockerfile" > "$tmp/Dockerfile" 2>/dev/null \
   || \cp -f "$repo/ci/Dockerfile" "$tmp/Dockerfile"
 tag=$(shasum -a 256 "$tmp/Dockerfile" | cut -c1-12)
 git -C "$repo" archive --format=tar "$sha" > "$tmp/src.tar"
-if [[ -n ${BEAD_GITHUB_TOKEN:-} ]]; then
-  (umask 077; print -r -- "BEAD_GITHUB_TOKEN=$BEAD_GITHUB_TOKEN" > "$tmp/env")
+if [[ -n ${CARAVAN_GITHUB_TOKEN:-} ]]; then
+  (umask 077; print -r -- "CARAVAN_GITHUB_TOKEN=$CARAVAN_GITHUB_TOKEN" > "$tmp/env")
 fi
 
 # --- runs inside the container ----------------------------------------------------------
@@ -114,12 +114,12 @@ if step "cargo build --release" cargo build --release; then
   step "cargo test --release" cargo test --release
   step "tests/bin/build-scratch-perl $scratch" tests/bin/build-scratch-perl "$scratch"
   if step "test deps (perl 5.42)" deps; then
-    step "prove cpanm (perl 5.42)" suite cpanm BEAD_TEST_REQUIRE_SCRATCH_PERL=1
-    for s in carmel carton cpm bead; do step "prove $s (perl 5.42)" suite "$s"; done
+    step "prove cpanm (perl 5.42)" suite cpanm CARAVAN_TEST_REQUIRE_SCRATCH_PERL=1
+    for s in carmel carton cpm caravan; do step "prove $s (perl 5.42)" suite "$s"; done
   fi
   export PATH="$P524:${PATH#"$P542:"}"
   if step "test deps (perl 5.24)" deps; then
-    for s in carmel cpm bead; do step "prove $s (perl 5.24)" suite "$s"; done
+    for s in carmel cpm caravan; do step "prove $s (perl 5.24)" suite "$s"; done
   fi
 fi
 
@@ -144,22 +144,22 @@ set -e
 id=$1 tag=$2 rebuild=$3
 run="$HOME/runs/$id"
 cd "$run"
-if [ "$rebuild" = 1 ] || ! docker image inspect "bead-ci:$tag" >/dev/null 2>&1; then
-  echo "# building image bead-ci:$tag"
-  docker build --pull -t "bead-ci:$tag" - < Dockerfile
+if [ "$rebuild" = 1 ] || ! docker image inspect "caravan-ci:$tag" >/dev/null 2>&1; then
+  echo "# building image caravan-ci:$tag"
+  docker build --pull -t "caravan-ci:$tag" - < Dockerfile
   # drop older images; one still in use by another run stays
-  docker images bead-ci --format '{{.Tag}}' | grep -vx "$tag" \
-    | while read -r t; do docker rmi "bead-ci:$t" >/dev/null 2>&1 || true; done
+  docker images caravan-ci --format '{{.Tag}}' | grep -vx "$tag" \
+    | while read -r t; do docker rmi "caravan-ci:$t" >/dev/null 2>&1 || true; done
 fi
 mkdir -p out && chmod 777 out
-set -- --rm --name "bead-ci-$id" --memory 7g --pids-limit 8192 \
+set -- --rm --name "caravan-ci-$id" --memory 7g --pids-limit 8192 \
   -v "$run/src.tar:/in/src.tar:ro" -v "$run/steps.sh:/in/steps.sh:ro" \
   -v "$run/sha:/in/sha:ro" -v "$run/tag:/in/tag:ro" -v "$run/out:/out" \
-  -v bead-ci-cargo-registry:/home/ci/.cargo/registry -v bead-ci-cache:/cache
+  -v caravan-ci-cargo-registry:/home/ci/.cargo/registry -v caravan-ci-cache:/cache
 [ -f env ] && set -- "$@" --env-file "$run/env"
 # one run at a time: the box has the CPUs of one GitHub runner
 echo "# waiting for the run lock"
-exec flock "$HOME/.bead-ci.lock" docker run "$@" "bead-ci:$tag" bash /in/steps.sh
+exec flock "$HOME/.caravan-ci.lock" docker run "$@" "caravan-ci:$tag" bash /in/steps.sh
 REMOTE
 print -r -- "$sha" > "$tmp/sha"
 print -r -- "$tag" > "$tmp/tag"

@@ -3,7 +3,7 @@
 //!
 //! Every `*.yml` under a prefs directory (subdirectories too, but not ones named `.*` or
 //! `_*`) is read in sorted order, each YAML document a recipe whose `match` block says
-//! which builds it's for; the first document that matches applies, as in CPAN.pm. bead
+//! which builds it's for; the first document that matches applies, as in CPAN.pm. caravan
 //! supports `pl`/`make`/`test`/`install` `args` and `env`, `disabled`, `patches`,
 //! `depends`, a `test` `commandline` that only echoes (skip the tests), and prints
 //! `comment` and `reminder`. Anything else (`expect`, `eexpect`, other `commandline`s,
@@ -79,7 +79,7 @@ pub struct Patch {
     pub sha256: Option<String>,
 }
 
-/// A matched recipe, read into what bead does with it
+/// A matched recipe, read into what caravan does with it
 #[derive(Debug)]
 pub struct Applied {
     pub label: String,
@@ -94,15 +94,15 @@ pub struct Applied {
     pub depends: Vec<(&'static str, String, String)>,
     /// comment and reminder
     pub notes: Vec<String>,
-    /// the keys bead doesn't act on
+    /// the keys caravan doesn't act on
     pub unsupported: Vec<String>,
     /// sha256 of the actions and the patches' contents: the build's identity
     pub fingerprint: String,
 }
 
 impl Applied {
-    /// Whether bead builds the dist differently for it (else it only prints notes or
-    /// warns about what bead ignores)
+    /// Whether caravan builds the dist differently for it (else it only prints notes or
+    /// warns about what caravan ignores)
     pub fn changes_build(&self) -> bool {
         self.disabled || !self.args.is_empty() || !self.env.is_empty() || self.skip_test || !self.patches.is_empty() || !self.depends.is_empty()
     }
@@ -137,12 +137,12 @@ pub struct Prefs {
 }
 
 /// The prefs directories: `project`'s committed `vendor/prefs` first (so its recipes win),
-/// then `more` (the main CLI's `Ctx::distroprefs`: BEAD_DISTROPREFS, else bead.toml's
-/// `install.distroprefs`), else the directories BEAD_DISTROPREFS lists (a colon list;
+/// then `more` (the main CLI's `Ctx::distroprefs`: CARAVAN_DISTROPREFS, else caravan.toml's
+/// `install.distroprefs`), else the directories CARAVAN_DISTROPREFS lists (a colon list;
 /// per-user recipes such as `~/.cpan/prefs` are read only when named there). None of them
 /// when `off`: `disable` has distroprefs (or all: cpanm doesn't read them). Only project
-/// commands name a project: `bead lib`, cpanm, cpm, scripts' and tools' environments read
-/// BEAD_DISTROPREFS alone.
+/// commands name a project: `caravan lib`, cpanm, cpm, scripts' and tools' environments read
+/// CARAVAN_DISTROPREFS alone.
 fn dirs(project: Option<&Path>, more: Option<&[PathBuf]>, off: bool) -> Vec<PathBuf> {
     if off {
         return vec![];
@@ -150,12 +150,12 @@ fn dirs(project: Option<&Path>, more: Option<&[PathBuf]>, off: bool) -> Vec<Path
     let mut v: Vec<PathBuf> = project.map(|p| p.join("vendor/prefs")).into_iter().collect();
     match more {
         Some(more) => v.extend(more.iter().cloned()),
-        None => v.extend(std::env::var_os("BEAD_DISTROPREFS").map(|e| split(&e)).unwrap_or_default()),
+        None => v.extend(std::env::var_os("CARAVAN_DISTROPREFS").map(|e| split(&e)).unwrap_or_default()),
     }
     v.into_iter().filter(|d| d.is_dir()).collect()
 }
 
-/// BEAD_DISTROPREFS's directories
+/// CARAVAN_DISTROPREFS's directories
 pub fn split(list: &std::ffi::OsStr) -> Vec<PathBuf> {
     std::env::split_paths(list).filter(|p| !p.as_os_str().is_empty()).collect()
 }
@@ -243,7 +243,7 @@ fn matcher(m: &serde_json::Map<String, Value>) -> Result<Matcher, String> {
 }
 
 impl Prefs {
-    /// Each document read into what bead does with it, whatever it matches
+    /// Each document read into what caravan does with it, whatever it matches
     #[cfg(fuzzing)]
     pub(crate) fn apply_all(&self) -> Vec<Applied> {
         self.docs.iter().map(|d| applied(d)).collect()
@@ -261,7 +261,7 @@ impl Prefs {
             for (rel, path) in files {
                 // CPAN.pm also reads Data::Dumper (.dd, run as Perl code) and Storable (.st)
                 if !rel.ends_with(".yml") {
-                    warnings.push(format!("bead reads only YAML distroprefs; skipping {}", path.display()));
+                    warnings.push(format!("caravan reads only YAML distroprefs; skipping {}", path.display()));
                     continue;
                 }
                 let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| crate::meta::yaml_documents(&t).map_err(|e| e.to_string()));
@@ -297,7 +297,7 @@ impl Prefs {
     }
 
     /// Err when a file doesn't parse: a project command stops there rather than build
-    /// without the recipes in it (CPAN.pm, and bead's other commands, warn and skip it)
+    /// without the recipes in it (CPAN.pm, and caravan's other commands, warn and skip it)
     pub fn check(&self) -> Result<(), String> {
         match self.unreadable.as_slice() {
             [] => Ok(()),
@@ -493,8 +493,8 @@ fn applied(d: &Doc) -> Applied {
             other => a.unsupported.push(other.to_string()),
         }
     }
-    // the build's identity: what bead does with the document (not its match, its notes or
-    // what bead ignores), and what each patch says. A document bead does nothing with
+    // the build's identity: what caravan does with the document (not its match, its notes or
+    // what caravan ignores), and what each patch says. A document caravan does nothing with
     // leaves the build as it is.
     if a.changes_build() {
         let patches: Vec<Value> = a.patches.iter().map(|p| p.sha256.clone().map(Value::from).unwrap_or_else(|| format!("missing:{}", p.name).into())).collect();
@@ -602,7 +602,7 @@ pub fn apply_patches(a: &Applied, dir: &Path, log: &dyn Fn(&str)) -> Result<(), 
         };
         let body = read_patch(path).map_err(|e| format!("reading patch {}: {e}", path.display()))?;
         // the patch (gunzipped, maybe) goes in a file, so stdin can be /dev/null
-        let input = std::env::temp_dir().join(format!("bead-patch-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let input = std::env::temp_dir().join(format!("caravan-patch-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&input, &body).map_err(|e| format!("writing {}: {e}", input.display()))?;
         struct Remove<'a>(&'a Path);
         impl Drop for Remove<'_> {
@@ -732,7 +732,7 @@ mod tests {
         impl Dir {
             pub fn new() -> Dir {
                 static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                let p = std::env::temp_dir().join(format!("bead-prefs-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+                let p = std::env::temp_dir().join(format!("caravan-prefs-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
                 let _ = std::fs::remove_dir_all(&p);
                 std::fs::create_dir_all(&p).unwrap();
                 Dir(p)
@@ -772,7 +772,7 @@ mod tests {
     fn perl_perlconfig_and_env() {
         let (_d, p) = prefs_with(&[(
             "p.yml",
-            "---\nmatch:\n  distribution: 'One-'\n  perlconfig:\n    archname: 'linux'\n---\nmatch:\n  distribution: 'One-'\n  perlconfig:\n    archname: darwin\n    not_cc: gcc\n  perl: '^/opt/'\n---\nmatch:\n  distribution: 'Two-'\n  env:\n    BEAD_PREFS_TEST_UNSET: '.'\n---\nmatch:\n  distribution: 'Two-'\n  env:\n    not_BEAD_PREFS_TEST_UNSET: '.'\n---\nmatch:\n  distribution: 'Three-'\n  not_perlconfig:\n    cc: clang\n",
+            "---\nmatch:\n  distribution: 'One-'\n  perlconfig:\n    archname: 'linux'\n---\nmatch:\n  distribution: 'One-'\n  perlconfig:\n    archname: darwin\n    not_cc: gcc\n  perl: '^/opt/'\n---\nmatch:\n  distribution: 'Two-'\n  env:\n    CARAVAN_PREFS_TEST_UNSET: '.'\n---\nmatch:\n  distribution: 'Two-'\n  env:\n    not_CARAVAN_PREFS_TEST_UNSET: '.'\n---\nmatch:\n  distribution: 'Three-'\n  not_perlconfig:\n    cc: clang\n",
         )]);
         assert_eq!(label(&p, "A/AB/ABC/One-1.tar.gz").as_deref(), Some("p.yml[1]"));
         assert_eq!(label(&p, "A/AB/ABC/Two-1.tar.gz").as_deref(), Some("p.yml[3]"));
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(build_key(None, Some(&get("Foo"))), build_key(None, Some(&get("Bar"))));
         assert_ne!(build_key(None, Some(&get("Foo"))), build_key(None, Some(&get("Baz"))));
         assert_eq!(build_key(None, None), None);
-        // only what bead ignores: the plain build
+        // only what caravan ignores: the plain build
         assert!(!get("Qux").changes_build());
         assert_eq!(build_key(None, Some(&get("Qux"))), None);
         let o = ModuleOptions { configure_args: Some("X".into()), ..Default::default() };

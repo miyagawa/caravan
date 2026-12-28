@@ -1,7 +1,7 @@
-//! bead: a fast CPAN installer and project manager ("uv for Perl").
+//! caravan: a fast CPAN installer and project manager ("uv for Perl").
 //!
-//!   bead <subcommand> ...      the main CLI
-//!   bead cpanm / cpm / carton / carmel ...   aliases (also by argv[0]): `alias.rs` turns
+//!   caravan <subcommand> ...      the main CLI
+//!   caravan cpanm / cpm / carton / carmel ...   aliases (also by argv[0]): `alias.rs` turns
 //!                                            them into main-CLI command lines
 
 // built as a library by fuzz/: `main` and what only it reaches aren't used there
@@ -10,7 +10,7 @@
 mod alias;
 mod atomic;
 mod audit;
-mod bead_toml;
+mod caravan_toml;
 mod context;
 mod cooldown;
 mod cpanfile;
@@ -67,15 +67,15 @@ use std::process::ExitCode;
 pub const NAME: &str = env!("CARGO_BIN_NAME");
 /// The fuzz crate builds this file as a library, which has no binary name
 #[cfg(fuzzing)]
-pub const NAME: &str = "bead";
+pub const NAME: &str = "caravan";
 
 #[derive(Parser)]
 #[command(
     name = NAME,
     version,
     about = "Install CPAN modules and manage Perl projects and perl versions",
-    long_about = help::BEAD_LONG,
-    after_long_help = help::BEAD_EXAMPLES
+    long_about = help::CARAVAN_LONG,
+    after_long_help = help::CARAVAN_EXAMPLES
 )]
 struct Cli {
     #[command(subcommand)]
@@ -130,7 +130,7 @@ enum Command {
     /// List the project's distributions by main module and version
     #[command(long_about = help::LIST_LONG)]
     List {
-        /// Show newer CPAN releases and whether bead update can install them
+        /// Show newer CPAN releases and whether caravan update can install them
         #[arg(long)]
         outdated: bool,
         /// With --outdated, also show newer developer (TRIAL) releases on MetaCPAN
@@ -158,7 +158,7 @@ enum Command {
         /// With --fix, also change cpanfile requirements that block a fix
         #[arg(long, requires = "fix")]
         force: bool,
-        /// Not taken: bead audit --fix doesn't run dependencies' tests (bead test-deps does)
+        /// Not taken: caravan audit --fix doesn't run dependencies' tests (caravan test-deps does)
         #[arg(long = "test", short = 't', hide = true)]
         test: bool,
         #[arg(long, hide = true)]
@@ -189,7 +189,7 @@ enum Command {
         /// List the requirements of every phase and every package of the distribution
         #[arg(long)]
         all: bool,
-        /// Ask the index for a newer release and whether bead update can install it
+        /// Ask the index for a newer release and whether caravan update can install it
         #[arg(long)]
         outdated: bool,
         /// With --outdated, also show a newer developer (TRIAL) release on MetaCPAN
@@ -257,7 +257,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// cpanm alias: common cpanm commands, run as bead lib install or bead install
+    /// cpanm alias: common cpanm commands, run as caravan lib install or caravan install
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Cpanm {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -269,7 +269,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// cpm alias: cpm install, run as bead lib install or bead install --local
+    /// cpm alias: cpm install, run as caravan lib install or caravan install --local
     #[command(disable_help_flag = true, disable_version_flag = true)]
     Cpm {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -281,7 +281,7 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Write the man pages: bead generate man DIR (into DIR/man1, man5 and man7)
+    /// Write the man pages: caravan generate man DIR (into DIR/man1, man5 and man7)
     #[command(hide = true)]
     Generate {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -297,8 +297,8 @@ enum Command {
 
 #[derive(clap::Args)]
 pub(crate) struct ProjectInstallArgs {
-    /// Not taken: bead install installs the project (bead add Foo adds a module to it;
-    /// bead lib install installs modules without one)
+    /// Not taken: caravan install installs the project (caravan add Foo adds a module to it;
+    /// caravan lib install installs modules without one)
     #[arg(hide = true)]
     targets: Vec<String>,
     /// Replace local/ with a local::lib copy of the project modules
@@ -315,7 +315,7 @@ pub(crate) struct ProjectInstallArgs {
     cached: bool,
     #[arg(short = 'g', long = "global", hide = true)]
     global: bool,
-    /// Not taken: bead install doesn't run dependencies' tests (bead test-deps does)
+    /// Not taken: caravan install doesn't run dependencies' tests (caravan test-deps does)
     #[arg(long = "test", short = 't', hide = true)]
     test: bool,
     #[arg(long, hide = true)]
@@ -344,7 +344,7 @@ pub(crate) struct ProjectInstallArgs {
     /// Install every cpanfile feature
     #[arg(long)]
     all_features: bool,
-    /// Install no cpanfile features, whatever bead.toml says
+    /// Install no cpanfile features, whatever caravan.toml says
     #[arg(long, conflicts_with_all = ["features", "all_features"], hide_short_help = true)]
     no_features: bool,
     /// With --local, also copy the test requirements into local/
@@ -356,7 +356,7 @@ pub(crate) struct ProjectInstallArgs {
     /// Build pure-Perl, without compiled XS where a dist can, for hosts without a compiler
     #[arg(long, overrides_with = "no_pure_perl")]
     pure_perl: bool,
-    /// Build compiled XS as usual, whatever bead.toml or BEAD_PURE_PERL say
+    /// Build compiled XS as usual, whatever caravan.toml or CARAVAN_PURE_PERL say
     #[arg(long, hide_short_help = true)]
     no_pure_perl: bool,
     #[command(flatten)]
@@ -419,7 +419,7 @@ fn cli_command() -> clap::Command {
 }
 
 /// `cmd` with each subcommand's usage line fixed to its full form: clap's errors otherwise
-/// build it from the arguments given (`Usage: bead install --frozen` for a mistyped
+/// build it from the arguments given (`Usage: caravan install --frozen` for a mistyped
 /// `--frozne`), which reads as if those were required
 pub(crate) fn fix_usage(mut cmd: clap::Command) -> clap::Command {
     fn fix(mut cmd: clap::Command) -> clap::Command {
@@ -456,7 +456,7 @@ impl std::error::Error for UsageError {}
 
 impl UsageError {
     /// `arg` isn't an option of the command whose help starts with the `usage` line
-    /// (`Usage: bead add [OPTIONS] MODULE...`); `known`: its options, for the tip
+    /// (`Usage: caravan add [OPTIONS] MODULE...`); `known`: its options, for the tip
     pub(crate) fn unexpected(arg: &str, known: &[&str], usage: &str) -> UsageError {
         let name = arg.split('=').next().unwrap_or(arg);
         let tip = did_you_mean(name, known).map(|g| format!("  tip: a similar argument exists: '{g}'\n\n")).unwrap_or_default();
@@ -500,12 +500,12 @@ impl UsageError {
     }
 }
 
-/// BEAD_HOME, BEAD_CACHE_DIR and BEAD_LOG_DIR made absolute against the directory bead was started in
-/// (bead and its builds change directory, and the builds get them too), and an empty one
+/// CARAVAN_HOME, CARAVAN_CACHE_DIR and CARAVAN_LOG_DIR made absolute against the directory caravan was started in
+/// (caravan and its builds change directory, and the builds get them too), and an empty one
 /// taken for unset
 fn absolute_home_vars() {
     let cwd = std::env::current_dir().ok();
-    for k in ["BEAD_HOME", "BEAD_CACHE_DIR", "BEAD_LOG_DIR"] {
+    for k in ["CARAVAN_HOME", "CARAVAN_CACHE_DIR", "CARAVAN_LOG_DIR"] {
         let Some(v) = std::env::var_os(k) else { continue };
         let fixed = home_var_value(&v, cwd.as_deref());
         if fixed.as_deref() == Some(v.as_os_str()) {
@@ -521,7 +521,7 @@ fn absolute_home_vars() {
     }
 }
 
-/// What a BEAD_HOME-like variable set to `v` means: None for empty, else an absolute path
+/// What a CARAVAN_HOME-like variable set to `v` means: None for empty, else an absolute path
 fn home_var_value(v: &std::ffi::OsStr, cwd: Option<&std::path::Path>) -> Option<std::ffi::OsString> {
     if v.is_empty() {
         return None;
@@ -533,29 +533,29 @@ fn home_var_value(v: &std::ffi::OsStr, cwd: Option<&std::path::Path>) -> Option<
     })
 }
 
-pub(crate) fn bead_home() -> PathBuf {
-    std::env::var_os("BEAD_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{NAME}")))
+pub(crate) fn caravan_home() -> PathBuf {
+    std::env::var_os("CARAVAN_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(format!(".{NAME}")))
 }
 
-/// BEAD_LOG_DIR: where the runs' logs go instead of their work directories, each run's in
+/// CARAVAN_LOG_DIR: where the runs' logs go instead of their work directories, each run's in
 /// a directory of its own
 pub(crate) fn log_dir() -> Option<PathBuf> {
-    std::env::var_os("BEAD_LOG_DIR").map(PathBuf::from)
+    std::env::var_os("CARAVAN_LOG_DIR").map(PathBuf::from)
 }
 
 pub(crate) fn cache_dir() -> PathBuf {
-    std::env::var_os("BEAD_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| bead_home().join("cache"))
+    std::env::var_os("CARAVAN_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| caravan_home().join("cache"))
 }
 
-/// The first line of a cpanfile bead creates
-const NEW_CPANFILE: &str = "# Dependencies: `bead add Module` adds them, `bead install` installs them.\n";
+/// The first line of a cpanfile caravan creates
+const NEW_CPANFILE: &str = "# Dependencies: `caravan add Module` adds them, `caravan install` installs them.\n";
 
 fn init_main(perl: Option<&str>, force: bool) -> anyhow::Result<()> {
     let cpanfile = std::path::Path::new("cpanfile");
     if cpanfile.exists() {
         anyhow::bail!("there's a cpanfile here already");
     }
-    // a cpanfile here would hide the one above from every bead command run below it
+    // a cpanfile here would hide the one above from every caravan command run below it
     if !force && let Some(dir) = parent_project() {
         anyhow::bail!("there's already a project at {}; pass --force to start a separate one here", dir.join("cpanfile").display());
     }
@@ -578,7 +578,7 @@ fn init_main(perl: Option<&str>, force: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// At a Git root (a `.git` here), list local/ and .bead/ (.bead/env.json holds this machine's
+/// At a Git root (a `.git` here), list local/ and .caravan/ (.caravan/env.json holds this machine's
 /// artifact paths) in .gitignore, adding only the lines it lacks. Returns what .gitignore held
 /// before if it changed: `Some(None)` when there was none.
 fn ignore_project_dirs() -> anyhow::Result<Option<Option<String>>> {
@@ -593,7 +593,7 @@ fn ignore_project_dirs() -> anyhow::Result<Option<Option<String>>> {
     };
     let mut text = old.clone().unwrap_or_default();
     let mut added = vec![];
-    for dir in ["local/", ".bead/"] {
+    for dir in ["local/", ".caravan/"] {
         if !text.lines().any(|l| l.trim() == dir || l.trim() == format!("/{dir}")) {
             let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
             text = format!("{text}{sep}{dir}\n");
@@ -611,7 +611,7 @@ fn ignore_project_dirs() -> anyhow::Result<Option<Option<String>>> {
     Ok(Some(old))
 }
 
-/// Whether `bead add` may start a project in the current directory when there's none here or
+/// Whether `caravan add` may start a project in the current directory when there's none here or
 /// above: at a Git root (`.git` here), or in an empty directory, one with no entry but `.git`
 /// (dotfiles count). Never in $HOME.
 fn can_start_project() -> bool {
@@ -627,17 +627,17 @@ fn can_start_project() -> bool {
     std::fs::read_dir(&cwd).is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| e.file_name() == ".git")))
 }
 
-/// What `bead add` created to start a project, so a failed add can take it back
+/// What `caravan add` created to start a project, so a failed add can take it back
 struct Started {
     /// .gitignore's text before, if this run changed it (`None`: there was none)
     gitignore: Option<Option<String>>,
-    /// .bead/ didn't exist before this run
-    bead_dir: bool,
+    /// .caravan/ didn't exist before this run
+    caravan_dir: bool,
     snapshot: bool,
 }
 
 fn start_project() -> anyhow::Result<Started> {
-    let bead_dir = !std::path::Path::new(".bead").exists();
+    let caravan_dir = !std::path::Path::new(".caravan").exists();
     let snapshot = !std::path::Path::new("cpanfile.snapshot").exists();
     std::fs::write("cpanfile", NEW_CPANFILE)?;
     event::say("Created cpanfile");
@@ -648,7 +648,7 @@ fn start_project() -> anyhow::Result<Started> {
             return Err(e);
         }
     };
-    Ok(Started { gitignore, bead_dir, snapshot })
+    Ok(Started { gitignore, caravan_dir, snapshot })
 }
 
 impl Started {
@@ -663,8 +663,8 @@ impl Started {
                 steps.push((UndoStep::Unlink(cwd.join(f)), f.to_string()));
             }
         }
-        if self.bead_dir {
-            steps.push((UndoStep::RemoveTree(cwd.join(".bead")), ".bead/".to_string()));
+        if self.caravan_dir {
+            steps.push((UndoStep::RemoveTree(cwd.join(".caravan")), ".caravan/".to_string()));
         }
         match &self.gitignore {
             Some(None) => steps.push((UndoStep::Unlink(cwd.join(".gitignore")), ".gitignore".to_string())),
@@ -687,8 +687,8 @@ impl Started {
                 }
             }
         }
-        if self.bead_dir && std::fs::remove_dir_all(".bead").is_ok() {
-            gone.push(".bead/");
+        if self.caravan_dir && std::fs::remove_dir_all(".caravan").is_ok() {
+            gone.push(".caravan/");
         }
         match self.gitignore {
             Some(None) if std::fs::remove_file(".gitignore").is_ok() => gone.push(".gitignore"),
@@ -701,14 +701,14 @@ impl Started {
     }
 }
 
-/// `bead add` outside a project: start one here when the directory allows it, and take it
+/// `caravan add` outside a project: start one here when the directory allows it, and take it
 /// back if the add fails
 fn add_main(args: Vec<String>, pp: Option<bool>) -> ExitCode {
-    // `bead add --version`: the version, wherever the option is, and nothing started
+    // `caravan add --version`: the version, wherever the option is, and nothing started
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--version") {
         return project::run_from_main_cli(Ctx::default(), std::iter::once("add".to_string()).chain(args).collect());
     }
-    // local SOURCEs are where bead was started from; the add runs from the project's root
+    // local SOURCEs are where caravan was started from; the add runs from the project's root
     let args = absolute_sources(args);
     // -q and -v first: what starting a project says follows them
     project::set_main_cli_verbosity(&args);
@@ -739,7 +739,7 @@ fn add_main(args: Vec<String>, pp: Option<bool>) -> ExitCode {
     code
 }
 
-/// `bead add`'s local sources (`Foo@./Foo-1.0.tar.gz`, `Foo@../fork`) made
+/// `caravan add`'s local sources (`Foo@./Foo-1.0.tar.gz`, `Foo@../fork`) made
 /// absolute against the working directory, which they're given from: the add then runs from
 /// the project's root and writes them relative to its cpanfile.
 fn absolute_sources(args: Vec<String>) -> Vec<String> {
@@ -779,7 +779,7 @@ fn absolute_sources(args: Vec<String>) -> Vec<String> {
     out
 }
 
-/// `bead diff OLD NEW`'s two snapshot files made absolute against the working directory,
+/// `caravan diff OLD NEW`'s two snapshot files made absolute against the working directory,
 /// which they're given from: the diff runs from the project's root. (One argument is a git
 /// ref, and stays.)
 fn absolute_diff_files(args: Vec<String>) -> Vec<String> {
@@ -796,13 +796,13 @@ fn in_project(cmd: &str, chdir: bool, f: impl FnOnce(Ctx) -> ExitCode) -> ExitCo
     }
 }
 
-/// `bead exec --help`: the command's own first argument (`bead exec -- prog --help` runs prog)
+/// `caravan exec --help`: the command's own first argument (`caravan exec -- prog --help` runs prog)
 fn is_help(args: &[String]) -> bool {
     matches!(args.first().map(String::as_str), Some("-h" | "--help"))
 }
 
-/// `bead run --help`, after bead run's own options too (`bead run -q --help`, `bead -q run
-/// --help`), up to what it runs: `bead run prog --help` runs prog
+/// `caravan run --help`, after caravan run's own options too (`caravan run -q --help`, `caravan -q run
+/// --help`), up to what it runs: `caravan run prog --help` runs prog
 fn run_is_help(args: &[String]) -> bool {
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -856,9 +856,9 @@ fn take_cpanfile(argv: Vec<String>) -> Result<(Vec<String>, Option<String>), Str
     Ok((out, named))
 }
 
-/// `-q`, `-v`, `-vv`, `--quiet` and `--verbose` before the command (`bead -q install`), moved
-/// after the command's name, where the commands that take them read them (`bead install -q`,
-/// `bead lib install -q`). Before a command that takes none they stay, and clap refuses them.
+/// `-q`, `-v`, `-vv`, `--quiet` and `--verbose` before the command (`caravan -q install`), moved
+/// after the command's name, where the commands that take them read them (`caravan install -q`,
+/// `caravan lib install -q`). Before a command that takes none they stay, and clap refuses them.
 fn hoist_verbosity(argv: Vec<String>) -> Vec<String> {
     let is_level = |a: &str| matches!(a, "-q" | "--quiet" | "-v" | "--verbose" | "-vv");
     let n = argv.iter().skip(1).take_while(|a| is_level(a)).count();
@@ -884,8 +884,8 @@ fn takes_cooldown(argv: &[String]) -> bool {
 }
 
 /// Whether the command may pick versions, so the cooldown in effect is checked at startup:
-/// those that take `--cooldown`, and `bead run` and `bead tool`, which install with
-/// BEAD_COOLDOWN or bead.toml's. Not for --help.
+/// those that take `--cooldown`, and `caravan run` and `caravan tool`, which install with
+/// CARAVAN_COOLDOWN or caravan.toml's. Not for --help.
 fn checks_cooldown(argv: &[String]) -> bool {
     let help = argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help");
     !help && (takes_cooldown(argv) || argv.get(1).is_some_and(|c| matches!(c.as_str(), "run" | "tool")))
@@ -945,9 +945,9 @@ fn take_indexes(argv: Vec<String>) -> Result<Vec<String>, String> {
         return Ok(argv);
     }
     let (mut list, mut default) = (vec![], None);
-    // `bead lib install`, for the messages
+    // `caravan lib install`, for the messages
     let words = if argv.get(1).is_some_and(|c| c == "lib" || c == "tool") { 2 } else { 1 };
-    let argv_cmd = std::iter::once("bead").chain(argv.iter().skip(1).take(words).map(String::as_str)).collect::<Vec<_>>().join(" ");
+    let argv_cmd = std::iter::once("caravan").chain(argv.iter().skip(1).take(words).map(String::as_str)).collect::<Vec<_>>().join(" ");
     let mut out = Vec::with_capacity(argv.len());
     let mut it = argv.into_iter();
     while let Some(a) = it.next() {
@@ -1000,11 +1000,11 @@ fn take_indexes(argv: Vec<String>) -> Result<Vec<String>, String> {
 /// Why a main CLI project command doesn't take the test options it used to: project
 /// installs don't run dependencies' tests
 pub(crate) fn no_install_tests(cmd: &str) -> String {
-    format!("bead {cmd} doesn't run dependencies' tests: bead test-deps runs their suites (bead lib install -t tests outside a project)")
+    format!("caravan {cmd} doesn't run dependencies' tests: caravan test-deps runs their suites (caravan lib install -t tests outside a project)")
 }
 
-/// `--no-test` in the arguments of `bead add`, `update` or `remove`, and `--test` in the
-/// last two's (`bead add --test` names the cpanfile's test section): refused, since a
+/// `--no-test` in the arguments of `caravan add`, `update` or `remove`, and `--test` in the
+/// last two's (`caravan add --test` names the cpanfile's test section): refused, since a
 /// project install runs no dependency tests. Nothing after `--` is looked at.
 fn refuse_test(cmd: &str, args: &[String], test_too: bool) -> Result<(), ExitCode> {
     if args.iter().take_while(|a| *a != "--").any(|a| a == "--no-test" || (test_too && a == "--test")) {
@@ -1020,7 +1020,7 @@ fn with_pure_perl(mut ctx: Ctx, pure_perl: Option<bool>) -> Ctx {
     ctx
 }
 
-/// `--pure-perl` / `--no-pure-perl` for `bead add`, `update` and `remove`, taken out of the
+/// `--pure-perl` / `--no-pure-perl` for `caravan add`, `update` and `remove`, taken out of the
 /// arguments, so they're never read as module names: the last one given (None: neither). Nothing after `--` is
 /// looked at.
 fn take_pure_perl(args: Vec<String>) -> (Vec<String>, Option<bool>) {
@@ -1062,25 +1062,25 @@ fn stripped_left(cmd: &Command) -> Option<UsageError> {
     Some(UsageError(format!("error: give {opt} as an argument of its own ({opt} VALUE or {opt}=VALUE), not in a cluster of short options\n\n{}\n\nFor more information, try '--help'.\n", help::usage(path))))
 }
 
-/// `bead add --test --help`: -h or --help anywhere before `--`
+/// `caravan add --test --help`: -h or --help anywhere before `--`
 fn wants_help(args: &[String]) -> bool {
     args.iter().take_while(|a| *a != "--").any(|a| a == "-h" || a == "--help")
 }
 
-/// `bead install`: the project, Carmel-style (artifacts + snapshot), copied into local/ only with --local
+/// `caravan install`: the project, Carmel-style (artifacts + snapshot), copied into local/ only with --local
 fn install_main(a: ProjectInstallArgs) -> ExitCode {
     if !a.targets.is_empty() || a.global {
-        // modules or -g (bead install -L DIR Foo / -g Foo): refused, naming the commands that
-        // install modules (bead add, bead lib install, bead tool install)
+        // modules or -g (caravan install -L DIR Foo / -g Foo): refused, naming the commands that
+        // install modules (caravan add, caravan lib install, caravan tool install)
         let names = if a.targets.is_empty() { "Foo".to_string() } else { a.targets.join(" ") };
-        eprintln!("error: bead install installs the project and takes no modules\n");
+        eprintln!("error: caravan install installs the project and takes no modules\n");
         let lines = [
-            (format!("bead add {names}"), "add to this project's cpanfile and install".to_string()),
+            (format!("caravan add {names}"), "add to this project's cpanfile and install".to_string()),
             match &a.local_lib {
-                Some(dir) => (format!("bead lib install -l {dir} {names}"), format!("install into the local::lib {dir}")),
-                None => (format!("bead lib install {names}"), "install into the perl's site library, outside any project".to_string()),
+                Some(dir) => (format!("caravan lib install -l {dir} {names}"), format!("install into the local::lib {dir}")),
+                None => (format!("caravan lib install {names}"), "install into the perl's site library, outside any project".to_string()),
             },
-            (format!("bead tool install {}", a.targets.first().map(String::as_str).unwrap_or("Foo")), "put its commands on your PATH, in an environment of their own".to_string()),
+            (format!("caravan tool install {}", a.targets.first().map(String::as_str).unwrap_or("Foo")), "put its commands on your PATH, in an environment of their own".to_string()),
         ];
         let w = lines.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
         for (c, what) in &lines {
@@ -1094,14 +1094,14 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
         return ExitCode::from(2);
     }
     if a.force {
-        print_error("-f only meant installing despite failed tests, which bead install doesn't run");
+        print_error("-f only meant installing despite failed tests, which caravan install doesn't run");
         return ExitCode::from(2);
     }
     // a project's copy only goes into its local/
     if let Some(dir) = &a.local_lib {
-        eprintln!("error: bead install doesn't take -L {dir}: a project's modules are copied only into its local/\n");
-        eprintln!("  bead install --local              copy this project's modules into local/");
-        eprintln!("  bead lib install -L {dir} MODULE  install modules into {dir}, outside the project");
+        eprintln!("error: caravan install doesn't take -L {dir}: a project's modules are copied only into its local/\n");
+        eprintln!("  caravan install --local              copy this project's modules into local/");
+        eprintln!("  caravan lib install -L {dir} MODULE  install modules into {dir}, outside the project");
         return ExitCode::from(2);
     }
     let mut ctx = match enter_project("install", true) {
@@ -1115,7 +1115,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     } else {
         None
     };
-    // the command line, else bead.toml (`[install] features`), else the default
+    // the command line, else caravan.toml (`[install] features`), else the default
     let features = if a.all_features {
         project::FeatureChoice::All
     } else if a.no_features {
@@ -1145,7 +1145,7 @@ fn install_main(a: ProjectInstallArgs) -> ExitCode {
     }
     if a.cached {
         if !std::path::Path::new("vendor/cache/modules/02packages.details.txt.gz").exists() {
-            print_error("bead install --cached needs vendor/cache; run `bead package` where the project installs");
+            print_error("caravan install --cached needs vendor/cache; run `caravan package` where the project installs");
             return ExitCode::from(2);
         }
         ctx.cached = true;
@@ -1195,25 +1195,25 @@ pub(crate) fn find_project() -> Option<PathBuf> {
 }
 
 /// Find the project for a main CLI command, or say there's none. `chdir`: run from its root,
-/// so the snapshot, .bead/, local/ and vendor/cache are the project's wherever bead was
+/// so the snapshot, .caravan/, local/ and vendor/cache are the project's wherever caravan was
 /// started; exec and run stay in the invocation directory (relative paths in their argv).
 pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
     let Some(root) = find_project() else {
-        eprintln!("error: bead {cmd} needs a project, and there's no cpanfile here or above\n");
+        eprintln!("error: caravan {cmd} needs a project, and there's no cpanfile here or above\n");
         if cmd == "add" {
-            eprintln!("bead add starts one only at a Git root or in an empty directory, and never in $HOME.\n");
+            eprintln!("caravan add starts one only at a Git root or in an empty directory, and never in $HOME.\n");
         }
-        eprintln!("  bead init                start a project here");
-        // bead run needs none: a script or command gets an environment of its own
+        eprintln!("  caravan init                start a project here");
+        // caravan run needs none: a script or command gets an environment of its own
         if cmd == "exec" {
-            eprintln!("  bead run COMMAND         run it without a project (--with Foo adds modules)");
+            eprintln!("  caravan run COMMAND         run it without a project (--with Foo adds modules)");
         }
-        eprintln!("  bead lib install Foo     install modules into a perl or a local::lib without a project");
-        eprintln!("  bead tool install Foo    put Foo's commands on your PATH");
+        eprintln!("  caravan lib install Foo     install modules into a perl or a local::lib without a project");
+        eprintln!("  caravan tool install Foo    put Foo's commands on your PATH");
         return Err(ExitCode::from(2));
     };
-    // the project's bead.toml, next to its cpanfile: before anything resolves
-    let ctx = match bead_toml::load(&root) {
+    // the project's caravan.toml, next to its cpanfile: before anything resolves
+    let ctx = match caravan_toml::load(&root) {
         Ok(c) => {
             if let Some(c) = &c {
                 trace::mark(|| format!("read {}", c.path.display()));
@@ -1225,7 +1225,7 @@ pub(crate) fn enter_project(cmd: &str, chdir: bool) -> Result<Ctx, ExitCode> {
             return Err(ExitCode::from(2));
         }
     };
-    // the cooldown in effect, bead.toml's included, before anything runs; not for the
+    // the cooldown in effect, caravan.toml's included, before anything runs; not for the
     // commands that never pick a version
     if !matches!(cmd, "exec" | "tree" | "diff")
         && let Err(e) = ctx.settings.check()
@@ -1275,7 +1275,7 @@ pub(crate) fn error_text(msg: &str) -> String {
 /// An `error: ` line in the main CLI's style, as clap and cargo write theirs: lower case after
 /// `error: `. Many messages are shared with the front ends, which keep their tools' wording
 /// (Carmel's "Can't find a module named ..."), so the main CLI lower-cases them as it prints
-/// them: only those starting with one of bead's own message openings, which no interpolated
+/// them: only those starting with one of caravan's own message openings, which no interpolated
 /// value can look like (an apostrophe, or more than one word: a module may be named `Run` or
 /// `No`). They're written without a trailing full stop: one here
 /// could belong to a path or perl's own message.
@@ -1308,13 +1308,13 @@ fn main() -> ExitCode {
 /// Set when an argument wasn't UTF-8, and `args_from_os` stood in for its other bytes
 static ARGS_ESCAPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A byte 0x80..=0xFF that isn't part of a UTF-8 sequence is this private-use character plus
-/// the byte, in the arguments bead works on
+/// the byte, in the arguments caravan works on
 const RAW_BYTE_BASE: u32 = 0xF700;
 
 /// The command line as strings. When an argument isn't UTF-8 (a file name in Latin-1), it
 /// keeps its valid parts and each other byte becomes a private-use character, which
-/// `arg_to_os` turns back, so the command `bead run` and `bead exec` start gets the bytes
-/// bead was given. A character of that range that's really in an argument is then written
+/// `arg_to_os` turns back, so the command `caravan run` and `caravan exec` start gets the bytes
+/// caravan was given. A character of that range that's really in an argument is then written
 /// after `RAW_BYTE_BASE` itself, which stands for no byte, so it comes back as it was.
 fn args_from_os(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<String> {
     let args: Vec<std::ffi::OsString> = args.collect();
@@ -1339,7 +1339,7 @@ fn escape_arg(bytes: &[u8]) -> String {
     s
 }
 
-/// An argument for a command bead starts, with the bytes `args_from_os` stood in for
+/// An argument for a command caravan starts, with the bytes `args_from_os` stood in for
 pub(crate) fn arg_to_os(arg: &str) -> std::ffi::OsString {
     if !ARGS_ESCAPED.load(std::sync::atomic::Ordering::Relaxed) {
         return arg.into();
@@ -1391,7 +1391,7 @@ fn real_main() -> ExitCode {
             Err(stop) => return stop.exit(&tool),
         }
     }
-    // `bead -q install`: the output level goes with the command, as `bead install -q`
+    // `caravan -q install`: the output level goes with the command, as `caravan install -q`
     let argv = hoist_verbosity(argv);
     // the index options first: `-i --cooldown 7d` is a missing index, not `-i --cooldown`'s
     // value taken away from under it
@@ -1410,14 +1410,14 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // a bad BEAD_COOLDOWN fails here, not when the first release is looked up;
-    // bead.toml's is checked once it's read (enter_project)
+    // a bad CARAVAN_COOLDOWN fails here, not when the first release is looked up;
+    // caravan.toml's is checked once it's read (enter_project)
     if checks && let Err(e) = settings::Settings::env().check() {
         print_error(&e);
         return ExitCode::from(2);
     }
-    // BEAD_MIRROR and BEAD_MIRROR_ONLY set nothing: set (and not empty, nor
-    // BEAD_MIRROR_ONLY=0), they're an error naming what replaces them
+    // CARAVAN_MIRROR and CARAVAN_MIRROR_ONLY set nothing: set (and not empty, nor
+    // CARAVAN_MIRROR_ONLY=0), they're an error naming what replaces them
     if (checks || argv.get(1).is_some_and(|c| matches!(c.as_str(), "package" | "diff")))
         && let Err(e) = indexes::removed_settings()
     {
@@ -1426,7 +1426,7 @@ fn real_main() -> ExitCode {
     }
     let auto = |on: bool| perls::AUTO_INSTALL.store(on, std::sync::atomic::Ordering::Relaxed);
     auto(true);
-    // `bead help CMD`: its man page, else what `bead CMD --help` says
+    // `caravan help CMD`: its man page, else what `caravan CMD --help` says
     if argv.get(1).map(String::as_str) == Some("help") && !matches!(argv.get(2).map(String::as_str), Some("rollout" | "show")) {
         return help::help_main(&argv[2..]);
     }
@@ -1437,13 +1437,13 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // not a main CLI command: the error names what does it (bead carmel rollout is Carmel's)
+    // not a main CLI command: the error names what does it (caravan carmel rollout is Carmel's)
     if argv.get(1).map(String::as_str) == Some("rollout") || argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) == Some("rollout") {
-        eprintln!("error: bead rollout is now `bead install --frozen --local`");
+        eprintln!("error: caravan rollout is now `caravan install --frozen --local`");
         return ExitCode::from(2);
     }
     if argv.get(1).map(String::as_str) == Some("show") || argv.get(1).map(String::as_str) == Some("help") && argv.get(2).map(String::as_str) == Some("show") {
-        eprintln!("error: bead show is now `bead info`: bead info MODULE describes the module, and bead info --path MODULE prints its build directory");
+        eprintln!("error: caravan show is now `caravan info`: caravan info MODULE describes the module, and caravan info --path MODULE prints its build directory");
         return ExitCode::from(2);
     }
     let cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&cli_command().get_matches_from(&argv)) {
@@ -1576,7 +1576,7 @@ fn real_main() -> ExitCode {
         Command::Exec { args } if is_help(&args) => help::print_for(&["exec"], &args),
         Command::Run { args } if run_is_help(&args) => help::print_for(&["run"], &args),
         Command::Exec { args } if args.iter().all(|a| a == "--") => {
-            print_error("bead exec needs a command: bead exec -- COMMAND [ARGS...]");
+            print_error("caravan exec needs a command: caravan exec -- COMMAND [ARGS...]");
             ExitCode::from(2)
         }
         Command::Exec { args } => in_project("exec", false, |c| project::run_from_main_cli(c, std::iter::once("exec".to_string()).chain(args.into_iter().skip_while(|a| a == "--")).collect())),
@@ -1594,18 +1594,18 @@ fn real_main() -> ExitCode {
             // --cpanfile names the project's environment: a script's own isn't it (--with adds
             // to the project's)
             if project_state::named().is_some() && r.script {
-                eprintln!("error: bead run --cpanfile runs with a project's cpanfile; --script makes a script's own environment");
+                eprintln!("error: caravan run --cpanfile runs with a project's cpanfile; --script makes a script's own environment");
                 return ExitCode::from(2);
             }
             let block = block.filter(|_| project_state::named().is_none());
-            // `bead run ./tool` for a `#!/usr/bin/env -S bead run --script` tool: as its #! runs it
+            // `caravan run ./tool` for a `#!/usr/bin/env -S caravan run --script` tool: as its #! runs it
             let mut r = r;
-            if project_state::named().is_none() && r.rest.first().and_then(|t| script::bead_shebang(std::path::Path::new(t))) == Some(true) {
+            if project_state::named().is_none() && r.rest.first().and_then(|t| script::caravan_shebang(std::path::Path::new(t))) == Some(true) {
                 r.script = true;
             }
             if script::wanted(&r, block.as_deref(), find_project().is_some()) {
                 if r.frozen {
-                    eprintln!("error: bead run --frozen is for a project's cpanfile.snapshot, not a script's own modules");
+                    eprintln!("error: caravan run --frozen is for a project's cpanfile.snapshot, not a script's own modules");
                     return ExitCode::from(2);
                 }
                 project_state::ignore_named();
@@ -1654,7 +1654,7 @@ fn real_main() -> ExitCode {
 
 fn debug_main(args: &[String]) -> ExitCode {
     match args.first().map(|s| s.as_str()) {
-        // bead debug cpanfile FILE: evaluate and dump as JSON
+        // caravan debug cpanfile FILE: evaluate and dump as JSON
         Some("cpanfile") => {
             let Some(file) = args.get(1) else { return ExitCode::from(2) };
             let perl = perl::Perl::find(None).ok();
@@ -1684,7 +1684,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug provides DIR...: the provides bead records for a built dist dir, from
+        // caravan debug provides DIR...: the provides caravan records for a built dist dir, from
         // META or (with none) Parse::PMFile, as JSON per line; perl from $PATH
         Some("provides") => {
             for d in &args[1..] {
@@ -1700,8 +1700,8 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug static-version: "FILE<TAB>PACKAGE" lines on stdin, each printed back with
-        // how bead reads that package's $VERSION without perl: the version, "undef" (none set),
+        // caravan debug static-version: "FILE<TAB>PACKAGE" lines on stdin, each printed back with
+        // how caravan reads that package's $VERSION without perl: the version, "undef" (none set),
         // or "DYNAMIC" (asks Module::Metadata). For tests/static-version-diff.
         Some("static-version") => {
             use std::io::BufRead;
@@ -1716,7 +1716,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug distname: PAUSE paths on stdin, each printed back with cpanid, filename,
+        // caravan debug distname: PAUSE paths on stdin, each printed back with cpanid, filename,
         // distvname, dist and version, tab-separated, as CPAN::DistnameInfo would give them
         // ("" for undef). For tests/distname-diff.
         Some("distname") => {
@@ -1727,7 +1727,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug meta FILE...: each META/MYMETA file as bead reads it, one JSON line (the
+        // caravan debug meta FILE...: each META/MYMETA file as caravan reads it, one JSON line (the
         // shape tests/meta-diff/run compares with CPAN::Meta->load_file)
         Some("meta") => {
             fn pj(p: &meta::Prereqs) -> serde_json::Value {
@@ -1750,7 +1750,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug clean-req: each stdin line (a META prereq version) as CPAN::Meta's
+        // caravan debug clean-req: each stdin line (a META prereq version) as CPAN::Meta's
         // Converter cleans it, for comparing with CPAN::Meta::Requirements
         Some("clean-req") => {
             for l in std::io::stdin().lines().map_while(Result::ok) {
@@ -1760,7 +1760,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug yaml FILE...: each YAML file as bead reads it (META.yml), as one JSON
+        // caravan debug yaml FILE...: each YAML file as caravan reads it (META.yml), as one JSON
         // line, or "ERR: ..."; for comparing with CPAN::Meta::YAML
         Some("yaml") => {
             for f in &args[1..] {
@@ -1772,8 +1772,8 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug audit-match FILE: each release version of each dist in a CPANSA release
-        // file, with the advisories bead finds for it (tests/audit-diff)
+        // caravan debug audit-match FILE: each release version of each dist in a CPANSA release
+        // file, with the advisories caravan finds for it (tests/audit-diff)
         Some("audit-match") => match args.get(1).map(|f| audit::debug_match(&std::path::PathBuf::from(f))) {
             Some(Ok(())) => ExitCode::SUCCESS,
             Some(Err(e)) => {
@@ -1781,11 +1781,11 @@ fn debug_main(args: &[String]) -> ExitCode {
                 ExitCode::from(1)
             }
             None => {
-                eprintln!("Usage: bead debug audit-match FILE");
+                eprintln!("Usage: caravan debug audit-match FILE");
                 ExitCode::from(2)
             }
         },
-        // bead debug static-build DIR...: build blib in each dist dir as a static install
+        // caravan debug static-build DIR...: build blib in each dist dir as a static install
         // does, man pages included, with the perl on $PATH (tests/static-build-diff)
         Some("static-build") => {
             let Ok(perl) = perl::Perl::detect_cached(std::path::Path::new("perl")) else { return ExitCode::from(1) };
@@ -1809,10 +1809,10 @@ fn debug_main(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        // bead debug version [--accepts]: for tests/version-diff. Reads lines on stdin and
-        // prints each with how bead reads it: a version's components ("1.2.3", trailing
+        // caravan debug version [--accepts]: for tests/version-diff. Reads lines on stdin and
+        // prints each with how caravan reads it: a version's components ("1.2.3", trailing
         // zeros dropped) or "INVALID"; with --accepts, "REQ<TAB>VERSION" lines get 1, 0 or
-        // "ERR" (a requirement bead can't parse)
+        // "ERR" (a requirement caravan can't parse)
         Some("version") => {
             use std::io::BufRead;
             let accepts = args.iter().any(|a| a == "--accepts");
@@ -1877,7 +1877,7 @@ fn debug_main(args: &[String]) -> ExitCode {
             print!("{out}");
             ExitCode::SUCCESS
         }
-        // bead debug snapshot FILE: parse and re-emit (round-trip check)
+        // caravan debug snapshot FILE: parse and re-emit (round-trip check)
         Some("snapshot") => {
             let Some(file) = args.get(1) else { return ExitCode::from(2) };
             match snapshot::Snapshot::load(std::path::Path::new(file)) {
@@ -1901,7 +1901,7 @@ fn debug_main(args: &[String]) -> ExitCode {
 
 
 
-/// `bead run X`: X goes to the project's perl when it's a perl switch (-e, -MFoo), a .pl or
+/// `caravan run X`: X goes to the project's perl when it's a perl switch (-e, -MFoo), a .pl or
 /// .t file, or a file starting with a perl #! (which may name another perl); otherwise it's a
 /// command, as with exec
 fn runs_with_perl(arg: &str) -> bool {
@@ -1932,9 +1932,9 @@ mod tests {
         assert_eq!(error_text("error: no cpanfile\n"), "error: no cpanfile\n");
         assert_eq!(error_text("error: error: doubled"), "error: doubled\n");
         assert_eq!(error_text("! a warning's prefix"), "error: a warning's prefix\n");
-        assert_eq!(error_text("! Can't write to x.\n! Install elsewhere:\n!   bead lib install -l ~/perl5 M"), "error: can't write to x.\nInstall elsewhere:\n  bead lib install -l ~/perl5 M\n");
-        assert_eq!(error_text("needs a project.\n\n  bead init\n"), "error: needs a project.\n\n  bead init\n");
-        // lower case after `error: `, for bead's own openings only: never a name
+        assert_eq!(error_text("! Can't write to x.\n! Install elsewhere:\n!   caravan lib install -l ~/perl5 M"), "error: can't write to x.\nInstall elsewhere:\n  caravan lib install -l ~/perl5 M\n");
+        assert_eq!(error_text("needs a project.\n\n  caravan init\n"), "error: needs a project.\n\n  caravan init\n");
+        // lower case after `error: `, for caravan's own openings only: never a name
         assert_eq!(error_text("Can't find a module named 'Foo' in the cpanfile dependencies\n"), "error: can't find a module named 'Foo' in the cpanfile dependencies\n");
         assert_eq!(error_text("The cpanfile has no feature 'x'"), "error: the cpanfile has no feature 'x'\n");
         assert_eq!(error_text("Run is given more than once: give one requirement for it"), "error: Run is given more than once: give one requirement for it\n");
@@ -1944,7 +1944,7 @@ mod tests {
         assert_eq!(error_text("cpanfile: syntax error at cpanfile line 3."), "error: cpanfile: syntax error at cpanfile line 3.\n");
         assert_eq!(error_text("error: A failed\nerror: Can't B\n"), "error: A failed\nerror: can't B\n");
         assert_eq!(error_text("error: A failed\nerror: B failed\n"), "error: A failed\nerror: B failed\n");
-        assert_eq!(error_text("Usage: bead remove MODULE...\n"), "Usage: bead remove MODULE...\n");
+        assert_eq!(error_text("Usage: caravan remove MODULE...\n"), "Usage: caravan remove MODULE...\n");
     }
 
     #[test]
@@ -1961,7 +1961,7 @@ mod tests {
 
     #[test]
     fn verbosity_before_the_command() {
-        let h = |args: &[&str]| super::hoist_verbosity(std::iter::once("bead").chain(args.iter().copied()).map(String::from).collect())[1..].join(" ");
+        let h = |args: &[&str]| super::hoist_verbosity(std::iter::once("caravan").chain(args.iter().copied()).map(String::from).collect())[1..].join(" ");
         assert_eq!(h(&["-q", "install"]), "install -q");
         assert_eq!(h(&["-v", "-v", "add", "Plack"]), "add -v -v Plack");
         assert_eq!(h(&["-vv", "lib", "install", "-l", "x", "Foo"]), "lib install -vv -l x Foo");
@@ -2001,7 +2001,7 @@ mod tests {
     }
 
     fn take(args: &[&str]) -> (Vec<String>, Option<String>) {
-        take_cpanfile(std::iter::once("bead").chain(args.iter().copied()).map(String::from).collect()).unwrap()
+        take_cpanfile(std::iter::once("caravan").chain(args.iter().copied()).map(String::from).collect()).unwrap()
     }
 
     #[test]
@@ -2010,12 +2010,12 @@ mod tests {
         assert!(super::refuse_test("update", &v(&["--no-test", "Plack"]), true).is_err());
         assert!(super::refuse_test("update", &v(&["Plack", "--test"]), true).is_err());
         assert!(super::refuse_test("update", &v(&["Plack"]), true).is_ok());
-        // bead add's --test is the test phase
+        // caravan add's --test is the test phase
         assert!(super::refuse_test("add", &v(&["--test", "Test::Fatal"]), false).is_ok());
         assert!(super::refuse_test("add", &v(&["--test", "--no-test", "Test::Fatal"]), false).is_err());
-        // after --, they're not bead's
+        // after --, they're not caravan's
         assert!(super::refuse_test("remove", &v(&["--", "--no-test"]), true).is_ok());
-        // bead run's, among its own options, leave --cpanfile after them to bead
+        // caravan run's, among its own options, leave --cpanfile after them to caravan
         assert_eq!(take(&["run", "--no-test", "--cpanfile", "c.dev", "x.pl"]).1, Some("c.dev".into()));
     }
 
@@ -2031,17 +2031,17 @@ mod tests {
     #[test]
     fn cpanfile_taken_out() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(take(&["add", "Foo", "--cpanfile", "c.dev"]), (v(&["bead", "add", "Foo"]), Some("c.dev".into())));
-        assert_eq!(take(&["update", "--cpanfile=c.dev"]), (v(&["bead", "update"]), Some("c.dev".into())));
+        assert_eq!(take(&["add", "Foo", "--cpanfile", "c.dev"]), (v(&["caravan", "add", "Foo"]), Some("c.dev".into())));
+        assert_eq!(take(&["update", "--cpanfile=c.dev"]), (v(&["caravan", "update"]), Some("c.dev".into())));
         // after --, and after exec's command, it's the command's
-        assert_eq!(take(&["diff", "--", "--cpanfile", "x"]), (v(&["bead", "diff", "--", "--cpanfile", "x"]), None));
-        assert_eq!(take(&["exec", "--cpanfile", "c.dev", "perl", "--cpanfile", "x"]), (v(&["bead", "exec", "perl", "--cpanfile", "x"]), Some("c.dev".into())));
+        assert_eq!(take(&["diff", "--", "--cpanfile", "x"]), (v(&["caravan", "diff", "--", "--cpanfile", "x"]), None));
+        assert_eq!(take(&["exec", "--cpanfile", "c.dev", "perl", "--cpanfile", "x"]), (v(&["caravan", "exec", "perl", "--cpanfile", "x"]), Some("c.dev".into())));
         assert_eq!(take(&["exec", "prove", "--cpanfile", "x"]).1, None);
         // run: among its own options, not after the script or perl's switches
-        assert_eq!(take(&["run", "--with", "Foo", "--cpanfile", "c.dev", "x.pl"]), (v(&["bead", "run", "--with", "Foo", "x.pl"]), Some("c.dev".into())));
+        assert_eq!(take(&["run", "--with", "Foo", "--cpanfile", "c.dev", "x.pl"]), (v(&["caravan", "run", "--with", "Foo", "x.pl"]), Some("c.dev".into())));
         assert_eq!(take(&["run", "-e", "1", "--cpanfile", "x"]).1, None);
         // the commands clap parses keep it
         assert_eq!(take(&["install", "--cpanfile", "c.dev"]).1, None);
-        assert!(take_cpanfile(vec!["bead".into(), "add".into(), "--cpanfile".into()]).is_err());
+        assert!(take_cpanfile(vec!["caravan".into(), "add".into(), "--cpanfile".into()]).is_err());
     }
 }

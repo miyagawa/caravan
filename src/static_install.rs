@@ -12,7 +12,7 @@ pub fn opts_in(dir: &Path, meta: &Meta) -> bool {
     (dir.join("META.json").is_file() || dir.join("META.yml").is_file()) && meta.x_static_install == Some(1)
 }
 
-/// Why a dist isn't installed statically (for `bead debug static DIR`).
+/// Why a dist isn't installed statically (for `caravan debug static DIR`).
 pub fn explain(dir: &Path) -> String {
     let Some((_, meta)) = crate::meta::Meta::load_first(dir, &["META.json", "META.yml"]) else { return "no META.json or META.yml".into() };
     if opts_in(dir, &meta) {
@@ -23,7 +23,7 @@ pub fn explain(dir: &Path) -> String {
 }
 
 /// MYMETA.json for a static install, as Menlo::Builder::Static writes it from the META it
-/// read: META.json as is, or a META.yml's data (bead and CPAN::Meta read its meta-spec)
+/// read: META.json as is, or a META.yml's data (caravan and CPAN::Meta read its meta-spec)
 pub fn write_mymeta(dir: &Path) -> bool {
     if dir.join("META.json").is_file() {
         return std::fs::copy(dir.join("META.json"), dir.join("MYMETA.json")).is_ok();

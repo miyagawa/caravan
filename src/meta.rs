@@ -81,7 +81,7 @@ impl Prereqs {
                 for (m, r) in mods {
                     let before = p.get(phase, rel).and_then(|x| x.get(m)).cloned();
                     let here = format!("feature '{}'", f.name);
-                    // only what bead installs from is merged strictly: a feature's `conflicts`
+                    // only what caravan installs from is merged strictly: a feature's `conflicts`
                     // (or an x_ relationship) is kept as the feature has it, and fails nothing
                     if !["requires", "recommends", "suggests"].contains(&rel.as_str()) {
                         let m_ = p.map.entry((phase.clone(), rel.clone())).or_default();

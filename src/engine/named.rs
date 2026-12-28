@@ -56,7 +56,7 @@ pub(super) fn may_generate_modules(dir: &Path) -> bool {
 
 impl Engine {
     /// A source is named for `module`: by the main CLI's project cpanfile (dist, url or
-    /// git), or by `bead lib install Foo@SOURCE`
+    /// git), or by `caravan lib install Foo@SOURCE`
     /// Whether any source is named for a module in this run (`pinned`)
     pub(super) fn any_named(&self) -> bool {
         !self.picker.typed.lock().unwrap().is_empty()

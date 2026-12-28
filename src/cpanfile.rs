@@ -45,7 +45,7 @@ impl ModuleOptions {
 
 /// Why a project can't take its cpanfile from a pipe (`--cpanfile <(...)`): its snapshot and
 /// state go next to the cpanfile
-pub const NOT_A_FILE: &str = "it isn't a regular file (a pipe?). A project's cpanfile has to be a file: its cpanfile.snapshot goes next to it. To install a cpanfile's requirements without a project, use `bead cpm install --cpanfile` or `bead cpanm --installdeps --cpanfile`";
+pub const NOT_A_FILE: &str = "it isn't a regular file (a pipe?). A project's cpanfile has to be a file: its cpanfile.snapshot goes next to it. To install a cpanfile's requirements without a project, use `caravan cpm install --cpanfile` or `caravan cpanm --installdeps --cpanfile`";
 
 #[derive(Clone, Debug, Default)]
 pub struct CpanFile {
@@ -88,7 +88,7 @@ impl CpanFile {
         Ok(cf)
     }
 
-    /// Forget what `load` read from `path`: bead changed it (`bead add`/`remove`, or put it
+    /// Forget what `load` read from `path`: caravan changed it (`caravan add`/`remove`, or put it
     /// back), maybe within the same mtime tick and at the same size
     pub fn forget(path: &Path) {
         if let Ok(p) = std::fs::canonicalize(path) {
@@ -135,7 +135,7 @@ impl CpanFile {
 
     /// Relative `file:` mirrors (`mirror 'file:darkpan'`, and a module's `mirror =>` option)
     /// made absolute against the directory of the cpanfile's real path, as `url`s are (real
-    /// cpm reads them from the working directory; bead's cpm and project commands don't).
+    /// cpm reads them from the working directory; caravan's cpm and project commands don't).
     pub(crate) fn absolute_mirrors(&mut self, path: &Path) -> Result<()> {
         let Some(dir) = base_dir(path) else {
             return Ok(());
@@ -216,7 +216,7 @@ fn load_stream(path: &Path, perl: &Path) -> Result<CpanFile> {
         return Ok(cf.clone());
     }
     let text = std::fs::read(path).map_err(|e| anyhow!("reading {}: {e}", path.display()))?;
-    let dir = std::env::temp_dir().join(format!("bead-cpanfile-{}-{}", std::process::id(), streams.len()));
+    let dir = std::env::temp_dir().join(format!("caravan-cpanfile-{}-{}", std::process::id(), streams.len()));
     std::fs::create_dir_all(&dir)?;
     let copy = dir.join("cpanfile");
     let res = std::fs::write(&copy, &text).map_err(anyhow::Error::from).and_then(|()| run_shim(&copy, perl, &[]));
@@ -283,7 +283,7 @@ const SHIM: &str = r#"
 use strict;
 use JSON::PP ();
 # the cpanfile, then optionally OS names: evaluate it once per OS with $^O set to it.
-# --lines first: where each declaration and top-level `on` is, for bead add/remove
+# --lines first: where each declaration and top-level `on` is, for caravan add/remove
 my $lines = @ARGV && $ARGV[0] eq '--lines' ? shift @ARGV : 0;
 my($file, @os) = @ARGV;
 my %r;
@@ -361,7 +361,7 @@ sub run {
     return $err ? (undef, $err) : (+{%r});
 }
 if ($lines) {
-    # this OS's, then (where they evaluate) the others' bead knows, so a removal finds the
+    # this OS's, then (where they evaluate) the others' caravan knows, so a removal finds the
     # lines of every OS's branch
     my %by;
     my $current = $^O;
@@ -396,7 +396,7 @@ fn run_shim(path: &Path, perl: &Path, os: &[&str]) -> Result<serde_json::Value> 
     run_shim_with(path, perl, os, false)
 }
 
-/// Where the cpanfile declares what (`bead add`/`remove`, cpanfile_edit): the shim's
+/// Where the cpanfile declares what (`caravan add`/`remove`, cpanfile_edit): the shim's
 /// `--lines` mode. `{"current": OS, "by_os": {OS: {"decls": [...], "ons": [...]}}}`: each
 /// requires/recommends/suggests/conflicts call's file, line, phase, relationship, module,
 /// feature (null outside one) and whether it's inside an `on` block; each top-level `on`'s
@@ -489,7 +489,7 @@ mod tests {
     /// evaluate a cpanfile's text with the perl in PATH, as `load` does
     fn eval(text: &str) -> Result<CpanFile> {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("bead-cf-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let dir = std::env::temp_dir().join(format!("caravan-cf-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("cpanfile");
         std::fs::write(&f, text).unwrap();
@@ -498,10 +498,10 @@ mod tests {
         r
     }
 
-    /// a command evaluates a cpanfile once: again only when it changes or bead forgets it
+    /// a command evaluates a cpanfile once: again only when it changes or caravan forgets it
     #[test]
     fn load_once() {
-        let dir = std::env::temp_dir().join(format!("bead-cf-once-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-cf-once-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (f, count) = (dir.join("cpanfile"), dir.join("count"));
         let text = |m: &str| format!("BEGIN {{ open my $fh, '>>', '{}' or die; print $fh 'x'; close $fh }}\nrequires '{m}';\n", count.display());
@@ -510,7 +510,7 @@ mod tests {
         assert!(CpanFile::load(&f, None).unwrap().prereqs.get("runtime", "requires").unwrap().contains_key("Foo"));
         CpanFile::load(&f, None).unwrap();
         assert_eq!(evaluations(), 1, "evaluated once");
-        // same size: bead's own edit says so
+        // same size: caravan's own edit says so
         std::fs::write(&f, text("Bar")).unwrap();
         CpanFile::forget(&f);
         assert!(CpanFile::load(&f, None).unwrap().prereqs.get("runtime", "requires").unwrap().contains_key("Bar"));
@@ -623,7 +623,7 @@ if ($^O ne 'MSWin32') { requires 'IO::Pty' }
 
     #[test]
     fn for_os() {
-        let dir = std::env::temp_dir().join(format!("bead-cf-os-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-cf-os-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("cpanfile");
         std::fs::write(

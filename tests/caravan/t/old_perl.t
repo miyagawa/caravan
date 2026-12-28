@@ -1,0 +1,67 @@
+# caravan: every command refuses a target perl older than 5.12 (PER-146), however it's chosen
+# (.perl-version, --perl, CARAVAN_PERL, PATH), saying which perl and the minimum, before it
+# builds or changes anything. Before 5.12, upgraded dual-life modules are installed into the
+# core directory, which caravan can't hide.
+use strict;
+use File::Basename ();
+use Test::More;
+use Caravan::Test;
+use Caravan::Test::CLI 'caravan';
+
+my $perl = Caravan::Test::old_perl() or plan skip_all => "needs a perl older than 5.12 (CARAVAN_TEST_OLD_PERL)";
+my $bin = File::Basename::dirname($perl);
+my $why = qr/perl 5\.\d+\.\d+ \(\Q$perl\E\) is too old for caravan: it needs perl 5\.12 or newer \(5\.24 or newer is supported\)$/;
+my $refused = qr/^error: $why/m;
+
+my $refuses = sub {
+    my($app, $what, @cmd) = @_;
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+    $app->run(@cmd);
+    isnt $app->exit_code, 0, "$what fails";
+    like $app->stderr, $refused, "$what names the perl and the minimum" or diag $app->stdout, $app->stderr;
+    unlike $app->stdout . $app->stderr, qr/Building|Successfully installed/, "$what builds nothing";
+};
+
+subtest 'pinned in .perl-version' => sub {
+    my $app = cli();
+    $app->write_cpanfile("requires 'Try::Tiny';\n");
+    $app->write_file('.perl-version', "$perl\n");
+    $refuses->($app, $_->[0], @{$_->[1]}) for
+        ['install', ['install']],
+        ['run', ['run', 'perl', '-e', '1']],
+        ['install --local', ['install', '--local']];
+    ok !$app->dir->child('cpanfile.snapshot')->exists, "no snapshot is written";
+
+    my $cpanfile = $app->dir->child('cpanfile')->slurp;
+    $refuses->($app, 'add', 'add', 'Test::Fatal');
+    is $app->dir->child('cpanfile')->slurp, $cpanfile, "add leaves the cpanfile as it was";
+};
+
+subtest 'given with --perl or CARAVAN_PERL, or first on PATH' => sub {
+    my $app = cli();
+    $refuses->($app, 'lib install --perl', 'lib', 'install', '--perl', $perl, '-L', 'l', 'Try::Tiny');
+    $refuses->($app, 'tool install --perl', 'tool', 'install', '--perl', $perl, 'App::cpanminus');
+    {
+        local $ENV{CARAVAN_PERL} = $perl;
+        $refuses->($app, 'lib install with CARAVAN_PERL', 'lib', 'install', 'Try::Tiny');
+    }
+    {
+        local $ENV{PATH} = "$bin:$ENV{PATH}";
+        $refuses->($app, 'lib install -L', 'lib', 'install', '-L', 'l', 'Try::Tiny');
+    }
+    ok !$app->dir->child('l')->exists, "nothing is installed";
+};
+
+subtest 'caravan perl' => sub {
+    my $app = cli();
+    $app->run('perl', 'pin', $perl);
+    isnt $app->exit_code, 0, "pin fails";
+    like $app->stderr, $refused, "naming the perl and the minimum";
+    ok !$app->dir->child('.perl-version')->exists, "and pins nothing";
+
+    $app->run('perl', 'install', '5.10');
+    isnt $app->exit_code, 0, "install 5.10 fails";
+    like $app->stderr, qr/perl 5\.10 is too old for caravan: it needs perl 5\.12 or newer/, "before downloading";
+};
+
+done_testing;

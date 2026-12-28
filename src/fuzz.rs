@@ -1,5 +1,5 @@
 //! Entry points for the fuzz targets in `fuzz/` (see fuzz/README.md), one per parser that
-//! reads bytes bead didn't write. Compiled only under `--cfg fuzzing`, which cargo-fuzz sets
+//! reads bytes caravan didn't write. Compiled only under `--cfg fuzzing`, which cargo-fuzz sets
 //! when it builds this crate as a library.
 //!
 //! Each function takes a fuzzer's input and returns; a panic, a hang or a broken invariant
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// A directory of this process's own for the targets that need files
 fn scratch(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("bead-fuzz-{}", std::process::id())).join(name)
+    std::env::temp_dir().join(format!("caravan-fuzz-{}", std::process::id())).join(name)
 }
 
 fn fresh(name: &str) -> PathBuf {
@@ -22,7 +22,7 @@ fn fresh(name: &str) -> PathBuf {
 }
 
 /// cpanfile: what the perl shim reports of one (`cpanfile::from_json`, when the input is
-/// JSON), and the text scanner `bead add`/`remove` and script blocks use (cpanfile_edit)
+/// JSON), and the text scanner `caravan add`/`remove` and script blocks use (cpanfile_edit)
 pub fn cpanfile(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else { return };
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
@@ -309,7 +309,7 @@ pub fn checksums(data: &[u8]) {
     let first = text.lines().next().unwrap_or("");
     let _ = crate::cooldown::parse_date(first).map(crate::cooldown::age);
     let _ = crate::cooldown::parse(first).map(crate::cooldown::human);
-    let _ = crate::bead_toml::parse_age(first);
+    let _ = crate::caravan_toml::parse_age(first);
 }
 
 /// A .netrc
@@ -343,10 +343,10 @@ pub fn pmfile(data: &[u8]) {
     }
 }
 
-/// bead.toml
-pub fn bead_toml(data: &[u8]) {
+/// caravan.toml
+pub fn caravan_toml(data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else { return };
-    if let Ok(c) = crate::bead_toml::parse(Path::new("/project/bead.toml"), text) {
+    if let Ok(c) = crate::caravan_toml::parse(Path::new("/project/caravan.toml"), text) {
         let _ = c.cooldown_policy();
     }
 }

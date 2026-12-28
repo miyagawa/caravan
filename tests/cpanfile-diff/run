@@ -1,14 +1,14 @@
 #!/usr/bin/env perl
-# Differential test of bead's cpanfile shim against Module::CPANfile (PER-101).
+# Differential test of caravan's cpanfile shim against Module::CPANfile (PER-101).
 #
 #   find ~/dev -name cpanfile -not -path '*/local/*' | tests/cpanfile-diff/run
 #
 # Each cpanfile (one path a line on stdin) is loaded by Module::CPANfile and by
-# `bead debug cpanfile`, run in the cpanfile's directory; prereqs (through
+# `caravan debug cpanfile`, run in the cpanfile's directory; prereqs (through
 # CPAN::Meta::Requirements, so equivalent strings match) and feature names are compared.
-# Prints each mismatch, then counts. bead is $BEAD, or target/release/bead.
+# Prints each mismatch, then counts. caravan is $CARAVAN, or target/release/caravan.
 use strict; use warnings; use FindBin; use Module::CPANfile; use CPAN::Meta::Requirements; use JSON::PP; use File::Basename;
-my $bead = $ENV{BEAD} // "$FindBin::Bin/../../target/release/bead";
+my $caravan = $ENV{CARAVAN} // "$FindBin::Bin/../../target/release/caravan";
 my (%n, @bad);
 sub norm { my $specs = shift; my %o;
   for my $ph (sort keys %$specs) { for my $rel (sort keys %{$specs->{$ph}}) {
@@ -20,17 +20,17 @@ sub norm { my $specs = shift; my %o;
 while (my $f = <STDIN>) { chomp $f; $n{files}++;
   my $cwd = dirname($f);
   my $m = eval { Module::CPANfile->load($f) };
-  my $out = `cd '$cwd' && '$bead' debug cpanfile '$f' 2>&1`;
+  my $out = `cd '$cwd' && '$caravan' debug cpanfile '$f' 2>&1`;
   my $b = eval { decode_json($out) };
   if (!$m && !$b) { $n{both_fail}++; next }
-  if (!$m) { $n{perl_fail}++; push @bad, "$f: Module::CPANfile fails, bead reads it"; next }
-  if (!$b) { $n{bead_fail}++; push @bad, "$f: bead fails: ".(split /\n/, $out)[0]; next }
+  if (!$m) { $n{perl_fail}++; push @bad, "$f: Module::CPANfile fails, caravan reads it"; next }
+  if (!$b) { $n{caravan_fail}++; push @bad, "$f: caravan fails: ".(split /\n/, $out)[0]; next }
   my $pm = eval { norm($m->prereq_specs) }; if (!defined $pm) { $n{perl_norm_fail}++; next }
   my $pb = eval { norm($b->{prereqs}) } // "ERR $@";
   my $fm = join ",", sort map $_->identifier, $m->features;
   my $fb = join ",", sort @{$b->{features}};
-  if ($pm ne $pb) { $n{prereqs_differ}++; push @bad, "$f: prereqs\n  perl=$pm\n  bead=$pb"; next }
-  if ($fm ne $fb) { $n{features_differ}++; push @bad, "$f: features perl=$fm bead=$fb"; next }
+  if ($pm ne $pb) { $n{prereqs_differ}++; push @bad, "$f: prereqs\n  perl=$pm\n  caravan=$pb"; next }
+  if ($fm ne $fb) { $n{features_differ}++; push @bad, "$f: features perl=$fm caravan=$fb"; next }
   $n{same}++;
 }
 print "$_\n" for @bad; print STDERR join(", ", map "$_=$n{$_}", sort keys %n), "\n";

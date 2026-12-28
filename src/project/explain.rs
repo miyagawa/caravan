@@ -103,7 +103,7 @@ impl App {
                 Some(f) => format!("error: {module} (from {src}) failed to build\n  build log: {}\n", f.log(&[&name]).display()),
                 // what's there now isn't the dist the snapshot pins (a directory that moved
                 // on to another version)
-                None if self.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `bead install` without --frozen to update the snapshot, and commit it\n"),
+                None if self.frozen.get() => format!("error: {module} (from {src}) isn't the build cpanfile.snapshot pins, so it can't be installed with --frozen. Run `caravan install` without --frozen to update the snapshot, and commit it\n"),
                 None => format!("error: {module} (from {src}) didn't install\n"),
             };
         }
@@ -135,7 +135,7 @@ impl App {
         let latest = self.lookups().latest(module);
         let sources = self.sources();
         match latest {
-            None if self.ctx.cached => format!("error: {module} isn't in vendor/cache (bead install --cached)\n"),
+            None if self.ctx.cached => format!("error: {module} isn't in vendor/cache (caravan install --cached)\n"),
             // a mirror that couldn't be reached isn't "not on CPAN"
             None if let Some(errors) = self.lookup_failure(module) => {
                 let list: String = errors.iter().map(|e| format!("  {e}\n")).collect();
@@ -179,9 +179,9 @@ impl App {
                         None => format!("error: {name} (for {module}) didn't install\n"),
                     }
                 } else if self.ctx.cached {
-                    // vendor/cache has only what `bead package` copied: not CPAN's latest
+                    // vendor/cache has only what `caravan package` copied: not CPAN's latest
                     format!(
-                        "error: vendor/cache has {module} {v}, which doesn't satisfy {} (run `bead package` where the project installs, to add the release it needs)\n",
+                        "error: vendor/cache has {module} {v}, which doesn't satisfy {} (run `caravan package` where the project installs, to add the release it needs)\n",
                         show_req(&req.as_string())
                     )
                 } else {
@@ -223,7 +223,7 @@ impl App {
         let unpinned = self.frozen_unpinned(deps);
         let (is, they, it) = if unpinned.len() > 1 { ("aren't", "they", "them") } else if unpinned.is_empty() { return None } else { ("isn't", "it", "it") };
         Some(format!(
-            "error: {} (required by {dist}) {is} in cpanfile.snapshot, so {they} can't be installed with --frozen: {dist} asks for {it} when it's configured here, and didn't where the snapshot was made. Run `bead install` without --frozen to add {it}, and commit the snapshot\n",
+            "error: {} (required by {dist}) {is} in cpanfile.snapshot, so {they} can't be installed with --frozen: {dist} asks for {it} when it's configured here, and didn't where the snapshot was made. Run `caravan install` without --frozen to add {it}, and commit the snapshot\n",
             unpinned.join(", ")
         ))
     }

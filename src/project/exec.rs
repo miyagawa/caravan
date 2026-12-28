@@ -1,17 +1,17 @@
-//! `bead exec`/`run` and `carmel exec`/`env`: the environment a command runs with (Carmel::Runner), and the perl runtime it loads.
+//! `caravan exec`/`run` and `carmel exec`/`env`: the environment a command runs with (Carmel::Runner), and the perl runtime it loads.
 
 use super::*;
 
 /// What separates PATH's and PERL5LIB's entries
 const SEP: &str = crate::platform::PATH_SEP;
 
-/// `bead exec`/`run`: say so when the perl they'd run (the pinned one, else PATH's) isn't the
+/// `caravan exec`/`run`: say so when the perl they'd run (the pinned one, else PATH's) isn't the
 /// version and archname the project was installed for, whose builds are on @INC
 /// (Carton #98, #128, #213). Only a different path costs a (cached) perl probe.
 pub(super) fn warn_other_perl(ctx: &Ctx, built: &serde_json::Value, requires: Option<Option<&str>>) {
     if let Some((version, arch, p, now)) = other_perl_given(ctx, built, requires) {
         eprintln!(
-            "! This project was installed for perl {version} ({arch}), but this runs perl {} ({}) at {}; run `bead install` to build its modules for this perl.",
+            "! This project was installed for perl {version} ({arch}), but this runs perl {} ({}) at {}; run `caravan install` to build its modules for this perl.",
             p.cfg("version"),
             p.archname,
             now.display()
@@ -19,7 +19,7 @@ pub(super) fn warn_other_perl(ctx: &Ctx, built: &serde_json::Value, requires: Op
     }
 }
 
-/// The perl `bead exec` would run, when it isn't the version and archname env.json's `perl`
+/// The perl `caravan exec` would run, when it isn't the version and archname env.json's `perl`
 /// says the project was installed for: (that version, that archname, this perl, its path).
 pub(crate) fn other_perl(ctx: &Ctx, built: &serde_json::Value) -> Option<(String, String, crate::perl::Perl, PathBuf)> {
     other_perl_given(ctx, built, None)
@@ -47,7 +47,7 @@ pub(super) struct Runner {
     pub(super) inc: Vec<String>,
     pub(super) local: Option<String>,
     pub(super) runtime: PathBuf,
-    /// the site dirs Bead::Isolate takes off @INC
+    /// the site dirs Caravan::Isolate takes off @INC
     pub(super) hide_inc: Vec<String>,
     /// the cpanfile's `requires 'perl'` env.json recorded, when env.json is current for the
     /// cpanfile (Some(None): it has none); None: the cpanfile is evaluated to pick the perl
@@ -58,7 +58,7 @@ pub(super) struct Runner {
 
 impl Runner {
     pub(super) fn new(ctx: &Ctx) -> Result<Runner> {
-        // a bad BEAD_PERL or .perl-version fails here, not by running the perl on PATH
+        // a bad CARAVAN_PERL or .perl-version fails here, not by running the perl on PATH
         crate::perls::check_pin(Some(ctx))?;
         Self::from_env_json(ctx)
     }
@@ -69,7 +69,7 @@ impl Runner {
         let env = project.env_json();
         let text = std::fs::read_to_string(&env).map_err(|_| {
             let what = if project.default { "this project".to_string() } else { format!("{} in this project", project.name) };
-            anyhow!("{what} isn't installed yet (no {}): run `bead install{}` first\n", env.display(), project.flag())
+            anyhow!("{what} isn't installed yet (no {}): run `caravan install{}` first\n", env.display(), project.flag())
         })?;
         let j: serde_json::Value = serde_json::from_str(&text).map_err(|e| anyhow!("reading {}: {e}\n", env.display()))?;
         let strs = |v: &serde_json::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
@@ -83,14 +83,14 @@ impl Runner {
         // a pin the cpanfile's `requires 'perl'` rules out fails here, as the install does
         crate::perls::check_pin_requirement(Some(ctx), requires_perl.as_ref().map(|r| r.as_deref()))?;
         warn_other_perl(ctx, &j["perl"], requires_perl.as_ref().map(|r| r.as_deref()));
-        Ok(Runner { path: strs(&j["path"]), inc, local, runtime: exec_runtime("bead", BEAD_RUNTIME)?, hide_inc: strs(&j["hide_inc"]), requires_perl, ctx: ctx.clone() })
+        Ok(Runner { path: strs(&j["path"]), inc, local, runtime: exec_runtime("caravan", CARAVAN_RUNTIME)?, hide_inc: strs(&j["hide_inc"]), requires_perl, ctx: ctx.clone() })
     }
 
     pub(super) fn env(&self) -> Vec<(String, String)> {
         self.env_for(false)
     }
 
-    /// `env`, for a command bead starts (`command`): with `past_shim`, the main CLI's PATH also
+    /// `env`, for a command caravan starts (`command`): with `past_shim`, the main CLI's PATH also
     /// has the perl a plenv shim on PATH would run, right before the shims, and PLENV_VERSION is
     /// its version, as `plenv exec` exports it (`plenv_bin`)
     fn env_for(&self, past_shim: bool) -> Vec<(String, String)> {
@@ -133,8 +133,8 @@ impl Runner {
             None => join(SEP, "PATH", path),
         };
         // PERL5LIB too: perl runs PERL5OPT's -M after the command line's own -M switches, so
-        // `bead exec perl -MPlack -e ...` needs the closure on @INC without it. The runtime
-        // (Bead::Isolate) comes first there, only when BEAD_HOME has whitespace in it: perl
+        // `caravan exec perl -MPlack -e ...` needs the closure on @INC without it. The runtime
+        // (Caravan::Isolate) comes first there, only when CARAVAN_HOME has whitespace in it: perl
         // splits PERL5OPT on whitespace, so a -I in it would break every perl. Otherwise
         // PERL5OPT's -I has it, and the same directory three times on @INC (PERL5LIB,
         // PERL5OPT, the command line) is noise
@@ -162,7 +162,7 @@ impl Runner {
             join(SEP, "PERL5LIB", lib)
         } else {
             if let Some(old) = std::env::var_os("PERL5LIB").filter(|v| !v.is_empty()) {
-                crate::trace::mark(|| format!("exec: dropped the shell's PERL5LIB={} (BEAD_KEEP_PERL5LIB=1 or bead.toml's exec.keep-perl5lib keeps it)", old.to_string_lossy()));
+                crate::trace::mark(|| format!("exec: dropped the shell's PERL5LIB={} (CARAVAN_KEEP_PERL5LIB=1 or caravan.toml's exec.keep-perl5lib keeps it)", old.to_string_lossy()));
             }
             lib.join(SEP)
         };
@@ -170,8 +170,8 @@ impl Runner {
             ("PATH".into(), path_var(path)),
             ("PERL5LIB".into(), lib),
             // -I, not -Mlib: lib.pm loads Config.pm, about 1ms per perl
-            ("PERL5OPT".into(), opt("-MBead::Isolate")),
-            ("BEAD_HIDE_INC".into(), self.hide_inc.join(SEP)),
+            ("PERL5OPT".into(), opt("-MCaravan::Isolate")),
+            ("CARAVAN_HIDE_INC".into(), self.hide_inc.join(SEP)),
         ];
         env.extend(plenv_version.map(|v| ("PLENV_VERSION".to_string(), v)));
         env
@@ -202,8 +202,8 @@ impl Runner {
     /// (`perl::plenv_choice`), and the shims directory. The command's PATH has the
     /// directory right before the shims, so `perl` (and `prove`, and a script's own `perl`) runs
     /// without the shim's shell and `plenv exec`, about 40ms a run. None when plenv's choice
-    /// doesn't resolve ("system", a version plenv lacks) or bead can't be sure of it: the
-    /// shim runs and decides. `BEAD_DISABLE=plenv-shim` keeps the shim.
+    /// doesn't resolve ("system", a version plenv lacks) or caravan can't be sure of it: the
+    /// shim runs and decides. `CARAVAN_DISABLE=plenv-shim` keeps the shim.
     fn plenv_bin(&self) -> Option<(PathBuf, String, PathBuf)> {
         if self.ctx.settings.disabled("plenv-shim") {
             return None;
@@ -214,14 +214,14 @@ impl Runner {
         Some((perl.parent()?.to_path_buf(), version, shim.parent()?.to_path_buf()))
     }
 
-    /// Switches for a perl bead starts itself, put before the command's own: perl
+    /// Switches for a perl caravan starts itself, put before the command's own: perl
     /// runs PERL5OPT's -M after the command line's, so `perl -MFoo` would load Foo from
-    /// site_perl before Bead::Isolate hid it. Under taint (-T or -t, on the command line or
+    /// site_perl before Caravan::Isolate hid it. Under taint (-T or -t, on the command line or
     /// the script's #! line) perl ignores PERL5OPT and PERL5LIB, so the project's libs come
     /// as -I too, the runtime's included, and a #! -T the command line lacks is added, as
     /// the kernel would.
     pub(super) fn isolate_switches(&self, rest: &[String]) -> Vec<String> {
-        let mut out = vec!["-MBead::Isolate".to_string()];
+        let mut out = vec!["-MCaravan::Isolate".to_string()];
         let line = PerlCmdline::parse(rest);
         let mut taint = line.taint.is_some();
         if !taint
@@ -364,17 +364,17 @@ pub(super) fn shebang_taint(path: &Path) -> Option<char> {
     line.taint
 }
 
-/// bead's own, for `bead exec`: in a directory of its own, so only it is on @INC
-pub(super) const BEAD_RUNTIME: &[(&str, &str)] = &[("Bead/Isolate.pm", include_str!("../runtime/Bead/Isolate.pm"))];
+/// caravan's own, for `caravan exec`: in a directory of its own, so only it is on @INC
+pub(super) const CARAVAN_RUNTIME: &[(&str, &str)] = &[("Caravan/Isolate.pm", include_str!("../runtime/Caravan/Isolate.pm"))];
 
-/// Write a runtime's perl files once (per bead version and contents) and return the dir.
+/// Write a runtime's perl files once (per caravan version and contents) and return the dir.
 /// The runtime exec and run put first on PERL5LIB, which perl splits on ':', so a
-/// BEAD_HOME with a colon in its path can't work there: refused, with what to do.
+/// CARAVAN_HOME with a colon in its path can't work there: refused, with what to do.
 pub(super) fn exec_runtime(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
     let dir = runtime_lib(name, files)?;
     if dir.to_string_lossy().contains(SEP) {
         bail!(
-            "bead's runtime directory {} has a '{SEP}' in its path, and perl's PERL5LIB can't hold it ('{SEP}' separates its entries)\nSet BEAD_HOME to a directory without one.\n",
+            "caravan's runtime directory {} has a '{SEP}' in its path, and perl's PERL5LIB can't hold it ('{SEP}' separates its entries)\nSet CARAVAN_HOME to a directory without one.\n",
             dir.display()
         );
     }
@@ -384,7 +384,7 @@ pub(super) fn exec_runtime(name: &str, files: &[(&str, &str)]) -> Result<PathBuf
 pub(crate) fn runtime_lib(name: &str, files: &[(&str, &str)]) -> Result<PathBuf> {
     // FNV-1a over the files, so changed contents get a new directory even within a version
     let hash = files.iter().flat_map(|(n, b)| n.bytes().chain(b.bytes())).fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
-    let dir = bead_home().join("runtime").join(format!("{}-{name}-{:08x}", env!("CARGO_PKG_VERSION"), hash as u32));
+    let dir = caravan_home().join("runtime").join(format!("{}-{name}-{:08x}", env!("CARGO_PKG_VERSION"), hash as u32));
     if dir.join(".complete").exists() {
         return Ok(dir);
     }

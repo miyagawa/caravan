@@ -1,14 +1,14 @@
 #!/usr/bin/env perl
-# Differential test of bead's provides against cpanm's (Menlo's extract_packages) (PER-112).
+# Differential test of caravan's provides against cpanm's (Menlo's extract_packages) (PER-112).
 #
-#   ls -d ~/.bead/builds/*/*/* | tests/provides-diff/run
+#   ls -d ~/.caravan/builds/*/*/* | tests/provides-diff/run
 #
 # For each dist directory (one a line on stdin) whose META has no provides, Menlo's
 # extract_packages (Parse::PMFile on the dist's .pm files, blib/ left out, as before a build)
-# and `bead debug provides` are compared: package, file and version. Prints each mismatch,
-# then counts. bead is $BEAD, or target/release/bead.
+# and `caravan debug provides` are compared: package, file and version. Prints each mismatch,
+# then counts. caravan is $CARAVAN, or target/release/caravan.
 use strict; use warnings; use FindBin; use Cwd; use CPAN::Meta; use JSON::PP; use Menlo::CLI::Compat;
-my $bead = $ENV{BEAD} // "$FindBin::Bin/../../target/release/bead";
+my $caravan = $ENV{CARAVAN} // "$FindBin::Bin/../../target/release/caravan";
 my $orig = \&Menlo::CLI::Compat::list_files;
 { no warnings 'redefine'; *Menlo::CLI::Compat::list_files = sub { grep !m{^blib/}, $orig->(@_) } }
 my $app = Menlo::CLI::Compat->new; my $json = JSON::PP->new->canonical; my $top = getcwd;
@@ -22,8 +22,8 @@ while (my $dir = <STDIN>) {
     my $p = do { local $SIG{__WARN__} = sub {}; $app->extract_packages($meta, ".") };
     chdir $top;
     my $pm = $json->encode({ map { $_ => { file => $p->{$_}{file}, version => $p->{$_}{version} } } keys %$p });
-    my (undef, $out) = split /\t/, `'$bead' debug provides '$dir'`, 2;
+    my (undef, $out) = split /\t/, `'$caravan' debug provides '$dir'`, 2;
     my $pb = eval { $json->encode(decode_json($out)) } // "ERR";
-    if ($pm eq $pb) { $n{same}++ } else { $n{differ}++; push @bad, "$dir\n  perl=$pm\n  bead=$pb" }
+    if ($pm eq $pb) { $n{same}++ } else { $n{differ}++; push @bad, "$dir\n  perl=$pm\n  caravan=$pb" }
 }
 print "$_\n" for @bad; print STDERR join(", ", map "$_=$n{$_}", sort keys %n), "\n";

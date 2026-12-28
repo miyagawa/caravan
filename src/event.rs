@@ -10,8 +10,8 @@
 //! - [`Live`]: on a terminal: one status line redrawn in place ("Building 12/131 · Moose,
 //!   DBI"), cleared when the run ends;
 //! - [`Plain`]: otherwise (piped, CI, -q): no line per dist, only warnings and errors;
-//! - [`Json`]: one JSON object per line, for tests (`BEAD_EVENTS=json` on stdout in place
-//!   of the terminal lines, or `BEAD_EVENTS=json:FILE` appended to FILE next to them).
+//! - [`Json`]: one JSON object per line, for tests (`CARAVAN_EVENTS=json` on stdout in place
+//!   of the terminal lines, or `CARAVAN_EVENTS=json:FILE` appended to FILE next to them).
 //!
 //! A command sets its [`Verbosity`] once (-q, default, -v, -vv). Whatever it is, build.log
 //! gets every event and every command's output. Progress, summaries and diagnostics go to
@@ -72,7 +72,7 @@ pub fn verbosity() -> Option<Verbosity> {
 static NO_SUMMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The main CLI's install summary ("Installed 3 dists ...", "Up to date") isn't printed: the
-/// caller says what it comes to (`bead tool upgrade`: "Foo 1.0 is up to date")
+/// caller says what it comes to (`caravan tool upgrade`: "Foo 1.0 is up to date")
 pub fn hide_summary() {
     NO_SUMMARY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -80,7 +80,7 @@ pub fn hide_summary() {
 /// A summary held back (`hold_summary`), and whether one is being held
 static HELD: Mutex<Option<String>> = Mutex::new(None);
 
-/// The next install summaries are held back until [`release_summary`]: `bead tool install`
+/// The next install summaries are held back until [`release_summary`]: `caravan tool install`
 /// says what it installed only once it's a tool (a module with no commands isn't)
 pub fn hold_summary() {
     *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(String::new());
@@ -252,7 +252,7 @@ impl Change {
     }
 }
 
-/// A commit ID as bead shows it in messages: git's short form, 7 hex digits
+/// A commit ID as caravan shows it in messages: git's short form, 7 hex digits
 pub fn short_commit(c: &str) -> &str {
     &c[..c.len().min(7)]
 }
@@ -326,13 +326,13 @@ pub enum Event<'a> {
     /// any other line, in cpanm's words
     Message { level: Level, text: &'a str },
     /// The events below come from a front end after the engine's run ([`report`]).
-    /// cpm's and bead install -L's: `n` dists installed into the lib `into`; `kept`
+    /// cpm's and caravan install -L's: `n` dists installed into the lib `into`; `kept`
     /// build-only dependencies stay in the artifact repository; `perl`: the version of the
-    /// perl they're for, named in the summary (bead lib install); `pure_perl`: a pure-Perl
-    /// bead lib install, which the summary says
+    /// perl they're for, named in the summary (caravan lib install); `pure_perl`: a pure-Perl
+    /// caravan lib install, which the summary says
     Installed { n: usize, into: &'a str, kept: usize, perl: Option<&'a str>, pure_perl: bool },
     /// a project's install: `dists` in the snapshot, `runtime` of them on @INC, `built` in this
-    /// run, `secs` since bead started; `changes`: the snapshot's dists added, removed or changed;
+    /// run, `secs` since caravan started; `changes`: the snapshot's dists added, removed or changed;
     /// `pure_perl`: the main CLI's pure-Perl install, which the line says
     Summary { dists: usize, runtime: usize, built: usize, secs: f64, changes: &'a [Change], pure_perl: bool },
     /// artifacts copied into the lib `into` (Carmel's rollout, Carton's and a project's local/):
@@ -385,7 +385,7 @@ pub fn next_job_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The renderer for a logger: BEAD_EVENTS picks JSON; else by [`verbosity`]: the step
+/// The renderer for a logger: CARAVAN_EVENTS picks JSON; else by [`verbosity`]: the step
 /// lines with -v, the status line on a terminal, else [`Plain`]
 pub fn sink() -> Box<dyn Sink> {
     let term: Box<dyn Sink> = match verbosity().unwrap_or(Verbosity::Normal) {
@@ -410,15 +410,15 @@ pub fn report(ev: &Event) {
     with_json(Box::new(Plain) as Box<dyn Sink>, |s| s.emit(0, ev));
 }
 
-/// The terminal renderer `term`, or BEAD_EVENTS's JSON in its place or next to it
+/// The terminal renderer `term`, or CARAVAN_EVENTS's JSON in its place or next to it
 fn with_json<T>(term: Box<dyn Sink>, f: impl FnOnce(Box<dyn Sink>) -> T) -> T {
-    f(match std::env::var("BEAD_EVENTS").ok().as_deref() {
+    f(match std::env::var("CARAVAN_EVENTS").ok().as_deref() {
         Some("json") => Box::new(Json { out: JsonOut::Stdout }),
         Some(spec) if spec.starts_with("json:") => {
             match std::fs::OpenOptions::new().create(true).append(true).open(&spec[5..]) {
                 Ok(f) => Box::new(Tee(term, Json { out: JsonOut::File(Mutex::new(f)) })),
                 Err(e) => {
-                    eprintln!("! BEAD_EVENTS: {}: {e}", &spec[5..]);
+                    eprintln!("! CARAVAN_EVENTS: {}: {e}", &spec[5..]);
                     term
                 }
             }
@@ -446,12 +446,12 @@ pub fn clear_line_on_signal() -> bool {
 }
 
 /// Whether the main CLI shows the status line ([`Live`]): at the default verbosity, on
-/// a terminal (stderr), without BEAD_EVENTS=json, and not with TERM=dumb
+/// a terminal (stderr), without CARAVAN_EVENTS=json, and not with TERM=dumb
 pub fn live_wanted() -> bool {
     verbosity().unwrap_or(Verbosity::Normal) == Verbosity::Normal
         && std::io::IsTerminal::is_terminal(&std::io::stderr())
         && std::env::var("TERM").map_or(true, |t| t != "dumb")
-        && std::env::var("BEAD_EVENTS").map_or(true, |e| e != "json")
+        && std::env::var("CARAVAN_EVENTS").map_or(true, |e| e != "json")
 }
 
 /// An event's build.log text (cpanm's words), whatever the terminal shows
@@ -529,7 +529,7 @@ fn failures_text(failures: &[Failure], tails: bool, hint: bool) -> String {
         }
     }
     if hint && !failures.is_empty() {
-        out.push_str("! If cpanm builds it, try again with BEAD_DISABLE=all (bead's build shortcuts off), then with -j1;\n");
+        out.push_str("! If cpanm builds it, try again with CARAVAN_DISABLE=all (caravan's build shortcuts off), then with -j1;\n");
         out.push_str("! which one fixes it tells what to report.\n");
     }
     out
@@ -622,7 +622,7 @@ fn hardened_hint(failures: &[Failure]) -> Option<&'static str> {
     failures
         .iter()
         .any(|f| f.tail.contains("relative path not allowed in hardened program"))
-        .then_some("! macOS's /usr/bin/perl can't load this build's library (hardened runtime): use a perl of your own, `bead perl install 5.44` and `bead perl pin 5.44`\n")
+        .then_some("! macOS's /usr/bin/perl can't load this build's library (hardened runtime): use a perl of your own, `caravan perl install 5.44` and `caravan perl pin 5.44`\n")
 }
 
 /// What the main CLI prints for an event without -v: warnings and errors, and the
@@ -1004,7 +1004,7 @@ static LIVE: Mutex<Option<LiveState>> = Mutex::new(None);
 /// waits out before it writes its own lines (`wait_for_writers_on_signal`)
 static WRITING: AtomicUsize = AtomicUsize::new(0);
 
-/// Run `f`, a write to the terminal, unless a signal is ending bead: what's said about the
+/// Run `f`, a write to the terminal, unless a signal is ending caravan: what's said about the
 /// steps it killed isn't news. Counted in WRITING before the check, so a handler that sets
 /// the flag and then sees no writer knows none can start (both SeqCst)
 fn unless_interrupted(f: impl FnOnce()) {
@@ -1141,7 +1141,7 @@ impl Sink for Live {
 }
 
 /// The status line off for the rest of the run, cleared if it's on screen: an interactive
-/// program (`bead lib look`'s shell) has the terminal now
+/// program (`caravan lib look`'s shell) has the terminal now
 pub fn stop_live_line() {
     let mut g = LIVE.lock().unwrap();
     if let Some(st) = g.as_mut() {
@@ -1324,11 +1324,11 @@ mod tests {
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "Installing the dependencies failed: Bar failed. The end of its build log:\n  | make\n");
         // the hint: with -v only
         let ev = Event::Failures { failures: &failures, tails: false, hint: true };
-        assert!(failures_text(&failures, false, true).contains("BEAD_DISABLE=all"));
+        assert!(failures_text(&failures, false, true).contains("CARAVAN_DISABLE=all"));
         assert_eq!(main_cli_report_text(&ev).unwrap().0, "");
         // a build macOS's hardened runtime stopped: the main CLI says to use another perl
         let failures = [f("Building Term-ReadKey-2.38", "Can't load 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' for module Term::ReadKey: dlopen(blib/arch/auto/Term/ReadKey/ReadKey.bundle, 0x0001): tried: 'blib/arch/auto/Term/ReadKey/ReadKey.bundle' (relative path not allowed in hardened program)\n")];
-        assert!(hardened_hint(&failures).is_some_and(|h| h.contains("bead perl install")));
+        assert!(hardened_hint(&failures).is_some_and(|h| h.contains("caravan perl install")));
         let ev = Event::Failures { failures: &failures, tails: false, hint: false };
         assert!(main_cli_report_text(&ev).unwrap().0.contains("macOS's /usr/bin/perl can't load"));
         assert_eq!(hardened_hint(&[f("Building Foo-1.0", "make\nError 1\n")]), None);
@@ -1360,7 +1360,7 @@ mod tests {
         unsafe { std::env::set_var("CLICOLOR_FORCE", "1") };
         assert!(color_ok(false));
         unsafe { std::env::remove_var("CLICOLOR_FORCE") };
-        // (Windows has no HOME until bead's main sets it)
+        // (Windows has no HOME until caravan's main sets it)
         let home = std::env::var("HOME").unwrap_or_else(|_| "/home/me".into());
         let tilde = |p: &str| tilde_under(p, Some(home.clone()));
         #[cfg(unix)]

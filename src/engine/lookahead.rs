@@ -5,7 +5,7 @@
 //! fetch then finds the archive unpacked, or waits for the unpack in progress. Only
 //! `requires` count, and only what resolves from an index already loaded (the snapshot's or
 //! the mirror's 02packages); anything else is left to the dist's own lookup.
-//! `BEAD_DISABLE=lookahead` turns it off.
+//! `CARAVAN_DISABLE=lookahead` turns it off.
 
 use super::*;
 

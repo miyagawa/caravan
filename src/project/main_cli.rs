@@ -1,4 +1,4 @@
-//! The main CLI's project commands (bead install, add, remove, update, list, tree, info,
+//! The main CLI's project commands (caravan install, add, remove, update, list, tree, info,
 //! audit, diff, package, test-deps, exec): their options, the project lock, their errors
 //! and exit codes, on [`App`]'s operations.
 
@@ -6,8 +6,8 @@ use super::*;
 
 /// A main CLI project command: `args` is its name and its arguments
 pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
-    // bead test-deps with lock-test-deps runs with the locked set: an install that's out of
-    // date (the cpanfile changed, the setting was just turned on) is made first, as bead
+    // caravan test-deps with lock-test-deps runs with the locked set: an install that's out of
+    // date (the cpanfile changed, the setting was just turned on) is made first, as caravan
     // run makes it, and pins what's missing; --frozen installs the snapshot as it is
     if args.first().is_some_and(|c| c == "test-deps") && ctx.lock_test_deps() {
         // its arguments as the command will read them. A usage error is the command's to
@@ -18,7 +18,7 @@ pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
             && let Ok(parsed) = test_deps::TestDepsArgs::parse(&ctx, &own)
         {
             set_main_cli_verbosity(&args[1..]);
-            if let Err(code) = crate::project_state::install_if_stale(&ctx, parsed.frozen, "bead test-deps") {
+            if let Err(code) = crate::project_state::install_if_stale(&ctx, parsed.frozen, "caravan test-deps") {
                 return code;
             }
         }
@@ -27,20 +27,20 @@ pub fn run_from_main_cli(mut ctx: Ctx, args: Vec<String>) -> ExitCode {
     ctx.as_installed = args.first().is_some_and(|c| matches!(c.as_str(), "list" | "tree" | "info" | "find" | "look" | "rollout" | "package" | "test-deps"));
     match args.first() {
         Some(c) if takes_verbosity(c) => set_main_cli_verbosity(&args[1..]),
-        // `bead run` installs what's missing first: quietly, as it does
+        // `caravan run` installs what's missing first: quietly, as it does
         _ => crate::event::set_verbosity(crate::event::Verbosity::Normal),
     }
-    // BEAD_TRACE: the commands that install say how they install, and why, up front
+    // CARAVAN_TRACE: the commands that install say how they install, and why, up front
     if args.first().is_some_and(|c| matches!(c.as_str(), "install" | "add" | "remove" | "update" | "reinstall" | "audit")) {
         if args[0] != "audit" || args.iter().any(|a| a == "--fix") {
-            ctx.warn_bead_test();
+            ctx.warn_caravan_test();
         }
         let _ = (ctx.distroprefs(), ctx.show_logs(), ctx.lock_test_deps());
     }
     dispatch(ctx, args)
 }
 
-/// The commands that take bead's -q, -v and -vv (the others' arguments are their own)
+/// The commands that take caravan's -q, -v and -vv (the others' arguments are their own)
 fn takes_verbosity(cmd: &str) -> bool {
     matches!(cmd, "install" | "add" | "remove" | "update" | "reinstall" | "test-deps")
 }
@@ -60,15 +60,15 @@ pub fn set_main_cli_verbosity(args: &[String]) {
     crate::event::set_verbosity(crate::event::Verbosity::from_flags(quiet, verbose));
 }
 
-/// `bead add`'s arguments checked before it starts a project for them, so that a bad one
+/// `caravan add`'s arguments checked before it starts a project for them, so that a bad one
 /// leaves nothing behind; Err is the exit code, its message printed
 pub fn check_add_args(args: &[String]) -> Result<(), ExitCode> {
     let args: Vec<String> = args.iter().filter(|a| !matches!(a.as_str(), "-v" | "-vv" | "-q" | "--quiet" | "--verbose" | "--no-verbose" | "--noverbose")).cloned().collect();
     let a = parse_add(&args, &cwd().join("cpanfile")).map_err(die)?;
     // a name no index has starts no project either; looked up as the project to be started
-    // here would: with its bead.toml (its indexes, a default that replaces CPAN)
+    // here would: with its caravan.toml (its indexes, a default that replaces CPAN)
     let root = cwd();
-    let toml = crate::bead_toml::load(&root).map_err(|e| {
+    let toml = crate::caravan_toml::load(&root).map_err(|e| {
         crate::print_error(&e);
         ExitCode::from(2)
     })?;
@@ -98,13 +98,13 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
     }
     let cmd = if args.is_empty() { "install".to_string() } else { args.remove(0) };
     let app = App::new(verbose, ctx);
-    // one install at a time per project; `bead run` waits on it too. Every
+    // one install at a time per project; `caravan run` waits on it too. Every
     // command that writes the snapshot takes it, and test-deps, which reads it and
     // builds what the suites need, so it never reads a half-written one;
     // audit --fix updates
     let writes_snapshot = matches!(cmd.as_str(), "install" | "update" | "reinstall" | "add" | "remove" | "test-deps") || cmd == "audit" && args.iter().any(|a| a == "--fix");
-    // bead add's arguments and names, before the lock: a bad one leaves nothing behind, not
-    // even .bead/lock
+    // caravan add's arguments and names, before the lock: a bad one leaves nothing behind, not
+    // even .caravan/lock
     if cmd == "add"
         && let Err(e) = app.check_add(&args)
     {
@@ -143,7 +143,7 @@ fn dispatch(ctx: Ctx, mut args: Vec<String>) -> ExitCode {
         _ => match command(&app, &cmd, &args) {
             Some(res) => res,
             None => {
-                eprintln!("error: unknown command: {cmd}. Run `bead help` for the commands.");
+                eprintln!("error: unknown command: {cmd}. Run `caravan help` for the commands.");
                 return ExitCode::from(2);
             }
         },

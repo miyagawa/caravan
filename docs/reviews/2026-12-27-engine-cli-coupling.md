@@ -47,8 +47,8 @@ codes is written below the CLI layer, and what a cleaner split looks like.
 | kind | count | examples |
 |---|---:|---|
 | **command dispatch**: which commands and options exist | 15 | `main_with`'s `"add" if is_main_cli()`, `-q`/`-vv`, `Usage: carmel install` |
-| **output wording**: what a line says, its prefix, stdout or stderr | 40 | `---> Installing modules...`, `prog()`, `` `carmel install` `` vs `` `bead install` `` in hints, `full_stop()`, `say_or_print` |
-| **behaviour policy**: what the command does | 30 | which cpanfile, `.bead/env.json` vs `.carmel/MySetup.pm`, the perl ceiling (cpanfile's vs the running perl), package indexes, kept test pins, the project lock, features, pure-Perl builds, `strict_pins_no_dev`, `store_install` |
+| **output wording**: what a line says, its prefix, stdout or stderr | 40 | `---> Installing modules...`, `prog()`, `` `carmel install` `` vs `` `caravan install` `` in hints, `full_stop()`, `say_or_print` |
+| **behaviour policy**: what the command does | 30 | which cpanfile, `.caravan/env.json` vs `.carmel/MySetup.pm`, the perl ceiling (cpanfile's vs the running perl), package indexes, kept test pins, the project lock, features, pure-Perl builds, `strict_pins_no_dev`, `store_install` |
 | **exit status** | 3 | Carmel's 255 for a failed `run`, `help` exiting 1, usage errors exiting 2 |
 | **defaults** | 5 | configure timeout by `Options::ui`, `mirror_only`, core-module pins, `RolloutLines` |
 
@@ -67,7 +67,7 @@ codes is written below the CLI layer, and what a cleaner split looks like.
 | `project_state.rs`, `settings.rs` | 5, 3 | the main CLI's "out of date" notices and `error:` lines |
 
 Most are `! ` warnings written straight to stderr under `event::above_line`. They bypass
-the renderer, so BEAD_EVENTS JSON never sees them, and `store.rs` asks `cpm::mode()` to
+the renderer, so CARAVAN_EVENTS JSON never sees them, and `store.rs` asks `cpm::mode()` to
 choose between `WARN ` and `! `.
 
 ### Message text built in the engine
@@ -91,9 +91,9 @@ main CLI's sentences (with 5 branches for the front ends' older wording).
 | `carmel::MAIN_CLI` | `run_from_main_cli` | `engine.rs`, `resolve.rs`, all of `App` |
 | `main::FRONT_END` | `real_main`, from argv | `engine.rs`, `resolve.rs`, `cpanfile.rs`, `perls.rs`, `App` |
 | `event::VERBOSITY` | the main CLI's -q/-v/-vv | `engine.rs` (1), `store.rs`, `http.rs`, `resolve/picker.rs` (`errors_only`), `log.rs` |
-| `event::cpm::MODE` | `bead cpm` | `store.rs`, `event::sink`/`report` |
+| `event::cpm::MODE` | `caravan cpm` | `store.rs`, `event::sink`/`report` |
 | `perls::AUTO_INSTALL` | `real_main` | `perl.rs`, `perls.rs` |
-| `event::NO_SUMMARY`, `HELD` | `bead tool` | the renderers |
+| `event::NO_SUMMARY`, `HELD` | `caravan tool` | the renderers |
 | `cooldown::CLI_*`, `indexes::CLI`, `sources::CURRENT`, `project_state::NAMED` | argv pre-parsers | the picker, the project layer |
 
 `context::Ctx` already replaced a batch of these for project installs; the two "which
@@ -143,7 +143,7 @@ Worth doing:
   exit-status checks disappear, because each front end's dispatcher is its own function.
 - Route the lower modules' warnings through `event.rs` (3, in part).
 - Group `App`'s 30 policy checks behind named questions on `Front` where one question is
-  asked more than once (`reads_bead_toml`, `keeps_pins`, ...), so a policy has one
+  asked more than once (`reads_caravan_toml`, `keeps_pins`, ...), so a policy has one
   definition.
 
 Not worth doing, or not now:
@@ -190,7 +190,7 @@ Not worth doing, or not now:
 ## What's left
 
 - **`App`'s 49 checks of its `Front`** (48 `is_main()`, 1 `is_compat()`)**.** About 30 are the main CLI's project model
-  against Carmel's (`.bead/env.json` and the lock, bead.toml's indexes and features, the
+  against Carmel's (`.caravan/env.json` and the lock, caravan.toml's indexes and features, the
   cpanfile's perl as the ceiling, the pins kept for tests and other platforms); the rest
   are wording. They're explicit now, but still spread through `update_dependencies`,
   `resolve_and_build` and `cmd_package`. The next step is a model per front end that
@@ -204,7 +204,7 @@ Not worth doing, or not now:
   parses Carmel's arguments for both.
 - **`carton.rs`'s `fail` rewrites `` `carmel `` to `` `carton `` in messages** written by
   `App`; `Front::prog` at those sites would say it directly.
-- **`lib_install::install_with` branches on `lib_dest`** (bead lib install or cpm) about a dozen
+- **`lib_install::install_with` branches on `lib_dest`** (caravan lib install or cpm) about a dozen
   times, the same shape `App` has.
 - **Plain `eprintln!` warnings below the command lines** (`http.rs`'s SSL_CERT_FILE,
   `netrc.rs`, `pmfile.rs`, two in `engine.rs`): through `event::warn` they'd be written

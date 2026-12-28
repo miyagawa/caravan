@@ -531,7 +531,7 @@ impl Picker {
             }
             // a cooldown: the engine picks each version the snapshot doesn't pin, by date;
             // what's in the artifact repository may be too new. Not for a module the cooldown
-            // exempts: its fresh build is the answer (refused, `bead update --cooldown-exempt
+            // exempts: its fresh build is the answer (refused, `caravan update --cooldown-exempt
             // Foo Foo` would end in "didn't install")
             Source::Deferred => {
                 if r.deferred.contains(module) {
@@ -698,7 +698,7 @@ impl Picker {
                     }
                 }
                 // the main CLI: a module pinned to an index (the cpanfile's `mirror =>`,
-                // bead.toml's [sources]) comes from that index alone
+                // caravan.toml's [sources]) comes from that index alone
                 Source::Deferred if !origin.is_some_and(|o| o.elsewhere()) && let Some(pin) = self.pin(module) => {
                     // the snapshot's release first (--frozen's lookup in its pins): the index
                     // only says where its archive comes from, not which release it is
@@ -1201,7 +1201,7 @@ impl Picker {
         o.mirror.as_deref()
     }
 
-    /// The index that says what "latest" is (the Artifacts source's floor, `bead list
+    /// The index that says what "latest" is (the Artifacts source's floor, `caravan list
     /// --outdated`):
     /// the first mirror's, which is the project's when it has one, else CPAN's
     pub(crate) fn latest_index(&self) -> Option<Arc<PackagesIndex>> {
@@ -1215,7 +1215,7 @@ impl Picker {
         self.latest_checked(module).ok().flatten().map(|o| (o.found, o.public))
     }
 
-    /// `bead add`'s check before it edits the cpanfile: whether any source a task's lookup
+    /// `caravan add`'s check before it edits the cpanfile: whether any source a task's lookup
     /// asks has a release of `module` within `version` (None: any): the indexes (`latest`),
     /// then the lookup services in the list (cpanmetadb, MetaCPAN), which know releases a
     /// stale 02packages lacks and the older ones. Never stricter than the install: a source
@@ -1333,7 +1333,7 @@ impl Picker {
     }
 
     /// The newest release with `module` that fits `version`, asked of the index sources with
-    /// no requirer and nothing built: the floor `bead update` raises a module to. The
+    /// no requirer and nothing built: the floor `caravan update` raises a module to. The
     /// mirrors' latest when it fits, which is what the history would give; else the
     /// lookup services in the list (cpanmetadb, MetaCPAN: none under mirror-only),
     /// which know the older releases. Then the policies a task's lookup goes by: the
@@ -1391,7 +1391,7 @@ impl Picker {
 
     // ---- policies: a release passed over for an older one ---------------------------
 
-    /// --cooldown / BEAD_COOLDOWN: a release uploaded less than that ago is skipped
+    /// --cooldown / CARAVAN_COOLDOWN: a release uploaded less than that ago is skipped
     /// for the newest older one that fits. An exact version (`== 1.0`) is taken as asked. A
     /// release found on public CPAN (`public`) whose date isn't known counts as too new;
     /// a DarkPAN's, which MetaCPAN never dates, is used.
@@ -1490,7 +1490,7 @@ enum Searched {
 }
 
 /// What pins a module to an index, as a message says it: the cpanfile's `mirror =>`, or
-/// bead.toml's `[sources]` entry (`path:line`)
+/// caravan.toml's `[sources]` entry (`path:line`)
 fn pin_source(from: &str) -> String {
     if from == "cpanfile" { "the cpanfile's `mirror =>`".to_string() } else { format!("[sources] at {from}") }
 }
@@ -1685,7 +1685,7 @@ mod tests {
             o.cascade_search = true;
         });
         assert_eq!(pins(&cascade), Some(false));
-        let log = Arc::new(Logger::file_only(&std::env::temp_dir().join(format!("bead-picker-test-{}.log", std::process::id())), false).unwrap());
+        let log = Arc::new(Logger::file_only(&std::env::temp_dir().join(format!("caravan-picker-test-{}.log", std::process::id())), false).unwrap());
         let found = || Some(Found { package: "Foo".into(), version: Some("1.0".into()), distfile: "A/AU/AUTHOR/Foo-1.0.tar.gz".into(), download_uri: None });
         let mut job = Job::new(&log);
         assert!(cascade.fitting(&mut job, found(), Some("2.0"), None).is_none());
@@ -1695,7 +1695,7 @@ mod tests {
         let _ = std::fs::remove_file(&log.path);
     }
 
-    /// A snapshot's index set after the Picker is made (`bead cpm`, a project's engine) is
+    /// A snapshot's index set after the Picker is made (`caravan cpm`, a project's engine) is
     /// searched first; a release the walk found pinned and unbuilt is a task's answer while
     /// it fits what's wanted
     #[test]
@@ -1709,7 +1709,7 @@ mod tests {
 
         let p = picker(|_| {});
         p.pin_releases([("Foo".to_string(), Found { package: "Foo".into(), version: Some("1.0".into()), distfile: "A/AU/AUTHOR/Foo-1.0.tar.gz".into(), download_uri: None })]);
-        let log = Arc::new(Logger::file_only(&std::env::temp_dir().join(format!("bead-picker-test-pins-{}.log", std::process::id())), false).unwrap());
+        let log = Arc::new(Logger::file_only(&std::env::temp_dir().join(format!("caravan-picker-test-pins-{}.log", std::process::id())), false).unwrap());
         let mut job = Job::new(&log);
         let got = p.release(&mut job, &Ask { module: "Foo", version: Some("0.5"), origin: None });
         assert!(matches!(got, Ok(Pick::Dist(d)) if d.distvname == "Foo-1.0" && d.pinned));

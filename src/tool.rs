@@ -1,11 +1,11 @@
-//! `bead tool`: a CPAN distribution's commands on PATH, each tool in an environment
+//! `caravan tool`: a CPAN distribution's commands on PATH, each tool in an environment
 //! of its own, as `uv tool install` does. A tool is a hidden project in
-//! `$BEAD_HOME/tools/<Dist>/` (cpanfile, cpanfile.snapshot, .bead/env.json and Bead/Setup.pm,
+//! `$CARAVAN_HOME/tools/<Dist>/` (cpanfile, cpanfile.snapshot, .caravan/env.json and Caravan/Setup.pm,
 //! and tool.json: what was asked for, the perl it's bound to, the launchers it owns), built
 //! from the artifact repository like a script's environment (script.rs). Each executable of
 //! the root distribution (not its dependencies') gets a POSIX sh launcher in the bin
-//! directory that runs the recorded perl with `-I<tool>/.bead -MBead::Setup`: no PERL5LIB
-//! from the shell, and an inherited Bead::Isolate (`bead exec`) taken off.
+//! directory that runs the recorded perl with `-I<tool>/.caravan -MCaravan::Setup`: no PERL5LIB
+//! from the shell, and an inherited Caravan::Isolate (`caravan exec`) taken off.
 
 use crate::perl::Perl;
 use serde_json::{json, Value};
@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 /// The first comment line of every launcher: a file without it is never replaced or removed
 /// (unless --force)
-const MARKER: &str = "# bead-tool: ";
+const MARKER: &str = "# caravan-tool: ";
 
 #[derive(clap::Subcommand)]
 pub(crate) enum ToolCommand {
@@ -31,7 +31,7 @@ pub(crate) enum ToolCommand {
         /// perl to run the tool with: a version (downloaded if needed) or a path
         #[arg(long, value_name = "VERSION|PATH")]
         perl: Option<String>,
-        /// Replace commands in the bin directory that bead didn't install for this tool, and reinstall it
+        /// Replace commands in the bin directory that caravan didn't install for this tool, and reinstall it
         #[arg(long)]
         force: bool,
         /// Build pure-Perl, without compiled XS where a dist can (tool upgrade keeps it)
@@ -41,7 +41,7 @@ pub(crate) enum ToolCommand {
         index: crate::help::IndexOpts,
     },
     /// List the installed tools, their commands and perls
-    #[command(visible_alias = "ls", long_about = "List the installed tools, their commands and perls.\n\nA tool whose perl is gone is flagged: bead tool upgrade --perl VERSION TOOL rebinds it.")]
+    #[command(visible_alias = "ls", long_about = "List the installed tools, their commands and perls.\n\nA tool whose perl is gone is flagged: caravan tool upgrade --perl VERSION TOOL rebinds it.")]
     List,
     /// Install the newest releases the tools allow, and switch their commands over
     #[command(long_about = crate::help::TOOL_UPGRADE_LONG, after_long_help = crate::help::TOOL_UPGRADE_EXAMPLES)]
@@ -52,7 +52,7 @@ pub(crate) enum ToolCommand {
         /// Rebind the tools to this perl: a version (downloaded if needed) or a path
         #[arg(long, value_name = "VERSION|PATH")]
         perl: Option<String>,
-        /// Replace commands in the bin directory that bead didn't install for this tool
+        /// Replace commands in the bin directory that caravan didn't install for this tool
         #[arg(long)]
         force: bool,
         /// Tools to upgrade: a module, a distribution or a command name
@@ -62,12 +62,12 @@ pub(crate) enum ToolCommand {
         index: crate::help::IndexOpts,
     },
     /// Remove tools and their commands
-    #[command(long_about = "Remove tools and their commands.\n\nbead removes the tool's environment and the launchers it wrote for it. Builds stay in\nbead's build cache for other projects and tools.")]
+    #[command(long_about = "Remove tools and their commands.\n\ncaravan removes the tool's environment and the launchers it wrote for it. Builds stay in\ncaravan's build cache for other projects and tools.")]
     Uninstall {
         /// Remove every installed tool
         #[arg(long, conflicts_with = "tools")]
         all: bool,
-        /// Also remove files named like the tool's commands that bead didn't write for it
+        /// Also remove files named like the tool's commands that caravan didn't write for it
         #[arg(long)]
         force: bool,
         /// Tools to remove: a module, a distribution or a command name
@@ -79,9 +79,9 @@ pub(crate) enum ToolCommand {
 pub(crate) fn main(cmd: ToolCommand) -> ExitCode {
     crate::project_state::ignore_named();
     match cmd {
-        ToolCommand::Install { .. } | ToolCommand::Upgrade { .. } if crate::platform::unsupported("bead tool install").is_some() => {
+        ToolCommand::Install { .. } | ToolCommand::Upgrade { .. } if crate::platform::unsupported("caravan tool install").is_some() => {
             // a tool's launcher is a shell script; Windows needs a .bat or an .exe one
-            crate::print_error(format!("{}. Use `bead lib install`, or a project and `bead exec`.", crate::platform::unsupported("bead tool install").unwrap_or_default()));
+            crate::print_error(format!("{}. Use `caravan lib install`, or a project and `caravan exec`.", crate::platform::unsupported("caravan tool install").unwrap_or_default()));
             ExitCode::from(2)
         }
         ToolCommand::Install { module, with, perl, force, pure_perl, .. } => install(&module, &with, perl.as_deref(), force, pure_perl),
@@ -92,17 +92,17 @@ pub(crate) fn main(cmd: ToolCommand) -> ExitCode {
 }
 
 pub(crate) fn tools_dir() -> PathBuf {
-    crate::bead_home().join("tools")
+    crate::caravan_home().join("tools")
 }
 
-/// Where launchers go: $BEAD_TOOL_BIN_DIR, $BEAD_HOME/bin when BEAD_HOME is set (tests and
+/// Where launchers go: $CARAVAN_TOOL_BIN_DIR, $CARAVAN_HOME/bin when CARAVAN_HOME is set (tests and
 /// custom homes stay self-contained), $XDG_BIN_HOME, else ~/.local/bin
 pub(crate) fn bin_dir() -> PathBuf {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(d) = var("BEAD_TOOL_BIN_DIR") {
+    if let Some(d) = var("CARAVAN_TOOL_BIN_DIR") {
         return PathBuf::from(crate::options::expand_tilde(&d.to_string_lossy()));
     }
-    if let Some(h) = var("BEAD_HOME") {
+    if let Some(h) = var("CARAVAN_HOME") {
         return h.join("bin");
     }
     if let Some(d) = var("XDG_BIN_HOME") {
@@ -182,7 +182,7 @@ fn find(name: &str) -> Option<Tool> {
     installed().into_iter().find(|t| t.named(name))
 }
 
-/// The tools bound to a perl under `prefix` (a perl's installation directory), for `bead perl
+/// The tools bound to a perl under `prefix` (a perl's installation directory), for `caravan perl
 /// uninstall` to warn about
 pub(crate) fn using_perl(prefix: &Path) -> Vec<String> {
     using_perl_in(&tools_dir(), prefix)
@@ -203,7 +203,7 @@ fn normalize(spec: &str) -> String {
 }
 
 /// After an install of a bare lowercase name (`ack`) fails: the `App::` module to install
-/// for that command (`bead tool install App::Ack`), when an index the install read lists
+/// for that command (`caravan tool install App::Ack`), when an index the install read lists
 /// it and not the name itself. Only the indexes' cached 02packages are read: the name isn't
 /// sent anywhere.
 fn app_hint(name: &str) -> Option<String> {
@@ -217,7 +217,7 @@ fn app_hint(name: &str) -> Option<String> {
     let urls = set.download_mirrors();
     let (http, cache) = (crate::http::Http::with_retries(0), crate::cache_dir());
     let listed = |m: &str| urls.iter().any(|u| crate::index::mirror_index(&http, &cache, u, std::time::Duration::MAX, true).is_ok_and(|i| i.lookup(m).is_some()));
-    (!listed(name) && listed(&guess)).then(|| format!("Did you mean: bead tool install {guess}"))
+    (!listed(name) && listed(&guess)).then(|| format!("Did you mean: caravan tool install {guess}"))
 }
 
 fn module_of(spec: &str) -> &str {
@@ -229,7 +229,7 @@ fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Who wrote the file at `path`: Some(Some(dist)) a bead tool launcher, Some(None) someone
+/// Who wrote the file at `path`: Some(Some(dist)) a caravan tool launcher, Some(None) someone
 /// else, None no file
 fn owner(path: &Path) -> Option<Option<String>> {
     let meta = std::fs::symlink_metadata(path).ok()?;
@@ -246,15 +246,15 @@ fn owner(path: &Path) -> Option<Option<String>> {
 fn launcher(dist: &str, version: &str, exe: &str, perl: &Path, setup_dir: &Path, script: &Path) -> String {
     let perl_s = perl.to_string_lossy();
     let first = std::fs::read(script).ok().map(|b| String::from_utf8_lossy(&b[..b.len().min(256)]).lines().next().unwrap_or("").to_string()).unwrap_or_default();
-    let gone = format!("{exe}: its perl {perl_s} is gone: run `bead tool upgrade --perl VERSION {dist}`");
+    let gone = format!("{exe}: its perl {perl_s} is gone: run `caravan tool upgrade --perl VERSION {dist}`");
     let mut text = format!(
         "#!/bin/sh\n\
 {MARKER}{dist}\n\
-# {exe} from {dist} {version}, written by `bead tool install`; `bead tool uninstall {dist}` removes it.\n\
-# It runs on its own perl and modules: not the shell's PERL5LIB, nor a `bead exec` project's.\n\
+# {exe} from {dist} {version}, written by `caravan tool install`; `caravan tool uninstall {dist}` removes it.\n\
+# It runs on its own perl and modules: not the shell's PERL5LIB, nor a `caravan exec` project's.\n\
 [ -x {p} ] || {{ echo {gone} >&2; exit 127; }}\n\
-unset PERL5LIB BEAD_HIDE_INC\n\
-case ${{PERL5OPT-}} in *-MBead::Isolate*) PERL5OPT=${{PERL5OPT##*-MBead::Isolate}} ;; esac\n",
+unset PERL5LIB CARAVAN_HIDE_INC\n\
+case ${{PERL5OPT-}} in *-MCaravan::Isolate*) PERL5OPT=${{PERL5OPT##*-MCaravan::Isolate}} ;; esac\n",
         p = sq(&perl_s),
         gone = sq(&gone),
     );
@@ -273,7 +273,7 @@ case ${{PERL5OPT-}} in *-MBead::Isolate*) PERL5OPT=${{PERL5OPT##*-MBead::Isolate
         .find_map(|w| if w.contains('T') { Some("-T ") } else if w.contains('t') { Some("-t ") } else { None })
         .unwrap_or("");
     text.push_str(&format!(
-        "exec {} {taint}-I{} -MBead::Setup {} \"$@\"\n",
+        "exec {} {taint}-I{} -MCaravan::Setup {} \"$@\"\n",
         sq(&perl_s),
         sq(&setup_dir.to_string_lossy()),
         sq(&script.to_string_lossy())
@@ -299,7 +299,7 @@ fn discard(staging: &Path) {
     }
 }
 
-/// Build `spec` with `with` for `perl` in `$BEAD_HOME/tools/.new-<pid>`. Err: the exit code,
+/// Build `spec` with `with` for `perl` in `$CARAVAN_HOME/tools/.new-<pid>`. Err: the exit code,
 /// with what went wrong printed.
 /// `upgrading`: no header and no install summary, as `commit` says what came of it.
 /// `pure_perl`: --pure-perl, or the tool's record (None: the shell's PUREPERL_ONLY=1 decides).
@@ -308,7 +308,7 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
         crate::print_error(msg);
         ExitCode::from(code)
     };
-    let mut cpanfile = format!("# bead tool's environment for {spec}\n");
+    let mut cpanfile = format!("# caravan tool's environment for {spec}\n");
     for s in std::iter::once(spec).chain(with.iter().map(String::as_str)) {
         cpanfile.push_str(&crate::script::with_line(s).map_err(|e| fail(format!("error: {}", e.replace("--with ", "")), 2))?);
     }
@@ -320,8 +320,8 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
         // the tool's perl, for this install and as a record: the environment's own pin
         let perl_path = perl.path.to_string_lossy().into_owned();
         std::fs::write(staging.join(".perl-version"), format!("{perl_path}\n")).map_err(|e| fail(format!("! {}: {e}", staging.display()), 1))?;
-        // SAFETY: no other bead thread runs between installs; the pin outranks .perl-version
-        unsafe { std::env::set_var("BEAD_PERL", &perl_path) };
+        // SAFETY: no other caravan thread runs between installs; the pin outranks .perl-version
+        unsafe { std::env::set_var("CARAVAN_PERL", &perl_path) };
         if upgrading {
             // built afresh, every dist's a "+" line, though nothing may have changed
             crate::event::hide_summary();
@@ -342,10 +342,10 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
         let module = module_of(spec).to_string();
         let snap = crate::snapshot::Snapshot::load(&staging.join("cpanfile.snapshot")).map_err(|e| fail(format!("! {}: {e}", staging.join("cpanfile.snapshot").display()), 1))?;
         let Some(sd) = snap.find_module(&module) else {
-            return Err(fail(format!("error: {module} comes with perl itself, not in a CPAN distribution bead can install as a tool"), 2));
+            return Err(fail(format!("error: {module} comes with perl itself, not in a CPAN distribution caravan can install as a tool"), 2));
         };
         let crate::dist::DistnameInfo { dist, version, .. } = sd.info();
-        let env: Value = std::fs::read_to_string(staging.join(".bead/env.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let env: Value = std::fs::read_to_string(staging.join(".caravan/env.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         // the root distribution's artifact: its blib/lib or blib/script is on the environment's @INC or PATH
         let artifact = strs(&env["inc"])
             .iter()
@@ -359,7 +359,7 @@ fn build(spec: &str, with: &[String], perl: &Perl, upgrading: bool, pure_perl: O
             let m = &module;
             return Err(fail(
                 format!(
-                    "error: {dist} has no commands to install as a tool. To use {m} as a module:\n\n  bead add {m}           in a project\n  bead run --with {m}    in a script or a one-liner\n  bead lib install {m}   in a perl's site library or a local::lib"
+                    "error: {dist} has no commands to install as a tool. To use {m} as a module:\n\n  caravan add {m}           in a project\n  caravan run --with {m}    in a script or a one-liner\n  caravan lib install {m}   in a perl's site library or a local::lib"
                 ),
                 2,
             ));
@@ -389,7 +389,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
                 conflicts.push(format!("{} belongs to the tool {d}", bin.join(exe).display()));
                 taken_from.entry(d).or_default().push(exe.clone());
             }
-            Some(None) => conflicts.push(format!("{} is already there, and bead didn't write it", bin.join(exe).display())),
+            Some(None) => conflicts.push(format!("{} is already there, and caravan didn't write it", bin.join(exe).display())),
         }
     }
     if !conflicts.is_empty() && !force {
@@ -437,7 +437,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
             std::fs::remove_dir_all(&o.dir)?;
         }
         // env.json's base is where it was built
-        let env = final_dir.join(".bead/env.json");
+        let env = final_dir.join(".caravan/env.json");
         if let Ok(mut j) = std::fs::read_to_string(&env).map(|t| serde_json::from_str::<Value>(&t).unwrap_or(Value::Null))
             && j.is_object()
         {
@@ -445,10 +445,10 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
             std::fs::write(&env, j.to_string())?;
         }
         std::fs::create_dir_all(bin)?;
-        let setup = final_dir.join(".bead");
+        let setup = final_dir.join(".caravan");
         for (exe, script) in &b.executables {
             let target = bin.join(exe);
-            let tmp = bin.join(format!(".{exe}.bead-tool.{}", std::process::id()));
+            let tmp = bin.join(format!(".{exe}.caravan-tool.{}", std::process::id()));
             std::fs::write(&tmp, launcher(&b.dist, &b.version, exe, &perl.path, &setup, script))?;
             crate::platform::set_mode(&tmp, 0o755)?;
             crate::platform::rename(&tmp, &target)?;
@@ -501,7 +501,7 @@ fn commit(b: Built, spec: &str, with: &[String], perl: &Perl, old: Option<&Tool>
     ExitCode::SUCCESS
 }
 
-/// One `bead tool` change at a time
+/// One `caravan tool` change at a time
 fn lock() -> Result<crate::atomic::FileLock, ExitCode> {
     let dir = tools_dir();
     std::fs::create_dir_all(&dir).and_then(|_| crate::atomic::FileLock::take(&dir.join(".lock"))).map_err(|e| {
@@ -534,7 +534,7 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_pe
         && old.pure_perl() == pp
     {
         eprintln!("{} {} is already installed: {}", old.dist(), old.version(), old.executables().join(", "));
-        eprintln!("  bead tool upgrade {}    get a newer release", old.dist());
+        eprintln!("  caravan tool upgrade {}    get a newer release", old.dist());
         return ExitCode::SUCCESS;
     }
     let _lock = match lock() {
@@ -554,7 +554,7 @@ fn install(spec: &str, with: &[String], perl: Option<&str>, force: bool, pure_pe
 fn list() -> ExitCode {
     let tools = installed();
     if tools.is_empty() {
-        eprintln!("No tools installed (bead tool install App::Ack, say).");
+        eprintln!("No tools installed (caravan tool install App::Ack, say).");
         return ExitCode::SUCCESS;
     }
     for t in &tools {
@@ -568,13 +568,13 @@ fn list() -> ExitCode {
         for exe in t.executables() {
             let note = match owner(&bin.join(&exe)) {
                 Some(Some(d)) if d == t.dist() => String::new(),
-                None => " (its launcher is missing: bead tool install --force to restore it)".into(),
+                None => " (its launcher is missing: caravan tool install --force to restore it)".into(),
                 _ => " (replaced by another file)".into(),
             };
             println!("  - {exe}{note}");
         }
         if !perl.is_file() {
-            println!("  ! its perl is gone: bead tool upgrade --perl VERSION {}", t.dist());
+            println!("  ! its perl is gone: caravan tool upgrade --perl VERSION {}", t.dist());
         }
     }
     ExitCode::SUCCESS
@@ -589,7 +589,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
             match find(n) {
                 Some(t) => v.push(t),
                 None => {
-                    eprintln!("error: no tool named {n} (bead tool list shows them)");
+                    eprintln!("error: no tool named {n} (caravan tool list shows them)");
                     return ExitCode::from(2);
                 }
             }
@@ -601,7 +601,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
         return ExitCode::SUCCESS;
     }
     if tools.len() > 1 {
-        // one environment per bead process: each tool in its own
+        // one environment per caravan process: each tool in its own
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(crate::NAME));
         let mut worst = ExitCode::SUCCESS;
         for t in &tools {
@@ -627,7 +627,7 @@ fn upgrade(all: bool, perl: Option<&str>, force: bool, names: &[String]) -> Exit
     let p = match perl {
         Some(p) => Perl::find_unpinned(Some(p)),
         None if !t.perl_path().is_file() => {
-            crate::print_error(format!("{}'s perl {} is gone: bead tool upgrade --perl VERSION {}", t.dist(), t.perl_path().display(), t.dist()));
+            crate::print_error(format!("{}'s perl {} is gone: caravan tool upgrade --perl VERSION {}", t.dist(), t.perl_path().display(), t.dist()));
             return ExitCode::from(1);
         }
         None => Perl::detect_cached(&t.perl_path()).and_then(Perl::check_minimum),
@@ -670,7 +670,7 @@ fn uninstall(all: bool, force: bool, names: &[String]) -> ExitCode {
                 Some(t) if v.iter().any(|x| x.dir == t.dir) => {}
                 Some(t) => v.push(t),
                 None => {
-                    eprintln!("error: no tool named {n} (bead tool list shows them)");
+                    eprintln!("error: no tool named {n} (caravan tool list shows them)");
                     code = ExitCode::from(2);
                 }
             }
@@ -694,7 +694,7 @@ fn uninstall(all: bool, force: bool, names: &[String]) -> ExitCode {
                         removed.push(exe);
                     }
                 }
-                Some(_) => eprintln!("! left {}: bead didn't write it for {} (--force removes it)", f.display(), t.dist()),
+                Some(_) => eprintln!("! left {}: caravan didn't write it for {} (--force removes it)", f.display(), t.dist()),
             }
         }
         if t.dir.starts_with(tools_dir())
@@ -733,13 +733,13 @@ mod tests {
 
     #[test]
     fn launchers() {
-        let dir = std::env::temp_dir().join(format!("bead-tool-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-tool-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("x");
         std::fs::write(&script, "#!/usr/bin/perl -wT\nprint 1;\n").unwrap();
-        let text = launcher("X-Y", "1.0", "x", Path::new("/p/it's/perl"), Path::new("/t/X-Y/.bead"), &script);
-        assert!(text.starts_with("#!/bin/sh\n# bead-tool: X-Y\n"));
-        assert!(text.contains("exec '/p/it'\\''s/perl' -T -I'/t/X-Y/.bead' -MBead::Setup"), "{text}");
+        let text = launcher("X-Y", "1.0", "x", Path::new("/p/it's/perl"), Path::new("/t/X-Y/.caravan"), &script);
+        assert!(text.starts_with("#!/bin/sh\n# caravan-tool: X-Y\n"));
+        assert!(text.contains("exec '/p/it'\\''s/perl' -T -I'/t/X-Y/.caravan' -MCaravan::Setup"), "{text}");
         assert!(text.contains("unset PERL5LIB"));
         let f = dir.join("launcher");
         std::fs::write(&f, &text).unwrap();
@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(owner(&f), Some(None));
         assert_eq!(owner(&dir.join("none")), None);
         std::fs::write(&script, "#!/bin/sh\necho hi\n").unwrap();
-        let text = launcher("X-Y", "1.0", "x", Path::new("/p/bin/perl"), Path::new("/t/X-Y/.bead"), &script);
+        let text = launcher("X-Y", "1.0", "x", Path::new("/p/bin/perl"), Path::new("/t/X-Y/.caravan"), &script);
         assert!(text.contains("PATH='/p/bin':$PATH exec '"), "{text}");
         // tools bound to a perl
         let tools = dir.join("tools");

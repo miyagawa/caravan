@@ -1,15 +1,15 @@
 #!/bin/zsh
 # Quick cold/hot benchmark after each push: bench/quick [target]   (default: Dist::Zilla)
-# Columns: cpm, bead cpm, bead install (main CLI).
+# Columns: cpm, caravan cpm, caravan install (main CLI).
 #   cold  empty home, build store and download cache: everything fetched and built
 #   hot   same home, store and cache, a fresh lib / project (cpanfile.snapshot kept):
 #         what a second checkout or a CI cache hit costs
-# Tests are off (cpm and bead don't test by default). Prints a Markdown table of wall
+# Tests are off (cpm and caravan don't test by default). Prints a Markdown table of wall
 # seconds; a trailing ! means the command failed (log in $W/<tool>.log). cpm comes
-# from PATH (or ORIG_LIB, as in bench/compare). BEAD=path overrides the binary.
+# from PATH (or ORIG_LIB, as in bench/compare). CARAVAN=path overrides the binary.
 set -u
 root=${0:A:h:h}
-C=${BEAD:-$root/target/release/bead}
+C=${CARAVAN:-$root/target/release/caravan}
 W=${W:-$root/bench/.tmp/quick}
 t=${1:-Dist::Zilla}
 unset PERL_CPANM_OPT PERL5LIB PERL_LOCAL_LIB_ROOT PERL_MM_OPT PERL_MB_OPT PERL_CARTON_PATH
@@ -21,19 +21,19 @@ run() {
   local name=$1 phase=$2; shift 2
   local d=$W/$name
   local s=$EPOCHREALTIME
-  ( cd $d/p && PERL_CPANM_HOME=$d/home/cpanm BEAD_HOME=$d/home/bead BEAD_CACHE_DIR=$d/cache "$@" ) >>$W/$name.log 2>&1
+  ( cd $d/p && PERL_CPANM_HOME=$d/home/cpanm CARAVAN_HOME=$d/home/caravan CARAVAN_CACHE_DIR=$d/cache "$@" ) >>$W/$name.log 2>&1
   local rc=$? e=$EPOCHREALTIME
   printf '%.1f' $(( e - s )); (( rc )) && printf '!'
 }
 # fresh NAME: a fresh lib and project state, keeping homes, store, cache and the snapshot
-fresh() { rm -rf $W/$1/p/l $W/$1/p/local $W/$1/p/.bead }
+fresh() { rm -rf $W/$1/p/l $W/$1/p/local $W/$1/p/.caravan }
 
 rm -rf $W; mkdir -p $W
-names=(cpm bead-cpm bead-install)
+names=(cpm caravan-cpm caravan-install)
 typeset -A cmd
 cmd[cpm]="orig cpm install -L l --home ../home/cpm $t"
-cmd[bead-cpm]="$C cpm install -L l $t"
-cmd[bead-install]="$C install"
+cmd[caravan-cpm]="$C cpm install -L l $t"
+cmd[caravan-install]="$C install"
 typeset -A cold hot
 for n in $names; do
   mkdir -p $W/$n/p $W/$n/home $W/$n/cache
@@ -42,9 +42,9 @@ for n in $names; do
   fresh $n
   hot[$n]=$(run $n hot ${=cmd[$n]})
 done
-print "| $t | cpm | bead cpm | bead install |"
+print "| $t | cpm | caravan cpm | caravan install |"
 print "|---|---:|---:|---:|"
-print "| cold | ${cold[cpm]} | ${cold[bead-cpm]} | ${cold[bead-install]} |"
-print "| hot | ${hot[cpm]} | ${hot[bead-cpm]} | ${hot[bead-install]} |"
+print "| cold | ${cold[cpm]} | ${cold[caravan-cpm]} | ${cold[caravan-install]} |"
+print "| hot | ${hot[cpm]} | ${hot[caravan-cpm]} | ${hot[caravan-install]} |"
 print
-print "Seconds. perl $(perl -e 'print $^V'), $(uname -sm), $(sysctl -n hw.ncpu) CPUs, bead $(git -C $root rev-parse --short HEAD)"
+print "Seconds. perl $(perl -e 'print $^V'), $(uname -sm), $(sysctl -n hw.ncpu) CPUs, caravan $(git -C $root rev-parse --short HEAD)"

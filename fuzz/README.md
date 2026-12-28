@@ -1,11 +1,11 @@
-# Fuzzing bead's parsers
+# Fuzzing Caravan's parsers
 
 libFuzzer harnesses ([cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)) for the parsers
-that read bytes bead didn't write.
+that read bytes Caravan didn't write.
 
 | target | what it reads | code |
 | --- | --- | --- |
-| `cpanfile` | a cpanfile's text (the scanner behind `bead add`/`remove` and script blocks), and the perl shim's JSON report of one | `src/cpanfile_edit.rs`, `src/cpanfile.rs` |
+| `cpanfile` | a cpanfile's text (the scanner behind `caravan add`/`remove` and script blocks), and the perl shim's JSON report of one | `src/cpanfile_edit.rs`, `src/cpanfile.rs` |
 | `snapshot` | cpanfile.snapshot; what parses is written and read back the same | `src/snapshot.rs` |
 | `meta_json`, `meta_yaml` | META.json / META.yml and their MYMETA forms, with the YAML reader | `src/meta.rs` |
 | `version` | version strings and requirement ranges, one per line; the ordering is checked for consistency, and a requirement has to print as one that reads back the same | `src/version.rs`, `src/requirements.rs` |
@@ -16,13 +16,13 @@ that read bytes bead didn't write.
 | `checksums` | a CPAN author directory's CHECKSUMS, and the cooldown's dates and durations | `src/cooldown.rs` |
 | `netrc` | a .netrc | `src/netrc.rs` |
 | `pmfile` | a .pm file's `$VERSION`, read without perl | `src/pmfile.rs` |
-| `bead_toml` | bead.toml | `src/bead_toml.rs` |
+| `caravan_toml` | caravan.toml | `src/caravan_toml.rs` |
 
 ## Layout
 
-bead is a binary crate, so this crate builds `../src/main.rs` as a library named `bead`,
+Caravan is a binary crate, so this crate builds `../src/main.rs` as a library named `caravan`,
 under the `--cfg fuzzing` cargo-fuzz sets. That turns on `src/fuzz.rs`, which has one
-function per target; `fuzz_targets/NAME.rs` only calls `bead::fuzz::NAME`. Nothing here is
+function per target; `fuzz_targets/NAME.rs` only calls `caravan::fuzz::NAME`. Nothing here is
 part of the main crate's build: `fuzz/` is its own workspace, with its own `Cargo.lock`.
 
 `Cargo.toml` repeats the main crate's `[dependencies]`: copy a change there to here.
@@ -46,7 +46,7 @@ fuzz/run index 600 -jobs=4 -workers=4
 corpus directories, a 10 second timeout per input and a 2 GB memory limit.
 
 The `index`, `unpack_*` and `distroprefs` targets write under
-`$TMPDIR/bead-fuzz-PID/`; remove those directories after a run.
+`$TMPDIR/caravan-fuzz-PID/`; remove those directories after a run.
 
 ## A finding
 

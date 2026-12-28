@@ -1,10 +1,10 @@
-# bead cpanm runs a dist's tests, as cpanm does: one whose tests fail isn't installed, and
-# -f installs it anyway (bead lib install -t, and --reinstall -t -f)
+# caravan cpanm runs a dist's tests, as cpanm does: one whose tests fail isn't installed, and
+# -f installs it anyway (caravan lib install -t, and --reinstall -t -f)
 use strict;
 use Test::More;
 use Config;
 use File::Path ();
-use Bead::Test::Cpanm;
+use Caravan::Test::Cpanm;
 site_perl_required();
 
 $ENV{TEST} = 1;

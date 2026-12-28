@@ -1,4 +1,4 @@
-//! The copy into `local/` (`bead install --local`): which lib a rollout may take over, its
+//! The copy into `local/` (`caravan install --local`): which lib a rollout may take over, its
 //! marks, the atomic swap of the new tree into place, and the recovery of one that was killed.
 
 use super::*;
@@ -7,11 +7,11 @@ use super::*;
 /// (`store::artifact_stamp`: a build made again at the same path is another one).
 /// A rollout that would write the same list leaves the lib alone; the file also marks the
 /// lib as made by a rollout.
-pub(super) const ROLLOUT_MARK: &str = ".bead-rollout";
+pub(super) const ROLLOUT_MARK: &str = ".caravan-rollout";
 
 /// Written into the local/ the main CLI rolls out: the name of the cpanfile it's
 /// from, so a project's other cpanfile never takes it over unasked
-pub(super) const ROLLOUT_OWNER: &str = ".bead-cpanfile";
+pub(super) const ROLLOUT_OWNER: &str = ".caravan-cpanfile";
 
 /// What a rollout puts in a lib, the only entries of it that a rollout replaces: anything
 /// else (a vendor/cache next to Carton's --path vendor, a notes.txt, a lib/App.pm) is left
@@ -20,7 +20,7 @@ pub(super) const ROLLOUT_ENTRIES: [&str; 6] = ["lib/perl5", "bin", "man", ".carm
 
 /// The file a rollout writes first into each directory it makes next to the lib (its
 /// content: "tmp" or "old"). recover_rollouts touches no directory without it.
-pub(super) const SCRATCH_MARK: &str = ".bead-rollout-scratch";
+pub(super) const SCRATCH_MARK: &str = ".caravan-rollout-scratch";
 
 /// What a rollout of `arts` for this perl writes as its mark; `meta`: with the install
 /// records (a lib rolled out without them is rolled out again)
@@ -31,7 +31,7 @@ pub(super) fn rollout_mark(archname: &str, arts: &[PathBuf], meta: bool) -> Stri
 }
 
 /// Which of the project's cpanfiles rolled out the local/ in `dir`, if the main CLI's rollout
-/// did: the one `.bead-cpanfile` names; an older bead's, with none, is `cpanfile`'s
+/// did: the one `.caravan-cpanfile` names; an older caravan's, with none, is `cpanfile`'s
 pub(super) fn rollout_owner(dir: &Path) -> Option<String> {
     if !dir.join(ROLLOUT_MARK).exists() {
         return None;
@@ -39,16 +39,16 @@ pub(super) fn rollout_owner(dir: &Path) -> Option<String> {
     Some(std::fs::read_to_string(dir.join(ROLLOUT_OWNER)).map(|o| o.trim_end().to_string()).unwrap_or_else(|_| "cpanfile".to_string()))
 }
 
-/// Whether `dir` is the local/ rolled out from this cpanfile: `bead install` keeps it in
-/// sync, and `bead exec` loads from it first
+/// Whether `dir` is the local/ rolled out from this cpanfile: `caravan install` keeps it in
+/// sync, and `caravan exec` loads from it first
 pub(super) fn rolled_out_for(p: &crate::project_state::Project, dir: &Path) -> bool {
     rollout_owner(dir).is_some_and(|o| o == p.name)
 }
 
 /// A lib a rollout may replace, checked in rollout_into for every caller (Carton's --path
 /// included) and before a command writes its lock files: missing, empty (empty
-/// directories only), or made by a rollout (`.bead-rollout`, or `.carmel` from Carmel or an
-/// older bead), or a Perl lib an installer made (what Carton and cpanm -L leave, so a
+/// directories only), or made by a rollout (`.caravan-rollout`, or `.carmel` from Carmel or an
+/// older caravan), or a Perl lib an installer made (what Carton and cpanm -L leave, so a
 /// project's local/ from Carton or cpanm is taken over): in lib/, bin/, man/ and share/,
 /// only files under lib/perl5/ or listed in one of its .packlists. Another file there, such
 /// as a lib/Project.pm or a bin/mine, says the directory isn't a lib, and it isn't taken
@@ -68,7 +68,7 @@ pub(super) fn check_rollout_target(dir: &Path) -> Result<()> {
     if !foreign.is_empty() {
         let more = if foreign.len() > 3 { ", ..." } else { "" };
         bail!(
-            "{} isn't empty and wasn't made by bead or a Perl installer (it has {}{more}); not replacing it. Move those files out, or remove it\n",
+            "{} isn't empty and wasn't made by caravan or a Perl installer (it has {}{more}); not replacing it. Move those files out, or remove it\n",
             dir.display(),
             foreign.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
         );
@@ -208,7 +208,7 @@ pub(super) fn swap_rollout(base: &Path, tmp: &Path, old: &Path) -> Result<()> {
 }
 
 /// The files under `base`'s bin/ and man/, relative to it, that the rollout it holds didn't
-/// install: those its `.bead-rollout` names no artifact for. Every file is the installer's in
+/// install: those its `.caravan-rollout` names no artifact for. Every file is the installer's in
 /// a lib without one (check_rollout_target refused it otherwise) or with Carmel's `.carmel`.
 /// An artifact that's gone since leaves its files unknown, and they're kept.
 pub(super) fn kept_files(base: &Path) -> Vec<String> {
@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn rollout_target() {
-        let tmp = std::env::temp_dir().join(format!("bead-rollout-target-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("caravan-rollout-target-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let w = |p: &str, s: &str| {
             let p = tmp.join(p);
@@ -440,9 +440,9 @@ mod tests {
         std::fs::remove_file(tmp.join("bin/mine")).unwrap();
         w("lib/Project.pm", "");
         assert!(check_rollout_target(&tmp).unwrap_err().to_string().contains("lib/Project.pm"));
-        w(".bead-rollout", "");
+        w(".caravan-rollout", "");
         assert!(check_rollout_target(&tmp).is_ok(), "made by a rollout");
-        std::fs::remove_file(tmp.join(".bead-rollout")).unwrap();
+        std::fs::remove_file(tmp.join(".caravan-rollout")).unwrap();
         // entries next to the lib directories are left alone, so they don't count
         std::fs::remove_file(tmp.join("lib/Project.pm")).unwrap();
         w("README", "");

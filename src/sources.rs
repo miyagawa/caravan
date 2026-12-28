@@ -32,7 +32,7 @@ pub enum Mode {
     /// the run's indexes only: the main CLI's default index in place of public CPAN, a
     /// front end's `--mirror-only`, Carton's `--cached`
     MirrorOnly,
-    /// `bead install --cached`: vendor/cache only, no network
+    /// `caravan install --cached`: vendor/cache only, no network
     Offline,
 }
 

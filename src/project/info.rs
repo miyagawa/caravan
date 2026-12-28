@@ -1,9 +1,9 @@
-//! `bead info MODULE`: a module as the project has it. The dist that provides it and where
+//! `caravan info MODULE`: a module as the project has it. The dist that provides it and where
 //! its pin came from, the build's metadata and requirements with the versions the project
 //! uses for them, what in the project requires it, and where it's built and copied.
 //!
 //! It reads local files only: the cpanfile, the snapshot and its hashes, the builds, and
-//! the copy of the index bead has for what's latest. `--outdated` asks the index.
+//! the copy of the index caravan has for what's latest. `--outdated` asks the index.
 
 use super::*;
 use crate::info::{By, Core, Dist, Have, Info, Latest, Provided, Req, Source};
@@ -17,19 +17,19 @@ enum Subject<'a> {
 }
 
 impl App {
-    /// `bead info [--all] [--outdated [--dev]] [--path] [--json] MODULE`
+    /// `caravan info [--all] [--outdated [--dev]] [--path] [--json] MODULE`
     pub(super) fn cmd_info(&self, args: &[String]) -> Result<()> {
         let flag = |f: &str| args.iter().any(|a| a == f);
         let (all, outdated, dev, path, json) = (flag("--all"), flag("--outdated"), flag("--dev"), flag("--path"), flag("--json"));
-        let arg = args.iter().find(|a| !a.starts_with('-')).ok_or_else(|| anyhow!("Usage: bead info Module\n"))?;
+        let arg = args.iter().find(|a| !a.starts_with('-')).ok_or_else(|| anyhow!("Usage: caravan info Module\n"))?;
         let module = crate::target::module_file(arg).into_owned();
         if !crate::module_name::is_package(&module) {
             let msg = if arg.contains(['@', '<', '>', '=', '~', '!']) {
                 let name = arg.split(['@', '<', '>', '=', '~', '!']).next().unwrap_or(arg);
                 let quoted = if arg.contains(['<', '>', '!', '~']) { format!("'{arg}'") } else { arg.to_string() };
-                format!("bead info shows the project's pin and takes a module name alone: bead info {name}\nbead lib info {quoted} describes a release")
+                format!("caravan info shows the project's pin and takes a module name alone: caravan info {name}\ncaravan lib info {quoted} describes a release")
             } else {
-                format!("{arg} isn't a module name: bead info takes one, such as Plack::Request")
+                format!("{arg} isn't a module name: caravan info takes one, such as Plack::Request")
             };
             return Err(anyhow::Error::new(crate::info::usage_error(&["info"], &msg)));
         }
@@ -70,15 +70,15 @@ impl App {
             (None, Some(d)) => Subject::Dist(Some(d), build_of(d)),
             (None, None) if !asked.is_empty() && asked.iter().all(|r| core_fits(module, r)) => Subject::Core,
             (None, None) if in_cpanfile => {
-                bail!("{module} is in the cpanfile but not in cpanfile.snapshot: run bead install\n")
+                bail!("{module} is in the cpanfile but not in cpanfile.snapshot: run caravan install\n")
             }
             (None, None) if !asked.is_empty() => {
-                bail!("{module} is required in this project but not in cpanfile.snapshot, and the perl's own doesn't satisfy what's required: run bead install\n")
+                bail!("{module} is required in this project but not in cpanfile.snapshot, and the perl's own doesn't satisfy what's required: run caravan install\n")
             }
             (None, None) => {
                 let names: Vec<&str> = snapshot.iter().flat_map(|s| s.dists.iter().flat_map(|d| d.provides.keys().map(String::as_str))).collect();
-                let hint = crate::did_you_mean(module, &names).map(|m| format!("\nDid you mean: bead info {m}")).unwrap_or_default();
-                bail!("{module} isn't in this project. bead lib info {module} looks it up on the index.{hint}\n")
+                let hint = crate::did_you_mean(module, &names).map(|m| format!("\nDid you mean: caravan info {m}")).unwrap_or_default();
+                bail!("{module} isn't in this project. caravan lib info {module} looks it up on the index.{hint}\n")
             }
         };
         if path {
@@ -87,7 +87,7 @@ impl App {
                     println!("{}", a.path.display());
                     Ok(())
                 }
-                Subject::Dist(..) => bail!("{module} isn't built yet: run bead install\n"),
+                Subject::Dist(..) => bail!("{module} isn't built yet: run caravan install\n"),
                 Subject::Core => bail!("{module} is left to perl's core in this project: there's no build of it\n"),
             };
         }
@@ -168,7 +168,7 @@ impl App {
                 cpanfile_requires(&|m| m == module);
                 by.extend(dist_requires("", &|m| m == module));
                 info.required_by = Some(by);
-                info.notes.push(format!("the snapshot leaves {module} to the perl; bead lib info {module} describes CPAN's release"));
+                info.notes.push(format!("the snapshot leaves {module} to the perl; caravan lib info {module} describes CPAN's release"));
             }
             Subject::Dist(d, a) => {
                 let provides: BTreeMap<String, Option<String>> = match (d, a) {
@@ -209,7 +209,7 @@ impl App {
                     Source { kind: "index", pathname: pathname.clone(), ..Default::default() }
                 };
                 // what's latest, and which index says so: asked afresh with --outdated,
-                // else read from the copy bead has
+                // else read from the copy caravan has
                 let owner = d.filter(|d| !d.pathname.is_empty()).and_then(|d| self.owner_package(d));
                 let listed = match (&owner, outdated) {
                     (Some(pkg), true) => self.lookups().latest_checked(pkg).map_err(|e| anyhow!("Can't look {pkg} up: {e}\n"))?.map(|o| (o.found, o.url, o.public)),
@@ -298,13 +298,13 @@ impl App {
                         info.requires = d.iter().flat_map(|d| d.requirements.iter()).filter(|(m, _)| *m != "perl").map(|(m, r)| Req { module: m.clone(), phase: None, relationship: "requires".into(), requirement: r.clone(), have: have(m).filter(|h| !h.core || core_fits(m, r)), feature: None }).collect();
                         info.perl = d.and_then(|d| d.requirements.get("perl")).map(|r| show_req(r));
                         info.provides = provides.iter().map(|(p, v)| Provided { module: p.clone(), version: v.clone().filter(|v| !v.is_empty()), file: None }).collect();
-                        info.no_metadata = Some("not built: run bead install (the abstract, license and requirements by phase come from the build)".into());
+                        info.no_metadata = Some("not built: run caravan install (the abstract, license and requirements by phase come from the build)".into());
                     }
                 }
                 cpanfile_requires(&|m| provides.contains_key(m));
                 by.extend(dist_requires(&distvname, &|m| provides.contains_key(m)));
                 info.required_by = Some(by);
-                // local/, when `bead install --local` copied this dist there
+                // local/, when `caravan install --local` copied this dist there
                 let rel = format!("{}.pm", module.replace("::", "/"));
                 let local = self.ctx.in_root("local");
                 info.local = [format!("lib/perl5/{rel}"), format!("lib/perl5/{}/{rel}", self.perl().archname)].into_iter().find(|f| local.join(f).is_file()).map(|f| format!("local/{f}"));
@@ -317,7 +317,7 @@ impl App {
         Ok(())
     }
 
-    /// What the index that owns `pkg` lists for it, by the copy of its 02packages bead has:
+    /// What the index that owns `pkg` lists for it, by the copy of its 02packages caravan has:
     /// no request is made. None when an index that could own it has no copy here (or none
     /// lists it): its entry, the index's URL, and whether that's public CPAN.
     fn cached_latest(&self, pkg: &str) -> Option<(crate::index::Found, String, bool)> {

@@ -1,10 +1,10 @@
-//! Two things bead does for a Makefile ExtUtils::MakeMaker wrote, so `make` starts fewer
+//! Two things caravan does for a Makefile ExtUtils::MakeMaker wrote, so `make` starts fewer
 //! processes. A MakeMaker `make` runs about 35 tiny ones per dist besides the real work:
 //! `true` for each `$(NOECHO) $(NOOP)` recipe, and mkdir, chmod and touch for each of the
 //! eight `DIR/.exists :: Makefile.PL` rules. With a machine's worth of makes running they
 //! cost more than the work itself.
 //!
-//!   - `mm-dirs`: bead makes the blib directories and their `.exists` files as those rules
+//!   - `mm-dirs`: caravan makes the blib directories and their `.exists` files as those rules
 //!     do (mkdir -p, chmod PERM_DIR, touch), so make finds them up to date;
 //!   - `mm-noop`: `NOOP=` on make's command line, so a `$(NOECHO) $(NOOP)` recipe is empty
 //!     and make runs nothing for it.
@@ -160,7 +160,7 @@ fn plain_rel(path: &str) -> Option<Vec<&str>> {
 /// of the Makefile's `DIR$(DFSEP).exists :: Makefile.PL` rules. None unless every mention
 /// of `.exists` in the Makefile is one of those rules, exactly as MakeMaker writes it, or a
 /// prerequisite of another rule; and no rule's target is one of the directories or a
-/// directory above one (its recipe would run or not by whether bead made it).
+/// directory above one (its recipe would run or not by whether caravan made it).
 pub(super) fn blib_dirs(makefile: &str) -> Option<(u32, Vec<String>)> {
     let mf = Makefile::parse(makefile)?;
     if !(mf.is("CHMOD", "chmod") && mf.is("TOUCH", "touch") && mf.is("DFSEP", "$(DIRFILESEP)") && mf.is("DIRFILESEP", "/") && mf.is("NOECHO", "@")) {
@@ -323,7 +323,7 @@ mod tests {
     const MM: &str = "# This Makefile is for the Foo extension to perl.\n#\n# It was generated automatically by MakeMaker version\n# 7.70 (Revision: 77000) from the contents of\n# Makefile.PL. Don't edit this file, edit Makefile.PL instead.\n\nDIRFILESEP = /\nDFSEP = $(DIRFILESEP)\nNAME = Foo\nFULLEXT = Foo\nINST_ARCHLIB = blib/arch\nINST_LIB = blib/lib\nINST_MAN1DIR = blib/man1\nPERM_DIR = 755\nFIRST_MAKEFILE = Makefile\nINST_LIBDIR      = $(INST_LIB)\nINST_AUTODIR     = $(INST_LIB)/auto/$(FULLEXT)\nINST_ARCHAUTODIR = $(INST_ARCHLIB)/auto/$(FULLEXT)\nINST_STATIC      = \nTO_INST_PM = lib/Foo.pm \\\n\tlib/Foo/Bar.pm\n\nCHMOD = chmod\nNOOP = $(TRUE)\nNOECHO = @\nTOUCH = touch\nMKPATH = $(ABSPERLRUN) -MExtUtils::Command -e 'mkpath' --\nTRUE = true\n\nPREOP = $(NOECHO) $(NOOP)\nPOSTOP = $(NOECHO) $(NOOP)\nTO_UNIX = $(NOECHO) $(NOOP)\n\n.PHONY: all config blibdirs\n\nall :: pure_all manifypods\n\t$(NOECHO) $(NOOP)\n\nconfig :: $(FIRST_MAKEFILE) blibdirs\n\t$(NOECHO) $(NOOP)\n\nblibdirs : $(INST_LIBDIR)$(DFSEP).exists $(INST_ARCHLIB)$(DFSEP).exists $(INST_AUTODIR)$(DFSEP).exists $(INST_ARCHAUTODIR)$(DFSEP).exists $(INST_MAN1DIR)$(DFSEP).exists\n\t$(NOECHO) $(NOOP)\n\n$(INST_LIBDIR)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_LIBDIR)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_LIBDIR)\n\t$(NOECHO) $(TOUCH) $(INST_LIBDIR)$(DFSEP).exists\n\n$(INST_ARCHLIB)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_ARCHLIB)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_ARCHLIB)\n\t$(NOECHO) $(TOUCH) $(INST_ARCHLIB)$(DFSEP).exists\n\n$(INST_AUTODIR)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_AUTODIR)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_AUTODIR)\n\t$(NOECHO) $(TOUCH) $(INST_AUTODIR)$(DFSEP).exists\n\n$(INST_ARCHAUTODIR)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_ARCHAUTODIR)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_ARCHAUTODIR)\n\t$(NOECHO) $(TOUCH) $(INST_ARCHAUTODIR)$(DFSEP).exists\n\n$(INST_MAN1DIR)$(DFSEP).exists :: Makefile.PL\n\t$(NOECHO) $(MKPATH) $(INST_MAN1DIR)\n\t$(NOECHO) $(CHMOD) $(PERM_DIR) $(INST_MAN1DIR)\n\t$(NOECHO) $(TOUCH) $(INST_MAN1DIR)$(DFSEP).exists\n\npm_to_blib : $(FIRST_MAKEFILE) $(TO_INST_PM)\n\t$(NOECHO) $(TOUCH) pm_to_blib\n\ndistdir :\n\t$(PREOP)\n\t$(TO_UNIX)\n\t$(POSTOP)\n";
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("bead-makemaker-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("caravan-makemaker-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
