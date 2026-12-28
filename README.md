@@ -671,7 +671,7 @@ Targets are cpanm's: modules, `AUTHOR/Dist-1.0.tar.gz`, paths, archive URLs, and
 
 ### Switching from Carton or Carmel
 
-Run `bead install` in an existing checkout, commit the new `cpanfile.snapshot.sha256`, and ignore `.bead/` and `local/`. Teammates can keep using Carton or Carmel on the same snapshot. When one of them changes the snapshot, run `bead install` and commit the updated `cpanfile.snapshot.sha256`.
+Run `bead install` in an existing checkout, commit the new `cpanfile.snapshot.sha256`, and ignore `.bead/` and `local/`. Teammates can keep using Carton, Carmel or cpm on the same snapshot. When one of them changes the snapshot, run `bead install` and commit the updated `cpanfile.snapshot.sha256`.
 
 | Familiar command | With bead |
 |---|---|
@@ -726,9 +726,9 @@ Perl 5.24 or newer is supported. Perl 5.12–5.22 is expected to work but is not
 
 bead does their jobs in one binary. Its aliases (`bead cpanm`, `bead cpm`, `bead carton`, `bead carmel`) run their common commands as bead's, to make moving over easy. See [Aliases](#aliases-for-cpanm-cpm-carton-and-carmel).
 
-#### Can my team keep using Carton or Carmel?
+#### Can my team keep using Carton, Carmel or cpm?
 
-Yes. bead reads and writes the same `cpanfile` and `cpanfile.snapshot`, and keeps its checksums in a separate file. See [Switching from Carton or Carmel](#switching-from-carton-or-carmel).
+Yes. bead reads and writes the same `cpanfile` and `cpanfile.snapshot`, and keeps its checksums in a separate file. `cpm install` reads both files too, and installs the versions the snapshot pins. See [Switching from Carton or Carmel](#switching-from-carton-or-carmel).
 
 ## Acknowledgements
 
