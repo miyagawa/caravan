@@ -715,6 +715,10 @@ cp target/release/caravan ~/.local/bin/
 
 ## FAQ
 
+#### Why is it called Caravan?
+
+Perl projects that travel well. A caravan travels as a group and carries everything it needs. Caravan does the same for a Perl project: it pins every CPAN dependency in `cpanfile.snapshot`, so the project arrives the same on your laptop, in CI and in production. The name also nods to Perl's camel, and keeps the "Car" of Carton and Carmel, the tools it follows. The command is `caravan` too: one name, no short form to guess.
+
 #### What platforms does Caravan support?
 
 macOS and Linux, on x86_64 and arm64. Caravan compiles for Windows, but that port is not finished or tested: `caravan perl install`, `caravan tool install`, and `--sudo` don't work there yet. See [docs/DESIGN.md](docs/DESIGN.md).
