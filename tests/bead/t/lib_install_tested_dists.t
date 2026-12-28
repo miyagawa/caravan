@@ -1,7 +1,6 @@
 # bead: with -t and parallel builds, a dist whose tests fail isn't installed and the others
 # are; build.log, which starts with bead's own line, has each dist's fetch, test step and
-# test output; a later run tests only the dists it builds. The main CLI's half of
-# cpanm_reporter.t (which reads the front end's cpanm-reporter build.log).
+# test output; a later run tests only the dists it builds.
 use strict;
 use Test::More;
 use Bead::Test;
