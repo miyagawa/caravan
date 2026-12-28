@@ -698,7 +698,7 @@ Run `caravan install` in an existing checkout, commit the new `cpanfile.snapshot
 | `carton update Plack` or `carmel update Plack` | `caravan update Plack` |
 | `carton bundle` or `carmel package` | `caravan package` |
 
-Note: pass `--all-features` to match Carton's feature behaviour, and `--with-test --with-develop` with `--local` to include test and develop modules like Carton and `carmel rollout`. `local/` gets runtime modules only: `carmel rollout` also copied the modules your dependencies need to configure and build, and Caravan leaves those out. `caravan install --local` takes over a `local/` that Carton or `cpanm -L` filled; from then on Caravan replaces `local/lib/perl5` as a whole, so don't add files there by hand.
+Note: pass `--all-features` to match Carton's feature behavior, and `--with-test --with-develop` with `--local` to include test and develop modules like Carton and `carmel rollout`. `local/` gets runtime modules only: `carmel rollout` also copied the modules your dependencies need to configure and build, and Caravan leaves those out. `caravan install --local` takes over a `local/` that Carton or `cpanm -L` filled; from then on Caravan replaces `local/lib/perl5` as a whole, so don't add files there by hand.
 
 ## Contributing
 
@@ -735,9 +735,9 @@ Caravan does their jobs in one binary. Its aliases (`caravan cpanm`, `caravan cp
 
 Yes. Caravan reads and writes the same `cpanfile` and `cpanfile.snapshot`, and keeps its checksums in a separate file. `cpm install` reads both files too, and installs the versions the snapshot pins. See [Switching from Carton or Carmel](#switching-from-carton-or-carmel).
 
-## Acknowledgements
+## Acknowledgments
 
-Caravan follows the behaviour of [cpanm](https://metacpan.org/pod/App::cpanminus), [Carton](https://metacpan.org/pod/Carton), [Carmel](https://metacpan.org/pod/Carmel), and [cpm](https://metacpan.org/pod/App::cpm), and its integration tests are adapted from their suites. It reads `cpanfile` as [Module::CPANfile](https://metacpan.org/pod/Module::CPANfile) does, and version ranges as [CPAN::Meta::Requirements](https://metacpan.org/pod/CPAN::Meta::Requirements) does.
+Caravan follows the behavior of [cpanm](https://metacpan.org/pod/App::cpanminus), [Carton](https://metacpan.org/pod/Carton), [Carmel](https://metacpan.org/pod/Carmel), and [cpm](https://metacpan.org/pod/App::cpm), and its integration tests are adapted from their suites. It reads `cpanfile` as [Module::CPANfile](https://metacpan.org/pod/Module::CPANfile) does, and version ranges as [CPAN::Meta::Requirements](https://metacpan.org/pod/CPAN::Meta::Requirements) does.
 
 Caravan looks up releases on [MetaCPAN](https://metacpan.org) and [cpanmetadb](https://cpanmetadb.plackperl.org/), downloads perls from [relocatable-perl](https://github.com/skaji/relocatable-perl), checks advisories from the [CPAN Security Group](https://security.metacpan.org/), as [CPAN::Audit](https://metacpan.org/pod/CPAN::Audit) does, and applies [CPAN.pm distroprefs](https://metacpan.org/pod/CPAN#Configuration-for-individual-distributions). Its Windows support is modeled on [uv](https://github.com/astral-sh/uv)'s.
 
