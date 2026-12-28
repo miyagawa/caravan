@@ -365,7 +365,8 @@ Each step keeps the four suites green on its own.
    A cpanm install (no artifact repository) keeps `unsatisfied_deps`: it installs into
    the lib as it goes and has no graph, cpanm checks the lib again after a dist's
    dependencies are installed, and its messages ("Installed version (1.0) of Foo is not
-   in range '2'") name what's on disk.
+   in range '2'") name what's on disk. (That mode went with the front ends: every engine
+   builds into the artifact repository now, and `unsatisfied_deps` is gone.)
 
    `keep_other_platform_pins` and `keep_test_pins`
    still walk the old snapshot's recorded requirements (one walk now, `keep_reached`): the

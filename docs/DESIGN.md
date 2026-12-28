@@ -87,8 +87,8 @@ reference.rs            single table of BEAD_* env vars and bead.toml keys (rend
 context.rs              Ctx: per-install project context, settings, perl, and feature selection
 bead_toml.rs            bead.toml parser, allowlist validation, and precedence helpers (pick, env_bool)
 settings.rs             Settings: disable, perl.download, cooldown, timeouts, retries, index-max-age
-options.rs              Options: installer configuration
-engine.rs               installer: resolve, fetch, unpack, configure, build, test, import, install
+options.rs              Options: what a project's builder and bead lib install ask of the engine
+engine.rs               builder: resolve, fetch, unpack, configure, build, test, import into the artifact repository
 engine/sched.rs         task scheduler on a fixed worker pool
 engine/lookahead.rs     I/O lookahead for fetching and unpacking declared META requires
 engine/makemaker.rs     reads a MakeMaker Makefile for the work bead can do in make's place
@@ -185,7 +185,7 @@ The front ends are aliases: `main.rs` runs every front-end name (`cpanm`, `cpm`,
 | Command lines | `main.rs`, `alias.rs`, `project/main_cli.rs` | Arguments, defaults, messages, and exit codes |
 | Project & lib operations | `project.rs` + `project/*.rs`, `lib_install.rs` | `App` holds a project command's state; `lib_install.rs` takes the destination as `InstallExtra::dest` (`libs::Dest`: the site library, `-l DIR` or `-L DIR`) |
 | Resolver | `resolve.rs` | Walks the cpanfile and snapshot over the artifact repository |
-| Engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | `options::Options` passes policy as named fields (`no_summary`, `store_install`, `strict_pins_no_dev`, `fetch_failures_explained`, etc.). Reports via events (rendered at the process-wide verbosity, `event::set_verbosity`) and decides no exit codes |
+| Engine | `engine.rs`, `resolve/picker.rs`, `store.rs`, ... | Builds into the artifact repository and installs nothing: the layer above installs from it. `options::Options` passes policy as named fields (`project` for a project's builder, `final_lib`, `self_contained`, `scandeps`, etc.). Reports via events (rendered at the process-wide verbosity, `event::set_verbosity`) and decides no exit codes |
 
 `project/main_cli.rs` is a child module of `project.rs` so it shares `App`'s private operations.
 

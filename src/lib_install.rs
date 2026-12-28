@@ -9,11 +9,9 @@ use crate::*;
 #[derive(Default)]
 pub(crate) struct InstallArgs {
     /// What to install: modules (Foo::Bar, Foo@1.2, 'Foo>=1.0,<2'), PAUSE paths, URLs,
-    /// tarballs or directories. This never changes a cpanfile: `bead add` does
-    pub(crate) targets: Vec<String>,
-    /// The main CLI's targets, typed (`crate::target`): when given, `targets` is only how
-    /// they were spelled
-    pub(crate) typed: Vec<crate::engine::Target>,
+    /// tarballs or directories, typed (`crate::target`). This never changes a cpanfile:
+    /// `bead add` does
+    pub(crate) targets: Vec<crate::engine::Target>,
     /// Run each distribution's tests while installing (off by default; see `bead test-deps`)
     pub(crate) test: bool,
     /// Number of parallel build jobs (default: CPU count)
@@ -106,11 +104,8 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
     let where_ = dest.describe(&layout);
     let final_lib = dest.final_lib();
     let o = options::Options {
-        local_lib: Some(staging.to_string_lossy().into_owned()),
         final_lib: final_lib.clone(),
-        store_install: true,
         self_contained: dest.contained(),
-        pod2man: false,
         notest: !a.test,
         force: a.force,
         force_flag: true,
@@ -122,8 +117,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         install_types: rels.iter().map(|r| r.to_string()).collect(),
         features: a.features.iter().map(|f| (f.clone(), true)).chain(a.all_features.then(|| ("__all".to_string(), true))).collect(),
         verbose: a.verbose,
-        argv: a.targets,
-        targets: a.typed,
+        targets: a.targets,
         dev_release: x.dev,
         pure_perl: x.pure_perl,
         replace_compiled: x.pure_perl,
@@ -135,7 +129,7 @@ pub(crate) fn install_with(a: InstallArgs, mut x: InstallExtra) -> ExitCode {
         ..Default::default()
     };
     let settings = o.settings.clone();
-    let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl: Some(perl) }) {
+    let engine = match engine::Engine::new(o, engine::Paths { home, cache_dir: cache_dir(), perl, staging: staging.clone() }) {
         Ok(e) => e,
         Err(e) => {
             print_error(format!("{e:#}"));

@@ -284,11 +284,10 @@ fn install(a: LibInstallArgs) -> ExitCode {
         (None, None) => Dest::Site,
     };
     let ia = crate::lib_install::InstallArgs {
-        typed: match typed_targets(&a.targets) {
+        targets: match typed_targets(&a.targets) {
             Ok(t) => t,
             Err(e) => return usage_error(&["lib", "install"], &e),
         },
-        targets: a.targets,
         test: a.test,
         jobs: a.jobs,
         reinstall: a.reinstall,
@@ -323,11 +322,10 @@ fn install(a: LibInstallArgs) -> ExitCode {
 /// indexes and --dev as `lib install` takes them
 fn look(a: LibLookArgs) -> ExitCode {
     let ia = crate::lib_install::InstallArgs {
-        typed: match typed_targets(std::slice::from_ref(&a.target)) {
+        targets: match typed_targets(std::slice::from_ref(&a.target)) {
             Ok(t) => t,
             Err(e) => return usage_error(&["lib", "look"], &e),
         },
-        targets: vec![a.target],
         perl: a.perl,
         verbose: a.verbose >= 2,
         look: true,

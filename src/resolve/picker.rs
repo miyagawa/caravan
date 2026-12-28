@@ -179,6 +179,9 @@ enum Cooled {
     Passed(Option<u64>, Option<Found>),
 }
 
+/// CPAN MetaDB, the lookup service a plain module lookup asks
+const CPANMETADB: &str = "https://cpanmetadb.plackperl.org/v1.0/";
+
 pub(crate) struct Picker {
     /// cpanm's `--cascade-search`: an index's answer that doesn't satisfy the requirement is
     /// passed over for the next source's, and the pins' index (`--mirror-index`, a snapshot)
@@ -188,13 +191,12 @@ pub(crate) struct Picker {
     global: bool,
     rebuild: bool,
     dev_release: bool,
-    metacpan: bool,
     mirror_first: bool,
     metadb_newest_first: bool,
-    cpanmetadb: String,
     /// the pins' index, as the log names it (`--mirror-index`'s file, "cpanfile.snapshot")
     pins_name: Mutex<Option<String>>,
-    /// `Options::strict_pins_no_dev`
+    /// a project's (`Options::project`): strict pins (the snapshot, past cascade) rule out
+    /// development releases too, with indexes configured or not
     strict_pins_no_dev: bool,
     /// `latest_checked`'s answers, by module: each is asked once a run
     owners: Mutex<HashMap<String, Result<Option<Owned>, String>>>,
@@ -294,13 +296,11 @@ impl Picker {
             global: opts.artifact_repo.is_some(),
             rebuild: opts.rebuild,
             dev_release: opts.dev_release,
-            metacpan: opts.metacpan,
             mirror_first: opts.mirror_first,
             metadb_newest_first: opts.metadb_newest_first,
-            cpanmetadb: opts.cpanmetadb.clone(),
             pins_name: Mutex::new(opts.mirror_index.clone()),
             owners: Default::default(),
-            strict_pins_no_dev: opts.strict_pins_no_dev,
+            strict_pins_no_dev: opts.project,
             mirrors,
             release_mirrors,
             plan,
@@ -452,7 +452,7 @@ impl Picker {
                 return v;
             }
             if self.services.allows(Service::MetaDB) {
-                if self.dev_release || self.metacpan {
+                if self.dev_release {
                     v.extend([Lookup::MetaCPAN, Lookup::MetaDB]);
                 } else {
                     v.extend([Lookup::MetaDB, Lookup::MetaCPAN]);
@@ -468,7 +468,7 @@ impl Picker {
         }
         // mirror-only: the mirrors' indexes, not cpanmetadb or MetaCPAN (crate::sources)
         if self.services.allows(Service::MetaDB) {
-            if self.dev_release || self.metacpan {
+            if self.dev_release {
                 v.extend([Lookup::MetaCPAN, Lookup::MetaDB]);
             } else {
                 v.extend([Lookup::MetaDB, Lookup::MetaCPAN]);
@@ -1130,7 +1130,7 @@ impl Picker {
         job.chat(&format!("Searching {module} ({vs}) on cpanmetadb ...\n"));
         let found = {
             let _g = self.gate.acquire();
-            let r = index::search_cpanmetadb(self.http(), &self.cpanmetadb, module, if ranged { version } else { None }, self.metadb_newest_first);
+            let r = index::search_cpanmetadb(self.http(), CPANMETADB, module, if ranged { version } else { None }, self.metadb_newest_first);
             self.asked(tally, r)
         };
         if let Some(d) = self.fitting(job, found, version, self.public_from()) {
@@ -1232,7 +1232,7 @@ impl Picker {
             let r = {
                 let _g = self.gate.acquire();
                 match src {
-                    Source::Index(Lookup::MetaDB) => index::search_cpanmetadb(self.http(), &self.cpanmetadb, module, if ranged { version } else { None }, self.metadb_newest_first),
+                    Source::Index(Lookup::MetaDB) => index::search_cpanmetadb(self.http(), CPANMETADB, module, if ranged { version } else { None }, self.metadb_newest_first),
                     Source::Index(Lookup::MetaCPAN) => index::search_metacpan(self.http(), module, version.filter(|v| !v.is_empty() && *v != "0"), self.dev_release),
                     _ => continue,
                 }
@@ -1383,7 +1383,7 @@ impl Picker {
     fn history(&self, src: &Source, module: &str, version: &str) -> Option<Found> {
         let _g = self.gate.acquire();
         match src {
-            Source::Index(Lookup::MetaDB) => index::search_cpanmetadb(self.http(), &self.cpanmetadb, module, Some(version), self.metadb_newest_first).ok().flatten(),
+            Source::Index(Lookup::MetaDB) => index::search_cpanmetadb(self.http(), CPANMETADB, module, Some(version), self.metadb_newest_first).ok().flatten(),
             Source::Index(Lookup::MetaCPAN) => index::search_metacpan(self.http(), module, Some(version), false).ok().flatten(),
             _ => None,
         }
@@ -1654,9 +1654,9 @@ mod tests {
         assert_eq!(p.sources()[..head.len()], head);
         let cpan = "https://www.cpan.org".to_string();
         assert_eq!(p.sources()[head.len()..], [Source::Index(Lookup::MetaDB), Source::Index(Lookup::MetaCPAN), Source::Index(Lookup::Index(cpan.clone()))]);
-        // --dev and --metacpan ask MetaCPAN first; a preferred project mirror before either
+        // --dev asks MetaCPAN first; a preferred project mirror before either
         let p = picker(|o| {
-            o.metacpan = true;
+            o.dev_release = true;
             o.mirror_first = true;
             o.mirrors = vec!["https://darkpan.example/".into(), cpan.clone()];
         });

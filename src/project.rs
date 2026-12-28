@@ -1249,11 +1249,11 @@ impl App {
     }
 
     /// The options of the engine that builds for this project, its home, and the directory
-    /// of the lib it's given. `has_snapshot`: the snapshot's pins are searched first.
+    /// its staging lib goes in (a lib of its own, which a build never installs into:
+    /// dependencies come from the artifact repository). `has_snapshot`: the snapshot's pins are searched first.
     fn engine_options(&self, has_snapshot: bool, mirror: Option<&str>, rebuild: bool) -> (crate::options::Options, PathBuf, PathBuf) {
         let home = bead_home();
         let tmp = home.join("tmp").join(format!("carmel-{}", std::process::id()));
-        let lib = tmp.join("perl5");
 
         let po = &self.ctx.opts;
         // the indexes, or the mirrors without them
@@ -1273,23 +1273,19 @@ impl App {
             force: po.force,
             force_flag: po.force_flag,
             skip_installed: !po.force,
-            // a requirement core already satisfies isn't built: the lib is self-contained, so
-            // only core counts, as with Carmel's `cpanm --installdeps`
-            keep_satisfying_targets: if po.force { crate::options::KeepSatisfying::No } else { crate::options::KeepSatisfying::All },
-            quiet_satisfied_targets: true,
+            // a project's builder: a requirement core already satisfies isn't built (the
+            // lib is self-contained, so only core counts) and isn't announced; configure
+            // requirements are pinned; the command's error explains what failed
+            // (`App::explain_missing`)
+            project: true,
             mirror_only,
             mirrors,
             indexes,
             notest: !self.ctx.tests_on(),
-            // a lib of its own, which the artifact never installs into: dependencies come
-            // from the artifact repository, and its path is what fix_staging_paths rewrites
-            local_lib: Some(std::path::absolute(&lib).unwrap_or(lib.clone()).to_string_lossy().into_owned()),
             self_contained: true,
-            pod2man: false,
             // the snapshot's pins are searched first (handed over in memory by `builder`);
             // past them, the mirrors, unless frozen
             mirror_index: has_snapshot.then(|| "cpanfile.snapshot".to_string()),
-            strict_pins_no_dev: true,
             offline: self.ctx.cached || self.ctx.package_cached,
             // a mirror's release that doesn't fit lets CPAN's be asked, outside --frozen
             cascade_search: has_snapshot && !self.frozen.get(),
@@ -1297,15 +1293,10 @@ impl App {
             // with the artifact repository it goes with (the engine doesn't read the shell's
             // PUREPERL_ONLY over it)
             pure_perl: self.ctx.pure_perl().on,
-            pin_configure_deps: true,
             rebuild,
-            no_summary: true,
             // the main CLI: its output levels; -vv streams the builds' output
             // a project command's error says why (`App::explain_missing`)
-            fetch_failures_explained: true,
             verbose: crate::event::verbosity() == Some(crate::event::Verbosity::Raw),
-            // the dists are built into the artifact repository, not installed, and it's said so
-            store_install: true,
             mirror_first,
             // the project's own recipes (vendor/prefs); a script's or a tool's environment
             // has none
@@ -1343,7 +1334,7 @@ impl App {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
         let cf = self.cpanfile().ok();
-        let mut engine = crate::engine::Engine::with_picker(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: Some(self.perl().clone()) }, Some(picker))?;
+        let mut engine = crate::engine::Engine::with_picker(opts, crate::engine::Paths { home, cache_dir: cache_dir(), perl: self.perl().clone(), staging: std::path::absolute(tmp.join("perl5")).unwrap_or_else(|_| tmp.join("perl5")) }, Some(picker))?;
         if let Some(s) = snapshot {
             engine.set_local_index("cpanfile.snapshot", crate::index::PackagesIndex::from_entries(snapshot_packages(s, false).into_iter().map(|(p, (v, path))| (p, v.filter(|v| !v.is_empty()).unwrap_or_else(|| "undef".into()), path))));
         }

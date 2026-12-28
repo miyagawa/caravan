@@ -200,13 +200,11 @@ impl Step {
 
 /// How a dist ended up done
 #[derive(Clone, Copy, Debug)]
-pub enum Done<'a> {
+pub enum Done {
     /// built into the artifact repository (installs into a project or a final lib)
     Built,
-    /// installed into the lib: cpanm's "installed Foo-1.0", "installed Foo-1.0 (upgraded from 0.9)"
-    Installed(&'a str),
-    /// a prebuilt artifact used as it is; `into_lib`: and installed into the lib (cpanm)
-    Prebuilt { into_lib: bool },
+    /// a prebuilt artifact used as it is
+    Prebuilt,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -331,7 +329,7 @@ pub enum Event<'a> {
     /// another process sharing the artifact repository is building `dist`: this job waits
     /// for it, to use its artifact
     WaitingForBuild { dist: &'a str },
-    Finished { dist: &'a str, how: Done<'a> },
+    Finished { dist: &'a str, how: Done },
     /// any other line, in cpanm's words
     Message { level: Level, text: &'a str },
     /// The events below come from a front end after the engine's run ([`report`]).
@@ -653,9 +651,7 @@ fn waiting_text(dist: &str) -> String {
 fn finished_text(dist: &str, how: Done) -> String {
     match how {
         Done::Built => format!("Built {dist}\n"),
-        Done::Installed(how) => format!("Successfully {how}\n"),
-        Done::Prebuilt { into_lib: false } => format!("Using prebuilt {dist}\n"),
-        Done::Prebuilt { into_lib: true } => format!("Successfully installed {dist} (prebuilt)\n"),
+        Done::Prebuilt => format!("Using prebuilt {dist}\n"),
     }
 }
 
@@ -723,7 +719,7 @@ impl Sink for Cpanm {
             Event::UsingArtifact { dir } => self.message(Level::Chat, &format!("Using the prebuilt artifact {}\n", dir.display())),
             Event::WaitingForBuild { dist } => self.message(Level::Detail, &waiting_text(dist)),
             // reusing a build is the normal case: say so with --verbose only (the log has it)
-            Event::Finished { dist, how: how @ Done::Prebuilt { into_lib: false } } => self.message(Level::Detail, &finished_text(dist, *how)),
+            Event::Finished { dist, how: how @ Done::Prebuilt } => self.message(Level::Detail, &finished_text(dist, *how)),
             Event::Finished { dist, how } => self.message(Level::Diag { always: true }, &finished_text(dist, *how)),
             Event::Message { level, text } => self.message(*level, text),
             Event::Installed { .. } | Event::Summary { .. } | Event::RolledOut { .. } | Event::Failures { .. } => {
@@ -788,13 +784,11 @@ impl Json {
             Event::UsingArtifact { dir } => json!({"event": "using_artifact", "dir": dir.display().to_string()}),
             Event::WaitingForBuild { dist } => json!({"event": "waiting_for_build", "dist": dist}),
             Event::Finished { dist, how } => {
-                let (how, detail) = match how {
-                    Done::Built => ("built", None),
-                    Done::Installed(h) => ("installed", Some(*h)),
-                    Done::Prebuilt { into_lib: false } => ("prebuilt", None),
-                    Done::Prebuilt { into_lib: true } => ("prebuilt_installed", None),
+                let how = match how {
+                    Done::Built => "built",
+                    Done::Prebuilt => "prebuilt",
                 };
-                json!({"event": "finished", "dist": dist, "how": how, "detail": detail})
+                json!({"event": "finished", "dist": dist, "how": how, "detail": null})
             }
             Event::Message { level, text } => {
                 let level = match level {
@@ -970,7 +964,7 @@ impl LiveState {
                     self.failed = self.failed.saturating_sub(1);
                 }
                 match how {
-                    Done::Prebuilt { .. } => self.reused += 1,
+                    Done::Prebuilt => self.reused += 1,
                     _ => self.built += 1,
                 }
             }
@@ -1190,8 +1184,8 @@ mod tests {
         log_text(&Event::Ended { step: Some(&step), result: "OK" }, &mut s);
         log_text(&Event::Failed { step: None, msg: "", always: false, log: None }, &mut s);
         log_text(&Event::Failed { step: None, msg: "oops", always: true, log: None }, &mut s);
-        log_text(&Event::Finished { dist: "Foo-1.0", how: Done::Installed("installed Foo-1.0 (upgraded from 0.9)") }, &mut s);
-        assert_eq!(s, "Building and testing Foo-1.0\n-> OK\n-> FAIL oops\nSuccessfully installed Foo-1.0 (upgraded from 0.9)\n");
+        log_text(&Event::Finished { dist: "Foo-1.0", how: Done::Built }, &mut s);
+        assert_eq!(s, "Building and testing Foo-1.0\n-> OK\n-> FAIL oops\nBuilt Foo-1.0\n");
     }
 
     #[test]
@@ -1209,7 +1203,7 @@ mod tests {
         st.update(2, &Event::Working { module: "Try::Tiny" });
         st.update(2, &Event::UsingArtifact { dir: Path::new("/x/Try-Tiny-0.32") });
         assert_eq!(st.status(80), "Configuring 0/2 · Moose, Try::Tiny");
-        st.update(2, &Event::Finished { dist: "Try-Tiny-0.32", how: Done::Prebuilt { into_lib: false } });
+        st.update(2, &Event::Finished { dist: "Try-Tiny-0.32", how: Done::Prebuilt });
         st.update(1, &Event::Ended { step: Some(&conf), result: "OK" });
         // between steps (waiting for its requirements): counted, not named
         assert_eq!(st.status(80), "Building 1/2");
@@ -1240,7 +1234,7 @@ mod tests {
         assert_eq!(st.status(80), "Waiting 0/1 · Moose (waiting)");
         // the other process made the artifact
         st.update(1, &Event::UsingArtifact { dir: Path::new("/x/Moose-2.2207") });
-        st.update(1, &Event::Finished { dist: "Moose-2.2207", how: Done::Prebuilt { into_lib: false } });
+        st.update(1, &Event::Finished { dist: "Moose-2.2207", how: Done::Prebuilt });
         assert_eq!((st.done, st.reused), (1, 1));
         // or it didn't: this one builds it
         st.update(2, &Event::WaitingForBuild { dist: "DBI-1.643" });

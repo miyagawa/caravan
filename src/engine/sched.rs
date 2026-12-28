@@ -426,9 +426,6 @@ pub(super) struct Work {
     pub dir: Option<PathBuf>,
     /// its build in the artifact repository, when there's one already
     pub prebuilt: Option<PathBuf>,
-    /// where this dist's install came in the run's installs (`store::install_seq`), for
-    /// `store::note_installed`
-    pub install_seq: u64,
     pub build: Option<Box<Build>>,
     /// a source that may make modules in its build (a `.pm.PL`, no lib/), with what it has
     /// before: the build's output is checked for a module named for it (`Engine::named_check`),
@@ -458,7 +455,6 @@ impl Work {
             lock_announced: false,
             dir: None,
             prebuilt: None,
-            install_seq: 0,
             build: None,
             provides_after: None,
         }
@@ -468,8 +464,6 @@ impl Work {
 /// A dist's build, from its configure requirements to its artifact
 pub(super) struct Build {
     pub meta: Meta,
-    pub has_meta: bool,
-    pub has_skeleton: bool,
     pub static_install: bool,
     pub skip_configure: bool,
     pub config_deps: Vec<Dep>,
@@ -519,8 +513,6 @@ impl DepReq {
 
 /// The dependencies a task is installing before it goes on
 pub(super) struct DepWait {
-    /// as the dist declares them
-    pub deps: Vec<Dep>,
     /// the ones to install
     pub reqs: Vec<DepReq>,
     pub fail: Vec<String>,
