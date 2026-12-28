@@ -8,6 +8,9 @@ use Bead::Test::LibDir;
 
 my $app = cli(own_home => 1);
 my $lib = $app->dir->child("lib");
+# Module::Build, which the failing dependency configures with, is built first without its
+# (slow) tests, as the original's perl already had it
+$app->run_ok("lib", "install", "-L", "mb", "Module::Build");
 $app->run("lib", "install", "-L", "lib", "-t", testdist($app, "TestDist-DepFail"));
 isnt $app->exit_code, 0, "the install fails";
 like $app->stderr, qr/^! CPAN::Test::Dummy::Perl5::Build::Fails's tests failed\./m, "the dependency's tests failed";

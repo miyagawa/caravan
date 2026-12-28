@@ -12,6 +12,10 @@ my $app = cli(own_home => 1);
 my $dir = $app->dir;
 my $dist = testdist($app, "TestDist-Recommend");
 
+# as the original did ("slow test"): the build tools come first, without their tests, so the
+# -t install below reuses their builds
+$app->run_ok("lib", "install", "-L", "tools", "Module::Build", "Module::Build::Tiny");
+
 # with tests: the test phase's recommends too. TestDist-Recommend's own test fails, and
 # so do CPAN::Test::Dummy::Perl5::Build::Fails's.
 {
