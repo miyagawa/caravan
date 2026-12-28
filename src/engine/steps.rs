@@ -1,0 +1,542 @@
+//! The commands a build runs: their environment (`spec`), the compiler probe, configure
+//! (Makefile.PL / Build.PL), make or ./Build, the static build, the tests, and the dist's
+//! own install command for `bead lib install --use-install-command`.
+
+use super::*;
+
+pub(super) const QUIET_CC_FLAG: &str = "-Wno-compound-token-split-by-macro";
+
+/// A path for PERL_MM_OPT, escaped as local::lib does (`_mm_escape_path`): MakeMaker splits
+/// the variable into words, so a path with a space is quoted
+pub(super) fn mm_escape_path(path: &str) -> String {
+    let p = path.replace('\\', "\\\\");
+    if p.contains(' ') { format!("\"{}\"", p.replace(' ', "\\ ")) } else { p }
+}
+
+/// A path for PERL_MB_OPT (local::lib's `_mb_escape_path`)
+pub(super) fn mb_escape_path(path: &str) -> String {
+    format!("\"{}\"", path.replace('\\', "\\\\"))
+}
+
+impl Engine {
+    /// Find out in the background whether this perl can build XS, the way ExtUtils::CBuilder
+    /// does (compile and link a loadable object), once per perl and compiler; when it can,
+    /// configure steps get Bead::HasCompiler, which answers ExtUtils::HasCompiler's plain
+    /// question without compiling again (~200ms each for Moose, Package-Stash, ...).
+    pub(super) fn start_cc_probe(&self, cache_dir: &Path) {
+        const CC_PROBE: &str = "my $ok = ExtUtils::CBuilder->new(quiet => 1)->have_compiler ? 1 : 0; \
+            open my $f, '>', $ARGV[0] or exit 2; print $f $ok; close $f; rename $ARGV[0], $ARGV[1]; exit !$ok";
+        if self.opts.pure_perl || std::env::var_os("BEAD_NO_CC_CACHE").is_some() || self.opts.settings.disabled("cc-probe") {
+            return;
+        }
+        let cell = self.cc_ok.clone();
+        let perl = self.perl.path.clone();
+        let mtime = std::fs::metadata(&perl).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+        let key = format!("{}\n{}\n{}\n{}\n{}", perl.display(), mtime, self.perl.cfg("cc"), std::env::var("SDKROOT").unwrap_or_default(), std::env::var("DEVELOPER_DIR").unwrap_or_default());
+        let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100000001b3));
+        let cache = cache_dir.join(format!("cc-probe-{hash:016x}"));
+        let runtime = || crate::project::runtime_lib("hascompiler", &[("Bead/HasCompiler.pm", include_str!("../runtime/Bead/HasCompiler.pm"))]).ok();
+        if let Ok(v) = std::fs::read_to_string(&cache) {
+            let _ = cell.set(if v.trim() == "1" { runtime() } else { None });
+            return;
+        }
+        if let Some(d) = cache.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        // the probe writes the cache itself, so a bead that's done first (one small dist)
+        // still leaves the answer for the next run
+        let tmp = crate::atomic::temp_path(&cache);
+        let child = std::process::Command::new(&perl)
+            .args(["-MExtUtils::CBuilder", "-e", CC_PROBE])
+            .arg(&tmp)
+            .arg(&cache)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        std::thread::spawn(move || {
+            let ok = child.and_then(|mut c| c.wait()).is_ok_and(|s| s.success());
+            crate::trace::mark(|| format!("compiler probe: {ok}"));
+            let _ = cell.set(if ok { runtime() } else { None });
+        });
+    }
+
+    pub(super) fn spec(&self, job: &Job, dir: &Path, argv: Vec<String>, extra_env: Vec<(String, String)>, args: Option<&String>) -> Spec {
+        let mut env = self.env.clone();
+        if !job.closure.is_empty() {
+            // the dependencies' blibs first, then whatever PERL5LIB/PATH the lib setup gave
+            let mut libs = vec![];
+            let mut bins = vec![];
+            for a in &job.closure {
+                // a pure-Perl build's blib/arch has only MakeMaker's .exists files: left off,
+                // each perl the step runs has one directory fewer to look through
+                if self.arch_has_files(a) {
+                    libs.push(a.join("blib/arch").display().to_string());
+                }
+                libs.push(a.join("blib/lib").display().to_string());
+                if a.join("blib/script").is_dir() {
+                    bins.push(a.join("blib/script").display().to_string());
+                }
+            }
+            if let Some(old) = self.env_get("PERL5LIB").filter(|s| !s.is_empty()) {
+                libs.push(old);
+            }
+            env.push(("PERL5LIB".into(), libs.join(path_sep())));
+            if !bins.is_empty() {
+                if let Some(old) = self.env_get("PATH") {
+                    bins.push(old);
+                }
+                env.push(("PATH".into(), bins.join(path_sep())));
+            }
+        }
+        // the target perl first in PATH, so `perl` in Makefiles and tests is the same perl
+        if let Some(bin) = self.perl.path.parent() {
+            let path = env.iter().rev().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).or_else(|| self.env_get("PATH")).unwrap_or_default();
+            env.push(("PATH".into(), format!("{}{}{}", bin.display(), path_sep(), path)));
+        }
+        env.extend(extra_env);
+        env.extend(job.build_env.iter().cloned());
+        let argv = match args {
+            Some(a) if !a.is_empty() => Argv::Shell(format!("{} {}", argv.iter().map(|s| runner::shell_quote(s)).collect::<Vec<_>>().join(" "), a)),
+            _ => Argv::List(argv),
+        };
+        Spec { argv, cwd: dir.to_path_buf(), env, env_remove: vec![], interactive: false, stdin: false }
+    }
+
+    /// A step timed out: say why, where the step's failure alone wouldn't tell a timeout
+    /// from a failure
+    pub(super) fn timed_out(&self, job: &mut Job, secs: u64) {
+        job.fail(&runner::timeout_message(secs), true);
+    }
+
+    /// Run a configure or test command (the step that runs it holds a build slot)
+    pub(super) fn run_step(&self, spec: &Spec, timeout: u64) -> Outcome {
+        let t = if timeout > 0 && !self.opts.verbose && !spec.interactive { Some(Duration::from_secs(timeout)) } else { None };
+        runner::run(&self.log, spec, t)
+    }
+
+    pub(super) fn configure_this(&self, job: &mut Job, dist: &Dist, dir: &Path, meta: &Meta) -> ConfigureState {
+        let cf_path = dir.join("cpanfile");
+        // a cpanfile is the project's in a directory (or a git checkout) named as the
+        // target; one shipped in a release (a tarball, a CPAN name) is the author's, and its
+        // Makefile.PL is what says what the release needs (cpanminus #300)
+        if cf_path.exists() && self.opts.scandeps && dist.dir.is_some() {
+            return match CpanFile::load(&cf_path, Some(&self.perl.path)) {
+                Ok(cf) => {
+                    let _ = self.picker.cpanfile.set(cf.clone());
+                    ConfigureState { configured: true, configured_ok: true, use_module_build: false, cpanfile: Some(cf) }
+                }
+                Err(e) => {
+                    job.fail(&e.to_string(), true);
+                    ConfigureState { configured: true, configured_ok: false, ..Default::default() }
+                }
+            };
+        }
+        if self.opts.scandeps && meta.dynamic_config == Some(false) {
+            // Menlo: configured_ok => exists $dist->{meta}{prereqs}
+            return ConfigureState { configured: true, configured_ok: meta.has_prereqs, use_module_build: false, cpanfile: None };
+        }
+        let mut st = ConfigureState::default();
+        let pid = std::process::id().to_string();
+        let mut mm_opt = self.env_get("PERL_MM_OPT").unwrap_or_default();
+        let mut mb_opt = self.env_get("PERL_MB_OPT").unwrap_or_default();
+        // no man pages: a build is for the artifact repository, and nothing installs them
+        mm_opt.push_str(" INSTALLMAN1DIR=none INSTALLMAN3DIR=none");
+        mb_opt.push_str(" --config installman1dir= --config installsiteman1dir= --config installman3dir= --config installsiteman3dir=");
+        if self.opts.pure_perl {
+            mm_opt.push_str(" PUREPERL_ONLY=1");
+            mb_opt.push_str(" --pureperl-only");
+        }
+        let unsafe_inc = self.use_unsafe_inc(job, meta);
+        let env = vec![
+            ("PERL5_CPAN_IS_RUNNING".to_string(), pid.clone()),
+            ("PERL5_CPANPLUS_IS_RUNNING".to_string(), pid.clone()),
+            ("PERL5_CPANM_IS_RUNNING".to_string(), pid),
+            ("PERL_MM_USE_DEFAULT".to_string(), "1".into()),
+            ("PERL_MM_OPT".to_string(), mm_opt),
+            ("PERL_MB_OPT".to_string(), mb_opt),
+            ("PERL_USE_UNSAFE_INC".to_string(), unsafe_inc),
+        ];
+        let mut env = env;
+        if let Some(a) = &job.pref {
+            env.extend(a.env_for("pl"));
+        }
+        // the cpanfile's configure_args for this dist (else its distroprefs' pl.args), then
+        // the run's --configure-args
+        let own = job.configure_args.clone().or_else(|| job.pref.as_ref().and_then(|a| a.args_for("pl").cloned()));
+        let args = own.as_ref();
+        let perl = self.perl.path.to_string_lossy().into_owned();
+
+        if dir.join("Build.PL").exists() {
+            job.chat("Running Build.PL\n");
+            let spec = self.with_has_compiler(self.spec(job, dir, vec![perl.clone(), "Build.PL".into()], env.clone(), args));
+            match self.run_step(&spec, self.opts.timeouts().configure) {
+                Outcome::Ok => st.configured_ok = dir.join("Build").is_file(),
+                Outcome::TimedOut => self.timed_out(job, self.opts.timeouts().configure),
+                Outcome::Failed => {}
+            }
+            st.use_module_build = true;
+            st.configured = true;
+        }
+        if !st.configured_ok && dir.join("Makefile.PL").exists() {
+            job.chat("Running Makefile.PL\n");
+            let spec = self.with_has_compiler(self.spec(job, dir, vec![perl, "Makefile.PL".into()], env, args));
+            match self.run_step(&spec, self.opts.timeouts().configure) {
+                Outcome::Ok => st.configured_ok = dir.join("Makefile").exists(),
+                Outcome::TimedOut => self.timed_out(job, self.opts.timeouts().configure),
+                Outcome::Failed => {}
+            }
+            if st.configured_ok {
+                st.use_module_build = false;
+            }
+            st.configured = true;
+        }
+        st
+    }
+
+    /// A configure step's spec with Bead::HasCompiler loaded, once the probe found a compiler.
+    /// Its runtime goes first on PERL5LIB, and as -I in PERL5OPT only when its path has no
+    /// whitespace: perl splits PERL5OPT on it, which would break every Makefile.PL there. A ':' in
+    /// it (PERL5LIB's separator) leaves the step without it: it only saves time.
+    pub(super) fn with_has_compiler(&self, mut spec: Spec) -> Spec {
+        let Some(Some(rt)) = self.cc_ok.get() else { return spec };
+        let rt = rt.to_string_lossy();
+        if rt.contains(path_sep()) {
+            return spec;
+        }
+        let last = |env: &[(String, String)], key: &str| env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).or_else(|| std::env::var(key).ok()).unwrap_or_default();
+        // -I too when the path allows it (no whitespace), so a step that resets PERL5LIB still finds it
+        let inc = if rt.contains(char::is_whitespace) { String::new() } else { format!(" -I{rt}") };
+        let lib = last(&spec.env, "PERL5LIB");
+        let opt = last(&spec.env, "PERL5OPT");
+        spec.env.push(("PERL5LIB".into(), if lib.is_empty() { rt.into_owned() } else { format!("{rt}{}{lib}", path_sep()) }));
+        spec.env.push(("PERL5OPT".into(), format!("{opt}{inc} -MBead::HasCompiler").trim_start().to_string()));
+        spec
+    }
+
+    pub(super) fn base_env(&self, job: &mut Job, meta: &Meta, test: bool) -> Vec<(String, String)> {
+        let mut env = vec![
+            ("PERL_MM_USE_DEFAULT".to_string(), "1".into()),
+            ("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta)),
+        ];
+        if test {
+            env.push(("NONINTERACTIVE_TESTING".into(), "1".into()));
+        }
+        env
+    }
+
+    pub(super) fn use_unsafe_inc(&self, job: &mut Job, meta: &Meta) -> String {
+        if let Ok(v) = std::env::var("PERL_USE_UNSAFE_INC") {
+            return v;
+        }
+        if let Some(v) = &meta.x_use_unsafe_inc {
+            job.chat(&format!("Distribution opts in x_use_unsafe_inc: {v}\n"));
+            return v.clone();
+        }
+        "1".into()
+    }
+
+    /// Whether an artifact's blib/arch has a file other than MakeMaker's `.exists` markers
+    pub(super) fn arch_has_files(&self, artifact: &Path) -> bool {
+        fn any_file(dir: &Path) -> bool {
+            std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { any_file(&e.path()) } else { e.file_name() != ".exists" }))
+        }
+        if let Some(&b) = self.arch_files.lock().unwrap().get(artifact) {
+            return b;
+        }
+        let b = any_file(&artifact.join("blib/arch"));
+        self.arch_files.lock().unwrap().insert(artifact.to_path_buf(), b);
+        b
+    }
+
+    /// `make`, with -jN when CPUs are idle: N takes the build slots free right now (they're
+    /// held while it runs), so a big XS dist at the end of the tree (Moose: 1.9s -> 0.9s)
+    /// uses the machine. Not every Makefile is parallel-safe: a failed parallel make is
+    /// retried serially.
+    pub(super) fn make_build(&self, job: &mut Job, dir: &Path, meta: &Meta) -> bool {
+        let macros = self.makemaker_macros(job, dir);
+        if self.opts.jobs > 1 && !self.opts.settings.disabled("make-j") {
+            let quiet = self.quiet_cc_for(dir);
+            // the step holds its own slot; the free ones go on top
+            let extra = self.sched.try_extra(7);
+            // at least -j4 even when every slot is taken: the -j is fixed when make starts,
+            // and a long XS build (Moose's make: 0.66s at -j8, 1.7s plain) that happens to
+            // start in a busy moment shouldn't run serially after the others finish
+            let j = (extra.1 + 1).max(4.min(self.opts.jobs));
+            if j > 1 {
+                let ok = self.build_held(job, dir, meta, self.make_cmd(&macros, Some(j)), quiet);
+                drop(extra);
+                if ok {
+                    return true;
+                }
+                let _ = crate::runner::take_last_failure();
+                job.chat("Parallel make failed; retrying with plain make\n");
+                self.log.log("-> parallel make failed; retrying with plain make\n");
+            }
+        }
+        self.build(job, dir, meta, self.make_cmd(&macros, None))
+    }
+
+    /// The macros `make` gets for a Makefile MakeMaker wrote, each a shortcut that leaves the
+    /// same blib tree with fewer processes (a macro on make's command line reaches
+    /// sub-makes too):
+    ///   - `MKPATH=mkdir -p` (`mm-shell`): EUMM's MKPATH is `perl -MExtUtils::Command -e
+    ///     mkpath` (File::Path::mkpath, mode 0777 under the umask, as mkdir -p), run once per
+    ///     blib directory, ~10 perl start-ups per dist;
+    ///   - `NOOP=` (`mm-noop`), when `$(NOOP)` is only ever a recipe line of its own: make
+    ///     runs nothing for an empty recipe, where it ran `true` about ten times per dist.
+    ///
+    /// And with `mm-dirs` the blib directories are made here, before make, when the
+    /// Makefile's rules for them are exactly MakeMaker's: mkdir, chmod and touch for each
+    /// of eight directories otherwise. `engine/makemaker.rs` has the conditions. The last
+    /// two only for a make that's run as bead runs it: extra arguments or make's own
+    /// environment variables (a distroprefs' `make: args`, MAKEFLAGS) may set anything.
+    pub(super) fn makemaker_macros(&self, job: &Job, dir: &Path) -> Vec<String> {
+        let off = |name: &str| self.opts.settings.disabled(name);
+        let mut macros = vec![];
+        // the shortcuts are Unix shell commands and modes; MakeMaker's Windows Makefile is
+        // left as it is
+        if !cfg!(unix) || off("mm-shell") {
+            return macros;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join("Makefile")) else { return macros };
+        if !makemaker::is_makemaker(&text) {
+            return macros;
+        }
+        macros.push("MKPATH=mkdir -p".to_string());
+        let args = self.step_args(job, "make");
+        let pref_env = job.pref.as_ref().map(|a| a.env_for("make")).unwrap_or_default();
+        let make_env = ["MAKEFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MFLAGS", "MAKEOVERRIDES"].iter().any(|key| {
+            let set = |env: &[(String, String)]| env.iter().any(|(k, v)| k == key && !v.is_empty());
+            self.env_get(key).is_some_and(|v| !v.is_empty()) || set(&pref_env) || set(&job.build_env)
+        });
+        if args.is_some_and(|a| !a.is_empty()) || make_env {
+            return macros;
+        }
+        if !off("mm-dirs")
+            && let Some((mode, dirs)) = makemaker::blib_dirs(&text)
+        {
+            makemaker::make_blib_dirs(dir, mode, &dirs);
+        }
+        if !off("mm-noop") && makemaker::noop_is_own_line(&text) && makemaker::sub_makefiles_keep_noop(dir) {
+            macros.push("NOOP=".to_string());
+        }
+        macros
+    }
+
+    /// `make [-jN]` and its macros
+    pub(super) fn make_cmd(&self, macros: &[String], j: Option<usize>) -> Vec<String> {
+        let mut cmd = vec![self.make.clone()];
+        if let Some(j) = j {
+            cmd.push(format!("-j{j}"));
+        }
+        cmd.extend(macros.iter().cloned());
+        cmd
+    }
+
+    /// Whether build steps tell clang, through its driver's CCC_OVERRIDE_OPTIONS (a leading
+    /// `#` keeps it silent), not to warn about compound tokens split by a macro. Perl's
+    /// headers set it off (STMT_START/STMT_END as `({ ... })`, the hash macros), and clang
+    /// takes a while to print them all: Moose's make, 851 warnings and a 1.6MB log, takes
+    /// ~0.58s -> ~0.46s at -j8, and each smaller XS dist's 10-40ms less. Only for a compiler
+    /// that takes the flag without a word (an older clang would warn about an unknown
+    /// option, and fail with -Werror; gcc ignores the variable), and not over the user's own
+    /// CCC_OVERRIDE_OPTIONS.
+    pub(super) fn mute_token_split(&self) -> bool {
+        *self.cc_quiet.get_or_init(|| {
+            if self.opts.settings.disabled("quiet-cc") || std::env::var_os("CCC_OVERRIDE_OPTIONS").is_some() || self.opts.pure_perl {
+                return false;
+            }
+            let cc = self.perl.cfg("cc");
+            let mut words = cc.split_whitespace();
+            let Some(prog) = words.next() else { return false };
+            std::process::Command::new(prog)
+                .args(words)
+                .args(["-Werror", QUIET_CC_FLAG, "-fsyntax-only", "-x", "c", crate::platform::NULL_DEVICE])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+
+    /// Whether this build step mutes clang's token-split warnings: only a build that may
+    /// compile C asks (the answer is a compiler probe, run once, which `build_queue` gets
+    /// out of the way before the step takes its slot, so it isn't timed as a build)
+    pub(super) fn quiet_cc_for(&self, dir: &Path) -> bool {
+        build_may_compile(dir) && self.mute_token_split()
+    }
+
+    /// The build command (`make`, `./Build`); the step that runs it holds a build slot
+    pub(super) fn build(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>) -> bool {
+        let quiet = self.quiet_cc_for(dir);
+        self.build_held(job, dir, meta, cmd, quiet)
+    }
+
+    /// `quiet` is `quiet_cc_for`'s answer
+    pub(super) fn build_held(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, quiet: bool) -> bool {
+        let mut env = self.base_env(job, meta, false);
+        if quiet {
+            env.push(("CCC_OVERRIDE_OPTIONS".into(), format!("#+{QUIET_CC_FLAG}")));
+        }
+        let args = self.step_args(job, "make");
+        if let Some(a) = &job.pref {
+            env.extend(a.env_for("make"));
+        }
+        let spec = self.spec(job, dir, cmd, env, args.as_ref());
+        let t = if self.opts.timeouts().build > 0 && !self.opts.verbose { Some(Duration::from_secs(self.opts.timeouts().build)) } else { None };
+        match runner::run(&self.log, &spec, t) {
+            Outcome::Ok => true,
+            Outcome::TimedOut => {
+                self.timed_out(job, self.opts.timeouts().build);
+                false
+            }
+            Outcome::Failed => false,
+        }
+    }
+
+    /// Build blib for a dist that opts in to static install (x_static_install: 1)
+    pub(super) fn static_build(&self, job: &mut Job, dir: &Path, meta: &Meta, distname: &str) -> bool {
+        if let Err(e) = crate::static_install::build(dir, meta, &self.perl.path, &Some(self.perl.cfg("startperl").to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#!{}", self.perl.path.display()))) {
+            job.fail(&format!("Static build failed: {e}"), true);
+            return false;
+        }
+        self.log.log("Built blib statically\n");
+        let files = crate::static_install::test_files(dir, true);
+        if !files.is_empty() {
+            let mut cmd = vec![
+                self.perl.path.to_string_lossy().into_owned(),
+                "-MExtUtils::Command::MM".into(),
+                "-MTest::Harness".into(),
+                "-e".into(),
+                "undef *Test::Harness::Switches; test_harness(0, 'blib/lib', 'blib/arch')".into(),
+            ];
+            cmd.extend(files);
+            if !self.test(job, dir, meta, cmd, distname) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A step's extra arguments: its distroprefs' `args` for the phase, then the run's own
+    pub(super) fn step_args(&self, job: &Job, phase: &str) -> Option<String> {
+        job.pref.as_ref().and_then(|a| a.args_for(phase)).cloned()
+    }
+
+    pub(super) fn test(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, distname: &str) -> bool {
+        if self.opts.notest {
+            return true;
+        }
+        if let Some(a) = job.pref.clone().filter(|a| a.skip_test) {
+            job.chat(&format!("Skipping the tests of {distname}, as distroprefs {} says\n", a.label));
+            return true;
+        }
+        let mut env = self.base_env(job, meta, true);
+        let args = self.step_args(job, "test");
+        if let Some(a) = &job.pref {
+            env.extend(a.env_for("test"));
+        }
+        let spec = self.spec(job, dir, cmd, env, args.as_ref());
+        match self.run_step(&spec, self.opts.timeouts().test) {
+            Outcome::Ok => true,
+            other => {
+                if matches!(other, Outcome::TimedOut) {
+                    self.timed_out(job, self.opts.timeouts().test);
+                }
+                if self.opts.force {
+                    job.fail(&format!("Testing {distname} failed but installing it anyway."), false);
+                    true
+                } else {
+                    job.tests_failed = true;
+                    job.fail("", false);
+                    false
+                }
+            }
+        }
+    }
+
+    /// cpanm's install step: `make install` / `./Build install` with the install env and args
+    /// of the dist's distroprefs, under sudo with --sudo, one at a time
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_install(&self, job: &mut Job, dir: &Path, meta: &Meta, cmd: Vec<String>, extra_env: Vec<(String, String)>, env_remove: &[&str]) -> bool {
+        let mut env = vec![("PERL_USE_UNSAFE_INC".to_string(), self.use_unsafe_inc(job, meta))];
+        env.extend(extra_env);
+        if let Some(a) = &job.pref {
+            env.extend(a.env_for("install"));
+        }
+        let args = self.step_args(job, "install");
+        let mut spec = self.spec(job, dir, cmd, env, args.as_ref());
+        spec.env.retain(|(k, _)| !env_remove.contains(&k.as_str()));
+        spec.env_remove.extend(env_remove.iter().map(|k| k.to_string()));
+        matches!(runner::run(&self.log, &spec, None), Outcome::Ok)
+    }
+
+    /// `bead lib install --use-install-command`: the dist's own `make install` / `./Build
+    /// install`, run in its build in the artifact repository through cpanm's install step
+    /// (run_install), into the install base `base` (INSTALL_BASE / --install_base, as cpanm's
+    /// -l/-L pass it) or, with None, the perl's site library. The build was configured for
+    /// bead's staging lib, so the destination's directories go on the command line.
+    /// Ok(false): the build has neither a Makefile nor a Build script (a static install).
+    pub fn install_command(&self, artifact: &Path, base: Option<&Path>) -> std::result::Result<bool, String> {
+        let mut job = Job::new(&self.log);
+        let meta = crate::store::load_meta(artifact).unwrap_or_default();
+        let perl = self.perl.path.to_string_lossy().into_owned();
+        let mb = artifact.join("Build").is_file();
+        if !mb && !artifact.join("Makefile").exists() {
+            return Ok(false);
+        }
+        let mut cmd = if mb { vec![perl, "./Build".into(), "install".into()] } else { vec![self.make.clone(), "install".into()] };
+        let (env, remove): (Vec<(String, String)>, &[&str]) = match base {
+            Some(b) => {
+                let b = b.display().to_string();
+                if mb {
+                    cmd.push(format!("--install_base={b}"));
+                } else {
+                    cmd.push(format!("INSTALL_BASE={b}"));
+                    // the .packlist ExtUtils::Install merges into the new one is the base's,
+                    // not the same dist's in the perl's site library (whose files the base's
+                    // .packlist would list, for `bead lib uninstall` to refuse)
+                    let arch = format!("{b}/lib/perl5/{}", self.perl.archname);
+                    cmd.extend([format!("SITEARCHEXP={arch}"), format!("VENDORARCHEXP={arch}")]);
+                }
+                (vec![("PERL_MM_OPT".into(), format!("INSTALL_BASE={}", mm_escape_path(&b))), ("PERL_MB_OPT".into(), format!("--install_base {}", mb_escape_path(&b)))], &[])
+            }
+            None if mb => {
+                // Module::Build reads PERL_MB_OPT on every run: bead's own names the staging lib
+                cmd.push("--install_base=".into());
+                (vec![], &["PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT"])
+            }
+            None => {
+                cmd.push("INSTALL_BASE=".into());
+                for fam in ["", "SITE", "VENDOR"] {
+                    for what in ["LIB", "ARCH", "BIN", "SCRIPT", "MAN1DIR", "MAN3DIR"] {
+                        let var = match (fam, what) {
+                            ("", "LIB") => "INSTALLPRIVLIB".to_string(),
+                            ("", "ARCH") => "INSTALLARCHLIB".to_string(),
+                            _ => format!("INSTALL{fam}{what}"),
+                        };
+                        let v = self.perl.cfg(&var.to_lowercase());
+                        cmd.push(format!("{var}={}", if v.is_empty() && what.starts_with("MAN") { "none" } else { v }));
+                    }
+                }
+                (vec![], &["PERL_MM_OPT", "PERL_MB_OPT", "PERL_LOCAL_LIB_ROOT"])
+            }
+        };
+        let ok = self.run_install(&mut job, artifact, &meta, cmd, env, remove);
+        if ok { Ok(true) } else { Err(format!("{} install failed. See {} for details.", if mb { "./Build" } else { "make" }, self.log.current_path().display())) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_base_escaped_as_local_lib_does() {
+        assert_eq!(mm_escape_path("/x/local"), "/x/local");
+        assert_eq!(mm_escape_path("/x/my lib"), r#""/x/my\ lib""#);
+        assert_eq!(mb_escape_path("/x/my lib"), r#""/x/my lib""#);
+    }
+}

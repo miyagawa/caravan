@@ -88,10 +88,16 @@ context.rs              Ctx: per-install project context, settings, perl, and fe
 bead_toml.rs            bead.toml parser, allowlist validation, and precedence helpers (pick, env_bool)
 settings.rs             Settings: disable, perl.download, cooldown, timeouts, retries, index-max-age
 options.rs              Options: what a project's builder and bead lib install ask of the engine
-engine.rs               builder: resolve, fetch, unpack, configure, build, test, import into the artifact repository
+engine.rs               builder: the tasks of a run (resolve, fetch, dependencies, configure, build, test), import into the artifact repository
 engine/sched.rs         task scheduler on a fixed worker pool
 engine/lookahead.rs     I/O lookahead for fetching and unpacking declared META requires
+engine/fetch.rs         a release's download, the download cache, vendor/cache archives, unpack
+engine/git.rs           git sources: ls-remote, clone once a run, ssh batch mode
+engine/named.rs         sources named for a module, each checked for that module
+engine/steps.rs         the commands a build runs: environment, compiler probe, configure, make, test, install command
 engine/makemaker.rs     reads a MakeMaker Makefile for the work bead can do in make's place
+engine/plan.rs          bead lib install --dry-run's plan
+engine/workdir.rs       a run's work directory, build.log and per-dist logs
 resolve.rs              project resolver, requirement merge, ResolvedGraph and runtime closures
 resolve/picker.rs       Picker: ordered build/release sources, cooldown, perl ceiling, cascade search
 indexes.rs              main CLI package indexes (IndexSet, ownership, archive URLs, public_cpan)
